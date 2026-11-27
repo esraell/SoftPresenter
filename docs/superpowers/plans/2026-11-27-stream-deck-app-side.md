@@ -259,7 +259,12 @@
 
 ### Task 6: A Bonjour announcement (after a ruling)
 
-**Ruling needed first:** `mdns-sd =0.22.0` is in the workspace already, used by `sp-mirror` with `default-features = false`, but it's new to `sp-app`. Ask the session in charge whether that counts as a new crate. If it does, park this task and say so in the hand-back.
+**Ruling (the session in charge, 2026-11-28):** `mdns-sd =0.22.0` in sp-app is not a new crate. It may be used on these conditions:
+- the same exact pin, `default-features = false`, with no new features;
+- advertise only while Remote Control is on **and** listening on the network: never with "This computer only", and stop the moment it's switched off or switched to this computer only;
+- the TXT carries nothing secret (`v`, `fp`, `ws`);
+- the instance name is the computer's name as the app already shows it, nothing more;
+- the hand-back notes the added link (it grows sp-app's binary).
 
 **Files:**
 - Create: `crates/sp-app/src/remote/announce.rs`.
