@@ -1,6 +1,13 @@
 # Stream Deck support: a proposal (step 1, no code)
 
-Status: a **proposal for the owner to choose from**. Nothing is built.
+Status: **chosen by the owner on 2026-11-27** (answers below). Nothing is built yet.
+
+## The owner's choices (2026-11-27)
+
+1. **Order: the app side, then the Companion module (a), then the Elgato plugin (b).** Not c.
+2. **What a paired device may do: chosen at pairing.** "Run the show only" (the Buttons role) is the default, and a switch at pairing also allows editing (Control, as the phone remote has).
+3. **Pairing: a one-time code shown in the app**, never the Remote Control password.
+4. **Repositories: under the owner's GitHub (esraell), MIT.** The owner signs in to Bitfocus's Developer Portal and Elgato's Maker Console. Everything is prepared for him, and he approves before anything is posted.
 
 ## Why
 
