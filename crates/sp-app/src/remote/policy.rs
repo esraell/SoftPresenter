@@ -10,22 +10,35 @@
 //! that name a file or folder, take a key, or wait on the main thread are refused by their
 //! words alone: never by looking at the disk, which would tell the page what is there.
 //!
+//! A device paired only to run the show (a button panel: the Buttons role) may send less
+//! still: of what Control may send, only what reads, or changes only what is on the screens,
+//! what plays or whether something is shown. Nothing it sends makes, deletes, renames, moves,
+//! edits or sets anything kept. Control's refusal is asked first, so Buttons can never be let
+//! do more than Control.
+//!
 //! A refusal is said in the window's language, as everything the app says to the page is.
+
+use serde::{Deserialize, Serialize};
 
 use crate::i18n::{quoted, t, tf};
 
-/// What a signed-in page may do. Only Control so far; a view-only page, and others, come later
-/// as more arms of `refusal`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// What a signed-in page, or a paired device, may do: each role is an arm of `refusal`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Role {
     /// Runs the show: everything `sp` can do but the refused shapes below.
+    #[default]
     Control,
+    /// Runs the show and keeps nothing: what Control may do, less every shape that makes,
+    /// deletes, renames, moves, edits or sets something kept ([`BUTTONS_OPEN`]).
+    Buttons,
 }
 
 impl Role {
     pub fn word(self) -> &'static str {
         match self {
             Role::Control => "control",
+            Role::Buttons => "buttons",
         }
     }
 }
@@ -159,11 +172,172 @@ pub const CLOSED_SUBCOMMANDS: &[(&str, &[&str])] = &[
     ("media", &["add", "samples"]),
 ];
 
+/// The commands open to a device paired to run the show (Buttons), by first word, each with the
+/// second words open to it: `""` for the command alone, `"#"` for a number (`playlist 2`),
+/// `"REFERENCE"` for a word that isn't one of `bible`'s own (a passage to look up), and `"*"`
+/// for any (a command none of whose shapes keeps anything). A shape that only reads, or
+/// changes only what is on the screens, what plays or whether something is shown, is open; one
+/// that makes, deletes, renames, moves, edits or sets anything kept is not.
+///
+/// Default deny at both words: a first word not here, or a second word not listed, is refused,
+/// so a sub-command added later stays closed to Buttons until it is looked at. A few shapes of
+/// the sub-commands listed keep something, and are refused by their words in
+/// `buttons_refusal`. Every word in [`OPEN`] is here or in [`BUTTONS_CLOSED`].
+pub const BUTTONS_OPEN: &[(&str, &[&str])] = &[
+    // What is going on.
+    ("help", &["*"]),
+    ("status", &["*"]),
+    ("songs", &[""]),
+    ("slides", &["*"]),
+    // A slide's objects, of a playlist's item or of a song by its number: a song named could be
+    // one of the words that change a slide.
+    ("slide", &["item", "#"]),
+    ("playlists", &["*"]),
+    ("libraries", &["*"]),
+    // A library's songs by its number, or shown in the window.
+    ("library", &["open", "#"]),
+    // The playlist in front's items, or a playlist's by its number; an item opened, or a
+    // playlist shown in the window.
+    ("playlist", &["", "go", "open", "#"]),
+    ("media", &["", "show", "next", "previous", "prev", "back"]),
+    ("media-playlist", &["", "play", "stop"]),
+    ("voxlive", &["", "screens", "show", "look", "refresh"]),
+    // A sync makes a new announcements video, and the divider page is kept.
+    ("canva", &["", "status", "pages"]),
+    ("catalog", &["", "status", "languages", "search", "list", "newer"]),
+    ("songbooks", &["*"]),
+    ("songbook", &[""]),
+    ("themes", &["*"]),
+    ("screens", &["*"]),
+    ("timers", &["*"]),
+    ("messages", &["*"]),
+    ("props", &["*"]),
+    ("macros", &["*"]),
+    // How the tracks follow on (shuffle, through, loop, crossfade) is remembered, as continuous
+    // is, and is what plays; tracks are added at the computer, audio playlists made and
+    // deleted with editing allowed.
+    (
+        "audio",
+        &[
+            "",
+            "play",
+            "pause",
+            "stop",
+            "seek",
+            "volume",
+            "mute",
+            "next",
+            "previous",
+            "prev",
+            "back",
+            "shuffle",
+            "through",
+            "loop",
+            "crossfade",
+            "playlists",
+        ],
+    ),
+    // Running the show.
+    ("next", &["*"]),
+    ("previous", &["*"]),
+    ("prev", &["*"]),
+    ("back", &["*"]),
+    ("first", &["*"]),
+    ("last", &["*"]),
+    ("go", &["*"]),
+    ("select", &["*"]),
+    ("clear", &["*"]),
+    ("audience", &["*"]),
+    // Which layout a stage screen shows is what is on the screens; where a layout's objects
+    // sit, and what its picture shows, are kept in the layout.
+    ("stage", &["on", "off", "message", "layouts", "layout", "objects"]),
+    ("identify", &["*"]),
+    ("view", &["*"]),
+    ("message", &["show", "hide"]),
+    ("prop", &["show", "hide"]),
+    ("timer", &["start", "stop", "reset"]),
+    ("macro", &["run"]),
+    ("announce", &["*"]),
+    ("bible", &["REFERENCE", "text", "search", "history"]),
+    ("song", &["info", "arrangements", "text"]),
+    ("job", &["*"]),
+    ("search", &["*"]),
+    ("group", &["*"]),
+    ("hotkey", &["*"]),
+    ("continuous", &["*"]),
+    ("video", &["*"]),
+    ("test", &["*"]),
+    ("bibles", &["*"]),
+    ("settings", &[""]),
+    ("groups", &["*"]),
+    ("displays", &["*"]),
+    ("decklink", &["*"]),
+    ("theme", &["templates"]),
+    // A version switched on or off, now or kept on, is what the screens show; versions are
+    // made, renamed and taken off themes with editing allowed.
+    ("version", &["", "list", "use", "off", "usual", "keep"]),
+    ("menu", &[""]),
+    ("notices", &[""]),
+];
+
+/// The commands open to Control of which no shape is open to Buttons: screens are added, set
+/// and deleted, and undo and redo change songs back and again.
+pub const BUTTONS_CLOSED: &[&str] = &["screen", "undo", "redo"];
+
+/// `bible`'s own sub-commands (`ctl_bible_more`, which a test reads): any other word after
+/// `bible` begins a passage to look up.
+const BIBLE_SUBCOMMANDS: &[&str] =
+    &["text", "search", "rows", "options", "history", "install", "remove", "view", "books", "language"];
+
 /// Why a page in this role may not send this command, in words to show it; `None` when it may.
 pub fn refusal(role: Role, args: &[String]) -> Option<String> {
     let args = as_carried_out(args);
     match role {
         Role::Control => control_refusal(&args),
+        // Never more than Control: its refusal first, then what would keep anything.
+        Role::Buttons => control_refusal(&args).or_else(|| buttons_refusal(&args)),
+    }
+}
+
+/// Of what Control lets by, what a device paired to run the show may not send: `None` when it
+/// may. The refusal names the command by its words, up to the one that makes it keep something.
+fn buttons_refusal(args: &[String]) -> Option<String> {
+    let word = |at: usize| args.get(at).map(|w| w.to_lowercase()).unwrap_or_default();
+    let (first, second) = (word(0), word(1));
+    let refuse = |words: usize| {
+        let command = args.iter().take(words).cloned().collect::<Vec<_>>().join(" ");
+        Some(tf(
+            "remote.refused.buttons",
+            "A device paired to run the show can't use {command}; pair it again with editing allowed.",
+            &[("command", &quoted(&command))],
+        ))
+    };
+    if BUTTONS_CLOSED.contains(&first.as_str()) {
+        return refuse(1);
+    }
+    let Some((_, open)) = BUTTONS_OPEN.iter().find(|(word, _)| *word == first) else { return refuse(1) };
+    let number = !second.is_empty() && second.chars().all(|c| c.is_ascii_digit());
+    let listed = open.iter().any(|allowed| match *allowed {
+        "*" => true,
+        "#" => number,
+        "REFERENCE" => !BIBLE_SUBCOMMANDS.contains(&second.as_str()),
+        word => word == second,
+    });
+    if !listed {
+        return refuse(2);
+    }
+    match (first.as_str(), second.as_str()) {
+        // `--add [to PLAYLIST]` keeps the passage in a playlist: of the options, only `--show`.
+        ("bible", _) => {
+            args.iter().skip(1).position(|w| w.starts_with("--") && w != "--show").and_then(|at| refuse(at + 2))
+        }
+        // `message show --text WORDS` keeps the words, as the message "Quick message".
+        ("message", "show") => args.iter().skip(2).position(|w| w.starts_with("--")).and_then(|at| refuse(at + 3)),
+        // `song info SONG key=value…` sets the song's details; the song alone reads them.
+        ("song", "info") if args.len() > 3 => refuse(4),
+        // `voxlive look N setting=value…` saves the settings to VoxLive; the screen alone reads them.
+        ("voxlive", "look") => args.iter().skip(2).position(|w| w.contains('=')).and_then(|at| refuse(at + 3)),
+        _ => None,
     }
 }
 
@@ -479,140 +653,146 @@ mod tests {
         }
     }
 
+    /// Lines a Control page may send (`running_the_show_is_open`).
+    const RUNNING_THE_SHOW: &[&str] = &[
+        "status",
+        "next",
+        "next --aim 3 --rev 00ff",
+        "go --aim 2 4",
+        "go Amazing 3",
+        "clear all",
+        "playlist go 2 1",
+        "playlist add Amazing",
+        "timer start Walk",
+        "message show Welcome",
+        "slides item 2",
+        "songs",
+        "song new Title",
+        "song text Amazing",
+        "prop new Banner",
+        "bible install ASV",
+        "bible John 3:16 --show",
+        "media-playlist follow Loop off",
+        "slide web Amazing 2 off",
+        "screen add audience Front on display Projector",
+        "screen set Front output=window",
+        "song reload Amazing",
+        "settings set continuous=on",
+        "settings set end_mark=on",
+        "media next",
+        "voxlive show 1",
+        "notices",
+        "notices seen",
+        "notices clear",
+        "notices answer 3 outside:reload",
+        "menu",
+        "voxlive",
+        "canva sync",
+        "catalog",
+        "catalog search grace",
+        "catalog list ru 0 20",
+        "catalog add ru:song~1a2b3c4d --second en",
+        "catalog newer",
+        "catalog use-newer Amazing",
+        "catalog keep-mine Amazing",
+        "songbooks",
+        "songbook",
+        "undo",
+        "audio loop on",
+        "audio seek 1:23",
+        "audio seek -15",
+        "audio",
+    ];
+
+    /// Lines a Control page may not send (`files_keys_the_menu_and_waits_are_closed`).
+    const FILES_KEYS_THE_MENU_AND_WAITS: &[&str] = &[
+        "song import /etc/hosts",
+        "song --library Hymns import /etc/hosts",
+        "song --library Hymns --library none export Amazing --to /tmp/x.sppack",
+        "song new Title --library Hymns /etc/hosts",
+        "SONG IMPORT /etc/hosts",
+        "song export Amazing --to /tmp/x.sppack",
+        "song new Title /etc/hosts",
+        "song new Two words",
+        "song text Amazing /etc/hosts",
+        "prop new Banner /tmp/x.png",
+        "media add /tmp/x.png",
+        "media samples",
+        "audio add /tmp/x.mp3",
+        "media-playlist follow Loop /Users",
+        "bible install /tmp/bible.xml",
+        "bible install ASV --name x",
+        "voxlive connect KEY",
+        "voxlive disconnect --yes",
+        "canva connect ID SECRET",
+        "canva import",
+        "canva disconnect --yes",
+        "catalog download ru",
+        "catalog check",
+        "catalog remove ru --yes",
+        "catalog sizes --ask",
+        "catalog frobnicate",
+        "songbook install pv3300",
+        "SONGBOOK INSTALL pv3300",
+        "songbook remove pv3300 --yes",
+        "songbook frobnicate",
+        "menu Quit",
+        "menu Check for Updates…",
+        "update",
+        "update check",
+        "UPDATE CHECK",
+        "status --wait 5",
+        "slide web Amazing 2 http://127.0.0.1:8080",
+        "slide web Amazing 2 file:///etc/hosts",
+        "slide web Amazing 2 https://example.org",
+        "slide web Amazing 2 example.org",
+        "screen add audience Stream on ndi Church",
+        "screen set Front output=ndi:Church",
+        "screen set Front OUTPUT=NDI:Church",
+        "song reload",
+        "song reload --now",
+        "song reload all",
+        "song reload ALL",
+        "song reload --now all",
+        "canva presentation https://www.canva.com/design/DAFxxxx/edit",
+        "voxlive key",
+        "song frobnicate x",
+        "media import x",
+        "settings reset",
+        "settings set language=es",
+        "notices answer 3 mirror:allow",
+        "notices answer 3 MIRROR:deny",
+        "notices answer 3 reports:keep",
+        "notices answer 3 Reports:off",
+        "reports",
+        "reports off",
+        "reports show",
+        "settings set continuous=on LANGUAGE=en",
+        "notices forget 3",
+        "remote off",
+        "remote password",
+        "install-cli",
+        "library tidy",
+        "library tidy --apply",
+        "LIBRARY Tidy --apply --keep-numbers",
+        "library tidy --titles-from /Users",
+        "mcp connect desktop",
+        "mcp disconnect code",
+        "mcp connect chatgpt --replace",
+        "mcp status",
+        "",
+    ];
+
     #[test]
     fn running_the_show_is_open() {
-        for line in [
-            "status",
-            "next",
-            "next --aim 3 --rev 00ff",
-            "go --aim 2 4",
-            "go Amazing 3",
-            "clear all",
-            "playlist go 2 1",
-            "playlist add Amazing",
-            "timer start Walk",
-            "message show Welcome",
-            "slides item 2",
-            "songs",
-            "song new Title",
-            "song text Amazing",
-            "prop new Banner",
-            "bible install ASV",
-            "bible John 3:16 --show",
-            "media-playlist follow Loop off",
-            "slide web Amazing 2 off",
-            "screen add audience Front on display Projector",
-            "screen set Front output=window",
-            "song reload Amazing",
-            "settings set continuous=on",
-            "settings set end_mark=on",
-            "media next",
-            "voxlive show 1",
-            "notices",
-            "notices seen",
-            "notices clear",
-            "notices answer 3 outside:reload",
-            "menu",
-            "voxlive",
-            "canva sync",
-            "catalog",
-            "catalog search grace",
-            "catalog list ru 0 20",
-            "catalog add ru:song~1a2b3c4d --second en",
-            "catalog newer",
-            "catalog use-newer Amazing",
-            "catalog keep-mine Amazing",
-            "songbooks",
-            "songbook",
-            "undo",
-            "audio loop on",
-            "audio seek 1:23",
-            "audio seek -15",
-            "audio",
-        ] {
+        for line in RUNNING_THE_SHOW {
             assert!(!refused(line), "{line} should be open");
         }
     }
 
     #[test]
     fn files_keys_the_menu_and_waits_are_closed() {
-        for line in [
-            "song import /etc/hosts",
-            "song --library Hymns import /etc/hosts",
-            "song --library Hymns --library none export Amazing --to /tmp/x.sppack",
-            "song new Title --library Hymns /etc/hosts",
-            "SONG IMPORT /etc/hosts",
-            "song export Amazing --to /tmp/x.sppack",
-            "song new Title /etc/hosts",
-            "song new Two words",
-            "song text Amazing /etc/hosts",
-            "prop new Banner /tmp/x.png",
-            "media add /tmp/x.png",
-            "media samples",
-            "audio add /tmp/x.mp3",
-            "media-playlist follow Loop /Users",
-            "bible install /tmp/bible.xml",
-            "bible install ASV --name x",
-            "voxlive connect KEY",
-            "voxlive disconnect --yes",
-            "canva connect ID SECRET",
-            "canva import",
-            "canva disconnect --yes",
-            "catalog download ru",
-            "catalog check",
-            "catalog remove ru --yes",
-            "catalog sizes --ask",
-            "catalog frobnicate",
-            "songbook install pv3300",
-            "SONGBOOK INSTALL pv3300",
-            "songbook remove pv3300 --yes",
-            "songbook frobnicate",
-            "menu Quit",
-            "menu Check for Updates…",
-            "update",
-            "update check",
-            "UPDATE CHECK",
-            "status --wait 5",
-            "slide web Amazing 2 http://127.0.0.1:8080",
-            "slide web Amazing 2 file:///etc/hosts",
-            "slide web Amazing 2 https://example.org",
-            "slide web Amazing 2 example.org",
-            "screen add audience Stream on ndi Church",
-            "screen set Front output=ndi:Church",
-            "screen set Front OUTPUT=NDI:Church",
-            "song reload",
-            "song reload --now",
-            "song reload all",
-            "song reload ALL",
-            "song reload --now all",
-            "canva presentation https://www.canva.com/design/DAFxxxx/edit",
-            "voxlive key",
-            "song frobnicate x",
-            "media import x",
-            "settings reset",
-            "settings set language=es",
-            "notices answer 3 mirror:allow",
-            "notices answer 3 MIRROR:deny",
-            "notices answer 3 reports:keep",
-            "notices answer 3 Reports:off",
-            "reports",
-            "reports off",
-            "reports show",
-            "settings set continuous=on LANGUAGE=en",
-            "notices forget 3",
-            "remote off",
-            "remote password",
-            "install-cli",
-            "library tidy",
-            "library tidy --apply",
-            "LIBRARY Tidy --apply --keep-numbers",
-            "library tidy --titles-from /Users",
-            "mcp connect desktop",
-            "mcp disconnect code",
-            "mcp connect chatgpt --replace",
-            "mcp status",
-            "",
-        ] {
+        for line in FILES_KEYS_THE_MENU_AND_WAITS {
             assert!(refused(line), "{line} should be refused");
         }
     }
@@ -806,6 +986,262 @@ mod tests {
                 (with_language(Language::English, || what.words()), with_language(Language::Spanish, || what.words()));
             assert_ne!(english, spanish, "{what:?}");
             assert!(spanish.ends_with("no desde la página remota."), "{what:?}: {spanish}");
+        }
+    }
+
+    fn buttons(line: &str) -> Option<String> {
+        refusal(Role::Buttons, &words(line))
+    }
+
+    /// What a device paired to run the show sends to run it, and to see what is going on.
+    const BUTTONS_RUN: &[&str] = &[
+        "next",
+        "previous --aim 3 --rev r",
+        "go \"River Song\" 2",
+        "playlist go 3 2",
+        "playlist open 1",
+        "group chorus",
+        "clear all",
+        "clear media",
+        "bible John 3:16 --show",
+        "media show 2",
+        "media next",
+        "video pause",
+        "video seek 10",
+        "audio play",
+        "audio volume 50",
+        "message show Parking",
+        "message hide",
+        "prop show Logo",
+        "prop hide Logo",
+        "timer start Sermon",
+        "timer reset Sermon",
+        "macro run Opening",
+        "audience off",
+        "stage on",
+        "stage message hello",
+        "test bars",
+        "continuous on",
+        "announce stop",
+        // `version Offering` is no command (the handler answers with its usage): a version is
+        // switched on with `version use`, and off again.
+        "version use Offering",
+        "version off",
+        "media-playlist play Walk-in",
+        "status",
+        "songs",
+        "slides item 3",
+        "playlist 2",
+        "macros",
+        "timers",
+        // The shapes this policy tells apart by their words.
+        "playlist",
+        "slide item 2 1",
+        "slide 3 1",
+        "library 2",
+        "library open all",
+        "bible John 3:16",
+        "bible text John 3:16",
+        "bible search grace",
+        "bible history",
+        "song info Amazing",
+        "song text Amazing",
+        "song arrangements Amazing",
+        "voxlive look 1",
+        "voxlive show 1",
+        "audio shuffle on",
+        "audio crossfade 4",
+        "stage layouts",
+        "stage layout Stage Lyrics",
+        "stage objects Lyrics",
+        "select Amazing",
+        "view bible",
+        "version keep on",
+        "theme templates Main",
+        "catalog search grace",
+        "canva",
+        "settings",
+        "notices",
+        "menu",
+    ];
+
+    /// What only a device paired with editing allowed sends: each makes, deletes, renames,
+    /// moves, edits or sets something kept.
+    const BUTTONS_KEEP: &[&str] = &[
+        "song delete X --yes",
+        "song new X",
+        "song rename X Y",
+        "slide style X 1 1 weight=bold",
+        "playlist add X",
+        "playlist remove 2",
+        "playlist new Y",
+        "playlist delete Y --yes",
+        "macro new M",
+        "macro add M clear all",
+        "macro delete M",
+        "message new N",
+        "message set N text=hi",
+        "prop new P",
+        "timer new T countdown 5",
+        "timer delete T",
+        "theme new Christmas",
+        "screen set S output=window",
+        "settings set continuous=on",
+        "media delete 2 --yes",
+        "media set 2 loop=on",
+        "bible rows KJV",
+        "bible options verses=off",
+        "stage frame L 1 x=1",
+        "stage picture L off",
+        "undo",
+        "redo",
+        "notices clear",
+        // The shapes this policy tells apart by their words.
+        "SONG DELETE X --yes",
+        "song --library Hymns delete X --yes",
+        "bible John 3:16 --add",
+        "bible John 3:16 --show --add to Sunday",
+        "bible John 3:16 --ADD",
+        "bible view slides",
+        "bible language en",
+        "message show --text Parking is full",
+        "song info Amazing artist=Someone",
+        "voxlive look 1 size=40",
+        "canva sync",
+        "canva divider 3",
+        "notices seen",
+        "notices answer 3 outside:reload",
+        "song reload Amazing",
+        "song keep Amazing",
+        "song arrangement Amazing use Chorus",
+        "library new Hymns",
+        "library add Amazing to Hymns",
+        "slide text Amazing 1 Hello",
+        "slide delete Amazing 1",
+        "playlist item 1 show-with Offering",
+        "playlist move 1 to 2",
+        "catalog add ru:song~1a2b",
+        "catalog use-newer Amazing",
+        "audio playlist new Walk-in",
+        "media-playlist new Loop",
+        "theme main Christmas",
+        "version add Offering to Main",
+        "macro startup Opening on",
+    ];
+
+    #[test]
+    fn buttons_run_the_show() {
+        for line in BUTTONS_RUN {
+            assert_eq!(buttons(line), None, "{line} should be open to Buttons");
+        }
+    }
+
+    #[test]
+    fn buttons_never_make_change_or_delete_what_is_kept() {
+        use crate::i18n::{Language, english_of, with_language};
+        for line in BUTTONS_KEEP {
+            assert_eq!(refusal(Role::Control, &words(line)), None, "{line} should be open to Control");
+            let refused = with_language(Language::English, || buttons(line)).unwrap_or_default();
+            assert!(
+                refused.starts_with("A device paired to run the show can't use \u{201c}")
+                    && refused.ends_with("\u{201d}; pair it again with editing allowed."),
+                "{line}: {refused:?}"
+            );
+        }
+        let english = |line| with_language(Language::English, || buttons(line));
+        assert_eq!(
+            english("undo").as_deref(),
+            Some("A device paired to run the show can't use \u{201c}undo\u{201d}; pair it again with editing allowed.")
+        );
+        assert_eq!(
+            english("song delete X --yes").as_deref(),
+            Some(
+                "A device paired to run the show can't use \u{201c}song delete\u{201d}; pair it again with editing allowed."
+            )
+        );
+        assert_eq!(
+            english("bible John 3:16 --add to Sunday").as_deref(),
+            Some(
+                "A device paired to run the show can't use \u{201c}bible John 3:16 --add\u{201d}; pair it again with \
+                 editing allowed."
+            )
+        );
+        // Said in the window's language, and given back in English for the log.
+        let spanish = with_language(Language::Spanish, || buttons("undo")).unwrap();
+        assert_ne!(spanish, english("undo").unwrap());
+        assert_eq!(english_of(&spanish), english("undo").unwrap());
+    }
+
+    /// A name typed after `playlist`, `slide` or `library` could be one of the words that make,
+    /// change or delete one, so Buttons gives them by number.
+    #[test]
+    fn buttons_give_a_playlist_a_slide_or_a_library_by_number() {
+        for line in ["playlist Sunday", "slide Amazing 1", "library Hymns", "playlist 2a", "version Offering"] {
+            assert_eq!(refusal(Role::Control, &words(line)), None, "{line} should be open to Control");
+            assert!(buttons(line).is_some(), "{line} should be refused to Buttons");
+        }
+    }
+
+    #[test]
+    fn buttons_is_never_more_than_control() {
+        let lists = [RUNNING_THE_SHOW, FILES_KEYS_THE_MENU_AND_WAITS, BUTTONS_RUN, BUTTONS_KEEP];
+        let mut seen = 0;
+        for line in lists.into_iter().flatten() {
+            if let Some(control) = refusal(Role::Control, &words(line)) {
+                assert_eq!(buttons(line), Some(control), "{line} is refused to Control, so to Buttons");
+                seen += 1;
+            }
+        }
+        assert!(seen > 70, "only {seen} lines refused to Control");
+    }
+
+    /// Every command open to Control is open or closed to Buttons, as every command the app knows
+    /// is to Control, so a new one is looked at for Buttons too.
+    #[test]
+    fn every_open_command_is_open_or_closed_to_buttons() {
+        for word in OPEN {
+            let open = BUTTONS_OPEN.iter().any(|(have, _)| have == word);
+            let closed = BUTTONS_CLOSED.contains(word);
+            assert!(open || closed, "{word} is neither open nor closed to Buttons");
+            assert!(!(open && closed), "{word} is both open and closed to Buttons");
+        }
+        for (word, _) in BUTTONS_OPEN {
+            assert!(OPEN.contains(word), "{word} is open to Buttons but not to Control");
+        }
+        for word in BUTTONS_CLOSED {
+            assert!(OPEN.contains(word), "{word} is closed to Buttons but isn't open to Control");
+        }
+    }
+
+    /// `bible`'s own words are read from its handler: a word after `bible` that isn't one of
+    /// them is a passage to look up, open to Buttons, so a new one is looked at before then.
+    #[test]
+    fn bibles_own_words_are_the_ones_the_policy_knows() {
+        let source = include_str!("../theme_cli.rs");
+        let from = source.find("fn ctl_bible_more(").expect("ctl_bible_more");
+        let to = from + source[from..].find("_ => return None").expect("the end of its match");
+        let mut known: Vec<&str> = Vec::new();
+        for line in source[from..to].lines() {
+            let line = line.trim_start();
+            if !line.starts_with('"') {
+                continue;
+            }
+            let arm = line.split("=>").next().unwrap_or("");
+            known.extend(arm.split('|').map(|part| part.trim().trim_matches('"')));
+        }
+        known.sort_unstable();
+        let mut listed = BIBLE_SUBCOMMANDS.to_vec();
+        listed.sort_unstable();
+        assert_eq!(known, listed);
+    }
+
+    #[test]
+    fn a_role_is_kept_by_its_word() {
+        assert_eq!(Role::default(), Role::Control);
+        for (role, word) in [(Role::Control, "control"), (Role::Buttons, "buttons")] {
+            assert_eq!(role.word(), word);
+            assert_eq!(serde_json::to_string(&role).unwrap(), format!("\"{word}\""));
+            assert_eq!(serde_json::from_str::<Role>(&format!("\"{word}\"")).unwrap(), role);
         }
     }
 }
