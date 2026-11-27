@@ -80,11 +80,11 @@
     - `playlist add X`, `playlist remove 2`, `playlist new Y`, `playlist delete Y --yes`;
     - `macro new M`, `macro add M clear all`, `macro delete M`;
     - `message new N`, `message set N text=hi`, `prop new P`, `timer new T countdown 5`, `timer delete T`;
-    - `theme …`;
+    - `theme new Christmas`;
     - `screen set S output=window`, `settings set continuous=on`;
     - `media delete 2 --yes`, `media set 2 loop=on`;
     - `bible rows KJV`, `bible options verses=off`;
-    - `stage frame L 1 x=1`, `stage objects L`;
+    - `stage frame L 1 x=1`, `stage picture L off`;
     - `undo`, `redo`, `notices clear`.
 
     Each refusal's text is `"A device paired to run the show can't use {command}; pair it again with editing allowed."` (key `remote.refused.buttons`).
