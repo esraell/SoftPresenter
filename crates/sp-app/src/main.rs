@@ -11298,7 +11298,8 @@ impl App {
                     // About with the Report a Problem or Ask for Something window open over it, at
                     // its first kind (report) or in a state with made-up words and a made-up
                     // computer: -idea, -integration, -see, -bare, -filled, -sending, -sent,
-                    // -failed or -refused (`ReportRequest::demo`).
+                    // -failed or -refused; or -live, opened as a click opens it, See What's Sent
+                    // showing what this computer really gives (`ReportRequest::demo`).
                     name if name == "report" || name.starts_with("report-") => {
                         state.preferences_pane = home::Pane::About;
                         let demo = name.strip_prefix("report").unwrap_or("").trim_start_matches('-');

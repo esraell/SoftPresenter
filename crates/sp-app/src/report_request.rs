@@ -426,8 +426,10 @@ fn compressed(json: &[u8]) -> Option<Vec<u8>> {
 impl ReportRequest {
     /// Shows the window as it was left (or with the answer that came while it was shut). `kind`
     /// chooses a kind (the Integrations card: Connect an App or Device); without one it opens
-    /// at Something Isn't Working unless words are typed under another. A new gathering of what
-    /// goes with it begins at once (the window wants what it knows of the computer).
+    /// at Something Isn't Working unless words are typed under another. A window that was shut
+    /// begins a new gathering of what goes with it (it wants what the window knows of the
+    /// computer); one already shown keeps its own, so Send still sends what See What's Sent
+    /// showed, and so does a request on its way.
     pub fn open(&mut self, kind: Option<Kind>) {
         self.poll();
         if self.phase == Phase::Sent {
@@ -440,10 +442,10 @@ impl ReportRequest {
             }
             None => {}
         }
+        let was_shown = self.shown;
         self.shown = true;
         self.focus = matches!(self.phase, Phase::Form | Phase::Failed(_));
-        // A request on its way keeps the gathering it is sending.
-        if self.waiting.is_none() {
+        if self.waiting.is_none() && !was_shown {
             self.seen_wanted = true;
             self.gathering = None;
         }
@@ -605,8 +607,16 @@ impl ReportRequest {
     /// Testing aid: `SOFTPRESENTER_CAPTURE_PREFERENCES=report` (`-idea`, `-integration`, `-see`,
     /// `-bare`, `-filled`, `-sending`, `-sent`, `-failed`, `-refused`) opens the window in that
     /// state with made-up words and a made-up computer, to see it in a picture. Nothing is sent
-    /// and nothing of this computer's is read.
+    /// and nothing of this computer's is read. `-live` opens it the way a click does instead, with
+    /// See What's Sent showing what the event loop and the gathering thread find of this computer
+    /// and this copy's log (a capture run still sends nothing).
     pub fn demo(&mut self, state: &str) {
+        if state == "live" {
+            *self = ReportRequest::default();
+            self.open(None);
+            self.seeing = true;
+            return;
+        }
         *self = ReportRequest::default();
         self.target = Some(None);
         self.shown = true;
@@ -648,11 +658,10 @@ impl crate::App {
         if !self.running.as_ref().is_some_and(|running| running.home_state.report_request.wants_seen()) {
             return;
         }
-        let seen = Seen {
-            facts: self.reports_facts(),
-            gpu: crate::reports::gpu_facts(),
-            uptime_s: crate::applog::since_start().as_secs(),
-        };
+        // The graphics, from the reporter's state without waiting for its lock: when its thread
+        // holds it this moment, the next turn of the loop asks again.
+        let Some(gpu) = crate::reports::gpu_facts() else { return };
+        let seen = Seen { facts: self.reports_facts(), gpu, uptime_s: crate::applog::since_start().as_secs() };
         // The window looks for the gathering itself while it waits (`window`).
         if let Some(running) = self.running.as_mut() {
             running.home_state.report_request.give_seen(seen);

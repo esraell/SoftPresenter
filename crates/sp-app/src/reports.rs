@@ -253,10 +253,13 @@ pub fn gpu_chosen(chosen: &sp_render::wgpu::AdapterInfo) {
     }
 }
 
-/// The graphics the app chose, once it has, for Report a Problem's details; nothing before, or
-/// where the reporter wasn't started.
-pub fn gpu_facts() -> Option<GpuFacts> {
-    SHARED.get().and_then(|shared| lock(shared).gpu.clone())
+/// The graphics the app chose, for Report a Problem's details, asked from the window's thread:
+/// `Some(None)` before it has chosen, or where the reporter wasn't started; `None` while the
+/// reporter's thread holds the lock this moment, so the caller asks again at its next turn rather
+/// than wait (as `set_facts` never waits).
+pub fn gpu_facts() -> Option<Option<GpuFacts>> {
+    let Some(shared) = SHARED.get() else { return Some(None) };
+    shared.state.try_lock().ok().map(|state| state.gpu.clone())
 }
 
 /// The window's latest facts. Never waits: if the reporter holds the lock this time, the next

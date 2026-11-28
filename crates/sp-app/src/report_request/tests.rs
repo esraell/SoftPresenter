@@ -137,6 +137,23 @@ fn the_form_has_its_kinds_fields_tick_and_keys() {
 }
 
 #[test]
+fn opened_again_while_shown_it_keeps_the_gathering_see_whats_sent_showed() {
+    let mut ask = ready(taken);
+    opened(&mut ask, None);
+    let shown = ask.gathering.clone();
+    ask.toggle_seeing();
+    // The Integrations card, or About's row, while the window is up: the same gathering.
+    ask.open(Some(Kind::Integration));
+    assert!(!ask.wants_seen(), "no new gathering");
+    assert!(Arc::ptr_eq(shown.as_ref().unwrap(), ask.gathering.as_ref().unwrap()));
+    assert_eq!(ask.kind, Kind::Integration);
+    // Shut and opened again: a new one.
+    ask.close();
+    ask.open(None);
+    assert!(ask.wants_seen() && ask.gathering.is_none());
+}
+
+#[test]
 fn it_opens_at_the_kind_it_is_asked_for_and_keeps_what_is_typed() {
     let mut ask = ready(taken);
     // From Settings, with nothing typed: Something Isn't Working.
@@ -789,4 +806,169 @@ fn the_demo_draws_every_state_with_made_up_words() {
             assert!(has(&words, wanted), "{state}: {wanted}: {words:?}");
         }
     });
+}
+
+/// A window drawn frame after frame in one context, as Settings draws it, with clicks on what it
+/// shows by its words.
+struct Pointer {
+    ctx: egui::Context,
+    screen: Rect,
+}
+
+impl Pointer {
+    fn new() -> Pointer {
+        Pointer {
+            ctx: crate::studio::tests::styled(),
+            screen: Rect::from_min_size(pos2(0.0, 0.0), vec2(1100.0, 700.0)),
+        }
+    }
+
+    fn frame(&self, ask: &mut ReportRequest, events: Vec<egui::Event>) -> egui::FullOutput {
+        let raw = egui::RawInput { screen_rect: Some(self.screen), events, ..Default::default() };
+        let mut output = self.ctx.run_ui(raw, |ui| window(ui.ctx(), ask));
+        output.textures_delta.clear();
+        output
+    }
+
+    /// Moves the pointer onto the words, then presses and lets go there. False when no such words
+    /// are drawn.
+    fn click(&self, ask: &mut ReportRequest, words: &str) -> bool {
+        self.frame(ask, Vec::new());
+        let Some(at) = crate::studio::tests::place_of(&self.frame(ask, Vec::new()), words) else { return false };
+        self.frame(ask, vec![egui::Event::PointerMoved(at)]);
+        let press = |pressed| egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        self.frame(ask, vec![press(true), press(false)]);
+        true
+    }
+}
+
+#[test]
+fn clicks_on_a_kind_the_tick_see_whats_sent_and_send_do_what_they_say() {
+    english(|| {
+        let pointer = Pointer::new();
+        let mut ask = ready(recording);
+        opened(&mut ask, None);
+        ask.name = "Clicked through".to_owned();
+        ask.what = "Every control, with the pointer".to_owned();
+        assert!(pointer.click(&mut ask, "An Idea"));
+        assert_eq!(ask.kind, Kind::Idea);
+        assert!(pointer.click(&mut ask, "Connect an App or Device"));
+        assert_eq!(ask.kind, Kind::Integration);
+        assert!(pointer.click(&mut ask, "Something Isn\u{2019}t Working"));
+        assert_eq!(ask.kind, Kind::Problem);
+        let tick = "Include this computer\u{2019}s details and its recent log";
+        assert!(pointer.click(&mut ask, tick));
+        assert!(!ask.include, "a click on its words unticks it");
+        assert!(pointer.click(&mut ask, "See What\u{2019}s Sent"));
+        assert!(!ask.seeing, "greyed while unticked");
+        assert!(pointer.click(&mut ask, tick));
+        assert!(ask.include, "and ticks it again");
+        assert!(pointer.click(&mut ask, "See What\u{2019}s Sent"));
+        assert!(ask.seeing);
+        assert!(pointer.click(&mut ask, "Back to the Form"));
+        assert!(!ask.seeing);
+        assert_eq!(ask.name, "Clicked through", "nothing typed was lost");
+        assert!(pointer.click(&mut ask, "Send"));
+        settle(&mut ask);
+        assert_eq!(ask.phase, Phase::Sent);
+        let sent = RECORDED.lock().unwrap().iter().map(|gzip| gunzip(gzip)).find(|json| {
+            serde_json::from_slice::<serde_json::Value>(json).is_ok_and(|value| value["name"] == "Clicked through")
+        });
+        let value: serde_json::Value = serde_json::from_slice(&sent.expect("sent")).unwrap();
+        assert_eq!(value["kind"], "problem");
+        assert!(value.get("details").is_some() && value.get("log").is_some(), "{value}");
+        assert!(pointer.click(&mut ask, "Done"));
+        assert!(!ask.shown);
+    });
+}
+
+/// The whole way, as a person's copy goes: the window opened, what the window knows handed over,
+/// the gathering on its own thread from a log folder of its own and this computer's own facts,
+/// the controls clicked, and Send to a reports Worker on this computer. Run by hand, with the
+/// Worker started (`node test/smoke.mjs --keep` in the reports Worker's folder):
+/// `SOFTPRESENTER_REQUEST_LIVE=http://127.0.0.1:8797 cargo test -p sp-app live_ -- --ignored --nocapture`
+#[test]
+#[ignore = "needs a reports Worker on this computer (wrangler dev)"]
+fn live_the_window_gathers_is_clicked_through_and_sends_to_a_local_worker() {
+    let address =
+        std::env::var("SOFTPRESENTER_REQUEST_LIVE").expect("SOFTPRESENTER_REQUEST_LIVE=http://127.0.0.1:<port>");
+    assert!(crate::reports::is_local_test_address(&address), "a server on this computer only: {address}");
+    let dir = std::env::temp_dir().join(format!("sp-report-request-live-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let line =
+        |seconds: &str, area: &str, words: &str| format!("2026-11-28 21:04:11.512 +{seconds}s [{area}] {words}\n");
+    let log = [
+        line("1.0", "start", "SoftPresenter 0.9.0 on macos aarch64"),
+        line(
+            "2.5",
+            "output",
+            "A Dissolve fade of 0.5 s drew 30 pictures (63 a second), from textures of the two slides",
+        ),
+        line("3.0", "slides", "slide 2 of Morning light we sing your name"),
+        line(
+            "4.0",
+            "video",
+            "Smith funeral .mp4 at 29.97 fps, in the 60 s it played: 1798 pictures expected, 1798 shown",
+        ),
+        line("5.0", "output", "The screens' thread was held 87.0 ms from 21:04:11.512."),
+        line("6.0", "video", "stopped"),
+    ]
+    .concat();
+    std::fs::write(dir.join("SoftPresenter.log"), log).unwrap();
+    english(|| {
+        let mut ask = ReportRequest {
+            target: Some(Some(Target { url: format!("{address}/v1/request"), local: true })),
+            log_folder: Some(Some(dir.clone())),
+            ..ReportRequest::default()
+        };
+        ask.open(None);
+        assert!(ask.wants_seen());
+        ask.give_seen(Seen {
+            facts: crate::reports::facts::Facts { language: "en", ..Default::default() },
+            gpu: None,
+            uptime_s: 42,
+        });
+        let mut text = None;
+        for _ in 0..600 {
+            text = ask.sent_text();
+            if text.is_some() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let text = text.expect("gathered within 30 s");
+        println!("--- See What's Sent ---\n{text}\n---");
+        assert!(text.contains("+2.5s [output] A Dissolve fade") && text.contains("+6.0s [video] stopped"), "{text}");
+        for never in ["Morning light", "Smith funeral", "21:04:11", "[start]"] {
+            assert!(!text.contains(never), "{never}: {text}");
+        }
+        let pointer = Pointer::new();
+        ask.name = "Live run".to_owned();
+        ask.what = "The window, gathered and clicked through, sent to a local Worker".to_owned();
+        assert!(pointer.click(&mut ask, "An Idea"));
+        assert!(pointer.click(&mut ask, "Something Isn\u{2019}t Working"));
+        assert!(pointer.click(&mut ask, "See What\u{2019}s Sent"));
+        assert!(pointer.click(&mut ask, "Back to the Form"));
+        let json = ask.sent_json();
+        println!("--- JSON ---\n{}\n---", String::from_utf8_lossy(&json));
+        assert!(pointer.click(&mut ask, "Send"));
+        settle_for(&mut ask, Duration::from_secs(30));
+        assert_eq!(ask.phase, Phase::Sent, "the Worker took it");
+    });
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// As `settle`, waiting at most `most` (a real server takes longer than the stand-ins).
+fn settle_for(ask: &mut ReportRequest, most: Duration) {
+    let began = std::time::Instant::now();
+    while ask.waiting.is_some() && began.elapsed() < most {
+        ask.poll();
+        std::thread::sleep(Duration::from_millis(20));
+    }
 }
