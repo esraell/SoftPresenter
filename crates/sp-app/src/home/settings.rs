@@ -145,6 +145,10 @@ struct Readout {
     words: String,
     /// The same, shorter, for a row whose name leaves too little room.
     short: String,
+    /// The shortest, for a row whose name leaves room for neither: the number alone for a count
+    /// ("1", "1/2"), On for what the AI assistants may do, else the short form. A row always says
+    /// how its page stands.
+    least: String,
     /// Something is on: the row's light is lit.
     lit: bool,
 }
@@ -152,7 +156,7 @@ struct Readout {
 impl Readout {
     fn of(words: impl Into<String>, lit: bool) -> Readout {
         let words = words.into();
-        Readout { short: words.clone(), words, lit }
+        Readout { short: words.clone(), least: words.clone(), words, lit }
     }
 }
 
@@ -167,6 +171,7 @@ fn readout(pane: Pane, state: &HomeState, show: &Show) -> Option<Readout> {
             Some(Readout {
                 words: tf("settings.state.screens", "{on} of {all} on", &counts),
                 short: tf("settings.state.screens.short", "{on}/{all} on", &counts),
+                least: format!("{}/{}", counts[0].1, counts[1].1),
                 lit: on > 0,
             })
         }
@@ -185,6 +190,7 @@ fn readout(pane: Pane, state: &HomeState, show: &Show) -> Option<Readout> {
             Some(Readout {
                 words: tn("settings.state.connected", n, "{n} connected", "{n} connected", &[]),
                 short: tn("settings.state.connected.short", n, "{n} on", "{n} on", &[]),
+                least: crate::i18n::count(n),
                 lit: n > 0,
             })
         }
@@ -195,9 +201,11 @@ fn readout(pane: Pane, state: &HomeState, show: &Show) -> Option<Readout> {
                 (true, false) => tk("settings.state.ai.prepare", "Can prepare"),
                 (true, true) => tk("settings.state.ai.run", "Runs screens"),
             };
+            // Its shortest is On: the light says as much, and the hover the whole.
             Some(Readout {
                 words: t(key, english).to_owned(),
                 short: crate::i18n::ts(key, english).to_owned(),
+                least: t("settings.on", "On").to_owned(),
                 lit: true,
             })
         }
@@ -206,6 +214,7 @@ fn readout(pane: Pane, state: &HomeState, show: &Show) -> Option<Readout> {
             Some(Readout {
                 words: tn("settings.state.people", n, "{n} person", "{n} people", &[]),
                 short: tn("settings.state.people.short", n, "{n} on", "{n} on", &[]),
+                least: crate::i18n::count(n),
                 lit: true,
             })
         }
@@ -356,45 +365,63 @@ fn pane_list(ui: &mut egui::Ui, state: &mut HomeState, show: &Show) {
     });
 }
 
+/// The faces a row's name and its state are written in: the chosen row's heavier.
+fn row_faces(chosen: bool) -> (FontId, FontId) {
+    if chosen { (semibold(13.5), fixed_semibold(11.0)) } else { (FontId::proportional(13.5), fixed(11.0)) }
+}
+
+/// The room a row `wide` across leaves its state beside its name: what the name (from 34 in),
+/// the gap after it, the light when it is lit and the 10 at the row's end leave.
+fn state_room(ui: &egui::Ui, pane: Pane, chosen: bool, lit: bool, wide: f32) -> f32 {
+    let name_wide = ui.painter().layout_no_wrap(pane.name().to_owned(), row_faces(chosen).0, TEXT).size().x;
+    wide - 34.0 - 10.0 - name_wide - 8.0 - if lit { 15.0 } else { 0.0 }
+}
+
+/// How wide a row's state is written, in its capitals.
+fn state_wide(ui: &egui::Ui, words: &str, chosen: bool) -> f32 {
+    spaced(ui, &words.to_uppercase(), row_faces(chosen).1, TEXT_FAINT, 0.44).size().x
+}
+
 /// One row of the list: its icon, its name, and how its page stands (a light when something is
 /// on, and a word or two in the fixed-width face). True when clicked.
 fn list_row(ui: &mut egui::Ui, row: Rect, pane: Pane, state: &HomeState, show: &Show) -> bool {
     let chosen = state.preferences_pane == pane;
+    let ink = if chosen { TEXT } else { TEXT_DIM };
+    let name_at = row.min.x + 34.0;
+    let (font, caps) = row_faces(chosen);
+    let mut right = row.max.x - 10.0;
+    // The readout has the room the name leaves it: its usual words, else its short form, else
+    // its shortest (a count's number alone), which it shows even where that doesn't fit, so a
+    // row never hides how its page stands; its hover then says the usual words.
+    let said = readout(pane, state, show).map(|Readout { words, short, least, lit }| {
+        let room = state_room(ui, pane, chosen, lit, row.width());
+        let fits = |words: &str| state_wide(ui, words, chosen) <= room;
+        let shown = [&words, &short].into_iter().find(|form| fits(form)).unwrap_or(&least).clone();
+        let whole = (shown != words).then_some(words);
+        (shown, whole, lit)
+    });
+    let whole = said.as_ref().and_then(|(_, whole, _)| whole.clone());
     let response = ui
         .interact(row, ui.scope_id().with(("settings pane", pane as u8)), Sense::click())
-        .hint(t("quickhelp.settings.page", "Open this page of Settings."));
+        .full_name_and_hint(t("quickhelp.settings.page", "Open this page of Settings."), whole.as_deref());
     if chosen {
         ui.painter().rect_filled(row, RADIUS, CARD);
     } else if response.hovered() {
         ui.painter().rect_filled(row, RADIUS, ROW_HOVER);
     }
-    let ink = if chosen { TEXT } else { TEXT_DIM };
     let icon = Rect::from_center_size(pos2(row.min.x + 18.0, row.center().y), vec2(13.0, 13.0));
     icons::paint(ui.painter(), pane.icon(), icon, if chosen { TEXT } else { TEXT_FAINT });
-    let name_at = row.min.x + 34.0;
-    let font = if chosen { semibold(13.5) } else { FontId::proportional(13.5) };
-    let name_wide = ui.painter().layout_no_wrap(pane.name().to_owned(), font.clone(), ink).size().x;
-    // The readout has the room the name leaves it, in its short form when the usual is too long.
-    let mut right = row.max.x - 10.0;
-    if let Some(Readout { words, short, lit }) = readout(pane, state, show) {
-        let caps = if chosen { fixed_semibold(11.0) } else { fixed(11.0) };
-        let room = right - name_at - name_wide - 8.0 - if lit { 15.0 } else { 0.0 };
-        let fits = |words: &str| spaced(ui, &words.to_uppercase(), caps.clone(), TEXT_FAINT, 0.44).size().x <= room;
-        // Where not even the short form fits beside the name, the name is whole and a lit row
-        // keeps only its light.
-        let words = if fits(&words) { Some(words) } else { (fits(&short) || !lit).then_some(short) };
-        if let Some(words) = words {
-            let drawn = paint_spaced(
-                ui,
-                pos2(right, row.center().y),
-                Align2::RIGHT_CENTER,
-                &words.to_uppercase(),
-                caps,
-                TEXT_FAINT,
-                0.44,
-            );
-            right = drawn.min.x - 8.0;
-        }
+    if let Some((shown, _, lit)) = said {
+        let drawn = paint_spaced(
+            ui,
+            pos2(right, row.center().y),
+            Align2::RIGHT_CENTER,
+            &shown.to_uppercase(),
+            caps,
+            TEXT_FAINT,
+            0.44,
+        );
+        right = drawn.min.x - 8.0;
         if lit {
             paint_light(ui.painter(), pos2(right - 3.5, row.center().y), Some(READY));
             right -= 7.0 + 8.0;
@@ -1850,6 +1877,217 @@ mod tests {
             crate::i18n::with_language(crate::i18n::Language::Spanish, || settings_with(1100.0, Pane::Groups, &show));
         assert!(spanish.iter().any(|(words, _)| words == "2 DIAPOSITIVAS"));
         assert!(spanish.iter().any(|(words, _)| words == "SIN USAR"));
+    }
+
+    #[test]
+    fn every_rows_state_is_shown_beside_its_whole_name_in_every_language() {
+        use crate::i18n::Language;
+        // States as long as they get: twelve screens all going out, AI assistants that run the
+        // screens, a service connected, and one person or twenty-two on the phone remote (in
+        // Russian «1 человек», «22 человека»), which in Russian at 1100 left only the light.
+        let show = Show::new(Vec::new());
+        let mut state = HomeState {
+            screens: (0..12)
+                .map(|n| crate::screens::Screen::new(format!("Screen {n}"), crate::screens::Output::Window))
+                .collect(),
+            screen_status: (0..12).map(|_| (String::new(), true)).collect(),
+            ..HomeState::default()
+        };
+        state.mcp.switches.allowed = true;
+        state.mcp.switches.screens = true;
+        state.voxlive.status = crate::voxlive::Status::Connected;
+        state.remote.on = true;
+        let page = |id: u64| crate::remote::server::Page {
+            id,
+            device: format!("device {id}"),
+            name: "A phone".to_owned(),
+            ip: std::net::IpAddr::from([192, 168, 1, 31]),
+            since: std::time::SystemTime::now(),
+        };
+        // Every piece of words drawn: its words, the room it was laid out in, and its clip.
+        fn texts(output: &egui::FullOutput) -> Vec<(String, Rect, Rect)> {
+            fn walk(shape: &egui::Shape, clip: Rect, into: &mut Vec<(String, Rect, Rect)>) {
+                match shape {
+                    egui::Shape::Text(text) => {
+                        into.push((
+                            text.galley.text().to_owned(),
+                            text.galley.rect.translate(text.pos.to_vec2()),
+                            clip,
+                        ));
+                    }
+                    egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| walk(shape, clip, into)),
+                    _ => {}
+                }
+            }
+            let mut into = Vec::new();
+            output.shapes.iter().for_each(|clipped| walk(&clipped.shape, clipped.clip_rect, &mut into));
+            into
+        }
+        let with_readouts: Vec<Pane> = Pane::all().filter(|pane| readout(*pane, &state, &show).is_some()).collect();
+        let mut wrong = Vec::new();
+        assert!(with_readouts.len() >= 7, "{with_readouts:?}");
+        for language in Language::ALL {
+            crate::i18n::with_language(language, || {
+                // 80% and 100% interface size, on a display of one pixel to the point and of two.
+                for points in [0.8, 1.0, 1.6, 2.0] {
+                    for people in [1, 22] {
+                        state.remote.pages = (0..people).map(page).collect();
+                        // A chosen row's name is drawn in the heavier face, wider.
+                        for chosen in &with_readouts {
+                            state.preferences_pane = *chosen;
+                            let ctx = crate::studio::tests::styled();
+                            ctx.set_pixels_per_point(points);
+                            let mut drawn = Vec::new();
+                            for _ in 0..2 {
+                                let raw = egui::RawInput {
+                                    screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1100.0, 700.0))),
+                                    ..egui::RawInput::default()
+                                };
+                                let output = ctx.run_ui(raw, |ui| settings_ui(ui, &mut state, &show));
+                                drawn = texts(&output);
+                                output.drop_without_applying_deltas();
+                            }
+                            let in_list = |rect: &Rect| rect.min.x < LIST_WIDTH + GAP;
+                            for pane in &with_readouts {
+                                let said = format!(
+                                    "{language:?} at {points} points, {people} people, {chosen:?} chosen: {pane:?}"
+                                );
+                                let Readout { words, short, least, .. } =
+                                    readout(*pane, &state, &show).expect("a readout");
+                                let (_, name, clip) = drawn
+                                    .iter()
+                                    .find(|(text, rect, _)| text == pane.name() && in_list(rect))
+                                    .unwrap_or_else(|| panic!("{said}: its name isn't drawn"));
+                                if name.max.x > clip.max.x + 0.5 {
+                                    wrong.push(format!("{said}: the name is cut at {}", clip.max.x));
+                                }
+                                let forms = [words, short, least].map(|form| form.to_uppercase());
+                                let shown = drawn.iter().find(|(text, rect, _)| {
+                                    forms.contains(text)
+                                        && in_list(rect)
+                                        && (rect.center().y - name.center().y).abs() < ROW / 2.0
+                                });
+                                match shown {
+                                    None => wrong.push(format!("{said}: its state isn't shown")),
+                                    Some((_, at, _)) if at.min.x < name.max.x => {
+                                        wrong.push(format!("{said}: {at:?} over the name {name:?}"));
+                                    }
+                                    Some(_) => {}
+                                }
+                            }
+                        }
+                    }
+                }
+            });
+        }
+        assert!(wrong.is_empty(), "{} rows wrong:\n{}", wrong.len(), wrong.join("\n"));
+    }
+
+    #[test]
+    fn every_state_a_row_can_show_fits_beside_its_name_at_every_interface_size() {
+        use crate::i18n::Language;
+        // Every state each row can show: so many screens out of so many, AirPlay on or off, every
+        // transition, Auto or each language by its own name, services connected or none, what the
+        // AI assistants may do, the phone remote off or with so many people on it.
+        let readouts = |show: &Show| -> Vec<(Pane, Readout)> {
+            let mut all = Vec::new();
+            let mut state = HomeState::default();
+            for (on, count) in [(0, 1), (1, 1), (12, 12)] {
+                state.screens = (0..count)
+                    .map(|n| crate::screens::Screen::new(format!("Screen {n}"), crate::screens::Output::Window))
+                    .collect();
+                state.screen_status = (0..count).map(|n| (String::new(), n < on)).collect();
+                all.extend(readout(Pane::Screens, &state, show).map(|said| (Pane::Screens, said)));
+            }
+            for on in [false, true] {
+                state.mirror.on = on;
+                all.extend(readout(Pane::PhoneScreens, &state, show).map(|said| (Pane::PhoneScreens, said)));
+            }
+            for kind in sp_model::TransitionKind::ALL {
+                state.transition.kind = kind;
+                all.extend(readout(Pane::Slides, &state, show).map(|said| (Pane::Slides, said)));
+            }
+            // (As `readout` says the language chosen, without choosing one for the whole test.)
+            let languages = Language::ALL.map(|language| language.own_name().to_owned());
+            for name in std::iter::once(t("settings.state.auto", "Auto").to_owned()).chain(languages) {
+                all.push((Pane::Language, Readout::of(name, false)));
+            }
+            for connected in [false, true] {
+                let status = if connected { crate::voxlive::Status::Connected } else { crate::voxlive::Status::NoKey };
+                state.voxlive.status = status;
+                state.canva.status =
+                    if connected { crate::canva::Status::Connected } else { crate::canva::Status::default() };
+                all.extend(readout(Pane::Integrations, &state, show).map(|said| (Pane::Integrations, said)));
+            }
+            for (allowed, screens) in [(false, false), (true, false), (true, true)] {
+                state.mcp.switches.allowed = allowed;
+                state.mcp.switches.screens = screens;
+                all.extend(readout(Pane::AiAssistants, &state, show).map(|said| (Pane::AiAssistants, said)));
+            }
+            for people in [None, Some(0), Some(1), Some(2), Some(5), Some(22)] {
+                state.remote.on = people.is_some();
+                state.remote.pages = (0..people.unwrap_or(0))
+                    .map(|id| crate::remote::server::Page {
+                        id,
+                        device: format!("device {id}"),
+                        name: "A phone".to_owned(),
+                        ip: std::net::IpAddr::from([192, 168, 1, 31]),
+                        since: std::time::SystemTime::now(),
+                    })
+                    .collect();
+                all.extend(readout(Pane::PhoneRemote, &state, show).map(|said| (Pane::PhoneRemote, said)));
+            }
+            all
+        };
+        // Waiting for the design session: three transitions' Spanish names are too long beside
+        // Diapositivas, and the Slides row has no shorter form to fall back to (the name is cut
+        // there, as it was before every row had a shortest form).
+        let waiting = |language: Language, pane: Pane, said: &str| {
+            language == Language::Spanish
+                && pane == Pane::Slides
+                && ["Desvanecer a negro", "Desvanecer a blanco", "Entrar volando"].contains(&said)
+        };
+        let show = Show::new(Vec::new());
+        let mut wrong = Vec::new();
+        for language in Language::ALL {
+            crate::i18n::with_language(language, || {
+                let all = readouts(&show);
+                // Every interface size, on a display of one pixel to the point and of two.
+                for size in [0.8, 0.9, 1.0, 1.25, 1.5, 1.75] {
+                    for display in [1.0, 2.0] {
+                        let ctx = crate::studio::tests::styled();
+                        ctx.set_pixels_per_point(size * display);
+                        for frame in 0..2 {
+                            let raw = egui::RawInput {
+                                screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1100.0, 700.0))),
+                                ..egui::RawInput::default()
+                            };
+                            ctx.run_ui(raw, |ui| {
+                                // (Measured once the fonts are made for this size.)
+                                if frame == 0 {
+                                    return;
+                                }
+                                for (pane, said) in &all {
+                                    for chosen in [false, true] {
+                                        let room = state_room(ui, *pane, chosen, said.lit, LIST_WIDTH - 20.0);
+                                        let wide = state_wide(ui, &said.least, chosen);
+                                        if wide > room && !waiting(language, *pane, &said.least) {
+                                            wrong.push(format!(
+                                                "{language:?} at {size} on {display}x, {pane:?} (chosen: {chosen}): \
+                                                 {:?} is {wide:.1} wide in {room:.1}",
+                                                said.least
+                                            ));
+                                        }
+                                    }
+                                }
+                            })
+                            .drop_without_applying_deltas();
+                        }
+                    }
+                }
+            });
+        }
+        assert!(wrong.is_empty(), "{} states don't fit:\n{}", wrong.len(), wrong.join("\n"));
     }
 
     #[test]
