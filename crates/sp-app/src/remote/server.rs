@@ -894,7 +894,7 @@ pub fn local_network(ip: IpAddr) -> bool {
 
 /// Whether a `Host` is the address a connection came in on, with the server's port: the
 /// address as figures (IPv6 in brackets), or `localhost` on this computer.
-fn host_allowed(host: &str, local: SocketAddr) -> bool {
+pub(super) fn host_allowed(host: &str, local: SocketAddr) -> bool {
     let port = local.port();
     let ip = match local.ip() {
         IpAddr::V6(v6) => v6.to_ipv4_mapped().map_or(IpAddr::V6(v6), IpAddr::V4),

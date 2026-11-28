@@ -118,6 +118,12 @@ impl Test {
     }
 
     async fn tls(&self) -> std::io::Result<TlsStream<TcpStream>> {
+        self.tls_to("localhost").await
+    }
+
+    /// A TLS connection that takes the certificate only if it names `name`, as a browser or a
+    /// program checking the name would.
+    async fn tls_to(&self, name: &str) -> std::io::Result<TlsStream<TcpStream>> {
         let mut roots = rustls::RootCertStore::empty();
         roots.add(self.cert.chain[0].clone()).map_err(std::io::Error::other)?;
         let mut config =
@@ -129,7 +135,7 @@ impl Test {
         config.alpn_protocols = vec![b"http/1.1".to_vec()];
         let connector = tokio_rustls::TlsConnector::from(Arc::new(config));
         let tcp = TcpStream::connect(("127.0.0.1", self.port)).await?;
-        let name = rustls::pki_types::ServerName::try_from("localhost").map_err(std::io::Error::other)?.to_owned();
+        let name = rustls::pki_types::ServerName::try_from(name).map_err(std::io::Error::other)?.to_owned();
         connector.connect(name, tcp).await
     }
 
@@ -931,6 +937,27 @@ fn only_the_local_network_is_answered() {
     }
 }
 
+/// Listening on this computer only, the address given is `https://127.0.0.1:PORT`: a client
+/// that checks the certificate's names against those figures (a browser, or a program that
+/// does) takes it, as the certificate names 127.0.0.1 as an address, and the Host check lets
+/// the figures in.
+#[test]
+fn the_figures_this_computer_only_gives_are_named_by_the_certificate() {
+    let test = start_test("figures");
+    let login = test.runtime.block_on(async {
+        let mut stream = test.tls_to("127.0.0.1").await.expect("the certificate names 127.0.0.1");
+        let request = format!("GET /login HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n\r\n", test.host());
+        stream.write_all(request.as_bytes()).await.expect("sent");
+        stream.flush().await.expect("sent");
+        let mut bytes = Vec::new();
+        let _ = tokio::time::timeout(Duration::from_secs(10), stream.read_to_end(&mut bytes)).await;
+        Answer::parse(&bytes)
+    });
+    assert_eq!(login.status, 200, "{}", login.text());
+    // Figures it doesn't name are refused by the client, so the check above is a real one.
+    assert!(test.runtime.block_on(test.tls_to("192.0.2.1")).is_err());
+}
+
 #[test]
 fn hosts_are_the_connections_own_address() {
     let local: SocketAddr = "192.168.1.5:4316".parse().unwrap();
@@ -940,6 +967,7 @@ fn hosts_are_the_connections_own_address() {
     assert!(!host_allowed("localhost:4316", local), "localhost only on this computer");
     assert!(!host_allowed("evil.example:4316", local));
     let loopback: SocketAddr = "127.0.0.1:4316".parse().unwrap();
+    assert!(host_allowed("127.0.0.1:4316", loopback), "the address This Computer Only gives");
     assert!(host_allowed("localhost:4316", loopback));
     assert!(host_allowed("LOCALHOST:4316", loopback));
     let mapped: SocketAddr = "[::ffff:10.0.0.2]:4316".parse().unwrap();

@@ -3037,10 +3037,12 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
 - **This computer only**: `sp remote listen this-computer` keeps Remote Control listening on
   this computer alone (127.0.0.1), for a remote that runs on it, such as a button panel's
   plugin: no other device can connect. Kept through off and on and the next time the app opens;
-  `sp remote` then gives the address as `https://localhost:4316` (none as figures) and says
-  where it listens. `sp remote listen network` goes back to every network the computer is on, as
-  it comes. Changing it while on starts it again on the new address, which closes every page's
-  connection (`sp` says how many) and a pairing open. Settings has no switch for it yet.
+  `sp remote` and Settings then give the address as `https://127.0.0.1:4316`, the figures it
+  listens on (never `localhost`, which a browser may look up as `::1` first), and none for other
+  devices, and `sp remote` says where it listens. `sp remote listen network` goes back to every
+  network the computer is on, as it comes. Changing it while on starts it again on the new
+  address, which closes every page's connection (`sp` says how many) and a pairing open.
+  Settings has no switch for it yet.
 - **Found on the network**: while Remote Control is on and listens on the network, it announces
   itself (Bonjour, `_softpresenter._tcp`) under the computer's own name, with its port and the
   key's fingerprint, so a program can list this computer instead of someone typing its address

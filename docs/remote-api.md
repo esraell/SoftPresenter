@@ -69,8 +69,10 @@ operator is told, when the app had read the old one).
          | openssl x509 -pubkey -noout | openssl pkey -pubin -outform der | openssl dgst -sha256 -hex
 
    and compare with the one in Settings › Phone remote. On the computer itself, the same
-   command with `localhost` reads the same key. A browser alone doesn't show the key's
-   fingerprint; without a terminal the first visit rests on being on the computer's own network.
+   command with `-connect 127.0.0.1:4316 -servername localhost` reads the same key (not
+   `-connect localhost:4316`, which may be looked up as `::1`, where another account's program
+   could answer). A browser alone doesn't show the key's fingerprint; without a terminal the
+   first visit rests on being on the computer's own network.
 3. Go on (Chrome: Proceed; Safari: visit this website). Sign in. A certificate made again later
    with the same key (a month before it runs out) warns once more in some browsers; the key
    fingerprint is still the same, and nothing needs checking again.
@@ -93,14 +95,19 @@ no other device can connect, whatever network it is on. The choice is kept (`thi
 in `remote/settings.json`, left out while false): switched off and on, and when the app opens
 again, it listens here still. `sp remote listen network` goes back to every network.
 
-- **What a program here opens:** `https://127.0.0.1:PORT` (4316 unless changed). The certificate
-  names 127.0.0.1, the `Host` check lets it in, and it never tries `::1`: Remote Control listens
-  on IPv4 only, in either mode, so a client that finds `::1` for `localhost` and doesn't go on to
-  127.0.0.1 can't connect. The program pins the key as any program does
-  ([Pin the key first](#pin-the-key-first)).
-- **What a browser here opens:** `https://localhost:PORT`, which the certificate names too. In
-  this mode `sp remote` and its `--json` give that as `address`, with `address_by_ip` `null`;
-  `listen` says where it listens (`this-computer` or `network`).
+- **The address, for a program or a browser here:** `https://127.0.0.1:PORT` (4316 unless
+  changed), the figures it listens on. In this mode `sp remote` and its `--json` give that as
+  `address`, with `address_by_ip` `null`, and Settings › Phone remote shows it; `listen` says
+  where it listens (`this-computer` or `network`). The certificate names 127.0.0.1 as an
+  address, so a browser finds the name right (it still warns the first time, as nobody vouches
+  for the certificate), and the `Host` check lets it in. A program pins the key as any program
+  does ([Pin the key first](#pin-the-key-first)).
+- **Never `localhost`.** Remote Control listens on IPv4 only, in either mode, and here on
+  127.0.0.1 alone. A browser or a program that looks `localhost` up as `::1` first would knock
+  at `[::1]:PORT` instead, where another account on this computer could have a program of its
+  own listening; one that doesn't go on to 127.0.0.1 can't connect at all. The figures reach
+  this SoftPresenter only. (A page opened at `localhost` all the same still passes the `Host`
+  check, and the certificate still names it.)
 - **Changing it while Remote Control is on** starts the server again on the new address, as a
   new port does: every page's connection closes (`sp` says how many), and a pairing open closes.
 - A SoftPresenter from before this choice reads past it, and listens on every network; when it
@@ -331,8 +338,9 @@ may include a Canva sync (a new announcements video). Buttons can never do more 
 1. **Host.** The `Host` header must be the address the connection came in on, as figures with
    the port (`192.168.1.20:4316`; IPv6 in brackets), the computer's own name on the network
    with the port (`church-mac.local:4316`), or `localhost:PORT` on the computer itself. (The
-   certificate names the computer's own name and `localhost`, not the figures, so a browser
-   warns about the figures once more each time the address changes.)
+   certificate names the computer's own name, `localhost` and 127.0.0.1, never the figures of
+   its address on the network, so a browser warns about those once more each time the address
+   changes.)
    Anything else is `421`. So a web page elsewhere that gets its own name pointed at the
    computer (DNS rebinding) is refused.
 2. **A signed-in device** (a page's cookie, or a paired program's token sent as that cookie),

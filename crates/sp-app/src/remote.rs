@@ -169,7 +169,7 @@ pub struct Remote {
     /// and what is kept then.
     quiet: bool,
     /// The server running was switched on to listen on this computer only, as chosen then: the
-    /// address to open is `https://localhost:PORT`, and no other.
+    /// address to open is `https://127.0.0.1:PORT`, and no other.
     here_only: bool,
     /// The responder announcing Remote Control on the network, while it listens there, kept
     /// across a restart ([`announce`]). Above `running`, so that dropped as the app ends, the
@@ -317,12 +317,15 @@ impl Remote {
     /// The address to open on another device, while on: by the computer's own name
     /// (`https://church-mac.local:4316`) when it has one, which the certificate names and which
     /// stays the same when the network gives the computer another address; otherwise by address.
-    /// Listening on this computer only, the address to open on the computer itself:
-    /// `https://localhost:4316`, which the certificate names too.
+    /// Listening on this computer only, the address to open on the computer itself, the figures
+    /// it listens on: `https://127.0.0.1:4316`, which the certificate names as an address and
+    /// the Host check lets in. Never `localhost`: it listens on 127.0.0.1 alone, and a client
+    /// that looks `localhost` up as `::1` first could reach whatever another account of this
+    /// computer has listening on `[::1]` at that port.
     pub fn address(&self) -> Option<String> {
         let running = self.running.as_ref()?;
         if self.here_only {
-            return Some(format!("https://localhost:{}", running.local.port()));
+            return Some(format!("https://{}", running.local));
         }
         match &self.local_name {
             Some(name) => Some(format!("https://{name}:{}", running.local.port())),
@@ -1619,9 +1622,11 @@ mod tests {
             self.remote.running.as_ref().expect("on").local
         }
 
-        /// The address to open on this computer itself, on the port it listens on now.
-        fn localhost(&self) -> Option<String> {
-            Some(format!("https://localhost:{}", self.local().port()))
+        /// The address to open on this computer itself, listening on this computer only, on the
+        /// port it listens on now: the figures it listens on, never `localhost`, which a client
+        /// may look up as `::1` first, where another account's program may listen on that port.
+        fn here(&self) -> Option<String> {
+            Some(format!("https://127.0.0.1:{}", self.local().port()))
         }
 
         fn off(&mut self) {
@@ -1862,7 +1867,7 @@ mod tests {
         let mut trial = Trial::new("listen-here");
         trial.on();
         assert!(!trial.remote.this_computer_only());
-        assert_ne!(trial.remote.address(), trial.localhost());
+        assert!(trial.remote.address_by_ip().is_some(), "an address as figures for other devices too");
         let before = trial.remote.shared().cloned().expect("on");
 
         assert_eq!(trial.listen(&["this-computer"]), Ok(THIS_COMPUTER.to_owned()));
@@ -1870,10 +1875,13 @@ mod tests {
         assert!(trial.remote.this_computer_only());
         assert!(trial.store().saved.this_computer_only);
         assert!(auth::Store::open(&trial.folder).saved.this_computer_only, "not kept in the file");
-        // Listening again at once, on this computer only, and opened as localhost.
+        // Listening again at once, on this computer only, and opened by the figures it listens
+        // on, which the Host check lets in.
         assert!(trial.remote.shared().is_some_and(|now| !Arc::ptr_eq(now, &before)), "the server didn't start again");
         assert_eq!(trial.local().ip(), HERE);
-        assert_eq!(trial.remote.address(), trial.localhost());
+        assert_eq!(trial.remote.address(), trial.here());
+        let host = trial.remote.address().and_then(|address| address.strip_prefix("https://").map(str::to_owned));
+        assert!(host.is_some_and(|host| server::host_allowed(&host, trial.local())), "the Host check refuses it");
         assert_eq!(trial.remote.address_by_ip(), None, "no address as figures: no other device can open it");
 
         // Said again: nothing to change, and the server goes on as it is.
@@ -1893,7 +1901,7 @@ mod tests {
         assert!(!trial.remote.is_on(), "chosen while off: nothing listens");
         trial.on_here();
         assert_eq!(trial.local().ip(), HERE);
-        assert_eq!(trial.remote.address(), trial.localhost());
+        assert_eq!(trial.remote.address(), trial.here());
     }
 
     #[test]
@@ -1902,7 +1910,7 @@ mod tests {
         trial.on();
         assert_eq!(trial.listen(&["this-computer"]), Ok(THIS_COMPUTER.to_owned()));
         assert!(trial.remote.here_only);
-        assert_eq!(trial.remote.address(), trial.localhost());
+        assert_eq!(trial.remote.address(), trial.here());
         let here = trial.remote.shared().cloned().expect("on");
 
         assert_eq!(trial.listen(&["network"]), Ok(NETWORK.to_owned()));
@@ -1914,8 +1922,7 @@ mod tests {
         assert!(!trial.remote.here_only);
         assert_eq!(listen_on(trial.remote.here_only, false), EVERY_NETWORK);
         assert_eq!(trial.local().ip(), listen_on(trial.remote.here_only, true));
-        assert_ne!(trial.remote.address(), trial.localhost(), "opened by the computer's name or address again");
-        assert!(trial.remote.address_by_ip().is_some());
+        assert!(trial.remote.address_by_ip().is_some(), "opened by the computer's name or address again");
         // Kept as a file from before has it: with the field left out.
         let file = std::fs::read_to_string(trial.folder.join("settings.json")).expect("the settings");
         assert!(!file.contains("this_computer_only"), "{file}");
@@ -1932,7 +1939,7 @@ mod tests {
         trial.listen(&["this-computer"]).expect("kept");
         let here = |trial: &Trial, after: &str| {
             assert_eq!(trial.local().ip(), HERE, "{after}");
-            assert_eq!(trial.remote.address(), trial.localhost(), "{after}");
+            assert_eq!(trial.remote.address(), trial.here(), "{after}");
         };
         trial.on_here();
         here(&trial, "switched on");

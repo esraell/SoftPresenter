@@ -4251,9 +4251,10 @@ fn remote_pair_opens_a_code_a_program_pairs_with_until_it_is_closed() {
 
 /// `sp remote listen this-computer` keeps Remote Control on this computer only, for a remote that
 /// runs on it: kept in its settings file and through off and on, the address given as
-/// `https://localhost:PORT` with none as figures, and a page connected disconnected as it starts
-/// again there (and said so); `remote listen network` goes back. A quiet copy listens on
-/// 127.0.0.1 whichever is chosen, so the page connects in both.
+/// `https://127.0.0.1:PORT` (the figures it listens on, never `localhost`) with none for other
+/// devices, and a page connected disconnected as it starts again there (and said so); `remote
+/// listen network` goes back. A quiet copy listens on 127.0.0.1 whichever is chosen, so the page
+/// connects in both.
 #[test]
 fn remote_listen_this_computer_is_kept_and_disconnects_the_pages() {
     const PASSWORD: &str = "a password for this test";
@@ -4312,11 +4313,11 @@ fn remote_listen_this_computer_is_kept_and_disconnects_the_pages() {
     // This computer only: started again there at once, the page's connection closed, and said.
     let here = copy.ok(&["remote", "listen", "this-computer"]);
     assert_eq!(here.text.lines().next(), Some(format!("{THIS_COMPUTER} 1 page was disconnected.").as_str()));
-    assert!(here.text.contains(&format!("Remote Control is on: open https://localhost:{port}")), "{}", here.text);
+    assert!(here.text.contains(&format!("Remote Control is on: open https://127.0.0.1:{port}")), "{}", here.text);
     assert!(!here.text.contains("By address"), "{}", here.text);
     assert_eq!(here.data["listen"], "this-computer");
     assert_eq!(here.data["on"], true);
-    assert_eq!(here.data["address"], format!("https://localhost:{port}"));
+    assert_eq!(here.data["address"], format!("https://127.0.0.1:{port}"));
     assert_eq!(here.data["address_by_ip"], Value::Null, "no address as figures: no other device can open it");
     let mut closed = false;
     for _ in 0..400 {
@@ -4335,7 +4336,7 @@ fn remote_listen_this_computer_is_kept_and_disconnects_the_pages() {
     copy.ok(&["remote", "off"]);
     assert_eq!(copy.ok(&["remote"]).data["listen"], "this-computer", "kept while off");
     let again = copy.ok(&["remote", "on"]);
-    assert_eq!(again.data["address"], format!("https://localhost:{port}"), "{again:?}");
+    assert_eq!(again.data["address"], format!("https://127.0.0.1:{port}"), "{again:?}");
     assert_eq!(again.data["address_by_ip"], Value::Null);
 
     // Back to every network: nobody connected, so nobody to tell of.
