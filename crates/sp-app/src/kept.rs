@@ -131,7 +131,10 @@ impl SongOrder {
         let song = |at: &usize| show.presentations().get(*at);
         match self {
             SongOrder::Listed => {}
-            SongOrder::AZ => songs.sort_by_cached_key(|at| song(at).map(|song| song.title.to_lowercase())),
+            // By the alphabets' own order (Ё with Е, Ґ after Г, Ñ after N, á with a…).
+            SongOrder::AZ => {
+                songs.sort_by_cached_key(|at| song(at).map(|song| crate::catalog::alphabet_key(&song.title)));
+            }
             SongOrder::Longest => {
                 songs.sort_by_cached_key(|at| std::cmp::Reverse(song(at).map_or(0, |song| song.slide_count())));
             }

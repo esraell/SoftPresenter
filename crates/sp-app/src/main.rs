@@ -14756,7 +14756,8 @@ fn main() -> ExitCode {
     for problem in &problems {
         eprintln!("{problem}");
     }
-    made_here.sort_by_key(|loaded| loaded.song.title.to_lowercase());
+    // In the alphabets' own order (Ё with Е, Ґ after Г, Ñ after N, á with a…).
+    made_here.sort_by_cached_key(|loaded| catalog::alphabet_key(&loaded.song.title));
     // The sample song stays in the library. Once it has been changed it is saved like any
     // other song, and the saved one is shown in place of the one built in.
     if song_paths.is_empty() && made_here.iter().any(|loaded| loaded.song.id == SAMPLE_SONG_ID) {

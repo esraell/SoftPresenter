@@ -2916,10 +2916,36 @@ pub fn color32(c: Rgba) -> Color32 {
     Color32::from_rgba_unmultiplied(c.r, c.g, c.b, c.a)
 }
 
-/// True when a title matches what was typed in the filter box (case-insensitive, any part).
+/// True when a title matches what was typed in the filter box: any part of it, folded as the
+/// library's search folds (case, ё and е, accents, punctuation; `catalog::fold_for_search`). What
+/// folds to nothing (only punctuation) is looked for as it was typed.
 pub fn matches_filter(title: &str, filter: &str) -> bool {
-    let filter = filter.trim();
-    filter.is_empty() || title.to_lowercase().contains(&filter.to_lowercase())
+    TitleFilter::new(filter).matches(title)
+}
+
+/// What was typed in a filter box, folded once, for every title it is tried on.
+pub struct TitleFilter {
+    typed: String,
+    folded: String,
+}
+
+impl TitleFilter {
+    pub fn new(filter: &str) -> TitleFilter {
+        let typed = filter.trim().to_lowercase();
+        let folded = crate::catalog::fold_for_search(&typed);
+        TitleFilter { typed, folded }
+    }
+
+    /// As [`matches_filter`].
+    pub fn matches(&self, title: &str) -> bool {
+        if self.typed.is_empty() {
+            return true;
+        }
+        if self.folded.is_empty() {
+            return title.to_lowercase().contains(&self.typed);
+        }
+        crate::catalog::fold_for_search(title).contains(&self.folded)
+    }
 }
 
 /// True when this frame has a press of `key` with Command (and Shift, exactly when `shift`).
@@ -5949,17 +5975,28 @@ fn reflow_editor(ui: &mut egui::Ui, title: &str, state: &mut HomeState) {
 }
 
 /// The songs a library search finds, best first: titles that hold the words, then songs whose
-/// lyrics do, with the line that matched. Songs not listed in the library are left out.
+/// lyrics do, with the line that matched. Songs not listed in the library are left out. Titles
+/// and words are compared folded (`catalog::fold_for_search`: case, ё and е, accents and
+/// punctuation make no difference); what folds to nothing (only punctuation) is looked for as
+/// it was typed.
 fn search_songs(show: &Show, listed: impl Fn(usize) -> bool, query: &str) -> Vec<(usize, usize, Option<String>)> {
-    let query = query.trim().to_lowercase();
-    if query.is_empty() {
+    let typed = query.trim().to_lowercase();
+    if typed.is_empty() {
         return Vec::new();
     }
+    let folded = crate::catalog::fold_for_search(&typed);
+    let holds = |text: &str| {
+        if folded.is_empty() {
+            text.to_lowercase().contains(&typed)
+        } else {
+            crate::catalog::fold_for_search(text).contains(&folded)
+        }
+    };
     let mut by_title = Vec::new();
     let mut by_words = Vec::new();
     for (index, song) in show.presentations().iter().enumerate().filter(|(index, _)| listed(*index)) {
         // A title found: the song once, at its first slide.
-        if song.title.to_lowercase().contains(&query) {
+        if holds(&song.title) {
             by_title.push((index, 0, None));
             continue;
         }
@@ -5969,7 +6006,7 @@ fn search_songs(show: &Show, listed: impl Fn(usize) -> bool, query: &str) -> Vec
                 .texts()
                 .into_iter()
                 .flat_map(|(_, text)| text.lines().map(str::to_owned).collect::<Vec<_>>())
-                .find(|line| line.to_lowercase().contains(&query));
+                .find(|line| holds(line));
             if let Some(line) = line {
                 by_words.push((index, slide, Some(line)));
             }
@@ -11518,6 +11555,14 @@ mod tests {
         assert!(matches_filter("Morning Song", "song"));
         assert!(matches_filter("Песня Утра", "утра"));
         assert!(!matches_filter("Morning Song", "evening"));
+        // Folded as the search folds: ё and е, accents, punctuation.
+        assert!(matches_filter("Ещё одна песня", "еще"));
+        assert!(matches_filter("Cristo, Jesús", "jesus"));
+        assert!(matches_filter("Großer Gott", "grosser"));
+        assert!(!matches_filter("Мои", "мой"));
+        // Only punctuation is looked for as typed.
+        assert!(matches_filter("Amen!", "!"));
+        assert!(!matches_filter("Amen", "!"));
     }
 
     /// Runs two frames and returns how many slide and media thumbnails the last one asked for.
@@ -18982,6 +19027,22 @@ mod tests {
         assert_eq!(found[1].2.as_deref(), Some("You are the light on the farther side"));
         assert!(search_songs(&show, |_| true, "  ").is_empty());
         assert!(search_songs(&show, |index| index != 0, "harbour").is_empty(), "a song not listed is left out");
+        // Typed without ё or accents (as most keyboards and phones type), titles and words are
+        // still found, and the line comes back as written.
+        let show = Show::new(vec![
+            std::sync::Arc::new(sp_model::parse_song_text("Cristo, Jesús", "Canción de la mañana\n")),
+            std::sync::Arc::new(sp_model::parse_song_text("Ёлка", "Всё, что ещё будет\n")),
+        ]);
+        let titles =
+            |typed: &str| search_songs(&show, |_| true, typed).iter().map(|(at, _, _)| *at).collect::<Vec<_>>();
+        assert_eq!(titles("jesus"), [0]);
+        assert_eq!(titles("елка"), [1]);
+        assert_eq!(titles("cancion de la manana"), [0]);
+        let found = search_songs(&show, |_| true, "еще будет");
+        assert_eq!(
+            found.iter().map(|(at, _, line)| (*at, line.as_deref())).collect::<Vec<_>>(),
+            [(1, Some("Всё, что ещё будет"))]
+        );
         // Words found on two slides of a song: each slide, by its place, with its line.
         let show = Show::new(vec![std::sync::Arc::new(sp_model::parse_song_text(
             "Lanterns",

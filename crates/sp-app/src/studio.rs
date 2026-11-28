@@ -3531,10 +3531,11 @@ fn song_list(show: &Show, state: &HomeState, library: Option<&crate::libraries::
     });
     let mut total = 0;
     let mut shown = Vec::new();
+    let filter = crate::home::TitleFilter::new(&state.filter);
     for (index, song) in show.presentations().iter().enumerate() {
         if listed(index) && in_library.as_ref().is_none_or(|places| places.contains_key(&index)) {
             total += 1;
-            if matches_filter(&song.title, &state.filter) {
+            if filter.matches(&song.title) {
                 shown.push(index);
             }
         }
@@ -4491,13 +4492,14 @@ pub fn song_picker(ui: &mut egui::Ui, show: &Show, state: &HomeState) -> Option<
     ui.data_mut(|data| data.insert_temp(id, typed));
     let hidden = state.hidden_slots();
     let mut picked = None;
+    let filter = crate::home::TitleFilter::new(&wanted);
     egui::ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
         let mut shown = 0;
         for (index, song) in show.presentations().iter().enumerate() {
             if hidden.contains(&index) || state.removed_songs.contains(&index) || state.song_keys.get(index).is_none() {
                 continue;
             }
-            if !wanted.is_empty() && !song.title.to_lowercase().contains(&wanted) {
+            if !wanted.is_empty() && !filter.matches(&song.title) {
                 continue;
             }
             // A song the playlist in front has already says so, at its right.
@@ -7826,6 +7828,21 @@ pub mod tests {
         assert_eq!((list.total, list.shown.as_slice()), (3, &[1, 2, 0][..]), "every title has an n");
         state.filter = "noon".to_owned();
         assert_eq!(song_list(&show, &state, None).shown, [2]);
+        // A–Z follows the alphabets: Ґ after Г, Є after Е, І and Ї after И, Ё with Е, Ñ after N,
+        // Á with A, where code points put every one of them after the rest.
+        let titles = ["Їжак", "Ґанок", "Гора", "Іній", "Ирій", "Ёлка", "Ель", "Ñandú", "Nube", "Ángel", "Amor"];
+        let show = Show::new(titles.iter().map(|title| song(title, 1)).collect());
+        let mut state = HomeState { song_order: crate::kept::SongOrder::AZ, ..HomeState::default() };
+        let listed = |state: &HomeState| -> Vec<&str> {
+            song_list(&show, state, None).shown.iter().map(|at| titles[*at]).collect()
+        };
+        assert_eq!(
+            listed(&state),
+            ["Amor", "Ángel", "Nube", "Ñandú", "Гора", "Ґанок", "Ёлка", "Ель", "Ирій", "Іній", "Їжак"]
+        );
+        // And the filter folds as the search does.
+        state.filter = "елка".to_owned();
+        assert_eq!(listed(&state), ["Ёлка"]);
     }
 
     #[test]

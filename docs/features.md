@@ -600,7 +600,11 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   does Escape, which then clears nothing on the screens. A library lists its songs, each with
   how many slides it has (and, in All Songs, the library it is in); at the foot are the order they
   are listed in (**As listed, A–Z, Longest**, kept between runs; As listed is the library's own
-  order, a songbook's by number), **New song** and a filter. A
+  order, a songbook's by number; A–Z goes by each alphabet's own order, Ё with Е, Ґ after Г, Є
+  after Е, І and Ї after И, Ñ after N, a letter with an accent with the same letter without),
+  **New song** and a filter. The filter, the find box and `sp search` compare words folded:
+  case, ё and е, accents and punctuation make no difference (jesus finds Jesús, еще finds ещё),
+  while й, ї, є, і and ґ stay letters of their own. A
   song's ⋯, or a right-click, opens its menu. While songs from the list are dragged the chooser
   shows above it, so they can be dropped on a playlist or a library (a result dragged from the
   find box goes only into the list shown, with no chooser); a new song made while a library

@@ -34,7 +34,7 @@ mod store;
 
 pub use books::{SONGBOOKS, Songbook, in_name_order, recommended, songbook};
 pub use fetch::{Have, Progress, Reply, base_url};
-pub use fold::fold;
+pub use fold::{alphabet_key, fold, fold_for_search};
 pub use present::{
     CREDIT, Credit, Pairing, Presented, Source, Verdict, fingerprint, judge, kept, marked, present, refreshed,
     refreshed_song,

@@ -42,6 +42,9 @@ fs4.workspace = true
 # Cutting a folder's name by letter (as the toolkit lays text out), which egui and winit bring
 # already.
 unicode-segmentation = "1.13"
+# Letters and their marks put together or apart, for the library's search and A–Z order
+# (catalog/fold.rs): the one sp-model already uses, so nothing new is built or shipped.
+icu_normalizer.workspace = true
 # Remote Control (src/remote): a small HTTPS and WebSocket server on its own thread, running
 # only while switched on. HTTP/1.1 and WebSocket only, no middleware stacks; TLS through the
 # rustls the app already has (ring, as ureq uses), a certificate made here, and argon2id for

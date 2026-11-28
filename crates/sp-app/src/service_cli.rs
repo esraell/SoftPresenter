@@ -1085,23 +1085,32 @@ impl crate::App {
         })
     }
 
-    /// `search WORDS`: songs whose title or words have them, as Command-F finds them.
+    /// `search WORDS`: songs whose title or words have them, as Command-F finds them (folded the
+    /// same way: case, ё and е, accents and punctuation make no difference).
     pub(crate) fn ctl_search(&self, typed: &str) -> Result<Reply, String> {
         let wanted = typed.trim().to_lowercase();
         if wanted.is_empty() {
             return Err("search WORDS".to_owned());
         }
+        let folded = crate::catalog::fold_for_search(&wanted);
+        let holds = |text: &str| {
+            if folded.is_empty() {
+                text.to_lowercase().contains(&wanted)
+            } else {
+                crate::catalog::fold_for_search(text).contains(&folded)
+            }
+        };
         let mut lines = Vec::new();
         let mut data = Vec::new();
         for (number, (at, title)) in self.listed_songs().into_iter().enumerate() {
             let Some(song) = self.show.presentations().get(at) else { continue };
-            let in_title = title.to_lowercase().contains(&wanted);
+            let in_title = holds(&title);
             let slides: Vec<usize> = song
                 .slides()
                 .enumerate()
                 .filter(|(_, (_, slide))| {
                     slide.objects.iter().any(|object| match &object.kind {
-                        ObjectKind::Text { text, .. } => text.to_lowercase().contains(&wanted),
+                        ObjectKind::Text { text, .. } => holds(text),
                         _ => false,
                     })
                 })
