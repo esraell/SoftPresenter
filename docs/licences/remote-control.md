@@ -28,8 +28,13 @@ aws-lc), a certificate made on the computer, and argon2id for the password.
 | yasna 0.6, time 0.3, time-core, deranged, num-conv, powerfmt | rcgen's (writing the certificate, its dates) | MIT OR Apache-2.0 |
 | argon2 0.5 (`alloc`, `password-hash`) | the password, kept only as an argon2id hash | MIT OR Apache-2.0 |
 | password-hash 0.5, rand_core 0.6, blake2 0.10, base64ct 1 | argon2's (its PHC string, its hash; the salt comes from ring, not rand_core) | MIT OR Apache-2.0 |
+| mdns-sd 0.22.0 (no default features) | announcing Remote Control on the network (DNS-SD over multicast DNS) while it listens there, so a program can list the computer | MIT OR Apache-2.0 |
+| flume 0.12, spin 0.9, if-addrs 0.15, socket-pktinfo 0.4, fastrand 2 | mdns-sd's (its channel, the computer's network addresses, which network a question came in on, its timing) | MIT OR Apache-2.0; MIT; MIT OR BSD-3-Clause; MIT; Apache-2.0 OR MIT |
 
 `ring` (random numbers, SHA-256) and `rustls` were already part of the app, through ureq.
+`mdns-sd` and the crates it brings were already in the lockfile, at the same versions, for
+`softpresenter-mirror` ([screen-mirroring.md](screen-mirroring.md)); Remote Control links the
+same exact version, with no features of its own.
 `tokio` was in the lockfile before (a dependency of a WebAssembly-only crate) but was never
 built for the app itself. Cargo.lock also lists crates rcgen could use but SoftPresenter doesn't
 turn on (x509-parser and the asn1 crates); they are not built.

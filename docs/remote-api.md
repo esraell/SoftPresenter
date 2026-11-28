@@ -12,7 +12,8 @@ whole state as a **snapshot**, then each **change** with a **version** number; y
 **same commands as `sp`** ([cli.md](cli.md)) with a request id and get the **same replies**;
 slide pictures come from plain URLs; the live preview comes over the WebSocket as JPEGs.
 
-- [Connecting](#connecting) ([this computer only](#this-computer-only)) ·
+- [Connecting](#connecting) ([this computer only](#this-computer-only),
+  [finding the computer](#finding-the-computer)) ·
   [signing in](#signing-in-and-remembered-devices) ·
   [programs: pairing and the Buttons role](#programs-pairing-and-the-buttons-role) ·
   [the rules every request goes through](#the-rules-every-request-goes-through) ·
@@ -104,6 +105,41 @@ again, it listens here still. `sp remote listen network` goes back to every netw
   new port does: every page's connection closes (`sp` says how many), and a pairing open closes.
 - A SoftPresenter from before this choice reads past it, and listens on every network; when it
   saves Remote Control's settings, the choice is gone.
+
+### Finding the computer
+
+While Remote Control is on and listens on the network, the app announces itself on the local
+network with DNS-SD over multicast DNS (Bonjour), so a program can list the computer instead of
+someone typing its address.
+
+- **The service:** `_softpresenter._tcp.local.`. Its name is the computer's own name as the
+  address shows it (`church-mac`, for `https://church-mac.local:4316`), and nothing more: no
+  user's name, no church's.
+- **Its fields (TXT):** `v=1`, the version of these fields; `fp=`, the key's fingerprint, the
+  same 32 bytes as [Pin the key first](#pin-the-key-first) compares, as 64 small hex figures
+  without colons; and `ws=/api/ws`, the WebSocket's path. Nothing else, and nothing secret.
+- **Where to connect:** the port the record gives, at one of the IPv4 addresses it gives, as
+  figures (`https://192.168.1.20:4316`), which the `Host` check accepts. The record gives no IPv6
+  address: Remote Control listens on IPv4 only. Its host (`softpresenter-church-mac.local`) is
+  the announcement's own, so that it never answers for the name the computer's own responder
+  answers for; the `Host` check doesn't accept that host, so don't open the address by it.
+- **`fp` is a hint for showing, never the check.** Anyone on the network can announce a record
+  with any fields. Show `fp` beside the computer's name, or compare it with the fingerprint the
+  person pastes in, but still pin the key the person confirmed, and check the key each
+  connection presents ([Pin the key first](#pin-the-key-first)), never the record.
+- **When it is announced:** only while Remote Control is on and listens on the network. Never
+  with [this computer only](#this-computer-only), never in a test copy started with
+  `SOFTPRESENTER_QUIET=1`, and not when the computer has no name on the network (the log says
+  so). Switching Remote Control off, or to this computer only, takes the record back at once,
+  with a goodbye, so lists drop the computer. A new port, a new certificate or one made again
+  when due starts the server again, and the record with it: the old one is taken back and the
+  new one gives the new port and key. If it can't be announced (no network, or the port for
+  announcing can't be opened), Remote Control stays on, and the log says so once.
+- **When the app ends** through its own Quit, the record is taken back too. Ended any other way
+  (the system ending it on a Mac, a crash), lists may keep the computer until the record runs
+  out, up to 75 minutes later.
+- **On a Mac,** the app's bundle lists `_softpresenter._tcp` among the Bonjour services it uses,
+  as macOS asks: it blocks a service the list leaves out.
 
 ## Signing in, and remembered devices
 
@@ -826,6 +862,7 @@ nothing).
 | A stolen or old device | Forget (or a new password) revokes at once, closing its open pages |
 | The password kept in a button panel's software (its settings, its exports) | Programs don't take it: they pair with a one-time code the operator opens at the computer (`sp remote pair`), and keep only a device token of their own, which Forget, Forget All or a new password revokes |
 | Someone on the network answering in the computer's place, to catch a pairing code or a token | The program pins the key: the person confirms the key fingerprint the app says (pasted in, or compared), and on every connection, before sending anything, the program checks the server's key against it (and, once paired, against the one it kept), closing the connection on any other. Never "accept any certificate" |
+| Someone on the network announcing a record in the computer's place ([finding the computer](#finding-the-computer)) | The record only lists the computer: a program still pins the key the person confirmed, never the record's `fp`. The app's own record carries nothing secret, and is announced only while Remote Control listens on the network |
 | Guessing a pairing code | Six random figures, open only once the operator opens it, for 2 minutes, once; five wrong codes from anywhere close it; wrong codes count with wrong passwords in the guard's waits, and an address that must wait isn't checked; a code opened before a new password or Forget All lets nobody in after |
 | A paired program, or anyone at its buttons, doing more than run the show | The Buttons role: of what Control may send, only what reads or changes what is on the screens, what plays or whether something is shown, by an allowlist where anything new is closed (a macro it runs does the steps the operator gave it); the role is chosen at the computer, never by the program |
 | Another site's page using a signed-in browser (cross-site requests, cross-site WebSocket) | SameSite=Strict, HttpOnly cookie; `Origin` checked on the WebSocket and every POST; sign-in needs JSON |
@@ -859,6 +896,10 @@ anyone with the password runs the show
 anyone on the network can close a pairing with five wrong codes (the operator opens another);
 anyone who can reach a paired program's buttons, or its own settings page, has that program's
 role;
+while Remote Control is on for the network, its announcement tells anyone on the network that
+SoftPresenter runs on this computer, its name, the port and the key's fingerprint (none of it
+secret: a connection shows the same), and the app's own responder reads the multicast DNS
+packets anyone there sends;
 the data folder (and so the password's hash, the device hashes and the certificate's key) may
 be synced by the Mac with the rest of Documents.
 

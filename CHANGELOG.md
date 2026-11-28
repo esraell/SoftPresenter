@@ -14,6 +14,7 @@ The media section lays its pictures and videos in rows.
 - **Pair a device with a code.** sp remote pair opens a one-time code, valid two minutes, that a program types in to run the show without the Remote Control password.
 - **Pair with a code.** `sp remote pair` opens a one-time code, valid two minutes, that a program types in to run the show without the Remote Control password.
 - **Remote Control on this computer.** `sp remote listen this-computer` keeps Remote Control listening on this computer only, for a remote that runs here; other devices can't connect. `sp remote listen network` goes back to every network.
+- **Found on the network.** With Remote Control on for the network, SoftPresenter announces itself so a program can list this computer and nobody has to type its address.
 
 ### Better
 

@@ -8,11 +8,13 @@
 //! - `hub`: the state pages are sent, in versioned parts.
 //! - `state`: what the app publishes into the hub, and the pictures it draws for pages.
 //! - `pane`: Settings › Remote Control.
+//! - `announce`: announcing itself on the network while it listens there, for programs to list.
 //!
 //! The page sends the same commands `sp` does; each reaches the main thread as `sp`'s do
 //! (`AppEvent::Remote`) and is carried out by `App::control`. docs/remote-api.md describes the
 //! API, and the security model.
 
+pub mod announce;
 pub mod auth;
 pub mod cert;
 pub mod hub;
@@ -175,6 +177,10 @@ pub struct Remote {
     fingerprint: Option<String>,
     /// The computer's own name on its network (`church-mac.local`), as the certificate names it.
     local_name: Option<String>,
+    /// Remote Control announced on the network, while it listens there ([`announce`]).
+    announcer: Option<announce::Announcer>,
+    /// That it couldn't be announced has been logged, and it hasn't been announced since.
+    announce_failure_said: bool,
     /// What went wrong at the last switch, to show in Settings.
     pub problem: Option<String>,
     /// What a password being set came to, from its thread.
@@ -234,6 +240,8 @@ impl Remote {
             stopping: None,
             fingerprint: None,
             local_name: None,
+            announcer: None,
+            announce_failure_said: false,
             problem: None,
             password_said: Arc::default(),
             hashing: false,
@@ -329,6 +337,59 @@ impl Remote {
         self.fingerprint.as_deref()
     }
 
+    /// What Remote Control announces on the network as it runs now ([`announce::announcement`]):
+    /// while on, the port the server listens on and the key it presents.
+    fn announcement(&self) -> Result<Option<announce::Announcement>, &'static str> {
+        announce::announcement(&announce::State {
+            listening_on: self.running.as_ref().map(|running| running.local.port()),
+            quiet: self.quiet,
+            this_computer_only: self.here_only,
+            local_name: self.local_name.as_deref(),
+            fingerprint: self.fingerprint.as_deref(),
+        })
+    }
+
+    /// Announces Remote Control on the network as it runs now, once the server has started:
+    /// only while it listens there. Every restart (a new port, where it listens, a new
+    /// certificate, one made again when due) switches off, which takes back the record
+    /// announced before, and on, which comes here. Not being announced never stops Remote Control: it is logged,
+    /// once until it is announced again, and programs can still be given the address.
+    fn announce_as_it_runs(&mut self) {
+        self.stop_announcing();
+        let failed = match self.announcement() {
+            Ok(None) => return,
+            Ok(Some(wanted)) => {
+                match announce::Announcer::start(&wanted.instance, wanted.port, &wanted.fingerprint_hex) {
+                    Ok(announcer) => {
+                        self.announcer = Some(announcer);
+                        self.announce_failure_said = false;
+                        crate::applog::event("remote", "Announced on the network, for programs to list this computer.");
+                        return;
+                    }
+                    Err(failed) => failed,
+                }
+            }
+            Err(failed) => failed,
+        };
+        if !self.announce_failure_said {
+            self.announce_failure_said = true;
+            // The words are fixed, with none of the record's fields and no name.
+            crate::applog::problem(
+                "remote",
+                &format!(
+                    "Remote Control is on but not announced on the network ({failed}): programs can't list this computer, though they can still be given its address."
+                ),
+            );
+        }
+    }
+
+    /// Takes the record back at once, if Remote Control was announced.
+    fn stop_announcing(&mut self) {
+        if self.announcer.take().is_some() {
+            crate::applog::event("remote", "No longer announced on the network.");
+        }
+    }
+
     /// Switches Remote Control on (listening at once) or off (every connection closed).
     pub fn switch(&mut self, on: bool, bridge: impl FnOnce() -> Bridge) -> Result<(), String> {
         let store = self
@@ -336,6 +397,8 @@ impl Remote {
             .clone()
             .ok_or(t("remote.no_folder.settings", "There is no data folder to keep Remote Control's settings in."))?;
         if !on {
+            // Not announced from this moment: the record is taken back before the server stops.
+            self.stop_announcing();
             if let Some(running) = self.running.take() {
                 // A pairing open closes now, while the server's own thread lets its last
                 // requests go, and is never open after: the next switch on starts with none.
@@ -401,6 +464,8 @@ impl Remote {
         self.published_slow = None;
         self.stirred = true;
         self.published_language = None;
+        // Announced with the port it listens on and the key it presents, now that it listens.
+        self.announce_as_it_runs();
         self.set_on(true);
         Ok(())
     }
@@ -2004,5 +2069,59 @@ mod tests {
         assert_eq!(trial.remote.devices(), []);
         let again = auth::Store::open(&trial.folder).saved;
         assert!(again.devices.is_empty() && again.paired.is_empty());
+    }
+
+    #[test]
+    fn the_announcement_follows_remote_control_as_it_runs() {
+        let mut trial = Trial::new("announce");
+        // What a person's copy would announce, as this computer named church-mac, asked of the
+        // state alone: nothing is ever announced from a test (`Announcer::start` refuses).
+        let wanted = |trial: &mut Trial| {
+            trial.remote.local_name = Some("church-mac.local".to_owned());
+            trial.remote.quiet = false;
+            let wanted = trial.remote.announcement();
+            trial.remote.quiet = true;
+            wanted
+        };
+        let hex = |trial: &Trial| announce::fingerprint_hex(trial.remote.fingerprint().expect("on")).expect("a key");
+        assert_eq!(wanted(&mut trial), Ok(None), "off");
+        trial.on();
+        // This copy is quiet: nothing is announced.
+        assert_eq!(trial.remote.announcement(), Ok(None));
+        assert!(trial.remote.announcer.is_none());
+        let announced = wanted(&mut trial).expect("announced").expect("on for the network");
+        assert_eq!(announced.instance, "church-mac");
+        assert_eq!(announced.port, trial.local().port(), "the port it listens on");
+        assert_eq!(announced.fingerprint_hex, hex(&trial));
+
+        // A new port: announced on it.
+        let port = free_port();
+        trial.remote.set_port(port, unreachable_bridge).expect("a new port");
+        assert_eq!(wanted(&mut trial).expect("announced").map(|a| a.port), Some(port));
+        // A new certificate: with its new key.
+        let before = announced.fingerprint_hex;
+        trial.remote.new_certificate(unreachable_bridge).expect("a new certificate");
+        let renewed = wanted(&mut trial).expect("announced").expect("on");
+        assert_ne!(renewed.fingerprint_hex, before);
+        assert_eq!(renewed.fingerprint_hex, hex(&trial));
+        // Made again when due: the same key, the same port.
+        std::fs::remove_file(trial.folder.join("cert.json")).expect("the certificate's note");
+        trial.remote.cert_checked = None;
+        assert_eq!(trial.remote.renew_certificate_when_due(0, unreachable_bridge), Ok(true));
+        assert_eq!(wanted(&mut trial), Ok(Some(renewed.clone())));
+        // On this computer only: nothing; on the network again: announced again.
+        trial.listen(&["this-computer"]).expect("here");
+        assert_eq!(wanted(&mut trial), Ok(None));
+        trial.listen(&["network"]).expect("the network");
+        assert_eq!(wanted(&mut trial), Ok(Some(renewed)));
+        // No name on the network to be announced by: said, never made up.
+        trial.remote.quiet = false;
+        trial.remote.local_name = None;
+        assert!(trial.remote.announcement().is_err());
+        trial.remote.quiet = true;
+        // Off: nothing.
+        trial.off();
+        assert_eq!(wanted(&mut trial), Ok(None));
+        assert!(trial.remote.announcer.is_none());
     }
 }

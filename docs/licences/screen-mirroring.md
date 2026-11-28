@@ -103,7 +103,9 @@ that can be removed.
 
 ## Crates
 
-All pure Rust, used only by `softpresenter-mirror` (approved by the owner on 2026-11-24).
+All pure Rust, used only by `softpresenter-mirror` (approved by the owner on 2026-11-24), except
+mdns-sd and the crates it brings, which the app itself also links, at the same version, for
+Remote Control to announce itself ([remote-control.md](remote-control.md)).
 
 | Crate | What for | Licence |
 |---|---|---|

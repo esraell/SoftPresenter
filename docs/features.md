@@ -3041,6 +3041,13 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   where it listens. `sp remote listen network` goes back to every network the computer is on, as
   it comes. Changing it while on starts it again on the new address, which closes every page's
   connection (`sp` says how many) and a pairing open. Settings has no switch for it yet.
+- **Found on the network**: while Remote Control is on and listens on the network, it announces
+  itself (Bonjour, `_softpresenter._tcp`) under the computer's own name, with its port and the
+  key's fingerprint, so a program can list this computer instead of someone typing its address
+  ([remote-api.md](remote-api.md#finding-the-computer)). Never on this computer only, nor in a
+  quiet test copy; switching off, or to this computer only, takes it back at once, and a new
+  port or certificate announces the new one. When it can't be announced, Remote Control stays
+  on and the log says so. Not yet tried with a program on a real network.
 - **The page** is the design work's: one page for a computer, a tablet and a phone (the left
   playlist and the right column fold away on narrow screens, with Audience and Stage staying
   in the top bar). It shows whether it is connected, what is on screen with a live picture of
