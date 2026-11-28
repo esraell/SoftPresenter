@@ -4249,6 +4249,101 @@ fn remote_pair_opens_a_code_a_program_pairs_with_until_it_is_closed() {
     copy.quit().assert_clean(&run);
 }
 
+/// `sp remote listen this-computer` keeps Remote Control on this computer only, for a remote that
+/// runs on it: kept in its settings file and through off and on, the address given as
+/// `https://localhost:PORT` with none as figures, and a page connected disconnected as it starts
+/// again there (and said so); `remote listen network` goes back. A quiet copy listens on
+/// 127.0.0.1 whichever is chosen, so the page connects in both.
+#[test]
+fn remote_listen_this_computer_is_kept_and_disconnects_the_pages() {
+    const PASSWORD: &str = "a password for this test";
+    const THIS_COMPUTER: &str =
+        "Remote Control listens on this computer only: a Stream Deck plugin here can connect; other devices can't.";
+    const NETWORK: &str = "Remote Control listens on every network this computer is on.";
+    let Some(run) = Run::new("remote_listen_this_computer_is_kept_and_disconnects_the_pages") else { return };
+    let copy = run.start(&[]);
+    assert!(run.sp_with_input(&["remote", "password"], Some(PASSWORD)).ok);
+    // Off: every network unless chosen, and said so.
+    let off = copy.ok(&["remote"]);
+    assert_eq!(off.data["listen"], "network", "{off:?}");
+    assert!(off.text.lines().any(|line| line == NETWORK), "{}", off.text);
+    copy.refused(&["remote", "listen"], "remote listen this-computer | remote listen network");
+    copy.refused(&["remote", "listen", "everywhere"], "remote listen this-computer | remote listen network");
+    let port = std::net::TcpListener::bind("127.0.0.1:0").expect("a free port").local_addr().expect("port").port();
+    copy.ok(&["remote", "port", &port.to_string()]);
+    let on = copy.ok(&["remote", "on"]);
+    assert_eq!(on.data["address_by_ip"], format!("https://127.0.0.1:{port}"), "{on:?}");
+    let settings = || -> Value {
+        let text = std::fs::read_to_string(run.data.join("remote").join("settings.json")).expect("the settings");
+        serde_json::from_str(&text).expect("JSON")
+    };
+    assert_eq!(settings().get("this_computer_only"), None, "left out of the file while false");
+
+    // A page signs in and connects.
+    let certificate = std::fs::read(run.data.join("remote").join("cert.der")).expect("the certificate it made");
+    let page = remote::Page::new(port, certificate);
+    let body = serde_json::json!({ "password": PASSWORD }).to_string();
+    let signed = page.http(
+        "POST",
+        "/api/login",
+        &[
+            ("Origin", &page.origin()),
+            ("Content-Type", "application/json"),
+            ("User-Agent", "Mozilla/5.0 (iPad) Safari/604.1"),
+        ],
+        &body,
+    );
+    assert_eq!(signed.status, 200, "{}", signed.body);
+    let cookie = signed.header("set-cookie").expect("a cookie").to_owned();
+    let token = cookie
+        .strip_prefix(&format!("{}=", remote::COOKIE))
+        .and_then(|rest| rest.split(';').next())
+        .expect("the device's token")
+        .to_owned();
+    let mut socket = page.socket(&token);
+    page.send(&mut socket, serde_json::json!({"type": "hello"}));
+    page.receive_type(&mut socket, "snapshot");
+    assert_eq!(copy.ok(&["remote"]).data["pages"].as_array().map(Vec::len), Some(1), "the page is connected");
+
+    // This computer only: started again there at once, the page's connection closed, and said.
+    let here = copy.ok(&["remote", "listen", "this-computer"]);
+    assert_eq!(here.text.lines().next(), Some(format!("{THIS_COMPUTER} 1 page was disconnected.").as_str()));
+    assert!(here.text.contains(&format!("Remote Control is on: open https://localhost:{port}")), "{}", here.text);
+    assert!(!here.text.contains("By address"), "{}", here.text);
+    assert_eq!(here.data["listen"], "this-computer");
+    assert_eq!(here.data["on"], true);
+    assert_eq!(here.data["address"], format!("https://localhost:{port}"));
+    assert_eq!(here.data["address_by_ip"], Value::Null, "no address as figures: no other device can open it");
+    let mut closed = false;
+    for _ in 0..400 {
+        if page.receive(&mut socket).is_err() {
+            closed = true;
+            break;
+        }
+    }
+    assert!(closed, "the page's connection stayed open");
+    assert_eq!(settings()["this_computer_only"], true, "kept in the file");
+    let status = copy.ok(&["remote"]);
+    assert!(status.text.lines().any(|line| line == THIS_COMPUTER), "{}", status.text);
+    assert_eq!(status.data["pages"], serde_json::json!([]));
+
+    // Off and on again: still on this computer only.
+    copy.ok(&["remote", "off"]);
+    assert_eq!(copy.ok(&["remote"]).data["listen"], "this-computer", "kept while off");
+    let again = copy.ok(&["remote", "on"]);
+    assert_eq!(again.data["address"], format!("https://localhost:{port}"), "{again:?}");
+    assert_eq!(again.data["address_by_ip"], Value::Null);
+
+    // Back to every network: nobody connected, so nobody to tell of.
+    let back = copy.ok(&["remote", "listen", "network"]);
+    assert_eq!(back.text.lines().next(), Some(NETWORK), "{}", back.text);
+    assert_eq!(back.data["listen"], "network");
+    assert_eq!(back.data["address_by_ip"], format!("https://127.0.0.1:{port}"), "a quiet copy listens on 127.0.0.1");
+    assert_eq!(settings().get("this_computer_only"), None);
+    copy.ok(&["remote", "off"]);
+    copy.quit().assert_clean(&run);
+}
+
 /// Every command the copy's own `help` names, sent with a word missing: each command word
 /// alone, and each of its words that takes more after it, alone (`theme`, `theme box`, `slide
 /// text`…); a word of the list that is no command is sent too. Each gets a reply, done or

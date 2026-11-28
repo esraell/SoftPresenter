@@ -100,22 +100,31 @@ pub fn folder() -> Option<PathBuf> {
     crate::bible_store::data_dir().map(|dir| dir.join("remote"))
 }
 
-/// The address to bind: every network the computer is on; this computer only in a quiet test
-/// copy, so a test never asks the system's firewall to let the network in.
-fn bind_address() -> IpAddr {
+/// A quiet test copy (`SOFTPRESENTER_QUIET=1`).
+fn quiet() -> bool {
+    std::env::var_os("SOFTPRESENTER_QUIET").is_some_and(|v| !v.is_empty())
+}
+
+/// The address to bind: this computer only (127.0.0.1) when that is chosen (`sp remote listen
+/// this-computer`), for a remote that runs on it, and in a quiet test copy whatever is chosen,
+/// so a test never asks the system's firewall to let the network in; otherwise every network
+/// the computer is on (0.0.0.0).
+fn bind_address(this_computer_only: bool) -> IpAddr {
     // Testing aid: SOFTPRESENTER_QUIET=1 listens on this computer only (127.0.0.1).
-    if std::env::var_os("SOFTPRESENTER_QUIET").is_some_and(|v| !v.is_empty()) {
-        IpAddr::from([127, 0, 0, 1])
-    } else {
-        IpAddr::from([0, 0, 0, 0])
-    }
+    listen_on(this_computer_only, quiet())
+}
+
+/// [`bind_address`], told whether this is a quiet copy.
+fn listen_on(this_computer_only: bool, quiet: bool) -> IpAddr {
+    if this_computer_only || quiet { IpAddr::from([127, 0, 0, 1]) } else { IpAddr::from([0, 0, 0, 0]) }
 }
 
 /// The computer's address on its network, as other devices reach it: the one the system would
-/// send from (no packet is sent to find it).
+/// send from (no packet is sent to find it); 127.0.0.1 in a quiet copy, which listens there.
 pub fn lan_address() -> Option<IpAddr> {
-    if bind_address().is_loopback() {
-        return Some(bind_address());
+    let quiet_here = bind_address(false);
+    if quiet_here.is_loopback() {
+        return Some(quiet_here);
     }
     let socket = std::net::UdpSocket::bind(("0.0.0.0", 0)).ok()?;
     socket.connect(("192.0.2.1", 9)).ok()?;
@@ -153,9 +162,13 @@ impl Default for Clock {
 /// server while it runs, and what is waiting for the main thread.
 pub struct Remote {
     store: Option<Arc<Mutex<auth::Store>>>,
-    /// The address it listens on once switched on ([`bind_address`]; this computer only in a
-    /// test).
-    bind: IpAddr,
+    /// A quiet test copy, which listens on this computer only whatever is chosen
+    /// ([`bind_address`]). Where it listens is decided each time it is switched on, from this
+    /// and what is kept then.
+    quiet: bool,
+    /// The server running was switched on to listen on this computer only, as chosen then: the
+    /// address to open is `https://localhost:PORT`, and no other.
+    here_only: bool,
     running: Option<server::Running>,
     /// The thread of a server switched off, while it lets its port go.
     stopping: Option<std::thread::JoinHandle<()>>,
@@ -215,7 +228,8 @@ impl Remote {
     fn with_store(store: Option<Arc<Mutex<auth::Store>>>) -> Remote {
         Remote {
             store,
-            bind: bind_address(),
+            quiet: quiet(),
+            here_only: false,
             running: None,
             stopping: None,
             fingerprint: None,
@@ -250,6 +264,11 @@ impl Remote {
         self.running.is_some()
     }
 
+    /// Whether it is kept to listen on this computer only (`sp remote listen this-computer`).
+    pub fn this_computer_only(&self) -> bool {
+        self.saved().is_some_and(|saved| saved.this_computer_only)
+    }
+
     /// Something happened that may have changed the state pages are sent: an event came to the
     /// app (a key, a click, a drawing of a window, a command, a thread's news) or the loop woke at
     /// a clock's time. The state is published once the loop has done what it came for (and right
@@ -275,8 +294,13 @@ impl Remote {
     /// The address to open on another device, while on: by the computer's own name
     /// (`https://church-mac.local:4316`) when it has one, which the certificate names and which
     /// stays the same when the network gives the computer another address; otherwise by address.
+    /// Listening on this computer only, the address to open on the computer itself:
+    /// `https://localhost:4316`, which the certificate names too.
     pub fn address(&self) -> Option<String> {
         let running = self.running.as_ref()?;
+        if self.here_only {
+            return Some(format!("https://localhost:{}", running.local.port()));
+        }
         match &self.local_name {
             Some(name) => Some(format!("https://{name}:{}", running.local.port())),
             None => self.address_by_ip(),
@@ -284,9 +308,10 @@ impl Remote {
     }
 
     /// The address as figures, while on: it works too, but a browser warns about it, as the
-    /// certificate doesn't name it.
+    /// certificate doesn't name it. None while it listens on this computer only: no other
+    /// device could open it.
     pub fn address_by_ip(&self) -> Option<String> {
-        let running = self.running.as_ref()?;
+        let running = self.running.as_ref().filter(|_| !self.here_only)?;
         let ip = lan_address().unwrap_or(running.local.ip());
         Some(match ip {
             IpAddr::V4(v4) => format!("https://{v4}:{}", running.local.port()),
@@ -312,15 +337,17 @@ impl Remote {
                 self.stopping = running.stop();
                 crate::applog::event("remote", "Switched off.");
             }
+            self.here_only = false;
             self.set_on(false);
             return Ok(());
         }
         if self.running.is_some() {
             return Ok(());
         }
-        let (port, has_password, folder) = {
+        let (port, this_computer_only, has_password, folder) = {
             let store = store.lock().map_err(|_| t("remote.busy", "Busy."))?;
-            (store.saved.port, store.saved.password.is_some(), store.folder().to_owned())
+            let saved = &store.saved;
+            (saved.port, saved.this_computer_only, saved.password.is_some(), store.folder().to_owned())
         };
         if !has_password {
             return Err(t("remote.password.first", "Set a password first.").to_owned());
@@ -350,8 +377,13 @@ impl Remote {
         self.local_name = names.local_name();
         shared.set_local_name(self.local_name.clone());
         shared.set_language(crate::i18n::current());
-        let running = server::start(server::Config { bind: self.bind, port, cert }, shared)?;
-        crate::applog::event("remote", &format!("Switched on, on port {}.", running.local.port()));
+        // Where it listens is decided here, each time it is switched on (a new port or
+        // certificate switches it off and on too), from what is kept now.
+        let bind = listen_on(this_computer_only, self.quiet);
+        let running = server::start(server::Config { bind, port, cert }, shared)?;
+        let only = if this_computer_only { ", on this computer only" } else { "" };
+        crate::applog::event("remote", &format!("Switched on, on port {}{only}.", running.local.port()));
+        self.here_only = this_computer_only;
         self.cert_checked = Some(Instant::now());
         self.running = Some(running);
         self.fingerprint = Some(fingerprint);
@@ -391,6 +423,45 @@ impl Remote {
             self.switch(true, bridge)?;
         }
         Ok(())
+    }
+
+    /// Where it listens, kept: on this computer only, for a remote that runs on it, or on every
+    /// network the computer is on. With Remote Control on, it listens on the new address at
+    /// once, as for a new port: every page's connection closes, and a pairing open with it. How
+    /// many pages were connected.
+    pub fn set_this_computer_only(&mut self, only: bool, bridge: impl FnOnce() -> Bridge) -> Result<usize, String> {
+        let store = self.store.clone().ok_or(t("remote.no_folder", "There is no data folder."))?;
+        {
+            let mut store = store.lock().map_err(|_| t("remote.busy", "Busy."))?;
+            if store.saved.this_computer_only != only {
+                store.saved.this_computer_only = only;
+                store.save()?;
+                let said = if only { "Listens on this computer only." } else { "Listens on every network." };
+                crate::applog::event("remote", said);
+            }
+        }
+        // A server listening where it was chosen goes on as it is.
+        if self.running.is_none() || self.here_only == only {
+            return Ok(0);
+        }
+        let pages = self.page_count();
+        self.switch(false, unreachable_bridge)?;
+        self.switch(true, bridge)?;
+        Ok(pages)
+    }
+
+    /// `sp remote listen this-computer|network` (the words after `listen`): where it listens,
+    /// kept ([`Remote::set_this_computer_only`]), and what to say of it: where it listens now,
+    /// and how many pages were disconnected as it started again there.
+    pub fn listen(&mut self, words: &[String], bridge: impl FnOnce() -> Bridge) -> Result<String, String> {
+        let words: Vec<String> = words.iter().map(|word| word.to_lowercase()).collect();
+        let only = match words.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
+            ["this-computer"] => true,
+            ["network"] => false,
+            _ => return Err(LISTEN_USAGE.to_owned()),
+        };
+        let disconnected = self.set_this_computer_only(only, bridge)?;
+        Ok(listen_said(only, disconnected))
     }
 
     /// Sets a new password, hashed on a thread of its own; every device is forgotten (and its
@@ -714,6 +785,38 @@ fn bridge_through(waker: Option<winit::event_loop::EventLoopProxy<crate::AppEven
 /// The words `sp remote pair` takes.
 const PAIR_USAGE: &str = "remote pair [--editing] | remote pair off";
 
+/// The words `sp remote listen` takes.
+const LISTEN_USAGE: &str = "remote listen this-computer | remote listen network";
+
+/// Where Remote Control listens, as `sp remote` says it.
+fn listening_line(this_computer_only: bool) -> &'static str {
+    if this_computer_only {
+        t(
+            "remote.listen.this_computer",
+            "Remote Control listens on this computer only: a Stream Deck plugin here can connect; other devices can't.",
+        )
+    } else {
+        t("remote.listen.network", "Remote Control listens on every network this computer is on.")
+    }
+}
+
+/// What `sp remote listen` says: where it listens now, and how many pages lost their connection
+/// as it started again there.
+fn listen_said(this_computer_only: bool, disconnected: usize) -> String {
+    let said = listening_line(this_computer_only);
+    if disconnected == 0 {
+        return said.to_owned();
+    }
+    let gone = tn(
+        "remote.listen.disconnected",
+        disconnected as u64,
+        "{n} page was disconnected.",
+        "{n} pages were disconnected.",
+        &[],
+    );
+    format!("{said} {gone}")
+}
+
 /// Whole seconds, any part of one counted as one: a code with 119.4 s left has 120.
 fn whole_seconds(left: Duration) -> u64 {
     left.as_secs() + u64::from(left.subsec_nanos() > 0)
@@ -803,13 +906,15 @@ impl crate::App {
         Ok(())
     }
 
-    /// `remote [status] | on | off | port N | password | forget ID|all | disconnect N | pair
-    /// [--editing] | pair off`: Remote Control from the command line (never from a remote page:
-    /// see `policy`). The password comes on the standard input (`sp` reads it, unshown at a
-    /// terminal), never as an argument typed, and the log leaves it out; so does a pairing's
-    /// code, said only in the reply to `pair`.
+    /// `remote [status] | on | off | port N | listen this-computer|network | password | forget
+    /// ID|all | disconnect N | pair [--editing] | pair off`: Remote Control from the command line
+    /// (never from a remote page: see `policy`). The password comes on the standard input (`sp`
+    /// reads it, unshown at a terminal), never as an argument typed, and the log leaves it out;
+    /// so does a pairing's code, said only in the reply to `pair`.
     pub(crate) fn ctl_remote(&mut self, args: &[String]) -> Result<Reply, String> {
         let word = args.get(1).map(|w| w.to_lowercase()).unwrap_or_default();
+        // `listen` says where it listens in its own first line, and the address to open after it.
+        let mut told_where = false;
         let said = match word.as_str() {
             "" | "status" => None,
             "on" => {
@@ -826,6 +931,13 @@ impl crate::App {
                 self.remote.set_port(port, move || bridge)?;
                 self.remote_preview_source();
                 Some(format!("Remote Control's port is {port}."))
+            }
+            "listen" => {
+                let bridge = self.remote_bridge();
+                let said = self.remote.listen(&args[2..], move || bridge)?;
+                self.remote_preview_source();
+                told_where = true;
+                Some(said)
             }
             "password" => {
                 let password = args.get(2).ok_or("Give the password on the standard input: sp remote password")?;
@@ -862,8 +974,8 @@ impl crate::App {
             // Its own reply: the code, and the fingerprint to pin.
             "pair" => return self.remote.pair(&args[2..]),
             _ => {
-                return Err("remote [status] | on | off | port N | password | forget ID|all | disconnect N | pair \
-                            [--editing] | pair off"
+                return Err("remote [status] | on | off | port N | listen this-computer|network | password | forget \
+                            ID|all | disconnect N | pair [--editing] | pair off"
                     .to_owned());
             }
         };
@@ -880,13 +992,21 @@ impl crate::App {
         let pairing = self.remote.pairing_left();
         let address = self.remote.address();
         let address_ip = self.remote.address_by_ip().filter(|ip| address.as_ref() != Some(ip));
+        let this_computer_only = self.remote.this_computer_only();
+        let open = |address: &str| format!("Remote Control is on: open {address}");
         let mut lines = vec![match (&address, said) {
             (_, Some(said)) => said,
-            (Some(address), None) => format!("Remote Control is on: open {address}"),
+            (Some(address), None) => open(address),
             (None, None) => "Remote Control is off.".to_owned(),
         }];
+        if told_where && let Some(address) = &address {
+            lines.push(open(address));
+        }
         if let Some(ip) = &address_ip {
             lines.push(format!("By address: {ip} (the browser may warn again if the address changes)"));
+        }
+        if !told_where {
+            lines.push(listening_line(this_computer_only).to_owned());
         }
         if let Some(fingerprint) = self.remote.fingerprint().filter(|_| self.remote.is_on()) {
             lines.push(format!("Key fingerprint (SHA-256): {fingerprint}"));
@@ -910,6 +1030,7 @@ impl crate::App {
             serde_json::json!({
                 "on": self.remote.is_on(),
                 "port": self.remote.port(),
+                "listen": if this_computer_only { "this-computer" } else { "network" },
                 "address": address,
                 "address_by_ip": address_ip,
                 "fingerprint": self.remote.fingerprint().filter(|_| self.remote.is_on()),
@@ -1271,7 +1392,9 @@ mod tests {
 
     /// Remote Control kept in a folder of the test's own, never the data folder, with a
     /// password set, listening on this computer only and on a port the system gives: never the
-    /// usual 4316, which the owner's copy may use. Switched off and taken away when it ends.
+    /// usual 4316, which the owner's copy may use. Quiet, as a quiet copy is, whatever this test
+    /// program was started with, so it listens on this computer only whatever is chosen.
+    /// Switched off and taken away when it ends.
     struct Trial {
         remote: Remote,
         folder: PathBuf,
@@ -1285,12 +1408,43 @@ mod tests {
             store.set_password(auth::hash_password(PASSWORD).expect("hashed")).expect("kept");
             store.saved.port = 0;
             let mut remote = Remote::with_store(Some(Arc::new(Mutex::new(store))));
-            remote.bind = IpAddr::from([127, 0, 0, 1]);
+            remote.quiet = true;
             Trial { remote, folder }
+        }
+
+        /// The same, but not quiet, as a person's copy: it listens on this computer only when
+        /// that is chosen, and is never switched on otherwise ([`Trial::on_here`]), as it would
+        /// then listen on the network.
+        fn unpinned(name: &str) -> Trial {
+            let mut trial = Trial::new(name);
+            trial.remote.quiet = false;
+            trial
         }
 
         fn on(&mut self) {
             self.remote.switch(true, unreachable_bridge).expect("switched on");
+        }
+
+        /// Switched on in a trial that isn't quiet: only with this computer only chosen.
+        fn on_here(&mut self) {
+            assert!(self.store().saved.this_computer_only, "a trial that isn't quiet would listen on the network");
+            self.on();
+        }
+
+        /// `sp remote listen` with these words after `listen`, in English.
+        fn listen(&mut self, words: &[&str]) -> Result<String, String> {
+            let words: Vec<String> = words.iter().map(|word| (*word).to_owned()).collect();
+            with_language(Language::English, || self.remote.listen(&words, unreachable_bridge))
+        }
+
+        /// The address the server running listens on.
+        fn local(&self) -> std::net::SocketAddr {
+            self.remote.running.as_ref().expect("on").local
+        }
+
+        /// The address to open on this computer itself, on the port it listens on now.
+        fn localhost(&self) -> Option<String> {
+            Some(format!("https://localhost:{}", self.local().port()))
         }
 
         fn off(&mut self) {
@@ -1479,6 +1633,172 @@ mod tests {
         // And looked at again only ten minutes later.
         std::fs::remove_file(trial.folder.join("cert.json")).expect("the certificate's note");
         assert_eq!(renew(&mut trial), Ok(false));
+    }
+
+    /// What `sp remote listen` says, as the brief has it.
+    const THIS_COMPUTER: &str =
+        "Remote Control listens on this computer only: a Stream Deck plugin here can connect; other devices can't.";
+    const NETWORK: &str = "Remote Control listens on every network this computer is on.";
+    const LISTEN_WORDS: &str = "remote listen this-computer | remote listen network";
+    const HERE: IpAddr = IpAddr::V4(std::net::Ipv4Addr::LOCALHOST);
+    const EVERY_NETWORK: IpAddr = IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED);
+    /// Set for the copy of this test program that `this_computer_only_binds_to_loopback` starts.
+    const UNQUIET_COPY: &str = "SP_TEST_REMOTE_UNQUIET_COPY";
+
+    /// `bind_address` with SOFTPRESENTER_QUIET unset is asked in a copy of this test program of
+    /// its own, started without it: unsetting it here would reach the tests running beside this
+    /// one (cargo test runs them as threads of one program), and one of them might then listen
+    /// on the network. The copy only works the addresses out; it binds nothing.
+    #[test]
+    fn this_computer_only_binds_to_loopback() {
+        if std::env::var_os(UNQUIET_COPY).is_some() {
+            assert!(!quiet(), "the copy was started without SOFTPRESENTER_QUIET");
+            println!("unquiet copy: this computer only {}, every network {}", bind_address(true), bind_address(false));
+            return;
+        }
+        assert_eq!(bind_address(true), HERE);
+        // This computer only is this computer only either way; quiet wins over every network.
+        assert_eq!(listen_on(true, false), HERE);
+        assert_eq!(listen_on(true, true), HERE);
+        assert_eq!(listen_on(false, true), HERE);
+        assert_eq!(listen_on(false, false), EVERY_NETWORK);
+        if quiet() {
+            assert_eq!(bind_address(false), HERE, "a quiet copy listens on this computer only whatever is chosen");
+        }
+        let ran = std::process::Command::new(std::env::current_exe().expect("this test program"))
+            .args(["remote::tests::this_computer_only_binds_to_loopback", "--exact", "--nocapture", "--test-threads=1"])
+            .env_remove("SOFTPRESENTER_QUIET")
+            .env(UNQUIET_COPY, "1")
+            .output()
+            .expect("the copy ran");
+        let said = String::from_utf8_lossy(&ran.stdout);
+        assert!(ran.status.success(), "the copy failed: {said}{}", String::from_utf8_lossy(&ran.stderr));
+        assert!(
+            said.contains("unquiet copy: this computer only 127.0.0.1, every network 0.0.0.0"),
+            "NOTHING LEARNT unless the copy ran this test and said so: {said}"
+        );
+    }
+
+    #[test]
+    fn remote_listen_this_computer_is_kept_and_restarts_the_server() {
+        // On, for every network (on this computer only all the same: the trial is quiet).
+        let mut trial = Trial::new("listen-here");
+        trial.on();
+        assert!(!trial.remote.this_computer_only());
+        assert_ne!(trial.remote.address(), trial.localhost());
+        let before = trial.remote.shared().cloned().expect("on");
+
+        assert_eq!(trial.listen(&["this-computer"]), Ok(THIS_COMPUTER.to_owned()));
+        // Kept, in the store and in its file.
+        assert!(trial.remote.this_computer_only());
+        assert!(trial.store().saved.this_computer_only);
+        assert!(auth::Store::open(&trial.folder).saved.this_computer_only, "not kept in the file");
+        // Listening again at once, on this computer only, and opened as localhost.
+        assert!(trial.remote.shared().is_some_and(|now| !Arc::ptr_eq(now, &before)), "the server didn't start again");
+        assert_eq!(trial.local().ip(), HERE);
+        assert_eq!(trial.remote.address(), trial.localhost());
+        assert_eq!(trial.remote.address_by_ip(), None, "no address as figures: no other device can open it");
+
+        // Said again: nothing to change, and the server goes on as it is.
+        let now = trial.remote.shared().cloned().expect("on");
+        assert_eq!(trial.listen(&["This-Computer"]), Ok(THIS_COMPUTER.to_owned()));
+        assert!(trial.remote.shared().is_some_and(|still| Arc::ptr_eq(still, &now)), "started again for nothing");
+        // Anything else is how to say it, and changes nothing.
+        for words in [&[][..], &["everywhere"], &["this-computer", "now"], &["on"]] {
+            assert_eq!(trial.listen(words), Err(LISTEN_WORDS.to_owned()), "{words:?}");
+        }
+        assert!(trial.remote.this_computer_only());
+
+        // In a copy that isn't quiet, chosen while off: it listens on this computer only because
+        // that is chosen.
+        let mut trial = Trial::unpinned("listen-here-unquiet");
+        assert_eq!(trial.listen(&["this-computer"]), Ok(THIS_COMPUTER.to_owned()));
+        assert!(!trial.remote.is_on(), "chosen while off: nothing listens");
+        trial.on_here();
+        assert_eq!(trial.local().ip(), HERE);
+        assert_eq!(trial.remote.address(), trial.localhost());
+    }
+
+    #[test]
+    fn remote_listen_network_while_on_listens_on_every_network_again() {
+        let mut trial = Trial::new("listen-back");
+        trial.on();
+        assert_eq!(trial.listen(&["this-computer"]), Ok(THIS_COMPUTER.to_owned()));
+        assert!(trial.remote.here_only);
+        assert_eq!(trial.remote.address(), trial.localhost());
+        let here = trial.remote.shared().cloned().expect("on");
+
+        assert_eq!(trial.listen(&["network"]), Ok(NETWORK.to_owned()));
+        assert!(!trial.remote.this_computer_only());
+        assert!(trial.remote.shared().is_some_and(|now| !Arc::ptr_eq(now, &here)), "the server didn't start again");
+        // Started again for every network: 0.0.0.0 in a copy that isn't quiet. This trial is
+        // quiet, so it listens on 127.0.0.1 all the same and never asks the system's firewall to
+        // let the network in (`this_computer_only_binds_to_loopback` has the rest).
+        assert!(!trial.remote.here_only);
+        assert_eq!(listen_on(trial.remote.here_only, false), EVERY_NETWORK);
+        assert_eq!(trial.local().ip(), listen_on(trial.remote.here_only, true));
+        assert_ne!(trial.remote.address(), trial.localhost(), "opened by the computer's name or address again");
+        assert!(trial.remote.address_by_ip().is_some());
+        // Kept as a file from before has it: with the field left out.
+        let file = std::fs::read_to_string(trial.folder.join("settings.json")).expect("the settings");
+        assert!(!file.contains("this_computer_only"), "{file}");
+        assert!(!auth::Store::open(&trial.folder).saved.this_computer_only);
+        // And a file from before this choice reads as every network.
+        let older: auth::Saved = serde_json::from_str(r#"{"on": true, "port": 4316}"#).expect("an older file");
+        assert!(!older.this_computer_only);
+    }
+
+    #[test]
+    fn off_then_on_keeps_where_it_listens() {
+        // Not quiet: it listens on this computer only because that is chosen.
+        let mut trial = Trial::unpinned("listen-kept");
+        trial.listen(&["this-computer"]).expect("kept");
+        let here = |trial: &Trial, after: &str| {
+            assert_eq!(trial.local().ip(), HERE, "{after}");
+            assert_eq!(trial.remote.address(), trial.localhost(), "{after}");
+        };
+        trial.on_here();
+        here(&trial, "switched on");
+        trial.off();
+        trial.on_here();
+        here(&trial, "switched off and on");
+        // Each other way it starts again: a new port, a new certificate, one made again.
+        let port = std::net::TcpListener::bind("127.0.0.1:0").expect("a free port").local_addr().expect("port").port();
+        trial.remote.set_port(port, unreachable_bridge).expect("a new port");
+        assert_eq!(trial.local().port(), port);
+        here(&trial, "a new port");
+        trial.remote.new_certificate(unreachable_bridge).expect("a new certificate");
+        here(&trial, "a new certificate");
+        std::fs::remove_file(trial.folder.join("cert.json")).expect("the certificate's note");
+        trial.remote.cert_checked = None;
+        assert_eq!(trial.remote.renew_certificate_when_due(0, unreachable_bridge), Ok(true));
+        here(&trial, "the certificate made again");
+        // And the app opened again: read from the file.
+        trial.off();
+        if let Some(stopping) = trial.remote.stopping.take() {
+            let _ = stopping.join();
+        }
+        trial.remote = Remote::with_store(Some(Arc::new(Mutex::new(auth::Store::open(&trial.folder)))));
+        trial.remote.quiet = false;
+        trial.on_here();
+        here(&trial, "the app opened again");
+    }
+
+    #[test]
+    fn the_listen_words_go_back_to_english_for_sp() {
+        let english = |only, pages| with_language(Language::English, || listen_said(only, pages));
+        assert_eq!(english(true, 0), THIS_COMPUTER);
+        assert_eq!(english(false, 0), NETWORK);
+        // The pages connected lose their connection as it starts again on the new address.
+        assert_eq!(english(true, 1), format!("{THIS_COMPUTER} 1 page was disconnected."));
+        assert_eq!(english(false, 2), format!("{NETWORK} 2 pages were disconnected."));
+        for language in [Language::Spanish, Language::Russian, Language::Ukrainian] {
+            for (only, pages) in [(true, 0), (false, 0), (true, 1), (false, 3), (true, 21)] {
+                let said = with_language(language, || listen_said(only, pages));
+                assert_ne!(said, english(only, pages), "{language:?} has its own words");
+                assert_eq!(english_of(&said), english(only, pages), "{language:?}");
+            }
+        }
     }
 
     #[test]

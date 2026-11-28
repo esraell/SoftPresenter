@@ -1453,21 +1453,24 @@ in [remote-api.md](remote-api.md).
 
 | Command | Does |
 |---|---|
-| `remote`, `remote status` | On or off; the address to open on another device (by the computer's name, and as figures) and the key's SHA-256 fingerprint (the one the certificate keeps when it is made again); a pairing open, with the seconds its code has left and what a program that types it may do (never the code: `--json` `pairing`, `role` and `seconds_left`, or `null`); whether a password is set; the pages connected (`--json`: id, device, name, address, since) and the devices remembered, a line each, `Device ID: NAME`, a paired program's name followed by `(runs the show)` or `(may edit)` (`--json`: id, name, first and last seen, address, `role` (`control` or `buttons`) and `paired`: a page signed in with the password is `control` too) |
+| `remote`, `remote status` | On or off; the address to open on another device (by the computer's name, and as figures; listening on this computer only, `https://localhost:PORT` and none as figures); where it listens, a line of its own (`--json` `listen`: `network` or `this-computer`); the key's SHA-256 fingerprint (the one the certificate keeps when it is made again); a pairing open, with the seconds its code has left and what a program that types it may do (never the code: `--json` `pairing`, `role` and `seconds_left`, or `null`); whether a password is set; the pages connected (`--json`: id, device, name, address, since) and the devices remembered, a line each, `Device ID: NAME`, a paired program's name followed by `(runs the show)` or `(may edit)` (`--json`: id, name, first and last seen, address, `role` (`control` or `buttons`) and `paired`: a page signed in with the password is `control` too) |
 | `remote password` | Sets the password, read from the standard input (unshown when typed at a terminal; never an argument, which would stay in the shell's history); at least 10 long. Every device remembered is forgotten and its pages close: each signs in again |
-| `remote on`, `remote off` | Listens (on every network the computer is on; a quiet test copy on this computer only), or stops: every page's connection closes and the port is let go. Needs a password first. It stays on or off the next time the app opens |
+| `remote on`, `remote off` | Listens (on every network the computer is on, or on this computer only once `remote listen this-computer` has chosen that; a quiet test copy on this computer only whichever is chosen), or stops: every page's connection closes and the port is let go. Needs a password first. It stays on or off the next time the app opens |
 | `remote port N` | The port, 1024 up (4316 unless changed); with Remote Control on, it listens on the new one at once |
+| `remote listen this-computer` | Listens on this computer only (127.0.0.1), for a remote that runs on it, such as a button panel's plugin: no other device can connect. A program here opens `https://localhost:PORT` ([remote-api.md](remote-api.md#this-computer-only)). Kept: off and on, and the next time the app opens, it listens here still. With Remote Control on, it listens on the new address at once: every page's connection closes, and the reply says how many ("1 page was disconnected.") |
+| `remote listen network` | Listens on every network the computer is on again, as it comes; with Remote Control on, at once, as above |
 | `remote forget ID\|all` | Forgets a device (its id from `remote`), or all, a program paired too: it must sign in, or pair, again, and its open pages close now |
 | `remote disconnect N` | Closes page N's connection; its device stays remembered (the page built in doesn't reconnect by itself after this) |
 | `remote pair` | Opens a pairing: a one-time code of six figures, for two minutes, that a program (a button panel's module or plugin) types in to run the show without the password, and the key fingerprint it is to pin. Running the show only: no command the program may send makes, deletes, renames, moves, edits or sets anything kept, though a macro it runs does the steps the operator gave it ([remote-api.md](remote-api.md#programs-pairing-and-the-buttons-role)). The code works once, five wrong codes close the pairing, and a pairing opened before closes the one open. The code is in this reply only, never in the log (`--json`: `code`, `seconds_left`, `role`, `fingerprint`). Refused while Remote Control is off: "Switch Remote Control on first: sp remote on." |
 | `remote pair --editing` | The same, for a program that may also edit, as a page signed in with the password may (`role` `control`) |
-| `remote pair off` | Closes the pairing open: its code lets nobody in. Switching Remote Control off, a new port, a new certificate, a new password and Forget All close it too |
+| `remote pair off` | Closes the pairing open: its code lets nobody in. Switching Remote Control off, a new port, a change of where it listens, a new certificate, a new password and Forget All close it too |
 
     $ echo "$PASSWORD" | sp remote password
     The password is set; every device signs in again with it.
     $ sp remote on
     Remote Control is on: open https://church-mac.local:4316
     By address: https://192.168.1.20:4316 (the browser may warn again if the address changes)
+    Remote Control listens on every network this computer is on.
     Key fingerprint (SHA-256): 3F:A2:…:9C
     Pages connected: 0   Devices remembered: 0
     $ sp remote pair
@@ -1475,12 +1478,20 @@ in [remote-api.md](remote-api.md).
     $ sp remote
     Remote Control is on: open https://church-mac.local:4316
     By address: https://192.168.1.20:4316 (the browser may warn again if the address changes)
+    Remote Control listens on every network this computer is on.
     Key fingerprint (SHA-256): 3F:A2:…:9C
     Pages connected: 1   Devices remembered: 2
     Device x7Kq2Hb9aLmP: Safari on an iPad
     Device Hk3aB9xQzT4w: Companion on studio-pc (runs the show)
     $ sp remote pair off
     Pairing is closed.
+    $ sp remote listen this-computer
+    Remote Control listens on this computer only: a Stream Deck plugin here can connect; other devices can't. 1 page was disconnected.
+    Remote Control is on: open https://localhost:4316
+    Key fingerprint (SHA-256): 3F:A2:…:9C
+    Pages connected: 0   Devices remembered: 2
+    Device x7Kq2Hb9aLmP: Safari on an iPad
+    Device Hk3aB9xQzT4w: Companion on studio-pc (runs the show)
 
 ## AirPlay
 

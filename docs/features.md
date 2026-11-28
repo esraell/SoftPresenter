@@ -3030,9 +3030,17 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   makes, deletes, renames, moves, edits or sets anything kept, though a macro it runs does the
   steps the operator gave it (a Canva sync, say); `sp remote pair --editing` lets it edit too.
   The code works once; five wrong codes close the pairing, as do `sp remote pair off`,
-  switching Remote Control off, a new password and Forget All. `sp remote` lists a paired
-  program with what it may do, and it is forgotten as any device is. Settings has no Pair a
-  Device window yet: it lists a paired program among the devices remembered.
+  switching Remote Control off, a change of where it listens, a new password and Forget All.
+  `sp remote` lists a paired program with what it may do, and it is forgotten as any device is.
+  Settings has no Pair a Device window yet: it lists a paired program among the devices
+  remembered.
+- **This computer only**: `sp remote listen this-computer` keeps Remote Control listening on
+  this computer alone (127.0.0.1), for a remote that runs on it, such as a button panel's
+  plugin: no other device can connect. Kept through off and on and the next time the app opens;
+  `sp remote` then gives the address as `https://localhost:4316` (none as figures) and says
+  where it listens. `sp remote listen network` goes back to every network the computer is on, as
+  it comes. Changing it while on starts it again on the new address, which closes every page's
+  connection (`sp` says how many) and a pairing open. Settings has no switch for it yet.
 - **The page** is the design work's: one page for a computer, a tablet and a phone (the left
   playlist and the right column fold away on narrow screens, with Audience and Stage staying
   in the top bar). It shows whether it is connected, what is on screen with a live picture of

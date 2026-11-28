@@ -43,6 +43,12 @@ pub struct Saved {
     pub on: bool,
     #[serde(default = "default_port")]
     pub port: u16,
+    /// Listens on this computer only (127.0.0.1), for a remote that runs on it: other devices
+    /// can't connect (`sp remote listen this-computer`). Left out of the file while false, so a
+    /// file from before reads as every network; a SoftPresenter from before reads past it, and
+    /// listens on every network.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub this_computer_only: bool,
     /// The password's argon2id hash (a PHC string), once one is set.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub password: Option<String>,

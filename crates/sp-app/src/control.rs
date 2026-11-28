@@ -1360,13 +1360,16 @@ Anonymous reports (Settings › About)
   reports reset-id             a new random anonymous id
 
 Remote Control (a web page on the church's network that runs the show)
-  remote [status]              on or off, the address to open, the certificate's fingerprint,
-                               a pairing open, the pages connected and the devices remembered
-                               (a paired one with its role)
+  remote [status]              on or off, the address to open, where it listens, the
+                               certificate's fingerprint, a pairing open, the pages connected
+                               and the devices remembered (a paired one with its role)
   remote on | remote off       listen, or stop (every page's connection closes)
   remote password              set the password, read from the standard input (unshown when
                                typed); every device remembered is forgotten
   remote port N                the port (1024 up; 4316 unless changed)
+  remote listen this-computer  listen on this computer only, for a remote that runs on it: no
+                               other device can connect (kept; the pages connected are closed)
+  remote listen network        listen on every network this computer is on (as it comes)
   remote forget ID|all         forget a device: it signs in again, and its pages close now
   remote disconnect N          close page N's connection (its device stays remembered)
   remote pair [--editing]      a one-time code, for two minutes, a program types in to run the

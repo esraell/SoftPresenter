@@ -12,7 +12,8 @@ whole state as a **snapshot**, then each **change** with a **version** number; y
 **same commands as `sp`** ([cli.md](cli.md)) with a request id and get the **same replies**;
 slide pictures come from plain URLs; the live preview comes over the WebSocket as JPEGs.
 
-- [Connecting](#connecting) · [signing in](#signing-in-and-remembered-devices) ·
+- [Connecting](#connecting) ([this computer only](#this-computer-only)) ·
+  [signing in](#signing-in-and-remembered-devices) ·
   [programs: pairing and the Buttons role](#programs-pairing-and-the-buttons-role) ·
   [the rules every request goes through](#the-rules-every-request-goes-through) ·
   [endpoints](#endpoints)
@@ -29,7 +30,8 @@ slide pictures come from plain URLs; the live preview comes over the WebSocket a
 ## Connecting
 
 Switched on in **Settings › Phone remote** (or `sp remote on`), the app listens on one port
-(4316 unless changed; 1024 up) on every network the computer is on, **HTTPS only**, and
+(4316 unless changed; 1024 up) on every network the computer is on (or on this computer only,
+[when that is chosen](#this-computer-only)), **HTTPS only**, and
 answers only devices on a local network (private and link-local addresses, and the shared
 100.64/10 range some networks and VPNs use): a connection from the internet is closed at once. The pane
 shows the address to open, by the computer's own name (`https://church-mac.local:4316`), and
@@ -80,7 +82,27 @@ names it is opened at) so that, if need be, it can be installed and trusted on t
 device instead (Settings › General › About › Certificate Trust Settings); whether that is
 needed, and works for a certificate that signs itself, is still to be tried.
 
-A test copy started with `SOFTPRESENTER_QUIET=1` listens on 127.0.0.1 only.
+A test copy started with `SOFTPRESENTER_QUIET=1` listens on 127.0.0.1 only, whichever is chosen.
+
+### This computer only
+
+A church whose only remote runs on the computer itself (a button panel's plugin) can keep
+Remote Control there: `sp remote listen this-computer`. It then listens on 127.0.0.1 alone, so
+no other device can connect, whatever network it is on. The choice is kept (`this_computer_only`
+in `remote/settings.json`, left out while false): switched off and on, and when the app opens
+again, it listens here still. `sp remote listen network` goes back to every network.
+
+- **What a program here opens:** `https://localhost:PORT` (4316 unless changed), which the
+  certificate names. In this mode `sp remote` and its `--json` give that as `address`, with
+  `address_by_ip` `null`; `listen` says where it listens (`this-computer` or `network`). The
+  program pins the key as any program does ([Pin the key first](#pin-the-key-first)).
+- **IPv4 only**, in either mode: a client that finds `::1` for `localhost` and doesn't go on to
+  127.0.0.1 can't connect. It can open `https://127.0.0.1:PORT` instead, which the certificate
+  names too and the `Host` check lets in.
+- **Changing it while Remote Control is on** starts the server again on the new address, as a
+  new port does: every page's connection closes (`sp` says how many), and a pairing open closes.
+- A SoftPresenter from before this choice reads past it, and listens on every network; when it
+  saves Remote Control's settings, the choice is gone.
 
 ## Signing in, and remembered devices
 
@@ -131,8 +153,8 @@ works until the device is forgotten.
 - The code works **once**, for **two minutes**. **Five wrong codes**, from anywhere, close the
   pairing; wrong codes count toward an address's waits as wrong passwords do (after three in a
   row it waits 1 s, 2 s, 4 s… up to a minute). A pairing opened again closes the one before, and
-  `sp remote pair off`, switching Remote Control off, a new port, a new certificate, a new
-  password and Forget All close it too.
+  `sp remote pair off`, switching Remote Control off, a new port, a change of where it listens, a
+  new certificate, a new password and Forget All close it too.
 - The program is kept in the **role chosen when the pairing was opened**, never one it asks
   for: **Buttons** (`sp remote pair`, runs the show; [below](#what-buttons-may-send))
   or **Control** (`sp remote pair --editing`, all a page signed in with the password may do).
