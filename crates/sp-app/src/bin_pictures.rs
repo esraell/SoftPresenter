@@ -57,6 +57,9 @@ struct Read {
     result: Result<(Picture, bool), String>,
     /// A video's length in seconds, read with its small copy, when it could be.
     length: Option<f64>,
+    /// A small copy that couldn't be read because its file isn't there to read: gone, or on a
+    /// drive or share that isn't reachable (looked at by the reader, never the window).
+    gone: bool,
 }
 
 type Wake = Arc<dyn Fn() + Send + Sync>;
@@ -146,7 +149,10 @@ fn read_all(queue: &Mutex<(VecDeque<Job>, usize)>, done: &Sender<Read>, wake: &W
         let length = (job.want == Want::Length || job.want == Want::Small && result.is_ok())
             .then(|| std::panic::catch_unwind(|| crate::media::video_length(&job.path)).ok().flatten())
             .flatten();
-        if done.send(Read { id: job.id, want: job.want, stamp: job.stamp, result, length }).is_err() {
+        // Whether a small copy refused is a file that isn't there at all (a drive not plugged
+        // in, a cloud file not on this computer): asked here, as it can take a while.
+        let gone = job.want == Want::Small && result.is_err() && !matches!(job.path.try_exists(), Ok(true));
+        if done.send(Read { id: job.id, want: job.want, stamp: job.stamp, result, length, gone }).is_err() {
             if let Ok(mut queue) = queue.lock() {
                 queue.1 -= 1;
             }
@@ -162,8 +168,9 @@ pub enum Arrived {
     /// An item's small copy is there: its first, or a new one after its file changed.
     Small(Uuid),
     /// An item's small copy couldn't be read; the words say why (and the reader has logged
-    /// them, with what the file looks like).
-    Refused(Uuid, String),
+    /// them, with what the file looks like), and whether its file isn't there to read at all
+    /// (gone, or on a drive or share that isn't reachable) rather than there and unreadable.
+    Refused(Uuid, String, bool),
     /// An item's full-size picture is there.
     Full(Uuid),
     /// An item's length in seconds, read with its new small copy (`None` for a picture, or a
@@ -245,6 +252,11 @@ impl BinPictures {
     /// True while any small copy is being read.
     pub fn any_coming(&self) -> bool {
         !self.small_coming.is_empty()
+    }
+
+    /// True while an item's small copy is being read.
+    pub fn reading(&self, id: Uuid) -> bool {
+        self.small_coming.contains(&id)
     }
 
     /// A new stamp for an item: readings asked for before it are let go when they come.
@@ -451,7 +463,7 @@ impl BinPictures {
                         }
                         Some(Arrived::Small(id))
                     }
-                    Err(problem) => Some(Arrived::Refused(id, problem)),
+                    Err(problem) => Some(Arrived::Refused(id, problem, read.gone)),
                 }
             }
             Want::Length => Some(Arrived::Length(id, read.length)),
@@ -494,7 +506,14 @@ mod tests {
 
     /// A full-size picture read for an item, as a reader hands it back.
     fn full_read(pictures: &BinPictures, id: Uuid, side: u32) -> Read {
-        Read { id, want: Want::FullNow, stamp: pictures.stamps[&id], result: Ok((picture(side), false)), length: None }
+        Read {
+            id,
+            want: Want::FullNow,
+            stamp: pictures.stamps[&id],
+            result: Ok((picture(side), false)),
+            length: None,
+            gone: false,
+        }
     }
 
     fn temp_dir(name: &str) -> PathBuf {
@@ -582,14 +601,21 @@ mod tests {
             stamp: pictures.stamps[&id],
             result: Err("half written".into()),
             length: None,
+            gone: false,
         };
         assert!(matches!(pictures.arrived(refused), Some(Arrived::Refused(..))));
         assert_eq!(pictures.for_screens(Some((id, path))).map(|p| p.width()), Some(16));
         // Read at last: the old full-size picture goes, so the screens take the new small copy
         // (the app is told the screens don't have the full one), and the new full one is read.
         pictures.read(id, path);
-        let new =
-            Read { id, want: Want::Small, stamp: pictures.stamps[&id], result: Ok((picture(9), false)), length: None };
+        let new = Read {
+            id,
+            want: Want::Small,
+            stamp: pictures.stamps[&id],
+            result: Ok((picture(9), false)),
+            length: None,
+            gone: false,
+        };
         assert_eq!(pictures.arrived(new), Some(Arrived::Small(id)));
         assert!(!pictures.screens_have_full() && pictures.full_kept().is_empty());
         assert_eq!(pictures.for_screens(Some((id, path))).map(|p| p.width()), Some(9));
@@ -604,8 +630,16 @@ mod tests {
             stamp,
             result: Ok((picture(16), false)),
             length: None,
+            gone: false,
         });
-        pictures.arrived(Read { id: other, want: Want::Small, stamp, result: Ok((picture(8), false)), length: None });
+        pictures.arrived(Read {
+            id: other,
+            want: Want::Small,
+            stamp,
+            result: Ok((picture(8), false)),
+            length: None,
+            gone: false,
+        });
         assert!(pictures.full_kept().contains(&other));
     }
 
@@ -637,6 +671,19 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    /// A file that isn't there (a drive not plugged in, a library carried to another computer)
+    /// is said to be gone, apart from one that is there and can't be read.
+    #[test]
+    fn a_file_that_isnt_there_is_said_to_be_gone() {
+        let dir = temp_dir("gone");
+        let mut pictures = quiet();
+        let id = Uuid::new_v4();
+        pictures.read(id, &dir.join("on a drive not plugged in.png"));
+        let all = wait_for(&mut pictures, |all| !all.is_empty());
+        assert!(matches!(&all[..], [Arrived::Refused(got, _, true)] if *got == id), "{all:?}");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     #[test]
     fn a_file_that_cant_be_read_says_so_and_its_full_size_picture_isnt_asked_for_again() {
         let dir = temp_dir("broken");
@@ -646,7 +693,11 @@ mod tests {
         let id = Uuid::new_v4();
         pictures.read(id, &broken);
         let all = wait_for(&mut pictures, |all| !all.is_empty());
-        assert!(matches!(&all[..], [Arrived::Refused(got, why)] if *got == id && why.contains("could not be opened")));
+        // It is there: unreadable, not gone.
+        assert!(
+            matches!(&all[..], [Arrived::Refused(got, why, false)] if *got == id && why.contains("could not be opened")),
+            "{all:?}"
+        );
         // Asked for on screen, it is tried once; a second ask doesn't read it again.
         assert!(pictures.for_screens(Some((id, &broken))).is_none());
         let started = Instant::now();

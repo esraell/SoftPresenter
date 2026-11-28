@@ -90,6 +90,7 @@
   "quickhelp.mcp.prepare": "Un asistente puede buscar canciones y pasajes y preparar listas. No puede cambiar las pantallas.",
   "quickhelp.mcp.run": "Un asistente también puede cambiar lo que hay en pantalla, preguntándote cada vez.",
   "quickhelp.media.tile": "Mostrar esta imagen o este vídeo en la capa multimedia, detrás de la letra.",
+  "quickhelp.media.locate": "Elegir dónde está ahora esta imagen o este vídeo. Las diapositivas y listas que lo muestran lo siguen mostrando.",
   "quickhelp.mirror.name": "El nombre que ven los teléfonos y los iPad cuando buscan una pantalla en la que duplicar la suya.",
   "quickhelp.mirror.on": "Dejar que un teléfono, iPad o Mac muestre su pantalla a través de SoftPresenter.",
   "quickhelp.mirror.stop": "Terminar la duplicación de pantalla de este dispositivo.",

@@ -3093,6 +3093,11 @@ impl crate::App {
         match args.get(1).map(|w| w.to_lowercase()).as_deref() {
             Some("show") => {
                 let at = crate::control::find_media(self.show.media(), &rest(args, 2))?;
+                // One missing, or that can't be read, isn't shown: said, and the screens stay.
+                let item = &self.show.media()[at];
+                if let Some(why) = self.running.as_ref().and_then(|r| r.home_state.media_unavailable.get(&item.id)) {
+                    return Err(why.refusal(&item.name));
+                }
                 self.apply(vec![Command::ShowMedia(at)]);
                 Ok(Reply::done(format!("Showing {}.", self.show.media()[at].name)))
             }

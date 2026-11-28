@@ -2971,6 +2971,12 @@ struct App {
     /// The library's song files the start couldn't read, handed to the window's state (which
     /// lists them, "can't be read") and told in the notices once it is made.
     unreadable_songs: Vec<load::Unreadable>,
+    /// A look for the media bin's missing files under way, on a thread of its own, and when the
+    /// last began (`tick_missing_media`).
+    missing_look: Option<std::sync::mpsc::Receiver<Vec<Uuid>>>,
+    missing_looked: Instant,
+    /// The notice said of the media bin's items that can't be shown now, to take back or change.
+    unavailable_said: Option<String>,
     /// The small settings files' saves, handed to the library's writer at most every
     /// `writer::PACE` each, so the window never waits for the disk.
     paced: writer::Paced,
@@ -3430,6 +3436,7 @@ impl App {
             }
         }
         let commands: Vec<Command> = commands.into_iter().flat_map(|command| self.continue_playlist(command)).collect();
+        let commands = self.without_unavailable_media(commands);
         let live_before = self.show.live();
         let Some(running) = self.running.as_mut() else {
             return;
@@ -3616,7 +3623,170 @@ impl App {
     fn playlist_media(&self, id: Uuid) -> Vec<usize> {
         let Some(running) = self.running.as_ref() else { return Vec::new() };
         let Some(playlist) = running.home_state.media_playlists.iter().find(|p| p.id == id) else { return Vec::new() };
+        // Items missing or that can't be read are gone past, as if not in it.
+        let unavailable = &running.home_state.media_unavailable;
         media::playlist_places(&playlist.files, self.show.media())
+            .into_iter()
+            .filter(|at| self.show.media().get(*at).is_none_or(|item| !unavailable.contains_key(&item.id)))
+            .collect()
+    }
+
+    /// Commands with any that would put a media bin item that can't be shown now (missing, or
+    /// that can't be read) on screen left out, from wherever they came (a click, a slide's media,
+    /// `sp`, the phone, an assistant, a macro): nothing on the screens changes for them, as for
+    /// an item not in the bin, and the operator is told why in a cue.
+    fn without_unavailable_media(&mut self, commands: Vec<Command>) -> Vec<Command> {
+        let Some(running) = self.running.as_mut() else { return commands };
+        let unavailable = &running.home_state.media_unavailable;
+        if unavailable.is_empty() {
+            return commands;
+        }
+        let mut refused = None;
+        let kept = commands
+            .into_iter()
+            .filter(|command| {
+                let Command::ShowMedia(at) = command else { return true };
+                let Some(item) = self.show.media().get(*at) else { return true };
+                match unavailable.get(&item.id) {
+                    Some(why) => {
+                        refused = Some(why.refusal(&item.name));
+                        false
+                    }
+                    None => true,
+                }
+            })
+            .collect();
+        if let Some(why) = refused {
+            running.home_state.notices.refuse(why);
+            running.home_window.request_redraw();
+        }
+        kept
+    }
+
+    /// Says in the notices how many of the media bin's items can't be shown now (one entry,
+    /// kept up to date; none when every item can be).
+    fn say_unavailable_media(&mut self) {
+        let Some(running) = self.running.as_mut() else { return };
+        let told = media::unavailable_told(running.home_state.media_unavailable.len());
+        if told == self.unavailable_said {
+            return;
+        }
+        if let Some(old) = self.unavailable_said.take() {
+            running.home_state.notices.withdraw(&old);
+        }
+        if let Some(new) = &told {
+            running.home_state.notices.lasting_trouble(new.clone());
+        }
+        self.unavailable_said = told;
+        running.home_window.request_redraw();
+    }
+
+    /// Looks, every few seconds and on a thread of its own (a drive or share that isn't there can
+    /// keep a look waiting a long time), for the files of the media bin's missing items. One
+    /// that is there again is read on the bin's readers, and its tile shows it once its picture
+    /// has come (`take_media_read`); nothing on the screens changes. Says when to look again.
+    fn tick_missing_media(&mut self) -> Option<Instant> {
+        if let Some(found) = self.missing_look.as_ref().and_then(|look| look.try_recv().ok()) {
+            self.missing_look = None;
+            for id in found {
+                if let Some(path) = self.show.media().iter().find(|item| item.id == id).map(|item| item.path.clone()) {
+                    applog::event("media", &format!("{} is there again", path.display()));
+                    self.bin_pictures.read(id, &path);
+                }
+            }
+        }
+        let running = self.running.as_ref()?;
+        let missing: Vec<(Uuid, std::path::PathBuf)> = running
+            .home_state
+            .media_unavailable
+            .iter()
+            .filter(|(id, why)| **why == media::Unavailable::Missing && !self.bin_pictures.reading(**id))
+            .filter_map(|(id, _)| {
+                self.show.media().iter().find(|item| item.id == *id).map(|item| (*id, item.path.clone()))
+            })
+            .collect();
+        if missing.is_empty() {
+            return None;
+        }
+        let due = self.missing_looked + media::MISSING_LOOK_EVERY;
+        // A look still out (a drive or share that keeps it waiting past its time): asked about
+        // again a second from now, never at once over and over.
+        if self.missing_look.is_some() {
+            return Some(due.max(Instant::now() + Duration::from_secs(1)));
+        }
+        if Instant::now() < due {
+            return Some(due);
+        }
+        self.missing_looked = Instant::now();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let waker = self.waker.clone();
+        let started = std::thread::Builder::new().name("missing media".to_owned()).spawn(move || {
+            let found: Vec<Uuid> = missing
+                .into_iter()
+                .filter(|(_, path)| matches!(path.try_exists(), Ok(true)))
+                .map(|(id, _)| id)
+                .collect();
+            let wake = !found.is_empty();
+            if tx.send(found).is_ok()
+                && wake
+                && let Some(waker) = waker
+            {
+                let _ = waker.send_event(AppEvent::MediaRead);
+            }
+        });
+        match started {
+            Ok(_) => self.missing_look = Some(rx),
+            Err(e) => applog::event("media", &format!("could not look for the media bin's missing files: {e}")),
+        }
+        Some(self.missing_looked + media::MISSING_LOOK_EVERY)
+    }
+
+    /// Has the bin's items that couldn't be read read again (FFmpeg has just come, so a video
+    /// that couldn't be read for want of it can be now).
+    pub(crate) fn read_unreadable_media_again(&mut self) {
+        let Some(running) = self.running.as_ref() else { return };
+        let again: Vec<(Uuid, std::path::PathBuf)> = running
+            .home_state
+            .media_unavailable
+            .iter()
+            .filter(|(_, why)| **why == media::Unavailable::Unreadable)
+            .filter_map(|(id, _)| {
+                self.show.media().iter().find(|item| item.id == *id).map(|item| (*id, item.path.clone()))
+            })
+            .collect();
+        for (id, path) in again {
+            self.bin_pictures.read(id, &path);
+        }
+    }
+
+    /// Locate…: the item's file is where it was chosen now. It keeps its id, so every slide,
+    /// action and playlist that shows it goes on showing it; the media playlists that named its
+    /// old file name the new one; its picture is read anew. A file already in the bin as another
+    /// item is refused, and so is one that is no picture or video.
+    fn locate_media(&mut self, id: Uuid, path: std::path::PathBuf) {
+        let Some(index) = self.show.media().iter().position(|item| item.id == id) else { return };
+        let refusal = if self.show.media().iter().any(|item| item.path == path && item.id != id) {
+            Some(crate::i18n::t("notices.media.already_in_bin", "That file is already in the media bin.").to_owned())
+        } else if !media::is_media(&path) {
+            Some(crate::i18n::t("notices.media.locate_not_media", "That file isn't a picture or a video.").to_owned())
+        } else {
+            None
+        };
+        let Some(running) = self.running.as_mut() else { return };
+        if let Some(refusal) = refusal {
+            running.home_state.notices.refuse(refusal);
+            return;
+        }
+        let old = self.show.media()[index].path.clone();
+        let name = path.file_name().map_or_else(|| "Picture".to_owned(), |n| n.to_string_lossy().into_owned());
+        applog::event("media", &format!("{} located at {}", old.display(), path.display()));
+        self.show.set_media_file(index, name, path.clone());
+        media::relocated_in_playlists(&mut running.home_state.media_playlists, &old, &path);
+        running.home_state.media_lengths.remove(&id);
+        running.home_window.request_redraw();
+        self.bin_pictures.read(id, &path);
+        self.save_media_list();
+        self.remote_bin_changed();
     }
 
     /// Whether the media playlist playing goes on from the video on screen if it won't play: it
@@ -5726,7 +5896,9 @@ impl App {
         drop(let_go);
         self.refresh_preview(true);
         // The picture or video the slide Next would show is read ahead, so it goes on sharp.
-        if let Some(item) = next_media.and_then(|id| self.show.media().iter().find(|item| item.id == id)) {
+        if let Some(item) = next_media.and_then(|id| self.show.media().iter().find(|item| item.id == id))
+            && self.running.as_ref().is_none_or(|running| !running.home_state.media_unavailable.contains_key(&item.id))
+        {
             self.bin_pictures.read_ahead(item.id, &item.path);
         }
     }
@@ -6322,7 +6494,7 @@ impl App {
             // A file new to the bin from a followed folder goes in once it has been read; one
             // that can't be read is noted, and tried again only once it changes.
             let from_folder = match &arrived {
-                Arrived::Small(id) | Arrived::Refused(id, _) => self.folder_notes.coming.remove(id).map(|f| (*id, f)),
+                Arrived::Small(id) | Arrived::Refused(id, ..) => self.folder_notes.coming.remove(id).map(|f| (*id, f)),
                 Arrived::Full(_) | Arrived::Length(..) => None,
             };
             if let Some((id, (path, changed))) = from_folder {
@@ -6344,6 +6516,12 @@ impl App {
                 }
                 Arrived::Small(id) => {
                     self.added_by_hand.remove(&id);
+                    // One that was missing, or couldn't be read, is here again: its tile shows it.
+                    if let Some(running) = self.running.as_mut()
+                        && running.home_state.media_unavailable.remove(&id).is_some()
+                    {
+                        applog::event("media", "an item missing from the bin's files is back");
+                    }
                     // The screens take a new small copy only while it stands in for the full one.
                     if live == Some(id) {
                         refresh |= !self.bin_pictures.screens_have_full();
@@ -6354,26 +6532,42 @@ impl App {
                 // A video's tile shows its length.
                 Arrived::Length(id, length) => self.note_media_length(id, length),
                 // (The reader logged why it was refused.)
-                Arrived::Refused(id, problem) => {
+                Arrived::Refused(id, problem, gone) => {
+                    let never_read = self.bin_pictures.small(id).is_none();
+                    let Some(index) = self.show.media().iter().position(|item| item.id == id) else { continue };
+                    // A media playlist that was to start with it starts with the next instead.
+                    let playing = self.media_cycle.as_ref().filter(|cycle| cycle.shown == index).map(|c| c.playlist);
                     // A video added by hand this run whose picture can't be read says so as it
-                    // leaves the bin (one in the bin from before leaves quietly, as it did).
-                    if self.added_by_hand.remove(&id)
-                        && self.bin_pictures.small(id).is_none()
-                        && let Some(running) = self.running.as_mut()
-                    {
-                        running.home_state.notices.trouble(problem.clone());
+                    // leaves the bin: such a file was never let in.
+                    if self.added_by_hand.remove(&id) {
+                        if never_read {
+                            if let Some(running) = self.running.as_mut() {
+                                running.home_state.notices.trouble(problem.clone());
+                            }
+                            refresh |= self.remove_bin_item(index);
+                            if let Some(playlist) = playing {
+                                self.play_media_playlist(playlist);
+                            }
+                        }
+                        continue;
                     }
-                    // An item whose picture was never read (its file is gone, or isn't a picture)
-                    // leaves the bin, as such a file was never let in; one read before keeps the
-                    // copy it has.
-                    if self.bin_pictures.small(id).is_none()
-                        && let Some(index) = self.show.media().iter().position(|item| item.id == id)
-                    {
-                        eprintln!("{problem}");
-                        // A media playlist that was to start with it starts with the next instead.
-                        let playing =
-                            self.media_cycle.as_ref().filter(|cycle| cycle.shown == index).map(|c| c.playlist);
-                        refresh |= self.remove_bin_item(index);
+                    // One the bin had when the app last closed is never taken out: its file may be
+                    // on a drive not plugged in, a share not reachable or a cloud file not on this
+                    // computer, and comes back when it is there (`tick_missing_media`). Its tile
+                    // says it is missing (or can't be read: there, but not a picture any more, or a
+                    // video while FFmpeg isn't here), with Locate…. One read before keeps the copy
+                    // it has.
+                    if never_read {
+                        let why = if gone { media::Unavailable::Missing } else { media::Unavailable::Unreadable };
+                        applog::event("media", &format!("{problem}: kept in the bin, marked {why:?}"));
+                        if let Some(running) = self.running.as_mut() {
+                            running.home_state.media_unavailable.insert(id, why);
+                        }
+                        // On screen already (asked for before its file was found to be missing,
+                        // at the start): taken off, as the item leaving the bin took it off.
+                        if live == Some(id) {
+                            self.apply(vec![Command::Clear(sp_engine::Layer::Media)]);
+                        }
                         if let Some(playlist) = playing {
                             self.play_media_playlist(playlist);
                         }
@@ -6386,6 +6580,12 @@ impl App {
         {
             applog::event("media", &format!("read the bin's {count} pictures in {:?}", started.elapsed()));
             self.bin_started = None;
+        }
+        // Once the bin's pictures have all been read (one notice for the start, not one an item:
+        // the refusal of a missing file usually comes before the last picture is read), and at
+        // each change after that: how many items can't be shown now (said only when it changed).
+        if self.bin_started.is_none() {
+            self.say_unavailable_media();
         }
         if added {
             self.save_media_list();
@@ -6445,9 +6645,14 @@ impl App {
             let state = &mut running.home_state;
             state.media_removed(index);
             state.media_lengths.remove(&id);
+            state.media_unavailable.remove(&id);
             running.thumbs.forget(id, &mut running.egui_renderer);
         }
         self.remote_bin_changed();
+        // One that couldn't be shown, deleted from the bin: the notice's count follows.
+        if self.bin_started.is_none() {
+            self.say_unavailable_media();
+        }
         changed
     }
 
@@ -6927,6 +7132,15 @@ impl App {
                 // What is chosen goes into the media playlist shown now, as a drop on it would.
                 let playlist = self.running.as_ref().and_then(|running| running.home_state.media_playlist_shown);
                 self.ask(dialogs::For::AddMedia { playlist }, dialogs::Window::Files(window));
+            }
+            MediaRequest::Locate(id) => {
+                // The system's own window, for the one file this item's file is now.
+                let window = dialogs::Files::new(
+                    dialogs::Choose::File,
+                    crate::i18n::t("notices.dialog.locate_media", "Locate the Picture or Video"),
+                )
+                .filter(crate::i18n::t("notices.dialog.filter.media", "Pictures and Videos"), &media::PICTURE_ENDINGS);
+                self.ask(dialogs::For::LocateMedia { item: id }, dialogs::Window::Files(window));
             }
             MediaRequest::AddSamples => {
                 if let Err(problem) = self.add_sample_backgrounds()
@@ -14369,6 +14583,8 @@ impl ApplicationHandler<AppEvent> for App {
         let close_at = self.tick_close_buttons();
         // The display kept awake while the screens are on: looked at now and then.
         let keep_awake_at = self.tick_keep_awake();
+        // The media bin's missing files, looked for now and then until they are back.
+        let missing_at = self.tick_missing_media();
         // A Theme Editor left with the window not being drawn (minimised, covered), where the
         // drawing that would close it never comes: closed here, and its theme saved.
         if self.running.as_ref().is_some_and(|running| running.home_state.theme_editor_is_left()) {
@@ -14449,6 +14665,7 @@ impl ApplicationHandler<AppEvent> for App {
             (close_at, "the screens' close buttons"),
             (end_session_at, "a testing aid's log-off"),
             (keep_awake_at, "keeping the display awake"),
+            (missing_at, "the media bin's missing files"),
         ];
         let soonest = wake.into_iter().filter_map(|(at, name)| at.map(|at| (at, name))).min_by_key(|(at, _)| *at);
         let now = Instant::now();
@@ -15072,6 +15289,9 @@ fn main() -> ExitCode {
         media_playlists: Vec::new(),
         unread: Vec::new(),
         unreadable_songs,
+        missing_look: None,
+        missing_looked: Instant::now(),
+        unavailable_said: None,
         paced: writer::Paced::default(),
         announcing: None,
         announcement_not_started: None,

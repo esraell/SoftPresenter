@@ -885,6 +885,75 @@ fn a_list_of_the_displays_leaves_a_damaged_media_bin_to_the_start_that_opens_the
     copy.quit().assert_clean(&run);
 }
 
+/// A picture the media bin had when the app last closed whose file isn't there at the start (on
+/// a drive not plugged in) stays in the bin, marked missing, is never put on screen, and comes back
+/// by itself once its file is there again; the bin's file still names it.
+#[test]
+fn a_media_file_not_there_at_the_start_stays_in_the_bin_and_comes_back() {
+    let Some(run) = Run::new("a_media_file_not_there_at_the_start_stays_in_the_bin_and_comes_back") else { return };
+    std::fs::create_dir_all(&run.data).expect("the copy's data folder");
+    let picture = run.file("On the drive.png");
+    let id = "3c1d6a52-8f0b-4b8e-9c7a-2f1e5d4c3b2a";
+    // And pictures that are there, read after the missing one is refused, as in a real bin.
+    let here: Vec<PathBuf> = (0..3).map(|n| run.file(&format!("Here {n}.png"))).collect();
+    for path in &here {
+        write_png(path, [90, 160, 60]);
+    }
+    let mut entries = vec![serde_json::json!({ "id": id, "path": picture })];
+    entries.extend(here.iter().map(|path| serde_json::json!({ "path": path })));
+    let list = serde_json::json!({ "entries": entries, "playlists": [] });
+    std::fs::write(run.data.join("media.json"), list.to_string()).expect("the media bin's file");
+    let copy = run.start(&[]);
+    let told = |copy: &Copy| -> usize {
+        let reply = copy.ok(&["notices"]);
+        reply
+            .data
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|notice| notice["text"].as_str())
+            .filter(|text| text.starts_with("1 picture or video in the media bin isn't on this computer"))
+            .count()
+    };
+    // Told once the bin has been read: kept in it, marked, with Locate….
+    let began = Instant::now();
+    while told(&copy) == 0 {
+        assert!(began.elapsed() < Duration::from_secs(15), "the notice came{}", run.context());
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert_eq!(told(&copy), 1, "said once{}", run.context());
+    let bin = copy.ok(&["media"]);
+    assert!(bin.text.contains("On the drive.png"), "still in the bin: {}", bin.text);
+    // Never put on screen: refused, and nothing on the media layer.
+    copy.refused(&["media", "show", "On the drive.png"], "isn't on this computer");
+    assert!(copy.status()["media"].is_null(), "nothing on the media layer{}", run.context());
+    // The bin changes meanwhile (a picture added), and is saved: still with it.
+    let other = run.file("Other.png");
+    write_png(&other, [200, 90, 30]);
+    copy.ok(&["media", "add", &other.to_string_lossy()]);
+    let file = run.data.join("media.json");
+    let began = Instant::now();
+    let saved = loop {
+        let saved = std::fs::read_to_string(&file).unwrap_or_default();
+        if saved.contains("Other.png") {
+            break saved;
+        }
+        assert!(began.elapsed() < Duration::from_secs(10), "the bin was saved{}", run.context());
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    assert!(saved.contains(id), "the bin's file still names it: {saved}");
+    // The drive comes back: the file is there again, and the item with it, the notice gone.
+    write_png(&picture, [30, 90, 200]);
+    let began = Instant::now();
+    while told(&copy) > 0 {
+        assert!(began.elapsed() < Duration::from_secs(30), "it came back{}", run.context());
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    copy.ok(&["media", "show", "On the drive.png"]);
+    copy.wait_for("the picture on screen", Duration::from_secs(10), |status| status["media"] == "On the drive.png");
+    copy.quit().assert_clean(&run);
+}
+
 /// A song file of the library that can't be read (one a newer version wrote) stays: the start
 /// says so in the notices, with its title and why, and the same song brought in again (a song file
 /// with its id) is not taken in as a second copy, nor written over the file that can't be read.

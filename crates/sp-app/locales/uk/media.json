@@ -1,6 +1,9 @@
 {
   "_note": "Ukrainian; see topbar.json and docs/translating.md. The media strip under the slides (смуга медіа), its menus, and what adding pictures and videos says. The media bin is медіатека, a media playlist медіасписок. The Media folder on disk keeps its English name.",
   "media.add": "Додати зображення або відео",
+  "media.missing": "Немає файлу",
+  "media.unreadable": "Не читається",
+  "media.locate": "Знайти…",
   "media.add_as_slide": "Додати до пісні як слайд",
   "media.add_as_slide.hint": "Слайд, що показує це, коли виходить на екран, після вибраного слайда пісні",
   "media.add_samples": "Додати зразки фонів",

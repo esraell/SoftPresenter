@@ -745,6 +745,8 @@ impl crate::App {
         }
         match now.phase {
             Phase::Ready if sp_video::ffmpeg_found() => {
+                // Videos of the bin that couldn't be read for want of FFmpeg are read again.
+                self.read_unreadable_media_again();
                 let mut added = Vec::new();
                 for path in waiting {
                     if self.add_media_file(&path) == Ok(true) {

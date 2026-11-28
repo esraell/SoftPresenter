@@ -354,6 +354,9 @@ pub struct HomeState {
     /// The library's song files that couldn't be read at start: listed after the songs, marked
     /// "can't be read", never dropped, and never written over (`load::Unreadable`).
     pub unreadable_songs: Vec<crate::load::Unreadable>,
+    /// The media bin's items that can't be shown now (missing, or can't be read), by id: their
+    /// tiles say so, with Locate…. Worked out at each start, never saved.
+    pub media_unavailable: std::collections::HashMap<sp_model::Uuid, crate::media::Unavailable>,
     pub media_anchor: Option<usize>,
     /// The items of the playlist in front picked out (several with Command or Shift).
     pub item_picks: ItemPicks,
@@ -2101,6 +2104,7 @@ impl Default for HomeState {
             picked_media: Vec::new(),
             media_lengths: std::collections::HashMap::new(),
             unreadable_songs: Vec::new(),
+            media_unavailable: std::collections::HashMap::new(),
             media_anchor: None,
             item_picks: ItemPicks::default(),
             removed: Vec::new(),
@@ -5605,6 +5609,9 @@ pub enum AudioRequest {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum MediaRequest {
     Choose,
+    /// Locate…: choose where this item's file is now (by its id): one missing or that can't be
+    /// read.
+    Locate(sp_model::Uuid),
     /// Add the sample backgrounds the bin hasn't got, in a media playlist of their own.
     AddSamples,
     /// Take these items out of the bin (the files stay where they are).

@@ -86,6 +86,20 @@ fn cases() -> Vec<(String, Vec<Silent>)> {
         let mut state = HomeState { live_tab: tab, ..HomeState::default() };
         case(&format!("Show view, tool tab {tab}"), home(&show, &mut state));
     }
+    // A media item whose file is missing (its tile's Locate…), one that can't be read, and a song
+    // file that can't be read (its row after the songs).
+    let mut state = HomeState {
+        unreadable_songs: vec![crate::load::Unreadable {
+            path: "Songs/x.sppres".into(),
+            title: "A Song From A Newer Version".to_owned(),
+            id: None,
+            reason: "saved by a newer version".to_owned(),
+        }],
+        ..HomeState::default()
+    };
+    state.media_unavailable.insert(show.media()[0].id, crate::media::Unavailable::Missing);
+    state.media_unavailable.insert(show.media()[1].id, crate::media::Unavailable::Unreadable);
+    case("Show view, media missing and a song that can't be read", home(&show, &mut state));
     // The left column listing a playlist.
     let mut state = HomeState { playlist_open: true, ..HomeState::default() };
     case("Show view, a playlist", home(&show, &mut state));

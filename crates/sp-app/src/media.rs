@@ -477,6 +477,80 @@ pub fn length_words(seconds: f64) -> String {
     if hours > 0 { format!("{hours}:{minutes:02}:{seconds:02}") } else { format!("{minutes}:{seconds:02}") }
 }
 
+/// Why an item the media bin had when the app last closed can't be shown now. It is never taken
+/// out of the bin for it: its tile says so, with Locate…. Worked out at each start, never saved.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Unavailable {
+    /// Its file isn't there: gone, or on a drive or share not plugged in or not reachable. It is
+    /// looked for again every few seconds, and comes back as soon as it is there.
+    Missing,
+    /// Its file is there but can't be read: not a picture or video any more, or a video while
+    /// FFmpeg isn't on this computer (read again once FFmpeg is ready).
+    Unreadable,
+}
+
+impl Unavailable {
+    /// The word on its tile.
+    pub fn word(self) -> &'static str {
+        match self {
+            Unavailable::Missing => t("media.missing", "Missing"),
+            Unavailable::Unreadable => t("media.unreadable", "Can't be read"),
+        }
+    }
+
+    /// What is said when it is asked to go on screen (a click, a slide, `sp`, the phone): it
+    /// doesn't, and nothing on the screens changes.
+    pub fn refusal(self, name: &str) -> String {
+        let name = crate::i18n::quoted(name);
+        match self {
+            Unavailable::Missing => tf(
+                "notices.media.missing_refused",
+                "{name} isn't on this computer (on a drive not plugged in, or moved), so it can't be shown. Locate… finds it.",
+                &[("name", &name)],
+            ),
+            Unavailable::Unreadable => tf(
+                "notices.media.unreadable_refused",
+                "{name} can't be read, so it can't be shown. Locate… chooses another file for it.",
+                &[("name", &name)],
+            ),
+        }
+    }
+}
+
+/// How long the media bin waits between looks for the files of items that are missing.
+pub const MISSING_LOOK_EVERY: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// The notice for the media bin's items that can't be shown now: how many. Nothing for none.
+pub fn unavailable_told(count: usize) -> Option<String> {
+    (count > 0).then(|| {
+        crate::i18n::tn(
+            "notices.media.unavailable",
+            count as u64,
+            "{n} picture or video in the media bin isn't on this computer or can't be read. It stays in the bin, marked, with Locate… to find it.",
+            "{n} pictures or videos in the media bin aren't on this computer or can't be read. They stay in the bin, marked, with Locate… to find them.",
+            &[],
+        )
+    })
+}
+
+/// The media playlists' files with one file's path changed to where it is now (an item located):
+/// each playlist that names the old path names the new one instead, once, in the same place.
+pub fn relocated_in_playlists(playlists: &mut [Playlist], old: &Path, new: &Path) -> bool {
+    let mut changed = false;
+    for playlist in playlists {
+        let had_new = playlist.files.iter().any(|file| file == new);
+        if let Some(at) = playlist.files.iter().position(|file| file == old) {
+            if had_new {
+                playlist.files.remove(at);
+            } else {
+                playlist.files[at] = new.to_owned();
+            }
+            changed = true;
+        }
+    }
+    changed
+}
+
 /// True for a video this computer can't play because FFmpeg isn't here: any video, except on a
 /// Mac, where the system's own player plays MP4 and MOV.
 pub fn needs_missing_ffmpeg(path: &Path) -> bool {
@@ -643,6 +717,52 @@ mod tests {
 
     fn write_png(path: &Path, width: u32, height: u32) {
         image::RgbaImage::from_pixel(width, height, image::Rgba([10, 200, 30, 255])).save(path).unwrap();
+    }
+
+    /// An item located: each media playlist that named its old file names the new one in the
+    /// same place, and one that had both keeps one.
+    #[test]
+    fn an_item_located_is_renamed_in_the_media_playlists_in_its_place() {
+        let playlist = |files: &[&str]| Playlist {
+            id: sp_model::Uuid::new_v4(),
+            name: "Loop".to_owned(),
+            files: files.iter().map(PathBuf::from).collect(),
+            folder: None,
+            sample: false,
+        };
+        let (old, new) = (Path::new("/Volumes/USB/Welcome.mp4"), Path::new("/Users/a/Movies/Welcome.mp4"));
+        let mut playlists = vec![
+            playlist(&["/a.png", "/Volumes/USB/Welcome.mp4", "/b.png"]),
+            playlist(&["/a.png"]),
+            playlist(&["/Volumes/USB/Welcome.mp4", "/Users/a/Movies/Welcome.mp4"]),
+        ];
+        assert!(relocated_in_playlists(&mut playlists, old, new));
+        let files =
+            |at: usize| playlists[at].files.iter().map(|f| f.to_string_lossy().into_owned()).collect::<Vec<_>>();
+        assert_eq!(files(0), ["/a.png", "/Users/a/Movies/Welcome.mp4", "/b.png"]);
+        assert_eq!(files(1), ["/a.png"]);
+        assert_eq!(files(2), ["/Users/a/Movies/Welcome.mp4"]);
+        assert!(!relocated_in_playlists(&mut playlists, old, new), "nothing more to change");
+    }
+
+    #[test]
+    fn a_media_item_that_cant_be_shown_says_why_and_what_finds_it() {
+        crate::i18n::with_language(crate::i18n::Language::English, || {
+            assert_eq!(Unavailable::Missing.word(), "Missing");
+            assert_eq!(Unavailable::Unreadable.word(), "Can't be read");
+            assert_eq!(
+                Unavailable::Missing.refusal("Welcome.mp4"),
+                "\u{201c}Welcome.mp4\u{201d} isn't on this computer (on a drive not plugged in, or moved), so it can't be shown. Locate… finds it."
+            );
+            assert_eq!(unavailable_told(0), None);
+            assert!(
+                unavailable_told(1).is_some_and(|told| told.starts_with("1 picture or video in the media bin isn't"))
+            );
+            assert!(
+                unavailable_told(3)
+                    .is_some_and(|told| told.starts_with("3 pictures or videos in the media bin aren't"))
+            );
+        });
     }
 
     #[test]

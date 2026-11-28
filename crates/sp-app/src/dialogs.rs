@@ -621,6 +621,11 @@ pub enum For {
     AddMedia {
         playlist: Option<Uuid>,
     },
+    /// Locate… on a media bin item that is missing or can't be read (by its id): where its file
+    /// is now.
+    LocateMedia {
+        item: Uuid,
+    },
     /// Whether to put a song pack's videos in it, then where to save it.
     ExportVideos {
         export: Box<pack::Export>,
@@ -670,6 +675,7 @@ impl Purpose for For {
             For::SlidePicture { .. } => "Slide Picture or Video",
             For::FollowFolder { .. } => "Folder to Follow",
             For::AddMedia { .. } => "Add Media",
+            For::LocateMedia { .. } => "Locate Media",
             For::ExportVideos { .. } => "Export Songs (videos?)",
             For::ExportTo { .. } => "Export Songs (where?)",
             For::PackSame { .. } => "Import Song Pack (songs here already?)",
@@ -721,6 +727,11 @@ impl crate::App {
             For::AddMedia { playlist } => {
                 for path in answer.paths() {
                     self.add_dropped_file_to(&path, playlist);
+                }
+            }
+            For::LocateMedia { item } => {
+                if let Some(path) = answer.paths().into_iter().next() {
+                    self.locate_media(item, path);
                 }
             }
             For::ExportVideos { mut export, file } => match answer.button() {

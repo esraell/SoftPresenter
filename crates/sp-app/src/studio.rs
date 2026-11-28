@@ -6528,6 +6528,12 @@ pub fn length_chip(painter: &egui::Painter, picture: Rect, seconds: f64) {
 /// `announcements::for_media`), otherwise behind the words.
 pub fn show_media_item(show: &Show, state: &mut HomeState, index: usize, commands: &mut Vec<Command>) {
     let Some(item) = show.media().get(index) else { return };
+    // One missing, or that can't be read, goes nowhere (the media layer or the announcements):
+    // a cue says why, and the screens stay as they are.
+    if let Some(why) = state.media_unavailable.get(&item.id) {
+        state.notices.refuse(why.refusal(&item.name));
+        return;
+    }
     match crate::announcements::for_media(state, item) {
         Some(click) => state.announcement_click = Some(click),
         None => commands.push(Command::ShowMedia(index)),
@@ -6761,13 +6767,38 @@ pub fn media_strip(
                             }
                             let image = Rect::from_min_size(rect.min, image_size);
                             ui.painter().rect_filled(image, RADIUS, Color32::BLACK);
-                            match thumb(ThumbOf::Media(index)) {
-                                Some((texture, _)) => {
+                            // One that can't be shown now (missing, or can't be read): what it is,
+                            // in place of its picture, and Locate… to find its file.
+                            let unavailable = state.media_unavailable.get(&item.id).copied();
+                            match (unavailable, thumb(ThumbOf::Media(index))) {
+                                (Some(why), _) => {
+                                    ui.painter().text(
+                                        pos2(image.center().x, image.min.y + 22.0),
+                                        Align2::CENTER_CENTER,
+                                        why.word(),
+                                        FontId::proportional(12.0),
+                                        TEXT_DIM,
+                                    );
+                                    let key = Rect::from_center_size(
+                                        pos2(image.center().x, image.max.y - 19.0),
+                                        vec2(image.width() - 28.0, 24.0),
+                                    );
+                                    let id = ui.scope_id().with(("media locate", item.id));
+                                    let locate = labelled_button(ui, key, id, t("media.locate", "Locate\u{2026}"), None, false)
+                                        .hint(t(
+                                            "quickhelp.media.locate",
+                                            "Choose where this picture or video is now. The slides and playlists that show it go on showing it.",
+                                        ));
+                                    if locate.clicked() {
+                                        state.media_request = Some(crate::home::MediaRequest::Locate(item.id));
+                                    }
+                                }
+                                (None, Some((texture, _))) => {
                                     egui::Image::from_texture((texture, image_size))
                                         .corner_radius(RADIUS)
                                         .paint_at(ui, image);
                                 }
-                                None => ui.ctx().request_repaint(),
+                                (None, None) => ui.ctx().request_repaint(),
                             }
                             // A video says how long it is in its corner; a picture says nothing.
                             if let Some(seconds) = state.media_lengths.get(&item.id) {
@@ -6805,7 +6836,13 @@ pub fn media_strip(
                                 "quickhelp.media.tile",
                                 "Show this picture or video on the media layer, behind the words.",
                             );
-                            response.full_name_and_hint(hint, cut.then_some(item.name.as_str())).context_menu(|ui| {
+                            let response = response.full_name_and_hint(hint, cut.then_some(item.name.as_str()));
+                            // Why it can't be shown, always, on one that can't.
+                            let response = match unavailable {
+                                Some(why) => response.greyed(why.refusal(&item.name)),
+                                None => response,
+                            };
+                            response.context_menu(|ui| {
                                 media_item_menu(ui, show, state, index, item);
                             });
                         }
@@ -7511,6 +7548,19 @@ fn media_playlist_menu(show: &Show, state: &mut HomeState, picker: &egui::Respon
 /// playlist's own view, Remove from that playlist instead, at once.
 fn media_item_menu(ui: &mut egui::Ui, show: &Show, state: &mut HomeState, index: usize, item: &sp_model::MediaItem) {
     use crate::home::MediaRequest;
+    // One missing, or that can't be read: Locate… first.
+    if state.media_unavailable.contains_key(&item.id)
+        && ui
+            .button(t("media.locate", "Locate\u{2026}"))
+            .hint(t(
+                "quickhelp.media.locate",
+                "Choose where this picture or video is now. The slides and playlists that show it go on showing it.",
+            ))
+            .clicked()
+    {
+        state.media_request = Some(MediaRequest::Locate(item.id));
+        ui.close();
+    }
     ui.menu_button(t("media.scaling", "Scaling"), |ui| {
         for (fit, name, hint) in [
             (

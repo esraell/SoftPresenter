@@ -683,6 +683,23 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   just above it. In a narrow window the bar leaves out Undo and Redo, then Continuous, then
   the size, rather than squeeze them (each is in the menu bar too). Add Slide is in a song's ⋯
   menu on its bar, and in the File menu.
+- **Media whose file isn't there.** An item the media bin had when SoftPresenter last closed
+  whose file can't be read at the start is never taken out of the bin (nor out of its file, at
+  the next save): its tile shows, in place of its picture, **Missing** (the file isn't there:
+  on a drive not plugged in, a share not reachable, a cloud file not on the computer, a library
+  carried to another computer) or **Can't be read** (there, but no picture or video any more, or
+  a video while FFmpeg isn't on the computer), and a **Locate…** key, also first in its ⋯ menu,
+  which chooses where its file is now: the item keeps its id, so every slide and playlist that
+  shows it goes on showing it, and the media playlists that named the old file name the new
+  one (a file already in the bin, or one that is no picture or video, is refused). Pointing at
+  it says why it can't be shown. It never goes on screen meanwhile: a click, a slide's media,
+  `sp media show` (refused, saying why), the phone, a macro or an assistant leave the screens as
+  they are, with a cue saying why, and a media playlist plays past it. One notice says how many
+  items can't be shown, and is changed or taken back as that changes. A missing file is looked
+  for every five seconds, on a thread of its own, and the item comes back by itself once the
+  file is there again (a drive plugged back in); one that can't be read is read again when
+  FFmpeg is ready. A video added this run whose picture can't be read still leaves the bin,
+  saying so, as such a file was never let in.
 - While the left column lists a playlist, the middle shows **the whole playlist as one scroll**,
   item after item, each under a bar with its name that stays at the top while its slides
   scroll under it. Under the last item there is room, as tall as the view less that item, so
