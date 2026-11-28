@@ -7,7 +7,8 @@
 //! offered, `songbooks`), VoxLive, Canva Sync, TimelyChurch (where it is offered,
 //! `timelychurch`) and NDI (installing it, its updates and removing it, `ndi_download`); a
 //! service not offered yet is greyed as coming soon. The last card asks which other app or
-//! device a church uses, and opens the Request an Integration window (`integration_request`).
+//! device a church uses, and opens the Report a Problem or Ask for Something window at Connect an
+//! App or Device (`report_request`).
 
 use egui::{Align2, Color32, FontId, Rect, Sense, Stroke, pos2, vec2};
 
@@ -60,7 +61,7 @@ pub fn pane(
     mut songbooks: Option<&mut crate::songbooks::View>,
     timelychurch: &mut crate::timelychurch::View,
     ndi: Ndi<'_>,
-    ask: &mut crate::integration_request::IntegrationRequest,
+    ask: &mut crate::report_request::ReportRequest,
 ) -> bool {
     let songbooks_open = songbooks.as_ref().is_some_and(|songbooks| songbooks.open);
     if *ndi.open {
@@ -165,7 +166,7 @@ struct Service<'a> {
 
 /// The list: a line saying what it is, then a card for each service, the same for all of them,
 /// and a last card that asks for another. A card opens that service's page; the last opens the
-/// Request an Integration window.
+/// Report a Problem or Ask for Something window at Connect an App or Device.
 fn list(
     ui: &mut egui::Ui,
     view: &mut View,
@@ -173,7 +174,7 @@ fn list(
     songbooks: Option<&mut crate::songbooks::View>,
     timelychurch: &mut crate::timelychurch::View,
     mut ndi: Ndi<'_>,
-    ask: &mut crate::integration_request::IntegrationRequest,
+    ask: &mut crate::report_request::ReportRequest,
 ) {
     let about = t("integrations.list.about", "Other services SoftPresenter works with. Every one opens the same way.");
     let width = ui.available_width();
@@ -268,7 +269,7 @@ fn list(
     let corner =
         grid.min + vec2((index % across) as f32 * (each + BETWEEN), (index / across) as f32 * (tallest + BETWEEN));
     if request_card(ui, Rect::from_min_size(corner, vec2(each, tallest))) {
-        ask.open();
+        ask.open(Some(crate::report_request::Kind::Integration));
     }
     match opened {
         Some(0) => {
@@ -1763,7 +1764,7 @@ mod tests {
             let mut download =
                 crate::ndi_download::NdiDownload::in_folder(std::env::temp_dir().join("softpresenter-no-ndi"));
             let ndi = Ndi { download: &mut download, found: false, open: &mut false };
-            let mut ask = crate::integration_request::IntegrationRequest::default();
+            let mut ask = crate::report_request::ReportRequest::default();
             pane(ui, &mut voxlive, &mut canva, songbooks.as_deref_mut(), timelychurch, ndi, &mut ask);
         });
         drawn.textures_delta.clear();
@@ -1854,7 +1855,7 @@ mod tests {
                     let mut download =
                         crate::ndi_download::NdiDownload::in_folder(std::env::temp_dir().join("softpresenter-no-ndi"));
                     let ndi = Ndi { download: &mut download, found: false, open: &mut false };
-                    let mut ask = crate::integration_request::IntegrationRequest::default();
+                    let mut ask = crate::report_request::ReportRequest::default();
                     pane(ui, voxlive, canva, None, timelychurch, ndi, &mut ask);
                 });
             });

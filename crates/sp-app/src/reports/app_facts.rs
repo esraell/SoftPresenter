@@ -79,7 +79,7 @@ impl App {
     }
 
     /// What the reports say of the show now, as kinds and counts.
-    fn reports_facts(&self) -> Facts {
+    pub(crate) fn reports_facts(&self) -> Facts {
         let Some(running) = self.running.as_ref() else { return Facts::default() };
         let state = &running.home_state;
         let monitors = running.displays_seen.as_ref().map(|seen| seen.monitors.as_slice()).unwrap_or_default();

@@ -10,6 +10,7 @@ The media section lays its pictures and videos in rows.
 ### New
 
 - **Media in rows.** The media section now lays its pictures and videos in rows, each at its usual size, and shows a row and a half so you can see there is more. Scroll it up and down, or drag its top edge to show a row more, up to three and a half; it remembers the height. In a picture's ⋯ menu, Move Left and Move Right are now Move Earlier and Move Later.
+- **Report a Problem or Ask for Something.** One window now tells the SoftPresenter project what isn't working, an idea, or an app or device your church would connect, and it takes Request an Integration's place. Open it with Report or Request… under Settings' list (where Set up SoftPresenter… was), in Settings › About, or from the Integrations card. While "Include this computer's details and its recent log" is ticked, it also sends SoftPresenter's version, the system, the processor, the memory, the graphics, the displays and screens, the app's language, and up to 200 lines of the log about the graphics, the screens and video, cleaned as the anonymous reports are: no song words, no Bible text, no file names. See What's Sent shows all of it; untick it and only what you typed goes, with the version and the system. No name, no email, and nobody writes back: fixes and new things show in What's new. Set up SoftPresenter… is now a row in Settings › About, and in the Help menu on a Mac.
 
 ### Better
 

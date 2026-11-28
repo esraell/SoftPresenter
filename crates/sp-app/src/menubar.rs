@@ -458,6 +458,7 @@ pub const MENUS: &[(&str, &[Entry])] = &[
             Do(Action::Website, "SoftPresenter Help", None),
             Do(Action::WhatsNew, "What\u{2019}s New in SoftPresenter", None),
             Do(Action::KeysSheet, "Keys…", None),
+            Do(Action::SetUp, "Set Up SoftPresenter…", None),
             Line,
             Do(Action::ReportIssue, "Report an Issue…", None),
         ],
@@ -581,6 +582,7 @@ fn item_words(action: Action) -> Option<Words> {
         A::Website => tk("menubar.help.website", "SoftPresenter Help"),
         A::WhatsNew => tk("menubar.help.whats_new", "What\u{2019}s New in SoftPresenter"),
         A::KeysSheet => tk("menubar.help.keys", "Keys…"),
+        A::SetUp => tk("menubar.help.set_up", "Set Up SoftPresenter…"),
         A::ReportIssue => tk("menubar.help.report_issue", "Report an Issue…"),
         _ => return None,
     })
@@ -1196,7 +1198,13 @@ mod tests {
         assert_eq!(labels("View"), ["Service", "Bible", "Edit"]);
         assert_eq!(
             labels("Help"),
-            ["SoftPresenter Help", "What\u{2019}s New in SoftPresenter", "Keys\u{2026}", "Report an Issue\u{2026}"]
+            [
+                "SoftPresenter Help",
+                "What\u{2019}s New in SoftPresenter",
+                "Keys\u{2026}",
+                "Set Up SoftPresenter\u{2026}",
+                "Report an Issue\u{2026}"
+            ]
         );
         // None of the View menu's Control keys (or anything else's) is left.
         assert!(menu_items().iter().filter_map(|(_, shortcut)| *shortcut).all(|shortcut| !shortcut.control));

@@ -290,11 +290,12 @@ pub fn settings_ui(ui: &mut egui::Ui, state: &mut HomeState, show: &Show) {
     crate::whats_new::window(ui.ctx(), &mut state.whats_new);
     // The Install NDI window, from NDI's card.
     crate::ndi_download::window::window(ui.ctx(), &mut state.ndi_download, crate::ndi_download::Place::Settings);
-    // The Request an Integration window, from the last card of Integrations.
-    crate::integration_request::window(ui.ctx(), &mut state.integration_request);
+    // The Report a Problem or Ask for Something window: from Report or Request… under the list,
+    // About's row, and the last card of Integrations.
+    crate::report_request::window(ui.ctx(), &mut state.report_request);
 }
 
-/// The list: "Settings", the groups and their rows, and Set up SoftPresenter under them.
+/// The list: "Settings", the groups and their rows, and Report or Request… under them.
 fn pane_list(ui: &mut egui::Ui, state: &mut HomeState, show: &Show) {
     let panel = ui.max_rect();
     egui::ScrollArea::vertical().id_salt("settings list").auto_shrink([false, false]).show(ui, |ui| {
@@ -334,20 +335,22 @@ fn pane_list(ui: &mut egui::Ui, state: &mut HomeState, show: &Show) {
                 ui.add_space(1.0);
             }
         }
-        // The setup a fresh install starts with, run again. It opens over the home window, so
-        // Settings steps aside.
+        // Report a Problem or Ask for Something, over Settings, at Something Isn't Working
+        // (unless words are typed under another kind). The setup run again is in About.
         ui.add_space(13.0);
         let font = FontId::proportional(12.5);
         let room = width - 20.0 - 26.0;
-        let (key, english) = tk("settings.set_up", "Set up SoftPresenter\u{2026}");
+        let (key, english) = tk("settings.report", "Report or Request\u{2026}");
         let words = within(ui, key, english, font.clone(), 0.0, room, false);
         let wide = ui.painter().layout_no_wrap(words.clone(), font.clone(), TEXT).size().x + 26.0;
         let (place, _) = ui.allocate_exact_size(vec2(panel.width(), 30.0), Sense::hover());
         let button = Rect::from_min_size(pos2(left + 10.0, place.min.y), vec2(wide, 30.0));
-        let hint = t("settings.set_up.hint_five", "Run the first-start setup again: languages, songs, Bibles, screens");
-        if flat_button(ui, button, ui.scope_id().with("set up"), &words, font, Flat::Plain, true).hint(hint).clicked() {
-            state.preferences_open = false;
-            state.menu_asked = Some(crate::menubar::Action::SetUp);
+        let hint = t("settings.report.hint", "Tell us what isn\u{2019}t working or what you\u{2019}d like");
+        if flat_button(ui, button, ui.scope_id().with("report or request"), &words, font, Flat::Plain, true)
+            .hint(hint)
+            .clicked()
+        {
+            state.report_request.open(None);
         }
         ui.add_space(16.0);
     });
@@ -454,7 +457,7 @@ fn pane_contents(ui: &mut egui::Ui, state: &mut HomeState, show: &Show, pane: Pa
                 songbooks,
                 &mut state.timelychurch,
                 ndi,
-                &mut state.integration_request,
+                &mut state.report_request,
             ) {
                 state.preferences_pane = Pane::Screens;
             }
@@ -1173,9 +1176,19 @@ fn song_files_page(ui: &mut egui::Ui, state: &mut HomeState) {
     );
 }
 
+/// What a key of About's first card opens.
+#[derive(Clone, Copy)]
+enum AboutKey {
+    Page(Page),
+    Ask,
+    SetUp,
+}
+
 /// Settings › About: the version, updates (and under them, in a pre-release, a row saying so),
-/// what's new (the What's new window, over this one: `whats_new.rs`), the guide, reporting a
-/// problem and the licences, each a row with its key; then the anonymous reports' card.
+/// what's new (the What's new window, over this one: `whats_new.rs`), the guide, Report or
+/// Request (the Report a Problem or Ask for Something window, over this one: `report_request`),
+/// the first-start setup again and the licences, each a row with its key; then the anonymous
+/// reports' card.
 fn about_page(ui: &mut egui::Ui, state: &mut HomeState) {
     let version = tf(
         "settings.about.version",
@@ -1201,19 +1214,36 @@ fn about_page(ui: &mut egui::Ui, state: &mut HomeState) {
                 t("settings.about.help", "Help"),
                 t("settings.about.guide", "Open the guide"),
                 t("settings.about.guide.about", "How to set up the screens, run a service and more, on the web"),
-                Some(Page::Guide),
+                Some(AboutKey::Page(Page::Guide)),
             ),
             (
-                t("settings.about.wrong", "Something wrong?"),
-                t("settings.about.report", "Report an issue\u{2026}"),
-                t("settings.about.report.about", "Opens a new issue on GitHub, with the version filled in"),
-                Some(Page::ReportIssue),
+                t("settings.about.ask.label", "Something wrong, or an idea?"),
+                t("settings.about.ask", "Report or Request\u{2026}"),
+                t(
+                    "settings.about.ask.about",
+                    "Tell us what isn\u{2019}t working or what you\u{2019}d like, with this computer\u{2019}s details if you choose",
+                ),
+                Some(AboutKey::Ask),
+            ),
+            (
+                t("settings.about.setup.label", "First-time setup"),
+                t("settings.set_up", "Set up SoftPresenter\u{2026}"),
+                // A Mac has it in the Help menu too; Windows and Linux have no menu bar.
+                if cfg!(target_os = "macos") {
+                    t(
+                        "settings.about.setup.about",
+                        "Go through the setup again; your answers are filled in. Also in the Help menu",
+                    )
+                } else {
+                    t("settings.about.setup.about.other", "Go through the setup again; your answers are filled in")
+                },
+                Some(AboutKey::SetUp),
             ),
             (
                 t("settings.about.licences.label", "Licences"),
                 t("settings.about.licences", "Licences\u{2026}"),
                 t("settings.about.licences.about", "SoftPresenter\u{2019}s and those of the parts it carries"),
-                Some(Page::Licences),
+                Some(AboutKey::Page(Page::Licences)),
             ),
         ] {
             let size = parts::key_size(ui, key);
@@ -1224,9 +1254,16 @@ fn about_page(ui: &mut egui::Ui, state: &mut HomeState) {
             });
         }
     });
-    // A web page, or (with none) the What's new window on the version running.
+    // A web page, the window for a report or a request, the setup (which opens over the home
+    // window, so Settings steps aside), or (with none) the What's new window on the version
+    // running.
     match opened {
-        Some(Some(page)) => open_page(state, page),
+        Some(Some(AboutKey::Page(page))) => open_page(state, page),
+        Some(Some(AboutKey::Ask)) => state.report_request.open(None),
+        Some(Some(AboutKey::SetUp)) => {
+            state.preferences_open = false;
+            state.menu_asked = Some(crate::menubar::Action::SetUp);
+        }
         Some(None) => crate::whats_new::open_over_about(state),
         None => {}
     }
@@ -1565,9 +1602,11 @@ mod tests {
         // The page has the way back.
         assert!(click_last(&ctx, &mut state, &show, "Integrations"));
         assert!(!state.canva.open);
-        // The last card asks for requests, and opens the window for one over Settings.
+        // The last card asks for requests, and opens the window for one over Settings, at
+        // Connect an App or Device.
         assert!(click(&ctx, &mut state, &show, "Request an Integration\u{2026}"));
-        assert!(state.integration_request.shown);
+        assert!(state.report_request.shown);
+        assert_eq!(state.report_request.kind, crate::report_request::Kind::Integration);
         let drawn = crate::studio::tests::drawn(&ctx, vec![], |ui| settings_ui(ui, &mut state, &show));
         assert!(crate::studio::tests::place_of(&drawn, "What should it do in SoftPresenter?").is_some());
         drawn.drop_without_applying_deltas();

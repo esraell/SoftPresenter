@@ -43,7 +43,6 @@ mod i18n;
 mod icons;
 mod images;
 mod inspector;
-mod integration_request;
 mod integrations;
 mod interface_size;
 mod keep_awake;
@@ -80,6 +79,7 @@ mod remote;
 mod removed;
 mod renamed;
 mod repaints;
+mod report_request;
 mod reports;
 mod running;
 mod samples;
@@ -11295,13 +11295,14 @@ impl App {
                             state.ndi_available = state.ndi_download.demo(demo, ndi_download::Place::Settings);
                         }
                     }
-                    // Integrations with the Request an Integration window open over it, empty
-                    // (integration-request) or with made-up words in a state: -filled,
-                    // -sending, -sent, -failed or -refused (`IntegrationRequest::demo`).
-                    name if name == "integration-request" || name.starts_with("integration-request-") => {
-                        state.preferences_pane = home::Pane::Integrations;
-                        let demo = name.strip_prefix("integration-request").unwrap_or("").trim_start_matches('-');
-                        state.integration_request.demo(demo);
+                    // About with the Report a Problem or Ask for Something window open over it, at
+                    // its first kind (report) or in a state with made-up words and a made-up
+                    // computer: -idea, -integration, -see, -bare, -filled, -sending, -sent,
+                    // -failed or -refused (`ReportRequest::demo`).
+                    name if name == "report" || name.starts_with("report-") => {
+                        state.preferences_pane = home::Pane::About;
+                        let demo = name.strip_prefix("report").unwrap_or("").trim_start_matches('-');
+                        state.report_request.demo(demo);
                     }
                     // The songbooks' page, where the song catalog is offered.
                     "songbooks" => {
@@ -14163,6 +14164,7 @@ impl ApplicationHandler<AppEvent> for App {
         let _busy = reports::stats::BusyGuard::new(reports::stats::Who::Ui);
         let _stall = stall::busy();
         self.reports_tick();
+        self.report_request_tick();
         // Testing aid: SOFTPRESENTER_TERMINATE_AFTER=<seconds> has macOS terminate the app that
         // many seconds after it started, the way the Dock's Quit, a log-out, a restart and a
         // shut-down do (never through the app's own Quit), so that what the app does then can

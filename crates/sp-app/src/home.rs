@@ -727,9 +727,9 @@ pub struct HomeState {
     pub ndi_download: crate::ndi_download::NdiDownload,
     /// True while NDI's page is open in Settings › Integrations.
     pub ndi_card_open: bool,
-    /// Request an Integration (the last card of Settings › Integrations): its window, what is
-    /// typed in it, and the request on its way.
-    pub integration_request: crate::integration_request::IntegrationRequest,
+    /// Report a Problem or Ask for Something (Settings' Report or Request…, About's row, the last
+    /// card of Integrations): its window, what is typed in it, and the request on its way.
+    pub report_request: crate::report_request::ReportRequest,
     /// The DeckLink devices found, and how the driver stands (no devices without it).
     pub decklink: sp_decklink::Found,
     /// The Edit view's right-hand panel.
@@ -2233,7 +2233,7 @@ impl Default for HomeState {
             ndi: crate::ndi_in::NdiView::default(),
             ndi_download: crate::ndi_download::NdiDownload::default(),
             ndi_card_open: false,
-            integration_request: crate::integration_request::IntegrationRequest::default(),
+            report_request: crate::report_request::ReportRequest::default(),
             decklink: sp_decklink::Found { driver: sp_decklink::Driver::Looking, devices: Vec::new() },
             inspector: crate::inspector::InspectorState::default(),
             theme_edit: None,
@@ -19375,15 +19375,20 @@ mod tests {
     fn what_only_a_mac_menu_did_has_a_place_in_the_window_on_every_system() {
         use crate::menubar::Action;
         let ctx = crate::studio::tests::styled();
-        // Settings: Set up SoftPresenter (and Settings steps aside), and, in Song files, Reload songs.
+        // Settings: in Song files, Reload songs; under the list, Report or Request…, which opens
+        // its window over Settings; in About, Set up SoftPresenter (and Settings steps aside).
         let show = Show::new(Vec::new());
         let mut state = HomeState { preferences_open: true, preferences_pane: Pane::SongFiles, ..HomeState::default() };
         let settings = |ui: &mut egui::Ui, state: &mut HomeState| settings_ui(ui, state, &show);
         assert!(click_word(&ctx, &mut state, "Reload songs", &settings), "Song files has Reload songs");
         assert_eq!(state.menu_asked.take(), Some(Action::ReloadSongs));
-        assert!(click_word(&ctx, &mut state, "Set up SoftPresenter\u{2026}", &settings));
-        assert_eq!(state.menu_asked.take(), Some(Action::SetUp));
-        assert!(!state.preferences_open, "the setup opens over the home window");
+        assert!(click_word(&ctx, &mut state, "Report or Request\u{2026}", &settings));
+        assert!(state.report_request.shown && state.preferences_open, "its window opens over Settings");
+        assert_eq!(state.report_request.kind, crate::report_request::Kind::Problem);
+        let mut setup = HomeState { preferences_open: true, preferences_pane: Pane::About, ..HomeState::default() };
+        assert!(click_word(&ctx, &mut setup, "Set up SoftPresenter\u{2026}", &settings), "About has the setup");
+        assert_eq!(setup.menu_asked.take(), Some(Action::SetUp));
+        assert!(!setup.preferences_open, "the setup opens over the home window");
         // Settings > Keys has the switch for the keys beside the buttons.
         let mut keys = HomeState { preferences_open: true, preferences_pane: Pane::Keys, ..HomeState::default() };
         assert!(click_word(&ctx, &mut keys, "Off", &settings), "its On/Off key");

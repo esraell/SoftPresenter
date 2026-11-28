@@ -253,6 +253,12 @@ pub fn gpu_chosen(chosen: &sp_render::wgpu::AdapterInfo) {
     }
 }
 
+/// The graphics the app chose, once it has, for Report a Problem's details; nothing before, or
+/// where the reporter wasn't started.
+pub fn gpu_facts() -> Option<GpuFacts> {
+    SHARED.get().and_then(|shared| lock(shared).gpu.clone())
+}
+
 /// The window's latest facts. Never waits: if the reporter holds the lock this time, the next
 /// call brings the same.
 pub fn set_facts(facts: Facts) {

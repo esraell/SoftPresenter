@@ -107,6 +107,12 @@ pub fn never_wait_on_this_thread() {
     NEVER_WAITS.with(|never| never.set(true));
 }
 
+/// How long the app has been running (since the log was opened, as the log's own seconds
+/// count).
+pub fn since_start() -> std::time::Duration {
+    STARTED.get().map_or(std::time::Duration::ZERO, Instant::elapsed)
+}
+
 /// How long the calling thread has spent writing to the log, in all: the screens' thread reads
 /// it to say how much of a hold-up that was.
 pub fn time_writing() -> std::time::Duration {

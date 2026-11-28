@@ -152,10 +152,13 @@ fn cases() -> Vec<(String, Vec<Silent>)> {
         let mut state = HomeState::default();
         case(&format!("Settings, {pane:?}"), settings(&show, &mut state, pane));
     }
-    // Settings' window asking for an integration.
+    // Settings' window for a report or a request: the form, and See What's Sent in its place.
     let mut state = HomeState::default();
-    state.integration_request.open();
-    case("Settings, Request an Integration", settings(&show, &mut state, Pane::Integrations));
+    state.report_request.open(None);
+    case("Settings, Report a Problem or Ask for Something", settings(&show, &mut state, Pane::About));
+    let mut state = HomeState::default();
+    state.report_request.demo("see");
+    case("Settings, Report a Problem, See What's Sent", settings(&show, &mut state, Pane::About));
     // The Screens window.
     let mut state = HomeState::default();
     case("Screens window", screens(&mut state));

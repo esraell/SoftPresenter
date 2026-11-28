@@ -468,7 +468,9 @@ fn device_code(kind: &str) -> &'static str {
     }
 }
 
-fn base(kind: &'static str, about: &About<'_>) -> Report {
+/// What every report says first (the computer and the build); Report a Problem's details are
+/// made from it too (`report_request::attachment`), so the two describe a computer alike.
+pub fn base(kind: &'static str, about: &About<'_>) -> Report {
     let hardware = about.hardware;
     let version = env!("CARGO_PKG_VERSION");
     Report {

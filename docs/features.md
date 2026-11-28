@@ -1964,7 +1964,8 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   switched on: choose Allow for private networks), and What the reports send. Linux asks
   nothing, so it has only the second fold. Its words fit the system: no Mac names or menus
   off a Mac. A step left with Skip or Back changes nothing, and Skip Setup (or Escape) says
-  where the setup lives. Settings › Set up SoftPresenter… opens it again, as a sheet over the
+  where the setup lives. Settings › About › Set up SoftPresenter… (and Help › Set Up SoftPresenter… on a
+  Mac) opens it again, as a sheet over the
   window with the answers as they stand (the languages, where they were never asked, are those of
   the Bibles the Bible page shows; the recommended songbooks are marked but none is ticked);
   closing it, or going through it with Continue and no answer changed, leaves the languages, the
@@ -2737,8 +2738,8 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   across where there is room: its logo (VoxLive's and TimelyChurch's, the owner's own; Canva's
   icon for Canva Sync; Worship Leader App's initials), its name and one line, then a light with
   how it stands in the fixed-width face and one key (Connect, Open, or Soon), and a last, dashed
-  card asking which other app or device the church uses, with **Request an Integration…**
-  (below). Worship Leader App's card shows only where the song catalog is offered,
+  card asking which other app or device the church uses, with **Request an Integration…**,
+  which opens Report a Problem or Ask for Something (below) at Connect an App or Device. Worship Leader App's card shows only where the song catalog is offered,
   as before; TimelyChurch's is greyed as Coming soon, taking no clicks, unless it is offered. A card opens
   that service's page in place, every one the same way and in the cards and rows of the rest of
   Settings: the way back to Integrations, its logo, name and how it stands with what it brings,
@@ -2785,22 +2786,39 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   `SOFTPRESENTER_DATA`) is the one exception, for trying the app only: it keeps its own in
   files in its own data folder that only its user may read (mode 600 on a Mac and on Linux),
   and never reads, changes or asks for anything in the owner's store.
-- **Request an Integration** (the last card of Settings › Integrations, "Don't see what your
-  church uses?"): a window, the same size in every state, asks which app, service or device the
-  church uses and what it should do in SoftPresenter (both needed: Send with either empty is
-  refused, said under Send) and, if wanted, how the church uses it. No name or email is asked
-  for, and nobody writes back: a request that is built shows in What's new. The line under the
-  fields says what is sent, and it is all that is sent: what was typed, the version and the
-  system (macOS, Windows or Linux). Send makes one HTTPS request to the project's own
-  server (`reports.softpresenter.com`, the anonymous reports' server, with no redirects), on a
-  thread of its own; the window says Sending…, then "Sent. Thank you." with what happens next,
-  or in amber why it couldn't be sent (no internet connection, the server didn't answer, or
-  it didn't take it, with "Try again in a minute" when too many came from that network just
-  now) with Try Again. What is typed stays until it is sent (or SoftPresenter quits), however
-  the window is left (Cancel, ✕, Esc, a failure); once sent, the window opens empty. **Open an
-  Issue on GitHub ↗** opens
-  GitHub's idea form in the browser with nothing typed in it, and the window stays. A test copy
-  sends nothing and says so. What the server keeps is in [PRIVACY.md](../PRIVACY.md).
+- **Report a Problem or Ask for Something**: one window, 520 × 530 in every state, opened by
+  **Report or Request…** under Settings' list and in Settings › About ("Something wrong, or an
+  idea?"), both at Something Isn't Working unless words are typed under another kind, and by the
+  last card of Settings › Integrations at Connect an App or Device. Three kinds across the top
+  (Something Isn't Working, An Idea, Connect an App or Device, each on two lines where a
+  language's name needs it) change only the three fields' questions: a few words (needed), what
+  happens or what it should do (needed, with an example in it) and what was being done just
+  before or how the church uses it (optional); what is typed stays. Send with a needed field
+  empty is refused, said under Send. **Include this computer's details and its recent log** is
+  ticked unless unticked: then the request also carries the computer as the anonymous reports
+  describe it (SoftPresenter's version, commit and channel; the system, its version and
+  architecture; the processor and its cores; the memory; the graphics card, its driver, the
+  graphics library and its kind; each display's size, scale, refresh rate and which is the
+  main one; how many screens are set up, on, and going to a display, a window, NDI and DeckLink;
+  whether NDI, DeckLink and FFmpeg are there; the app's language; how long it has been running;
+  no name of anything, no install id) and up to the last 200 lines of the app's log that pass
+  the anonymous reports' cleaning (only the graphics, the screens' drawing, the window and video
+  playing; a line that could hold a name, a quotation, a path, a file's name or a time of day is
+  left out whole), each with the seconds since SoftPresenter started instead of the clock.
+  **See What's Sent** shows all of that in words, in the fields' place, and Send sends exactly
+  what it showed: it is gathered on a thread of its own each time the window opens. Unticked,
+  only what was typed goes, with the version and the system, as the line under the tick says. No
+  name or email is asked for, and nobody writes back: fixes and new things show in What's new.
+  Send makes one HTTPS request (gzip JSON) to the project's own server (`reports.softpresenter.com`,
+  the anonymous reports' server, with no redirects), on a thread of its own; the window says
+  Sending…, then "Sent. Thank you." with what happens next for the kind, or in amber why it
+  couldn't be sent (no internet connection, the server didn't answer, or it didn't take it, with
+  "Try again in a minute" when too many came from that network just now) with Try Again. What is
+  typed stays until it is sent (or SoftPresenter quits), however the window is left (Cancel, ✕,
+  Esc, a failure); once sent, the window opens empty and ticked. **Open an Issue on GitHub ↗**
+  opens GitHub's bug form (for a problem) or idea form in the browser with nothing typed in it,
+  and the window stays. A test copy sends nothing and says so. What the server keeps is in
+  [PRIVACY.md](../PRIVACY.md).
 - **Canva Sync** (Settings › Integrations): keeps the announcements video fresh from the
   church's Canva presentation. It connects with an integration of the church's own, made in
   Canva's developer portal (an open-source app can't carry a secret of its own): the client ID
@@ -3145,13 +3163,14 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   Colour bars, Grid, White: everyone watching sees them), and its cards open the Screens window;
   Settings › Song files has Find songs on this computer, then Read them
   again (Reload songs) and says what happens when a song was changed elsewhere; Settings › Keys
-  has Show keys on buttons; Settings has Set up SoftPresenter… under its list (Settings steps
-  aside so the setup opens over the home window); Settings › Command line has the sp command's
+  has Show keys on buttons; Settings has Report or Request… under its list (the Report a Problem
+  or Ask for Something window, over Settings); Settings › Command line has the sp command's
   row, saying where it stands, with Install, Use This Copy and Remove (quiet while sp is where it
   should be), and what a click did under it; Settings › About has a card with the version and a
   row each for Updates (Check for Updates, below; in a pre-release a row under it says so, as
   the setup does), What's new, Help (Open the guide), Something
-  wrong? (Report an issue…, a new issue with the version filled in) and Licences…; a click on the
+  wrong, or an idea? (Report or Request…), First-time setup (Set up SoftPresenter…, Settings
+  stepping aside so the setup opens over the home window) and Licences…; a click on the
   readout under the preview goes to the slide on screen (opens its item and brings the slide
   into view), and a group and song too long for it end in …, and show whole on hover. The media strip has its fold button (a chevron at the right of its heading).
 - **What's new.** Settings › About › What's new (and Help › What's New in SoftPresenter on a Mac,
