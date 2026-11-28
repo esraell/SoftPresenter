@@ -11,6 +11,11 @@ The media section lays its pictures and videos in rows.
 
 - **Media in rows.** The media section now lays its pictures and videos in rows, each at its usual size, and shows a row and a half so you can see there is more. Scroll it up and down, or drag its top edge to show a row more, up to three and a half; it remembers the height. In a picture's ⋯ menu, Move Left and Move Right are now Move Earlier and Move Later.
 
+### Better
+
+- **Animation tab in two rows.** The Edit view's Animation tab is now two rows that never move, Comes on and Goes off, each an effect with a line under it saying what will happen ("On a click of Next, a paragraph at a time, over 0.5 s."). The dots beside an effect open the rest in a small panel over the rows: From or To for a fly, Starts, Lasts, Delay, and By paragraph for text. Click order is below, as before. Nothing saved changes.
+- **A picked box shows on light.** A picked box's white outline in the Edit view now has a thin dark edge, so it shows on the Light backdrop and on a light slide.
+
 ### Fixed
 
 - **TimelyChurch refusing for now.** When TimelyChurch turns SoftPresenter's requests down because the church's subscription isn't active or its plan doesn't include it, Settings › Integrations › TimelyChurch and the notices now show TimelyChurch's own message, the connection is kept, and nothing more is asked until you press Check Now or start SoftPresenter again; songs shown meanwhile are still told to TimelyChurch once it answers. Before, SoftPresenter forgot the connection as if the computer had been disconnected there, so it had to be paired again; now only a computer disconnected in TimelyChurch does. TimelyChurch is still offered only for trying, until its Worship API ships.

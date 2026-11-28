@@ -11777,7 +11777,7 @@ impl App {
                 };
                 // Testing aid: SOFTPRESENTER_INSPECTOR_PANEL=<name> opens one of the inspector's
                 // small panels over its rows (text-gradient, text-outline, text-shadow, spacing,
-                // lines, behind-gradient, box-outline, box-shadow), for a picture of it.
+                // lines, behind-gradient, box-outline, box-shadow, build-in, build-out), for a picture of it.
                 let picked = running.home_state.editing.as_ref().map(|draft| draft.selection()).unwrap_or_default();
                 running.home_state.inspector.panel_for = (running.home_state.inspector.tab, picked);
                 running.home_state.inspector.panel = match std::env::var("SOFTPRESENTER_INSPECTOR_PANEL").as_deref() {
@@ -11789,6 +11789,8 @@ impl App {
                     Ok("behind-gradient") => Some(inspector::Panel::BehindGradient),
                     Ok("box-outline") => Some(inspector::Panel::BoxOutline),
                     Ok("box-shadow") => Some(inspector::Panel::BoxShadow),
+                    Ok("build-in") => Some(inspector::Panel::BuildIn),
+                    Ok("build-out") => Some(inspector::Panel::BuildOut),
                     _ => None,
                 };
             }

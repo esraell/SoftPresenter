@@ -31,6 +31,8 @@ use slides::{slide_area, slide_grid};
 const FIELD: Color32 = crate::studio::CARD;
 /// The outline of what is chosen.
 const CHOSEN_LINE: Color32 = crate::studio::ACCENT;
+/// The thin dark edge outside a picked box's white line on the Edit view's slide.
+const PICK_EDGE: Color32 = Color32::from_rgba_premultiplied(0, 0, 0, 200);
 const CANVAS: Color32 = crate::studio::PANEL;
 const ON: Color32 = Color32::from_rgb(50, 208, 116);
 const DIM: Color32 = crate::studio::TEXT_DIM;
@@ -4291,6 +4293,20 @@ fn edit_view(
                 } else {
                     Stroke::new(1.0, Color32::from_white_alpha(45))
                 };
+                // A picked box's white line has a thin dark edge just outside it, always, so it
+                // reads on a light backdrop or a light slide as it does on black.
+                if selected {
+                    let out = rect.expand(1.0);
+                    let edge: Vec<egui::Pos2> =
+                        [out.left_top(), out.right_top(), out.right_bottom(), out.left_bottom()]
+                            .into_iter()
+                            .map(|c| {
+                                let d = c - centre;
+                                centre + vec2(d.x * cos - d.y * sin, d.x * sin + d.y * cos)
+                            })
+                            .collect();
+                    ui.painter().add(egui::Shape::closed_line(edge, Stroke::new(1.0, PICK_EDGE)));
+                }
                 ui.painter().add(egui::Shape::closed_line(corners, stroke));
                 if selected && draft.also.is_empty() && object.rotation == 0.0 && draft.typing != Some(object.id) {
                     for handle in crate::editor::Handle::ALL {
@@ -17053,6 +17069,55 @@ mod tests {
                     );
                 }
             });
+        }
+    }
+
+    #[test]
+    fn a_picked_boxs_white_line_has_a_thin_dark_edge_just_outside_it() {
+        fn walk(shape: &egui::Shape, lines: &mut Vec<(Color32, Rect)>) {
+            match shape {
+                egui::Shape::Path(path) if path.closed => {
+                    if let egui::epaint::ColorMode::Solid(colour) = path.stroke.color {
+                        lines.push((colour, Rect::from_points(&path.points)));
+                    }
+                }
+                egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| walk(shape, lines)),
+                _ => {}
+            }
+        }
+        // Whatever shows behind the slide: the edge is always there.
+        for backdrop in EditBackdrop::ALL {
+            let (show, mut state) = song_open(&[("Verse 1", 1)], 0);
+            state.edit_backdrop = backdrop;
+            if let Some(draft) = state.editing.as_mut() {
+                let first = draft.slide.objects.first().map(|object| object.id);
+                draft.select_only(first);
+            }
+            let ctx = egui::Context::default();
+            let mut lines = Vec::new();
+            for frame in 0..2 {
+                let raw = RawInput {
+                    screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1280.0, 800.0))),
+                    time: Some(f64::from(frame) * 0.1),
+                    ..RawInput::default()
+                };
+                let output = ctx.run_ui(raw, |ui| {
+                    home_ui(ui, &show, &mut state, &Theme::builtin(), &mut |_| None, Preview::default(), None);
+                });
+                lines.clear();
+                output.shapes.iter().for_each(|clipped| walk(&clipped.shape, &mut lines));
+                output.drop_without_applying_deltas();
+            }
+            let edge = lines.iter().find(|(colour, _)| *colour == PICK_EDGE).map(|(_, place)| *place);
+            let edge = edge.unwrap_or_else(|| panic!("{backdrop:?}: a dark edge is drawn"));
+            // The white line is one point inside it, all the way round.
+            let inside = edge.shrink(1.0);
+            let white = lines.iter().any(|(colour, place)| {
+                *colour == Color32::WHITE
+                    && (place.min - inside.min).length() < 0.1
+                    && (place.max - inside.max).length() < 0.1
+            });
+            assert!(white, "{backdrop:?}: the white line is just inside {edge:?}: {lines:?}");
         }
     }
 

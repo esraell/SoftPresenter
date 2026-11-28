@@ -1729,7 +1729,13 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   any side, or Zoom, with the slide (after its transition and a delay) or on a click of Next,
   and leave with a Dissolve, Fly Out or Zoom on a click. Next sets a slide's click builds going
   in order before it moves on; Previous takes them back. Text can be delivered By Paragraph:
-  one paragraph each click, or one after another with the slide.
+  one paragraph each click, or one after another with the slide. The tab is two rows that
+  never move, Comes on and Goes off: each an effect (None, Dissolve, Fly, Zoom) and dots, with a
+  line under it, two lines high, saying what will happen. The dots (greyed, saying Choose an
+  effect first, while the effect is None) open the rest in a small panel over the rows: From
+  or To for a fly, Starts (coming on), Lasts and Delay in seconds, and for text By paragraph.
+  Click order is listed below. A picked box's white outline on the slide has a thin dark edge
+  outside it, so it shows on a light backdrop or slide.
 - A plus tile after the last slide adds a slide laid out like the one before it.
 - Text can have a band of colour behind its lines (under each line's words, or across the
   box), bullets or numbers before its lines, and can scroll through its box like a ticker
