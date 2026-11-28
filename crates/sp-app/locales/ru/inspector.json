@@ -309,5 +309,5 @@
   "inspector.build.to": "Куда",
   "inspector.build.row.starts": "Начало",
   "inspector.build.lasts": "Длится",
-  "inspector.build.unit": "секунд"
+  "inspector.build.unit": "с"
 }

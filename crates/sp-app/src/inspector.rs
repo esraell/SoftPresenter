@@ -3702,12 +3702,8 @@ mod tests {
         }
     }
 
-    const LANGUAGES: [crate::i18n::Language; 4] = [
-        crate::i18n::Language::English,
-        crate::i18n::Language::Spanish,
-        crate::i18n::Language::Russian,
-        crate::i18n::Language::Ukrainian,
-    ];
+    /// Every language the app speaks: the layout tests hold in each.
+    const LANGUAGES: [crate::i18n::Language; 5] = crate::i18n::Language::ALL;
 
     /// A slide being edited with a star added to it, picked alone or with the first text box.
     fn editing_shape(tab: InspectorTab, with_text: bool) -> HomeState {
