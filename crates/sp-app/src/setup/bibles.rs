@@ -291,12 +291,29 @@ pub fn recommended_here<'a>(here: &'a [Entry], languages: &[String]) -> Vec<&'a 
     recommended_for(here, &two)
 }
 
+/// Whether the Bible page is as a new install leaves it: no Bible page was saved on this
+/// computer before (`set_up_before`), and it shows what a new install's does (the Synodal on top,
+/// the King James below, and no more).
+pub fn as_a_new_install_leaves_it(bible: &BiblePage) -> bool {
+    if bible.set_up_before {
+        return false;
+    }
+    let ids: Vec<Option<&str>> = bible
+        .rows
+        .iter()
+        .map(|row| row.bible.and_then(|at| bible.shelf.bibles.get(at)).map(|shelved| shelved.id.as_str()))
+        .collect();
+    ids == crate::home::NEW_INSTALL_BIBLES.map(Some)
+}
+
 /// Skip on the step, on a first start (opened again, Skip changes nothing): the Bible page takes
 /// the recommended Bibles already on this computer ([`recommended_here`]), the first on top and
-/// the second below, or one translation; nothing is downloaded. With none on this computer, or
-/// once the step has been passed with a choice of its own, nothing changes.
+/// the second below, or one translation; nothing is downloaded. Only a Bible page as a new
+/// install leaves it is changed: the setup also opens as a first start on a computer set up
+/// before there was a setup, whose Bible page is the church's own. With none on this computer,
+/// or once the step has been passed with a choice of its own, nothing changes either.
 pub fn skipped_on_first_start(setup: &mut Setup, state: &mut HomeState) {
-    if setup.bibles.passed {
+    if setup.bibles.passed || !as_a_new_install_leaves_it(&state.bible) {
         return;
     }
     let here = every(&state.bible.shelf, false);

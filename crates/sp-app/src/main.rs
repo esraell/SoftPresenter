@@ -13238,6 +13238,7 @@ impl ApplicationHandler<AppEvent> for App {
                 self.fill_media_bin();
                 // The Bible page and the small choices are as they were left.
                 let (page, unread) = service::load_bible_page();
+                running.home_state.bible.set_up_before = page.is_some() || unread.is_some();
                 self.unread.extend(unread);
                 if let Some(page) = page {
                     running.home_state.bible.apply_settings(&page);

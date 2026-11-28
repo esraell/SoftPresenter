@@ -1971,7 +1971,10 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   switched on: choose Allow for private networks), and What the reports send. Linux asks
   nothing, so it has only the second fold. Its words fit the system: no Mac names or menus
   off a Mac. A step left with Skip or Back changes nothing, except Skip on Bibles on a first
-  start: the Bible page then takes the recommended Bibles already on the computer (those of the
+  start with the Bible page as a new install leaves it (none saved before, and the Synodal on
+  top, the King James below; a computer set up before there was a setup keeps its own): the
+  Bible page then takes
+  the recommended Bibles already on the computer (those of the
   church's first two languages, the first on top; one whose Bible is still to download is left
   out; nothing is downloaded, and nothing changes once the step was passed with Continue or when
   none is on the computer, as for a church showing only Spanish, Ukrainian or German, which

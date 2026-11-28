@@ -1005,7 +1005,14 @@ pub struct BiblePage {
     /// The Bibles in use as a thread of their own reads them when the app starts (see
     /// `read_ahead`), each with its id, for the shelf to keep as it comes.
     pub read_ahead: Option<std::sync::mpsc::Receiver<(String, std::sync::Arc<sp_bible::Bible>)>>,
+    /// This computer had a Bible page saved when the app started (read or not): it has been set
+    /// up, so the first-time setup's Skip on Bibles leaves it alone.
+    pub set_up_before: bool,
 }
+
+/// The Bibles a new install's Bible page shows, top first: the Russian Synodal and the King James
+/// Version, as the built-in Bible theme lays them out.
+pub const NEW_INSTALL_BIBLES: [&str; 2] = ["syn", "kjv"];
 
 impl Default for BiblePage {
     fn default() -> BiblePage {
@@ -1018,12 +1025,12 @@ impl Default for BiblePage {
             // the Russian Synodal on top, the King James Version below, each with its reference.
             rows: vec![
                 BibleRow {
-                    bible: Some(place("syn")),
+                    bible: Some(place(NEW_INSTALL_BIBLES[0])),
                     verse: Some(sp_model::Role::primary()),
                     reference: Some(sp_model::Role::reference()),
                 },
                 BibleRow {
-                    bible: Some(place("kjv")),
+                    bible: Some(place(NEW_INSTALL_BIBLES[1])),
                     verse: Some(sp_model::Role::translation()),
                     reference: Some(sp_model::Role::translation_reference()),
                 },
@@ -1070,6 +1077,7 @@ impl Default for BiblePage {
             page: crate::bible_page::PageCache::default(),
             page_live_seen: None,
             read_ahead: None,
+            set_up_before: false,
         }
     }
 }

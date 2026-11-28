@@ -1552,6 +1552,33 @@ fn skip_on_bibles_takes_the_recommended_on_this_computer_on_a_first_start_only()
         assert_eq!(rows_of(&state), (some("web"), None));
         state.setup.as_mut().unwrap().step = Step::Ready;
         assert!(!said(&draw(&ctx, &mut state, &env), "(the recommended)"));
+        // A first start on a computer set up before there was a setup: its Bible page is the
+        // church's own (here the World English on top and the Synodal below, or the Synodal
+        // alone), and Skip leaves it, whatever the languages recommend.
+        let mut state = home("skip-bibles-set-up-before");
+        assert!(bibles::as_a_new_install_leaves_it(&state.bible), "a new install's Bible page");
+        state.bible.rows[0].bible = state.bible.shelf.position("web");
+        state.bible.rows[1].bible = state.bible.shelf.position("syn");
+        assert!(!bibles::as_a_new_install_leaves_it(&state.bible));
+        let rows = state.bible.rows.clone();
+        let said_now = skip(&mut state, &["en"]);
+        assert_eq!(state.bible.rows, rows, "the church's own Bible page is kept");
+        assert!(!said_now.contains("recommended"), "{said_now}");
+        let mut state = home("skip-bibles-one-before");
+        state.bible.rows[1].bible = None;
+        assert!(!bibles::as_a_new_install_leaves_it(&state.bible), "one translation, chosen");
+        let rows = state.bible.rows.clone();
+        skip(&mut state, &["en"]);
+        assert_eq!(state.bible.rows, rows);
+        // Even a Bible page saved as a new install shows it (the Synodal and the King James) is
+        // the church's own: a Russian church on an English computer keeps both.
+        let mut state = home("skip-bibles-saved-before");
+        state.bible.set_up_before = true;
+        assert!(!bibles::as_a_new_install_leaves_it(&state.bible));
+        let rows = state.bible.rows.clone();
+        let said_now = skip(&mut state, &["en"]);
+        assert_eq!(state.bible.rows, rows);
+        assert!(!said_now.contains("recommended"), "{said_now}");
         // Opened again, Skip changes nothing, whatever the languages recommend.
         let mut state = home("skip-bibles-again");
         state.setup_done = true;
