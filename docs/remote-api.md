@@ -137,10 +137,12 @@ someone typing its address.
   still give the old one.
   If it can't be announced (the port for announcing can't be opened, or the record is refused),
   Remote Control stays on, and the log says so once.
-- **When the app quits,** through its own Quit or ended by the system (a log-out, a shut-down),
-  the record is taken back too, waiting half a second at most for that. After a crash, or the
-  program killed, lists may keep the computer until the record runs out, up to 75 minutes
-  later.
+- **When the app quits** through its own Quit, the record is taken back too, waiting half a
+  second at most for that. The way out the app takes when the system ends it without its Quit
+  takes the record back the same way, but whether a log-out or a shut-down reaches it in time
+  hasn't been checked, on a Mac or on Windows: lists may then keep the computer until the record
+  runs out. After a crash, or the program killed, lists may keep the computer until the record
+  runs out, up to 75 minutes later.
 - **On a Mac,** the app's bundle lists `_softpresenter._tcp` among the Bonjour services it uses,
   as macOS asks: it blocks a service the list leaves out.
 
