@@ -1724,6 +1724,40 @@ fn the_bibles_preview_is_read_off_the_window_and_drawn_when_it_comes() {
 }
 
 #[test]
+fn a_bible_whose_reading_went_wrong_is_waited_for_no_longer() {
+    with_language(Language::English, || {
+        // The thread reading a Bible for the picture panics: its hold marks the reading done,
+        // with nothing read.
+        let reading = bibles::Reading::default();
+        let done = bibles::ReadingDone(reading.clone());
+        let ended = std::thread::spawn(move || {
+            let _done = done;
+            panic!("a Bible that couldn't be read (a test)");
+        })
+        .join();
+        assert!(ended.is_err(), "the thread panicked");
+        assert!(matches!(reading.0.get(), Some((None, None))), "{reading:?}");
+        // The step takes that as a Bible it can't show (named, as one still to come is), and
+        // stops asking to be drawn again.
+        let ctx = egui::Context::default();
+        let env = env(System::Mac);
+        let mut state = home("bible-read-panics");
+        state.setup = Some(Setup::opened_at("songs"));
+        draw(&ctx, &mut state, &env);
+        let setup = state.setup.as_mut().expect("the setup is open");
+        assert_eq!(setup.bibles.top.as_deref(), Some("kjv"));
+        setup.bibles.reading.insert("kjv".to_owned(), reading);
+        setup.step = Step::Bibles;
+        let words = draw(&ctx, &mut state, &env);
+        assert!(!words.iter().any(|(text, _)| text == "John 3:16"), "{words:?}");
+        assert!(said(&words, "John 3:16 shows here once it is downloaded"), "{words:?}");
+        let asked = ctx.repaint_causes().iter().any(|cause| cause.file.replace('\\', "/").ends_with("setup/bibles.rs"));
+        assert!(!asked, "nothing is waited for");
+        assert!(state.setup.as_ref().is_some_and(|setup| setup.bibles.reading.is_empty()));
+    });
+}
+
+#[test]
 fn one_translation_empties_the_row_below_once_its_bible_is_here() {
     let mut state = home("bible-arrives");
     let web = state.bible.shelf.position("web").unwrap();

@@ -124,12 +124,24 @@ type Verse = Option<(String, String)>;
 /// A Bible read for the picture on a thread of its own: once the thread is done, the verse it
 /// found and the Bible it read, for the shelf to keep. Shared, so the setup's copies all see it.
 #[derive(Clone, Default)]
-pub(super) struct Reading(Arc<OnceLock<(Verse, Option<Arc<sp_bible::Bible>>)>>);
+pub(super) struct Reading(pub(super) Arc<OnceLock<(Verse, Option<Arc<sp_bible::Bible>>)>>);
 
 impl std::fmt::Debug for Reading {
     // A Bible is a few megabytes of words: only whether it has come.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(if self.0.get().is_some() { "read" } else { "reading" })
+    }
+}
+
+/// The thread's hold on a [`Reading`]: let go, however the thread ends (a panic in reading the
+/// Bible too), it marks the reading done, with nothing read if nothing was, so the picture never
+/// waits, and asks to be drawn again, for a thread that will never answer.
+pub(super) struct ReadingDone(pub(super) Reading);
+
+impl Drop for ReadingDone {
+    fn drop(&mut self) {
+        // A reading done already keeps what it found.
+        let _ = self.0.0.set((None, None));
     }
 }
 
@@ -516,13 +528,13 @@ fn verse(choice: &mut Choice, shelf: &mut Shelf, id: &str) -> Shown {
         return Shown::Read(verse);
     }
     let reading = Reading::default();
-    let done = reading.clone();
+    let done = ReadingDone(reading.clone());
     let spawned = std::thread::Builder::new().name("setup bible preview".to_owned()).spawn(move || {
         // One that can't be read says so where the Bible page asks for it; here it shows as
-        // not there, as before.
+        // not there, as before, and so does one whose reading panics (`ReadingDone`).
         let bible = reader.read().ok();
         let verse = bible.as_deref().and_then(john_3_16);
-        let _ = done.0.set((verse, bible));
+        let _ = done.0.0.set((verse, bible));
     });
     if spawned.is_ok() {
         choice.reading.insert(id.to_owned(), reading);
