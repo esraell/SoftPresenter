@@ -708,11 +708,75 @@ fn songs_found_are_ticked_and_come_in_with_bring_in_and_continue() {
             ..Default::default()
         });
         assert_eq!(ready::songs_line(&state).words, "3,313 songs from this computer, in 2 libraries");
-        // A download that failed turns the line amber, with Try Again.
+        // A download that failed turns the line amber; Try Again is there only for a songbook
+        // confirmed in this setup (try_again_asks_again_only_for_the_songbooks_confirmed).
         state.free_songbooks.problem = Some("Песнь Возрождения 3300 didn\u{2019}t download.".to_owned());
         assert_eq!(ready::songs_line(&state).mark, ready::Mark::Care);
         state.setup = Some(Setup::opened_at("ready"));
-        assert!(said(&draw(&ctx, &mut state, &env), "Try Again"));
+        assert!(said(&draw(&ctx, &mut state, &env), "didn\u{2019}t download."));
+    });
+}
+
+/// The middle of the key `key` on the line of Ready's list that says `line`.
+fn key_on_line(words: &[(String, Rect)], line: &str, key: &str) -> egui::Pos2 {
+    let y = place(words, line).center().y;
+    words
+        .iter()
+        .filter(|(text, _)| text == key)
+        .map(|(_, at)| at.center())
+        .min_by(|a, b| (a.y - y).abs().total_cmp(&(b.y - y).abs()))
+        .unwrap_or_else(|| panic!("no {key:?} beside {line:?}: {words:?}"))
+}
+
+#[test]
+fn try_again_asks_again_only_for_the_songbooks_confirmed() {
+    use crate::free_songbooks::Ask;
+    with_language(Language::English, || {
+        let ctx = egui::Context::default();
+        let env = env(System::Windows);
+        let failed = "Christian Hymns wasn\u{2019}t installed: the connection dropped part way.";
+        // A first start whose Songs step was skipped: its recommended songbook was ticked but
+        // never confirmed. A songbook's download failed all the same (asked for elsewhere).
+        let mut state = home("retry-skipped");
+        state.setup = Some(Setup::opened_at("songs"));
+        draw(&ctx, &mut state, &env);
+        assert_eq!(state.setup.as_ref().unwrap().shared.ticked, ["christian-hymns"]);
+        assert!(press(&ctx, &mut state, &env, "Skip"));
+        state.free_songbooks.problem = Some(failed.to_owned());
+        state.setup.as_mut().unwrap().step = Step::Ready;
+        let words = draw(&ctx, &mut state, &env);
+        // Said in amber, with Change rather than Try Again: nothing the person asked for is
+        // there to ask for again.
+        assert_eq!(ready::songs_line(&state).mark, ready::Mark::Care);
+        assert!(said(&words, failed) && !said(&words, "Try Again"), "{words:?}");
+        press_at(&ctx, &mut state, &env, key_on_line(&words, failed, "Change"));
+        assert_eq!(step_of(&state), Step::Songs);
+        assert!(state.free_songbooks.asks.is_empty(), "nothing is installed unasked");
+        // Confirmed with Continue, it is asked for. When its download fails, Try Again asks
+        // for it again, and not for one ticked later and never confirmed.
+        let mut state = home("retry-confirmed");
+        state.setup = Some(Setup::opened_at("songs"));
+        draw(&ctx, &mut state, &env);
+        assert!(press(&ctx, &mut state, &env, "Continue"));
+        assert_eq!(state.free_songbooks.asks, [Ask::Install("christian-hymns")]);
+        state.free_songbooks.asks.clear();
+        state.free_songbooks.problem = Some(failed.to_owned());
+        state.setup.as_mut().unwrap().step = Step::Songs;
+        draw(&ctx, &mut state, &env);
+        assert!(press(&ctx, &mut state, &env, "Worship Songs"));
+        assert!(state.setup.as_ref().unwrap().shared.ticked.contains(&"worship-songs"));
+        assert!(press(&ctx, &mut state, &env, "Skip"));
+        state.setup.as_mut().unwrap().step = Step::Ready;
+        let words = draw(&ctx, &mut state, &env);
+        assert!(said(&words, failed), "{words:?}");
+        assert!(press(&ctx, &mut state, &env, "Try Again"));
+        assert_eq!(state.free_songbooks.asks, [Ask::Install("christian-hymns")], "only the one confirmed");
+        assert!(state.free_songbooks.problem.is_none(), "asking again takes back what went wrong");
+        // Once it is on its way again, there is nothing to try again.
+        state.free_songbooks.asks.clear();
+        state.free_songbooks.known.busy.insert("christian-hymns", None);
+        state.free_songbooks.problem = Some(failed.to_owned());
+        assert!(!said(&draw(&ctx, &mut state, &env), "Try Again"));
     });
 }
 

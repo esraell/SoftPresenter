@@ -119,6 +119,9 @@ pub struct Setup {
     pub free_songs: crate::songbooks::Picked,
     /// The free songbooks shared by churches ticked on the Songs step.
     pub shared: crate::free_songbooks::Picked,
+    /// Those of them ticked when the Songs step was last passed with its key: the ones the
+    /// person asked for, and all Ready's Try Again asks for again.
+    songbooks_confirmed: Vec<&'static str>,
     /// The Bibles chosen on the Bibles step, given to the Bible page when it is passed.
     bibles: bibles::Choice,
     /// Which of Ready's folds is open, and whether it was opened by this drawing's click (it is
@@ -150,6 +153,7 @@ impl Setup {
             songs_said: None,
             free_songs: crate::songbooks::Picked::default(),
             shared: crate::free_songbooks::Picked::default(),
+            songbooks_confirmed: Vec::new(),
             bibles: bibles::Choice::default(),
             fold: None,
             fold_opened: false,

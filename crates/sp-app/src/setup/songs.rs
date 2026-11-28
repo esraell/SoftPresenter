@@ -21,9 +21,11 @@ pub fn bringing(state: &HomeState) -> bool {
     state.find_songs.phase == Phase::Found && state.find_songs.new_ticked() > 0
 }
 
-/// The step was passed with its key: the songbooks ticked start downloading, and the songs
-/// ticked among those found start coming in. Left any other way, nothing does.
+/// The step was passed with its key: the songbooks ticked start downloading (and are what
+/// Ready's Try Again may ask for again), and the songs ticked among those found start coming
+/// in. Left any other way, nothing does.
 pub fn passed(setup: &mut Setup, state: &mut HomeState) {
+    setup.songbooks_confirmed.clone_from(&setup.shared.ticked);
     setup.free_songs.confirmed = true;
     setup.shared.confirmed = true;
     crate::songbooks::setup_closed(&setup.free_songs, &mut state.songbooks);

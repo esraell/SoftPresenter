@@ -309,7 +309,7 @@ pub(super) fn keys_line(style: crate::key_table::KeyStyle, mark: bool) -> String
 enum Key<'a> {
     /// Change (or Choose, for the line that warns), to a step.
     Go(&'a str, Step),
-    /// Try Again, for a songbook's download that failed.
+    /// Try Again, for the download of a songbook confirmed on the Songs step that failed.
     Retry,
     /// Try Again, for a Bible's download that failed.
     RetryBibles,
@@ -336,6 +336,10 @@ pub fn step(ui: &mut egui::Ui, setup: &mut Setup, state: &mut HomeState, env: &E
     let switch = parts::on_off_size(ui).x;
     let key_width =
         crate::studio::flat_button_width(ui, &[change, choose, retry], &font, 12.0).max(switch).max(70.0).ceil();
+    // Try Again asks again for the songbooks the person confirmed on the Songs step that didn't
+    // come; a failure with none of those to ask for (Songs skipped, or a songbook asked for
+    // outside the setup) has Change instead.
+    let retry_songbooks = crate::free_songbooks::setup_to_retry(&setup.songbooks_confirmed, &state.free_songbooks);
     let mut go = None;
     let mut retry_now = false;
     let mut retry_bibles = false;
@@ -357,7 +361,11 @@ pub fn step(ui: &mut egui::Ui, setup: &mut Setup, state: &mut HomeState, env: &E
                 (
                     t("setup.step.songs", "Songs"),
                     songs.clone(),
-                    if songs.mark == Mark::Care { Key::Retry } else { Key::Go(change, Step::Songs) },
+                    if songs.mark == Mark::Care && !retry_songbooks.is_empty() {
+                        Key::Retry
+                    } else {
+                        Key::Go(change, Step::Songs)
+                    },
                 ),
                 (
                     t("setup.step.bibles", "Bibles"),
@@ -440,11 +448,8 @@ pub fn step(ui: &mut egui::Ui, setup: &mut Setup, state: &mut HomeState, env: &E
         super::bibles::retry(state, ui.ctx());
     }
     if retry_now {
-        // The songbooks ticked that aren't here are asked for again.
-        state.free_songbooks.problem = None;
-        setup.shared.confirmed = true;
-        crate::free_songbooks::setup_closed(&setup.shared, &mut state.free_songbooks);
-        setup.shared.confirmed = false;
+        // Only the songbooks confirmed that aren't here; asking clears the problem said.
+        crate::free_songbooks::setup_retry(&setup.songbooks_confirmed, &mut state.free_songbooks);
     }
     if let Some(on) = switched {
         // At once, as Settings' switch does; the line shows it before the reporter answers.

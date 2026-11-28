@@ -855,6 +855,20 @@ pub fn setup_closed(picked: &Picked, view: &mut View) {
     }
 }
 
+/// Of the songbooks the setup's Songs step confirmed (`confirmed`), those neither installed,
+/// on their way nor asked for: what the setup's Try Again asks for again.
+pub fn setup_to_retry(confirmed: &[&'static str], view: &View) -> Vec<&'static str> {
+    confirmed.iter().copied().filter(|id| !view.known.here(id) && !view.asks.contains(&Ask::Install(id))).collect()
+}
+
+/// The setup's Try Again: the songbooks confirmed that didn't come ([`setup_to_retry`]) are
+/// asked for again, and nothing else.
+pub fn setup_retry(confirmed: &[&'static str], view: &mut View) {
+    for id in setup_to_retry(confirmed, view) {
+        view.install(id);
+    }
+}
+
 /// The songbooks as the setup's Songs step lists them: every one offered, those of the church's
 /// languages (`languages`, from [`church_languages_offered`]) first, a language at a time.
 pub fn in_setup_order(languages: &[&'static str]) -> Vec<&'static Offered> {
