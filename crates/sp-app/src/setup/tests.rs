@@ -883,6 +883,15 @@ fn ready_cases() -> Vec<ReadyCase> {
                     .to_owned(),
             );
         }),
+        // The tips (on a first start) naming a click with SoftProjector's Esc, and a double-click
+        // with the Standard keys' Esc.
+        ("One Click with SoftProjector\u{2019}s keys", Some(standing(false)), |state| {
+            state.keys.set_style(crate::key_table::KeyStyle::SoftProjector);
+            state.choose_slide_click(crate::key_table::SlideClick::One);
+        }),
+        ("a double-click with the Standard keys", Some(standing(true)), |state| {
+            state.choose_slide_click(crate::key_table::SlideClick::Double);
+        }),
         // Bibles skipped on a first start, the two longest names on this computer said as the
         // recommended ones.
         ("the recommended Bibles", Some(standing(true)), |state| {
@@ -1321,6 +1330,54 @@ fn coming_from_softprojector_changes_the_keys_only_at_the_end_and_only_when_answ
                 &mac,
                 "Yes keeps SoftProjector\u{2019}s Esc, which hides the words and leaves the background up, its double-click to show a slide"
             ) && !said(&mac, "F5")
+        );
+    });
+}
+
+#[test]
+fn the_tips_name_the_click_that_will_show_a_slide() {
+    use crate::key_table::{KeyStyle, SlideClick};
+    with_language(Language::English, || {
+        let env = env(System::Windows);
+        // Every key layout, Show a slide with as it was left in Settings (following the layout,
+        // or chosen), and every answer to "Coming from SoftProjector?", on a first start: the
+        // tips say the click the window will have once the setup is finished, and Esc as the
+        // layout will have it.
+        for style in [KeyStyle::SoftPresenter, KeyStyle::SoftProjector] {
+            for chosen in [None, Some(SlideClick::One), Some(SlideClick::Double)] {
+                for answer in [None, Some(true), Some(false)] {
+                    let what = format!("{style:?}, {chosen:?} chosen, answered {answer:?}");
+                    let ctx = egui::Context::default();
+                    let mut state = home("tips");
+                    state.keys.set_style(style);
+                    state.slide_click_chosen = chosen;
+                    state.setup = Some(Setup::opened_at("ready"));
+                    draw(&ctx, &mut state, &env);
+                    state.setup.as_mut().unwrap().from_softprojector = answer;
+                    let words = draw(&ctx, &mut state, &env);
+                    let tips = words
+                        .iter()
+                        .map(|(text, _)| text.as_str())
+                        .find(|text| text.contains("a slide to put it on screen"))
+                        .unwrap_or_else(|| panic!("{what}: no tips: {words:?}"))
+                        .to_owned();
+                    assert!(press(&ctx, &mut state, &env, "Start Using SoftPresenter"), "{what}");
+                    let click = if state.slide_click() == SlideClick::One { "Click" } else { "Double-click" };
+                    let esc = if state.keys.style == KeyStyle::SoftProjector { "hide the words" } else { "clear" };
+                    let wanted = format!("{click} a slide to put it on screen, Space for the next, Esc to {esc}.");
+                    assert!(tips.starts_with(&wanted), "{what}: the tips say {tips:?}, not {wanted:?}");
+                }
+            }
+        }
+        // The two that say one and not the other: SoftProjector's keys with One Click chosen,
+        // and the Standard keys with a double-click chosen, each left as it was.
+        assert!(
+            ready::tips_words(SlideClick::One, true)
+                .starts_with("Click a slide to put it on screen, Space for the next, Esc to hide the words.")
+        );
+        assert!(
+            ready::tips_words(SlideClick::Double, false)
+                .starts_with("Double-click a slide to put it on screen, Space for the next, Esc to clear.")
         );
     });
 }

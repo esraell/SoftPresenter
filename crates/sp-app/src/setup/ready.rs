@@ -294,20 +294,28 @@ pub(super) fn reports_line(standing: &crate::reports::Standing) -> Line {
     }
 }
 
-/// What the tips line says to a first-timer: a click shows a slide and Esc clears, or with
-/// SoftProjector's keys a double-click shows it and Esc hides the words; then how to switch on
-/// Quick Help, to find out what anything does.
-fn tips_words(softprojector: bool) -> String {
-    let keys = if softprojector {
-        t(
-            "setup.ready.tips_hide",
-            "Double-click a slide to put it on screen, Space for the next, Esc to hide the words. Later, in Settings: Phone remote, to run the slides from a phone.",
-        )
-    } else {
-        t(
+/// What the tips line says to a first-timer: a click or a double-click shows a slide, as Show a
+/// slide with will be (`click`); Esc clears, or with SoftProjector's keys hides the words
+/// (`hide`); then how to switch on Quick Help, to find out what anything does.
+pub(super) fn tips_words(click: crate::key_table::SlideClick, hide: bool) -> String {
+    use crate::key_table::SlideClick;
+    let keys = match (click, hide) {
+        (SlideClick::One, false) => t(
             "setup.ready.tips",
             "Click a slide to put it on screen, Space for the next, Esc to clear. Later, in Settings: Phone remote, to run the slides from a phone.",
-        )
+        ),
+        (SlideClick::One, true) => t(
+            "setup.ready.tips_click_hide",
+            "Click a slide to put it on screen, Space for the next, Esc to hide the words. Later, in Settings: Phone remote, to run the slides from a phone.",
+        ),
+        (SlideClick::Double, false) => t(
+            "setup.ready.tips_double",
+            "Double-click a slide to put it on screen, Space for the next, Esc to clear. Later, in Settings: Phone remote, to run the slides from a phone.",
+        ),
+        (SlideClick::Double, true) => t(
+            "setup.ready.tips_hide",
+            "Double-click a slide to put it on screen, Space for the next, Esc to hide the words. Later, in Settings: Phone remote, to run the slides from a phone.",
+        ),
     };
     format!("{keys} {}", t("setup.ready.quick_help", "Click ? at the top right for Quick Help."))
 }
@@ -488,8 +496,10 @@ pub fn step(ui: &mut egui::Ui, setup: &mut Setup, state: &mut HomeState, env: &E
     // The first-timer's tips; run again from Settings, the sheet leaves them out.
     if !again {
         ui.add_space(8.0);
-        let softprojector = super::keys_will_be(setup, state).0 == crate::key_table::KeyStyle::SoftProjector;
-        super::words(ui, &tips_words(softprojector), FontId::proportional(12.5), TEXT_DIM, 18.0, 1);
+        // The click by Show a slide with as it will be, Esc by the key layout.
+        let hide = super::keys_will_be(setup, state).0 == crate::key_table::KeyStyle::SoftProjector;
+        let tips = tips_words(super::click_will_be(setup, state), hide);
+        super::words(ui, &tips, FontId::proportional(12.5), TEXT_DIM, 18.0, 1);
     }
     go
 }

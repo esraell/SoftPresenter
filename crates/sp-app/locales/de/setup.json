@@ -132,6 +132,8 @@
   "setup.ready.keys.standard": "Standardtasten",
   "setup.ready.keys.mark": "{keys} · *\u00a0*\u00a0* am Liedende",
   "setup.ready.tips_hide": "Doppelklicke auf eine Folie, um sie zu zeigen; die Leertaste zeigt die nächste, Esc verbirgt den Text. Später in den Einstellungen: Fernbedienung, um die Folien vom Handy aus zu steuern.",
+  "setup.ready.tips_click_hide": "Klicke auf eine Folie, um sie zu zeigen; die Leertaste zeigt die nächste, Esc verbirgt den Text. Später in den Einstellungen: Fernbedienung, um die Folien vom Handy aus zu steuern.",
+  "setup.ready.tips_double": "Doppelklicke auf eine Folie, um sie zu zeigen; die Leertaste zeigt die nächste, Esc blendet alles aus. Später in den Einstellungen: Fernbedienung, um die Folien vom Handy aus zu steuern.",
   "setup.bibles.failed": "Die Bibel {name} konnte nicht heruntergeladen werden, deshalb behält die Bibelseite ihre bisherigen Bibeln. Versuche es noch einmal unter Einstellungen › SoftPresenter einrichten… oder im Fenster „Bibeln“.",
   "setup.ready.bible_failed": "Nicht heruntergeladen: {names}. Die Bibelseite behält ihre bisherigen Bibeln.",
   "setup.ready.no_languages": "Noch nicht gewählt. Bis dahin werden Liederbücher und Bibeln nach der Sprache der App empfohlen."

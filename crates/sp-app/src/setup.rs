@@ -837,6 +837,17 @@ pub(crate) fn keys_will_be(setup: &Setup, state: &HomeState) -> (crate::key_tabl
     }
 }
 
+/// What will put a slide on screen with the pointer once the setup is finished: a changed answer
+/// to "Coming from SoftProjector?" makes Show a slide with follow the new key layout again
+/// ([`answered_from_softprojector`]); otherwise it stays as it is, the person's own choice in
+/// Settings › Keys or the layout's.
+pub(crate) fn click_will_be(setup: &Setup, state: &HomeState) -> crate::key_table::SlideClick {
+    match setup.from_softprojector {
+        Some(yes) if yes != setup.softprojector_was => keys_will_be(setup, state).0.slide_click(),
+        _ => state.slide_click(),
+    }
+}
+
 /// The setup was finished with a changed answer to "Coming from SoftProjector?": Yes gives
 /// SoftProjector's key layout, its double-click to show a slide and the end of a song's mark;
 /// No the standard layout, one click and no mark. The one place that answer is acted on: the
