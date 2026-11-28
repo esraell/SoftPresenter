@@ -92,13 +92,14 @@ no other device can connect, whatever network it is on. The choice is kept (`thi
 in `remote/settings.json`, left out while false): switched off and on, and when the app opens
 again, it listens here still. `sp remote listen network` goes back to every network.
 
-- **What a program here opens:** `https://localhost:PORT` (4316 unless changed), which the
-  certificate names. In this mode `sp remote` and its `--json` give that as `address`, with
-  `address_by_ip` `null`; `listen` says where it listens (`this-computer` or `network`). The
-  program pins the key as any program does ([Pin the key first](#pin-the-key-first)).
-- **IPv4 only**, in either mode: a client that finds `::1` for `localhost` and doesn't go on to
-  127.0.0.1 can't connect. It can open `https://127.0.0.1:PORT` instead, which the certificate
-  names too and the `Host` check lets in.
+- **What a program here opens:** `https://127.0.0.1:PORT` (4316 unless changed). The certificate
+  names 127.0.0.1, the `Host` check lets it in, and it never tries `::1`: Remote Control listens
+  on IPv4 only, in either mode, so a client that finds `::1` for `localhost` and doesn't go on to
+  127.0.0.1 can't connect. The program pins the key as any program does
+  ([Pin the key first](#pin-the-key-first)).
+- **What a browser here opens:** `https://localhost:PORT`, which the certificate names too. In
+  this mode `sp remote` and its `--json` give that as `address`, with `address_by_ip` `null`;
+  `listen` says where it listens (`this-computer` or `network`).
 - **Changing it while Remote Control is on** starts the server again on the new address, as a
   new port does: every page's connection closes (`sp` says how many), and a pairing open closes.
 - A SoftPresenter from before this choice reads past it, and listens on every network; when it

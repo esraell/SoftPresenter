@@ -85,7 +85,7 @@
   "remote.pair.left": ["El emparejamiento está abierto: queda {n} segundo.", "El emparejamiento está abierto: quedan {n} segundos."],
   "remote.pair.ended": "El emparejamiento está cerrado.",
   "remote.pair.switch_on": "Activa primero el control remoto: sp remote on.",
-  "remote.listen.this_computer": "El control remoto escucha solo en este ordenador: un complemento de Stream Deck de aquí puede conectarse; otros dispositivos no.",
+  "remote.listen.this_computer": "El control remoto escucha solo en este ordenador: un programa de aquí puede conectarse; otros dispositivos no.",
   "remote.listen.network": "El control remoto escucha en todas las redes a las que está conectado este ordenador.",
   "remote.listen.disconnected": ["Se desconectó {n} página.", "Se desconectaron {n} páginas."],
   "remote.device.listed": "Dispositivo {id}: {name}",

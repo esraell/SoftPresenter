@@ -822,7 +822,7 @@ fn listening_line(this_computer_only: bool) -> &'static str {
     if this_computer_only {
         t(
             "remote.listen.this_computer",
-            "Remote Control listens on this computer only: a Stream Deck plugin here can connect; other devices can't.",
+            "Remote Control listens on this computer only: a program here can connect; other devices can't.",
         )
     } else {
         t("remote.listen.network", "Remote Control listens on every network this computer is on.")
@@ -1670,7 +1670,7 @@ mod tests {
 
     /// What `sp remote listen` says, as the brief has it.
     const THIS_COMPUTER: &str =
-        "Remote Control listens on this computer only: a Stream Deck plugin here can connect; other devices can't.";
+        "Remote Control listens on this computer only: a program here can connect; other devices can't.";
     const NETWORK: &str = "Remote Control listens on every network this computer is on.";
     const LISTEN_WORDS: &str = "remote listen this-computer | remote listen network";
     const HERE: IpAddr = IpAddr::V4(std::net::Ipv4Addr::LOCALHOST);

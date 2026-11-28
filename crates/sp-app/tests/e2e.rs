@@ -4258,7 +4258,7 @@ fn remote_pair_opens_a_code_a_program_pairs_with_until_it_is_closed() {
 fn remote_listen_this_computer_is_kept_and_disconnects_the_pages() {
     const PASSWORD: &str = "a password for this test";
     const THIS_COMPUTER: &str =
-        "Remote Control listens on this computer only: a Stream Deck plugin here can connect; other devices can't.";
+        "Remote Control listens on this computer only: a program here can connect; other devices can't.";
     const NETWORK: &str = "Remote Control listens on every network this computer is on.";
     let Some(run) = Run::new("remote_listen_this_computer_is_kept_and_disconnects_the_pages") else { return };
     let copy = run.start(&[]);

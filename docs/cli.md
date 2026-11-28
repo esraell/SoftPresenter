@@ -1457,7 +1457,7 @@ in [remote-api.md](remote-api.md).
 | `remote password` | Sets the password, read from the standard input (unshown when typed at a terminal; never an argument, which would stay in the shell's history); at least 10 long. Every device remembered is forgotten and its pages close: each signs in again |
 | `remote on`, `remote off` | Listens (on every network the computer is on, or on this computer only once `remote listen this-computer` has chosen that; a quiet test copy on this computer only whichever is chosen), or stops: every page's connection closes and the port is let go. Needs a password first. It stays on or off the next time the app opens |
 | `remote port N` | The port, 1024 up (4316 unless changed); with Remote Control on, it listens on the new one at once |
-| `remote listen this-computer` | Listens on this computer only (127.0.0.1), for a remote that runs on it, such as a button panel's plugin: no other device can connect. A program here opens `https://localhost:PORT` ([remote-api.md](remote-api.md#this-computer-only)). Kept: off and on, and the next time the app opens, it listens here still. With Remote Control on, it listens on the new address at once: every page's connection closes, and the reply says how many ("1 page was disconnected.") |
+| `remote listen this-computer` | Listens on this computer only (127.0.0.1), for a remote that runs on it, such as a button panel's plugin: no other device can connect. A program here opens `https://127.0.0.1:PORT`, a browser here `https://localhost:PORT` ([remote-api.md](remote-api.md#this-computer-only)). Kept: off and on, and the next time the app opens, it listens here still. With Remote Control on, it listens on the new address at once: every page's connection closes, and the reply says how many ("1 page was disconnected.") |
 | `remote listen network` | Listens on every network the computer is on again, as it comes; with Remote Control on, at once, as above |
 | `remote forget ID\|all` | Forgets a device (its id from `remote`), or all, a program paired too: it must sign in, or pair, again, and its open pages close now |
 | `remote disconnect N` | Closes page N's connection; its device stays remembered (the page built in doesn't reconnect by itself after this) |
@@ -1486,7 +1486,7 @@ in [remote-api.md](remote-api.md).
     $ sp remote pair off
     Pairing is closed.
     $ sp remote listen this-computer
-    Remote Control listens on this computer only: a Stream Deck plugin here can connect; other devices can't. 1 page was disconnected.
+    Remote Control listens on this computer only: a program here can connect; other devices can't. 1 page was disconnected.
     Remote Control is on: open https://localhost:4316
     Key fingerprint (SHA-256): 3F:A2:…:9C
     Pages connected: 0   Devices remembered: 2
