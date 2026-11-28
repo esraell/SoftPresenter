@@ -1890,6 +1890,28 @@ fn log_keys() -> bool {
     })
 }
 
+/// Testing aid: SOFTPRESENTER_SLOW_DRAWING=<ms> makes each drawing of the operator's window take
+/// that many milliseconds longer, as on a computer whose graphics are worked out by the processor
+/// (GitHub's Windows runners take half a second to a second and a half for one), so that what must
+/// not wait for the window's drawing (a change sent to the phone pages) can be tried on any
+/// computer. Each drawing held back says so in the log. Only for a copy with its own data folder;
+/// read once.
+fn slow_drawing_testing_aid() {
+    static SLOW: std::sync::OnceLock<Option<Duration>> = std::sync::OnceLock::new();
+    let slow = SLOW.get_or_init(|| {
+        let own_folder = std::env::var_os("SOFTPRESENTER_DATA").is_some_and(|folder| !folder.is_empty());
+        std::env::var("SOFTPRESENTER_SLOW_DRAWING")
+            .ok()
+            .and_then(|ms| ms.trim().parse::<u64>().ok())
+            .filter(|ms| own_folder && *ms > 0)
+            .map(|ms| Duration::from_millis(ms.min(10_000)))
+    });
+    if let Some(slow) = *slow {
+        std::thread::sleep(slow);
+        applog::event("window", &format!("Testing aid: a drawing of the window held back {} ms", slow.as_millis()));
+    }
+}
+
 /// Waits, as the app ends, for the replies to `sp` it has handed over to be written: `menu Quit`'s
 /// was handed over as the app began to leave, and the program could end before it was written.
 /// A reply not written in two seconds (its thread stuck) is said in the log and left.
@@ -5446,6 +5468,12 @@ impl App {
         // next redraw (which an idle or hidden window may not have for a while).
         self.sync_screens(el);
         self.sync_panels(el);
+        // And the remote pages hear of what it changed now, not once the window has been drawn
+        // for it, which the loop does before it comes round to the state for pages (a second or
+        // more on a computer that draws with its processor).
+        if !control::only_reads(args) {
+            self.publish_remote_after_command();
+        }
     }
 
     /// Puts an item of the playlist in front on screen: a song or a Bible passage at its first
@@ -13654,6 +13682,12 @@ impl ApplicationHandler<AppEvent> for App {
             };
             format!("{which} told {}", repaints::event_name(&event))
         });
+        // The loop draws the windows that asked before it comes round to the state for remote
+        // pages, and a drawing takes a second or more on a computer that draws with its
+        // processor: what the events before it changed (a key, a menu) goes to the pages first.
+        if matches!(event, WindowEvent::RedrawRequested) {
+            self.publish_remote_before_drawing();
+        }
         self.remote.stir();
         reports::ui::window_event(&event);
         match &event {
@@ -13966,6 +14000,8 @@ impl ApplicationHandler<AppEvent> for App {
             WindowEvent::RedrawRequested => {
                 self.notices_testing_aid();
                 let drawing = Instant::now();
+                // Testing aid: SOFTPRESENTER_SLOW_DRAWING (see `slow_drawing_testing_aid`).
+                slow_drawing_testing_aid();
                 let commands = self.draw_home();
                 self.home_timing.add(drawing.elapsed());
                 repaints::drawn(drawing.elapsed());

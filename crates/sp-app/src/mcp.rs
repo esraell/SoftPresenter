@@ -136,9 +136,13 @@ impl crate::App {
                     crate::applog::event("mcp", &line);
                 }
                 let _ = reply.send(answer);
-                // A change reaches the screens now, not at the window's next redraw.
+                // A change reaches the screens now, not at the window's next redraw, and the
+                // remote pages now, not once the window has been drawn for it (`run_control`).
                 self.sync_screens(el);
                 self.sync_panels(el);
+                if kind != policy::Kind::Reads {
+                    self.publish_remote_after_command();
+                }
             }
         }
     }

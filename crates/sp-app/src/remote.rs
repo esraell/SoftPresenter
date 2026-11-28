@@ -242,8 +242,9 @@ impl Remote {
 
     /// Something happened that may have changed the state pages are sent: an event came to the
     /// app (a key, a click, a drawing of a window, a command, a thread's news) or the loop woke at
-    /// a clock's time. The state is published once the loop has done what it came for, so a
-    /// change goes to the pages at once, while a loop that wakes for nothing publishes nothing.
+    /// a clock's time. The state is published once the loop has done what it came for (and
+    /// before a window is drawn, and right after a command: [`state::Pass`]), so a change goes to
+    /// the pages at once, while a loop that wakes for nothing publishes nothing.
     pub fn stir(&mut self) {
         self.stirred = true;
     }

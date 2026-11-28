@@ -2993,7 +2993,9 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   window's open item, picks and chosen song stay as they are.
 - **What it is sent**: the whole state when it connects, then only what changed, at most twenty
   times a second and nothing while nothing changes, each change with a version number, so a
-  page that reconnects is sent exactly what it missed. Times are sent as times of day (when a
+  page that reconnects is sent exactly what it missed. A command's change (the page's own, or
+  one from `sp`) goes as soon as the command is done, without waiting for the window to be drawn
+  again. Times are sent as times of day (when a
   timer started, when a video would have been at its start), never as a ticking count.
   Pictures of slides are drawn by the window's own painter when a page asks for one, and kept
   while the slide looks the same; the live preview is the window's own Program preview, read

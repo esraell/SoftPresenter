@@ -3625,7 +3625,14 @@ fn remote_control_sends_a_change_at_once_and_one_that_happens_by_itself_with_it(
     const PASSWORD: &str = "a password for this test";
     let name = "remote_control_sends_a_change_at_once_and_one_that_happens_by_itself_with_it";
     let Some(run) = Run::new(name) else { return };
-    let copy = run.start(&[]);
+    // Each drawing of the operator's window takes a second and a half longer, on every computer
+    // (`SOFTPRESENTER_SLOW_DRAWING`): a computer drawing with its processor (GitHub's Windows
+    // runners) takes half a second to a second and a half for one, and a change must not wait
+    // for it.
+    const DRAWING: Duration = Duration::from_millis(1500);
+    let copy = run.start(&[("SOFTPRESENTER_SLOW_DRAWING", &DRAWING.as_millis().to_string())]);
+    // How many drawings of the window have been held back so far.
+    let drawn = || run.log().matches("a drawing of the window held back").count();
     assert!(run.sp_with_input(&["remote", "password"], Some(PASSWORD)).ok);
     let port = std::net::TcpListener::bind("127.0.0.1:0").expect("a free port").local_addr().expect("port").port();
     copy.ok(&["remote", "port", &port.to_string()]);
@@ -3654,60 +3661,115 @@ fn remote_control_sends_a_change_at_once_and_one_that_happens_by_itself_with_it(
     page.send(&mut socket, serde_json::json!({"type": "hello"}));
     page.receive_type(&mut socket, "snapshot");
 
+    // How long the page is given to hear of a change, rather than waiting for ever: a page told
+    // of it only after the window's next drawing never hears of a message that leaves by itself
+    // sooner than that drawing ends, as it has gone again by then.
+    const GIVE_UP: Duration = Duration::from_secs(20);
     // The next change that says whether a message is on the screens (`want`), and how long after
-    // `since` it came.
+    // `since` it came; nothing if none came in `GIVE_UP`.
     let message_layer = |socket: &mut _, want: bool, since: Instant| {
-        for _ in 0..400 {
+        while since.elapsed() < GIVE_UP {
             let said = page.receive(socket).unwrap_or_else(|code| panic!("closed ({code:?})"));
             let layer = &said["parts"]["live"]["layers"]["messages"];
             if said["type"] == "change" && layer.as_bool() == Some(want) {
-                return since.elapsed();
+                return Some(since.elapsed());
             }
         }
-        panic!("no change said a message was {}", if want { "on" } else { "off" });
+        None
+    };
+    // The page's own command, sent with `id`: how long after its reply the change saying
+    // whether a message is on the screens (`want`) came (none when the change came first);
+    // nothing if they hadn't both come in `GIVE_UP`.
+    let page_command = |socket: &mut _, id: u64, args: &[&str], want: bool| {
+        let sent = Instant::now();
+        page.send(socket, serde_json::json!({"type": "command", "id": id, "args": args}));
+        let (mut replied, mut changed) = (None, None);
+        while sent.elapsed() < GIVE_UP {
+            let said = page.receive(socket).unwrap_or_else(|code| panic!("closed ({code:?})"));
+            let layer = &said["parts"]["live"]["layers"]["messages"];
+            match said["type"].as_str() {
+                Some("reply") if said["id"] == id => {
+                    assert_eq!(said["reply"]["ok"], true, "{said}");
+                    replied = Some(Instant::now());
+                }
+                Some("change") if changed.is_none() && layer.as_bool() == Some(want) => changed = Some(Instant::now()),
+                _ => {}
+            }
+            if let (Some(replied), Some(changed)) = (replied, changed) {
+                return Some(changed.saturating_duration_since(replied));
+            }
+        }
+        None
     };
     // Keeping the display awake changes `status` by itself soon after the start: settled first,
     // so the token below waits for the message alone.
     copy.keep_awake_settled();
-    // A command comes to the app as an event, and its change goes to the page on that same pass
-    // of the loop, at most `PUBLISH_EVERY` (50 ms) after the publish before: at once. Without
-    // that, the page would hear of it only at the backstop, `SLOW_EVERY` and 50 ms after the
-    // last publish of the seldom-changing parts: anywhere in the 1.05 s after the command.
-    // (`remote/state.rs`.) Each change is timed from `sp`'s answer, as a slow computer takes a
-    // while just to start `sp`, and must come within half of `SLOW_EVERY`, three times over: a
-    // page told only at the backstop would pass all three about one time in nine.
-    const SLOW_EVERY: Duration = Duration::from_secs(1);
+    // A command's change goes to the page as soon as the command is done, right after its
+    // reply, before the window is drawn again: the window asks to be drawn for what the command
+    // changed, and the loop draws it before it would come round to the state for pages
+    // (`App::run_control`, `remote/state.rs`). Each change is timed from the command's reply
+    // (`sp`'s answer, as a slow computer takes a while just to start `sp`; the page's own), and
+    // must come within a third of a drawing, three times over: from `sp`, from the page, and
+    // from `sp` again. One sent after the window's next drawing would come a drawing later, and
+    // one sent only at the backstop (`SLOW_EVERY`, a second, which waits for the drawing too)
+    // later still.
+    const AT_ONCE: Duration = Duration::from_millis(500);
     copy.ok(&["message", "new", "Notice", "Welcome"]);
     copy.ok(&["message", "new", "Parking", "Car with lights on"]);
-    copy.ok(&["message", "set", "Parking", "leaves=1"]);
-    let mut heard = Vec::new();
-    for (words, on) in [(&["message", "show", "Notice"][..], true), (&["message", "hide"][..], false)] {
-        copy.ok(words);
-        heard.push(message_layer(&mut socket, on, Instant::now()));
-    }
+    // Parking leaves by itself a while after it is shown (below): longer than a drawing and
+    // `sp`'s start, so it is still up when `status` answers after it: where the window is drawn
+    // with the processor a held-back drawing takes over four seconds (one drawing took 2.8 s on
+    // GitHub's Windows runners, and 1.5 s more is held back).
+    const LEAVES: Duration = Duration::from_secs(8);
+    copy.ok(&["message", "set", "Parking", &format!("leaves={}", LEAVES.as_secs())]);
+    let drawn_before = drawn();
+    copy.ok(&["message", "show", "Notice"]);
+    let mut heard = vec![message_layer(&mut socket, true, Instant::now())];
+    heard.push(page_command(&mut socket, 30, &["message", "hide"], false));
     let shown = Instant::now();
     copy.ok(&["message", "show", "Parking"]);
     heard.push(message_layer(&mut socket, true, Instant::now()));
-    say(&format!("{name}: the page heard each change {heard:?} after sp's answer"));
+    let drawn_meanwhile = drawn() - drawn_before;
+    say(&format!(
+        "{name}: the page heard each change {heard:?} after its command's reply (sp's, the page's, sp's; None: not \
+         in {GIVE_UP:?}); {drawn_meanwhile} drawings of the window held back {DRAWING:?} meanwhile"
+    ));
     assert!(
-        heard.iter().all(|after| *after < SLOW_EVERY / 2),
-        "a change reached the page later than at once: {heard:?} after sp's answers{}",
+        heard.iter().all(|after| after.is_some_and(|after| after < AT_ONCE)),
+        "a change reached the page later than at once: {heard:?} after its command's reply{}",
         run.context()
     );
-    // The message leaves by itself after a second, on a pass of the loop that no event asked
-    // for. `status --wait` is answered on that same pass, so the page must be told within a
-    // moment of it: not on a window's next drawing or the backstop's time.
+    // The window was drawn for the changes, each drawing held back: a window that was never
+    // drawn would hold nothing up, and prove nothing. A command is carried out once the drawing
+    // before it is done, so the first two changes' drawings were over by the third's answer.
+    // On Windows, a copy started from an SSH session isn't drawn for the changes (one in a
+    // desktop session, as on GitHub's runners, is), and that is said; on a GitHub run it is a
+    // failure, as a skip is there.
+    if drawn_meanwhile < 2 {
+        assert!(
+            std::env::var_os("GITHUB_ACTIONS").is_none(),
+            "only {drawn_meanwhile} drawings of the window were held back while the changes were made{}",
+            run.context()
+        );
+        say_skipped(
+            &format!("{name}: a change not held up by the window's drawing"),
+            &format!("the copy's window was drawn {drawn_meanwhile} times while the changes were made"),
+        );
+    }
+    // The message leaves by itself, on a pass of the loop that no event asked for. `status
+    // --wait` is answered on that same pass, so the page must be told within a moment of it: not
+    // on a window's next drawing or the backstop's time.
     let token = copy.ok(&["status"]).data["token"].as_str().expect("status has a token").to_owned();
     let (gone, status_said) = std::thread::scope(|scope| {
         let waiting = scope.spawn(|| {
-            let said = copy.ok(&["status", "--wait", "5", "--since", &token]);
+            let said = copy.ok(&["status", "--wait", "20", "--since", &token]);
             assert!(!said.text.starts_with("Nothing changed"), "the message never left: {}", said.text);
             shown.elapsed()
         });
-        let gone = message_layer(&mut socket, false, shown);
+        let gone = message_layer(&mut socket, false, shown).expect("the page heard the message leave");
         (gone, waiting.join().expect("the wait"))
     });
-    assert!(status_said >= Duration::from_millis(900), "status said the message left after {status_said:?}");
+    assert!(status_said >= LEAVES - Duration::from_millis(100), "status said the message left after {status_said:?}");
     let gap = gone.abs_diff(status_said);
     assert!(gap < Duration::from_millis(150), "the page heard {gap:?} from the screens ({gone:?}, {status_said:?})");
     copy.quit().assert_clean(&run);
