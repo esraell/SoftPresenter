@@ -1289,6 +1289,158 @@ mod tests {
         assert_eq!(known, listed);
     }
 
+    /// The words a function of the app's source tells apart, read from its source: each string
+    /// it matches a word on (`"x" =>`, `"x" | "y"`) or compares one with (`Some("x")`, `== "x"`,
+    /// `eq_ignore_ascii_case("x")`, `starts_with("x")`…). Its body runs from `fn NAME(` to the
+    /// first line that closes it at the indent the `fn` is at, as `cargo fmt` lays it out.
+    fn words_told_apart(source: &str, function: &str) -> Vec<String> {
+        const COMPARED: [&str; 8] =
+            ["Some(", "==", "!=", "eq_ignore_ascii_case(", "starts_with(", "strip_prefix(", "contains(", "matches!("];
+        let from = source.find(&format!("fn {function}(")).unwrap_or_else(|| panic!("fn {function}"));
+        let line = &source[source[..from].rfind('\n').map_or(0, |at| at + 1)..from];
+        let indent = &line[..line.len() - line.trim_start().len()];
+        let to = from + source[from..].find(&format!("\n{indent}}}\n")).unwrap_or_else(|| panic!("{function}'s end"));
+        let body = &source[from..to];
+        let bytes = body.as_bytes();
+        let mut words = Vec::new();
+        let mut at = 0;
+        while at < bytes.len() {
+            // A string starts at a quote that isn't itself a character ('"').
+            if bytes[at] != b'"' || (at > 0 && bytes[at - 1] == b'\'') {
+                at += 1;
+                continue;
+            }
+            let mut end = at + 1;
+            while end < bytes.len() && bytes[end] != b'"' {
+                end += if bytes[end] == b'\\' { 2 } else { 1 };
+            }
+            let end = end.min(bytes.len() - 1);
+            let before = body[..at].trim_end();
+            let after = body[end + 1..].trim_start();
+            let starts_line = body[..at].rsplit('\n').next().is_some_and(|line| line.trim().is_empty());
+            let compared = COMPARED.iter().any(|with| before.ends_with(with));
+            let arm = (starts_line || before.ends_with('|'))
+                && (after.starts_with("=>") || after.starts_with('|') || after.starts_with("if "));
+            if compared || arm {
+                words.push(body[at + 1..end].to_owned());
+            }
+            at = end + 1;
+        }
+        words.sort_unstable();
+        words.dedup();
+        words
+    }
+
+    /// The arms of `control`'s match that take a command's first word, as the source has them,
+    /// a line each and their comments left out.
+    fn control_arms(source: &str, word: &str) -> Vec<String> {
+        const ARM: &str = "            ";
+        let from = source.find("pub(crate) fn control(").expect("fn control");
+        let to = from + source[from..].find("\n    }\n").expect("control's end");
+        let lines: Vec<&str> = source[from..to].lines().collect();
+        let starts_arm = |line: &str| {
+            line.strip_prefix(ARM).is_some_and(|rest| rest.starts_with('"') || rest.starts_with("other =>"))
+        };
+        let mut arms = Vec::new();
+        for (at, line) in lines.iter().enumerate().filter(|(_, line)| starts_arm(line)) {
+            let pattern = line.trim().split("=>").next().unwrap_or("").split(" if ").next().unwrap_or("");
+            if !pattern.split('|').any(|one| one.trim().trim_matches('"') == word) {
+                continue;
+            }
+            let rest = lines[at + 1..].iter().take_while(|more| !starts_arm(more) && more.trim() != "};");
+            let kept = rest.map(|more| more.trim()).filter(|more| !more.starts_with("//"));
+            arms.push(std::iter::once(line.trim()).chain(kept).collect::<Vec<_>>().join("\n"));
+        }
+        arms
+    }
+
+    /// The commands open to Buttons with any words after them (`"*"`) have what their handlers
+    /// tell apart pinned here from the source: the one arm of `control` that takes each, and
+    /// the words compared by that arm and by each function it hands the words to. A shape added
+    /// to one of them later (a word after it that makes, changes or deletes something, a guard
+    /// that sends some of its words elsewhere) fails this test, and is looked at for Buttons,
+    /// instead of being open to it unseen.
+    #[test]
+    fn what_the_commands_open_to_any_words_tell_apart_is_pinned() {
+        let control = include_str!("../control.rs");
+        let arms: [(&str, &str); 9] = [
+            ("help", r#""" | "help" => Ok(Reply::done(HELP.trim_end())),"#),
+            (
+                "status",
+                "\"status\" => match wait_for(args) {\nNone => Ok(self.ctl_status()),\nSome(Err(usage)) => \
+                 Err(usage),\nSome(Ok((_, since))) => Ok(with_changes(self.ctl_status(), since.as_deref())),\n},",
+            ),
+            ("slides", r#""slides" => self.ctl_slides(args),"#),
+            (
+                "go",
+                "\"go\" => match aim_words(args.get(1..).unwrap_or_default()) {\nOk((words, Some(aim))) => \
+                 self.aimed_item(&aim).and_then(|item| self.go_aimed(item, &words)),\nOk((_, None)) => \
+                 self.ctl_go(args),\nErr(usage) => Err(usage),\n},",
+            ),
+            ("select", r#""select" => self.ctl_select(&rest(args, 1)),"#),
+            ("announce", r#""announce" => self.ctl_announce(args),"#),
+            ("search", r#""search" => self.ctl_search(&rest(args, 1)),"#),
+            ("group", r#""group" => self.ctl_group(args),"#),
+            ("hotkey", r#""hotkey" => self.ctl_hotkey(args),"#),
+        ];
+        let any: Vec<&str> =
+            BUTTONS_OPEN.iter().filter(|(_, open)| open.contains(&"*")).map(|(word, _)| *word).collect();
+        assert_eq!(any, arms.map(|(word, _)| word), "a command open to any words is pinned here");
+        let mut unpinned = Vec::new();
+        for (word, pinned) in arms {
+            let found = control_arms(control, word);
+            if found != [pinned] {
+                unpinned.push(format!("control's arms for {word}: {found:#?}"));
+            }
+        }
+        let sources = [
+            ("control.rs", control),
+            ("show_cli.rs", include_str!("../show_cli.rs")),
+            ("service_cli.rs", include_str!("../service_cli.rs")),
+            ("slide_cli.rs", include_str!("../slide_cli.rs")),
+        ];
+        let told: &[(&str, &str, &[&str])] = &[
+            ("control.rs", "wait_for", &["--", "--since", "--wait", "status"]),
+            ("control.rs", "with_changes", &[]),
+            ("control.rs", "aim_words", &["--aim", "--rev"]),
+            ("control.rs", "aimed_item", &[]),
+            ("control.rs", "go_aimed", &[]),
+            ("control.rs", "ctl_go", &[]),
+            ("control.rs", "ctl_select", &[]),
+            ("control.rs", "ctl_announce", &["media", "media-playlist", "stop"]),
+            ("control.rs", "find_media", &[]),
+            ("control.rs", "find_song", &[]),
+            ("control.rs", "find_song_as_is", &[]),
+            ("show_cli.rs", "ctl_group", &["in"]),
+            ("show_cli.rs", "ctl_hotkey", &[]),
+            ("service_cli.rs", "ctl_search", &[]),
+            // `song` is the fact left out of each slide's facts, not a word typed.
+            ("slide_cli.rs", "ctl_slides", &["--full", "--json", "song"]),
+            ("slide_cli.rs", "item_words", &["in", "item"]),
+            ("slide_cli.rs", "read_song", &[]),
+            ("slide_cli.rs", "read_item", &[]),
+            ("slide_cli.rs", "slide_facts", &[]),
+        ];
+        for (file, function, pinned) in told {
+            let source = sources.iter().find(|(name, _)| name == file).map(|(_, source)| *source).expect("read");
+            let found = words_told_apart(source, function);
+            if found != *pinned {
+                unpinned.push(format!("{file} {function} tells apart {found:?}, not {pinned:?}"));
+            }
+        }
+        // These take the app as it is (`&self`), so they read and change nothing.
+        for (file, signature) in [
+            ("control.rs", "pub(crate) fn ctl_status(&self) -> Reply {"),
+            ("service_cli.rs", "pub(crate) fn ctl_search(&self, typed: &str) -> Result<Reply, String> {"),
+            ("slide_cli.rs", "fn slide_facts(&self, read: &Read, index: usize)"),
+        ] {
+            if !sources.iter().any(|(name, source)| *name == file && source.contains(signature)) {
+                unpinned.push(format!("{file} no longer has {signature}"));
+            }
+        }
+        assert!(unpinned.is_empty(), "look at these for Buttons, then pin them:\n{}", unpinned.join("\n"));
+    }
+
     #[test]
     fn a_role_is_kept_by_its_word() {
         assert_eq!(Role::default(), Role::Control);
