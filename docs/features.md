@@ -3026,8 +3026,9 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   two minutes, that a program (a button panel's module or plugin) types in to run the show
   without the password, and says the key fingerprint for the program to pin
   ([remote-api.md](remote-api.md#programs-pairing-and-the-buttons-role)). The program is
-  remembered as a device of its own, which runs the show and keeps nothing (it can't make,
-  delete, rename, move, edit or set anything kept); `sp remote pair --editing` lets it edit too.
+  remembered as a device of its own, which runs the show: none of the commands it may send
+  makes, deletes, renames, moves, edits or sets anything kept, though a macro it runs does the
+  steps the operator gave it (a Canva sync, say); `sp remote pair --editing` lets it edit too.
   The code works once; five wrong codes close the pairing, as do `sp remote pair off`,
   switching Remote Control off, a new password and Forget All. `sp remote` lists a paired
   program with what it may do, and it is forgotten as any device is. Settings has no Pair a

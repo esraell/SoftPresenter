@@ -736,8 +736,8 @@ fn pair_reply(code: &str, left: Duration, role: Role, fingerprint: &str) -> Repl
     let open = tn(
         "remote.pair.open",
         minutes,
-        "Pairing is open for {n} minute: type {code} into Companion or the Stream Deck plugin.",
-        "Pairing is open for {n} minutes: type {code} into Companion or the Stream Deck plugin.",
+        "Pairing is open for {n} minute: type {code} into the program being paired.",
+        "Pairing is open for {n} minutes: type {code} into the program being paired.",
         &[("code", code)],
     );
     let key =
@@ -1332,7 +1332,7 @@ mod tests {
     /// What `sp remote pair` says, as the brief has it, for a code and a fingerprint.
     fn opened_words(code: &str, role: &str, fingerprint: &str) -> String {
         format!(
-            "Pairing is open for 2 minutes: type {code} into Companion or the Stream Deck plugin. {role} \
+            "Pairing is open for 2 minutes: type {code} into the program being paired. {role} \
              Key fingerprint (SHA-256): {fingerprint}"
         )
     }

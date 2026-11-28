@@ -4164,7 +4164,7 @@ fn remote_pair_opens_a_code_a_program_pairs_with_until_it_is_closed() {
     assert_eq!(
         opened.text,
         format!(
-            "Pairing is open for 2 minutes: type {code} into Companion or the Stream Deck plugin. It runs the show \
+            "Pairing is open for 2 minutes: type {code} into the program being paired. It runs the show \
              only. Key fingerprint (SHA-256): {fingerprint}"
         )
     );
@@ -4215,6 +4215,9 @@ fn remote_pair_opens_a_code_a_program_pairs_with_until_it_is_closed() {
     assert_eq!(editing.data["role"], "control");
     let paired = pair(editing.data["code"].as_str().expect("the code"), "Stream Deck plugin on Windows");
     assert_eq!(paired.status, 200, "{}", paired.body);
+    let answer: Value = serde_json::from_str(&paired.body).expect("JSON");
+    let editing_cookie = format!("{}={}", remote::COOKIE, answer["token"].as_str().expect("a token"));
+    assert_eq!(page.http("GET", "/", &[("Cookie", &editing_cookie)], "").status, 200, "the token lets it in");
     let listed = copy.ok(&["remote"]);
     assert_eq!(listed.data["devices"][0]["role"], "control");
     assert!(listed.text.contains(": Stream Deck plugin on Windows (may edit)"), "{}", listed.text);
@@ -4237,9 +4240,11 @@ fn remote_pair_opens_a_code_a_program_pairs_with_until_it_is_closed() {
     let on = copy.ok(&["remote", "on"]);
     assert_eq!(on.data["pairing"], Value::Null, "{on:?}");
     assert_eq!(pair(before.data["code"].as_str().expect("the code"), "Too late").status, 409);
-    // Forget All reaches the paired device too.
+    // Forget All reaches the paired device too: it is let in no more.
+    assert_eq!(page.http("GET", "/", &[("Cookie", &editing_cookie)], "").status, 200, "still paired");
     copy.ok(&["remote", "forget", "all"]);
     assert_eq!(copy.ok(&["remote"]).data["devices"], serde_json::json!([]));
+    assert_eq!(page.http("GET", "/", &[("Cookie", &editing_cookie)], "").status, 303, "its token is forgotten");
     copy.ok(&["remote", "off"]);
     copy.quit().assert_clean(&run);
 }

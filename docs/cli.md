@@ -1459,7 +1459,7 @@ in [remote-api.md](remote-api.md).
 | `remote port N` | The port, 1024 up (4316 unless changed); with Remote Control on, it listens on the new one at once |
 | `remote forget ID\|all` | Forgets a device (its id from `remote`), or all, a program paired too: it must sign in, or pair, again, and its open pages close now |
 | `remote disconnect N` | Closes page N's connection; its device stays remembered (the page built in doesn't reconnect by itself after this) |
-| `remote pair` | Opens a pairing: a one-time code of six figures, for two minutes, that a program (a button panel's module or plugin) types in to run the show without the password, and the key fingerprint it is to pin. Running the show only: the program can't make, delete, rename, move, edit or set anything kept ([remote-api.md](remote-api.md#programs-pairing-and-the-buttons-role)). The code works once, five wrong codes close the pairing, and a pairing opened before closes the one open. The code is in this reply only, never in the log (`--json`: `code`, `seconds_left`, `role`, `fingerprint`). Refused while Remote Control is off: "Switch Remote Control on first: sp remote on." |
+| `remote pair` | Opens a pairing: a one-time code of six figures, for two minutes, that a program (a button panel's module or plugin) types in to run the show without the password, and the key fingerprint it is to pin. Running the show only: no command the program may send makes, deletes, renames, moves, edits or sets anything kept, though a macro it runs does the steps the operator gave it ([remote-api.md](remote-api.md#programs-pairing-and-the-buttons-role)). The code works once, five wrong codes close the pairing, and a pairing opened before closes the one open. The code is in this reply only, never in the log (`--json`: `code`, `seconds_left`, `role`, `fingerprint`). Refused while Remote Control is off: "Switch Remote Control on first: sp remote on." |
 | `remote pair --editing` | The same, for a program that may also edit, as a page signed in with the password may (`role` `control`) |
 | `remote pair off` | Closes the pairing open: its code lets nobody in. Switching Remote Control off, a new port, a new certificate, a new password and Forget All close it too |
 
@@ -1471,7 +1471,7 @@ in [remote-api.md](remote-api.md).
     Key fingerprint (SHA-256): 3F:A2:…:9C
     Pages connected: 0   Devices remembered: 0
     $ sp remote pair
-    Pairing is open for 2 minutes: type 482913 into Companion or the Stream Deck plugin. It runs the show only. Key fingerprint (SHA-256): 3F:A2:…:9C
+    Pairing is open for 2 minutes: type 482913 into the program being paired. It runs the show only. Key fingerprint (SHA-256): 3F:A2:…:9C
     $ sp remote
     Remote Control is on: open https://church-mac.local:4316
     By address: https://192.168.1.20:4316 (the browser may warn again if the address changes)

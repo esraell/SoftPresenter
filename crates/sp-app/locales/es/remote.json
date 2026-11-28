@@ -78,7 +78,7 @@
   "remote.pair.run_out": "Ese código ha caducado: vuelve a abrir Emparejar un dispositivo.",
   "remote.pair.wait": "Demasiados intentos incorrectos. Inténtalo de nuevo dentro de {n} s.",
   "remote.pair.wiped": "Se olvidaron los dispositivos o cambió la contraseña durante el emparejamiento: vuelve a abrir Emparejar un dispositivo.",
-  "remote.pair.open": ["El emparejamiento está abierto durante {n} minuto: escribe {code} en Companion o en el plugin de Stream Deck.", "El emparejamiento está abierto durante {n} minutos: escribe {code} en Companion o en el plugin de Stream Deck."],
+  "remote.pair.open": ["El emparejamiento está abierto durante {n} minuto: escribe {code} en el programa que estás emparejando.", "El emparejamiento está abierto durante {n} minutos: escribe {code} en el programa que estás emparejando."],
   "remote.pair.buttons": "El dispositivo solo podrá llevar el culto.",
   "remote.pair.editing": "El dispositivo también podrá editar, como el mando del móvil.",
   "remote.pair.fingerprint": "Huella de la clave (SHA-256): {fingerprint}",

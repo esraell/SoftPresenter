@@ -51,8 +51,9 @@ private key each time**. Nobody else vouches for it, so **the browser warns the 
 What the operator verifies is the **key's fingerprint**: the SHA-256 of the key's public half
 (its DER `SubjectPublicKeyInfo`), shown in Settings › Phone remote and by `sp remote`, 32
 pairs. It does not change when the certificate is made again, so a renewal asks nothing of
-anyone. Only Make a New Certificate makes a new key (every device then sees a new fingerprint
-and a warning again, and the operator is told).
+anyone. The key changes only on Make a New Certificate, or when the key kept can't be read and
+a new one is made (every device then sees a new fingerprint and a warning again, and the
+operator is told, when the app had read the old one).
 
 ### How a new device trusts it
 
@@ -133,24 +134,44 @@ works until the device is forgotten.
   `sp remote pair off`, switching Remote Control off, a new port, a new certificate, a new
   password and Forget All close it too.
 - The program is kept in the **role chosen when the pairing was opened**, never one it asks
-  for: **Buttons** (`sp remote pair`, runs the show and keeps nothing; [below](#what-buttons-may-send))
+  for: **Buttons** (`sp remote pair`, runs the show; [below](#what-buttons-may-send))
   or **Control** (`sp remote pair --editing`, all a page signed in with the password may do).
 
 ### Pin the key first
 
-The certificate signs itself, so a program **must pin the key**, never accept any
-certificate. On its first connection, take the server's public key from the certificate it
-presents, as its DER `SubjectPublicKeyInfo`, and work out its **SHA-256**: 32 bytes, written as
-pairs of capital hex figures with colons between (`3F:A2:…:9C`, 95 characters). The
-`openssl` line in [How a new device trusts it](#how-a-new-device-trusts-it) prints the same 32
-bytes in small letters without the colons. Show it to the person beside the code they type,
-to compare with the one `sp remote pair` says (and Settings › Phone remote shows). Send the
-code only once they match, keep that fingerprint with the token, and from then on refuse,
-saying so, any connection whose key gives another: the certificate's own fingerprint changes at each renewal, so compare the key's,
-never the certificate's. A renewal keeps the key; only Make a New Certificate makes a new one,
-and then the person checks and pairs again. Checking the certificate's name or chain instead
-(nobody vouches for it), or skipping the check, would let anyone on the network who answers in
-the computer's place take the code and the token.
+The certificate signs itself: nobody vouches for it. So a program **pins the key**, and never
+accepts any certificate.
+
+1. **What to compare.** The SHA-256 of the server's public key, the DER `SubjectPublicKeyInfo`
+   in the certificate it presents: 32 bytes, written as pairs of capital hex figures with colons
+   between (`3F:A2:…:9C`, 95 characters). `sp remote pair` prints it with the code,
+   `sp remote pair --json` gives it as `fingerprint`, and Settings › Phone remote shows it; the
+   `openssl` line in [How a new device trusts it](#how-a-new-device-trusts-it) prints the same
+   32 bytes in small letters without the colons. Compare the key's fingerprint, never the
+   certificate's own, which changes at each renewal.
+2. **Before pairing, get the person's fingerprint.** Best, let them paste in the one
+   `sp remote pair` printed (or `--json`'s `fingerprint`), so the comparison is exact; else show
+   the one the program found beside the code they type, for them to compare. The code is sent
+   only on a connection whose key gives that fingerprint.
+3. **Check the key on every connection:** the one that sends the code, each request that carries
+   the token, the WebSocket, and each reconnect. Check it as soon as the TLS handshake ends,
+   **before any request is written** on the connection.
+4. **Close the connection at once,** with nothing sent on it, if the key isn't the one the person
+   confirmed (before pairing) or the one kept (after), and say so: the person checks the
+   fingerprint again and pairs again.
+5. **Keep the fingerprint with the token** once paired, and compare against it from then on.
+6. **Switching the TLS library's verification off.** A certificate that signs itself fails a TLS
+   library's own verification (a chain to an authority it trusts, and the name), so the program
+   switches that off. That is safe only with this check in its place: make sure the hook or
+   callback that compares the key still runs, and can still stop the connection, when the
+   library's own verification is off (libraries differ; read yours, and test that a wrong key is
+   refused before anything is sent). Checking the name or the chain instead, or nothing at all,
+   would let anyone on the network who answers in the computer's place take the code and the
+   token.
+
+A renewal keeps the key. The key changes only on Make a New Certificate, or when the key kept
+can't be read and a new one is made (Settings › Phone remote and the notices say so, when the
+app had read the old one); then the person checks the new fingerprint and pairs again.
 
 ### POST /api/pair
 
@@ -209,14 +230,17 @@ operator opens a new pairing. Settings › Phone remote lists it among the devic
 
 `crates/sp-app/src/remote/policy.rs` decides, command by command (`BUTTONS_OPEN`). The rule: of
 what Control may send, only what **reads**, or changes only **what is on the screens, what plays
-or whether something is shown**. Nothing Buttons sends makes, deletes, renames, moves, edits or
-sets anything kept, and it can never do more than Control (Control's refusal is asked first).
+or whether something is shown**. No command open to Buttons makes, deletes, renames, moves, edits
+or sets anything kept itself, but `macro run` runs the steps the operator gave the macro, which
+may include a Canva sync (a new announcements video). Buttons can never do more than Control
+(Control's refusal is asked first).
 
 - **Open:** what is going on (`status`, `help`, the lists, `slides`, a playlist's or a library's
   items by number, a song's info, arrangements and text, a Bible passage looked up, `search`,
   `catalog search`); running the show (`next`, `previous`, `first`, `last`, `go`, `select`, the
   clears, `audience`, `identify`, `stage on|off|message`, `view`, showing and hiding a message
-  or a prop, a timer's start, stop and reset, `macro run`, `announce`, the media and audio
+  or a prop, a timer's start, stop and reset, `macro run` (the macro's own steps, whatever they
+  are), `announce`, the media and audio
   players and the video's controls, `group`, `hotkey`, the test patterns, a theme version used
   or put off).
 - **The window's own show-running switches**, open by name though they are remembered:
@@ -778,9 +802,9 @@ nothing).
 | The password or tokens leaking from the computer | The password is kept only as an argon2id hash with a random salt, tokens only as SHA-256, in `remote/settings.json` in a folder only the user may enter (0700, files 0600); neither is ever logged (the log has sign-ins by device and address, wrong passwords by address, and the commands pages sent). The data folder may be in Documents, which a Mac can sync: the hashes and the certificate's key go with it (see residual risks) |
 | A stolen or old device | Forget (or a new password) revokes at once, closing its open pages |
 | The password kept in a button panel's software (its settings, its exports) | Programs don't take it: they pair with a one-time code the operator opens at the computer (`sp remote pair`), and keep only a device token of their own, which Forget, Forget All or a new password revokes |
-| Someone on the network answering in the computer's place, to catch a pairing code or a token | The program pins the key: it shows the key fingerprint it connected to, the person compares it with the one the app says, and from then on it refuses any other key. Never "accept any certificate" |
+| Someone on the network answering in the computer's place, to catch a pairing code or a token | The program pins the key: the person confirms the key fingerprint the app says (pasted in, or compared), and on every connection, before sending anything, the program checks the server's key against it (and, once paired, against the one it kept), closing the connection on any other. Never "accept any certificate" |
 | Guessing a pairing code | Six random figures, open only once the operator opens it, for 2 minutes, once; five wrong codes from anywhere close it; wrong codes count with wrong passwords in the guard's waits, and an address that must wait isn't checked; a code opened before a new password or Forget All lets nobody in after |
-| A paired program, or anyone at its buttons, doing more than run the show | The Buttons role: of what Control may send, only what reads or changes what is on the screens, what plays or whether something is shown, by an allowlist where anything new is closed; the role is chosen at the computer, never by the program |
+| A paired program, or anyone at its buttons, doing more than run the show | The Buttons role: of what Control may send, only what reads or changes what is on the screens, what plays or whether something is shown, by an allowlist where anything new is closed (a macro it runs does the steps the operator gave it); the role is chosen at the computer, never by the program |
 | Another site's page using a signed-in browser (cross-site requests, cross-site WebSocket) | SameSite=Strict, HttpOnly cookie; `Origin` checked on the WebSocket and every POST; sign-in needs JSON |
 | DNS rebinding | `Host` must be the address the connection came in on |
 | Someone on the internet, if the computer is reachable from it (a forwarded port) | Only local-network addresses are answered |
