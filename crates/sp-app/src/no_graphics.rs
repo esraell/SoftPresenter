@@ -1,8 +1,12 @@
-//! What a start says when this computer's graphics can't run SoftPresenter: no graphics device
-//! could be made, or the graphics refused a part the app needs to draw (a shader's pipeline).
-//! The words are the design's, in the app's language: what happened, what may fix it on this
-//! system, and where to tell us. They go to the standard error, and, in a run that isn't a
-//! test's, into a message window of the system's own with Quit and Report….
+//! What a start that fails says: when this computer's graphics can't run SoftPresenter (no
+//! graphics device could be made, or the graphics refused a part the app needs to draw, a
+//! shader's pipeline), and when anything else stops it (the window system, the home window). The
+//! graphics' words are the design's, in the app's language: what happened, what may fix it on
+//! this system, and where to tell us. They go to the standard error and the log, into a message
+//! window of the system's own with Quit and Report… in a run that isn't a test's or a capture's
+//! (rfd's: a Windows message box, a Mac alert, zenity on Linux where it is installed, and the
+//! standard error alone where it isn't), and into an anonymous report where reports are on
+//! ([`start_failed`]).
 
 use crate::i18n::{t, tf};
 
@@ -16,6 +20,9 @@ pub enum Failure {
     NoDevice,
     /// A device was made, and it refused this part the app needs to draw.
     Refused(String),
+    /// Something else stopped the start: what was said of it, in English (the system's own
+    /// words, which may name a library or an error).
+    Other(String),
 }
 
 /// The system the advice is for.
@@ -69,6 +76,11 @@ impl Failure {
                 "This computer's graphics can't run SoftPresenter. They refused a part it needs to draw: {name}.",
                 &[("name", name)],
             ),
+            Failure::Other(reason) => tf(
+                "dialogs.cant_start.other",
+                "SoftPresenter couldn't start. What went wrong: {reason}",
+                &[("reason", reason)],
+            ),
         }
     }
 
@@ -85,12 +97,42 @@ impl Failure {
                 "If you think it should work, tell us which computer this is: {address} and include the name above.",
                 &[("address", ISSUES)],
             ),
+            Failure::Other(_) => tf(
+                "dialogs.cant_start.tell",
+                "If it keeps happening, tell us which computer this is: {address} and include the words above.",
+                &[("address", ISSUES)],
+            ),
         }
     }
 
     /// The whole message for a system: what happened, what may fix it there, where to tell us.
     pub fn words(&self, system: System) -> String {
-        format!("{}\n\n{}\n\n{}", self.first_line(), advice(system), self.last_line())
+        let advice = match self {
+            Failure::Other(_) => t(
+                "dialogs.cant_start.again",
+                "Starting it again may fix it. If it doesn't, restarting the computer may.",
+            ),
+            _ => advice(system),
+        };
+        format!("{}\n\n{advice}\n\n{}", self.first_line(), self.last_line())
+    }
+
+    /// The log's line for this failure, in English.
+    pub fn log_line(&self) -> String {
+        format!("The start failed: {}", crate::i18n::english_of(&self.first_line()))
+    }
+
+    /// What an anonymous report says of this failure: an event's code, and for the graphics'
+    /// failures, whose words are the app's own (and the part refused, a name in the program),
+    /// the log's line under the area a report takes lines from (`gpu`). Anything else's line
+    /// holds what the system said, which may name a display or a file: it stays in the log and
+    /// the message window, and the report has the code alone (when in doubt, left out).
+    pub fn for_report(&self) -> (&'static str, Option<(&'static str, String)>) {
+        match self {
+            Failure::NoDevice => ("start_failed_no_gpu", Some(("gpu", self.log_line()))),
+            Failure::Refused(_) => ("start_failed_shader", Some(("gpu", self.log_line()))),
+            Failure::Other(_) => ("start_failed", None),
+        }
     }
 
     /// The address of a new issue with only the version, the system and the first line (in
@@ -133,6 +175,26 @@ impl Failure {
             crate::applog::problem("start", &format!("The browser couldn't be opened for a report: {e}"));
         }
     }
+}
+
+/// How long, at most, a start that failed waits for its report to go before the program ends.
+const REPORT_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// A start that failed: said in full on the standard error (for a terminal), in the log, in an
+/// anonymous report where reports are on and the person was told in an earlier run, and, unless
+/// `quiet` (a test's or a capture's run, which nobody watches and which must end by itself), in a
+/// message window of the system's own, which is waited for. Then the report is given a few
+/// seconds to go. Nothing is on screen: no screen ever opened.
+pub fn start_failed(failure: &Failure, quiet: bool) {
+    let system = System::here();
+    eprintln!("{}", crate::i18n::english_of(&failure.words(system)));
+    crate::applog::event("start", &failure.log_line());
+    let (kind, line) = failure.for_report();
+    crate::reports::start_failed(kind, line.as_ref().map(|(area, line)| (*area, line.as_str())));
+    if !quiet {
+        failure.show_window(system);
+    }
+    crate::reports::wait_sent(REPORT_WAIT);
 }
 
 /// Whether the window's answer is its Report… key: only that key by its own words. A window
@@ -282,6 +344,91 @@ mod tests {
             assert_eq!(percent_encoded("a b\n'›"), "a%20b%0A%27%E2%80%BA");
             assert!(Failure::NoDevice.report_url(System::Windows).contains("%0AWindows%0A"));
         });
+    }
+
+    /// Anything else that stops the start (a home window that couldn't be made, the window
+    /// system refusing) says what went wrong in the system's own words, that starting again may
+    /// fix it, and where to tell us, on every system alike.
+    #[test]
+    fn any_other_failed_start_says_what_went_wrong_and_where_to_tell_us() {
+        let failure = Failure::Other("Could not open the home window: the window system refused".to_owned());
+        english(|| {
+            let words = failure.words(System::Windows);
+            let lines: Vec<&str> = words.split("\n\n").collect();
+            assert_eq!(
+                lines,
+                [
+                    "SoftPresenter couldn't start. What went wrong: Could not open the home window: the window system refused",
+                    "Starting it again may fix it. If it doesn't, restarting the computer may.",
+                    "If it keeps happening, tell us which computer this is: github.com/esraell/SoftPresenter/issues and include the words above.",
+                ]
+            );
+            for system in [System::Mac(Some(11)), System::Mac(None), System::Linux] {
+                assert_eq!(failure.words(system), words, "{system:?}");
+            }
+        });
+        for language in [Language::Spanish, Language::Russian, Language::Ukrainian, Language::German] {
+            let in_english = english(|| failure.words(System::Linux));
+            with_language(language, || {
+                let words = failure.words(System::Linux);
+                let lines: Vec<&str> = words.split("\n\n").collect();
+                assert_eq!(lines.len(), 3, "{language:?}: {words}");
+                for (line, was) in lines.iter().zip(in_english.split("\n\n")) {
+                    assert_ne!(*line, was, "{language:?}");
+                }
+                // What went wrong stays as the system said it; where to tell us is the same place.
+                assert!(lines[0].contains("Could not open the home window: the window system refused"), "{words}");
+                assert!(lines[2].contains("github.com/esraell/SoftPresenter/issues"), "{words}");
+            });
+        }
+    }
+
+    /// A report names the failure by a code, and the graphics' failures by one line in English
+    /// too, under a log area the report takes lines from, which the report's cleaner keeps (they
+    /// can hold no name). Any other failure's words, which are the system's, never go.
+    #[test]
+    fn a_failed_start_goes_into_a_report_as_a_code_and_a_line() {
+        let (none, refused, other) = with_language(Language::Russian, || {
+            (
+                Failure::NoDevice.for_report(),
+                Failure::Refused("vello.fine_area".to_owned()).for_report(),
+                Failure::Other("Could not start the window system: no display".to_owned()).for_report(),
+            )
+        });
+        assert_eq!(
+            none,
+            (
+                "start_failed_no_gpu",
+                Some((
+                    "gpu",
+                    "The start failed: This computer's graphics can't run SoftPresenter. No graphics device was found that it can use."
+                        .to_owned()
+                ))
+            )
+        );
+        assert_eq!(
+            refused,
+            (
+                "start_failed_shader",
+                Some((
+                    "gpu",
+                    "The start failed: This computer's graphics can't run SoftPresenter. They refused a part it needs to draw: vello.fine_area."
+                        .to_owned()
+                ))
+            )
+        );
+        assert_eq!(other, ("start_failed", None), "the system's words stay out of a report");
+        let scrubber = crate::log_scrub::Scrubber::new(Some("/Users/someone"), Some("someone"));
+        for (_, line) in [&none, &refused] {
+            let (area, line) = line.as_ref().expect("a line");
+            let kept = crate::reports::scrub::problem_line(&format!("[{area}] {line}"), &scrubber);
+            assert_eq!(kept.as_deref(), Some(format!("[{area}] {line}").as_str()), "kept as said");
+        }
+        // The log has every one's line, the system's words too.
+        let logged = with_language(Language::Russian, || {
+            Failure::Other("Could not start the window system: no display".to_owned()).log_line()
+        });
+        assert!(logged.ends_with("What went wrong: Could not start the window system: no display"), "{logged}");
     }
 
     #[test]

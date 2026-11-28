@@ -1148,6 +1148,110 @@ fn a_gpu_that_refuses_a_shader_ends_the_start_at_once_saying_which() {
     assert!(!log.contains("panicked"), "nothing panicked{}", run.context());
 }
 
+/// A stand-in for the reports server on this computer: answers every report with 204 and keeps
+/// what each said, unpacked.
+struct ReportsStandIn {
+    port: u16,
+    reports: std::sync::Arc<Mutex<Vec<String>>>,
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl ReportsStandIn {
+    fn serve() -> ReportsStandIn {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a port for the stand-in");
+        listener.set_nonblocking(true).expect("non-blocking");
+        let port = listener.local_addr().expect("its port").port();
+        let reports = std::sync::Arc::new(Mutex::new(Vec::new()));
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (kept, stopping) = (reports.clone(), stop.clone());
+        let thread = std::thread::spawn(move || {
+            while !stopping.load(Ordering::Relaxed) {
+                let Ok((mut stream, _)) = listener.accept() else {
+                    std::thread::sleep(Duration::from_millis(10));
+                    continue;
+                };
+                let _ = stream.set_nonblocking(false);
+                let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+                let mut head = Vec::new();
+                let mut byte = [0u8; 1];
+                while !head.ends_with(b"\r\n\r\n") && stream.read(&mut byte).is_ok_and(|n| n == 1) {
+                    head.push(byte[0]);
+                }
+                let head = String::from_utf8_lossy(&head).to_lowercase();
+                let length = head
+                    .lines()
+                    .find_map(|line| line.strip_prefix("content-length:"))
+                    .and_then(|n| n.trim().parse::<usize>().ok())
+                    .unwrap_or(0);
+                let mut body = vec![0u8; length.min(1 << 20)];
+                if stream.read_exact(&mut body).is_ok() {
+                    let mut text = String::new();
+                    if flate2::read::GzDecoder::new(&body[..]).read_to_string(&mut text).is_ok()
+                        && let Ok(mut reports) = kept.lock()
+                    {
+                        reports.push(text);
+                    }
+                }
+                let _ = write!(stream, "HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n");
+            }
+        });
+        ReportsStandIn { port, reports, stop, thread: Some(thread) }
+    }
+
+    fn reports(&self) -> Vec<String> {
+        self.reports.lock().map(|reports| reports.clone()).unwrap_or_default()
+    }
+}
+
+impl Drop for ReportsStandIn {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+/// A start that fails is sent as an anonymous report where reports are on and the person was
+/// told in an earlier run, before the program ends: an event with its code, and its line from
+/// the log. (Testing aids: SOFTPRESENTER_SHADER_FAILS, and SOFTPRESENTER_REPORTS_TEST_URL for a
+/// stand-in for the reports server.)
+#[test]
+fn a_start_that_fails_is_sent_in_a_report_where_reports_are_on() {
+    let Some(run) = Run::new("a_start_that_fails_is_sent_in_a_report_where_reports_are_on") else { return };
+    // Reports on, and the person told in an earlier run, as the reporter keeps it beside the log.
+    let kept = run.data.join("anonymous-reports");
+    std::fs::create_dir_all(&kept).expect("the reports' folder");
+    let settings = r#"{"enabled": true, "seen": true, "install_id": "0123456789abcdef0123456789abcdef"}"#;
+    std::fs::write(kept.join("settings.json"), settings).expect("the reports' settings");
+    let server = ReportsStandIn::serve();
+    let address = format!("http://127.0.0.1:{}", server.port);
+    let mut start =
+        run.launch(&[("SOFTPRESENTER_SHADER_FAILS", "1"), ("SOFTPRESENTER_REPORTS_TEST_URL", address.as_str())]);
+    let status = start
+        .ended_within(Duration::from_secs(30))
+        .unwrap_or_else(|| panic!("the start was still running 30 s later{}", run.context()));
+    assert!(!status.success(), "a start that couldn't draw ended with {status}{}", run.context());
+    let reports = server.reports();
+    let report = reports
+        .iter()
+        .filter_map(|text| serde_json::from_str::<Value>(text).ok())
+        .find(|report| report["kind"] == "report")
+        .unwrap_or_else(|| panic!("no report came: {reports:?}{}", run.context()));
+    let events: Vec<&str> =
+        report["events"].as_array().into_iter().flatten().filter_map(|event| event["kind"].as_str()).collect();
+    assert!(events.contains(&"start_failed_shader"), "its event: {events:?}");
+    let problems: Vec<&str> = report["problems"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+    assert!(
+        problems.contains(
+            &"[gpu] The start failed: This computer's graphics can't run SoftPresenter. They refused a part it needs to draw: sp-render testing aid."
+        ),
+        "its line: {problems:?}"
+    );
+    assert!(run.log().contains("[start] The start failed: "), "the log says so{}", run.context());
+}
+
 #[test]
 fn a_second_start_on_the_same_folder_brings_the_first_to_the_front_and_opens_nothing() {
     let Some(run) = Run::new("a_second_start_on_the_same_folder_brings_the_first_to_the_front_and_opens_nothing")

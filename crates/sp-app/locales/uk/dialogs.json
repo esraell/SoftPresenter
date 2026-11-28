@@ -47,5 +47,8 @@
   "dialogs.no_graphics.tell": "Якщо ви вважаєте, що має працювати, повідомте нам, який це комп’ютер: {address}",
   "dialogs.no_graphics.tell_name": "Якщо ви вважаєте, що має працювати, повідомте нам, який це комп’ютер: {address} і вкажіть назву вище.",
   "dialogs.no_graphics.quit": "Вийти",
-  "dialogs.no_graphics.report": "Повідомити…"
+  "dialogs.no_graphics.report": "Повідомити…",
+  "dialogs.cant_start.other": "SoftPresenter не зміг запуститися. Що пішло не так: {reason}",
+  "dialogs.cant_start.again": "Повторний запуск може допомогти. Якщо ні, може допомогти перезавантаження комп’ютера.",
+  "dialogs.cant_start.tell": "Якщо це повторюється, повідомте нам, який це комп’ютер: {address} і додайте текст вище."
 }

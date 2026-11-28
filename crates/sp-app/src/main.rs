@@ -3001,10 +3001,12 @@ struct App {
     running: Option<Running>,
     failed: bool,
     /// The start failed because nothing here can draw: no graphics device could be made, or
-    /// the graphics refused the painter's shaders. Only that failure is shown in a message
-    /// window (`no_graphics::Failure::show_window`); any other is said on the standard error,
-    /// as before.
+    /// the graphics refused the painter's shaders. Said in the graphics' own words; any other
+    /// failed start is said in what went wrong (`no_graphics::start_failed`).
     no_graphics: Option<no_graphics::Failure>,
+    /// The start opened the home window: a problem the window system has after that isn't a
+    /// start that failed.
+    opened: bool,
     /// Set when a test capture has been saved and the program should end.
     capture_done: bool,
     /// How often and how long the operator window is drawn, for the log.
@@ -13231,6 +13233,7 @@ impl ApplicationHandler<AppEvent> for App {
         let _starting = stall::inside(stall::Doing::Starting);
         match self.start(el) {
             Ok(Some(mut running)) => {
+                self.opened = true;
                 // The media bin as it was left, read only by a start that opened the window: a
                 // list of the displays, or a start that failed, never keeps its file aside
                 // unsaid.
@@ -13453,13 +13456,14 @@ impl ApplicationHandler<AppEvent> for App {
                 el.exit();
             }
             Err(message) => {
-                eprintln!("{}", i18n::english_of(&message));
-                // Graphics that can't draw: someone who opened the app from the Dock or the Start
-                // menu sees no console, and without this the app would only be gone. Any other
-                // failed start (a display asked for that isn't there, say) is said above only.
-                if let Some(failure) = self.no_graphics.take().filter(|_| !self.quiet()) {
-                    failure.show_window(no_graphics::System::here());
-                }
+                // Someone who opened the app from the Dock or the Start menu sees no console:
+                // without a window of its own and the log the app would only be gone, and no
+                // report would say which computers can't run it. Graphics that can't draw say so
+                // in their own words; anything else (a display asked for that isn't there, a
+                // home window that couldn't be made) in what went wrong.
+                let failure =
+                    self.no_graphics.take().unwrap_or_else(|| no_graphics::Failure::Other(i18n::english_of(&message)));
+                no_graphics::start_failed(&failure, self.quiet());
                 self.failed = true;
                 self.left = true;
                 el.exit();
@@ -14824,7 +14828,9 @@ fn main() -> ExitCode {
     let event_loop = match builder.build() {
         Ok(event_loop) => event_loop,
         Err(e) => {
-            eprintln!("Could not start the window system: {e}");
+            let quiet = options.capture_home.is_some() || std::env::var_os("SOFTPRESENTER_QUIET").is_some();
+            let failure = no_graphics::Failure::Other(format!("Could not start the window system: {e}"));
+            no_graphics::start_failed(&failure, quiet);
             return ExitCode::FAILURE;
         }
     };
@@ -15051,6 +15057,7 @@ fn main() -> ExitCode {
         running: None,
         failed: false,
         no_graphics: None,
+        opened: false,
         capture_done: false,
         home_timing: applog::Timing::new("operator window drawings"),
         quitting: None,
@@ -15076,7 +15083,12 @@ fn main() -> ExitCode {
     stall::watch();
     app.wake_for_updates();
     if let Err(e) = event_loop.run_app(&mut app) {
-        eprintln!("The window system stopped: {e}");
+        let said = format!("The window system stopped: {e}");
+        if app.opened {
+            applog::problem("window", &said);
+        } else {
+            no_graphics::start_failed(&no_graphics::Failure::Other(said), app.quiet());
+        }
         return ExitCode::FAILURE;
     }
     if app.failed { ExitCode::FAILURE } else { ExitCode::SUCCESS }

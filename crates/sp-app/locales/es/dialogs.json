@@ -47,5 +47,8 @@
   "dialogs.no_graphics.tell": "Si crees que debería funcionar, dinos qué ordenador es: {address}",
   "dialogs.no_graphics.tell_name": "Si crees que debería funcionar, dinos qué ordenador es: {address} e incluye el nombre de arriba.",
   "dialogs.no_graphics.quit": "Salir",
-  "dialogs.no_graphics.report": "Informar…"
+  "dialogs.no_graphics.report": "Informar…",
+  "dialogs.cant_start.other": "SoftPresenter no pudo abrirse. Qué falló: {reason}",
+  "dialogs.cant_start.again": "Volver a abrirlo puede solucionarlo. Si no, reiniciar el ordenador puede ayudar.",
+  "dialogs.cant_start.tell": "Si sigue pasando, dinos qué ordenador es: {address} e incluye el texto de arriba."
 }

@@ -2107,6 +2107,17 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   the system and the first line filled in. A test's copy shows no window and says the same on
   the standard error. The program ends when a key is pressed. The window has not been tried
   on a screen.
+- **Any other start that fails.** A start stopped by anything else (a display asked for that
+  isn't there, a home window that couldn't be made, the window system refusing) shows the same
+  window, saying what went wrong in the system's words, that starting again (or restarting the
+  computer) may fix it, and where to tell us. Every failed start, the graphics' too, is said in
+  the log (`[start] The start failed: …`) and, where anonymous reports are on and the person
+  was told in an earlier run, sent at once in a report: an event (`start_failed`,
+  `start_failed_no_gpu`, `start_failed_shader`), and for the graphics' failures the line (the
+  others' words are the system's, which may name a display or a file, so only the event goes).
+  The program waits up to three
+  seconds for it to go. Shown in a test with a stand-in for the reports server; the window
+  for the other failures has not been tried on a screen.
 - **Installing NDI.** NDI's runtime is NDI's own software, which SoftPresenter never carries.
   Settings › Integrations has an **NDI** card with NDI's logo: not installed, installed with
   its version (asked of the runtime itself), or, in amber, that an update may be out. Its page

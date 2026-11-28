@@ -85,7 +85,8 @@ To have an install's reports deleted sooner, open an
 
 ### When
 
-One report every fifteen minutes while the app runs, one as it quits, and one after a crash.
+One report every fifteen minutes while the app runs, one as it quits or fails to start, and one
+after a crash.
 With no network they wait on disk (a quarter of a megabyte at the most) and go later. Sending
 never holds up the screens or the window.
 

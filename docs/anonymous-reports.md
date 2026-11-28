@@ -52,7 +52,7 @@ file, so the two can't drift apart.
   (`SOFTPRESENTER_DATA`), or only to save a picture. (The testing switch in
   [AGENTS.md](../AGENTS.md) sends a test copy's reports to a server on the same computer.)
 - When: one report every fifteen minutes, one as the app quits (waited for for two seconds at
-  the most) and one for a crash (at the next start if it could not go), none sooner than a
+  the most), one as a start fails (the same way, before the program ends) and one for a crash (at the next start if it could not go), none sooner than a
   minute after the person was told (in a later run, a crash that waits and the report at quit
   go at once). With no network they wait on disk, 256 KB at the
   most, the oldest going first.
@@ -134,7 +134,7 @@ A minute row (`at` and `ticks` required):
 | `outputs_on` | how many screens were on |
 
 An event (`t` and `kind` required): `t` seconds since the app started; `kind` a code
-(`slow_pass`, `freeze`, `display_added`, `notice`); `id` a notice's id, never its words
+(`slow_pass`, `freeze`, `display_added`, `notice`, `start_failed`); `id` a notice's id, never its words
 (`media.missing`: codes joined by dots); `n` a count; `ms` a time.
 
 A crash: `message` (500, ASCII, tripwires), `location` (a place in the program's source,

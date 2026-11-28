@@ -47,5 +47,8 @@
   "dialogs.no_graphics.tell": "Wenn es deiner Meinung nach funktionieren sollte, sag uns, welcher Computer das ist: {address}",
   "dialogs.no_graphics.tell_name": "Wenn es deiner Meinung nach funktionieren sollte, sag uns, welcher Computer das ist, und nenne den Namen oben: {address}",
   "dialogs.no_graphics.quit": "Beenden",
-  "dialogs.no_graphics.report": "Melden…"
+  "dialogs.no_graphics.report": "Melden…",
+  "dialogs.cant_start.other": "SoftPresenter konnte nicht starten. Was schiefging: {reason}",
+  "dialogs.cant_start.again": "Ein erneuter Start kann helfen. Wenn nicht, kann ein Neustart des Computers helfen.",
+  "dialogs.cant_start.tell": "Wenn es immer wieder passiert, sag uns, welcher Computer das ist, und nenne den Text oben: {address}"
 }
