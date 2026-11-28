@@ -251,7 +251,7 @@
 **Interfaces:**
 - **Produces:**
   - `fn bind_address(this_computer_only: bool) -> IpAddr`, which gives 127.0.0.1 when that's true or when quiet, and 0.0.0.0 otherwise;
-  - **`remote listen this-computer`:** `"Remote Control listens on this computer only: a Stream Deck plugin here can connect; other devices can't."`;
+  - **`remote listen this-computer`:** `"Remote Control listens on this computer only: a program here can connect; other devices can't."`;
   - **`remote listen network`:** `"Remote Control listens on every network this computer is on."`.
 
   With Remote Control on, the server restarts on the new address at once, as `remote port` does. `sp remote` says which.
