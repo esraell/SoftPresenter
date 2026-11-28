@@ -814,6 +814,16 @@ fn songs_from_this_computer_that_did_not_all_come_in_are_said_on_ready() {
         press_at(&ctx, &mut state, &env, key_on_line(&words, start, "Change"));
         assert_eq!(step_of(&state), Step::Songs);
         assert!(state.find_songs.asks.is_empty() && state.free_songbooks.asks.is_empty());
+        // A songbook confirmed on Songs and not here yet changes nothing of that: no songbook
+        // failed, so the line still has Change, not Try Again.
+        draw(&ctx, &mut state, &env);
+        assert!(press(&ctx, &mut state, &env, "Continue"));
+        assert_eq!(state.free_songbooks.asks, [crate::free_songbooks::Ask::Install("christian-hymns")]);
+        state.free_songbooks.asks.clear();
+        assert!(state.free_songbooks.problem.is_none());
+        state.setup.as_mut().unwrap().step = Step::Ready;
+        let words = draw(&ctx, &mut state, &env);
+        assert!(said(&words, start) && !said(&words, "Try Again"), "{words:?}");
         // Bringing them in couldn't start: why, alone.
         let mut state = home("import-refused");
         state.find_songs.phase = Phase::Found;
@@ -963,7 +973,7 @@ fn ready_cases() -> Vec<ReadyCase> {
             state.bible.rows[1].bible = longest.get(1).copied();
             let mut setup = Setup::opened_at("ready");
             setup.skipped.push(Step::Bibles);
-            setup.bibles.recommended = true;
+            setup.bibles.recommended = Some(vec!["ru".to_owned(), "uk".to_owned()]);
             state.setup = Some(setup);
         }),
         ("a Bible failed to download", Some(standing(true)), |state| {
@@ -1522,6 +1532,14 @@ fn skip_on_bibles_takes_the_recommended_on_this_computer_on_a_first_start_only()
         let said_now = skip(&mut state, &["en"]);
         assert_eq!(rows_of(&state), (some("kjv"), None));
         assert_eq!(said_now, format!("{} (the recommended)", bible_name(&state, "kjv")));
+        // Back to Languages, a second chosen and passed: the Bible page still has the King James
+        // alone, which is no longer what those languages recommend, so Ready doesn't say so.
+        assert!(press(&ctx, &mut state, &env, "Languages"));
+        assert!(press(&ctx, &mut state, &env, "Русский"));
+        assert!(press(&ctx, &mut state, &env, "Continue"));
+        state.setup.as_mut().unwrap().step = Step::Ready;
+        let words = draw(&ctx, &mut state, &env);
+        assert!(said(&words, &bible_name(&state, "kjv")) && !said(&words, "(the recommended)"), "{words:?}");
         // English on top, Russian below: the King James on top, the Synodal below.
         let mut state = home("skip-bibles-en-ru");
         let said_now = skip(&mut state, &["en", "ru"]);

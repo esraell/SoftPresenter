@@ -380,8 +380,13 @@ pub fn step(ui: &mut egui::Ui, setup: &mut Setup, state: &mut HomeState, env: &E
             let songs = songs_line(state);
             let screens = screens_line(state);
             let mut bibles = bibles_ready_line(state);
-            // Skipped on a first start, it took the recommended Bibles on this computer.
-            if setup.bibles.recommended && setup.skipped.contains(&Step::Bibles) && bibles.mark == Mark::Tick {
+            // Skipped on a first start, it took the recommended Bibles on this computer, for the
+            // church's first two languages as they still are.
+            let for_these = super::bibles::first_two(&setup.languages);
+            if setup.bibles.recommended.as_ref() == Some(&for_these)
+                && setup.skipped.contains(&Step::Bibles)
+                && bibles.mark == Mark::Tick
+            {
                 bibles.words = the_recommended(&bibles.words, super::bibles::names(state).len());
             }
             let answered = !state.church_languages.is_empty() || !setup.skipped.contains(&Step::Languages);
@@ -394,7 +399,9 @@ pub fn step(ui: &mut egui::Ui, setup: &mut Setup, state: &mut HomeState, env: &E
                 (
                     t("setup.step.songs", "Songs"),
                     songs.clone(),
-                    if songs.mark == Mark::Care && !retry_songbooks.is_empty() {
+                    // Only for a songbook that didn't download: songs from this computer that
+                    // didn't come in turn the line amber too, and have Change.
+                    if state.free_songbooks.problem.is_some() && !retry_songbooks.is_empty() {
                         Key::Retry
                     } else {
                         Key::Go(change, Step::Songs)
