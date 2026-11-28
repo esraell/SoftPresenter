@@ -20,9 +20,9 @@ const AREAS: [&str; 4] = ["gpu", "output", "window", "video"];
 
 /// Whether a word looks like a file's name: something, a dot, and an ending of one to five
 /// letters and digits with a letter among them (`intro.mp4`, `Sunday.pro`; not `1.5` or `0.25`);
-/// or a file's ending standing alone, looked at before the dot is trimmed away (`.mp4`, `(.mov)`),
-/// as in a name with a space before its ending (`Smith funeral .mp4`), whose words before it are
-/// the name.
+/// or a file's ending standing alone, looked at before its dots are trimmed away (`.mp4`, `..mp4`,
+/// `(.mov)`), as in a name with a space before its ending (`Smith funeral .mp4`), whose words
+/// before it are the name.
 fn like_a_file(token: &str) -> bool {
     let ending_shape = |ending: &str| {
         (1..=5).contains(&ending.len())
@@ -30,8 +30,8 @@ fn like_a_file(token: &str) -> bool {
             && ending.bytes().any(|b| b.is_ascii_alphabetic())
     };
     let from_dot = token.trim_start_matches(|c: char| !c.is_ascii_alphanumeric() && c != '.');
-    if let Some(ending) = from_dot.strip_prefix('.')
-        && ending_shape(ending.trim_end_matches(|c: char| !c.is_ascii_alphanumeric()))
+    if from_dot.starts_with('.')
+        && ending_shape(from_dot.trim_start_matches('.').trim_end_matches(|c: char| !c.is_ascii_alphanumeric()))
     {
         return true;
     }

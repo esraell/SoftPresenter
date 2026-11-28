@@ -259,7 +259,18 @@ pub fn gpu_chosen(chosen: &sp_render::wgpu::AdapterInfo) {
 /// than wait (as `set_facts` never waits).
 pub fn gpu_facts() -> Option<Option<GpuFacts>> {
     let Some(shared) = SHARED.get() else { return Some(None) };
-    shared.state.try_lock().ok().map(|state| state.gpu.clone())
+    gpu_in(&shared.state)
+}
+
+/// The graphics in the reporter's state without waiting: `None` only while another thread holds
+/// the lock. A lock left poisoned by a thread that panicked holding it is read all the same (as
+/// `lock` does), or the caller would ask again for ever and never begin.
+fn gpu_in(state: &Mutex<State>) -> Option<Option<GpuFacts>> {
+    match state.try_lock() {
+        Ok(state) => Some(state.gpu.clone()),
+        Err(std::sync::TryLockError::Poisoned(poisoned)) => Some(poisoned.into_inner().gpu.clone()),
+        Err(std::sync::TryLockError::WouldBlock) => None,
+    }
 }
 
 /// The window's latest facts. Never waits: if the reporter holds the lock this time, the next
