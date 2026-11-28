@@ -458,8 +458,11 @@ impl Shared {
         self.kick_where(|page| page.device == device, close::SIGNED_OUT);
     }
 
-    /// Closes every connection, every device having been forgotten, and the pairing open: a code
-    /// read out before a new password or Forget All lets no program in after it.
+    /// Closes every connection, every device having been forgotten, and the pairing open. A
+    /// program whose code was right a moment before, still waiting to be kept, is refused then
+    /// (the store counts every time all devices are forgotten, and its pairing noted the count
+    /// when it opened): a code read out before a new password or Forget All lets no program in
+    /// after it.
     pub fn sign_out_all(&self) {
         self.close_pairing();
         self.kick_where(|_| true, close::SIGNED_OUT);
@@ -518,7 +521,10 @@ impl Shared {
     #[cfg_attr(not(test), allow(dead_code))] // Asked for by `sp remote pair`, which comes next.
     pub fn open_pairing(&self, role: Role) -> Result<(String, Duration), String> {
         let now = Instant::now();
-        let pairing = auth::Pairing::open(role, now)?;
+        // The times every device has been forgotten, so far: the store is looked at and let go,
+        // then the pairing set, never both held at once.
+        let wiped = self.store.lock().map_err(|_| t("remote.busy", "Busy.").to_owned())?.wiped();
+        let pairing = auth::Pairing::open(role, wiped, now)?;
         let opened = (pairing.code().to_owned(), pairing.left(now).unwrap_or(auth::PAIRING_LASTS));
         *self.pairing.lock().map_err(|_| t("remote.busy", "Busy.").to_owned())? = Some(pairing);
         Ok(opened)
@@ -583,6 +589,16 @@ impl Shared {
             && let Some(open) = pairing.as_mut().filter(|open| open.code() == code)
         {
             open.unspend();
+        }
+    }
+
+    /// Every device was forgotten while the program that typed `code` waited to be kept: its
+    /// pairing closes, if it is still the one open, so the next is told none is open.
+    fn close_pairing_of(&self, code: &str) {
+        if let Ok(mut pairing) = self.pairing.lock()
+            && pairing.as_ref().is_some_and(|open| open.code() == code)
+        {
+            *pairing = None;
         }
     }
 
@@ -1089,7 +1105,17 @@ async fn login(State(shared): State<Arc<Shared>>, request: Request) -> Response<
             serde_json::json!({"ok": false, "text": shared.said(|| t("remote.signin.no_password", "No password is set: set one in Settings › Phone remote."))}),
         );
     };
-    let refuse_wait = |wait: Duration| refuse_wait(&shared, host, wait);
+    let refuse_wait = |wait: Duration| {
+        wait_answer(host, wait, |seconds| {
+            shared.said(|| {
+                tf(
+                    "remote.signin.wait",
+                    "Too many wrong passwords. Try again in {n} s.",
+                    &[("n", &crate::i18n::count(seconds))],
+                )
+            })
+        })
+    };
     // An address that must wait isn't even looked at: no hashing for it.
     if let Some(wait) = shared.guard.lock().ok().and_then(|guard| guard.wait(gate.ip, Instant::now())) {
         return refuse_wait(wait);
@@ -1174,16 +1200,10 @@ fn is_json(parts: &Parts) -> bool {
 }
 
 /// The answer to an address that must wait, after too many wrong passwords or codes: how long,
-/// in words and in `Retry-After`.
-fn refuse_wait(shared: &Shared, host: &str, wait: Duration) -> Response<Body> {
+/// in the words `said` makes of the seconds, and in `Retry-After`.
+fn wait_answer(host: &str, wait: Duration, said: impl FnOnce(u64) -> String) -> Response<Body> {
     let seconds = wait.as_secs().max(1);
-    let text = shared.said(|| {
-        tf(
-            "remote.signin.wait",
-            "Too many wrong passwords. Try again in {n} s.",
-            &[("n", &crate::i18n::count(seconds))],
-        )
-    });
+    let text = said(seconds);
     let mut answer =
         json(StatusCode::TOO_MANY_REQUESTS, host, serde_json::json!({"ok": false, "text": text, "wait": seconds}));
     if let Ok(value) = HeaderValue::from_str(&seconds.to_string()) {
@@ -1213,6 +1233,18 @@ async fn pair(State(shared): State<Arc<Shared>>, request: Request) -> Response<B
         Err(answer) => return *answer,
     };
     let host = gate.host.as_str();
+    // The guard counts wrong passwords and codes together, so its wait is said of neither.
+    let refuse_wait = |wait: Duration| {
+        wait_answer(host, wait, |seconds| {
+            shared.said(|| {
+                tf(
+                    "remote.pair.wait",
+                    "Too many wrong tries. Try again in {n} s.",
+                    &[("n", &crate::i18n::count(seconds))],
+                )
+            })
+        })
+    };
     if parts.method != Method::POST {
         return plain(StatusCode::METHOD_NOT_ALLOWED, host, "Pair with POST.");
     }
@@ -1226,7 +1258,7 @@ async fn pair(State(shared): State<Arc<Shared>>, request: Request) -> Response<B
     }
     // An address that must wait isn't even read.
     if let Some(wait) = shared.guard.lock().ok().and_then(|guard| guard.wait(gate.ip, Instant::now())) {
-        return refuse_wait(&shared, host, wait);
+        return refuse_wait(wait);
     }
     let Ok(body) = axum::body::to_bytes(body, MOST_LOGIN_BYTES).await else {
         return plain(StatusCode::PAYLOAD_TOO_LARGE, host, "Too long.");
@@ -1238,7 +1270,7 @@ async fn pair(State(shared): State<Arc<Shared>>, request: Request) -> Response<B
     // first look before any was counted. Nothing waits between here and the code being tried.
     let now = Instant::now();
     if let Some(wait) = shared.guard.lock().ok().and_then(|guard| guard.wait(gate.ip, now)) {
-        return refuse_wait(&shared, host, wait);
+        return refuse_wait(wait);
     }
     let refuse = |status: StatusCode, text: &str| json(status, host, serde_json::json!({"ok": false, "text": text}));
     if !shared.pairing_opened() {
@@ -1246,8 +1278,8 @@ async fn pair(State(shared): State<Arc<Shared>>, request: Request) -> Response<B
             shared.said(|| t("remote.pair.none", "No pairing is open: choose Pair a Device in SoftPresenter first."));
         return refuse(StatusCode::CONFLICT, text);
     }
-    let role = match shared.try_pairing(&code, gate.ip, now) {
-        auth::PairTry::Right(role) => role,
+    let pass = match shared.try_pairing(&code, gate.ip, now) {
+        auth::PairTry::Right(pass) => pass,
         auth::PairTry::Wrong { closed: true } => {
             let text = shared.said(|| {
                 t("remote.pair.closed", "Too many wrong codes: the pairing has closed. Open it again in SoftPresenter.")
@@ -1257,7 +1289,7 @@ async fn pair(State(shared): State<Arc<Shared>>, request: Request) -> Response<B
         auth::PairTry::Wrong { closed: false } => {
             // Counted already: past the first few, the address now waits, as for a password.
             if let Some(wait) = shared.guard.lock().ok().and_then(|guard| guard.wait(gate.ip, now)) {
-                return refuse_wait(&shared, host, wait);
+                return refuse_wait(wait);
             }
             return refuse(StatusCode::UNAUTHORIZED, shared.said(|| t("remote.pair.wrong", "That code isn't right.")));
         }
@@ -1266,30 +1298,54 @@ async fn pair(State(shared): State<Arc<Shared>>, request: Request) -> Response<B
             return refuse(StatusCode::GONE, text);
         }
     };
+    let role = pass.role();
     // The name the program chose, made fit to keep, show and log before anything is done with it.
     let name = shared.said(|| auth::program_name(&name));
-    let store = shared.store.clone();
     let busy = shared.said(|| t("remote.busy", "Busy.")).to_owned();
-    let (ip, named) = (gate.ip, name.clone());
-    // The file is written off the runtime's own thread, as for a sign-in.
-    let remembered =
-        tokio::task::spawn_blocking(move || store.lock().map_err(|_| busy)?.remember_paired(&named, role, ip)).await;
+    let (keeping, ip, named) = (shared.clone(), gate.ip, name.clone());
+    // Kept off the runtime's own thread, as a sign-in is, and what it comes to is seen to there
+    // too: a program that lets its connection go meanwhile can't leave the log unwritten, the
+    // pairing open or its code spent.
+    let remembered = tokio::task::spawn_blocking(move || {
+        let kept = match keeping.store.lock() {
+            Ok(mut store) => store.remember_paired(&named, pass, ip),
+            Err(_) => Err(auth::NotPaired::Failed(busy)),
+        };
+        match &kept {
+            Ok((_, id)) => {
+                keeping.backend.log(&format!("{named} ({id}) paired from {ip}: {}.", role.word()));
+                keeping.backend.pages_changed();
+            }
+            // Every device was forgotten since the pairing opened: it lets nobody in now.
+            Err(auth::NotPaired::Wiped) => {
+                keeping.close_pairing_of(&code);
+                keeping.backend.log(&format!(
+                    "{named} wasn't kept: every device was forgotten as it paired from {ip}; the pairing closed."
+                ));
+            }
+            // Too many devices, or the file couldn't be written: the code works again for the time
+            // it has left, wrong codes still counted.
+            Err(auth::NotPaired::Failed(_)) => keeping.unspend_pairing(&code),
+        }
+        kept
+    })
+    .await;
     match remembered {
-        Ok(Ok((token, id))) => {
-            shared.backend.log(&format!("{name} ({id}) paired from {}: {}.", gate.ip, role.word()));
-            shared.backend.pages_changed();
-            json(
-                StatusCode::OK,
-                host,
-                serde_json::json!({"ok": true, "token": token, "device": {"id": id, "name": name, "role": role.word()}}),
-            )
+        Ok(Ok((token, id))) => json(
+            StatusCode::OK,
+            host,
+            serde_json::json!({"ok": true, "token": token, "device": {"id": id, "name": name, "role": role.word()}}),
+        ),
+        Ok(Err(auth::NotPaired::Wiped)) => {
+            let text = shared.said(|| {
+                t(
+                    "remote.pair.wiped",
+                    "Devices were forgotten or the password changed while pairing: open Pair a Device again.",
+                )
+            });
+            refuse(StatusCode::SERVICE_UNAVAILABLE, text)
         }
-        Ok(Err(problem)) => {
-            // Not remembered (too many devices, or the file couldn't be written): the code works
-            // again for the time it has left, wrong codes still counted.
-            shared.unspend_pairing(&code);
-            refuse(StatusCode::SERVICE_UNAVAILABLE, &problem)
-        }
+        Ok(Err(auth::NotPaired::Failed(problem))) => refuse(StatusCode::SERVICE_UNAVAILABLE, &problem),
         // Whether it was kept can't be told, so the code stays spent: the operator opens another.
         Err(_) => refuse(StatusCode::SERVICE_UNAVAILABLE, shared.said(|| t("remote.busy", "Busy."))),
     }

@@ -10,6 +10,8 @@
 //!   opens: a one-time code of six figures, for two minutes, that five wrong codes close. It is
 //!   kept as a device is, in a list of its own (which a build from before pairing drops), in
 //!   the role chosen when the pairing was opened, with the name it gave itself cleaned and cut.
+//!   A pairing opened before every device was last forgotten lets nobody in, whenever its code
+//!   is typed.
 //! - Forgetting a device forgets its token; a new password forgets every device.
 //! - Wrong passwords from an address are answered more and more slowly, then not at all for a
 //!   while; so are wrong passwords from everywhere together, past a limit a minute.
@@ -94,6 +96,11 @@ pub struct Store {
     /// Devices seen since the file was last written: written at most once a minute for that.
     seen_unsaved: bool,
     last_written: Instant,
+    /// How many times every device has been forgotten at once (a new password, Forget All) since
+    /// the store was read. A pairing notes it when it opens, and a program whose code was right
+    /// is kept only if it hasn't moved since: a code read out before the devices were forgotten
+    /// lets nobody in after.
+    wiped: u64,
 }
 
 impl Store {
@@ -104,7 +111,8 @@ impl Store {
             .ok()
             .and_then(|bytes| serde_json::from_slice::<Saved>(&bytes).ok())
             .unwrap_or_else(|| Saved { port: DEFAULT_PORT, ..Saved::default() });
-        let mut store = Store { folder: folder.to_owned(), saved, seen_unsaved: false, last_written: Instant::now() };
+        let mut store =
+            Store { folder: folder.to_owned(), saved, seen_unsaved: false, last_written: Instant::now(), wiped: 0 };
         store.forget_unused(now_seconds());
         store
     }
@@ -191,12 +199,23 @@ impl Store {
         self.keep(name, None, ip)
     }
 
-    /// Remembers a program that has just typed the code of a pairing opened in `role`, in the
-    /// list of paired devices; returns its token and its id, as [`Store::remember`] does. The
-    /// code was the proof, so no password is asked for. Its name, which it chose itself, is
-    /// kept as [`program_name`] cleans it.
-    pub fn remember_paired(&mut self, name: &str, role: Role, ip: IpAddr) -> Result<(String, String), String> {
-        self.keep(&program_name(name), Some(role), ip)
+    /// How many times every device has been forgotten at once since the store was read, for a
+    /// pairing to note when it opens.
+    pub fn wiped(&self) -> u64 {
+        self.wiped
+    }
+
+    /// Remembers a program that has just typed the right code of a pairing, in the list of
+    /// paired devices, in the role the pairing was opened in (which only the pairing's [`Pass`]
+    /// carries); returns its token and its id, as [`Store::remember`] does. The code was the
+    /// proof, so no password is asked for; but a pairing opened before every device was last
+    /// forgotten lets nobody in. Its name, which it chose itself, is kept as [`program_name`]
+    /// cleans it.
+    pub fn remember_paired(&mut self, name: &str, pass: Pass, ip: IpAddr) -> Result<(String, String), NotPaired> {
+        if pass.wiped != self.wiped {
+            return Err(NotPaired::Wiped);
+        }
+        self.keep(&program_name(name), Some(pass.role), ip).map_err(NotPaired::Failed)
     }
 
     /// Keeps a new device with a new token, once there is room for it in the two lists
@@ -247,8 +266,9 @@ impl Store {
         gone
     }
 
-    /// Forgets every device, paired ones too.
+    /// Forgets every device, paired ones too, and every pairing opened before lets nobody in.
     pub fn forget_all(&mut self) {
+        self.wiped += 1;
         self.saved.devices.clear();
         self.saved.paired.clear();
         let _ = self.save();
@@ -265,8 +285,10 @@ impl Store {
     }
 
     /// Sets a new password (already hashed, and so at least [`SHORTEST_PASSWORD`] long): every
-    /// device, paired ones too, is forgotten with the old one.
+    /// device, paired ones too, is forgotten with the old one, and every pairing opened before
+    /// lets nobody in.
     pub fn set_password(&mut self, hash: String) -> Result<(), String> {
+        self.wiped += 1;
         self.saved.password = Some(hash);
         self.saved.password_short = false;
         self.saved.devices.clear();
@@ -449,16 +471,43 @@ const _: () = assert!(CODES_DRAWN_BELOW.is_multiple_of(CODES) && u32::MAX - CODE
 pub struct Pairing {
     code: String,
     role: Role,
+    /// The store's [`Store::wiped`] when it was opened.
+    wiped: u64,
     opened: Instant,
     wrong: u32,
     spent: bool,
 }
 
+/// What the right code gives: the role the pairing was opened in, and when it was opened as the
+/// store counts the times every device was forgotten. Made only by a pairing, so a program is
+/// always kept in the role chosen at the computer, never one it asked for.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Pass {
+    role: Role,
+    wiped: u64,
+}
+
+impl Pass {
+    pub fn role(&self) -> Role {
+        self.role
+    }
+}
+
+/// Why a program that typed the right code wasn't remembered.
+#[derive(Debug, PartialEq, Eq)]
+pub enum NotPaired {
+    /// Every device was forgotten (a new password, Forget All) after its pairing was opened:
+    /// that pairing lets nobody in.
+    Wiped,
+    /// No room for another device, or the file couldn't be written: in words.
+    Failed(String),
+}
+
 /// What a code typed for a pairing gets.
 #[derive(Debug, PartialEq, Eq)]
 pub enum PairTry {
-    /// The code: the program may be remembered in this role. The pairing is spent.
-    Right(Role),
+    /// The code: the program may be remembered, as the pass says. The pairing is spent.
+    Right(Pass),
     /// Not the code; `closed` when it was the last wrong one the pairing takes.
     Wrong { closed: bool },
     /// The pairing has run out, has been used, or has closed after too many wrong codes.
@@ -466,9 +515,10 @@ pub enum PairTry {
 }
 
 impl Pairing {
-    /// Opens a pairing for `role`, with a new code from the system's random source.
-    pub fn open(role: Role, now: Instant) -> Result<Pairing, String> {
-        Ok(Pairing { code: pairing_code()?, role, opened: now, wrong: 0, spent: false })
+    /// Opens a pairing for `role`, with a new code from the system's random source, noting the
+    /// store's [`Store::wiped`] as it is now.
+    pub fn open(role: Role, wiped: u64, now: Instant) -> Result<Pairing, String> {
+        Ok(Pairing { code: pairing_code()?, role, wiped, opened: now, wrong: 0, spent: false })
     }
 
     /// The code, for the operator to read out to the program.
@@ -501,7 +551,7 @@ impl Pairing {
         }
         if same(typed.as_bytes(), self.code.as_bytes()) {
             self.spent = true;
-            return PairTry::Right(self.role);
+            return PairTry::Right(Pass { role: self.role, wiped: self.wiped });
         }
         self.wrong = self.wrong.saturating_add(1);
         PairTry::Wrong { closed: self.wrong >= PAIRING_WRONG_CLOSES }
@@ -519,6 +569,7 @@ impl std::fmt::Debug for Pairing {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Pairing")
             .field("role", &self.role)
+            .field("wiped", &self.wiped)
             .field("wrong", &self.wrong)
             .field("spent", &self.spent)
             .finish_non_exhaustive()
@@ -714,6 +765,16 @@ fn everyone_wait(lately: f64) -> Duration {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What the right code of a pairing opened in `role`, as `store` is now, gives.
+    fn pass(store: &Store, role: Role) -> Pass {
+        Pass { role, wiped: store.wiped() }
+    }
+
+    /// The right code's answer from a pairing opened in `role` before anything was forgotten.
+    fn right(role: Role) -> PairTry {
+        PairTry::Right(Pass { role, wiped: 0 })
+    }
 
     fn folder(name: &str) -> PathBuf {
         let folder = std::env::temp_dir().join(format!("sp-remote-auth-{name}-{}", std::process::id()));
@@ -934,24 +995,24 @@ mod tests {
     #[test]
     fn a_pairing_code_is_six_digits_and_works_once_within_two_minutes() {
         let t0 = Instant::now();
-        let mut pairing = Pairing::open(Role::Buttons, t0).expect("opened");
+        let mut pairing = Pairing::open(Role::Buttons, 0, t0).expect("opened");
         let code = pairing.code().to_owned();
         assert!(six_digits(&code), "{code}");
         assert_eq!(pairing.role(), Role::Buttons);
         assert_eq!(pairing.left(t0), Some(PAIRING_LASTS));
-        assert_eq!(pairing.try_code(&code, t0 + Duration::from_secs(119)), PairTry::Right(Role::Buttons));
+        assert_eq!(pairing.try_code(&code, t0 + Duration::from_secs(119)), right(Role::Buttons));
         // A used pairing is spent: the same code again is too late.
         assert_eq!(pairing.try_code(&code, t0 + Duration::from_secs(119)), PairTry::RunOut);
         assert_eq!(pairing.left(t0 + Duration::from_secs(119)), None);
         // One never used runs out after two minutes.
-        let mut fresh = Pairing::open(Role::Buttons, t0).expect("opened");
+        let mut fresh = Pairing::open(Role::Buttons, 0, t0).expect("opened");
         let code = fresh.code().to_owned();
         assert_eq!(fresh.left(t0 + Duration::from_secs(119)), Some(Duration::from_secs(1)));
         assert_eq!(fresh.left(t0 + PAIRING_LASTS), None, "two minutes to the instant is over");
         assert_eq!(fresh.try_code(&code, t0 + Duration::from_secs(121)), PairTry::RunOut);
         assert_eq!(fresh.left(t0 + Duration::from_secs(121)), None);
         // Asked about a moment before it opened, it still has only its two minutes.
-        let later = Pairing::open(Role::Control, t0 + Duration::from_secs(10)).expect("opened");
+        let later = Pairing::open(Role::Control, 0, t0 + Duration::from_secs(10)).expect("opened");
         assert_eq!(later.left(t0), Some(PAIRING_LASTS));
         // Its code is never printed with it.
         assert!(!format!("{fresh:?}").contains(&code), "{fresh:?}");
@@ -960,7 +1021,7 @@ mod tests {
     #[test]
     fn five_wrong_codes_close_the_pairing() {
         let t0 = Instant::now();
-        let mut pairing = Pairing::open(Role::Control, t0).expect("opened");
+        let mut pairing = Pairing::open(Role::Control, 0, t0).expect("opened");
         let code = pairing.code().to_owned();
         // Anything but the six figures themselves is wrong: nothing is trimmed or read as a number.
         let wrong = [another_code(&code), format!(" {code}"), code[..PAIRING_DIGITS - 1].to_owned(), String::new()];
@@ -976,25 +1037,25 @@ mod tests {
     #[test]
     fn a_spent_pairing_works_again_only_when_unspent_in_time() {
         let t0 = Instant::now();
-        let mut pairing = Pairing::open(Role::Buttons, t0).expect("opened");
+        let mut pairing = Pairing::open(Role::Buttons, 0, t0).expect("opened");
         let code = pairing.code().to_owned();
         assert_eq!(pairing.try_code(&another_code(&code), t0), PairTry::Wrong { closed: false });
-        assert_eq!(pairing.try_code(&code, t0), PairTry::Right(Role::Buttons));
+        assert_eq!(pairing.try_code(&code, t0), right(Role::Buttons));
         // The device couldn't be remembered: the same code works again, its wrong codes still counted.
         pairing.unspend();
         assert_eq!(pairing.left(t0), Some(PAIRING_LASTS));
         for _ in 2..PAIRING_WRONG_CLOSES {
             assert_eq!(pairing.try_code(&another_code(&code), t0), PairTry::Wrong { closed: false });
         }
-        assert_eq!(pairing.try_code(&code, t0), PairTry::Right(Role::Buttons));
+        assert_eq!(pairing.try_code(&code, t0), right(Role::Buttons));
         // Unspent, a closed one stays closed and one run out stays run out.
         pairing.unspend();
         assert_eq!(pairing.try_code(&another_code(&code), t0), PairTry::Wrong { closed: true });
         pairing.unspend();
         assert_eq!(pairing.try_code(&code, t0), PairTry::RunOut);
-        let mut late = Pairing::open(Role::Buttons, t0).expect("opened");
+        let mut late = Pairing::open(Role::Buttons, 0, t0).expect("opened");
         let code = late.code().to_owned();
-        assert_eq!(late.try_code(&code, t0 + Duration::from_secs(60)), PairTry::Right(Role::Buttons));
+        assert_eq!(late.try_code(&code, t0 + Duration::from_secs(60)), right(Role::Buttons));
         late.unspend();
         assert_eq!(late.try_code(&code, t0 + PAIRING_LASTS), PairTry::RunOut);
     }
@@ -1010,7 +1071,7 @@ mod tests {
         assert_eq!(code_of(u32::MAX), None);
         let now = Instant::now();
         let codes: Vec<String> =
-            (0..2000).map(|_| Pairing::open(Role::Buttons, now).expect("opened").code().to_owned()).collect();
+            (0..2000).map(|_| Pairing::open(Role::Buttons, 0, now).expect("opened").code().to_owned()).collect();
         assert!(codes.iter().all(|code| six_digits(code)), "{codes:?}");
         let distinct: std::collections::HashSet<&String> = codes.iter().collect();
         assert!(distinct.len() >= 1990, "only {} distinct", distinct.len());
@@ -1023,7 +1084,8 @@ mod tests {
         let folder = folder("paired");
         let ip: IpAddr = "192.168.1.40".parse().unwrap();
         let mut store = Store::open(&folder);
-        let (token, id) = store.remember_paired("Companion on studio-pc", Role::Buttons, ip).expect("remembered");
+        let (token, id) =
+            store.remember_paired("Companion on studio-pc", pass(&store, Role::Buttons), ip).expect("remembered");
         assert!(token.len() >= 43, "a 256-bit token: {token}");
         // Kept in a list of its own, apart from the pages signed in with the password.
         assert!(store.saved.devices.is_empty());
@@ -1051,7 +1113,7 @@ mod tests {
         let written = std::fs::read_to_string(folder.join("settings.json")).expect("written");
         assert!(written.contains(r#""role": "control""#), "{written}");
         // The name is kept cleaned, whoever asked.
-        let (odd, _) = store.remember_paired("Deck\u{202e}one\n", Role::Control, ip).expect("remembered");
+        let (odd, _) = store.remember_paired("Deck\u{202e}one\n", pass(&store, Role::Control), ip).expect("remembered");
         assert_eq!(store.device_of(&odd).map(|d| d.name.clone()), Some("Deck one".to_owned()));
         let _ = std::fs::remove_dir_all(&folder);
     }
@@ -1083,14 +1145,19 @@ mod tests {
         for n in 0..(MOST_DEVICES - 30) {
             store.saved.paired.push(a_device(&format!("p{n}"), ip, Role::Buttons));
         }
-        let full = store.remember_paired("Companion on studio-pc", Role::Buttons, ip).expect_err("full");
+        let Err(NotPaired::Failed(full)) =
+            store.remember_paired("Companion on studio-pc", pass(&store, Role::Buttons), ip)
+        else {
+            panic!("full")
+        };
         assert!(full.contains("devices are remembered already"), "{full}");
         let full = store.remember("Chrome on Windows", ip, &hash).expect_err("full");
         assert!(full.contains("devices are remembered already"), "{full}");
         assert_eq!(store.saved.devices.len() + store.saved.paired.len(), MOST_DEVICES);
         // One not seen for half a year makes room, in either list.
         store.saved.paired[0].last_seen = now_seconds() - FORGET_UNUSED_AFTER - 1;
-        let (token, _) = store.remember_paired("Companion on studio-pc", Role::Buttons, ip).expect("remembered");
+        let (token, _) =
+            store.remember_paired("Companion on studio-pc", pass(&store, Role::Buttons), ip).expect("remembered");
         assert!(store.device_of(&token).is_some());
         assert!(store.saved.paired.iter().all(|d| d.id != "p0"));
         store.saved.paired[0].last_seen = now_seconds() - FORGET_UNUSED_AFTER - 1;
@@ -1107,9 +1174,12 @@ mod tests {
         let ip: IpAddr = "192.168.1.44".parse().unwrap();
         let later: IpAddr = "192.168.1.45".parse().unwrap();
         let mut store = Store::open(&folder);
-        let (one, one_id) = store.remember_paired("Companion on studio-pc", Role::Buttons, ip).expect("remembered");
-        let (two, two_id) = store.remember_paired("Stream Deck plugin", Role::Control, ip).expect("remembered");
-        let (three, three_id) = store.remember_paired("Bitfocus Companion", Role::Buttons, ip).expect("remembered");
+        let (one, one_id) =
+            store.remember_paired("Companion on studio-pc", pass(&store, Role::Buttons), ip).expect("remembered");
+        let (two, two_id) =
+            store.remember_paired("Stream Deck plugin", pass(&store, Role::Control), ip).expect("remembered");
+        let (three, three_id) =
+            store.remember_paired("Bitfocus Companion", pass(&store, Role::Buttons), ip).expect("remembered");
         // Seen, it is noted as any device is.
         store.seen(&two_id, later);
         assert_eq!(store.device_of(&two).map(|d| d.ip.clone()), Some(later.to_string()));
@@ -1164,7 +1234,8 @@ mod tests {
         let hash = hash_password("a long password").expect("hashed");
         store.set_password(hash.clone()).expect("set");
         let (page, _) = store.remember("Safari on an iPad", ip, &hash).expect("remembered");
-        let (program, _) = store.remember_paired("Companion on studio-pc", Role::Buttons, ip).expect("remembered");
+        let (program, _) =
+            store.remember_paired("Companion on studio-pc", pass(&store, Role::Buttons), ip).expect("remembered");
         let written = std::fs::read(folder.join("settings.json")).expect("written");
         let before: Before = serde_json::from_slice(&written).expect("an older build reads it");
         // That build lets in only the page: the program's token is nowhere it looks.
@@ -1190,13 +1261,14 @@ mod tests {
         // A folder where the file's new copy is written first: every write fails.
         let in_the_way = folder.join(".settings.json.partial");
         std::fs::create_dir(&in_the_way).expect("made");
-        assert!(store.remember_paired("Companion on studio-pc", Role::Buttons, ip).is_err());
+        assert!(store.remember_paired("Companion on studio-pc", pass(&store, Role::Buttons), ip).is_err());
         assert!(store.remember("Safari on an iPad", ip, &hash).is_err());
         assert!(store.saved.devices.is_empty(), "kept with a token nobody was given");
         assert!(store.saved.paired.is_empty(), "kept with a token nobody was given");
         // Tried again once the file can be written, it is kept once.
         std::fs::remove_dir(&in_the_way).expect("removed");
-        let (token, _) = store.remember_paired("Companion on studio-pc", Role::Buttons, ip).expect("remembered");
+        let (token, _) =
+            store.remember_paired("Companion on studio-pc", pass(&store, Role::Buttons), ip).expect("remembered");
         assert_eq!(store.saved.paired.len(), 1);
         assert!(store.saved.devices.is_empty());
         assert!(Store::open(&folder).device_of(&token).is_some());
@@ -1234,13 +1306,52 @@ mod tests {
         let ip: IpAddr = "192.168.1.42".parse().unwrap();
         let mut store = Store::open(&folder);
         store.set_password(hash_password("first password").expect("hashed")).expect("set");
-        let (buttons, _) = store.remember_paired("Companion on studio-pc", Role::Buttons, ip).expect("remembered");
-        let (control, _) = store.remember_paired("Stream Deck plugin", Role::Control, ip).expect("remembered");
+        let (buttons, _) =
+            store.remember_paired("Companion on studio-pc", pass(&store, Role::Buttons), ip).expect("remembered");
+        let (control, _) =
+            store.remember_paired("Stream Deck plugin", pass(&store, Role::Control), ip).expect("remembered");
         assert!(store.device_of(&buttons).is_some() && store.device_of(&control).is_some());
         store.set_password(hash_password("second password").expect("hashed")).expect("set");
         assert!(store.device_of(&buttons).is_none());
         assert!(store.device_of(&control).is_none());
         assert!(Store::open(&folder).saved.paired.is_empty());
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn a_pairing_opened_before_every_device_was_forgotten_lets_nobody_in() {
+        let folder = folder("paired-wiped");
+        let ip: IpAddr = "192.168.1.47".parse().unwrap();
+        let mut store = Store::open(&folder);
+        let t0 = Instant::now();
+        let open = |store: &Store, role: Role| Pairing::open(role, store.wiped(), t0).expect("opened");
+        let right = |pairing: &mut Pairing| {
+            let code = pairing.code().to_owned();
+            let PairTry::Right(pass) = pairing.try_code(&code, t0) else { panic!("the right code") };
+            pass
+        };
+        // Forget All after the pairing opened: its right code keeps nothing.
+        let mut pairing = open(&store, Role::Buttons);
+        store.forget_all();
+        let late = right(&mut pairing);
+        assert_eq!(late.role(), Role::Buttons);
+        assert_eq!(store.remember_paired("Companion on studio-pc", late, ip), Err(NotPaired::Wiped));
+        assert!(store.saved.paired.is_empty());
+        // Nor after a new password.
+        let mut pairing = open(&store, Role::Control);
+        store.set_password(hash_password("a long password").expect("hashed")).expect("set");
+        assert_eq!(store.remember_paired("Stream Deck plugin", right(&mut pairing), ip), Err(NotPaired::Wiped));
+        assert!(store.saved.paired.is_empty());
+        // One opened since is let in; forgetting one device, or those unused, forgets no pairing.
+        let (mut first, mut second) = (open(&store, Role::Buttons), open(&store, Role::Control));
+        let (_, id) = store.remember_paired("Companion on studio-pc", right(&mut first), ip).expect("remembered");
+        assert!(store.forget(&id));
+        store.forget_unused(now_seconds());
+        let (_, id) = store.remember_paired("Stream Deck plugin", right(&mut second), ip).expect("remembered");
+        assert_eq!(
+            store.saved.paired.iter().map(|d| (d.id.clone(), d.role)).collect::<Vec<_>>(),
+            [(id, Role::Control)]
+        );
         let _ = std::fs::remove_dir_all(&folder);
     }
 

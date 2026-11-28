@@ -1063,12 +1063,29 @@ fn pairing_with_editing_gives_control() {
 fn a_code_is_spent_once_even_when_two_come_together() {
     let test = start_test("pair-twice");
     let (code, _) = test.shared.open_pairing(Role::Buttons).expect("opened");
-    let (one, two) = test.runtime.block_on(async {
-        tokio::join!(test.pair_request(&code, "Companion one"), test.pair_request(&code, "Companion two"))
+    // The store is held, as the app may hold it: the program whose code was right waits for it,
+    // its code spent already, so the other, sent at the same moment, is told it has run out.
+    let held = Held::store(&test);
+    let (first, second) = test.runtime.block_on(async {
+        let one = test.pair_request(&code, "Companion one");
+        let two = test.pair_request(&code, "Companion two");
+        tokio::pin!(one, two);
+        let either = async {
+            tokio::select! {
+                answer = &mut one => (answer, false),
+                answer = &mut two => (answer, true),
+            }
+        };
+        let (first, one_waits) = tokio::time::timeout(Duration::from_secs(5), either)
+            .await
+            .expect("one is answered while the store is held");
+        assert_eq!(first.status, 410, "{}", first.text());
+        // Let go, the one waiting is kept.
+        assert_eq!(held.let_go(|store| store.saved.paired.len()), 0, "nothing kept while held");
+        let rest = async { if one_waits { (&mut one).await } else { (&mut two).await } };
+        (first, tokio::time::timeout(Duration::from_secs(5), rest).await.expect("answered once the store is let go"))
     });
-    let mut statuses = [one.status, two.status];
-    statuses.sort_unstable();
-    assert_eq!(statuses, [200, 410], "{} / {}", one.text(), two.text());
+    assert_eq!((first.status, second.status), (410, 200), "{}", second.text());
     assert_eq!(test.paired().len(), 1, "one device remembered");
 }
 
@@ -1087,8 +1104,14 @@ fn wrong_codes_are_counted_by_the_guard() {
     let slowed = test.pair(&wrong, "Guesser");
     assert_eq!(slowed.status, 429, "{}", slowed.text());
     assert_eq!(slowed.header("retry-after"), Some("1"));
+    // Said of neither passwords nor codes, since the guard counts both; a sign-in says its own.
+    assert_eq!(said(&slowed)["text"], "Too many wrong tries. Try again in 1 s.");
+    assert_eq!(said(&slowed)["wait"], 1);
     assert_eq!(test.pair(&code, "Guesser").status, 429);
-    assert_eq!(test.sign_in(PASSWORD).status, 429, "the same guard as sign-in");
+    let signing_in = test.sign_in(PASSWORD);
+    assert_eq!(signing_in.status, 429, "the same guard as sign-in");
+    let text = said(&signing_in)["text"].as_str().unwrap_or_default().to_owned();
+    assert!(text.starts_with("Too many wrong passwords. Try again in "), "{text}");
     assert!(test.paired().is_empty(), "no device is made");
     assert!(test.shared.store.lock().unwrap().saved.devices.is_empty());
     // Waited out, the right code still works: the one refused unread didn't spend it.
@@ -1241,4 +1264,136 @@ fn a_new_password_or_forget_all_closes_an_open_pairing() {
     let answer = test.pair(&code, "Companion");
     assert_eq!(answer.status, 409, "{}", answer.text());
     assert!(test.paired().is_empty());
+}
+
+/// The store held on a thread of its own, as the app holds it while it writes it, until it is
+/// let go. Dropped (a test that failed), it is let go.
+struct Held {
+    then: std::sync::mpsc::Sender<WithStore>,
+    thread: std::thread::JoinHandle<()>,
+}
+
+/// What is done with the store before it is let go.
+type WithStore = Box<dyn FnOnce(&mut auth::Store) + Send>;
+
+impl Held {
+    fn store(test: &Test) -> Held {
+        let store = test.shared.store.clone();
+        let (holding, held) = std::sync::mpsc::channel();
+        let (then, told) = std::sync::mpsc::channel::<WithStore>();
+        let thread = std::thread::spawn(move || {
+            let mut store = store.lock().expect("the store");
+            let _ = holding.send(());
+            if let Ok(then) = told.recv() {
+                then(&mut store);
+            }
+        });
+        held.recv().expect("held");
+        Held { then, thread }
+    }
+
+    /// Does `then` with the store, lets it go, and says what `then` came to.
+    fn let_go<T: Send + 'static>(self, then: impl FnOnce(&mut auth::Store) -> T + Send + 'static) -> T {
+        let (came, comes) = std::sync::mpsc::channel();
+        let _ = self.then.send(Box::new(move |store: &mut auth::Store| {
+            let _ = came.send(then(store));
+        }));
+        let out = comes.recv().expect("done with the store");
+        self.thread.join().expect("let go");
+        out
+    }
+}
+
+/// A code sent to pair while the store is held, as the app holds it while it forgets every
+/// device: the code is tried and spent, and the program waits to be kept; then `wipe` is done
+/// with the store, it is let go, and the answer comes.
+fn pair_while_the_store_is_held(
+    test: &Test,
+    code: &str,
+    wipe: impl FnOnce(&mut auth::Store) + Send + 'static,
+) -> Answer {
+    let held = Held::store(test);
+    test.runtime.block_on(async {
+        let pairing = test.pair_request(code, "Companion");
+        tokio::pin!(pairing);
+        let spent = async {
+            while test.shared.pairing_left().is_some() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        };
+        tokio::select! {
+            answer = &mut pairing => panic!("answered while the store was held: {}", answer.text()),
+            spent = tokio::time::timeout(Duration::from_secs(5), spent) => spent.expect("the code was tried"),
+        }
+        held.let_go(wipe);
+        tokio::time::timeout(Duration::from_secs(5), &mut pairing).await.expect("answered")
+    })
+}
+
+/// What a program whose code was right is told when every device was forgotten as it waited.
+const WIPED: &str = "Devices were forgotten or the password changed while pairing: open Pair a Device again.";
+
+#[test]
+fn a_right_code_waiting_while_a_new_password_is_set_keeps_nothing() {
+    // As remote.rs sets one: the store's password set, then every page signed out and the
+    // pairing closed, before the program waiting gets the store.
+    let test = start_test("pair-wiped-password");
+    let (code, _) = test.shared.open_pairing(Role::Buttons).expect("opened");
+    let hash = auth::hash_password("a new password").expect("hashed");
+    let shared = test.shared.clone();
+    let answer = pair_while_the_store_is_held(&test, &code, move |store| {
+        store.set_password(hash).expect("set");
+        shared.sign_out_all();
+    });
+    assert_eq!(answer.status, 503, "{}", answer.text());
+    assert_eq!(said(&answer)["text"], WIPED);
+    assert!(test.paired().is_empty(), "no device is kept");
+    assert_eq!(test.pair(&code, "Companion").status, 409);
+}
+
+#[test]
+fn a_right_code_waiting_while_forget_all_wipes_the_store_keeps_nothing_and_closes_the_pairing() {
+    // As remote.rs does it: the store wiped and let go, and only then the pages signed out. The
+    // program waiting gets the store first; its pairing closes all the same.
+    let test = start_test("pair-wiped-forget-all");
+    let (code, _) = test.shared.open_pairing(Role::Control).expect("opened");
+    let answer = pair_while_the_store_is_held(&test, &code, auth::Store::forget_all);
+    assert_eq!(answer.status, 503, "{}", answer.text());
+    assert_eq!(said(&answer)["text"], WIPED);
+    assert!(test.paired().is_empty(), "no device is kept");
+    let next = test.pair(&code, "Companion");
+    assert_eq!(next.status, 409, "closed by the refusal, before the pages are signed out: {}", next.text());
+    test.shared.sign_out_all();
+    assert_eq!(test.pair(&code, "Companion").status, 409);
+}
+
+#[test]
+fn a_browsers_question_before_a_post_from_elsewhere_gets_no_leave() {
+    let test = start_test("pair-preflight");
+    let answer = test.runtime.block_on(test.http(
+        "OPTIONS",
+        "/api/pair",
+        &[
+            ("Origin", "https://evil.example"),
+            ("Access-Control-Request-Method", "POST"),
+            ("Access-Control-Request-Headers", "content-type"),
+        ],
+        b"",
+    ));
+    assert_eq!(answer.status, 405);
+    let cors: Vec<&(String, String)> =
+        answer.headers.iter().filter(|(name, _)| name.starts_with("access-control-")).collect();
+    assert!(cors.is_empty(), "{cors:?}");
+}
+
+#[test]
+fn a_role_asked_for_in_the_body_is_not_taken() {
+    let test = start_test("pair-role-asked");
+    let (code, _) = test.shared.open_pairing(Role::Buttons).expect("opened");
+    let body = serde_json::json!({"code": code, "name": "Companion", "role": "control"}).to_string();
+    let answer =
+        test.runtime.block_on(test.http("POST", "/api/pair", &[("Content-Type", "application/json")], body.as_bytes()));
+    assert_eq!(answer.status, 200, "{}", answer.text());
+    assert_eq!(said(&answer)["device"]["role"], "buttons");
+    assert_eq!(test.paired().iter().map(|d| d.role).collect::<Vec<_>>(), [Role::Buttons]);
 }

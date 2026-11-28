@@ -76,6 +76,8 @@
   "remote.pair.closed": "Demasiados códigos incorrectos: el emparejamiento se ha cerrado. Vuelve a abrirlo en SoftPresenter.",
   "remote.pair.none": "No hay ningún emparejamiento abierto: elige primero Emparejar un dispositivo en SoftPresenter.",
   "remote.pair.run_out": "Ese código ha caducado: vuelve a abrir Emparejar un dispositivo.",
+  "remote.pair.wait": "Demasiados intentos incorrectos. Inténtalo de nuevo dentro de {n} s.",
+  "remote.pair.wiped": "Se olvidaron los dispositivos o cambió la contraseña durante el emparejamiento: vuelve a abrir Emparejar un dispositivo.",
   "remote.error.binary": "Envía los mensajes como texto (JSON).",
   "remote.error.not_json": "Eso no es JSON.",
   "remote.error.signed_out": "Se ha cerrado la sesión de este dispositivo.",
