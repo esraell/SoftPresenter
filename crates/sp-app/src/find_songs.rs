@@ -89,7 +89,7 @@ impl Ended {
             ),
             Ended::Failed => t(
                 "settings.find.ended.failed",
-                "Something went wrong, so it stopped before it had looked everywhere (the log says what).",
+                "Something went wrong, so it stopped before it had looked everywhere. Report or Request\u{2026} can send us what happened.",
             )
             .to_owned(),
         })
@@ -1431,7 +1431,7 @@ pub fn brought_words(brought: &Brought) -> [String; 3] {
 pub fn import_failed_words() -> &'static str {
     t(
         "settings.find.import_failed",
-        "Something went wrong, so it stopped before every song had come in (the log says what).",
+        "Something went wrong, so it stopped before every song had come in. Report or Request\u{2026} can send us what happened.",
     )
 }
 
@@ -2049,7 +2049,7 @@ pub(crate) mod tests {
         let brought = Brought { came: 3, from: vec![("Zkouška".to_owned(), 3)], left_out: 0, twice: 0, failed: true };
         assert_eq!(
             brought_words(&brought).concat(),
-            "3 songs came in: Zkouška (3). Something went wrong, so it stopped before every song had come in (the log says what)."
+            "3 songs came in: Zkouška (3). Something went wrong, so it stopped before every song had come in. Report or Request\u{2026} can send us what happened."
         );
     }
 

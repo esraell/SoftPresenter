@@ -1365,8 +1365,11 @@ mod tests {
                 for phase in [Phase::Before, Phase::Searching, Phase::Found, Phase::Importing, Phase::Done] {
                     let mut state = state_in(phase);
                     state.find_songs.added.push(std::path::PathBuf::from("/Volumes/Old laptop/Worship songs 2019"));
-                    // The longest words a search cut short says.
-                    state.find_songs.ended = Ended::TooMany;
+                    // The longest words a search cut short says, in this language.
+                    state.find_songs.ended = [Ended::TooMany, Ended::Failed]
+                        .into_iter()
+                        .max_by_key(|ended| ended.words().map_or(0, |words| words.chars().count()))
+                        .unwrap_or(Ended::TooMany);
                     let ctx = crate::studio::tests::styled();
                     let show = Show::new(Vec::new());
                     let mut drawn = Vec::new();

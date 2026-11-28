@@ -804,7 +804,7 @@ fn songs_from_this_computer_that_did_not_all_come_in_are_said_on_ready() {
         assert_eq!(line.mark, ready::Mark::Care);
         assert_eq!(
             line.words,
-            "3,313 songs from this computer, in 2 libraries. Something went wrong, so it stopped before every song had come in (the log says what)."
+            "3,313 songs from this computer, in 2 libraries. Something went wrong, so it stopped before every song had come in. Report or Request\u{2026} can send us what happened."
         );
         // On Ready its key is Change, back to Songs: nothing is brought in or downloaded unasked.
         state.setup = Some(Setup::opened_at("ready"));
@@ -831,6 +831,60 @@ fn songs_from_this_computer_that_did_not_all_come_in_are_said_on_ready() {
             )
         );
     });
+}
+
+/// Draws the setup once more, after `draw` has given it its sizes, and gives each text drawn with
+/// whether its lines were cut short.
+fn cut_short(ctx: &egui::Context, state: &mut HomeState, env: &Env) -> Vec<(String, bool)> {
+    draw(ctx, state, env);
+    let show = Show::new(Vec::new());
+    let input = egui::RawInput {
+        screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1100.0, 700.0))),
+        ..Default::default()
+    };
+    let mut output = ctx.run_ui(input, |ui| {
+        let mut commands = Vec::new();
+        setup_ui_in(ui.ctx(), &show, state, &mut commands, env);
+    });
+    output.textures_delta.clear();
+    let mut found = Vec::new();
+    for clipped in &output.shapes {
+        if let egui::Shape::Text(text) = &clipped.shape {
+            found.push((text.galley.text().to_owned(), text.galley.elided));
+        }
+    }
+    found
+}
+
+#[test]
+fn an_import_that_stopped_part_way_is_said_whole_on_ready_in_every_language() {
+    use crate::find_songs::{Brought, Phase};
+    for language in EVERY_LANGUAGE {
+        with_language(language, || {
+            for system in SYSTEMS {
+                for again in [false, true] {
+                    let what = format!("{language:?} {system:?} again={again}");
+                    let ctx = egui::Context::default();
+                    let mut state = home("import-whole");
+                    state.setup_done = again;
+                    state.find_songs.phase = Phase::Done;
+                    state.find_songs.brought = Some(Brought {
+                        came: 4372,
+                        from: (0..6).map(|n| (format!("Library {n}"), 700)).collect(),
+                        failed: true,
+                        ..Default::default()
+                    });
+                    state.find_songs.import_ended(true, None);
+                    state.setup = Some(Setup::opened_at("ready"));
+                    let line = ready::songs_line(&state).words;
+                    assert!(line.ends_with(crate::find_songs::import_failed_words()), "{what}: {line}");
+                    let drawn = cut_short(&ctx, &mut state, &env(system));
+                    let shown = drawn.iter().find(|(text, _)| *text == line);
+                    assert!(shown.is_some_and(|(_, cut)| !cut), "{what}: Ready cuts {line:?} short: {drawn:?}");
+                }
+            }
+        });
+    }
 }
 
 /// The states Ready is checked in: how reports stand, a download that failed, songs brought

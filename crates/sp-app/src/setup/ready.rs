@@ -505,7 +505,8 @@ pub fn step(ui: &mut egui::Ui, setup: &mut Setup, state: &mut HomeState, env: &E
 }
 
 /// A line of the list: its mark, its name in small capitals, its words (three lines at the
-/// most) and its key at the right, drawn by `key` in the room it is given; what `key` says.
+/// most, or five for one in amber, so what went wrong is said whole in every language) and its
+/// key at the right, drawn by `key` in the room it is given; what `key` says.
 fn list_line(
     ui: &mut egui::Ui,
     label: &str,
@@ -517,7 +518,8 @@ fn list_line(
     let label_width = 84.0;
     let room = width - 10.0 - 18.0 - 8.0 - label_width - 8.0 - 8.0 - key_width - 10.0;
     let ink = if line.mark == Mark::Care { TEXT } else { TEXT_DIM };
-    let galley = parts::lines_at_most(ui, &line.words, FontId::proportional(12.5), ink, (room, 17.0), 3);
+    let rows = if line.mark == Mark::Care { 5 } else { 3 };
+    let galley = parts::lines_at_most(ui, &line.words, FontId::proportional(12.5), ink, (room, 17.0), rows);
     let height = (galley.size().y + 12.0).max(44.0);
     let (place, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
     ui.painter().rect_filled(place, 6.0, CARD);
