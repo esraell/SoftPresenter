@@ -6,12 +6,14 @@ prototype, wired to it) and for anyone checking how it is kept safe. What is bui
 **step 1**; what is designed but not built yet is marked **step 2** at the end, so a page
 written now won't need rewriting.
 
-In short: sign in once with the password; open **one WebSocket**; say `hello`; you are sent the
+In short: sign in once with the password (a program [pairs with a code](#programs-pairing-and-the-buttons-role)
+instead); open **one WebSocket**; say `hello`; you are sent the
 whole state as a **snapshot**, then each **change** with a **version** number; you send the
 **same commands as `sp`** ([cli.md](cli.md)) with a request id and get the **same replies**;
 slide pictures come from plain URLs; the live preview comes over the WebSocket as JPEGs.
 
 - [Connecting](#connecting) · [signing in](#signing-in-and-remembered-devices) ·
+  [programs: pairing and the Buttons role](#programs-pairing-and-the-buttons-role) ·
   [the rules every request goes through](#the-rules-every-request-goes-through) ·
   [endpoints](#endpoints)
 - [The WebSocket](#the-websocket): [hello](#hello), [snapshot](#snapshot),
@@ -114,7 +116,125 @@ cleared.
 A device stays signed in until it is **forgotten** (Settings › Phone remote › Forget, Forget
 All, or `sp remote forget`), the **password changes** (which forgets every device), or it signs
 out. Its open WebSockets close at once with code **4401**: go to `/login`. At most 50 devices
-are remembered at once.
+are remembered at once, pages and [programs](#programs-pairing-and-the-buttons-role) together.
+
+## Programs: pairing and the Buttons role
+
+A program that runs the show from buttons (a button panel's module or plugin) never asks for,
+or keeps, the Remote Control password. The operator opens a **pairing** at the computer, today
+with `sp remote pair` ([cli.md](cli.md#remote-control)); the app says a **one-time code** of
+six figures and the **key fingerprint**. The program sends the code once and is given a
+**device token** of its own, which it keeps as a secret (never in an export or a log) and which
+works until the device is forgotten.
+
+- The code works **once**, for **two minutes**. **Five wrong codes**, from anywhere, close the
+  pairing; wrong codes count toward an address's waits as wrong passwords do (after three in a
+  row it waits 1 s, 2 s, 4 s… up to a minute). A pairing opened again closes the one before, and
+  `sp remote pair off`, switching Remote Control off, a new port, a new certificate, a new
+  password and Forget All close it too.
+- The program is kept in the **role chosen when the pairing was opened**, never one it asks
+  for: **Buttons** (`sp remote pair`, runs the show and keeps nothing; [below](#what-buttons-may-send))
+  or **Control** (`sp remote pair --editing`, all a page signed in with the password may do).
+
+### Pin the key first
+
+The certificate signs itself, so a program **must pin the key**, never accept any
+certificate. On its first connection, take the server's public key from the certificate it
+presents, as its DER `SubjectPublicKeyInfo`, and work out its **SHA-256**: 32 bytes, written as
+pairs of capital hex figures with colons between (`3F:A2:…:9C`, 95 characters). The
+`openssl` line in [How a new device trusts it](#how-a-new-device-trusts-it) prints the same 32
+bytes in small letters without the colons. Show it to the person beside the code they type,
+to compare with the one `sp remote pair` says (and Settings › Phone remote shows). Send the
+code only once they match, keep that fingerprint with the token, and from then on refuse,
+saying so, any connection whose key gives another: the certificate's own fingerprint changes at each renewal, so compare the key's,
+never the certificate's. A renewal keeps the key; only Make a New Certificate makes a new one,
+and then the person checks and pairs again. Checking the certificate's name or chain instead
+(nobody vouches for it), or skipping the check, would let anyone on the network who answers in
+the computer's place take the code and the token.
+
+### POST /api/pair
+
+    POST /api/pair
+    Host: church-mac.local:4316
+    Content-Type: application/json
+
+    {"code": "482913", "name": "Companion on studio-pc"}
+
+No cookie, and **no `Origin`** (a program sends none; one that is there must be this server's,
+as for sign-in). `name` is what the operator will see in the devices list: control characters,
+characters that turn text around and invisible ones become spaces, it is cut to 60 characters,
+and with nothing left it is "A paired device". The checks come in this order, and each answer
+is either **plain text in English** (for the program's author) or **JSON in the app's language**
+([below](#the-apps-language)), `{"ok": false, "text": "…"}`, whose `text` is for the person:
+
+| Answer | Body | When |
+|---|---|---|
+| `421` | text: "This address isn't one SoftPresenter serves." | The `Host` isn't this server's ([rule 1](#the-rules-every-request-goes-through)) |
+| `405` | text: "Pair with POST." | Any other method (a browser's `OPTIONS` too: no cross-origin access is given) |
+| `403` | text: "Not from this page." | An `Origin` that isn't `https://` + the Host: another page's, `null`, or unreadable |
+| `415` | text: "Send JSON." | No `Content-Type: application/json` |
+| `429` | JSON, "Too many wrong tries. Try again in 4 s.", with `"wait": 4` and `Retry-After: 4` | This address must wait, after wrong codes or wrong passwords (the guard counts them together); the code isn't even read |
+| `413` | text: "Too long." | A body over 4 KB |
+| `400` | text: `Send {"code": "…", "name": "…"}.` | Not that shape: the code is a string of its six figures, and `name` may be left out |
+| `409` | JSON, "No pairing is open: choose Pair a Device in SoftPresenter first." | None is open, or it was closed (above) |
+| `401` | JSON, "That code isn't right." | A wrong code, counted; from the fourth in a row, while the address must wait, a `429` instead |
+| `401` | JSON, "Too many wrong codes: the pairing has closed. Open it again in SoftPresenter." | The fifth wrong code, which closes the pairing (the next is `409`) |
+| `410` | JSON, "That code has run out: open Pair a Device again." | The two minutes are over, or the code was used (of two programs sending it at once, one pairs) |
+| `503` | JSON, "Devices were forgotten or the password changed while pairing: open Pair a Device again." | A new password or Forget All came between the code and the device being kept: nothing is kept, and the pairing closes |
+| `503` | JSON, "50 devices are remembered already. Forget one in Settings › Phone remote first.", or why the settings couldn't be written | Nothing is kept; the code works again for the time it has left |
+| `503` | JSON, "Busy." | It can't be told whether the device was kept: the code stays spent, and the operator opens another |
+| `200` | JSON, `{"ok": true, "token": "…", "device": {"id": "Hk3aB9xQzT4w", "name": "Companion on studio-pc", "role": "buttons"}}` | Paired |
+
+"Pair a Device" names the window Settings will have; until then a pairing is opened with
+`sp remote pair`. The token is 256 random bits (43 characters), **in the body only: no cookie is
+set**. The computer keeps only its SHA-256, as for a page.
+
+### Connecting with the token
+
+Send the token back as the cookie a page carries, `Cookie: __Host-sp_device=<token>`, on every
+request, and open the WebSocket (`wss://HOST/api/ws`) with **`Origin: https://<host>`** too,
+`<host>` being the `Host` it connects to, port and all (`https://church-mac.local:4316`): the
+WebSocket refuses any other with `403`. Everything else is as for a page: `hello`, the snapshot,
+changes, commands and their replies, slide pictures. The snapshot's `you.role` says the role,
+`"buttons"` or `"control"`.
+
+A paired program is forgotten as any device is: Forget in Settings, `sp remote forget ID`, Forget
+All, or a **new password**, which forgets every device. Its WebSockets then close with `4401`:
+it can't sign in at `/login` (it has no password), so it says it must be paired again, and the
+operator opens a new pairing. Settings › Phone remote lists it among the devices remembered;
+`sp remote` does too, its name followed by "(runs the show)" or "(may edit)", and
+`sp remote --json` gives each device's `role` and whether it `paired`.
+
+### What Buttons may send
+
+`crates/sp-app/src/remote/policy.rs` decides, command by command (`BUTTONS_OPEN`). The rule: of
+what Control may send, only what **reads**, or changes only **what is on the screens, what plays
+or whether something is shown**. Nothing Buttons sends makes, deletes, renames, moves, edits or
+sets anything kept, and it can never do more than Control (Control's refusal is asked first).
+
+- **Open:** what is going on (`status`, `help`, the lists, `slides`, a playlist's or a library's
+  items by number, a song's info, arrangements and text, a Bible passage looked up, `search`,
+  `catalog search`); running the show (`next`, `previous`, `first`, `last`, `go`, `select`, the
+  clears, `audience`, `identify`, `stage on|off|message`, `view`, showing and hiding a message
+  or a prop, a timer's start, stop and reset, `macro run`, `announce`, the media and audio
+  players and the video's controls, `group`, `hotkey`, the test patterns, a theme version used
+  or put off).
+- **The window's own show-running switches**, open by name though they are remembered:
+  `continuous on|off`, which layout a stage screen shows (`stage layout`), and the audio
+  player's `shuffle`, `through`, `loop` and `crossfade`. They are flipped during a service,
+  change no content, and the same key flips them back.
+- **Refused**, with "A device paired to run the show can't use “WORDS”; pair it again with
+  editing allowed." (in the app's language): everything else, such as `screen …`, `undo`,
+  `redo`, making, renaming or deleting songs, playlists, themes and their versions, `settings
+  set`, `message show --text`, `bible … --add`, `song info SONG key=value`, and everything
+  Control is refused. A first word or second word not listed is refused, so a command or
+  sub-command added later stays closed to Buttons until it is looked at.
+- **Send the lists bare:** `["songs"]`, `["timers"]`, `["macros"]`, never `["songs",
+  "--json"]`. Buttons refuses a word it doesn't list after a command, `--json` too, and the
+  reply's `data` is there either way. The lists that take nothing after them for Buttons are
+  `songs`, `playlists`, `libraries`, `songbooks`, `songbook`, `themes`, `screens`, `timers`,
+  `messages`, `props`, `macros`, `bibles`, `settings`, `groups`, `displays`, `decklink`, `menu`
+  (alone, it lists the menu bar) and `notices`; the rest list theirs in `BUTTONS_OPEN`.
 
 ## The rules every request goes through
 
@@ -125,12 +245,14 @@ are remembered at once.
    warns about the figures once more each time the address changes.)
    Anything else is `421`. So a web page elsewhere that gets its own name pointed at the
    computer (DNS rebinding) is refused.
-2. **A signed-in device**, for everything except `/login`, `/login.js`, `/style.css`, the `/next/` redirects and
-   `/favicon.ico`: otherwise `401` (or `303` to `/login` for `/`).
+2. **A signed-in device** (a page's cookie, or a paired program's token sent as that cookie),
+   for everything except `/login`, `/login.js`, `/style.css`, the `/next/` redirects,
+   `/favicon.ico` and `POST /api/pair`: otherwise `401` (or `303` to `/login` for `/`).
 3. **Origin** must be `https://` + that Host on `POST /api/login`, `POST /api/logout` and the
-   WebSocket upgrade; otherwise `403`. Sign-in also needs `Content-Type: application/json`
-   (a plain form is `415`). Together with SameSite=Strict, no other site's page can use a
-   signed-in browser.
+   WebSocket upgrade; otherwise `403`. `POST /api/pair` also takes none, as a program sends
+   it, but refuses any other (it carries no cookie to misuse, only a code). Sign-in and pairing
+   also need `Content-Type: application/json` (a plain form is `415`). Together with
+   SameSite=Strict, no other site's page can use a signed-in browser.
 4. **No file paths.** Nothing is served from a path in a request: the pages are compiled into
    the app, and pictures are found by a slide's id. Unknown paths are `404`.
 5. **Headers on every answer:**
@@ -156,6 +278,7 @@ put it in with `textContent`, never `innerHTML`.
 | `GET /next/`, `/next/app.js`, `/next/style.css`, `/next/fonts/…` (the same names as above) | no | `307` to the same file at `/` (the page used to be tried out under `/next/`; bookmarks still work). Any other name under `/next/` is `404`; the new address is never made from the request's text |
 | `GET /favicon.ico` | no | 204 |
 | `POST /api/login` | no | Sign in (above) |
+| `POST /api/pair` | no | A program pairs with the code opened at the computer ([above](#post-apipair)) |
 | `POST /api/logout` | yes | Forget this device |
 | `GET /api/ws` | yes | The WebSocket (Origin checked) |
 | `GET /thumb/{slide}/{version}/{look}.jpg` | yes | A slide's picture ([below](#slide-pictures)) |
@@ -331,7 +454,7 @@ browser answers pings by itself) for 45 seconds.
 
 | Code | Why | The page should |
 |---|---|---|
-| 4401 | Signed out: the device was forgotten, or the password changed | go to `/login` |
+| 4401 | Signed out: the device was forgotten, or the password changed | go to `/login` (a paired program: say it must be paired again) |
 | 4000 | Disconnected at the computer (Settings › Phone remote › Disconnect) | stay disconnected until the person asks to connect again |
 | 1001 | Remote Control was switched off | reconnect with the usual pauses |
 | 4008 | Too slow to take what it was sent, silent too long, or no hello in time | reconnect and resume |
@@ -610,11 +733,13 @@ objects, its theme, the version, the media behind it): when any of it changes, t
 
 ## Roles, and who you are
 
-The snapshot's `you` says this page's client number, its device's name and its **role**. The
-only role so far is `control`: everything above. The server refuses what a role doesn't allow
-before the app sees it (`crates/sp-app/src/remote/policy.rs`), so a view-only role (step 2) is
-one more arm there. Settings › Phone remote lists the pages connected (device, address,
-since), with Disconnect.
+The snapshot's `you` says this page's client number, its device's name and its **role**, which
+is its device's: `control` (everything above) for a page signed in with the password, and for a
+program paired with editing allowed; `buttons` for a program paired to run the show only
+([what Buttons may send](#what-buttons-may-send)). The server refuses what a role doesn't allow
+before the app sees it, and the app asks again before carrying it out
+(`crates/sp-app/src/remote/policy.rs`), so a view-only role (step 2) is one more arm there.
+Settings › Phone remote lists the pages connected (device, address, since), with Disconnect.
 
 ## Limits
 
@@ -624,7 +749,7 @@ since), with Disconnect.
 | TLS handshake | 10 s |
 | Request headers | 10 s, 16 KB, 64 headers; HTTP/1.1 only |
 | A connection (not a WebSocket) | 2 minutes |
-| Sign-in body | 4 KB |
+| Sign-in and pairing body | 4 KB |
 | Pages (WebSockets) | 16 at once; 4 from one device |
 | A message from a page | 64 KB (more closes the socket) |
 | Messages from a page (any kind) | 20 a second, 40 in a burst; past that a command is refused with its id, and every other message is left unanswered |
@@ -635,13 +760,16 @@ since), with Disconnect.
 | Writing to a slow page | 10 s, then closed (it reconnects and catches up) |
 | Slide pictures | 2 drawn at once (more wait up to 10 s); 24 MB and 4,096 pictures kept; a version no theme has is drawn as the usual look |
 | Live preview | 10 a second at most, newest only |
-| Devices remembered | 50; one not seen for 180 days is let in no more, and is forgotten (with its pages closed) when Remote Control is switched on, when anyone signs in and every ten minutes |
+| Pairing | one open at a time; its code works once, for 2 minutes; five wrong codes close it |
+| Devices remembered | 50, pages and programs together; one not seen for 180 days is let in no more, and is forgotten (with its pages closed) when Remote Control is switched on, when anyone signs in and every ten minutes |
 
 ## The security model
 
 Who is who: the operator at the computer (trusted with everything); a person on the network
-with the password (trusted to run the show); anyone else on the network; and web pages in any
-browser on the network (trusted with nothing).
+with the password (trusted to run the show); a program paired at the computer, and anyone at
+its buttons (trusted with its role: to run the show, or with editing allowed as a page signed
+in is); anyone else on the network; and web pages in any browser on the network (trusted with
+nothing).
 
 | Threat | How it is met |
 |---|---|
@@ -649,6 +777,10 @@ browser on the network (trusted with nothing).
 | Guessing the password | argon2id (19 MiB, two passes), checked one at a time off the server's thread; per-address waits that grow, a 15-minute shutout, and a cap for everyone together; an address that must wait isn't checked at all. Settings asks for at least 10 characters (a password saved before that was asked for, if one signs a device in, is noted as too short: Settings and `sp remote` say so and ask for a new one); and past ten wrong passwords lately from everywhere, every sign-in waits (1 s, doubling every five more, up to 2 minutes) |
 | The password or tokens leaking from the computer | The password is kept only as an argon2id hash with a random salt, tokens only as SHA-256, in `remote/settings.json` in a folder only the user may enter (0700, files 0600); neither is ever logged (the log has sign-ins by device and address, wrong passwords by address, and the commands pages sent). The data folder may be in Documents, which a Mac can sync: the hashes and the certificate's key go with it (see residual risks) |
 | A stolen or old device | Forget (or a new password) revokes at once, closing its open pages |
+| The password kept in a button panel's software (its settings, its exports) | Programs don't take it: they pair with a one-time code the operator opens at the computer (`sp remote pair`), and keep only a device token of their own, which Forget, Forget All or a new password revokes |
+| Someone on the network answering in the computer's place, to catch a pairing code or a token | The program pins the key: it shows the key fingerprint it connected to, the person compares it with the one the app says, and from then on it refuses any other key. Never "accept any certificate" |
+| Guessing a pairing code | Six random figures, open only once the operator opens it, for 2 minutes, once; five wrong codes from anywhere close it; wrong codes count with wrong passwords in the guard's waits, and an address that must wait isn't checked; a code opened before a new password or Forget All lets nobody in after |
+| A paired program, or anyone at its buttons, doing more than run the show | The Buttons role: of what Control may send, only what reads or changes what is on the screens, what plays or whether something is shown, by an allowlist where anything new is closed; the role is chosen at the computer, never by the program |
 | Another site's page using a signed-in browser (cross-site requests, cross-site WebSocket) | SameSite=Strict, HttpOnly cookie; `Origin` checked on the WebSocket and every POST; sign-in needs JSON |
 | DNS rebinding | `Host` must be the address the connection came in on |
 | Someone on the internet, if the computer is reachable from it (a forwarded port) | Only local-network addresses are answered |
@@ -677,6 +809,9 @@ together means a flood of wrong ones holds up everyone's sign-in for that minute
 visit trusts the certificate on the operator's word (the key fingerprint check is theirs to do);
 anyone with the password runs the show
 (as anyone at the computer can), including deleting songs (to the Trash) and changing screens;
+anyone on the network can close a pairing with five wrong codes (the operator opens another);
+anyone who can reach a paired program's buttons, or its own settings page, has that program's
+role;
 the data folder (and so the password's hash, the device hashes and the certificate's key) may
 be synced by the Mac with the rest of Documents.
 
@@ -719,7 +854,9 @@ An `undo` part gives `{"can": true, "what": "…"}` and the same for redo.
 on since (for edits more than for Next).
 
 **10. Roles.** A `view` role (state, pictures and the preview; only commands that read), signed
-in with a second password; later, roles per device (`devices[].role`), chosen in Settings.
+in with a second password. Each device already keeps its role (`sp remote --json`'s
+`devices[].role`), chosen for a program when its pairing is opened; choosing one in Settings is
+still to come.
 
 **11. Settings the page draws from.** A `settings` part: key mappings (the Mac's
 no-function-key rule included), groups with their colours and keys, transitions, Continuous,

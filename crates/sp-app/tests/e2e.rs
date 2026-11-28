@@ -4138,6 +4138,112 @@ fn remote_control_sends_a_change_at_once_and_one_that_happens_by_itself_with_it(
     copy.quit().assert_clean(&run);
 }
 
+/// `sp remote pair` opens a one-time code a program pairs with, as a Companion module or a
+/// Stream Deck plugin will: refused while Remote Control is off; the code, the role and the key
+/// fingerprint said in words and JSON; the program then listed with its role, and forgotten as
+/// any device is; `pair off` and switching Remote Control off and on close the pairing.
+#[test]
+fn remote_pair_opens_a_code_a_program_pairs_with_until_it_is_closed() {
+    const PASSWORD: &str = "a password for this test";
+    let Some(run) = Run::new("remote_pair_opens_a_code_a_program_pairs_with_until_it_is_closed") else { return };
+    let copy = run.start(&[]);
+    assert!(run.sp_with_input(&["remote", "password"], Some(PASSWORD)).ok);
+    // Off, nothing could pair.
+    copy.refused(&["remote", "pair"], "Switch Remote Control on first: sp remote on.");
+    let port = std::net::TcpListener::bind("127.0.0.1:0").expect("a free port").local_addr().expect("port").port();
+    copy.ok(&["remote", "port", &port.to_string()]);
+    let on = copy.ok(&["remote", "on"]);
+    let fingerprint = on.data["fingerprint"].as_str().expect("the key fingerprint").to_owned();
+    assert_eq!(on.data["pairing"], Value::Null, "{on:?}");
+    let certificate = std::fs::read(run.data.join("remote").join("cert.der")).expect("the certificate it made");
+    let page = remote::Page::new(port, certificate);
+
+    // The code, for two minutes, to run the show only.
+    let opened = copy.ok(&["remote", "pair"]);
+    let code = opened.data["code"].as_str().expect("the code").to_owned();
+    assert_eq!(
+        opened.text,
+        format!(
+            "Pairing is open for 2 minutes: type {code} into Companion or the Stream Deck plugin. It runs the show \
+             only. Key fingerprint (SHA-256): {fingerprint}"
+        )
+    );
+    assert_eq!(
+        opened.data,
+        serde_json::json!({"code": code, "seconds_left": 120, "role": "buttons", "fingerprint": fingerprint})
+    );
+    let status = copy.ok(&["remote"]);
+    assert_eq!(status.data["pairing"]["role"], "buttons", "{status:?}");
+    let left = status.data["pairing"]["seconds_left"].as_u64().expect("seconds left");
+    assert!((60..=120).contains(&left), "{left}");
+    assert!(status.text.contains("Pairing is open: "), "{}", status.text);
+    // The log has the pairing, never its code (as figures of their own, not inside a longer number).
+    let log = run.log();
+    assert!(log.contains("A pairing was opened"), "{log}");
+    assert!(!log.split(|c: char| !c.is_ascii_digit()).any(|figures| figures == code), "the code is in the log: {log}");
+
+    // A program pairs: no Origin, no cookie; its token in the answer.
+    let pair = |code: &str, name: &str| {
+        let body = serde_json::json!({"code": code, "name": name}).to_string();
+        page.http("POST", "/api/pair", &[("Content-Type", "application/json")], &body)
+    };
+    let paired = pair(&code, "Companion on studio-pc");
+    assert_eq!(paired.status, 200, "{}", paired.body);
+    assert!(paired.header("set-cookie").is_none(), "{:?}", paired.headers);
+    let answer: Value = serde_json::from_str(&paired.body).expect("JSON");
+    let token = answer["token"].as_str().expect("a token").to_owned();
+    let deck = answer["device"]["id"].as_str().expect("its id").to_owned();
+    let with_cookie = format!("{}={token}", remote::COOKIE);
+    assert_eq!(page.http("GET", "/", &[("Cookie", &with_cookie)], "").status, 200, "the token lets it in");
+    // Listed with its role, in words and JSON; the code spent, the pairing over.
+    let listed = copy.ok(&["remote"]);
+    let devices = listed.data["devices"].as_array().cloned().unwrap_or_default();
+    let found = devices.iter().find(|d| d["id"] == deck.as_str()).unwrap_or_else(|| panic!("{devices:?}"));
+    assert_eq!((found["role"].as_str(), found["paired"].as_bool()), (Some("buttons"), Some(true)), "{found}");
+    assert_eq!(found["name"], "Companion on studio-pc");
+    assert!(listed.text.contains(&format!("Device {deck}: Companion on studio-pc (runs the show)")), "{}", listed.text);
+    assert_eq!(listed.data["pairing"], Value::Null, "the code was used");
+    assert_eq!(pair(&code, "Another program").status, 410, "a code works once");
+    // Forgotten as any device is: it is let in no more.
+    copy.ok(&["remote", "forget", &deck]);
+    assert_eq!(copy.ok(&["remote"]).data["devices"], serde_json::json!([]));
+    assert_eq!(page.http("GET", "/", &[("Cookie", &with_cookie)], "").status, 303, "its token is forgotten");
+
+    // With editing allowed: Control, and said so beside its name.
+    let editing = copy.ok(&["remote", "pair", "--editing"]);
+    assert!(editing.text.contains(". It may also edit, as the phone remote does. Key fingerprint"), "{}", editing.text);
+    assert_eq!(editing.data["role"], "control");
+    let paired = pair(editing.data["code"].as_str().expect("the code"), "Stream Deck plugin on Windows");
+    assert_eq!(paired.status, 200, "{}", paired.body);
+    let listed = copy.ok(&["remote"]);
+    assert_eq!(listed.data["devices"][0]["role"], "control");
+    assert!(listed.text.contains(": Stream Deck plugin on Windows (may edit)"), "{}", listed.text);
+
+    // Closed at the computer: the code lets nobody in.
+    let closing = copy.ok(&["remote", "pair"]);
+    assert_eq!(copy.ok(&["remote", "pair", "off"]).text, "Pairing is closed.");
+    assert_eq!(pair(closing.data["code"].as_str().expect("the code"), "Too late").status, 409);
+    copy.refused(&["remote", "pair", "now"], "remote pair [--editing] | remote pair off");
+
+    // Switched off and on again: the pairing open before is gone.
+    let before = copy.ok(&["remote", "pair"]);
+    copy.ok(&["remote", "off"]);
+    copy.refused(&["remote", "pair"], "Switch Remote Control on first: sp remote on.");
+    let off = Instant::now();
+    while std::net::TcpStream::connect(("127.0.0.1", port)).is_ok() {
+        assert!(off.elapsed() < Duration::from_secs(10), "something still listens on {port} after remote off");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let on = copy.ok(&["remote", "on"]);
+    assert_eq!(on.data["pairing"], Value::Null, "{on:?}");
+    assert_eq!(pair(before.data["code"].as_str().expect("the code"), "Too late").status, 409);
+    // Forget All reaches the paired device too.
+    copy.ok(&["remote", "forget", "all"]);
+    assert_eq!(copy.ok(&["remote"]).data["devices"], serde_json::json!([]));
+    copy.ok(&["remote", "off"]);
+    copy.quit().assert_clean(&run);
+}
+
 /// Every command the copy's own `help` names, sent with a word missing: each command word
 /// alone, and each of its words that takes more after it, alone (`theme`, `theme box`, `slide
 /// text`…); a word of the list that is no command is sent too. Each gets a reply, done or

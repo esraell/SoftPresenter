@@ -1453,12 +1453,15 @@ in [remote-api.md](remote-api.md).
 
 | Command | Does |
 |---|---|
-| `remote`, `remote status` | On or off; the address to open on another device (by the computer's name, and as figures) and the key's SHA-256 fingerprint (the one the certificate keeps when it is made again); whether a password is set; the pages connected (`--json`: id, device, name, address, since) and the devices remembered (id, name, first and last seen, address) |
+| `remote`, `remote status` | On or off; the address to open on another device (by the computer's name, and as figures) and the key's SHA-256 fingerprint (the one the certificate keeps when it is made again); a pairing open, with the seconds its code has left and what a program that types it may do (never the code: `--json` `pairing`, `role` and `seconds_left`, or `null`); whether a password is set; the pages connected (`--json`: id, device, name, address, since) and the devices remembered, a line each, `Device ID: NAME`, a paired program's name followed by `(runs the show)` or `(may edit)` (`--json`: id, name, first and last seen, address, `role` (`control` or `buttons`) and `paired`: a page signed in with the password is `control` too) |
 | `remote password` | Sets the password, read from the standard input (unshown when typed at a terminal; never an argument, which would stay in the shell's history); at least 10 long. Every device remembered is forgotten and its pages close: each signs in again |
 | `remote on`, `remote off` | Listens (on every network the computer is on; a quiet test copy on this computer only), or stops: every page's connection closes and the port is let go. Needs a password first. It stays on or off the next time the app opens |
 | `remote port N` | The port, 1024 up (4316 unless changed); with Remote Control on, it listens on the new one at once |
-| `remote forget ID\|all` | Forgets a device (its id from `remote --json`), or all: it must sign in again, and its open pages close now |
+| `remote forget ID\|all` | Forgets a device (its id from `remote`), or all, a program paired too: it must sign in, or pair, again, and its open pages close now |
 | `remote disconnect N` | Closes page N's connection; its device stays remembered (the page built in doesn't reconnect by itself after this) |
+| `remote pair` | Opens a pairing: a one-time code of six figures, for two minutes, that a program (a button panel's module or plugin) types in to run the show without the password, and the key fingerprint it is to pin. Running the show only: the program can't make, delete, rename, move, edit or set anything kept ([remote-api.md](remote-api.md#programs-pairing-and-the-buttons-role)). The code works once, five wrong codes close the pairing, and a pairing opened before closes the one open. The code is in this reply only, never in the log (`--json`: `code`, `seconds_left`, `role`, `fingerprint`). Refused while Remote Control is off: "Switch Remote Control on first: sp remote on." |
+| `remote pair --editing` | The same, for a program that may also edit, as a page signed in with the password may (`role` `control`) |
+| `remote pair off` | Closes the pairing open: its code lets nobody in. Switching Remote Control off, a new port, a new certificate, a new password and Forget All close it too |
 
     $ echo "$PASSWORD" | sp remote password
     The password is set; every device signs in again with it.
@@ -1467,6 +1470,17 @@ in [remote-api.md](remote-api.md).
     By address: https://192.168.1.20:4316 (the browser may warn again if the address changes)
     Key fingerprint (SHA-256): 3F:A2:…:9C
     Pages connected: 0   Devices remembered: 0
+    $ sp remote pair
+    Pairing is open for 2 minutes: type 482913 into Companion or the Stream Deck plugin. It runs the show only. Key fingerprint (SHA-256): 3F:A2:…:9C
+    $ sp remote
+    Remote Control is on: open https://church-mac.local:4316
+    By address: https://192.168.1.20:4316 (the browser may warn again if the address changes)
+    Key fingerprint (SHA-256): 3F:A2:…:9C
+    Pages connected: 1   Devices remembered: 2
+    Device x7Kq2Hb9aLmP: Safari on an iPad
+    Device Hk3aB9xQzT4w: Companion on studio-pc (runs the show)
+    $ sp remote pair off
+    Pairing is closed.
 
 ## AirPlay
 

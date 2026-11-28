@@ -518,7 +518,6 @@ impl Shared {
     /// Opens a pairing for a program (a button panel's module or plugin) to be remembered in
     /// `role`, closing any open before: its code, for the operator to read out, and how long it
     /// works.
-    #[cfg_attr(not(test), allow(dead_code))] // Asked for by `sp remote pair`, which comes next.
     pub fn open_pairing(&self, role: Role) -> Result<(String, Duration), String> {
         let now = Instant::now();
         // The times every device has been forgotten, so far: the store is looked at and let go,
@@ -539,7 +538,6 @@ impl Shared {
 
     /// The role of the pairing open and how long its code still works; `None` when none is
     /// open, or its code has run out or been used.
-    #[cfg_attr(not(test), allow(dead_code))] // Asked for by `sp remote pair`, which comes next.
     pub fn pairing_left(&self) -> Option<(Role, Duration)> {
         let now = Instant::now();
         let pairing = self.pairing.lock().ok()?;

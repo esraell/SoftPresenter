@@ -1361,13 +1361,17 @@ Anonymous reports (Settings › About)
 
 Remote Control (a web page on the church's network that runs the show)
   remote [status]              on or off, the address to open, the certificate's fingerprint,
-                               the pages connected and the devices remembered
+                               a pairing open, the pages connected and the devices remembered
+                               (a paired one with its role)
   remote on | remote off       listen, or stop (every page's connection closes)
   remote password              set the password, read from the standard input (unshown when
                                typed); every device remembered is forgotten
   remote port N                the port (1024 up; 4316 unless changed)
   remote forget ID|all         forget a device: it signs in again, and its pages close now
   remote disconnect N          close page N's connection (its device stays remembered)
+  remote pair [--editing]      a one-time code, for two minutes, a program types in to run the
+                               show without the password (--editing: and edit, as a page may)
+  remote pair off              close the pairing open
 
 AirPlay (an iPhone, iPad or Mac shows its screen in a box on a slide; unofficial)
   mirror [status]              on or off, the name devices see, who is showing a screen, who

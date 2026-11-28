@@ -3022,6 +3022,16 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   on, it stays on the next time the app opens. Off, nothing listens; switching it off closes
   every page's connection at once. While on, the top bar's status line (when no timer runs and
   Canva Sync has nothing to say) reads REMOTE ON · N CONNECTED, and a click opens its pane.
+- **Pair a program with a code**: `sp remote pair` opens a one-time code of six figures, for
+  two minutes, that a program (a button panel's module or plugin) types in to run the show
+  without the password, and says the key fingerprint for the program to pin
+  ([remote-api.md](remote-api.md#programs-pairing-and-the-buttons-role)). The program is
+  remembered as a device of its own, which runs the show and keeps nothing (it can't make,
+  delete, rename, move, edit or set anything kept); `sp remote pair --editing` lets it edit too.
+  The code works once; five wrong codes close the pairing, as do `sp remote pair off`,
+  switching Remote Control off, a new password and Forget All. `sp remote` lists a paired
+  program with what it may do, and it is forgotten as any device is. Settings has no Pair a
+  Device window yet: it lists a paired program among the devices remembered.
 - **The page** is the design work's: one page for a computer, a tablet and a phone (the left
   playlist and the right column fold away on narrow screens, with Audience and Stage staying
   in the top bar). It shows whether it is connected, what is on screen with a live picture of

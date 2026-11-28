@@ -25,13 +25,14 @@ use std::collections::VecDeque;
 use std::net::IpAddr;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use sp_model::Uuid;
 use tokio::sync::oneshot;
 
 use crate::control::Reply;
-use crate::i18n::{t, tf};
+use crate::i18n::{t, tf, tn};
+use policy::Role;
 
 /// What the server asks of the app's main thread.
 pub enum ToApp {
@@ -152,6 +153,9 @@ impl Default for Clock {
 /// server while it runs, and what is waiting for the main thread.
 pub struct Remote {
     store: Option<Arc<Mutex<auth::Store>>>,
+    /// The address it listens on once switched on ([`bind_address`]; this computer only in a
+    /// test).
+    bind: IpAddr,
     running: Option<server::Running>,
     /// The thread of a server switched off, while it lets its port go.
     stopping: Option<std::thread::JoinHandle<()>>,
@@ -203,9 +207,15 @@ impl Default for Remote {
 impl Remote {
     /// Reads Remote Control's settings; nothing listens yet.
     pub fn open() -> Remote {
-        let store = folder().map(|folder| Arc::new(Mutex::new(auth::Store::open(&folder))));
+        Remote::with_store(folder().map(|folder| Arc::new(Mutex::new(auth::Store::open(&folder)))))
+    }
+
+    /// Remote Control with these settings and devices (none without a data folder); nothing
+    /// listens yet.
+    fn with_store(store: Option<Arc<Mutex<auth::Store>>>) -> Remote {
         Remote {
             store,
+            bind: bind_address(),
             running: None,
             stopping: None,
             fingerprint: None,
@@ -296,6 +306,9 @@ impl Remote {
             .ok_or(t("remote.no_folder.settings", "There is no data folder to keep Remote Control's settings in."))?;
         if !on {
             if let Some(running) = self.running.take() {
+                // A pairing open closes now, while the server's own thread lets its last
+                // requests go, and is never open after: the next switch on starts with none.
+                running.shared.close_pairing();
                 self.stopping = running.stop();
                 crate::applog::event("remote", "Switched off.");
             }
@@ -337,7 +350,7 @@ impl Remote {
         self.local_name = names.local_name();
         shared.set_local_name(self.local_name.clone());
         shared.set_language(crate::i18n::current());
-        let running = server::start(server::Config { bind: bind_address(), port, cert }, shared)?;
+        let running = server::start(server::Config { bind: self.bind, port, cert }, shared)?;
         crate::applog::event("remote", &format!("Switched on, on port {}.", running.local.port()));
         self.cert_checked = Some(Instant::now());
         self.running = Some(running);
@@ -424,8 +437,10 @@ impl Remote {
         self.saved().is_some_and(|saved| saved.password.is_some() && saved.password_short)
     }
 
+    /// Every device remembered: the pages signed in with the password, then the programs paired
+    /// (each with its role).
     pub fn devices(&self) -> Vec<auth::Device> {
-        self.saved().map(|saved| saved.devices).unwrap_or_default()
+        self.saved().map(|saved| saved.devices.into_iter().chain(saved.paired).collect()).unwrap_or_default()
     }
 
     pub fn pages(&self) -> Vec<server::Page> {
@@ -474,6 +489,41 @@ impl Remote {
         if let Some(shared) = self.shared() {
             shared.disconnect(page);
         }
+    }
+
+    /// `sp remote pair` (the words after `pair`): opens a pairing for a program (a button
+    /// panel's module or plugin) to run the show, or with `--editing` to edit too, as a page
+    /// signed in with the password may, closing any open before; with `off`, closes the one
+    /// open. The code is said here once, with the key fingerprint the program is to pin, and is
+    /// never logged. Refused while Remote Control is off: nothing could pair.
+    pub fn pair(&self, words: &[String]) -> Result<Reply, String> {
+        let words: Vec<String> = words.iter().map(|word| word.to_lowercase()).collect();
+        let role = match words.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
+            ["off"] => {
+                if let Some(shared) = self.shared() {
+                    shared.close_pairing();
+                    crate::applog::event("remote", "The pairing was closed at the computer.");
+                }
+                return Ok(Reply::done(t("remote.pair.ended", "Pairing is closed.")));
+            }
+            [] => Role::Buttons,
+            ["--editing"] => Role::Control,
+            _ => return Err(PAIR_USAGE.to_owned()),
+        };
+        // The fingerprint said is the key of the server listening now; a new key switches it
+        // off and on, which closes the pairing.
+        let (Some(shared), Some(fingerprint)) = (self.shared(), self.fingerprint()) else {
+            return Err(t("remote.pair.switch_on", "Switch Remote Control on first: sp remote on.").to_owned());
+        };
+        let (code, left) = shared.open_pairing(role)?;
+        crate::applog::event("remote", &format!("A pairing was opened at the computer: {}.", role.word()));
+        Ok(pair_reply(&code, left, role, fingerprint))
+    }
+
+    /// The role of the pairing open and how long its code still works, while Remote Control
+    /// is on; `None` when none is open, or its code has run out or been used.
+    pub fn pairing_left(&self) -> Option<(Role, Duration)> {
+        self.shared()?.pairing_left()
     }
 
     /// Makes a new certificate with a new key; with Remote Control on, it listens again with it
@@ -620,6 +670,83 @@ fn unreachable_bridge() -> Bridge {
     Bridge::new(|_| false)
 }
 
+/// The words `sp remote pair` takes.
+const PAIR_USAGE: &str = "remote pair [--editing] | remote pair off";
+
+/// Whole seconds, any part of one counted as one: a code with 119.4 s left has 120.
+fn whole_seconds(left: Duration) -> u64 {
+    left.as_secs() + u64::from(left.subsec_nanos() > 0)
+}
+
+/// What a program paired in `role` may do, as a sentence.
+fn role_sentence(role: Role) -> &'static str {
+    match role {
+        Role::Buttons => t("remote.pair.buttons", "It runs the show only."),
+        Role::Control => t("remote.pair.editing", "It may also edit, as the phone remote does."),
+    }
+}
+
+/// What `sp remote pair` says of the pairing it opened: how long its code works and the code,
+/// what a program that types it may do, and the key fingerprint the program is to pin; the same
+/// as JSON (`code`, `seconds_left`, `role`, `fingerprint`).
+fn pair_reply(code: &str, left: Duration, role: Role, fingerprint: &str) -> Reply {
+    let seconds = whole_seconds(left);
+    let minutes = seconds.div_ceil(60);
+    let open = tn(
+        "remote.pair.open",
+        minutes,
+        "Pairing is open for {n} minute: type {code} into Companion or the Stream Deck plugin.",
+        "Pairing is open for {n} minutes: type {code} into Companion or the Stream Deck plugin.",
+        &[("code", code)],
+    );
+    let key =
+        tf("remote.pair.fingerprint", "Key fingerprint (SHA-256): {fingerprint}", &[("fingerprint", fingerprint)]);
+    Reply::with(
+        format!("{open} {} {key}", role_sentence(role)),
+        serde_json::json!({"code": code, "seconds_left": seconds, "role": role.word(), "fingerprint": fingerprint}),
+    )
+}
+
+/// The pairing open, as `sp remote` says it: how long its code still works and what a program
+/// that types it may do (never the code itself).
+fn pairing_line(role: Role, left: Duration) -> String {
+    let seconds = whole_seconds(left);
+    let open =
+        tn("remote.pair.left", seconds, "Pairing is open: {n} second left.", "Pairing is open: {n} seconds left.", &[]);
+    format!("{open} {}", role_sentence(role))
+}
+
+/// The devices remembered as `sp remote` lists them, the pages signed in with the password
+/// first, then the programs paired: a line each, a program's name followed by what it may do
+/// (a page signed in with the password is Control too, so only the list it is in tells them
+/// apart), and the same as JSON, with each one's role and whether it paired. Never a token's
+/// hash.
+fn listed_devices(saved: &auth::Saved) -> (Vec<String>, Vec<serde_json::Value>) {
+    let every =
+        saved.devices.iter().map(|device| (device, false)).chain(saved.paired.iter().map(|device| (device, true)));
+    every
+        .map(|(device, paired)| {
+            let listed =
+                tf("remote.device.listed", "Device {id}: {name}", &[("id", &device.id), ("name", &device.name)]);
+            let line = match (paired, device.role) {
+                (false, _) => listed,
+                (true, Role::Buttons) => format!("{listed} {}", t("remote.device.runs_the_show", "(runs the show)")),
+                (true, Role::Control) => format!("{listed} {}", t("remote.device.may_edit", "(may edit)")),
+            };
+            let json = serde_json::json!({
+                "id": device.id,
+                "name": device.name,
+                "first_seen": device.first_seen,
+                "last_seen": device.last_seen,
+                "ip": device.ip,
+                "role": device.role.word(),
+                "paired": paired,
+            });
+            (line, json)
+        })
+        .unzip()
+}
+
 impl crate::App {
     /// Refuses, while a remote page's command runs (or an AI assistant's, `mcp`), what would open
     /// a file or folder on the computer: called where each such command opens it, behind the
@@ -635,10 +762,11 @@ impl crate::App {
         Ok(())
     }
 
-    /// `remote [status] | on | off | port N | password | forget ID|all | disconnect N`: Remote
-    /// Control from the command line (never from a remote page: see `policy`). The password
-    /// comes on the standard input (`sp` reads it, unshown at a terminal), never as an argument
-    /// typed, and the log leaves it out.
+    /// `remote [status] | on | off | port N | password | forget ID|all | disconnect N | pair
+    /// [--editing] | pair off`: Remote Control from the command line (never from a remote page:
+    /// see `policy`). The password comes on the standard input (`sp` reads it, unshown at a
+    /// terminal), never as an argument typed, and the log leaves it out; so does a pairing's
+    /// code, said only in the reply to `pair`.
     pub(crate) fn ctl_remote(&mut self, args: &[String]) -> Result<Reply, String> {
         let word = args.get(1).map(|w| w.to_lowercase()).unwrap_or_default();
         let said = match word.as_str() {
@@ -690,7 +818,13 @@ impl crate::App {
                 self.remote.disconnect(id);
                 Some(format!("Disconnected page {id}."))
             }
-            _ => return Err("remote [status] | on | off | port N | password | forget ID|all | disconnect N".to_owned()),
+            // Its own reply: the code, and the fingerprint to pin.
+            "pair" => return self.remote.pair(&args[2..]),
+            _ => {
+                return Err("remote [status] | on | off | port N | password | forget ID|all | disconnect N | pair \
+                            [--editing] | pair off"
+                    .to_owned());
+            }
         };
         let pages: Vec<serde_json::Value> = self
             .remote
@@ -701,12 +835,8 @@ impl crate::App {
                 serde_json::json!({"id": page.id, "device": page.device, "name": page.name, "ip": page.ip.to_string(), "since": since})
             })
             .collect();
-        let devices: Vec<serde_json::Value> = self
-            .remote
-            .devices()
-            .iter()
-            .map(|d| serde_json::json!({"id": d.id, "name": d.name, "first_seen": d.first_seen, "last_seen": d.last_seen, "ip": d.ip}))
-            .collect();
+        let (device_lines, devices) = listed_devices(&self.remote.saved().unwrap_or_default());
+        let pairing = self.remote.pairing_left();
         let address = self.remote.address();
         let address_ip = self.remote.address_by_ip().filter(|ip| address.as_ref() != Some(ip));
         let mut lines = vec![match (&address, said) {
@@ -720,6 +850,9 @@ impl crate::App {
         if let Some(fingerprint) = self.remote.fingerprint().filter(|_| self.remote.is_on()) {
             lines.push(format!("Key fingerprint (SHA-256): {fingerprint}"));
         }
+        if let Some((role, left)) = pairing {
+            lines.push(pairing_line(role, left));
+        }
         if self.remote.password_short() {
             lines.push(format!(
                 "The password is shorter than {} characters: set a new one (echo \"$PASSWORD\" | sp remote password).",
@@ -730,6 +863,7 @@ impl crate::App {
             lines.push("No password is set: echo \"$PASSWORD\" | sp remote password".to_owned());
         }
         lines.push(format!("Pages connected: {}   Devices remembered: {}", pages.len(), devices.len()));
+        lines.extend(device_lines);
         Ok(Reply::with(
             lines.join("\n"),
             serde_json::json!({
@@ -742,6 +876,9 @@ impl crate::App {
                 "password_short": self.remote.password_short(),
                 "pages": pages,
                 "devices": devices,
+                "pairing": pairing.map(|(role, left)| {
+                    serde_json::json!({"role": role.word(), "seconds_left": whole_seconds(left)})
+                }),
             }),
         ))
     }
@@ -1099,5 +1236,262 @@ mod tests {
         assert!(clock.ms(later) >= clock.unix_ms + 1500);
         let earlier = clock.at - std::time::Duration::from_millis(250);
         assert_eq!(clock.ms(earlier), clock.unix_ms - 250);
+    }
+
+    use crate::i18n::{Language, english_of, with_language};
+
+    const PASSWORD: &str = "a password for this test";
+
+    /// Remote Control kept in a folder of the test's own, never the data folder, with a
+    /// password set, listening on this computer only and on a port the system gives: never the
+    /// usual 4316, which the owner's copy may use. Switched off and taken away when it ends.
+    struct Trial {
+        remote: Remote,
+        folder: PathBuf,
+    }
+
+    impl Trial {
+        fn new(name: &str) -> Trial {
+            let folder = std::env::temp_dir().join(format!("sp-remote-{name}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&folder);
+            let mut store = auth::Store::open(&folder);
+            store.set_password(auth::hash_password(PASSWORD).expect("hashed")).expect("kept");
+            store.saved.port = 0;
+            let mut remote = Remote::with_store(Some(Arc::new(Mutex::new(store))));
+            remote.bind = IpAddr::from([127, 0, 0, 1]);
+            Trial { remote, folder }
+        }
+
+        fn on(&mut self) {
+            self.remote.switch(true, unreachable_bridge).expect("switched on");
+        }
+
+        fn off(&mut self) {
+            self.remote.switch(false, unreachable_bridge).expect("switched off");
+        }
+
+        /// `sp remote pair` with these words after `pair`, in English.
+        fn pair(&self, words: &[&str]) -> Result<Reply, String> {
+            let words: Vec<String> = words.iter().map(|word| (*word).to_owned()).collect();
+            with_language(Language::English, || self.remote.pair(&words))
+        }
+
+        fn store(&self) -> std::sync::MutexGuard<'_, auth::Store> {
+            self.remote.store.as_ref().expect("a store").lock().expect("the store")
+        }
+
+        /// A program paired as a pairing opened in `role` lets one in, as the server does it;
+        /// its id.
+        fn paired(&self, name: &str, role: Role) -> String {
+            let mut store = self.store();
+            let now = Instant::now();
+            let mut pairing = auth::Pairing::open(role, store.wiped(), now).expect("opened");
+            let code = pairing.code().to_owned();
+            let auth::PairTry::Right(pass) = pairing.try_code(&code, now) else { panic!("the right code") };
+            store.remember_paired(name, pass, IpAddr::from([192, 168, 1, 30])).expect("kept").1
+        }
+    }
+
+    impl Drop for Trial {
+        fn drop(&mut self) {
+            let _ = self.remote.switch(false, unreachable_bridge);
+            if let Some(stopping) = self.remote.stopping.take() {
+                let _ = stopping.join();
+            }
+            let _ = std::fs::remove_dir_all(&self.folder);
+        }
+    }
+
+    /// What `sp remote pair` says, as the brief has it, for a code and a fingerprint.
+    fn opened_words(code: &str, role: &str, fingerprint: &str) -> String {
+        format!(
+            "Pairing is open for 2 minutes: type {code} into Companion or the Stream Deck plugin. {role} \
+             Key fingerprint (SHA-256): {fingerprint}"
+        )
+    }
+
+    #[test]
+    fn remote_pair_opens_a_code_and_says_the_role_and_fingerprint() {
+        // "2 minutes" is how long a code works.
+        assert_eq!(auth::PAIRING_LASTS, Duration::from_secs(120));
+        let mut trial = Trial::new("pair-opens");
+        trial.on();
+        let fingerprint = trial.remote.fingerprint().expect("a key fingerprint while on").to_owned();
+        assert_eq!(fingerprint.len(), 32 * 3 - 1, "{fingerprint}");
+
+        let opened = trial.pair(&[]).expect("a pairing opened");
+        let code = opened.data["code"].as_str().expect("the code").to_owned();
+        assert!(code.len() == 6 && code.chars().all(|c| c.is_ascii_digit()), "{code}");
+        assert_eq!(opened.text, opened_words(&code, "It runs the show only.", &fingerprint));
+        assert_eq!(
+            opened.data,
+            serde_json::json!({"code": code, "seconds_left": 120, "role": "buttons", "fingerprint": fingerprint})
+        );
+        assert_eq!(trial.remote.pairing_left().map(|(role, _)| role), Some(Role::Buttons));
+
+        // With editing allowed: Control, a code of its own, and the one before closed.
+        let editing = trial.pair(&["--editing"]).expect("a pairing opened");
+        let second = editing.data["code"].as_str().expect("the code").to_owned();
+        assert_eq!(editing.text, opened_words(&second, "It may also edit, as the phone remote does.", &fingerprint));
+        assert_eq!(editing.data["role"], "control");
+        assert_eq!(editing.data["seconds_left"], 120);
+        assert_eq!(trial.remote.pairing_left().map(|(role, _)| role), Some(Role::Control));
+        // The words are read as sp writes them: any case.
+        assert_eq!(trial.pair(&["--EDITING"]).expect("opened").data["role"], "control");
+
+        // Closed: its code lets nobody in.
+        let closed = trial.pair(&["off"]).expect("closed");
+        assert_eq!(closed.text, "Pairing is closed.");
+        assert_eq!(trial.remote.pairing_left(), None);
+        // Anything else is how to say it.
+        for words in [&["on"][..], &["--editing", "off"], &["off", "now"], &["--json"]] {
+            assert_eq!(trial.pair(words).expect_err("not a pair command"), "remote pair [--editing] | remote pair off");
+        }
+        assert_eq!(trial.remote.pairing_left(), None, "nothing opened by those");
+    }
+
+    #[test]
+    fn the_pairs_words_go_back_to_english_for_sp() {
+        let english =
+            with_language(Language::English, || pair_reply("012345", auth::PAIRING_LASTS, Role::Buttons, "3F:A2:9C"));
+        assert_eq!(english.text, opened_words("012345", "It runs the show only.", "3F:A2:9C"));
+        for language in [Language::Spanish, Language::Russian, Language::Ukrainian] {
+            for role in [Role::Buttons, Role::Control] {
+                let said = with_language(language, || pair_reply("012345", auth::PAIRING_LASTS, role, "3F:A2:9C"));
+                let english = with_language(Language::English, || {
+                    pair_reply("012345", auth::PAIRING_LASTS, role, "3F:A2:9C").text
+                });
+                assert_ne!(said.text, english, "{language:?} has its own words");
+                assert!(said.text.contains("012345") && said.text.contains("3F:A2:9C"), "{}", said.text);
+                // What `sp` writes is in English again, the code and the fingerprint whole.
+                assert_eq!(english_of(&said.text), english, "{language:?}");
+                assert_eq!(said.data["code"], "012345");
+            }
+            let refused =
+                with_language(language, || t("remote.pair.switch_on", "Switch Remote Control on first: sp remote on."));
+            assert!(refused.contains("sp remote on"), "{refused}");
+            assert_eq!(english_of(refused), "Switch Remote Control on first: sp remote on.");
+        }
+        // A minute and a bit left is said as two; a code's last seconds as one.
+        let later = with_language(Language::English, || {
+            pair_reply("012345", Duration::from_millis(60_500), Role::Buttons, "3F").data["seconds_left"].clone()
+        });
+        assert_eq!(later, 61);
+        let last =
+            with_language(Language::English, || pair_reply("012345", Duration::from_secs(5), Role::Buttons, "3F"));
+        assert!(last.text.starts_with("Pairing is open for 1 minute: type 012345 into"), "{}", last.text);
+    }
+
+    #[test]
+    fn remote_pair_is_refused_while_remote_control_is_off() {
+        let mut trial = Trial::new("pair-refused");
+        let words = "Switch Remote Control on first: sp remote on.";
+        assert_eq!(trial.pair(&[]).expect_err("off"), words);
+        assert_eq!(trial.pair(&["--editing"]).expect_err("off"), words);
+        // Switched on and off again, the same.
+        trial.on();
+        trial.off();
+        assert_eq!(trial.pair(&[]).expect_err("off"), words);
+        assert_eq!(trial.remote.pairing_left(), None);
+        // Closing while off says it is closed: none is open.
+        assert_eq!(trial.pair(&["off"]).expect("closed").text, "Pairing is closed.");
+    }
+
+    #[test]
+    fn switching_remote_control_off_closes_the_pairing() {
+        let mut trial = Trial::new("pair-off-on");
+        trial.on();
+        let shared = trial.remote.shared().cloned().expect("on");
+        shared.open_pairing(Role::Buttons).expect("opened");
+        assert!(trial.remote.pairing_left().is_some());
+        trial.off();
+        // Closed as it switches off, though the server's own thread may still hold it a moment.
+        assert_eq!(shared.pairing_left(), None, "the pairing outlived the switch");
+        assert_eq!(trial.remote.pairing_left(), None);
+        // And on again, none is open.
+        trial.on();
+        assert_eq!(trial.remote.pairing_left(), None);
+        // The same for a new port or a new certificate, which switch off and on.
+        trial.remote.shared().expect("on").open_pairing(Role::Control).expect("opened");
+        trial.remote.new_certificate(unreachable_bridge).expect("a new certificate");
+        assert!(trial.remote.is_on());
+        assert_eq!(trial.remote.pairing_left(), None, "a pairing whose fingerprint was said outlived a new key");
+    }
+
+    #[test]
+    fn remote_lists_each_devices_role() {
+        let device = |id: &str, name: &str, role: Role| auth::Device {
+            id: id.to_owned(),
+            name: name.to_owned(),
+            token: "ab".repeat(32),
+            first_seen: 1_795_000_000,
+            last_seen: 1_795_000_100,
+            ip: "192.168.1.20".to_owned(),
+            role,
+        };
+        let saved = auth::Saved {
+            devices: vec![device("page1", "Safari on an iPad", Role::Control)],
+            paired: vec![
+                device("deck1", "Companion on studio-pc", Role::Buttons),
+                device("deck2", "Stream Deck plugin on Windows", Role::Control),
+            ],
+            ..auth::Saved::default()
+        };
+        let (lines, json) = with_language(Language::English, || listed_devices(&saved));
+        // A page signed in with the password is Control too, but only a paired device says what
+        // it may do.
+        assert_eq!(
+            lines,
+            [
+                "Device page1: Safari on an iPad",
+                "Device deck1: Companion on studio-pc (runs the show)",
+                "Device deck2: Stream Deck plugin on Windows (may edit)",
+            ]
+        );
+        let said: Vec<(&str, &str, bool)> = json
+            .iter()
+            .map(|d| (d["id"].as_str().unwrap_or(""), d["role"].as_str().unwrap_or(""), d["paired"] == true))
+            .collect();
+        assert_eq!(said, [("page1", "control", false), ("deck1", "buttons", true), ("deck2", "control", true)]);
+        assert_eq!(json[1]["name"], "Companion on studio-pc");
+        assert_eq!(
+            (json[1]["first_seen"].as_u64(), json[1]["last_seen"].as_u64()),
+            (Some(1_795_000_000), Some(1_795_000_100))
+        );
+        assert_eq!(json[1]["ip"], "192.168.1.20");
+        // Never a token's hash.
+        assert!(!serde_json::Value::from(json.clone()).to_string().contains(&"ab".repeat(32)));
+        // In another language for the window, and in English again for sp.
+        let (spanish, _) = with_language(Language::Spanish, || listed_devices(&saved));
+        assert_ne!(spanish, lines);
+        let back: Vec<String> = spanish.iter().map(|line| english_of(line)).collect();
+        assert_eq!(back, lines);
+    }
+
+    #[test]
+    fn paired_devices_are_listed_and_forgotten_with_the_rest() {
+        let mut trial = Trial::new("pair-forget");
+        let page = {
+            let mut store = trial.store();
+            let hash = store.saved.password.clone().expect("a password");
+            store.remember("Safari on an iPad", IpAddr::from([192, 168, 1, 20]), &hash).expect("kept").1
+        };
+        let deck = trial.paired("Companion on studio-pc", Role::Buttons);
+        let listed: Vec<(String, Role)> = trial.remote.devices().into_iter().map(|d| (d.id, d.role)).collect();
+        assert_eq!(listed, [(page.clone(), Role::Control), (deck.clone(), Role::Buttons)]);
+        // Forget, by id, reaches a paired device, in the store and the file.
+        assert!(trial.remote.forget(&deck));
+        assert!(!trial.remote.forget(&deck), "forgotten already");
+        assert!(!trial.store().remembers(&deck));
+        assert_eq!(auth::Store::open(&trial.folder).saved.paired, []);
+        assert_eq!(trial.remote.devices().len(), 1);
+        // Forget All, the pages and the programs together, with Remote Control on too.
+        trial.paired("Stream Deck plugin on Windows", Role::Control);
+        trial.on();
+        assert_eq!(trial.remote.devices().len(), 2);
+        trial.remote.forget_all();
+        assert_eq!(trial.remote.devices(), []);
+        let again = auth::Store::open(&trial.folder).saved;
+        assert!(again.devices.is_empty() && again.paired.is_empty());
     }
 }
