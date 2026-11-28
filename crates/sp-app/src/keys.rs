@@ -291,7 +291,7 @@ pub fn frame(ctx: &egui::Context, state: &mut HomeState, voxlive: bool) -> Optio
     // media strip's, as the keys do; `sheet` opens the list of every key. Several may be given,
     // with commas between. For pictures of them.
     static TEST: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-    let test = TEST.get_or_init(|| std::env::var("SOFTPRESENTER_CAPTURE_KEYS").unwrap_or_default());
+    let test = TEST.get_or_init(|| crate::testing_aids::capture_var("SOFTPRESENTER_CAPTURE_KEYS").unwrap_or_default());
     for part in test.split(',') {
         match part {
             "tags" => state.key_tags_for_capture = true,

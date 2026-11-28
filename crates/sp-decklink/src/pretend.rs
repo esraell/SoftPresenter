@@ -14,7 +14,7 @@ use crate::{Device, Mode};
 /// True when the testing switch asks for pretend devices.
 pub fn active() -> bool {
     // Testing aid: list made-up DeckLink devices (see this module).
-    std::env::var_os("SOFTPRESENTER_PRETEND_DECKLINK").is_some_and(|value| !value.is_empty() && value != "0")
+    crate::testing_aid("SOFTPRESENTER_PRETEND_DECKLINK").is_some_and(|value| !value.is_empty() && value != "0")
 }
 
 /// The persistent ids pretend devices have: far from any real card's.
@@ -127,8 +127,7 @@ impl crate::play::Opener for PretendOpener {
         // Testing aid: SOFTPRESENTER_PRETEND_DECKLINK_STALL=<seconds> has each pretend card stop
         // giving frames back that long after it starts, as a card taken away does, so the
         // output's opening it again and the operator's warning can be seen.
-        card.sim().stall_after = std::env::var("SOFTPRESENTER_PRETEND_DECKLINK_STALL")
-            .ok()
+        card.sim().stall_after = crate::testing_aid("SOFTPRESENTER_PRETEND_DECKLINK_STALL")
             .and_then(|seconds| seconds.trim().parse::<f64>().ok())
             .filter(|seconds| *seconds > 0.0)
             .map(Duration::from_secs_f64);

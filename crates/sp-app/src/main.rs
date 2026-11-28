@@ -100,6 +100,7 @@ mod studio;
 mod surface_setup;
 mod sweep;
 mod system_language;
+mod testing_aids;
 mod theme_cli;
 mod theme_store;
 mod thumbs;
@@ -316,7 +317,7 @@ fn open_panel_window(
     // (points), to see its pages at the sizes the design was drawn at; SOFTPRESENTER_SCREENS_SIZE
     // does the same for the Screens window.
     let asked_size = |switch: &str| {
-        std::env::var(switch).ok().and_then(|asked| {
+        testing_aids::var(switch).and_then(|asked| {
             let (w, h) = asked.split_once('x')?;
             Some((w.trim().parse::<f64>().ok()?, h.trim().parse::<f64>().ok()?))
         })
@@ -1267,7 +1268,7 @@ fn imported_line(songs: usize, files: usize, ms: u128, refused: usize, here: usi
 fn file_drop_pointer(window: &Window, ctx: &egui::Context, listening: &file_drop::Listening) -> Option<egui::Pos2> {
     // Testing aid: SOFTPRESENTER_DROP_AT=X,Y puts the pointer there, in the window's points,
     // for files dragged over or dropped on the window.
-    if let Ok(at) = std::env::var("SOFTPRESENTER_DROP_AT") {
+    if let Some(at) = testing_aids::var("SOFTPRESENTER_DROP_AT") {
         let (x, y) = at.split_once(',')?;
         return Some(egui::pos2(x.trim().parse().ok()?, y.trim().parse().ok()?));
     }
@@ -1884,10 +1885,7 @@ fn key_waits_for_drawing(
 /// pressed quickly one after another act in turn. A letter is said as "a letter", never which.
 fn log_keys() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| {
-        std::env::var_os("SOFTPRESENTER_DATA").is_some()
-            && std::env::var("SOFTPRESENTER_LOG_KEYS").is_ok_and(|on| on == "1")
-    })
+    *ON.get_or_init(|| testing_aids::var("SOFTPRESENTER_LOG_KEYS").is_some_and(|on| on == "1"))
 }
 
 /// Testing aid: SOFTPRESENTER_SLOW_DRAWING=<ms> makes each drawing of the operator's window take
@@ -3049,8 +3047,7 @@ impl App {
         }
 
         // Testing aid: open the window at another size, such as 1100x700.
-        let (width, height) = std::env::var("SOFTPRESENTER_WINDOW_SIZE")
-            .ok()
+        let (width, height) = testing_aids::var("SOFTPRESENTER_WINDOW_SIZE")
             .and_then(|size| {
                 let (w, h) = size.split_once('x')?;
                 Some((w.parse::<f64>().ok()?, h.parse::<f64>().ok()?))
@@ -4355,7 +4352,7 @@ impl App {
             })
             .collect();
         // Testing aid: SOFTPRESENTER_NDI also sends under a name, which is no source to show.
-        own.extend(std::env::var("SOFTPRESENTER_NDI").ok());
+        own.extend(testing_aids::var("SOFTPRESENTER_NDI"));
         let (view, report) = self.ndi.sync(&wanted, choosing, &own, Instant::now());
         running.home_state.ndi = view;
         for source in &report.stopped_now {
@@ -4418,7 +4415,7 @@ impl App {
             && running.home_state.voxlive.look.is_none()
             && running.home_state.voxlive.request.is_none()
             && !self.voxlive.schema.is_empty()
-            && std::env::var("SOFTPRESENTER_CAPTURE_PREFERENCES").as_deref() == Ok("voxlive-look")
+            && testing_aids::capture_var("SOFTPRESENTER_CAPTURE_PREFERENCES").as_deref() == Some("voxlive-look")
             && let Some(first) = self.voxlive.screens.iter().find(|screen| !screen.url.is_empty())
             && !std::mem::replace(&mut running.capture_look_opened, true)
         {
@@ -7437,7 +7434,7 @@ impl App {
     /// cue). Nothing else is changed: no file is read or written for it.
     fn notices_testing_aid(&mut self) {
         static LAST_REFUSAL: std::sync::Mutex<Option<Instant>> = std::sync::Mutex::new(None);
-        let Ok(look) = std::env::var("SOFTPRESENTER_NOTICES") else { return };
+        let Some(look) = testing_aids::var("SOFTPRESENTER_NOTICES") else { return };
         let Some(frames) = self.running.as_ref().map(|r| r.frames) else { return };
         if look == "refuse" {
             let Ok(mut last) = LAST_REFUSAL.lock() else { return };
@@ -10044,7 +10041,7 @@ impl App {
         static STARTED: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
         static DONE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
         // Testing aid: SOFTPRESENTER_CLOSE_BUTTON_PLAY (see above).
-        let asked = std::env::var_os("SOFTPRESENTER_CLOSE_BUTTON_PLAY")?;
+        let asked = testing_aids::var_os("SOFTPRESENTER_CLOSE_BUTTON_PLAY")?;
         if DONE.load(std::sync::atomic::Ordering::Relaxed) {
             return None;
         }
@@ -10223,7 +10220,7 @@ impl App {
         // A capture never fills a display or sends over the network, whatever the list says.
         if quiet {
             // Testing aid: SOFTPRESENTER_PRETEND_NDI's sources send nothing anywhere.
-            let ndi_aid = std::env::var_os("SOFTPRESENTER_NDI").is_some() || sp_ndi::pretending();
+            let ndi_aid = testing_aids::set("SOFTPRESENTER_NDI") || sp_ndi::pretending();
             for place in &mut placed {
                 match place {
                     // Testing aid: SOFTPRESENTER_SCREENS_FILL=<display name> lets a quiet run's
@@ -10231,7 +10228,7 @@ impl App {
                     // display anyone looks at), through the same window code as a real run. The
                     // display goes by either of its names, as a saved screen's does.
                     Placed::Fullscreen(index)
-                        if std::env::var("SOFTPRESENTER_SCREENS_FILL").is_ok_and(|name| {
+                        if testing_aids::var("SOFTPRESENTER_SCREENS_FILL").is_some_and(|name| {
                             displays.iter().any(|d| d.index == *index && d.is_named(&name) && !d.main)
                         }) => {}
                     Placed::Fullscreen(_) => *place = Placed::Window,
@@ -10317,7 +10314,7 @@ impl App {
             })
             .collect();
         let steps = window_plan::plan(&list, &placed, &on_flags, &displays, &seen);
-        let above = !quiet || std::env::var_os("SOFTPRESENTER_SCREENS_ON_TOP").is_some();
+        let above = !quiet || testing_aids::set("SOFTPRESENTER_SCREENS_ON_TOP");
         let mut opened = false;
         for ((screen, place), step) in list.iter().zip(&placed).zip(&steps) {
             let existing = old.iter().position(|have| have.screen == screen.id);
@@ -10479,7 +10476,7 @@ impl App {
             } else {
                 attrs
             };
-            let attrs = if std::env::var_os("SOFTPRESENTER_SCREENS_ON_TOP").is_some() {
+            let attrs = if testing_aids::set("SOFTPRESENTER_SCREENS_ON_TOP") {
                 // Testing aid: SOFTPRESENTER_SCREENS_ON_TOP keeps the screens' windows above
                 // every other window, so a timing run on one display draws them for real (a
                 // window covered by the operator's is not drawn, and is paced differently). In a
@@ -10848,7 +10845,7 @@ impl App {
             matching: u32,
         }
         static AID: std::sync::Mutex<Option<Aid>> = std::sync::Mutex::new(None);
-        let Ok(asked) = std::env::var("SOFTPRESENTER_RESIZE_AID") else { return };
+        let Some(asked) = testing_aids::var("SOFTPRESENTER_RESIZE_AID") else { return };
         let Some((from, to)) =
             asked.split_once('x').and_then(|(a, b)| Some((a.parse::<f64>().ok()?, b.parse::<f64>().ok()?)))
         else {
@@ -11229,7 +11226,7 @@ impl App {
         // a second while the preview fades.
         let delay = delay.max(FRAME);
         // Testing aid: redraw continuously, to check that memory stays flat under load.
-        let delay = if std::env::var_os("SOFTPRESENTER_STRESS").is_some() { Duration::ZERO } else { delay };
+        let delay = if testing_aids::set("SOFTPRESENTER_STRESS") { Duration::ZERO } else { delay };
         repaints::wake_after(&mut running.next_repaint, delay, why);
 
         let target = UiTarget {
@@ -11253,7 +11250,9 @@ impl App {
         running.frames += 1;
         // Testing aid: SOFTPRESENTER_OPEN_DIALOG=add-media opens the media bin's Add window a few
         // frames in, as a click on Add does, to see that the app goes on while it is open.
-        if running.frames == 5 && std::env::var("SOFTPRESENTER_OPEN_DIALOG").is_ok_and(|which| which == "add-media") {
+        if running.frames == 5
+            && testing_aids::var("SOFTPRESENTER_OPEN_DIALOG").is_some_and(|which| which == "add-media")
+        {
             running.home_state.media_request = Some(home::MediaRequest::Choose);
         }
         if let Some(path) = &self.options.capture_home {
@@ -13259,7 +13258,7 @@ impl ApplicationHandler<AppEvent> for App {
                 // it in a quiet run too, and SOFTPRESENTER_SETUP=<step> (languages, songs,
                 // bibles, screens, ready; ready-asks and ready-reports with that fold open)
                 // opens it at that step.
-                if let Ok(step) = std::env::var("SOFTPRESENTER_SETUP") {
+                if let Some(step) = testing_aids::var("SOFTPRESENTER_SETUP") {
                     running.home_state.setup = Some(setup::Setup::opened_at(&step));
                 } else if !prefs.setup_done && !self.quiet() {
                     running.home_state.setup = Some(setup::Setup::new());
@@ -13380,7 +13379,7 @@ impl ApplicationHandler<AppEvent> for App {
                     first.go_to(screens::Output::Display(display.name));
                 }
                 // Testing aid: also send over NDI under this name, this run only.
-                if let Ok(name) = std::env::var("SOFTPRESENTER_NDI") {
+                if let Some(name) = testing_aids::var("SOFTPRESENTER_NDI") {
                     let screen = screens::Screen::new("NDI".to_owned(), screens::Output::Ndi(name));
                     running.home_state.screens.push(screen);
                     running.home_state.screen_selected = running.home_state.screens.len() - 1;
@@ -13438,10 +13437,10 @@ impl ApplicationHandler<AppEvent> for App {
                 }
                 // Testing aid: start with the first slide on screen, and the first media item
                 // behind it.
-                if std::env::var_os("SOFTPRESENTER_GO_LIVE").is_some() {
+                if testing_aids::set("SOFTPRESENTER_GO_LIVE") {
                     self.apply(vec![Command::GoTo(sp_engine::SlideRef { presentation: 0, slide: 0 })]);
                 }
-                if std::env::var_os("SOFTPRESENTER_GO_LIVE_MEDIA").is_some() {
+                if testing_aids::set("SOFTPRESENTER_GO_LIVE_MEDIA") {
                     self.apply(vec![Command::ShowMedia(0)]);
                 }
                 // Followed folders are read (a macro run at the start may play one's media).
@@ -13990,8 +13989,7 @@ impl ApplicationHandler<AppEvent> for App {
             // Testing aid: stop drawing the operator window after a few seconds, as macOS does
             // when it is minimised, to check that what runs by the clock goes on without it.
             WindowEvent::RedrawRequested
-                if std::env::var("SOFTPRESENTER_STOP_DRAWING_AFTER")
-                    .ok()
+                if testing_aids::var("SOFTPRESENTER_STOP_DRAWING_AFTER")
                     .and_then(|s| s.parse::<f32>().ok())
                     .is_some_and(|after| self.started.elapsed().as_secs_f32() >= after) => {}
             WindowEvent::RedrawRequested => {
@@ -14027,7 +14025,7 @@ impl ApplicationHandler<AppEvent> for App {
                 // pointer at that place in the window, in its points.
                 let frame = self.running.as_ref().map_or(0, |r| r.frames);
                 let testing =
-                    std::env::var_os("SOFTPRESENTER_DROP").or_else(|| std::env::var_os("SOFTPRESENTER_HOVER"));
+                    testing_aids::var_os("SOFTPRESENTER_DROP").or_else(|| testing_aids::var_os("SOFTPRESENTER_HOVER"));
                 if let Some(files) = testing.filter(|_| frame == 2)
                     && let Some(running) = self.running.as_mut()
                 {
@@ -14035,12 +14033,12 @@ impl ApplicationHandler<AppEvent> for App {
                     std::env::split_paths(&files).for_each(|path| running.home_state.file_drag.add(path));
                     running.home_window.request_redraw();
                 }
-                if let Some(files) = std::env::var_os("SOFTPRESENTER_DROP").filter(|_| frame == 12) {
+                if let Some(files) = testing_aids::var_os("SOFTPRESENTER_DROP").filter(|_| frame == 12) {
                     std::env::split_paths(&files).for_each(|path| self.file_dropped(path));
                 }
                 // Testing aid: choose menu bar items by their ids, one every few frames, the way
                 // a click on them reaches the app.
-                if let Ok(ids) = std::env::var("SOFTPRESENTER_MENU") {
+                if let Some(ids) = testing_aids::var("SOFTPRESENTER_MENU") {
                     let frame = self.running.as_ref().map_or(0, |r| r.frames);
                     if let Some(id) =
                         frame.checked_sub(6).filter(|n| n % 4 == 0).and_then(|n| ids.split(',').nth((n / 4) as usize))
@@ -14053,7 +14051,7 @@ impl ApplicationHandler<AppEvent> for App {
                 // props (with one made when there is none) or on the stage layouts, in any run,
                 // so a test copy can be watched while it sits there.
                 if frame == 8
-                    && let Ok(kind) = std::env::var("SOFTPRESENTER_EDIT")
+                    && let Some(kind) = testing_aids::var("SOFTPRESENTER_EDIT")
                     && let Some(running) = self.running.as_mut()
                 {
                     let state = &mut running.home_state;
@@ -14209,7 +14207,7 @@ impl ApplicationHandler<AppEvent> for App {
         if !self.terminate_asked && {
             static AFTER: std::sync::OnceLock<Option<f32>> = std::sync::OnceLock::new();
             *AFTER.get_or_init(|| {
-                std::env::var("SOFTPRESENTER_TERMINATE_AFTER").ok().and_then(|s| s.trim().parse::<f32>().ok())
+                testing_aids::var("SOFTPRESENTER_TERMINATE_AFTER").and_then(|s| s.trim().parse::<f32>().ok())
             })
         }
         .is_some_and(|after| self.started.elapsed().as_secs_f32() >= after)
@@ -14229,10 +14227,7 @@ impl ApplicationHandler<AppEvent> for App {
         #[cfg(windows)]
         let end_session_at = {
             static WHEN: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
-            let when = WHEN.get_or_init(|| {
-                let own_folder = std::env::var_os("SOFTPRESENTER_DATA").is_some_and(|folder| !folder.is_empty());
-                std::env::var_os("SOFTPRESENTER_END_SESSION_WHEN").filter(|_| own_folder).map(PathBuf::from)
-            });
+            let when = WHEN.get_or_init(|| testing_aids::var_os("SOFTPRESENTER_END_SESSION_WHEN").map(PathBuf::from));
             match when {
                 Some(file) if !self.end_session_asked => {
                     if file.exists()
@@ -14675,6 +14670,8 @@ fn main() -> ExitCode {
     // The system's player (on a Mac) gets as long to read a video's file as the screens wait
     // for a video's first picture; then FFmpeg is asked instead (see `sp_video::set_open_limit`).
     sp_video::set_open_limit(video_wait::limit());
+    // The testing switches set, and those this copy leaves alone (it isn't a test copy).
+    testing_aids::log_at_start();
     // Says in the log how the last run ended if it didn't quit, and notes this one until the app
     // has quit (any return from here on). A list of the displays, which may run beside the copy
     // running on this folder, leaves that copy's note alone.

@@ -705,11 +705,7 @@ struct Walk<'a> {
 /// each song an import of what it found reads, take that many milliseconds longer, so a picture
 /// can catch the card while it looks and while it brings songs in. Only in a test copy.
 pub fn slow() -> Duration {
-    if !test_copy() {
-        return Duration::ZERO;
-    }
-    std::env::var("SOFTPRESENTER_FIND_SONGS_SLOW")
-        .ok()
+    crate::testing_aids::var("SOFTPRESENTER_FIND_SONGS_SLOW")
         .and_then(|ms| ms.parse().ok())
         .map(Duration::from_millis)
         .unwrap_or_default()
@@ -1012,11 +1008,7 @@ fn marks(entry: &std::fs::DirEntry) -> Marks {
 fn cloud_words() -> &'static [String] {
     static WORDS: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
     WORDS.get_or_init(|| {
-        let words = if test_copy() {
-            std::env::var("SOFTPRESENTER_FIND_SONGS_CLOUD").unwrap_or_default()
-        } else {
-            String::new()
-        };
+        let words = crate::testing_aids::var("SOFTPRESENTER_FIND_SONGS_CLOUD").unwrap_or_default();
         words.split(',').map(str::trim).filter(|word| !word.is_empty()).map(str::to_owned).collect()
     })
 }
@@ -1024,10 +1016,7 @@ fn cloud_words() -> &'static [String] {
 /// Testing aid: SOFTPRESENTER_FIND_SONGS_FAIL=<n> makes a test copy's search thread panic once it
 /// has listed n sources, so a picture can show a search that went wrong. Only in a test copy.
 fn fail_after() -> Option<usize> {
-    if !test_copy() {
-        return None;
-    }
-    std::env::var("SOFTPRESENTER_FIND_SONGS_FAIL").ok()?.parse().ok()
+    crate::testing_aids::var("SOFTPRESENTER_FIND_SONGS_FAIL")?.parse().ok()
 }
 
 /// What the system says of an entry of a folder: on Windows, from the folder's own listing; on

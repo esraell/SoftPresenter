@@ -6074,11 +6074,13 @@ fn resting_foot(ui: &egui::Ui, width: f32) -> RestingFoot {
 
 /// Testing aid: SOFTPRESENTER_FIND_RETURN=WORDS types the words in the find box when the window
 /// first draws, and presses Return once something is listed and the Bibles have answered, as an
-/// operator would after `/`; for a quiet copy, which takes no keyboard, in any run (not only a
-/// capture run), so `sp` can be tried on what it opens.
+/// operator would after `/`; for a quiet copy, which takes no keyboard, in any test copy (not
+/// only a capture run), so `sp` can be tried on what it opens.
 fn find_return_words() -> Option<&'static str> {
     static WORDS: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
-    WORDS.get_or_init(|| std::env::var("SOFTPRESENTER_FIND_RETURN").ok().filter(|words| !words.is_empty())).as_deref()
+    WORDS
+        .get_or_init(|| crate::testing_aids::var("SOFTPRESENTER_FIND_RETURN").filter(|words| !words.is_empty()))
+        .as_deref()
 }
 
 /// Testing aid: SOFTPRESENTER_FIND_DRAG=WORDS@X,Y types the words in the find box and, once
@@ -6094,7 +6096,7 @@ pub fn find_drag_events(ctx: &egui::Context, state: &mut HomeState) -> Vec<egui:
         static ASKED: std::sync::OnceLock<Option<(String, egui::Pos2, bool)>> = std::sync::OnceLock::new();
         ASKED
             .get_or_init(|| {
-                let asked = std::env::var("SOFTPRESENTER_FIND_DRAG").ok()?;
+                let asked = crate::testing_aids::var("SOFTPRESENTER_FIND_DRAG")?;
                 let (words, place) = asked.rsplit_once('@')?;
                 let mut numbers = place.split(',');
                 let x = numbers.next()?.trim().parse().ok()?;
@@ -6159,7 +6161,7 @@ pub fn pointer_drag_events(ctx: &egui::Context) -> Vec<egui::Event> {
     fn asked() -> &'static Asked {
         static ASKED: std::sync::OnceLock<Asked> = std::sync::OnceLock::new();
         ASKED.get_or_init(|| {
-            let asked = std::env::var("SOFTPRESENTER_POINTER_DRAG").ok()?;
+            let asked = crate::testing_aids::var("SOFTPRESENTER_POINTER_DRAG")?;
             let (from, rest) = asked.split_once('@')?;
             if rest == "hover" {
                 let (x, y) = from.split_once(',')?;

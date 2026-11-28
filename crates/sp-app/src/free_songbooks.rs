@@ -326,8 +326,7 @@ pub fn base() -> String {
     // Testing aid: SOFTPRESENTER_SONGBOOK_URL=<address> fetches the free songbooks from there (a
     // local test server, where plain http is allowed) instead of the site that shares them; each
     // file must still have the size and checksum this version expects.
-    std::env::var("SOFTPRESENTER_SONGBOOK_URL")
-        .ok()
+    crate::testing_aids::var("SOFTPRESENTER_SONGBOOK_URL")
         .filter(|url| !url.is_empty())
         .unwrap_or_else(|| DOWNLOADS.to_owned())
 }

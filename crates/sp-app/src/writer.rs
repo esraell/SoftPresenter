@@ -189,11 +189,8 @@ impl Writer {
         // Testing aid: SOFTPRESENTER_SLOW_WRITES=<ms> makes each file take that much longer to
         // write, as on a computer whose disk or virus scanner is slow (Windows Defender looks at
         // every new file). Only for a copy with its own data folder.
-        let own_folder = std::env::var_os("SOFTPRESENTER_DATA").is_some_and(|folder| !folder.is_empty());
-        let slow = std::env::var("SOFTPRESENTER_SLOW_WRITES")
-            .ok()
+        let slow = crate::testing_aids::var("SOFTPRESENTER_SLOW_WRITES")
             .and_then(|ms| ms.trim().parse::<u64>().ok())
-            .filter(|_| own_folder)
             .map(|ms| Duration::from_millis(ms.min(60_000)));
         Writer::spawn(Box::new(wake), slow)
     }

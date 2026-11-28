@@ -87,7 +87,7 @@ pub fn live_tabs(ui: &mut egui::Ui, show: &sp_engine::Show, state: &mut HomeStat
     // Testing aid: scroll the open tab this far down, to take a picture of its foot in a window
     // too short to show all of it.
     static SCROLLED: std::sync::OnceLock<Option<f32>> = std::sync::OnceLock::new();
-    if let Some(down) = *SCROLLED.get_or_init(|| std::env::var("SOFTPRESENTER_TAB_SCROLL").ok()?.parse().ok()) {
+    if let Some(down) = *SCROLLED.get_or_init(|| crate::testing_aids::var("SOFTPRESENTER_TAB_SCROLL")?.parse().ok()) {
         area = area.vertical_scroll_offset(down);
     }
     let scrolled = area.show(ui, |ui| {
@@ -1593,7 +1593,7 @@ enum StepsAid {
 fn steps_aid() -> Option<StepsAid> {
     static ASKED: std::sync::OnceLock<Option<StepsAid>> = std::sync::OnceLock::new();
     *ASKED.get_or_init(|| {
-        let asked = std::env::var("SOFTPRESENTER_MACRO_STEPS").ok()?;
+        let asked = crate::testing_aids::var("SOFTPRESENTER_MACRO_STEPS")?;
         match asked.split_once('=') {
             None if asked == "open" => Some(StepsAid::Open),
             Some(("menu", step)) => Some(StepsAid::Menu(step.parse().ok()?)),

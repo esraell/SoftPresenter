@@ -61,7 +61,14 @@ careless test run puts a slide in front of whoever is using the computer.
 ## Testing switches
 
 The app reads these environment variables so that a test, or an agent, can drive it without a
-person:
+person. A switch that makes the app fail on purpose, acts by itself (drops files, chooses menu
+items, puts something on screen, quits), hides or makes up hardware, or points the app at a test
+server works only in a test copy: one with `SOFTPRESENTER_DATA` set. Left set on a church's
+computer, it does nothing there. The switches for a picture work in a test copy or a
+`--capture-home` run; the tester's own (`LOG_REPAINTS`, `FADE_CACHE`, `GPU_MEMORY`, `VIDEO_RGBA`,
+`VIDEO_COPY`, `DIALOG_OWNED`, the `TRACE_*`) work in any copy. Which is which is listed in
+`crates/sp-app/src/testing_aids.rs`, and the log says, as the app starts, every switch set and
+those it left alone (`[testing]`).
 
 | Switch | What it does |
 |---|---|
@@ -91,7 +98,7 @@ person:
 | `SOFTPRESENTER_SCREENS_ON_TOP=1` | Keep the screens' windows above all others, so a timing run on one display really draws them (in a quiet run too, where they still don't take the keyboard) |
 | `SOFTPRESENTER_CLOSE_BUTTON_IN_WINDOWS=1` | Screens shown in an ordinary window get the X that a screen filling a display shows when the pointer moves over it (`close_button.rs`), so it can be tried without filling a display |
 | `SOFTPRESENTER_CLOSE_BUTTON_PLAY=1` (or `move`) | Play the pointer over the first screen's window that has the X, through the same steps as real pointer events: moving across it for 1.2 s, resting on the X, then pressing it once, which switches that screen off (`move` only moves, and leaves the X to fade). With the switch above in a quiet run, where nobody can move the pointer there; the log says each step (`[screens]`) |
-| `SOFTPRESENTER_KEEP_AWAKE=1` (or `pretend`, `fail`) | A quiet run keeps the display awake the system's own way while a screen is on, as a person's copy does (`caffeinate -d -i` on a Mac, a power request on Windows, `systemd-inhibit` and `gnome-session-inhibit` on Linux), to see it in `pmset -g assertions`, `powercfg /requests`, `systemd-inhibit --list` or `gnome-session-inhibit --list`, and in `sp status`. Without it a quiet run decides the same way, from where a person's copy would place the screens, but asks nothing of the computer ("Display kept awake: yes (pretend: …)"). `fail` is refused every time, to see the `[power]` log line and the notice; `pretend` asks nothing in any test copy. Honoured only in a test copy (quiet, or with `SOFTPRESENTER_DATA`) |
+| `SOFTPRESENTER_KEEP_AWAKE=1` (or `pretend`, `fail`) | A quiet run keeps the display awake the system's own way while a screen is on, as a person's copy does (`caffeinate -d -i` on a Mac, a power request on Windows, `systemd-inhibit` and `gnome-session-inhibit` on Linux), to see it in `pmset -g assertions`, `powercfg /requests`, `systemd-inhibit --list` or `gnome-session-inhibit --list`, and in `sp status`. Without it a quiet run decides the same way, from where a person's copy would place the screens, but asks nothing of the computer ("Display kept awake: yes (pretend: …)"). `fail` is refused every time, to see the `[power]` log line and the notice; `pretend` asks nothing in any test copy. Honoured only in a test copy (with `SOFTPRESENTER_DATA`) |
 | `SOFTPRESENTER_RESIZE_AID=<from>x<to>` | Resize the operator's window in 40 steps, 50 ms apart, from that width (points) to the other and back, saying on stderr for each step the window's size, the size its surface was drawn at and how many frames were drawn at the new size, then quit |
 | `SOFTPRESENTER_TERMINATE_AFTER=<s>` | On a Mac, that many seconds after it started the app asks macOS to terminate it the way the Dock's Quit, a log-out, a restart and a shut-down do (never through the app's own Quit), to try what it does then: it must save and stop as its own Quit does |
 | `SOFTPRESENTER_END_SESSION_WHEN=<file>` | On Windows, with `SOFTPRESENTER_DATA` set, once that file exists the operator's window is sent, from a thread of its own, what Windows sends it at a log-off, a restart or a shut-down (may the session end, then that it is ending), to try what the app does then without logging off, at a moment the test chooses: it must save and stop before it answers, as its own Quit does. A file that says `closeapp` sends what the Restart Manager sends when an installer needs a file the app holds (`ENDSESSION_CLOSEAPP`) instead: the app must save everything and stay open |
@@ -154,8 +161,10 @@ all with:
 
     git grep -ohE 'SOFTPRESENTER_[A-Z_]+' crates | sort -u
 
-A new switch gets the same `// Testing aid:` comment, and a `Testing aid:` line in its commit
-message.
+A new switch gets the same `// Testing aid:` comment, a `Testing aid:` line in its commit
+message, and a place in one of `testing_aids.rs`'s lists (`testing_aids::every_switch_is_sorted`
+fails until it has one); one that works only in a test copy is read through
+`testing_aids::var` (in another crate, its own `testing_aid`).
 
 ## End-to-end tests
 

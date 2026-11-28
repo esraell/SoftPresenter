@@ -212,7 +212,7 @@ fn one_line(error: &str) -> String {
 /// the name asked for), as a GPU whose compiler won't take one of the painter's shaders does:
 /// to try what the app says and does then, on any computer.
 fn shader_fails_aid(device: &wgpu::Device) {
-    if std::env::var_os("SOFTPRESENTER_SHADER_FAILS").is_none() {
+    if crate::testing_aid("SOFTPRESENTER_SHADER_FAILS").is_none() {
         return;
     }
     let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {

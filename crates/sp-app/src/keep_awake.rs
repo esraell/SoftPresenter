@@ -118,15 +118,14 @@ impl KeepAwake {
 
     /// The way this run keeps the display awake: the system's own, or in a quiet run (a test or
     /// a capture) a pretend one that asks nothing of the computer. The testing aid is read once,
-    /// here, and only in a test copy (quiet, or with a data folder of its own).
+    /// here, and only in a test copy (one with a data folder of its own).
     pub fn for_this_run(quiet: bool) -> KeepAwake {
-        let test_copy = quiet || std::env::var_os("SOFTPRESENTER_DATA").is_some_and(|data| !data.is_empty());
         // Testing aid: SOFTPRESENTER_KEEP_AWAKE=1 (or `real`) has a quiet run keep the display
         // awake the system's own way, as a person's copy does, to see it in the system's lists
         // (`pmset -g assertions`, `powercfg /requests`, `systemd-inhibit --list`); `pretend`
         // asks nothing of the computer in any test copy; `fail` is refused every time, to see
         // the log's line and the notice. Honoured only in a test copy.
-        let asked = if test_copy { std::env::var("SOFTPRESENTER_KEEP_AWAKE").ok() } else { None };
+        let asked = crate::testing_aids::var("SOFTPRESENTER_KEEP_AWAKE");
         let hold: Box<dyn Hold> = match asked.as_deref().map(str::trim) {
             Some("1" | "real") => system(),
             Some("pretend") => Box::new(Pretend),

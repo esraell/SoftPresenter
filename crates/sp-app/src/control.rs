@@ -452,11 +452,8 @@ fn write_reply(stream: &UnixStream, mut reply: Reply) {
     // end before its reply to `menu Quit` is written. Only for a copy with its own data folder.
     static SLOW: std::sync::OnceLock<Option<Duration>> = std::sync::OnceLock::new();
     let slow = SLOW.get_or_init(|| {
-        let own_folder = std::env::var_os("SOFTPRESENTER_DATA").is_some_and(|folder| !folder.is_empty());
-        std::env::var("SOFTPRESENTER_SLOW_REPLIES")
-            .ok()
+        crate::testing_aids::var("SOFTPRESENTER_SLOW_REPLIES")
             .and_then(|ms| ms.trim().parse::<u64>().ok())
-            .filter(|_| own_folder)
             .map(|ms| Duration::from_millis(ms.min(10_000)))
     });
     if let Some(slow) = slow {

@@ -113,8 +113,8 @@ impl Places {
     /// the system keeps or the old script's real folder.
     pub fn for_app() -> Places {
         let data = crate::bible_store::data_dir().unwrap_or_else(std::env::temp_dir);
-        let test = std::env::var_os("SOFTPRESENTER_DATA").is_some_and(|folder| !folder.is_empty());
-        let stand_in = std::env::var("SOFTPRESENTER_CANVA_API").ok().filter(|base| test && is_stand_in(base));
+        let test = crate::testing_aids::test_copy();
+        let stand_in = crate::testing_aids::var("SOFTPRESENTER_CANVA_API").filter(|base| is_stand_in(base));
         let (api, authorize) = match &stand_in {
             Some(base) => {
                 let base = base.trim().trim_end_matches('/');
@@ -1865,7 +1865,8 @@ impl Client {
         // Testing aid: SOFTPRESENTER_CANVA_BROWSER=fetch, with a stand-in for Canva on this
         // computer, has the app follow the sign-in page itself, as a browser would, so a test copy
         // signs in without opening the computer's browser.
-        let fetch = places.stand_in && std::env::var("SOFTPRESENTER_CANVA_BROWSER").as_deref() == Ok("fetch");
+        let fetch =
+            places.stand_in && crate::testing_aids::var("SOFTPRESENTER_CANVA_BROWSER").as_deref() == Some("fetch");
         self.start(Phase::SigningIn, move |tx, cancel| {
             let signed = if fetch {
                 sign_in(&places, &id, &secret, follow_like_a_browser, &cancel)

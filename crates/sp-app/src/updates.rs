@@ -230,7 +230,7 @@ fn ask_github() -> Found {
     // Testing aid: SOFTPRESENTER_RELEASES_URL=http://127.0.0.1:<port>/<path> asks a server on this
     // computer for the list of releases instead of GitHub (any other address is ignored), to see
     // a newer version offered, or a broken answer, without a release being made.
-    let local = std::env::var("SOFTPRESENTER_RELEASES_URL").ok().filter(|address| on_this_computer(address));
+    let local = crate::testing_aids::var("SOFTPRESENTER_RELEASES_URL").filter(|address| on_this_computer(address));
     let address = local.as_deref().unwrap_or(RELEASES);
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .timeout_global(Some(WITHIN))
@@ -994,12 +994,7 @@ fn waits() -> bool {
 /// Restart do nothing.
 fn staged() -> Option<&'static (Status, bool)> {
     static STAGED: OnceLock<Option<(Status, bool)>> = OnceLock::new();
-    STAGED
-        .get_or_init(|| {
-            std::env::var_os("SOFTPRESENTER_DATA")?;
-            stage(&std::env::var("SOFTPRESENTER_UPDATES_SHOW").ok()?)
-        })
-        .as_ref()
+    STAGED.get_or_init(|| stage(&crate::testing_aids::var("SOFTPRESENTER_UPDATES_SHOW")?)).as_ref()
 }
 
 /// The row's state a testing aid's word names, and whether something is on screen in it.

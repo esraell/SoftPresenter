@@ -639,7 +639,9 @@ drawn from the slides, with outlined, shadowed words and a translation line over
 - `softpresenter --capture-home FILE.png` saves a picture of the window and quits;
   `SOFTPRESENTER_CAPTURE_AFTER=SECONDS` waits before taking it, and
   `SOFTPRESENTER_CAPTURE_OUTPUT=FILE.png` saves the first screen's picture.
-- Testing aids (environment variables) open a view or do something at start:
+- Testing aids (environment variables) open a view or do something at start. Those that act or
+  fail on purpose work only in a test copy (`SOFTPRESENTER_DATA` set), those for a picture in a
+  test copy or a `--capture-home` run (`testing_aids.rs` lists which):
   `SOFTPRESENTER_GO_LIVE=1` (a slide on screen), `_GO_LIVE_MEDIA=1` (the first media item),
   `_CAPTURE_EDITOR` (`=selected-typing`: the song in front, its words being typed in), `_CAPTURE_BIBLE` (with `_BIBLE_LOOKUP=REFERENCE`, and `_BIBLE_GO_LIVE=1` to put the verse picked on screen), `_CAPTURE_THEMES` (`=version` shows the theme's first
   version, `=add-version` opens the sheet that adds one), `_CAPTURE_SETTINGS`,
@@ -654,7 +656,7 @@ drawn from the slides, with outlined, shadowed words and a translation line over
   tool tab), `_TAB_SCROLL=POINTS` (scroll the open tab down, for a picture of its foot),
   `_LANGUAGE=ru|uk|en` (as if the computer were set to that language, for the Bible view's start),
   `_FIND_RETURN=WORDS` (types the words in the find box and presses Return once something is
-  listed, in any run, so `sp` can be tried on what it opens and picks), `_FIND_DRAG=WORDS@X,Y`
+  listed, in any test copy, so `sp` can be tried on what it opens and picks), `_FIND_DRAG=WORDS@X,Y`
   (types the words, then drags the first result to X,Y in the window's points and holds it
   there, for a picture of a drag; `WORDS@X,Y,drop` lets go there; for a capture run, as macOS
   doesn't draw a quiet copy's window kept behind the others), `_RENAME=WHAT` (starts

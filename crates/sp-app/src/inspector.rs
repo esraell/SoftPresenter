@@ -1251,7 +1251,9 @@ pub fn inspector(ui: &mut egui::Ui, state: &mut HomeState, theme: &Theme) -> boo
         // Testing aid: SOFTPRESENTER_INSPECTOR_SCROLL=<points> opens the inspector scrolled down
         // that far, to take a picture of rows below the fold.
         let mut body = egui::ScrollArea::vertical().id_salt("inspector body").auto_shrink([false, false]);
-        if let Some(down) = std::env::var("SOFTPRESENTER_INSPECTOR_SCROLL").ok().and_then(|v| v.parse::<f32>().ok()) {
+        if let Some(down) =
+            crate::testing_aids::var("SOFTPRESENTER_INSPECTOR_SCROLL").and_then(|v| v.parse::<f32>().ok())
+        {
             body = body.vertical_scroll_offset(down);
         }
         body.show(ui, |ui| {
@@ -2849,7 +2851,7 @@ fn text_look(
             .hint(t("quickhelp.inspector.font", "Choose the font. Type in its list to find one."));
         // Testing aid: SOFTPRESENTER_CAPTURE_FONT_MENU=1 opens the font list once, for a capture.
         static MENU_OPENED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-        if std::env::var_os("SOFTPRESENTER_CAPTURE_FONT_MENU").is_some()
+        if crate::testing_aids::capture_set("SOFTPRESENTER_CAPTURE_FONT_MENU")
             && !MENU_OPENED.swap(true, std::sync::atomic::Ordering::Relaxed)
         {
             egui::Popup::open_id(ui.ctx(), font_menu.response.id.with("popup"));

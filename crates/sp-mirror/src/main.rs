@@ -57,6 +57,15 @@ struct Arguments {
     port: u16,
 }
 
+/// A testing switch's value (`SOFTPRESENTER_…`), honoured only in a test copy: the app starts this
+/// program with its own environment, so a copy with a data folder of its own
+/// (`SOFTPRESENTER_DATA`). Left set on a church's computer, a switch never changes what the
+/// receiver says of itself there.
+fn testing_aid(name: &str) -> Option<String> {
+    let test_copy = std::env::var_os("SOFTPRESENTER_DATA").is_some_and(|data| !data.is_empty());
+    if test_copy { std::env::var(name).ok() } else { None }
+}
+
 fn arguments(mut words: impl Iterator<Item = String>) -> Result<Arguments, String> {
     let mut ffmpeg = None;
     let mut announce = false;
@@ -158,15 +167,14 @@ fn main() -> std::process::ExitCode {
     };
     // Testing aid: SOFTPRESENTER_MIRROR_MODEL stands in for the model the receiver says it is,
     // to find out with a real phone whether a name of our own is accepted.
-    let model = std::env::var("SOFTPRESENTER_MIRROR_MODEL")
-        .ok()
+    let model = testing_aid("SOFTPRESENTER_MIRROR_MODEL")
         .filter(|model| {
             !model.is_empty() && model.len() <= 32 && model.bytes().all(|b| b.is_ascii_alphanumeric() || b == b',')
         })
         .unwrap_or_else(|| discovery::MODEL.to_owned());
     // Testing aid: SOFTPRESENTER_MIRROR_H264_ONLY=1 leaves out the feature bit that lets a
     // sender choose HEVC, to tell a codec problem from a protocol one.
-    let features_2 = if std::env::var_os("SOFTPRESENTER_MIRROR_H264_ONLY").is_some_and(|value| value == "1") {
+    let features_2 = if testing_aid("SOFTPRESENTER_MIRROR_H264_ONLY").is_some_and(|value| value == "1") {
         discovery::FEATURES_2_H264_ONLY
     } else {
         discovery::FEATURES_2

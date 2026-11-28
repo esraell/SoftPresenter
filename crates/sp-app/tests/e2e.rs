@@ -754,6 +754,10 @@ fn a_window_whose_surface_set_up_is_lost_draws_nothing_wrong_and_follows_its_siz
     };
     let quitted = copy.quit();
     let log = &quitted.log;
+    // The switches set are named in the log as it starts, every one honoured in a test copy.
+    let switches = log.lines().find(|line| line.contains("[testing] Testing switches set: ")).unwrap_or_default();
+    assert!(switches.contains("SOFTPRESENTER_SURFACE_RACE"), "the log names the switch: {switches:?}");
+    assert!(!switches.contains("left alone"), "a test copy honours it: {switches:?}");
     let lost = log.matches("Testing aid: a set-up of the operator's window's surface was lost").count();
     assert_eq!(lost, 8, "the eight set-ups were lost, each tried again later{}", run.context());
     // "1440x806" after `before` in the first log line that has it.

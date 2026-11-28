@@ -23,8 +23,7 @@ pub const LARGEST: u64 = super::read::LIMITS.file;
 pub fn base_url() -> String {
     // Testing aid: SOFTPRESENTER_CATALOG_URL=<address> fetches the song packs from there (a
     // local test server) instead of the source's own address; `http` is allowed for it.
-    std::env::var("SOFTPRESENTER_CATALOG_URL")
-        .ok()
+    crate::testing_aids::var("SOFTPRESENTER_CATALOG_URL")
         .filter(|url| !url.is_empty())
         .unwrap_or_else(|| DOWNLOADS.to_owned())
 }

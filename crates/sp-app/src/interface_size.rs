@@ -209,7 +209,7 @@ impl Watch {
 /// it were that big (points), whatever room the display has, and saves its picture at that size
 /// (at the display's scale), to see the window at sizes this computer's display can't hold.
 pub fn capture_size() -> Option<Vec2> {
-    let asked = std::env::var("SOFTPRESENTER_CAPTURE_SIZE").ok()?;
+    let asked = crate::testing_aids::capture_var("SOFTPRESENTER_CAPTURE_SIZE")?;
     let (w, h) = asked.split_once('x')?;
     let (w, h) = (w.trim().parse::<f32>().ok()?, h.trim().parse::<f32>().ok()?);
     (w >= 1.0 && h >= 1.0).then(|| vec2(w, h))

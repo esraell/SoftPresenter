@@ -35,6 +35,14 @@ pub use ffmpeg::{SoundInfo, SoundProblem, SoundReader, decode_sound, sound_info,
 mod pace;
 pub use pace::{PaceMinute, fps_words, take_pace_totals};
 
+/// A testing switch's value (`SOFTPRESENTER_…`), honoured only in a test copy: one started with a
+/// data folder of its own (`SOFTPRESENTER_DATA`), so a switch left set on a church's computer
+/// never slows its videos there (sp-app's `testing_aids` lists them all).
+pub(crate) fn testing_aid(name: &str) -> Option<String> {
+    let test_copy = std::env::var_os("SOFTPRESENTER_DATA").is_some_and(|data| !data.is_empty());
+    if test_copy { std::env::var(name).ok() } else { None }
+}
+
 pub mod sound;
 
 #[cfg(target_os = "macos")]

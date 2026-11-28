@@ -62,11 +62,8 @@ const DEEPEST: usize = 12;
 pub fn start(quiet: bool, outside_songs: Vec<PathBuf>, told: impl FnOnce(String) + Send + 'static) {
     // Testing aid: SOFTPRESENTER_SWEEP=<days> tidies a quiet copy too, as if that many more days
     // had passed since each file changed. Only for a copy with its own data folder.
-    let own_folder = std::env::var_os("SOFTPRESENTER_DATA").is_some_and(|folder| !folder.is_empty());
-    let ahead = std::env::var("SOFTPRESENTER_SWEEP")
-        .ok()
+    let ahead = crate::testing_aids::var("SOFTPRESENTER_SWEEP")
         .and_then(|days| days.trim().parse::<u64>().ok())
-        .filter(|_| own_folder)
         .map(|days| DAY * u32::try_from(days.min(3650)).unwrap_or(0));
     if quiet && ahead.is_none() {
         return;

@@ -80,13 +80,10 @@ impl Card {
         // own, draws this card with the F rows as off a Mac (or without them, as on one), so
         // either system's page can be pictured on the other. The keys go on as this system's do.
         static ASKED: std::sync::OnceLock<Option<bool>> = std::sync::OnceLock::new();
-        let asked = ASKED.get_or_init(|| {
-            std::env::var_os("SOFTPRESENTER_DATA")?;
-            match std::env::var("SOFTPRESENTER_KEYS_F_ROWS").ok()?.as_str() {
-                "1" => Some(true),
-                "0" => Some(false),
-                _ => None,
-            }
+        let asked = ASKED.get_or_init(|| match crate::testing_aids::var("SOFTPRESENTER_KEYS_F_ROWS")?.as_str() {
+            "1" => Some(true),
+            "0" => Some(false),
+            _ => None,
         });
         asked.unwrap_or_else(crate::keys::f_keys)
     }

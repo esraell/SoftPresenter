@@ -7286,7 +7286,7 @@ fn media_playlist_picker(ui: &egui::Ui, show: &Show, state: &mut HomeState, left
     let place = picker.rect;
     // Testing aid: SOFTPRESENTER_CAPTURE_MEDIA_MENU=1 opens this menu once, for a capture.
     static MENU_OPENED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-    if std::env::var_os("SOFTPRESENTER_CAPTURE_MEDIA_MENU").is_some()
+    if crate::testing_aids::capture_set("SOFTPRESENTER_CAPTURE_MEDIA_MENU")
         && !MENU_OPENED.swap(true, std::sync::atomic::Ordering::Relaxed)
     {
         egui::Popup::open_id(ui.ctx(), egui::Popup::default_response_id(&picker));

@@ -144,7 +144,7 @@ pub fn announce(record: &Record<'_>, port: u16) -> Result<Announced, String> {
     // Bonjour (the `dns-sd` tool) instead of this program's responder, to find out with a real
     // phone which of the two it sees more reliably.
     #[cfg(target_os = "macos")]
-    if std::env::var_os("SOFTPRESENTER_MIRROR_ANNOUNCE").is_some_and(|way| way == "system") {
+    if crate::testing_aid("SOFTPRESENTER_MIRROR_ANNOUNCE").is_some_and(|way| way == "system") {
         return announce_with_the_system(record, port);
     }
     let daemon = mdns_sd::ServiceDaemon::new().map_err(|error| error.to_string())?;

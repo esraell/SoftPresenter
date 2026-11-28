@@ -210,7 +210,7 @@ pub(crate) fn set_up(
 pub(crate) fn race_aid_asked() -> u32 {
     static ASKED: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
     *ASKED.get_or_init(|| {
-        std::env::var("SOFTPRESENTER_SURFACE_RACE").ok().and_then(|n| n.trim().parse().ok()).unwrap_or(0)
+        crate::testing_aids::var("SOFTPRESENTER_SURFACE_RACE").and_then(|n| n.trim().parse().ok()).unwrap_or(0)
     })
 }
 

@@ -51,7 +51,7 @@ pub fn gate() -> Option<String> {
     // Testing aid: SOFTPRESENTER_TIMELYCHURCH_URL=<base address> offers Settings › Integrations
     // › TimelyChurch and `sp timelychurch`, with that address suggested for connecting (a test
     // stand-in on this computer may be plain http, as `mock` is).
-    let base = std::env::var("SOFTPRESENTER_TIMELYCHURCH_URL").ok()?;
+    let base = crate::testing_aids::var("SOFTPRESENTER_TIMELYCHURCH_URL")?;
     let base = base.trim().trim_end_matches('/');
     (!base.is_empty()).then(|| base.to_owned())
 }

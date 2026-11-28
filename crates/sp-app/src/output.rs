@@ -1419,7 +1419,7 @@ fn hold_next_texture_once() {
     static ASKED: std::sync::OnceLock<Option<(Duration, Instant)>> = std::sync::OnceLock::new();
     static HELD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     let asked = ASKED.get_or_init(|| {
-        let asked = std::env::var("SOFTPRESENTER_HOLD_WINDOW_PICTURE").ok()?;
+        let asked = crate::testing_aids::var("SOFTPRESENTER_HOLD_WINDOW_PICTURE")?;
         held_picture(&asked).map(|(hold, after)| (hold, Instant::now() + after))
     });
     if let Some((hold, at)) = asked
@@ -1729,7 +1729,7 @@ fn run(
         Err(e) => crate::applog::problem("output", &format!("The screens' painter couldn't be readied for video: {e}")),
     }
     // Testing aid: SOFTPRESENTER_OUTPUT_ROOM (see `output_room`).
-    if let Some(room) = std::env::var("SOFTPRESENTER_OUTPUT_ROOM").ok().as_deref().and_then(output_room) {
+    if let Some(room) = crate::testing_aids::var("SOFTPRESENTER_OUTPUT_ROOM").as_deref().and_then(output_room) {
         painter.keep_scratch_at(Some(room));
     }
     let mut output = Output {
@@ -1775,7 +1775,7 @@ fn run(
         ndi_lost: Lost::default(),
         ndi_lost_trouble: crate::applog::Lasting::default(),
         // Testing aid: SOFTPRESENTER_NDI_LOSE (see `PretendLost`).
-        pretend_lost: std::env::var("SOFTPRESENTER_NDI_LOSE").ok().as_deref().and_then(PretendLost::parse),
+        pretend_lost: crate::testing_aids::var("SOFTPRESENTER_NDI_LOSE").as_deref().and_then(PretendLost::parse),
         ndi_status,
         decklink: Vec::new(),
         decklink_status,
@@ -1802,7 +1802,8 @@ fn run(
         ndi_state: Shown::default(),
         preview_state: Shown::default(),
         round: Round::default(),
-        pretend_slow: std::env::var("SOFTPRESENTER_GPU_TOO_SLOW").ok().as_deref().and_then(PretendSlow::parse),
+        // Testing aid: SOFTPRESENTER_GPU_TOO_SLOW (see `PretendSlow`).
+        pretend_slow: crate::testing_aids::var("SOFTPRESENTER_GPU_TOO_SLOW").as_deref().and_then(PretendSlow::parse),
         fade_cache: fade_cache_wanted(),
         steady: Vec::new(),
         fade_drawn: None,
@@ -2477,7 +2478,7 @@ impl Output {
         };
         let configured = configure(&self.device, &surface, &config);
         // Testing aid: SOFTPRESENTER_SLOW_PRESENT (see `slow_present`).
-        let slow = std::env::var("SOFTPRESENTER_SLOW_PRESENT").ok().and_then(|asked| slow_present(&asked, &name));
+        let slow = crate::testing_aids::var("SOFTPRESENTER_SLOW_PRESENT").and_then(|asked| slow_present(&asked, &name));
         if let Some(slow) = slow {
             crate::applog::event(
                 "output",
@@ -3800,8 +3801,8 @@ impl Output {
     /// (SOFTPRESENTER_CAPTURE_OUTPUT_AFTER seconds, 3 if not given).
     fn capture(&mut self, frame: &Frame) {
         static STARTED: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
-        let Some(path) = std::env::var_os("SOFTPRESENTER_CAPTURE_OUTPUT") else { return };
-        let after = std::env::var("SOFTPRESENTER_CAPTURE_OUTPUT_AFTER").ok().and_then(|s| s.parse().ok());
+        let Some(path) = crate::testing_aids::capture_var("SOFTPRESENTER_CAPTURE_OUTPUT") else { return };
+        let after = crate::testing_aids::capture_var("SOFTPRESENTER_CAPTURE_OUTPUT_AFTER").and_then(|s| s.parse().ok());
         let started = *STARTED.get_or_init(Instant::now);
         // Taken once something is on screen.
         let showing = frame.slide.is_some() || frame.media.is_some() || self.announcement.is_some();
@@ -3815,7 +3816,7 @@ impl Output {
         // The first screen's picture, as its window shows it (its look, its identify marks).
         // Testing aid: SOFTPRESENTER_CAPTURE_OUTPUT_STAGE=1 takes the first stage screen's, with
         // its pictures of other screens as their windows hold them.
-        let stage = std::env::var_os("SOFTPRESENTER_CAPTURE_OUTPUT_STAGE").is_some();
+        let stage = crate::testing_aids::capture_set("SOFTPRESENTER_CAPTURE_OUTPUT_STAGE");
         let first = self.targets.iter().find(|target| !stage || self.is_stage(target.id));
         let id = first.map_or(Uuid::nil(), |target| target.id);
         let behind = self.windows_behind;
@@ -4942,7 +4943,7 @@ fn screen_theme(themes: &[(Uuid, Arc<Theme>)], screen: Uuid, slide_theme: &Arc<T
 static CAPTURE_DONE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 fn capture_wanted() -> bool {
-    std::env::var_os("SOFTPRESENTER_CAPTURE_OUTPUT").is_some()
+    crate::testing_aids::capture_set("SOFTPRESENTER_CAPTURE_OUTPUT")
         && !CAPTURE_DONE.load(std::sync::atomic::Ordering::Relaxed)
 }
 

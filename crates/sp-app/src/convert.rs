@@ -198,7 +198,7 @@ pub fn programs_for(path: &Path) -> &'static [Program] {
 pub fn program_for(path: &Path) -> Option<Program> {
     // Testing aid: SOFTPRESENTER_HIDE_PICTURE_APPS=1 behaves as on a computer where no app can
     // open a presentation to draw it (the greyed As Pictures card, and the sheet with neither).
-    if std::env::var_os("SOFTPRESENTER_HIDE_PICTURE_APPS").is_some() {
+    if crate::testing_aids::set("SOFTPRESENTER_HIDE_PICTURE_APPS") {
         return None;
     }
     programs_for(path).iter().copied().find(|program| program.installed())

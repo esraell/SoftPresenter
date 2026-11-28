@@ -310,7 +310,7 @@ fn places() -> Vec<PathBuf> {
     let name_v5 = if cfg!(target_os = "linux") { "libndi.so.5" } else { name };
     let mut places = Vec::new();
     // Testing aid: behave as on a computer without NDI.
-    if std::env::var_os("SOFTPRESENTER_HIDE_NDI").is_some() {
+    if crate::testing_aid("SOFTPRESENTER_HIDE_NDI").is_some() {
         return places;
     }
     if let Some(folder) = std::env::var_os("NDI_RUNTIME_DIR_V6") {
@@ -912,7 +912,7 @@ mod tests {
     fn the_apps_own_folder_is_looked_in_on_every_system() {
         // Only the first call counts, and no other test sets it.
         set_own_folder(PathBuf::from("/softpresenter-test/NDI"));
-        if std::env::var_os("SOFTPRESENTER_HIDE_NDI").is_none() {
+        if crate::testing_aid("SOFTPRESENTER_HIDE_NDI").is_none() {
             assert!(places().contains(&PathBuf::from("/softpresenter-test/NDI").join(RUNTIME_NAME)));
         }
     }

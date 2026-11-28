@@ -268,7 +268,8 @@ pub fn settings_card(ui: &mut egui::Ui, state: &mut HomeState) {
             }
             // Testing aid: SOFTPRESENTER_CAPTURE_PREFERENCES=reports-sent shows the card with See
             // what's sent opened.
-            let open = std::env::var("SOFTPRESENTER_CAPTURE_PREFERENCES").is_ok_and(|page| page == "reports-sent");
+            let open = crate::testing_aids::capture_var("SOFTPRESENTER_CAPTURE_PREFERENCES")
+                .is_some_and(|page| page == "reports-sent");
             see_whats_sent(ui, "settings anonymous reports", open);
         },
     );

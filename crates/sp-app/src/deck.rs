@@ -439,8 +439,9 @@ fn fill_pdf(path: &Path, files: &[(Uuid, String)], folder: &Path, each: &(dyn Fn
 /// draw, so a quit part way through a deck can be tried by hand with a short PDF.
 fn slow_down() {
     static SLOW: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
-    let wait =
-        SLOW.get_or_init(|| std::env::var("SOFTPRESENTER_SLOW_PAGES").ok().and_then(|ms| ms.parse().ok()).unwrap_or(0));
+    let wait = SLOW.get_or_init(|| {
+        crate::testing_aids::var("SOFTPRESENTER_SLOW_PAGES").and_then(|ms| ms.parse().ok()).unwrap_or(0)
+    });
     if *wait > 0 {
         std::thread::sleep(std::time::Duration::from_millis(*wait));
     }

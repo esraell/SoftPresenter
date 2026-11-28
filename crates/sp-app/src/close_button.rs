@@ -63,7 +63,7 @@ pub fn has_close_button(placed: &Placed, in_windows_too: bool) -> bool {
 pub fn in_windows_too() -> bool {
     static ASKED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     // Testing aid: SOFTPRESENTER_CLOSE_BUTTON_IN_WINDOWS (see above).
-    *ASKED.get_or_init(|| std::env::var_os("SOFTPRESENTER_CLOSE_BUTTON_IN_WINDOWS").is_some())
+    *ASKED.get_or_init(|| crate::testing_aids::set("SOFTPRESENTER_CLOSE_BUTTON_IN_WINDOWS"))
 }
 
 /// Where the X is in a window `w` pixels wide with `scale` pixels to the point: its square, in

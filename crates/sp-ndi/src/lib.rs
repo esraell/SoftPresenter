@@ -947,7 +947,7 @@ fn pretend_turn(turn: Instant, now: Instant, frame: Duration) -> (Duration, Inst
 /// How often a pretend source says how its pictures went, when the testing switch asks for
 /// pretend sources at all (see [`Pretend`]).
 fn pretend_minute() -> Option<Duration> {
-    let asked = std::env::var("SOFTPRESENTER_PRETEND_NDI").ok()?;
+    let asked = testing_aid("SOFTPRESENTER_PRETEND_NDI")?;
     pretend_minute_of(&asked)
 }
 
@@ -963,6 +963,14 @@ fn pretend_minute_of(asked: &str) -> Option<Duration> {
 
 /// True when the testing switch has every source send to a stand-in (see [`Pretend`]): a quiet
 /// run may then have its NDI screens, which send nothing anywhere.
+/// A testing switch's value (`SOFTPRESENTER_…`), honoured only in a test copy: one started with a
+/// data folder of its own (`SOFTPRESENTER_DATA`), so a switch left set on a church's computer
+/// never hides NDI or sends to a stand-in there (sp-app's `testing_aids` lists them all).
+pub(crate) fn testing_aid(name: &str) -> Option<String> {
+    let test_copy = std::env::var_os("SOFTPRESENTER_DATA").is_some_and(|data| !data.is_empty());
+    if test_copy { std::env::var(name).ok() } else { None }
+}
+
 pub fn pretending() -> bool {
     pretend_minute().is_some()
 }

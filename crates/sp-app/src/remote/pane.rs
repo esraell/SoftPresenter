@@ -101,7 +101,7 @@ fn remote_card(ui: &mut egui::Ui, view: &mut View) {
 /// Testing aid: `SOFTPRESENTER_CAPTURE_PREFERENCES=remote-more` opens the page with Port and
 /// certificate folded out.
 fn folded_open() -> bool {
-    std::env::var("SOFTPRESENTER_CAPTURE_PREFERENCES").is_ok_and(|page| page == "remote-more")
+    crate::testing_aids::capture_var("SOFTPRESENTER_CAPTURE_PREFERENCES").is_some_and(|page| page == "remote-more")
 }
 
 /// Open: the address in the fixed-width face with Copy; the address by figures as its line.

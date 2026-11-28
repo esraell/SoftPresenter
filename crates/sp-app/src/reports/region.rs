@@ -80,7 +80,7 @@ pub fn from_geo_name(name: &str) -> Option<String> {
 pub fn read() -> Option<String> {
     // Testing aid: SOFTPRESENTER_REGION=DE stands in for the computer's region (a country's
     // two-letter code), so a test copy starts as a computer there does.
-    if let Ok(stand_in) = std::env::var("SOFTPRESENTER_REGION")
+    if let Some(stand_in) = crate::testing_aids::var("SOFTPRESENTER_REGION")
         && !stand_in.trim().is_empty()
     {
         return country_code(&stand_in);

@@ -36,5 +36,14 @@ pub use scene::{
 };
 pub use see_through::{Solid, SolidPass, see_through_transition};
 pub use vello;
+
+/// A testing switch's value (`SOFTPRESENTER_…`), honoured only in a test copy: one started with a
+/// data folder of its own (`SOFTPRESENTER_DATA`). Left set on a church's computer, a switch that
+/// makes the app fail on purpose does nothing there. The app's own list of the switches, and
+/// which copies honour each, is `testing_aids` in sp-app.
+pub(crate) fn testing_aid(name: &str) -> Option<String> {
+    let test_copy = std::env::var_os("SOFTPRESENTER_DATA").is_some_and(|data| !data.is_empty());
+    if test_copy { std::env::var(name).ok() } else { None }
+}
 pub use vello::wgpu;
 pub use yuv::{PlanesWork, YuvColours, YuvMatrix, YuvPlanes};

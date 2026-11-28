@@ -140,8 +140,7 @@ pub fn give(
 /// picture a last slide and the window with it. It is read as a theme's file is, so what can't
 /// be read is the usual look's; nothing is saved unless the look is then changed in the window.
 pub fn asked_for_the_run() -> Option<EndLook> {
-    std::env::var_os("SOFTPRESENTER_DATA")?;
-    look_asked(&std::env::var("SOFTPRESENTER_END_LOOK").ok()?)
+    look_asked(&crate::testing_aids::var("SOFTPRESENTER_END_LOOK")?)
 }
 
 /// The look [`asked_for_the_run`] reads from `SOFTPRESENTER_END_LOOK`'s words.

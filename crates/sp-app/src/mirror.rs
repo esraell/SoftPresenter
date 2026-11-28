@@ -520,7 +520,7 @@ impl Mirror {
         // Testing aid: SOFTPRESENTER_MIRROR_PORT is the port a quiet run's helper listens on
         // (on this computer only), so a test's own sender knows where to connect; any free
         // port without it.
-        let port = std::env::var("SOFTPRESENTER_MIRROR_PORT").ok().and_then(|port| port.parse::<u16>().ok());
+        let port = crate::testing_aids::var("SOFTPRESENTER_MIRROR_PORT").and_then(|port| port.parse::<u16>().ok());
         let mut command = Command::new(&program);
         command
             .args(helper_arguments(&ffmpeg, self.quiet, port))

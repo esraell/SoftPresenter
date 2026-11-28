@@ -56,7 +56,9 @@ pub fn offered() -> bool {
     static OFFERED: OnceLock<bool> = OnceLock::new();
     // Testing aid: SOFTPRESENTER_CATALOG_OFFERED=1 offers the catalog's windows in a build that
     // isn't a development build, to try them.
-    *OFFERED.get_or_init(|| DEV_BUILD || std::env::var("SOFTPRESENTER_CATALOG_OFFERED").is_ok_and(|v| v == "1"))
+    *OFFERED.get_or_init(|| {
+        DEV_BUILD || crate::testing_aids::var("SOFTPRESENTER_CATALOG_OFFERED").is_some_and(|v| v == "1")
+    })
 }
 
 /// The catalog's name inside the data folder and in a song's mark.

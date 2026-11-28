@@ -34,7 +34,7 @@ const LARGEST_REPLY: u64 = 2 * 1024 * 1024;
 /// The API's address. Testing aid: `SOFTPRESENTER_VOXLIVE_API` points at a stand-in for it on
 /// this computer (plain http to 127.0.0.1 or localhost only, so a key can't be sent elsewhere).
 pub fn api_base() -> String {
-    if let Ok(base) = std::env::var("SOFTPRESENTER_VOXLIVE_API") {
+    if let Some(base) = crate::testing_aids::var("SOFTPRESENTER_VOXLIVE_API") {
         let base = base.trim().trim_end_matches('/');
         let on_this_computer = ["http://127.0.0.1:", "http://localhost:", "http://127.0.0.1/", "http://localhost/"]
             .iter()

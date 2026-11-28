@@ -1113,7 +1113,7 @@ struct Opening {
 /// that the window, `sp` and the screens never wait for a video to open. `<ms>@<words>` holds
 /// back only a file whose name holds the words, so one video can be slow while another plays.
 pub(crate) fn slow_open(path: &Path) -> Duration {
-    let Ok(said) = std::env::var("SOFTPRESENTER_VIDEO_OPEN_SLOW") else { return Duration::ZERO };
+    let Some(said) = crate::testing_aid("SOFTPRESENTER_VIDEO_OPEN_SLOW") else { return Duration::ZERO };
     slow_open_for(&said, path)
 }
 

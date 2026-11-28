@@ -37,8 +37,7 @@ pub fn limit() -> Duration {
     // Testing aid: SOFTPRESENTER_VIDEO_WAIT=<ms> makes the screens keep what they showed for at
     // most that many milliseconds while a new video's first picture is still to come, instead
     // of LIMIT, so a test sees what happens at the limit without waiting ten seconds.
-    std::env::var("SOFTPRESENTER_VIDEO_WAIT")
-        .ok()
+    crate::testing_aids::var("SOFTPRESENTER_VIDEO_WAIT")
         .and_then(|ms| ms.trim().parse::<u64>().ok())
         .map_or(LIMIT, Duration::from_millis)
 }
@@ -286,7 +285,7 @@ mod tests {
     #[test]
     fn the_limit_is_ten_seconds() {
         assert_eq!(LIMIT, Duration::from_secs(10));
-        if std::env::var_os("SOFTPRESENTER_VIDEO_WAIT").is_none() {
+        if !crate::testing_aids::set("SOFTPRESENTER_VIDEO_WAIT") {
             assert_eq!(limit(), LIMIT);
         }
     }

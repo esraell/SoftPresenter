@@ -286,7 +286,7 @@ pub fn settings_ui(ui: &mut egui::Ui, state: &mut HomeState, show: &Show) {
         // Testing aid: SOFTPRESENTER_CAPTURE_PREFERENCES=end-look opens Slides with the window
         // of the main theme's end mark open, to see it in a capture.
         static OPENED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-        if std::env::var("SOFTPRESENTER_CAPTURE_PREFERENCES").as_deref() == Ok("end-look")
+        if crate::testing_aids::capture_var("SOFTPRESENTER_CAPTURE_PREFERENCES").as_deref() == Some("end-look")
             && !OPENED.swap(true, std::sync::atomic::Ordering::Relaxed)
         {
             crate::end_look::open(state, state.theme_for_songs, crate::end_look::Door::Settings);
@@ -972,7 +972,7 @@ fn keys_page(ui: &mut egui::Ui, state: &mut HomeState) {
     let groups = fixed_groups();
     // Testing aid: SOFTPRESENTER_CAPTURE_PREFERENCES=keys-fixed opens Keys scrolled on to Always
     // the same, which is under the table of keys, to see it in a capture.
-    if std::env::var("SOFTPRESENTER_CAPTURE_PREFERENCES").as_deref() == Ok("keys-fixed") {
+    if crate::testing_aids::capture_var("SOFTPRESENTER_CAPTURE_PREFERENCES").as_deref() == Some("keys-fixed") {
         ui.scroll_to_cursor(Some(egui::Align::TOP));
     }
     // Every key opens the list of keys (`?`), in the operator's window.

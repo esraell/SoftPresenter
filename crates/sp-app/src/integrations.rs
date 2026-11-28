@@ -132,7 +132,8 @@ fn ndi_page(ui: &mut egui::Ui, mut ndi: Ndi<'_>) -> bool {
 /// `timelychurch-end`) opens that service's page scrolled to its end, to see its last cards in a
 /// capture.
 fn scrolled_to_end(ui: &mut egui::Ui) {
-    if std::env::var("SOFTPRESENTER_CAPTURE_PREFERENCES").is_ok_and(|page| page.ends_with("-end")) {
+    if crate::testing_aids::capture_var("SOFTPRESENTER_CAPTURE_PREFERENCES").is_some_and(|page| page.ends_with("-end"))
+    {
         ui.scroll_to_cursor(Some(egui::Align::BOTTOM));
     }
 }

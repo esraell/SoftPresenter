@@ -259,7 +259,8 @@ impl crate::App {
         // card bringing songs in, and done.
         if ended == Ended::Everywhere
             && !std::mem::replace(&mut self.finding.capture_imported, true)
-            && std::env::var("SOFTPRESENTER_CAPTURE_PREFERENCES").as_deref() == Ok("find-songs-import")
+            && crate::testing_aids::capture_var("SOFTPRESENTER_CAPTURE_PREFERENCES").as_deref()
+                == Some("find-songs-import")
             && let Err(problem) = self.start_import(chosen, None)
         {
             eprintln!("find-songs-import: {problem}");
@@ -366,7 +367,8 @@ impl crate::App {
             let mut ended = None;
             // Testing aid: SOFTPRESENTER_CAPTURE_PREFERENCES=find-songs-stop presses Stop once the
             // search has listed two sources, so a picture can show a search that was stopped.
-            let stop_now = std::env::var("SOFTPRESENTER_CAPTURE_PREFERENCES").as_deref() == Ok("find-songs-stop");
+            let stop_now = crate::testing_aids::capture_var("SOFTPRESENTER_CAPTURE_PREFERENCES").as_deref()
+                == Some("find-songs-stop");
             if let Some(running) = self.running.as_mut()
                 && !said.is_empty()
             {

@@ -21,7 +21,9 @@ const LARGEST: u64 = 16 * 1024 * 1024;
 /// The address Bible files are fetched from, if there is one yet. A testing aid can name
 /// another with `SOFTPRESENTER_BIBLE_URL`; the checksum is checked all the same.
 pub fn download_base() -> Option<String> {
-    std::env::var("SOFTPRESENTER_BIBLE_URL").ok().filter(|url| !url.is_empty()).or_else(|| DOWNLOADS.map(str::to_owned))
+    crate::testing_aids::var("SOFTPRESENTER_BIBLE_URL")
+        .filter(|url| !url.is_empty())
+        .or_else(|| DOWNLOADS.map(str::to_owned))
 }
 
 /// The folder installed Bibles are kept in.
