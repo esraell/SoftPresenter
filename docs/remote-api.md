@@ -113,8 +113,8 @@ network with DNS-SD over multicast DNS (Bonjour), so a program can list the comp
 someone typing its address.
 
 - **The service:** `_softpresenter._tcp.local.`. Its name is the computer's own name as the
-  address shows it (`church-mac`, for `https://church-mac.local:4316`), and nothing more: no
-  user's name, no church's.
+  address shows it (`church-mac`, for `https://church-mac.local:4316`). Nothing is added to the
+  computer's own name, which the computer already announces on the network.
 - **Its fields (TXT):** `v=1`, the version of these fields; `fp=`, the key's fingerprint, the
   same 32 bytes as [Pin the key first](#pin-the-key-first) compares, as 64 small hex figures
   without colons; and `ws=/api/ws`, the WebSocket's path. Nothing else, and nothing secret.
@@ -133,11 +133,13 @@ someone typing its address.
   so). Switching Remote Control off, or to this computer only, takes the record back at once,
   with a goodbye, so lists drop the computer. A new port, a new certificate or one made again
   when due starts the server again, and the record with it: the old one is taken back and the
-  new one gives the new port and key. If it can't be announced (no network, or the port for
-  announcing can't be opened), Remote Control stays on, and the log says so once.
-- **When the app ends** through its own Quit, the record is taken back too. Ended any other way
-  (the system ending it on a Mac, a crash), lists may keep the computer until the record runs
-  out, up to 75 minutes later.
+  new one gives the new port and key; lists may drop the computer for about a second meanwhile.
+  If it can't be announced (the port for announcing can't be opened, or the record is refused),
+  Remote Control stays on, and the log says so once.
+- **When the app quits,** through its own Quit or ended by the system (a log-out, a shut-down),
+  the record is taken back too, waiting half a second at most for that. After a crash, or the
+  program killed, lists may keep the computer until the record runs out, up to 75 minutes
+  later.
 - **On a Mac,** the app's bundle lists `_softpresenter._tcp` among the Bonjour services it uses,
   as macOS asks: it blocks a service the list leaves out.
 
