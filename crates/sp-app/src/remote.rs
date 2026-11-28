@@ -171,16 +171,23 @@ pub struct Remote {
     /// The server running was switched on to listen on this computer only, as chosen then: the
     /// address to open is `https://localhost:PORT`, and no other.
     here_only: bool,
+    /// The responder announcing Remote Control on the network, while it listens there, kept
+    /// across a restart ([`announce`]). Above `running`, so that dropped as the app ends, the
+    /// record is taken back before the server stops.
+    announcer: Option<Box<dyn announce::Responder>>,
     running: Option<server::Running>,
     /// The thread of a server switched off, while it lets its port go.
     stopping: Option<std::thread::JoinHandle<()>>,
     fingerprint: Option<String>,
     /// The computer's own name on its network (`church-mac.local`), as the certificate names it.
     local_name: Option<String>,
-    /// Remote Control announced on the network, while it listens there ([`announce`]).
-    announcer: Option<announce::Announcer>,
     /// That it couldn't be announced has been logged, and it hasn't been announced since.
     announce_failure_said: bool,
+    /// Testing aid (tests only): announcing goes to a stand-in that counts what it is asked and
+    /// sends nothing, as a person's copy named church-mac would announce, though this copy is
+    /// quiet and still listens on this computer only.
+    #[cfg(test)]
+    announcing_for_tests: Option<Arc<Mutex<announce::Asked>>>,
     /// What went wrong at the last switch, to show in Settings.
     pub problem: Option<String>,
     /// What a password being set came to, from its thread.
@@ -236,12 +243,14 @@ impl Remote {
             store,
             quiet: quiet(),
             here_only: false,
+            announcer: None,
             running: None,
             stopping: None,
             fingerprint: None,
             local_name: None,
-            announcer: None,
             announce_failure_said: false,
+            #[cfg(test)]
+            announcing_for_tests: None,
             problem: None,
             password_said: Arc::default(),
             hashing: false,
@@ -340,36 +349,67 @@ impl Remote {
     /// What Remote Control announces on the network as it runs now ([`announce::announcement`]):
     /// while on, the port the server listens on and the key it presents.
     fn announcement(&self) -> Result<Option<announce::Announcement>, &'static str> {
+        let (quiet, local_name) = (self.quiet, self.local_name.as_deref());
+        // A test announcing to a stand-in: as a person's copy named church-mac would.
+        #[cfg(test)]
+        let (quiet, local_name) =
+            if self.announcing_for_tests.is_some() { (false, Some("church-mac.local")) } else { (quiet, local_name) };
         announce::announcement(&announce::State {
             listening_on: self.running.as_ref().map(|running| running.local.port()),
-            quiet: self.quiet,
+            quiet,
             this_computer_only: self.here_only,
-            local_name: self.local_name.as_deref(),
+            local_name,
             fingerprint: self.fingerprint.as_deref(),
         })
     }
 
-    /// Announces Remote Control on the network as it runs now, once the server has started:
-    /// only while it listens there. Every restart (a new port, where it listens, a new
-    /// certificate, one made again when due) switches off, which takes back the record
-    /// announced before, and on, which comes here. Not being announced never stops Remote Control: it is logged,
-    /// once until it is announced again, and programs can still be given the address.
+    /// A responder to announce with, started now (a test's stand-in, in a test that asks for
+    /// one).
+    fn new_responder(&self) -> Result<Box<dyn announce::Responder>, &'static str> {
+        #[cfg(test)]
+        if let Some(asked) = &self.announcing_for_tests {
+            return Ok(Box::new(announce::Counted::start(asked)));
+        }
+        Ok(Box::new(announce::Daemon::start()?))
+    }
+
+    /// Announces Remote Control on the network as it runs now, once the server listens: on the
+    /// responder kept across a restart, or one started now. When nothing is to be announced
+    /// (this computer only, say), the responder stops. Not being announced never stops Remote
+    /// Control: it is logged, once until it is announced again, and programs can still be given
+    /// the address.
     fn announce_as_it_runs(&mut self) {
-        self.stop_announcing();
         let failed = match self.announcement() {
-            Ok(None) => return,
+            Ok(None) => {
+                self.stop_announcing_soon();
+                return;
+            }
             Ok(Some(wanted)) => {
-                match announce::Announcer::start(&wanted.instance, wanted.port, &wanted.fingerprint_hex) {
-                    Ok(announcer) => {
-                        self.announcer = Some(announcer);
-                        self.announce_failure_said = false;
-                        crate::applog::event("remote", "Announced on the network, for programs to list this computer.");
-                        return;
-                    }
+                let responder = match self.announcer.take() {
+                    Some(kept) => Ok(kept),
+                    None => self.new_responder(),
+                };
+                match responder {
+                    Ok(mut responder) => match responder.announce(&wanted) {
+                        Ok(()) => {
+                            self.announcer = Some(responder);
+                            self.announce_failure_said = false;
+                            // Asked: the responder sends it on its own thread.
+                            crate::applog::event("remote", "Asked to announce Remote Control on the network.");
+                            return;
+                        }
+                        Err(failed) => {
+                            responder.stop_soon();
+                            failed
+                        }
+                    },
                     Err(failed) => failed,
                 }
             }
-            Err(failed) => failed,
+            Err(failed) => {
+                self.stop_announcing_soon();
+                failed
+            }
         };
         if !self.announce_failure_said {
             self.announce_failure_said = true;
@@ -383,10 +423,21 @@ impl Remote {
         }
     }
 
-    /// Takes the record back at once, if Remote Control was announced.
-    fn stop_announcing(&mut self) {
-        if self.announcer.take().is_some() {
-            crate::applog::event("remote", "No longer announced on the network.");
+    /// Takes the record back now and stops the responder, without waiting for it: as Remote
+    /// Control is switched off, or has nothing to announce.
+    fn stop_announcing_soon(&mut self) {
+        if let Some(responder) = self.announcer.take() {
+            responder.stop_soon();
+            crate::applog::event("remote", "Asked to stop announcing Remote Control on the network.");
+        }
+    }
+
+    /// Takes the record back and stops the responder, waited for here (half a second at most):
+    /// as the app quits, when a thread of its own would race the program's end.
+    pub(crate) fn stop_announcing(&mut self) {
+        if let Some(responder) = self.announcer.take() {
+            responder.stop_now();
+            crate::applog::event("remote", "Asked to stop announcing Remote Control on the network.");
         }
     }
 
@@ -397,17 +448,7 @@ impl Remote {
             .clone()
             .ok_or(t("remote.no_folder.settings", "There is no data folder to keep Remote Control's settings in."))?;
         if !on {
-            // Not announced from this moment: the record is taken back before the server stops.
-            self.stop_announcing();
-            if let Some(running) = self.running.take() {
-                // A pairing open closes now, while the server's own thread lets its last
-                // requests go, and is never open after: the next switch on starts with none.
-                running.shared.close_pairing();
-                self.stopping = running.stop();
-                crate::applog::event("remote", "Switched off.");
-            }
-            self.here_only = false;
-            self.set_on(false);
+            self.off(false);
             return Ok(());
         }
         if self.running.is_some() {
@@ -470,6 +511,41 @@ impl Remote {
         Ok(())
     }
 
+    /// Switches off: every connection closes, and the record is taken back before the server
+    /// stops. Switched off to start again at once (`restarting`), the responder is kept for the
+    /// record that follows; otherwise it stops too.
+    fn off(&mut self, restarting: bool) {
+        if restarting {
+            // The restart step: the old record is taken back now, and the next is announced on
+            // this same responder once the server listens again (`announce_as_it_runs`).
+            if let Some(responder) = self.announcer.as_mut() {
+                responder.withdraw();
+            }
+        } else {
+            self.stop_announcing_soon();
+        }
+        if let Some(running) = self.running.take() {
+            // A pairing open closes now, while the server's own thread lets its last
+            // requests go, and is never open after: the next switch on starts with none.
+            running.shared.close_pairing();
+            self.stopping = running.stop();
+            crate::applog::event("remote", "Switched off.");
+        }
+        self.here_only = false;
+        self.set_on(false);
+    }
+
+    /// Switches off and on again at once, to listen anew: the responder is kept for the record
+    /// that follows, and stops when it doesn't come back on.
+    fn off_and_on(&mut self, bridge: impl FnOnce() -> Bridge) -> Result<(), String> {
+        self.off(true);
+        let on = self.switch(true, bridge);
+        if on.is_err() {
+            self.stop_announcing_soon();
+        }
+        on
+    }
+
     fn set_on(&mut self, on: bool) {
         if let Some(mut store) = self.store.as_ref().and_then(|store| store.lock().ok())
             && store.saved.on != on
@@ -508,8 +584,7 @@ impl Remote {
     /// says so with the reason: in the reply, which ends "Remote Control is off.", in the log,
     /// and in `problem`, as when it can't switch on as the app opens.
     fn restart(&mut self, bridge: impl FnOnce() -> Bridge) -> Result<(), String> {
-        self.switch(false, unreachable_bridge)?;
-        self.switch(true, bridge).map_err(|problem| {
+        self.off_and_on(bridge).map_err(|problem| {
             crate::applog::problem("remote", &format!("Could not switch Remote Control on again: {problem}"));
             self.problem = Some(problem.clone());
             format!("{problem}\n{}", t("remote.off", "Remote Control is off."))
@@ -715,8 +790,7 @@ impl Remote {
         if !folder.is_some_and(|folder| cert::needs_making(&folder, &cert::Names::now(cert::own_name()))) {
             return Ok(false);
         }
-        self.switch(false, unreachable_bridge)?;
-        self.switch(true, bridge)?;
+        self.off_and_on(bridge)?;
         Ok(true)
     }
 
@@ -733,8 +807,7 @@ impl Remote {
         self.fingerprint = Some(cert.fingerprint);
         crate::applog::event("remote", "Made a new certificate.");
         if self.running.is_some() {
-            self.switch(false, unreachable_bridge)?;
-            self.switch(true, bridge)?;
+            self.off_and_on(bridge)?;
         }
         Ok(())
     }
@@ -860,6 +933,7 @@ pub fn reply_for_page(mut reply: Reply) -> Reply {
 const CERT_CHECK_EVERY: std::time::Duration = std::time::Duration::from_secs(600);
 
 /// Switching off needs no bridge.
+#[cfg(test)]
 fn unreachable_bridge() -> Bridge {
     Bridge::new(|_| false)
 }
@@ -1519,6 +1593,15 @@ mod tests {
             trial
         }
 
+        /// The same, announcing to a stand-in that counts what it is asked and sends nothing, as
+        /// a person's copy named church-mac would announce; what it was asked, so far.
+        fn announcing(name: &str) -> (Trial, Arc<Mutex<announce::Asked>>) {
+            let mut trial = Trial::new(name);
+            let asked = Arc::new(Mutex::new(announce::Asked::default()));
+            trial.remote.announcing_for_tests = Some(asked.clone());
+            (trial, asked)
+        }
+
         fn on(&mut self) {
             self.remote.switch(true, unreachable_bridge).expect("switched on");
         }
@@ -2075,7 +2158,7 @@ mod tests {
     fn the_announcement_follows_remote_control_as_it_runs() {
         let mut trial = Trial::new("announce");
         // What a person's copy would announce, as this computer named church-mac, asked of the
-        // state alone: nothing is ever announced from a test (`Announcer::start` refuses).
+        // state alone: nothing is ever announced from a test (`Daemon::start` refuses).
         let wanted = |trial: &mut Trial| {
             trial.remote.local_name = Some("church-mac.local".to_owned());
             trial.remote.quiet = false;
@@ -2123,5 +2206,124 @@ mod tests {
         trial.off();
         assert_eq!(wanted(&mut trial), Ok(None));
         assert!(trial.remote.announcer.is_none());
+    }
+
+    /// What a test's stand-in responders were asked, so far.
+    fn asked(asked: &Arc<Mutex<announce::Asked>>) -> announce::Asked {
+        asked.lock().expect("the counts").clone()
+    }
+
+    /// The key Remote Control presents now, as the record carries it.
+    fn key_announced(trial: &Trial) -> String {
+        announce::fingerprint_hex(trial.remote.fingerprint().expect("on")).expect("a key")
+    }
+
+    #[test]
+    fn switching_on_for_the_network_announces_remote_control() {
+        let (mut trial, asked) = Trial::announcing("announce-on");
+        trial.on();
+        let said = self::asked(&asked);
+        assert_eq!(said.started, 1, "one responder started");
+        let announced = announce::Announcement {
+            instance: "church-mac".to_owned(),
+            port: trial.local().port(),
+            fingerprint_hex: key_announced(&trial),
+        };
+        assert_eq!(said.announced, [(1, announced)], "the port it listens on and the key it presents");
+        assert!(trial.remote.announcer.is_some());
+        // Switched on again while on: nothing more.
+        trial.on();
+        assert_eq!(self::asked(&asked).announced.len(), 1);
+    }
+
+    #[test]
+    fn switching_off_takes_the_announcement_back_and_so_does_quitting() {
+        // A responder of the test's own, given to Remote Control on, so this checks switching off
+        // alone, whatever switching on did.
+        let mut trial = Trial::new("announce-off");
+        let own = Arc::new(Mutex::new(announce::Asked::default()));
+        let responder = |asked: &Arc<Mutex<announce::Asked>>| {
+            let mut responder = announce::Counted::start(asked);
+            let record = announce::Announcement {
+                instance: "church-mac".to_owned(),
+                port: 4316,
+                fingerprint_hex: "ab".repeat(32),
+            };
+            announce::Responder::announce(&mut responder, &record).expect("announced");
+            Box::new(responder) as Box<dyn announce::Responder>
+        };
+        trial.on();
+        trial.remote.announcer = Some(responder(&own));
+        trial.off();
+        let said = asked(&own);
+        assert_eq!((said.withdrawn, said.stopped_soon, said.stopped_now), (1, 1, 0), "taken back, never waited for");
+        assert!(trial.remote.announcer.is_none());
+        // As the app quits: taken back and stopped, waited for.
+        let quitting = Arc::new(Mutex::new(announce::Asked::default()));
+        trial.on();
+        trial.remote.announcer = Some(responder(&quitting));
+        trial.remote.stop_announcing();
+        let said = asked(&quitting);
+        assert_eq!((said.withdrawn, said.stopped_soon, said.stopped_now), (1, 0, 1), "taken back, waited for");
+        assert!(trial.remote.announcer.is_none());
+    }
+
+    #[test]
+    fn this_computer_only_takes_the_announcement_back_and_the_network_announces_again() {
+        let (mut trial, asked) = Trial::announcing("announce-listen");
+        trial.on();
+        trial.listen(&["this-computer"]).expect("here");
+        let said = self::asked(&asked);
+        assert_eq!((said.started, said.announced.len()), (1, 1));
+        assert_eq!((said.withdrawn, said.stopped_soon), (1, 1), "taken back, and the responder stopped");
+        assert!(trial.remote.announcer.is_none(), "nothing is announced on this computer only");
+        trial.listen(&["network"]).expect("the network");
+        let said = self::asked(&asked);
+        assert_eq!(said.started, 2, "a responder started again");
+        assert_eq!(said.announced.last().map(|(on, record)| (*on, record.port)), Some((2, trial.local().port())));
+    }
+
+    #[test]
+    fn a_restart_announces_again_on_the_same_responder() {
+        let (mut trial, asked) = Trial::announcing("announce-restart");
+        trial.on();
+        // A new port: the old record taken back, the new one announced, on the one responder.
+        let port = free_port();
+        trial.remote.set_port(port, unreachable_bridge).expect("a new port");
+        let said = self::asked(&asked);
+        assert_eq!((said.started, said.withdrawn, said.stopped_soon, said.stopped_now), (1, 1, 0, 0));
+        assert_eq!(said.announced.len(), 2);
+        assert_eq!((said.announced[1].0, said.announced[1].1.port), (1, port));
+        // A new certificate: with the new key.
+        let before = said.announced[1].1.clone();
+        trial.remote.new_certificate(unreachable_bridge).expect("a new certificate");
+        let said = self::asked(&asked);
+        assert_eq!((said.started, said.withdrawn, said.announced.len()), (1, 2, 3));
+        let renewed = said.announced[2].clone();
+        assert_eq!(renewed.0, 1);
+        assert_ne!(renewed.1.fingerprint_hex, before.fingerprint_hex);
+        assert_eq!(renewed.1.fingerprint_hex, key_announced(&trial));
+        assert_eq!(renewed.1.port, port);
+        // Made again when due: the same key and port, announced again.
+        std::fs::remove_file(trial.folder.join("cert.json")).expect("the certificate's note");
+        trial.remote.cert_checked = None;
+        assert_eq!(trial.remote.renew_certificate_when_due(0, unreachable_bridge), Ok(true));
+        let said = self::asked(&asked);
+        assert_eq!((said.started, said.withdrawn, said.stopped_soon), (1, 3, 0));
+        assert_eq!(said.announced.last(), Some(&renewed));
+    }
+
+    #[test]
+    fn a_restart_that_fails_stops_the_announcement() {
+        let (mut trial, asked) = Trial::announcing("announce-fails");
+        trial.on();
+        let held = std::net::TcpListener::bind("127.0.0.1:0").expect("a port held");
+        let port = held.local_addr().expect("port").port();
+        trial.remote.set_port(port, unreachable_bridge).expect_err("the port is held");
+        assert!(!trial.remote.is_on());
+        let said = self::asked(&asked);
+        assert_eq!((said.withdrawn, said.stopped_soon), (1, 1), "nothing is announced while it is off");
+        assert!(trial.remote.announcer.is_none());
+        drop(held);
     }
 }

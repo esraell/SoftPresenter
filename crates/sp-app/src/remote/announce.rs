@@ -3,12 +3,16 @@
 //! computer instead of someone typing its address.
 //!
 //! What is announced is worked out by plain functions, so it can be checked without touching the
-//! network ([`announcement`], [`txt`]); only [`Announcer::start`] opens sockets, and it is asked
+//! network ([`announcement`], [`txt`]); only [`Daemon::start`] opens sockets, and it is asked
 //! to only while Remote Control is on and listens on the network: never on this computer only,
 //! never in a quiet test copy. The record carries nothing secret: its version, the key's
 //! fingerprint (public: every connection presents the key) and the WebSocket's path.
+//!
+//! The responder is kept across a restart of Remote Control (a new port, where it listens, a new
+//! certificate, one made again): the old record is taken back and the next announced on the
+//! same responder, so nothing waits for a responder to stop and another to start.
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 /// The kind of service a program looks for.
 pub const SERVICE: &str = "_softpresenter._tcp.local.";
@@ -18,8 +22,8 @@ const VERSION: &str = "1";
 const WS_PATH: &str = "/api/ws";
 /// The longest a DNS label can be, in bytes.
 const MAX_LABEL: usize = 63;
-/// How long taking the record back may hold up the thread that drops it, at most.
-const TAKE_BACK_WAIT: Duration = Duration::from_millis(500);
+/// How long a responder's stop is waited for, at most.
+const STOP_WAIT: Duration = Duration::from_millis(500);
 
 /// The record's fields: the version, the key's fingerprint and the WebSocket's path.
 pub fn txt(fingerprint_hex: &str) -> Vec<(&'static str, String)> {
@@ -104,48 +108,163 @@ fn service(instance: &str, port: u16, fingerprint_hex: &str) -> Result<mdns_sd::
         .map_err(|_| "the record was refused")
 }
 
-/// Remote Control announced on the network, until dropped: dropping it takes the record back
-/// (lists drop the computer at once) and stops the responder.
-pub struct Announcer {
-    daemon: mdns_sd::ServiceDaemon,
-    fullname: String,
+/// What announces the record: the multicast DNS responder ([`Daemon`]), or in a test a stand-in
+/// that only counts what it is asked (`Counted`).
+pub trait Responder: Send {
+    /// Announces the record, taking back first any other this responder announced.
+    fn announce(&mut self, record: &Announcement) -> Result<(), &'static str>;
+    /// Takes the record back, with a goodbye, if one is announced. Asked, never waited for.
+    fn withdraw(&mut self);
+    /// Stops for good, the record taken back first, and the caller never waits: the stop is
+    /// waited for on a thread of its own.
+    fn stop_soon(self: Box<Self>);
+    /// The same, waited for here, half a second at most: for the app's quit, which a thread of
+    /// its own would race.
+    fn stop_now(self: Box<Self>);
 }
 
-impl Announcer {
-    /// Announces Remote Control on the network: the computer's name, the port the server listens
-    /// on and the key's fingerprint. The only place that opens the responder's sockets. `Err`
-    /// says why it couldn't, in plain words, with none of the record's fields.
-    pub fn start(instance: &str, port: u16, fingerprint_hex: &str) -> Result<Announcer, &'static str> {
+/// The multicast DNS responder, from its start until it is stopped (or dropped, which stops it
+/// as [`Responder::stop_now`] does).
+pub struct Daemon {
+    /// `None` once it is stopping.
+    daemon: Option<mdns_sd::ServiceDaemon>,
+    /// The record announced now, by its full name.
+    announced: Option<String>,
+}
+
+impl Daemon {
+    /// Starts the responder, with nothing announced yet: the only place that opens its sockets.
+    /// `Err` says why it couldn't, in plain words.
+    pub fn start() -> Result<Daemon, &'static str> {
         // A test never announces: the computers the tests run on may be live.
         if cfg!(test) {
             panic!("a test would announce on the network");
         }
-        let service = service(instance, port, fingerprint_hex)?;
-        let fullname = service.get_fullname().to_owned();
         let daemon =
             mdns_sd::ServiceDaemon::new().map_err(|_| "the port for announcing, UDP 5353, could not be opened")?;
-        // Remote Control listens on IPv4 only (0.0.0.0): the record gives no IPv6 address, where
-        // nothing would answer. Asked before the record, so it is never announced with one.
-        let registered = daemon.disable_interface(mdns_sd::IfKind::IPv6).and_then(|()| daemon.register(service));
-        let announcer = Announcer { daemon, fullname };
-        // Refused: dropping it stops the responder just started.
-        registered.map(|()| announcer).map_err(|_| "the record was refused")
+        let started = Daemon { daemon: Some(daemon), announced: None };
+        // Remote Control listens on IPv4 only (0.0.0.0): no record gives an IPv6 address, where
+        // nothing would answer. Asked before any record, so none is announced with one. Refused,
+        // the responder just started stops as it is dropped.
+        if let Some(daemon) = &started.daemon {
+            daemon.disable_interface(mdns_sd::IfKind::IPv6).map_err(|_| "the responder could not be set up")?;
+        }
+        Ok(started)
     }
 }
 
-impl Drop for Announcer {
+impl Responder for Daemon {
+    fn announce(&mut self, record: &Announcement) -> Result<(), &'static str> {
+        let service = service(&record.instance, record.port, &record.fingerprint_hex)?;
+        let fullname = service.get_fullname().to_owned();
+        // A record of another name (the computer was renamed) never stays announced beside it.
+        if self.announced.as_ref().is_some_and(|announced| *announced != fullname) {
+            self.withdraw();
+        }
+        let daemon = self.daemon.as_ref().ok_or("the responder has stopped")?;
+        daemon.register(service).map_err(|_| "the record was refused")?;
+        self.announced = Some(fullname);
+        Ok(())
+    }
+
+    fn withdraw(&mut self) {
+        if let (Some(daemon), Some(fullname)) = (&self.daemon, self.announced.take()) {
+            let _ = daemon.unregister(&fullname);
+        }
+    }
+
+    fn stop_soon(mut self: Box<Self>) {
+        self.withdraw();
+        let Some(daemon) = self.daemon.take() else { return };
+        // The stop is asked here, at once (a message to the responder's thread, which never
+        // blocks), so it stops even if no thread can be started to wait for it.
+        if let Ok(stopped) = daemon.shutdown() {
+            let _ = std::thread::Builder::new().name("remote-announce".to_owned()).spawn(move || {
+                let _ = stopped.recv_timeout(STOP_WAIT);
+                drop(daemon);
+            });
+        }
+    }
+
+    fn stop_now(self: Box<Self>) {
+        drop(self);
+    }
+}
+
+impl Drop for Daemon {
     /// Takes the record back (a goodbye, so lists drop the computer now instead of when the
-    /// record runs out, up to 75 minutes later), then stops the responder; each waited for
-    /// briefly, so a restart's new record never goes out before the old one's goodbye.
+    /// record runs out, up to 75 minutes later), then stops the responder, waited for here: half
+    /// a second at most.
     fn drop(&mut self) {
-        let until = Instant::now() + TAKE_BACK_WAIT;
-        let left = || until.saturating_duration_since(Instant::now());
-        if let Ok(done) = self.daemon.unregister(&self.fullname) {
-            let _ = done.recv_timeout(left());
+        self.withdraw();
+        if let Some(daemon) = self.daemon.take()
+            && let Ok(stopped) = daemon.shutdown()
+        {
+            let _ = stopped.recv_timeout(STOP_WAIT);
         }
-        if let Ok(done) = self.daemon.shutdown() {
-            let _ = done.recv_timeout(left());
+    }
+}
+
+/// What a test's stand-in responders were asked, all together.
+#[cfg(test)]
+#[derive(Clone, Debug, Default)]
+pub struct Asked {
+    /// Responders started.
+    pub started: usize,
+    /// Each record announced, with the number of the responder it was announced on (1 for the
+    /// first started).
+    pub announced: Vec<(usize, Announcement)>,
+    /// Records taken back.
+    pub withdrawn: usize,
+    /// Responders stopped without waiting, and waited for.
+    pub stopped_soon: usize,
+    pub stopped_now: usize,
+}
+
+/// A test's stand-in for the responder: it sends nothing, and counts what it is asked.
+#[cfg(test)]
+pub struct Counted {
+    asked: std::sync::Arc<std::sync::Mutex<Asked>>,
+    number: usize,
+    announced: bool,
+}
+
+#[cfg(test)]
+impl Counted {
+    pub fn start(asked: &std::sync::Arc<std::sync::Mutex<Asked>>) -> Counted {
+        let mut counts = asked.lock().expect("the counts");
+        counts.started += 1;
+        Counted { asked: asked.clone(), number: counts.started, announced: false }
+    }
+
+    fn counts(&self) -> std::sync::MutexGuard<'_, Asked> {
+        self.asked.lock().expect("the counts")
+    }
+}
+
+#[cfg(test)]
+impl Responder for Counted {
+    fn announce(&mut self, record: &Announcement) -> Result<(), &'static str> {
+        let number = self.number;
+        self.counts().announced.push((number, record.clone()));
+        self.announced = true;
+        Ok(())
+    }
+
+    fn withdraw(&mut self) {
+        if std::mem::take(&mut self.announced) {
+            self.counts().withdrawn += 1;
         }
+    }
+
+    fn stop_soon(mut self: Box<Self>) {
+        self.withdraw();
+        self.counts().stopped_soon += 1;
+    }
+
+    fn stop_now(mut self: Box<Self>) {
+        self.withdraw();
+        self.counts().stopped_now += 1;
     }
 }
 

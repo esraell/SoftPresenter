@@ -13375,6 +13375,7 @@ impl App {
         self.canva.shut_down();
         self.remove_replaced_canva_videos();
         self.mirror.quit();
+        self.remote.stop_announcing();
         wait_for_videos_let_go();
         if let Ok(mut listening) = self._control.lock() {
             listening.take();
@@ -13475,6 +13476,8 @@ impl App {
         self.remove_replaced_canva_videos();
         // The program that receives AirPlay leaves with the app.
         self.mirror.quit();
+        // Remote Control's announcement is taken back (lists drop the computer at once).
+        self.remote.stop_announcing();
         // The last anonymous report is given two seconds from when the quit began, here in the
         // event loop too (most often they have passed, or it has gone, while the saves were made).
         if !reports::quit_done() {
