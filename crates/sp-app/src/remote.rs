@@ -526,6 +526,35 @@ impl Remote {
         self.shared()?.pairing_left()
     }
 
+    /// Makes the certificate again when it must be (it is running out, or the computer's own
+    /// name changed), switching off and on to listen with it: looked at every ten minutes while
+    /// Remote Control is on, and only while no page is connected (`pages`), which would have to
+    /// accept the new one in the middle of a service, and no pairing is open, which switching
+    /// off would close while its code may be being read out. A renewal keeps the key, so it
+    /// loses nothing by waiting: it is looked at again as soon as the pairing has ended (its
+    /// code used, run out or closed). True when it was made again.
+    pub(crate) fn renew_certificate_when_due(
+        &mut self,
+        pages: usize,
+        bridge: impl FnOnce() -> Bridge,
+    ) -> Result<bool, String> {
+        if !self.is_on()
+            || pages > 0
+            || self.pairing_left().is_some()
+            || self.cert_checked.is_some_and(|at| at.elapsed() < CERT_CHECK_EVERY)
+        {
+            return Ok(false);
+        }
+        self.cert_checked = Some(Instant::now());
+        let folder = self.store.as_ref().and_then(|store| store.lock().ok().map(|store| store.folder().to_owned()));
+        if !folder.is_some_and(|folder| cert::needs_making(&folder, &cert::Names::now(cert::own_name()))) {
+            return Ok(false);
+        }
+        self.switch(false, unreachable_bridge)?;
+        self.switch(true, bridge)?;
+        Ok(true)
+    }
+
     /// Makes a new certificate with a new key; with Remote Control on, it listens again with it
     /// (pages reconnect, and browsers warn again: the fingerprint is new).
     pub fn new_certificate(&mut self, bridge: impl FnOnce() -> Bridge) -> Result<(), String> {
@@ -668,6 +697,18 @@ const CERT_CHECK_EVERY: std::time::Duration = std::time::Duration::from_secs(600
 /// Switching off needs no bridge.
 fn unreachable_bridge() -> Bridge {
     Bridge::new(|_| false)
+}
+
+/// The server's way to the app through its event loop's waker: each request wakes the loop
+/// with it.
+fn bridge_through(waker: Option<winit::event_loop::EventLoopProxy<crate::AppEvent>>) -> Bridge {
+    let proxy = waker.map(Mutex::new);
+    Bridge::new(move |asked| {
+        proxy
+            .as_ref()
+            .and_then(|proxy| proxy.lock().ok())
+            .is_some_and(|proxy| proxy.send_event(crate::AppEvent::Remote(asked)).is_ok())
+    })
 }
 
 /// The words `sp remote pair` takes.
@@ -885,13 +926,7 @@ impl crate::App {
 
     /// The server's way to this app: each request wakes the event loop with it.
     pub(crate) fn remote_bridge(&self) -> Bridge {
-        let proxy = self.waker.clone().map(Mutex::new);
-        Bridge::new(move |asked| {
-            proxy
-                .as_ref()
-                .and_then(|proxy| proxy.lock().ok())
-                .is_some_and(|proxy| proxy.send_event(crate::AppEvent::Remote(asked)).is_ok())
-        })
+        bridge_through(self.waker.clone())
     }
 
     /// Switches Remote Control on or off, and says so in the log; with it on, the live preview
@@ -1098,22 +1133,14 @@ impl crate::App {
             self.remote.devices_checked = Some(Instant::now());
             self.remote.forget_unused_devices();
         }
-        // The certificate made again while nobody is connected, when it must be (a page
-        // connected would have to accept the new one in the middle of a service).
-        if self.remote.is_on()
-            && pages == 0
-            && self.remote.cert_checked.is_none_or(|at| at.elapsed() >= CERT_CHECK_EVERY)
-        {
-            self.remote.cert_checked = Some(Instant::now());
-            let folder = self.remote.store.as_ref().and_then(|s| s.lock().ok().map(|s| s.folder().to_owned()));
-            if let Some(folder) = folder
-                && cert::needs_making(&folder, &cert::Names::now(cert::own_name()))
-            {
-                let bridge = self.remote_bridge();
-                let off = self.remote.switch(false, unreachable_bridge);
-                if let Err(problem) = off.and_then(|()| self.remote.switch(true, move || bridge)) {
-                    crate::applog::problem("remote", &format!("Could not make a new certificate: {problem}"));
-                }
+        // The certificate made again when it must be, while nobody is connected and no pairing
+        // is open.
+        let waker = &self.waker;
+        match self.remote.renew_certificate_when_due(pages, || bridge_through(waker.clone())) {
+            Ok(false) => {}
+            Ok(true) => self.remote_preview_source(),
+            Err(problem) => {
+                crate::applog::problem("remote", &format!("Could not make a new certificate: {problem}"));
                 self.remote_preview_source();
             }
         }
@@ -1416,6 +1443,42 @@ mod tests {
         trial.remote.new_certificate(unreachable_bridge).expect("a new certificate");
         assert!(trial.remote.is_on());
         assert_eq!(trial.remote.pairing_left(), None, "a pairing whose fingerprint was said outlived a new key");
+    }
+
+    #[test]
+    fn a_certificate_due_to_be_made_again_waits_while_a_pairing_is_open() {
+        let mut trial = Trial::new("renew-waits");
+        trial.on();
+        let fingerprint = trial.remote.fingerprint().expect("on").to_owned();
+        let before = trial.remote.shared().cloned().expect("on");
+        // Due: the note of the names it was made for is gone, as when the computer's own name
+        // changes.
+        std::fs::remove_file(trial.folder.join("cert.json")).expect("the certificate's note");
+        let names = || cert::Names::now(cert::own_name());
+        assert!(cert::needs_making(&trial.folder, &names()));
+        let renew = |trial: &mut Trial| trial.remote.renew_certificate_when_due(0, unreachable_bridge);
+        let same_server = |trial: &Trial| trial.remote.shared().is_some_and(|now| Arc::ptr_eq(now, &before));
+
+        // A pairing open, its code perhaps being read out: no switching off and on.
+        trial.pair(&[]).expect("a pairing opened");
+        trial.remote.cert_checked = None;
+        assert_eq!(renew(&mut trial), Ok(false));
+        assert!(same_server(&trial), "it switched off and on with a pairing open");
+        assert_eq!(trial.remote.pairing_left().map(|(role, _)| role), Some(Role::Buttons), "the pairing closed");
+        // A page connected holds it back too.
+        trial.pair(&["off"]).expect("closed");
+        assert_eq!(trial.remote.renew_certificate_when_due(1, unreachable_bridge), Ok(false));
+        assert!(same_server(&trial));
+
+        // Once the pairing has ended, as soon as it is looked at again: made again, with the key
+        // kept.
+        assert_eq!(renew(&mut trial), Ok(true));
+        assert!(trial.remote.is_on() && !same_server(&trial), "listening again with the new one");
+        assert!(!cert::needs_making(&trial.folder, &names()));
+        assert_eq!(trial.remote.fingerprint(), Some(fingerprint.as_str()), "the same key");
+        // And looked at again only ten minutes later.
+        std::fs::remove_file(trial.folder.join("cert.json")).expect("the certificate's note");
+        assert_eq!(renew(&mut trial), Ok(false));
     }
 
     #[test]

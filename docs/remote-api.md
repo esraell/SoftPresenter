@@ -45,8 +45,8 @@ touch it, and neither does being offline when it is looked at. (Opened by its ad
 figures, the connection works, as the `Host` check accepts the address it came in on, but the
 browser warns that the certificate is for another name.) It is made again a month before it
 runs out and when the computer's own name changes (looked at when Remote Control is switched on,
-and every ten minutes while no page is connected), and **with the same private key each
-time**. Nobody else vouches for it, so **the browser warns the first time**.
+and every ten minutes while no page is connected and no pairing is open), and **with the same
+private key each time**. Nobody else vouches for it, so **the browser warns the first time**.
 
 What the operator verifies is the **key's fingerprint**: the SHA-256 of the key's public half
 (its DER `SubjectPublicKeyInfo`), shown in Settings › Phone remote and by `sp remote`, 32
