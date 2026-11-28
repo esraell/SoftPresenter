@@ -221,7 +221,7 @@
 **Interfaces:**
 - **Consumes:** Task 3's `open_pairing`, `close_pairing`, `pairing_left`.
 - **Produces:** the commands, all closed to pages already (the `remote` word is closed in `policy.rs`):
-  - **`remote pair`:** says `"Pairing is open for 2 minutes: type 123456 into Companion or the Stream Deck plugin. It runs the show only. Key fingerprint (SHA-256): 3F:A2:…"`.
+  - **`remote pair`:** says `"Pairing is open for 2 minutes: type 123456 into the program being paired. It runs the show only. Key fingerprint (SHA-256): 3F:A2:…"`.
   - **`remote pair --editing`:** the same, with `"It may also edit, as the phone remote does."`.
   - **`remote pair off`:** `"Pairing is closed."`.
   - **`--json`:** `{"code", "seconds_left", "role", "fingerprint"}`.
