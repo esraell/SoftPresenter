@@ -1962,7 +1962,9 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   then fills it at once), or goes over NDI. **5 Ready:** what is set, a line each with Change
   (Languages, Songs, Bibles, Screens; no screen chosen is said in amber, with Choose; a free
   songbook that didn't download is said in amber, with Try Again, which asks again only for the
-  songbooks chosen with the Songs step's key, or Change when none of those is missing), anonymous
+  songbooks chosen with the Songs step's key, or Change when none of those is missing; songs found
+  on this computer that didn't all come in are said there too, in amber, after how many did and
+  in the notices' words, with Change), anonymous
   reports as the last line, and two folds, one open at a time: What macOS will ask (the local
   network, the Documents folder and the app that draws a presentation as pictures) or What
   Windows will ask (the firewall, the first time a screen is sent over NDI or Remote Control is

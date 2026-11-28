@@ -1419,18 +1419,36 @@ pub fn brought_words(brought: &Brought) -> [String; 3] {
             &[],
         )
     });
-    let failed = brought.failed.then(|| {
-        t(
-            "settings.find.import_failed",
-            "Something went wrong, so it stopped before every song had come in (the log says what).",
-        )
-        .to_owned()
-    });
+    let failed = brought.failed.then(|| import_failed_words().to_owned());
     let left: String = [left, twice, failed].into_iter().flatten().map(|words| format!(" {words}")).collect();
     match sentence.find(&came) {
         Some(at) => [sentence[..at].to_owned(), came.clone(), format!("{}{left}", &sentence[at + came.len()..])],
         None => [format!("{sentence}{left}"), String::new(), String::new()],
     }
+}
+
+/// What is said of an import that stopped part way: something went wrong on its reading thread.
+pub fn import_failed_words() -> &'static str {
+    t(
+        "settings.find.import_failed",
+        "Something went wrong, so it stopped before every song had come in (the log says what).",
+    )
+}
+
+/// What the notice says of the songs and files an import couldn't read (or read with a caution):
+/// the first three, as they were said, and how many more the log names. `None` when there were
+/// none.
+pub fn problems_words(problems: &[String]) -> Option<String> {
+    const NAMED: usize = 3;
+    if problems.is_empty() {
+        return None;
+    }
+    let more = problems.len().saturating_sub(NAMED);
+    let mut named: Vec<String> = problems.iter().take(NAMED).cloned().collect();
+    if more > 0 {
+        named.push(tf("notices.bundle.more_in_log", " and {n} more (see the log)", &[("n", &count(more as u64))]));
+    }
+    Some(named.join(" "))
 }
 
 /// How far the card has got.
@@ -1493,6 +1511,9 @@ pub struct Card {
     pub bringing: usize,
     pub progress: f32,
     pub brought: Option<Brought>,
+    /// What went wrong bringing songs in, as the notices said it, until the next search or
+    /// import: the setup's Ready says it, a first start's backdrop hiding the notices.
+    pub problem: Option<String>,
     /// What was clicked, for the app.
     pub asks: Vec<Ask>,
     /// The rows' heights, so only those in view are laid out (see `find_card`).
@@ -1511,6 +1532,19 @@ pub struct RowHeights {
 }
 
 impl Card {
+    /// Bringing songs in couldn't start: why, as the notice says it.
+    pub fn import_refused(&mut self, why: &str) {
+        self.problem = Some(why.to_owned());
+    }
+
+    /// Bringing songs in has ended: whether it stopped part way (`failed`) and what the notice
+    /// said it couldn't read (`trouble`, from [`problems_words`]). What went wrong is kept, or
+    /// nothing when nothing did.
+    pub fn import_ended(&mut self, failed: bool, trouble: Option<&str>) {
+        let said: Vec<&str> = [failed.then(import_failed_words), trouble].into_iter().flatten().collect();
+        self.problem = (!said.is_empty()).then(|| said.join(" "));
+    }
+
     /// A source found: listed, ticked when it has something new.
     pub fn add(&mut self, source: Source) {
         self.ticked.push(source.can_import());
@@ -1917,6 +1951,33 @@ pub(crate) mod tests {
             brought_words(&brought).concat(),
             "7 songs came in: Zkouška (7). 7 found in more than one place came in once."
         );
+    }
+
+    #[test]
+    fn what_went_wrong_bringing_songs_in_is_kept_in_the_notices_words() {
+        use crate::i18n::{Language, with_language};
+        with_language(Language::English, || {
+            let mut card = Card::default();
+            card.import_ended(false, None);
+            assert_eq!(card.problem, None, "nothing went wrong");
+            // It couldn't start: why, as the notice said it.
+            card.import_refused("Songs are being brought in already.");
+            assert_eq!(card.problem.as_deref(), Some("Songs are being brought in already."));
+            // It ended: stopped part way, then what it couldn't read, the first three named and
+            // how many more the log names, as the notice names them.
+            assert_eq!(problems_words(&[]), None);
+            let problems: Vec<String> = (1..=5).map(|n| format!("Song {n}.txt: not a song")).collect();
+            let trouble = problems_words(&problems).expect("five couldn't be read");
+            assert!(trouble.starts_with("Song 1.txt: not a song Song 2.txt: not a song Song 3.txt"), "{trouble}");
+            assert!(!trouble.contains("Song 4") && trouble.ends_with("2 more (see the log)"), "{trouble}");
+            card.import_ended(true, Some(&trouble));
+            assert_eq!(card.problem, Some(format!("{} {trouble}", import_failed_words())));
+            card.import_ended(false, Some("Hymns.sps: not a songbook"));
+            assert_eq!(card.problem.as_deref(), Some("Hymns.sps: not a songbook"));
+            // One that went well takes it back.
+            card.import_ended(false, None);
+            assert_eq!(card.problem, None);
+        });
     }
 
     #[test]

@@ -160,35 +160,44 @@ pub(super) enum Mark {
     Care,
 }
 
-/// The Songs line: what came in from this computer, what the free songbooks bring, a download
-/// that failed (in amber), or that there are none yet.
+/// The Songs line: what came in from this computer, what the free songbooks bring, or that
+/// there are none yet. What went wrong takes the line, in amber, in the notices' words (a first
+/// start's backdrop hides them): songs from this computer that didn't all come in, after what
+/// did, and a free songbook that didn't download.
 pub(super) fn songs_line(state: &HomeState) -> Line {
-    if let Some(problem) = &state.free_songbooks.problem {
-        return Line { words: problem.clone(), mark: Mark::Care };
-    }
-    let mut parts: Vec<String> = Vec::new();
     let card = &state.find_songs;
-    if card.phase == Phase::Importing {
+    let computer = if card.phase == Phase::Importing {
         let percent = (card.progress.clamp(0.0, 1.0) * 100.0).floor() as u64;
         let percent = tf("settings.size.percent", "{n}%", &[("n", &crate::i18n::count(percent))]);
-        parts.push(tn(
+        Some(tn(
             "settings.find.bringing",
             card.bringing as u64,
             "Bringing in {n} song\u{2026} {percent}",
             "Bringing in {n} songs\u{2026} {percent}",
             &[("percent", &percent)],
-        ));
+        ))
     } else if let Some(brought) = card.brought.as_ref().filter(|brought| brought.came > 0) {
         let libraries = brought.from.iter().filter(|(_, songs)| *songs > 0).count().max(1);
         let libraries = tn("setup.ready.libraries", libraries as u64, "{n} library", "{n} libraries", &[]);
-        parts.push(tn(
+        Some(tn(
             "setup.ready.from_computer",
             brought.came as u64,
             "{n} song from this computer, in {libraries}",
             "{n} songs from this computer, in {libraries}",
             &[("libraries", &libraries)],
-        ));
+        ))
+    } else {
+        None
+    };
+    let import = card.problem.as_ref().map(|problem| match &computer {
+        Some(came) => format!("{came}. {problem}"),
+        None => problem.clone(),
+    });
+    let problems: Vec<String> = [import, state.free_songbooks.problem.clone()].into_iter().flatten().collect();
+    if !problems.is_empty() {
+        return Line { words: problems.join(" "), mark: Mark::Care };
     }
+    let mut parts: Vec<String> = computer.into_iter().collect();
     let free = &state.free_songbooks.known;
     let catalog = &state.songbooks.known;
     let coming: usize = free

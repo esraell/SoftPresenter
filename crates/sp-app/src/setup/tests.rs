@@ -780,6 +780,56 @@ fn try_again_asks_again_only_for_the_songbooks_confirmed() {
     });
 }
 
+#[test]
+fn songs_from_this_computer_that_did_not_all_come_in_are_said_on_ready() {
+    use crate::find_songs::{Brought, Phase};
+    with_language(Language::English, || {
+        let ctx = egui::Context::default();
+        let env = env(System::Windows);
+        // Songs found on this computer came in, but not all: what did, then what went wrong, as
+        // the notices said it (a first start's backdrop hides them), in amber.
+        let mut state = home("import-wrong");
+        state.find_songs.phase = Phase::Done;
+        state.find_songs.brought = Some(Brought {
+            came: 3313,
+            from: vec![("Песнь Возрождения".to_owned(), 3301), ("Hymns".to_owned(), 12)],
+            failed: true,
+            ..Default::default()
+        });
+        state.find_songs.import_ended(true, None);
+        let line = ready::songs_line(&state);
+        assert_eq!(line.mark, ready::Mark::Care);
+        assert_eq!(
+            line.words,
+            "3,313 songs from this computer, in 2 libraries. Something went wrong, so it stopped before every song had come in (the log says what)."
+        );
+        // On Ready its key is Change, back to Songs: nothing is brought in or downloaded unasked.
+        state.setup = Some(Setup::opened_at("ready"));
+        let words = draw(&ctx, &mut state, &env);
+        let start = "3,313 songs from this computer, in 2 libraries. Something went wrong";
+        assert!(said(&words, start) && !said(&words, "Try Again"), "{words:?}");
+        press_at(&ctx, &mut state, &env, key_on_line(&words, start, "Change"));
+        assert_eq!(step_of(&state), Step::Songs);
+        assert!(state.find_songs.asks.is_empty() && state.free_songbooks.asks.is_empty());
+        // Bringing them in couldn't start: why, alone.
+        let mut state = home("import-refused");
+        state.find_songs.phase = Phase::Found;
+        state.find_songs.add(source("Hymns", 12));
+        state.find_songs.import_refused("Songs are being brought in already.");
+        assert_eq!(ready::songs_line(&state).words, "Songs are being brought in already.");
+        // And a songbook that didn't download as well: both, the songs from this computer first.
+        state.free_songbooks.problem = Some("Christian Hymns wasn\u{2019}t installed: no connection.".to_owned());
+        let line = ready::songs_line(&state);
+        assert_eq!(
+            (line.words.as_str(), line.mark),
+            (
+                "Songs are being brought in already. Christian Hymns wasn\u{2019}t installed: no connection.",
+                ready::Mark::Care
+            )
+        );
+    });
+}
+
 /// The states Ready is checked in: how reports stand, a download that failed, songs brought
 /// in from this computer, no screen chosen.
 type ReadyCase = (&'static str, Option<Standing>, fn(&mut HomeState));
@@ -808,6 +858,27 @@ fn ready_cases() -> Vec<ReadyCase> {
         ("SoftProjector\u{2019}s keys and the end mark", Some(standing(false)), |state| {
             state.keys.set_style(crate::key_table::KeyStyle::SoftProjector);
             state.end_mark = true;
+        }),
+        // The longest Songs lines: songs from this computer that didn't all come in, and a
+        // songbook that didn't download as well.
+        ("an import went wrong", Some(standing(true)), |state| {
+            state.find_songs.phase = crate::find_songs::Phase::Done;
+            state.find_songs.brought = Some(crate::find_songs::Brought {
+                came: 4372,
+                from: (0..6).map(|n| (format!("Library {n}"), 700)).collect(),
+                failed: true,
+                ..Default::default()
+            });
+            let problems: Vec<String> =
+                (1..=5).map(|n| format!("Песнь Возрождения {n}.sps: its latest changes may be missing")).collect();
+            state.find_songs.import_ended(true, crate::find_songs::problems_words(&problems).as_deref());
+        }),
+        ("an import and a songbook went wrong", Some(standing(false)), |state| {
+            state.find_songs.import_refused("Couldn\u{2019}t start looking: the system refused a thread.");
+            state.free_songbooks.problem = Some(
+                "Песнь Возрождения 3300 couldn\u{2019}t be downloaded: the connection dropped part way. Try again later."
+                    .to_owned(),
+            );
         }),
         ("a Bible failed to download", Some(standing(true)), |state| {
             let offered = crate::bible::OFFERED.iter().find(|bible| state.bible.shelf.position(bible.id).is_none());

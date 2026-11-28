@@ -230,6 +230,7 @@ impl crate::App {
             card.sources.clear();
             card.ticked.clear();
             card.brought = None;
+            card.problem = None;
         }
         self.redraw_settings();
         Ok(())
@@ -350,6 +351,7 @@ impl crate::App {
             card.phase = Phase::Importing;
             card.bringing = bringing;
             card.progress = 0.0;
+            card.problem = None;
         }
         self.redraw_settings();
         Ok(bringing)
@@ -499,19 +501,13 @@ impl crate::App {
         if let Some(running) = self.running.as_mut() {
             let state = &mut running.home_state;
             state.notices.info(said);
-            if !importing.problems.is_empty() {
-                const NAMED: usize = 3;
-                let more = importing.problems.len().saturating_sub(NAMED);
-                let mut named: Vec<String> = importing.problems.iter().take(NAMED).cloned().collect();
-                if more > 0 {
-                    named.push(tf(
-                        "notices.bundle.more_in_log",
-                        " and {n} more (see the log)",
-                        &[("n", &crate::i18n::count(more as u64))],
-                    ));
-                }
-                state.notices.trouble(named.join(" "));
+            let trouble = find_songs::problems_words(&importing.problems);
+            if let Some(trouble) = &trouble {
+                state.notices.trouble(trouble.clone());
             }
+            // The same words for the setup's Ready, which a first start's backdrop keeps the
+            // notices from showing.
+            state.find_songs.import_ended(brought.failed, trouble.as_deref());
             let card = &mut state.find_songs;
             card.phase = Phase::Done;
             card.progress = 1.0;
@@ -528,6 +524,7 @@ impl crate::App {
         let Some(running) = self.running.as_mut() else { return };
         let asks = std::mem::take(&mut running.home_state.find_songs.asks);
         for ask in asks {
+            let importing = ask == Ask::Import;
             let result = match ask {
                 Ask::Find => self.start_find(None),
                 Ask::Stop => {
@@ -552,6 +549,10 @@ impl crate::App {
             if let Err(problem) = result
                 && let Some(running) = self.running.as_mut()
             {
+                // Songs that couldn't start coming in are said on the setup's Ready too.
+                if importing {
+                    running.home_state.find_songs.import_refused(&problem);
+                }
                 running.home_state.notices.trouble(problem);
             }
         }
