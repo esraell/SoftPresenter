@@ -35,7 +35,8 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   button, a click elsewhere, or Escape, which then clears nothing and closes nothing else)
   marks everything seen. Clear All keeps a question that waits for its answer; the list keeps
   the last 40. Only trouble (a file that couldn't be read or saved, an output or a player that
-  stopped, VoxLive refusing its key, VoxLive or TimelyChurch out of reach for two minutes), questions, and what happened out of sight (added to another playlist, a file read,
+  stopped, VoxLive refusing its key, VoxLive or TimelyChurch out of reach for two minutes,
+  TimelyChurch disconnecting the computer or refusing for now), questions, and what happened out of sight (added to another playlist, a file read,
   a Bible installed, written files) earn an entry, and every one goes in the log too; what the
   operator just did and can see is never said. The show keys (← → Space Enter) still run the
   show while the list is open. `sp notices` lists it, `sp notices answer N ANSWER` answers a
@@ -2863,8 +2864,16 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   `keep-mine`); a service removed in TimelyChurch leaves its playlist, noted as removed; changes
   wait while anything is on screen. A TimelyChurch song put on screen from its service's
   playlist on the service's day is told to TimelyChurch once per service, queued on disk with
-  its own idempotency key until sent. A disconnected computer says "This computer was
-  disconnected from TimelyChurch" and stops asking. A check that can't reach it is said in the
+  its own idempotency key until sent. A computer disconnected in TimelyChurch (a 401, or a 403
+  that says `device_revoked`) forgets the token, says "This computer was disconnected from
+  TimelyChurch" and stops asking. Any other 403 (the church's subscription isn't active, its plan
+  doesn't include this) keeps the token: the card says Paused with TimelyChurch's own message
+  ("TimelyChurch says: …", plain text on one line, at most 200 letters, control and
+  right-to-left characters taken out, no link made live) or, without one, a sentence of ours for
+  its code, and that the connection is kept; the notices and the log say it once, and nothing
+  more is asked (songs shown are still counted, to send later) until Check Now or the next
+  start. A song use sends `song_id` and `arrangement_id` as JSON numbers when they are whole
+  numbers. A check that can't reach it is said in the
   card at once ("TimelyChurch can't be reached. …", why in the log only), and in the notices,
   as VoxLive's is, only when a check two minutes or more after the first still can't (so the
   next check, five minutes later), once until a check reaches it or the computer is

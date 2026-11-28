@@ -9,7 +9,11 @@
 //!
 //! - `POST /_mock/next`: the next version of the church (first: a song's words changed, the
 //!   plan removed, a new setlist; then: the two-language song's bridge changed);
-//! - `POST /_mock/disconnect`: every token refused from now on (401);
+//! - `POST /_mock/disconnect`: every token refused from now on (401, `device_revoked`);
+//! - `POST /_mock/refuse`: every request refused for now from now on (403, as for a church whose
+//!   subscription isn't active), the token still taken; the request's body, if it has one, is
+//!   the 403's body (`{"error": "plan_feature_missing", "message": "…"}`), else
+//!   `subscription_inactive` with a message; `POST /_mock/allow` ends it;
 //! - `POST /_mock/wait`: the next request is asked to wait (429);
 //! - `GET /_mock/uses`: the song uses recorded, and how many were sent in all.
 //!
@@ -39,6 +43,8 @@ pub struct Demo {
     pub requests: Vec<String>,
     /// The next this many requests are asked to wait.
     pub wait_next: u32,
+    /// Every request refused for now (403) with this body, the token still taken.
+    pub refuse: Option<String>,
     /// The day the services are dated from.
     pub today: chrono::NaiveDate,
 }
@@ -65,6 +71,7 @@ impl MockChurch {
             use_posts: 0,
             requests: Vec::new(),
             wait_next: 0,
+            refuse: None,
             today: chrono::Local::now().date_naive(),
         }));
         let serving = state.clone();
@@ -174,6 +181,18 @@ fn answer(state: &Mutex<Demo>, request: &Request) -> Vec<u8> {
             demo.tokens.clear();
             return json("200 OK", &serde_json::json!({}));
         }
+        ("POST", "/_mock/refuse") => {
+            demo.refuse = Some(if request.body.trim().is_empty() {
+                serde_json::json!({"error": "subscription_inactive", "message": "This church's TimelyChurch subscription is inactive. An administrator can renew it under Billing."}).to_string()
+            } else {
+                request.body.clone()
+            });
+            return json("200 OK", &serde_json::json!({}));
+        }
+        ("POST", "/_mock/allow") => {
+            demo.refuse = None;
+            return json("200 OK", &serde_json::json!({}));
+        }
         ("POST", "/_mock/wait") => {
             demo.wait_next = 1;
             return json("200 OK", &serde_json::json!({}));
@@ -189,7 +208,11 @@ fn answer(state: &Mutex<Demo>, request: &Request) -> Vec<u8> {
         demo.wait_next -= 1;
         return reply("429 Too Many Requests", &[("Retry-After", "1".to_owned())], r#"{"error":"rate_limited"}"#);
     }
+    let refused = |body: &str| reply("403 Forbidden", &[], body);
     if request.method == "POST" && request.path == format!("{api}/devices/pair") {
+        if let Some(body) = &demo.refuse {
+            return refused(body);
+        }
         let sent: serde_json::Value = serde_json::from_str(&request.body).unwrap_or_default();
         if sent.get("pairing_code").and_then(serde_json::Value::as_str) != Some(CODE) {
             return json(
@@ -203,7 +226,13 @@ fn answer(state: &Mutex<Demo>, request: &Request) -> Vec<u8> {
     }
     let token = request.header("authorization").and_then(|value| value.strip_prefix("Bearer ")).unwrap_or("");
     if !demo.tokens.iter().any(|have| have == token) {
-        return json("401 Unauthorized", &serde_json::json!({"error": "unauthorized"}));
+        return json(
+            "401 Unauthorized",
+            &serde_json::json!({"error": "device_revoked", "message": "This device was disconnected from TimelyChurch."}),
+        );
+    }
+    if let Some(body) = &demo.refuse {
+        return refused(body);
     }
     if request.method == "GET" && request.path == format!("{api}/services") {
         let etag = format!("\"demo-v{}\"", demo.version);

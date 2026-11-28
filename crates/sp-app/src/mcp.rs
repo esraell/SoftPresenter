@@ -26,6 +26,7 @@ mod tools;
 
 pub use policy::Switches;
 pub use protocol::serve;
+pub(crate) use tools::plain_line;
 
 use crate::control::{Incoming, McpCall, Reply};
 

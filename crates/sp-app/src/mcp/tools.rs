@@ -540,8 +540,9 @@ fn optional_number(args: &Args, key: &str, low: u64, high: u64) -> Result<Option
 }
 
 /// Whether a character only changes how text around it is shown (right-to-left overrides and
-/// isolates, zero-width spaces and joiners, the soft hyphen, the byte order mark): Unicode's
-/// format characters, which could make words in a question read otherwise than they are.
+/// isolates, zero-width spaces and joiners, the soft hyphen, the byte order mark), or is never
+/// shown at all (the tag letters, which can carry words nobody sees): Unicode's format
+/// characters, which could make words in a question read otherwise than they are.
 pub(super) fn formats_text(c: char) -> bool {
     matches!(
         c,
@@ -554,7 +555,22 @@ pub(super) fn formats_text(c: char) -> bool {
             | '\u{2066}'..='\u{206f}'
             | '\u{feff}'
             | '\u{fff9}'..='\u{fffb}'
+            | '\u{e0000}'..='\u{e007f}'
     )
+}
+
+/// Words from somewhere else (another program's file or output, a service's answer) as the
+/// window shows them: one line, without control or format characters, cut short when longer
+/// than `most` letters (to `most` letters and "…"). Empty when nothing is left.
+pub(crate) fn plain_line(words: &str, most: usize) -> String {
+    let flat: String =
+        words.chars().filter(|c| !formats_text(*c)).map(|c| if c.is_control() { ' ' } else { c }).collect();
+    let flat = flat.split_whitespace().collect::<Vec<_>>().join(" ");
+    if flat.chars().count() > most {
+        format!("{}\u{2026}", flat.chars().take(most).collect::<String>().trim_end())
+    } else {
+        flat
+    }
 }
 
 /// Whether a character is a quotation mark, of any kind or width.

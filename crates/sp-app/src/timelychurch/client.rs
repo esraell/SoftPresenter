@@ -5,8 +5,10 @@
 //!   computer was paired with, with redirects off (so it never follows one elsewhere), and over
 //!   HTTPS (plain http only to this computer, for the test stand-in).
 //! - Each request gives up after a while, and a reply may be only so big.
-//! - What went wrong is one of a few [`Problem`]s the caller acts on: disconnected (401, 403),
-//!   asked to wait (429), not reached (the network is down: keep working offline), or another.
+//! - What went wrong is one of a few [`Problem`]s the caller acts on: disconnected (401, or a
+//!   403 that says `device_revoked`), refused for now (any other 403: the church's subscription
+//!   or plan; the token is kept), asked to wait (429), not reached (the network is down: keep
+//!   working offline), or another.
 
 use std::time::Duration;
 
@@ -25,9 +27,14 @@ const LARGEST_REPLY: u64 = 8 * 1024 * 1024;
 /// What went wrong with a request.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Problem {
-    /// The computer was disconnected in TimelyChurch, or the church turned the connection off
-    /// (401 or 403): nothing more is asked until it is connected again.
+    /// The computer was disconnected in TimelyChurch (401, or a 403 with `device_revoked`): the
+    /// token is forgotten, and nothing more is asked until it is paired again.
     Disconnected,
+    /// TimelyChurch turned the request down for now (any other 403: `subscription_inactive`,
+    /// `plan_feature_missing`…): the token is kept, and nothing more is asked until the
+    /// operator tries again or the app starts again. Its code, if it gave one that is a code,
+    /// and what to say: its own words, cleaned, or a sentence of ours for the code.
+    Refused { code: Option<String>, words: String },
     /// TimelyChurch asked to wait this long (429, or 503 with a Retry-After).
     Wait(Duration),
     /// TimelyChurch couldn't be reached: the network is down, or it is. The services already
@@ -152,10 +159,21 @@ fn unreachable_words(error: &ureq::Error) -> String {
     )
 }
 
-/// What an answer that isn't the one hoped for means.
+/// What an answer that isn't the one hoped for means. Only a 401, or a 403 that says the device
+/// was revoked, disconnects (TimelyChurch, November 2026); any other 403 is the church's
+/// subscription or plan, and the token stays.
 fn trouble(status: u16, body: &str, wait: Option<Duration>) -> Problem {
     match status {
-        401 | 403 => Problem::Disconnected,
+        401 => Problem::Disconnected,
+        403 => {
+            let refusal = wire::Refusal::read(body);
+            let code = refusal.code();
+            if code.as_deref() == Some("device_revoked") {
+                return Problem::Disconnected;
+            }
+            let words = refused_words(code.as_deref(), refusal.message());
+            Problem::Refused { code, words }
+        }
         429 => Problem::Wait(wait.unwrap_or(Duration::from_secs(60))),
         503 if wait.is_some() => Problem::Wait(wait.unwrap_or(Duration::from_secs(60))),
         _ => {
@@ -167,6 +185,27 @@ fn trouble(status: u16, body: &str, wait: Option<Duration>) -> Problem {
             ))
         }
     }
+}
+
+/// What a refusal for now (403) says: TimelyChurch's own words, said as its, when it gave any
+/// (already cleaned: see `wire::shown`); else a sentence of ours for its code.
+fn refused_words(code: Option<&str>, message: Option<String>) -> String {
+    use crate::i18n::{t, tf};
+    if let Some(message) = message {
+        return tf("integrations.timelychurch.says", "TimelyChurch says: {message}", &[("message", &message)]);
+    }
+    match code {
+        Some("subscription_inactive") => t(
+            "integrations.timelychurch.refused.subscription",
+            "Your church's TimelyChurch subscription isn't active, so its services can't come in for now.",
+        ),
+        Some("plan_feature_missing") => t(
+            "integrations.timelychurch.refused.plan",
+            "Your church's TimelyChurch plan doesn't include connecting SoftPresenter.",
+        ),
+        _ => t("integrations.timelychurch.refused.other", "TimelyChurch turned this computer's requests down for now."),
+    }
+    .to_owned()
 }
 
 /// Pairs this computer with the church: the pairing code an administrator made, for the
@@ -188,15 +227,25 @@ pub fn pair(base: &str, request: &PairRequest) -> Result<Paired, Problem> {
             Ok(Paired { token, church: reply.church_name(), church_id: reply.church.id.filter(Id::is_safe) })
         }
         429 => Err(trouble(status, &body, wait)),
-        400..=499 => Err(Problem::Other(
-            crate::i18n::t(
-                "integrations.timelychurch.code_refused",
-                "TimelyChurch didn't take that pairing code. Make a new one in TimelyChurch (Setlists › Song Sync) and type it here.",
-            )
-            .to_owned(),
-        )),
+        // The church's subscription or plan, not the code: said as TimelyChurch says it.
+        403 => match trouble(status, &body, wait) {
+            refused @ Problem::Refused { .. } => Err(refused),
+            _ => Err(code_refused()),
+        },
+        400..=499 => Err(code_refused()),
         _ => Err(trouble(status, &body, wait)),
     }
+}
+
+/// TimelyChurch didn't take the pairing code.
+fn code_refused() -> Problem {
+    Problem::Other(
+        crate::i18n::t(
+            "integrations.timelychurch.code_refused",
+            "TimelyChurch didn't take that pairing code. Make a new one in TimelyChurch (Setlists › Song Sync) and type it here.",
+        )
+        .to_owned(),
+    )
 }
 
 /// The services between two dates (`YYYY-MM-DD`). With `etag`, the list last seen: an

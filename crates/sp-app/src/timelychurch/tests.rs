@@ -7,7 +7,7 @@ use sp_model::{Presentation, Role};
 
 use super::plan::{Planned, linked_setlist};
 use super::song::{MadeSong, translation_for};
-use super::wire::{PairReply, Refusal, ServicesReply, Song, Translation};
+use super::wire::{self, PairReply, Refusal, ServicesReply, Song, SongUse, Translation};
 use super::*;
 use crate::catalog::{self, Verdict};
 use crate::service::Item as PlaylistItem;
@@ -505,6 +505,82 @@ fn null_fields_and_other_spellings_read() {
 }
 
 #[test]
+fn a_refusal_gives_its_code_and_its_words() {
+    let read = |body: &str| {
+        let refusal = Refusal::read(body);
+        (refusal.code(), refusal.message())
+    };
+    assert_eq!(
+        read(r#"{"error": "subscription_inactive", "message": "Renew it under Billing."}"#),
+        (Some("subscription_inactive".to_owned()), Some("Renew it under Billing.".to_owned()))
+    );
+    assert_eq!(
+        read(r#"{"error": {"code": "plan_feature_missing", "message": "Not in your plan."}}"#),
+        (Some("plan_feature_missing".to_owned()), Some("Not in your plan.".to_owned()))
+    );
+    assert_eq!(read(r#"{"code": "Device_Revoked", "message": null}"#), (Some("device_revoked".to_owned()), None));
+    assert_eq!(
+        read(r#"{"error": "Something went wrong here", "code": "x.1"}"#),
+        (Some("x.1".to_owned()), None),
+        "a sentence in \"error\" is no code, and isn't taken for a message"
+    );
+    let long = "a".repeat(65);
+    assert_eq!(read(&serde_json::json!({ "error": long }).to_string()), (None, None), "too long for a code");
+    assert_eq!(read(r#"{"error": "../../x"}"#), (None, None));
+    assert_eq!(read(r#"{"message": 7, "error": ["x"]}"#), (None, None), "only strings are words");
+    assert_eq!(read("<html>Forbidden</html>"), (None, None), "not JSON: nothing");
+    let blank = serde_json::json!({"message": " \u{200b}\u{202e}\n\t "}).to_string();
+    assert_eq!(read(&blank), (None, None), "nothing left to show");
+}
+
+#[test]
+fn a_servers_words_are_shown_as_plain_text_on_one_line_and_short() {
+    // Control letters, a terminal's colour code, right-to-left overrides and isolates, zero-width
+    // and tag letters, a line separator: all gone, the words around them kept apart.
+    let hostile = "Plan\u{0}\u{7} ended.\nRenew\r\tit\u{1b}[31m now \u{202e}exe.gnp\u{202c} \u{2066}x\u{2069} \
+                   zero\u{200b}width\u{feff} hid\u{e0041}\u{e0042}den\u{2028}line \u{85}next";
+    let shown = wire::shown(hostile).expect("words left");
+    assert_eq!(shown, "Plan ended. Renew it [31m now exe.gnp x zerowidth hidden line next");
+    assert!(!shown.chars().any(|c| c.is_control()), "{shown:?}");
+    // A 10 KB answer: 200 letters at most, cut with "…".
+    let huge = format!("\u{202e}{}", "Long words ".repeat(1000));
+    assert!(huge.len() > 10_000);
+    let cut = wire::shown(&huge).expect("words left");
+    assert_eq!(cut.chars().count(), 200, "{cut}");
+    assert!(cut.ends_with('\u{2026}') && cut.starts_with("Long words"), "{cut}");
+    // Nothing but what isn't shown: none.
+    assert_eq!(wire::shown(&"\u{202e}\u{200b}\u{7}".repeat(5000)), None);
+    assert_eq!(wire::shown("   "), None);
+    // The other refusals' words are cleaned the same way.
+    let bad = serde_json::json!({"message": "Bad\u{202e}\nthing"}).to_string();
+    assert_eq!(Refusal::words(&bad).as_deref(), Some("Bad thing"));
+}
+
+#[test]
+fn a_song_use_sends_whole_number_ids_as_numbers() {
+    let sent = |song: &str, arrangement: Option<&str>| {
+        let used = SongUse {
+            song_id: Id::new(song),
+            arrangement_id: arrangement.map(Id::new),
+            service_id: Some(Id::new("501")),
+            ..SongUse::default()
+        };
+        let json = serde_json::to_value(&used).expect("writes");
+        let back: SongUse = serde_json::from_value(json.clone()).expect("reads back");
+        assert_eq!(back, used, "kept on disk and read back as it was");
+        (json["song_id"].clone(), json["arrangement_id"].clone(), json["service_id"].clone())
+    };
+    use serde_json::json;
+    assert_eq!(sent("101", Some("1011")), (json!(101), json!(1011), json!("501")), "service_id stays as it was");
+    assert_eq!(sent("0", None), (json!(0), serde_json::Value::Null, json!("501")));
+    assert_eq!(sent("9223372036854775807", None).0, json!(9_223_372_036_854_775_807_i64), "the largest that fits");
+    for string in ["9223372036854775808", "99999999999999999999", "007", "-5", "+5", "1.5", "1e3", "abc-13", ""] {
+        assert_eq!(sent(string, Some(string)).0, json!(string), "{string}");
+        assert_eq!(sent(string, Some(string)).1, json!(string), "{string}");
+    }
+}
+
+#[test]
 fn only_plain_ids_go_into_an_address() {
     assert!(Id::new("1201").is_safe() && Id::new("a-b_c.9").is_safe());
     for bad in ["", "../x", "a/b", "a?b=c", "a b", "é"] {
@@ -654,12 +730,106 @@ mod with_the_demo_church {
     }
 
     #[test]
+    fn a_403_is_refused_for_now_in_timelychurchs_words_and_only_a_401_disconnects() {
+        let church = MockChurch::start();
+        let token = client::pair(&church.address, &pairing(CODE)).expect("paired").token;
+        let (from, to) = dates();
+        let refused_with = |body: serde_json::Value| {
+            church.with(|demo| demo.refuse = Some(body.to_string()));
+            crate::i18n::with_language(crate::i18n::Language::English, || {
+                client::services(&church.address, &token, &from, &to, None)
+            })
+        };
+        let words = |code: Option<&str>, words: &str| {
+            Err(Problem::Refused { code: code.map(str::to_owned), words: words.to_owned() })
+        };
+        assert_eq!(
+            refused_with(serde_json::json!({"error": "subscription_inactive", "message": "Your subscription ended."})),
+            words(Some("subscription_inactive"), "TimelyChurch says: Your subscription ended.")
+        );
+        assert_eq!(
+            refused_with(serde_json::json!({"error": {"code": "plan_feature_missing", "message": ""}})),
+            words(
+                Some("plan_feature_missing"),
+                "Your church's TimelyChurch plan doesn't include connecting SoftPresenter."
+            ),
+            "no words of its own: ours for the code"
+        );
+        assert_eq!(
+            refused_with(serde_json::json!({"error": "subscription_inactive"})),
+            words(
+                Some("subscription_inactive"),
+                "Your church's TimelyChurch subscription isn't active, so its services can't come in for now."
+            )
+        );
+        let other = "TimelyChurch turned this computer's requests down for now.";
+        assert_eq!(refused_with(serde_json::json!({"error": "something_new"})), words(Some("something_new"), other));
+        church.with(|demo| demo.refuse = Some("<html>Forbidden</html>".to_owned()));
+        let not_json = crate::i18n::with_language(crate::i18n::Language::English, || {
+            client::services(&church.address, &token, &from, &to, None)
+        });
+        assert_eq!(not_json, words(None, other), "any other 403 is the same");
+        // Refused for now, every request says so: a song, a song use (kept, not let go), and
+        // pairing (its words, not "that pairing code").
+        assert!(matches!(
+            refused_with(serde_json::json!({"error": "subscription_inactive", "message": "Ended."})),
+            Err(Problem::Refused { .. })
+        ));
+        assert!(matches!(client::song(&church.address, &token, &Id::new("101"), None), Err(Problem::Refused { .. })));
+        let used = SongUse { song_id: Id::new("101"), ..SongUse::default() };
+        let sent = client::song_use(&church.address, &token, &used, &idempotency_key("x"));
+        assert!(matches!(sent, Err(Problem::Refused { .. })), "{sent:?}");
+        let paired = crate::i18n::with_language(crate::i18n::Language::English, || {
+            client::pair(&church.address, &pairing(CODE))
+        });
+        assert!(
+            matches!(&paired, Err(Problem::Refused { words, .. }) if words == "TimelyChurch says: Ended."),
+            "{paired:?}"
+        );
+        // A 403 that says the device was revoked, and any 401: disconnected.
+        assert_eq!(refused_with(serde_json::json!({"error": "device_revoked"})), Err(Problem::Disconnected));
+        assert_eq!(
+            refused_with(serde_json::json!({"error": {"code": "device_revoked", "message": "Gone."}})),
+            Err(Problem::Disconnected)
+        );
+        church.with(|demo| {
+            demo.refuse = None;
+            demo.tokens.clear();
+        });
+        assert_eq!(client::services(&church.address, &token, &from, &to, None), Err(Problem::Disconnected));
+    }
+
+    #[test]
+    fn a_hostile_403_is_shown_cleaned_and_short() {
+        let church = MockChurch::start();
+        let token = client::pair(&church.address, &pairing(CODE)).expect("paired").token;
+        let (from, to) = dates();
+        let message = format!(
+            "\u{202e}Renew\u{0}\u{1b}[2J now\r\nat https://example.org/pay\u{2066}{}\u{200b}",
+            "x".repeat(10 * 1024)
+        );
+        let body = serde_json::json!({"error": "subscription_inactive\n\u{202e}", "message": message}).to_string();
+        assert!(body.len() > 10_000);
+        church.with(|demo| demo.refuse = Some(body));
+        let refused = crate::i18n::with_language(crate::i18n::Language::English, || {
+            client::services(&church.address, &token, &from, &to, None)
+        });
+        let Err(Problem::Refused { code, words }) = refused else { panic!("refused for now: {refused:?}") };
+        assert_eq!(code, None, "a code with a line break and an override in it is no code");
+        let said = words.strip_prefix("TimelyChurch says: ").expect("said as TimelyChurch's");
+        assert!(said.starts_with("Renew [2J now at https://example.org/payxxx"), "{said}");
+        assert!(said.chars().count() <= 200 && said.ends_with('\u{2026}'), "{}", said.chars().count());
+        assert!(!words.chars().any(|c| c.is_control()
+            || matches!(c, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')));
+    }
+
+    #[test]
     fn a_song_use_counts_once_however_often_it_is_sent() {
         let church = MockChurch::start();
         let token = client::pair(&church.address, &pairing(CODE)).expect("paired").token;
         let used = SongUse {
             song_id: Id::new("101"),
-            arrangement_id: None,
+            arrangement_id: Some(Id::new("1011")),
             used_at: "2026-12-06T10:15:00+00:00".to_owned(),
             service_id: Some(Id::new("501")),
             service_type: Some("setlist".to_owned()),
@@ -670,7 +840,8 @@ mod with_the_demo_church {
         assert_eq!(client::song_use(&church.address, &token, &used, &key), Ok(Sent::Recorded), "a retry");
         church.with(|demo| {
             assert_eq!((demo.uses.len(), demo.use_posts), (1, 2), "sent twice, counted once");
-            assert_eq!(demo.uses[0].1["song_id"], serde_json::json!("101"));
+            assert_eq!(demo.uses[0].1["song_id"], serde_json::json!(101), "a whole number goes as a number");
+            assert_eq!(demo.uses[0].1["arrangement_id"], serde_json::json!(1011));
             assert_eq!(demo.uses[0].1["service_id"], serde_json::json!("501"));
         });
     }
@@ -805,6 +976,129 @@ mod with_the_demo_church {
         assert_eq!(connection.status, Status::Connected);
         assert!(connection.uses.counted.is_empty() && files.uses().counted.is_empty());
         assert!(connection.settings.songs.is_empty(), "nothing seen of the last church counts");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// The token kept for the church at this address, once the threads that forget it are done.
+    fn token_after_a_moment(address: &str) -> Option<String> {
+        let started = Instant::now();
+        loop {
+            let token = super::super::token::load(address);
+            if token.is_none() || started.elapsed() > Duration::from_millis(500) {
+                return token;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    #[test]
+    fn a_refusal_keeps_the_token_says_so_once_and_asks_nothing_until_try_again() {
+        let church = MockChurch::start();
+        let root = folder("refused");
+        let files = Files::at(root.clone());
+        let mut connection = Connection::new(Some(church.address.clone()), Some(files.clone()));
+        connection.pair(&church.address, CODE).expect("started");
+        until(&mut connection, |c| c.status != Status::Pairing);
+        assert_eq!(connection.status, Status::Connected);
+        let today = chrono::Local::now().date_naive();
+        connection.check_now().expect("asked");
+        connection.start_check(HashSet::new(), today, chrono::Utc::now().timestamp());
+        until(&mut connection, |c| c.waiting.is_some());
+        let fetched = connection.waiting.clone().expect("found");
+        connection.applied(&fetched);
+        connection.said.clear();
+        // The church's subscription ends: refused for now, in its words.
+        church.with(|demo| {
+            demo.refuse = Some(
+                serde_json::json!({"error": "subscription_inactive", "message": "Subscription inactive\u{202e} since Monday."})
+                    .to_string(),
+            )
+        });
+        connection.check_now().expect("asked");
+        connection.start_check(HashSet::new(), today, chrono::Utc::now().timestamp());
+        until(&mut connection, |c| c.status != Status::Connected);
+        assert_eq!(connection.status, Status::Refused);
+        let trouble = connection.trouble.clone().expect("said in the card");
+        assert!(trouble.contains("Subscription inactive since Monday."), "{trouble}");
+        assert_eq!(connection.said, [super::super::sync::Said::Refused(trouble.clone())], "once, for the notices");
+        // The token, the connection and the list kept all stay.
+        assert!(token_after_a_moment(&church.address).is_some(), "the token is kept");
+        let kept = files.settings();
+        assert!(kept.connected && !kept.disconnected_there, "{kept:?}");
+        assert!(files.cached().is_some(), "the list kept stays");
+        // Nothing more is asked, however long it runs and whatever is counted meanwhile; the
+        // song shown waits on disk.
+        let asked = church.with(|demo| demo.requests.len());
+        assert!(connection.count_use("s|101", SongUse { song_id: Id::new("101"), ..SongUse::default() }));
+        let started = Instant::now();
+        while started.elapsed() < Duration::from_millis(300) {
+            assert_eq!(connection.tick(), None, "no reason to wake");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(!connection.check_due());
+        assert_eq!(church.with(|demo| demo.requests.len()), asked, "{:?}", church.with(|demo| demo.requests.clone()));
+        assert_eq!(files.uses().queued.len(), 1);
+        // Try Again, still refused: asked once, and nothing new said.
+        connection.check_now().expect("Try Again is taken");
+        assert!(connection.check_due());
+        connection.start_check(HashSet::new(), today, chrono::Utc::now().timestamp());
+        until(&mut connection, |c| !c.checking());
+        assert_eq!(connection.status, Status::Refused);
+        assert_eq!(church.with(|demo| demo.requests.len()), asked + 1, "the services, once");
+        assert_eq!(connection.said.len(), 1, "{:?}", connection.said);
+        assert_eq!(connection.tick(), None);
+        // A Try Again that can't reach it, or is asked to wait, leaves nothing due either: the
+        // next is the operator's.
+        connection.trouble_with(Problem::Unreachable("TimelyChurch couldn't be reached (timeout).".to_owned()), true);
+        connection.trouble_with(Problem::Wait(Duration::from_secs(1)), true);
+        assert_eq!(connection.status, Status::Refused);
+        assert!(!connection.check_due());
+        assert_eq!(connection.tick(), None);
+        // Renewed: Try Again brings it back, and the song shown is sent.
+        church.with(|demo| demo.refuse = None);
+        connection.check_now().expect("asked");
+        connection.start_check(HashSet::new(), today, chrono::Utc::now().timestamp());
+        until(&mut connection, |c| c.status == Status::Connected && c.uses.queued.is_empty());
+        assert_eq!(connection.trouble, None);
+        church.with(|demo| assert_eq!(demo.uses.len(), 1));
+        // A refusal met while sending is the same: kept, said once more (a new refusal).
+        church.with(|demo| demo.refuse = Some(r#"{"error": "plan_feature_missing"}"#.to_owned()));
+        connection.said.clear();
+        assert!(connection.count_use("s|102", SongUse { song_id: Id::new("102"), ..SongUse::default() }));
+        until(&mut connection, |c| c.status == Status::Refused);
+        assert_eq!(connection.said.len(), 1);
+        assert_eq!(connection.uses.queued.len(), 1, "kept to send later, not let go");
+        assert!(token_after_a_moment(&church.address).is_some());
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_401_and_a_revoked_device_forget_the_token() {
+        let church = MockChurch::start();
+        let root = folder("revoked");
+        let files = Files::at(root.clone());
+        let mut connection = Connection::new(Some(church.address.clone()), Some(files.clone()));
+        let today = chrono::Local::now().date_naive();
+        for revoke in [None, Some(r#"{"error": "device_revoked", "message": "Disconnected by an administrator."}"#)] {
+            connection.pair(&church.address, CODE).expect("started");
+            until(&mut connection, |c| c.status != Status::Pairing);
+            assert_eq!(connection.status, Status::Connected);
+            assert!(token_after_a_moment(&church.address).is_some());
+            church.with(|demo| match revoke {
+                // 401: every token refused.
+                None => demo.tokens.clear(),
+                // 403 with device_revoked.
+                Some(body) => demo.refuse = Some(body.to_owned()),
+            });
+            connection.check_now().expect("asked");
+            connection.start_check(HashSet::new(), today, chrono::Utc::now().timestamp());
+            until(&mut connection, |c| c.status != Status::Connected);
+            assert_eq!(connection.status, Status::Disconnected, "{revoke:?}");
+            assert_eq!(connection.trouble, Some(super::super::sync::disconnected_words()));
+            assert!(files.settings().disconnected_there && !files.settings().connected);
+            assert_eq!(token_after_a_moment(&church.address), None, "the token is forgotten: {revoke:?}");
+            church.with(|demo| demo.refuse = None);
+        }
         let _ = std::fs::remove_dir_all(root);
     }
 

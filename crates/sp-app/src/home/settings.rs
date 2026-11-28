@@ -237,8 +237,12 @@ fn screens_on(state: &HomeState, show: &Show) -> (usize, usize) {
 fn connected_services(state: &HomeState) -> usize {
     let voxlive = matches!(state.voxlive.status, crate::voxlive::Status::Connected);
     let canva = matches!(state.canva.status, crate::canva::Status::Connected);
-    let timelychurch =
-        state.timelychurch.offered && matches!(state.timelychurch.status, crate::timelychurch::Status::Connected);
+    // Refused for now, the connection is kept: still connected.
+    let timelychurch = state.timelychurch.offered
+        && matches!(
+            state.timelychurch.status,
+            crate::timelychurch::Status::Connected | crate::timelychurch::Status::Refused
+        );
     let songbooks = crate::catalog::offered() && crate::songbooks::state_words(&state.songbooks).0;
     [voxlive, canva, timelychurch, songbooks].into_iter().filter(|on| *on).count()
 }

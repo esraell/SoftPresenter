@@ -11,9 +11,14 @@
 //!   (404) is noted as gone.
 //! - **Applying** is the app's (`apply`), on the window's thread: new songs and new playlists at
 //!   once; changes to songs and playlists only while nothing is on screen.
-//! - **Problems:** a refused token (401, 403) means the computer was disconnected in
-//!   TimelyChurch: nothing more is asked until it is connected again. "Wait" (429) is waited out.
-//!   No network: the playlists and songs already made work as they are, and it asks again later.
+//! - **Problems:** a refused token (401, or a 403 that says `device_revoked`) means the computer
+//!   was disconnected in TimelyChurch: the token is forgotten, and nothing more is asked until it
+//!   is connected again. Any other 403 (the church's subscription isn't active, its plan doesn't
+//!   include this) is a refusal for now: the token is kept, TimelyChurch's words are shown, said
+//!   once in the notices and the log, and nothing more is asked until the operator presses Try
+//!   Again or the app starts again; songs shown are still counted, and sent once it answers.
+//!   "Wait" (429) is waited out. No network: the playlists and songs already made work as they
+//!   are, and it asks again later.
 //! - **Song uses** queued on disk are sent while connected, each with its own idempotency key;
 //!   one is taken off the queue only when TimelyChurch has it.
 
@@ -51,6 +56,10 @@ pub enum Status {
     Connected,
     /// TimelyChurch refused the token: the computer was disconnected there.
     Disconnected,
+    /// TimelyChurch turned the requests down for now (403: the church's subscription or plan),
+    /// in the words `trouble` holds. The token is kept; nothing is asked until Try Again (Check
+    /// Now) or the next start, which asks once.
+    Refused,
 }
 
 /// What a check found, for the app to apply.
@@ -135,6 +144,8 @@ pub struct Connection {
 pub enum Said {
     Connected(String),
     Disconnected,
+    /// Refused for now, in these words (TimelyChurch's own, cleaned, or ours).
+    Refused(String),
 }
 
 impl Connection {
@@ -226,7 +237,9 @@ impl Connection {
     pub fn tell_outage(&mut self, notices: &mut Notices) -> bool {
         let heard = match self.status {
             Status::Connected if self.trouble.is_some() => self.failed_at.map_or(Heard::Nothing, Heard::Failed),
-            Status::Connected | Status::Disconnected | Status::NotConnected | Status::Off => Heard::Ended,
+            Status::Connected | Status::Refused | Status::Disconnected | Status::NotConnected | Status::Off => {
+                Heard::Ended
+            }
             Status::Reading | Status::Pairing => Heard::Nothing,
         };
         self.outage.follow(heard, false, || self.trouble.clone().unwrap_or_default(), notices)
@@ -297,14 +310,15 @@ impl Connection {
         self.waiting = None;
     }
 
-    /// Asks for the services now (Check Now). Says why not, in a sentence, when it can't.
+    /// Asks for the services now (Check Now; Try Again after a refusal). Says why not, in a
+    /// sentence, when it can't.
     pub fn check_now(&mut self) -> Result<(), String> {
         match self.status {
-            Status::Connected if self.checking => {
+            Status::Connected | Status::Refused if self.checking => {
                 self.check_again = true;
                 Ok(())
             }
-            Status::Connected => {
+            Status::Connected | Status::Refused => {
                 self.next_check = Some(Instant::now());
                 self.forced = true;
                 Ok(())
@@ -328,9 +342,10 @@ impl Connection {
 
     /// True when a check is due and may start: none under way, and nothing waiting to be
     /// applied (unless Check Now asked), so a long time on screen doesn't fetch the same songs
-    /// again and again.
+    /// again and again. Refused for now, a check is due only when Try Again asks for one: a
+    /// refusal leaves none due, and so does a Try Again that went wrong (see `trouble_with`).
     pub fn check_due(&self) -> bool {
-        self.status == Status::Connected
+        matches!(self.status, Status::Connected | Status::Refused)
             && self.token.is_some()
             && !self.checking
             && (self.waiting.is_none() || self.forced)
@@ -431,8 +446,11 @@ impl Connection {
             });
         }
         let busy = self.checking || self.sending || matches!(self.status, Status::Pairing | Status::Reading);
-        let due = [self.next_check, self.next_send.filter(|_| !self.uses.queued.is_empty())];
-        let due = due.into_iter().flatten().filter(|_| self.status == Status::Connected).min();
+        // Refused for now, only a check Try Again asked for is waited for, and nothing is sent.
+        let asking = matches!(self.status, Status::Connected | Status::Refused);
+        let sending = self.status == Status::Connected && !self.uses.queued.is_empty();
+        let due = [self.next_check.filter(|_| asking), self.next_send.filter(|_| sending)];
+        let due = due.into_iter().flatten().min();
         if busy { Some(Instant::now() + Duration::from_millis(250)) } else { due }
     }
 
@@ -492,6 +510,11 @@ impl Connection {
                 self.checking = false;
                 match outcome {
                     Ok(fetched) => {
+                        if self.status == Status::Refused {
+                            // Try Again, and TimelyChurch answered: asking and sending go on.
+                            crate::applog::event("timelychurch", "TimelyChurch answered again");
+                            self.status = Status::Connected;
+                        }
                         self.trouble = None;
                         self.settings.last_checked = Some(chrono::Utc::now().timestamp());
                         for problem in &fetched.problems {
@@ -564,8 +587,30 @@ impl Connection {
                 self.trouble = Some(disconnected_words());
                 self.said.push(Said::Disconnected);
             }
+            Problem::Refused { code, words } => {
+                // Said once: answers still to come from before are let go (a check and a send
+                // both refused), and Try Again refused in the same words says nothing new.
+                let first = self.status != Status::Refused;
+                if first || self.trouble.as_deref() != Some(words.as_str()) {
+                    let code = code.unwrap_or_else(|| "403".to_owned());
+                    crate::applog::problem(
+                        "timelychurch",
+                        &format!(
+                            "refused for now ({code}): {words} (the connection is kept; nothing more is asked until Try Again or the next start)"
+                        ),
+                    );
+                }
+                self.new_connection();
+                self.next_send = None;
+                self.status = Status::Refused;
+                self.trouble = Some(words.clone());
+                if first {
+                    self.said.push(Said::Refused(words));
+                }
+            }
             Problem::Wait(wait) => {
-                let at = Some(Instant::now() + wait);
+                // Refused for now, a Try Again asked to wait isn't asked again by itself.
+                let at = (self.status != Status::Refused).then(|| Instant::now() + wait);
                 if checking { self.next_check = at } else { self.next_send = at }
             }
             Problem::Unreachable(why) | Problem::Other(why) => {
@@ -573,10 +618,11 @@ impl Connection {
                 if checking {
                     // In the card at once; in the notices once an outage, after a while
                     // (`tell_outage`). Why it couldn't be reached (a lookup that failed, a
-                    // timeout) is the log's only.
+                    // timeout) is the log's only. Refused for now, a Try Again that went wrong
+                    // isn't asked again by itself: the next is the operator's, or the next start's.
                     self.trouble = Some(if unreachable { crate::notices::unreachable("TimelyChurch") } else { why });
                     self.failed_at = Some(Instant::now());
-                    self.next_check = Some(Instant::now() + CHECK_EVERY);
+                    self.next_check = (self.status != Status::Refused).then(|| Instant::now() + CHECK_EVERY);
                 } else {
                     self.next_send = Some(Instant::now() + SEND_AGAIN);
                 }
@@ -599,6 +645,7 @@ fn off_words() -> String {
 pub(super) fn problem_words(problem: &Problem) -> String {
     match problem {
         Problem::Disconnected => disconnected_words(),
+        Problem::Refused { words, .. } => words.clone(),
         Problem::Wait(_) => {
             crate::i18n::t("integrations.timelychurch.wait", "TimelyChurch asked to wait a moment; try again shortly.")
                 .to_owned()
@@ -674,8 +721,9 @@ fn check(input: &CheckInput) -> Result<Fetched, Problem> {
                 fetched.songs.push(((song, arrangement), made));
             }
             Ok(None) => fetched.gone.push((song, arrangement)),
-            // A refused token or a "wait" stops the check: what was fetched is let go.
-            Err(problem @ (Problem::Disconnected | Problem::Wait(_))) => return Err(problem),
+            // A refused token, a refusal for now or a "wait" stops the check: what was fetched
+            // is let go.
+            Err(problem @ (Problem::Disconnected | Problem::Refused { .. } | Problem::Wait(_))) => return Err(problem),
             Err(Problem::Unreachable(why) | Problem::Other(why)) => {
                 fetched.problems.push(why);
                 fetched.failed.push((song, arrangement));

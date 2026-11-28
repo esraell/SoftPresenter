@@ -17,6 +17,7 @@ fn status_words(status: &Status) -> &'static str {
         Status::Pairing => "connecting",
         Status::Connected => "connected",
         Status::Disconnected => "disconnected in TimelyChurch",
+        Status::Refused => "refused for now",
     }
 }
 
@@ -100,6 +101,10 @@ impl crate::App {
         if !settings.church.is_empty() {
             match connection.status {
                 Status::Connected => text.push_str(&format!(" to {} ({})", settings.church, settings.address)),
+                Status::Refused => text.push_str(&format!(
+                    " ({}, {}); the connection is kept, and timelychurch check tries again",
+                    settings.church, settings.address
+                )),
                 Status::Disconnected => text.push_str(&format!(" ({}, {})", settings.church, settings.address)),
                 _ => {}
             }

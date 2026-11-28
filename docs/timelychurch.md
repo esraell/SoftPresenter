@@ -30,8 +30,12 @@ field names marked `assumed:` in `wire.rs` are checked against it ([the list](#n
 | `POST /api/v1/worship/song-uses` | One song shown in a service (song, arrangement, date and time, service, key), with an `Idempotency-Key` header so a retry never counts twice. |
 
 The token goes only in the `Authorization: Bearer` header, never in an address. A computer
-disconnected in TimelyChurch, or a church that turned the feature off, gets a 401 or 403, which
-SoftPresenter shows as "This computer was disconnected from TimelyChurch".
+disconnected in TimelyChurch gets a 401 (`device_revoked`), which SoftPresenter shows as "This
+computer was disconnected from TimelyChurch": only then is it paired again. A church whose
+subscription isn't active, or whose plan doesn't include this, gets a 403
+(`subscription_inactive`, `plan_feature_missing`) with a message to show, and the device keeps
+its token (TimelyChurch's developer, November 2026, after trying 0.9.0-dev.29). Song and
+arrangement ids may be sent as numbers or strings.
 
 TimelyChurch asked that songs be kept for that church's use only (never shared between
 churches or sent anywhere else), the token be kept in the system's secure store (never in a
@@ -142,9 +146,25 @@ open in the editor waits until it is closed; what waits is looked at again every
 no new check starts meanwhile (Check Now still does). Notices say what came, what was brought up to date, what is offered
 and what was removed.
 
-**Problems:** a 401 or 403 means the computer was disconnected in TimelyChurch: the token is
-forgotten, the card and the notices say "This computer was disconnected from TimelyChurch", and
-nothing more is asked until it is connected again. A 429 (or 503 with Retry-After) is waited
+**Problems:** a 401, or a 403 whose code is `device_revoked`, means the computer was
+disconnected in TimelyChurch: the token is forgotten, the card and the notices say "This
+computer was disconnected from TimelyChurch", and nothing more is asked until it is connected
+again. Any other 403 (`subscription_inactive`, `plan_feature_missing`, a code not known yet, or
+no code at all) is a refusal for now (`Status::Refused`): the token, the connection and the list
+kept all stay; the card says Paused, with TimelyChurch's message ("TimelyChurch says: …") or,
+when it gives none, a sentence of ours for its code; the notices and the log say it once, and
+answers still to come from before are let go, so a check and a send refused together say it
+once. Nothing more is asked, not even on a clock, until Check Now (which asks once; refused in
+the same words, nothing new is said) or the next start (which asks once, ten seconds in). Songs
+shown meanwhile are still counted and kept on disk, and sent once TimelyChurch answers again. A
+403 to a pairing code shows TimelyChurch's message the same way, not "that pairing code".
+
+TimelyChurch's message is shown as plain text: one line, control characters and the characters
+that change how text around them reads (right-to-left overrides and isolates, zero-width and tag
+letters) taken out (`wire::shown`, through the same cleaning as other programs' words in the AI
+assistants' card), at most 200 letters with "…" at a cut, and never made a link. Only its first
+4,000 letters are looked at. Its code is used only when it is letters, figures, `_`, `-` and `.`
+(64 at most), in lower case. A 429 (or 503 with Retry-After) is waited
 out. No network: the playlists and songs already made work as they are (they are ordinary
 songs and playlists, saved as every other is), the card says TimelyChurch can't be reached, and
 it asks again five minutes later. The notices say so only if that check can't reach it either,
@@ -194,6 +214,10 @@ with their songs"), shown only while it is offered. Its page:
   and forgets the token on this computer.
 - **Disconnected in TimelyChurch:** "This computer was disconnected from TimelyChurch." over the
   connect form, after a restart too, until it is connected again.
+- **Refused for now (403):** the connected page as it is, its light saying Paused, and in the
+  Connection card TimelyChurch's message (or ours for its code) in amber and "The connection is
+  kept: nothing more is asked of TimelyChurch until you press Check Now or SoftPresenter starts
+  again." Check Now tries again. `sp timelychurch` says "refused for now" with the same words.
 - The logo comes later (TimelyChurch will send its files); until then a "T" mark.
 
 The token goes into the app's store for secrets (`secrets.rs`: the Mac's Keychain, Windows'
@@ -214,8 +238,10 @@ described shapes: a setlist today and a plan in a week, a two-language song whos
 sung three times, a one-language song, and a deleted song (404); it answers 304 to its ETag,
 records each song use once by its idempotency key, and can be changed while it runs
 (`POST /_mock/next`: a song's words changed, the plan removed, a new setlist; and again: the
-two-language song's bridge changed; `/_mock/disconnect`;
-`/_mock/wait`; `GET /_mock/uses`). The tests run against it; to try the app by hand,
+two-language song's bridge changed; `/_mock/disconnect`, every token refused with a 401
+`device_revoked`; `/_mock/refuse`, every request refused for now with a 403, the token still
+taken, its body the request's own or `subscription_inactive` with a message, until
+`/_mock/allow`; `/_mock/wait`; `GET /_mock/uses`). The tests run against it; to try the app by hand,
 `cargo test -p sp-app timelychurch::mock::serve -- --ignored --nocapture` serves it at
 `http://127.0.0.1:4320` (pairing code `DEMO-2026`), and a test copy is started with
 `SOFTPRESENTER_TIMELYCHURCH_URL=http://127.0.0.1:4320`.
@@ -236,8 +262,8 @@ name below is marked `assumed:` in `wire.rs`; the likeliest other spellings are 
 | Item | `position`, `type` (`song`, `reading`, `sermon`, `heading`, `worship`, other), `title`, `song_id`, `arrangement_id`, `key`, `notes`, `worship_spot`, `reference`, `song_updated_at` | `order`; `kind`; `name`; `spot`; `scripture_reference`, `passage`; `song_last_changed`, `song_changed_at` |
 | Song | `id`, `title`, `authors` (a list), `ccli_number`, `copyright`, `key`, `arrangement` (`id`, `name`, `key`, `is_default`), `sections` (`name`, `lines`), `order` (strings), `translations`, `updated_at` | `name`; `author`, or one line with commas; `ccli`, `ccli_song_number`; `copyright_info`, `copyright_line`; `default`; `label`; `sequence`, `section_order`, `order_sung`, objects with a `name`; `last_changed`… |
 | Translation | `language`, `title`, `sections` (`name`, `lines` with `null`) | `language_code`, `lang` |
-| Song use | `song_id`, `arrangement_id`, `used_at`, `service_id`, `service_type`, `key`; header `Idempotency-Key` | — |
-| Errors | `error` (a string or an object with `message`), `message` | — |
+| Song use | `song_id`, `arrangement_id` (JSON numbers when whole numbers, as TimelyChurch prefers; strings otherwise, which it takes too), `used_at`, `service_id`, `service_type`, `key`; header `Idempotency-Key` | — |
+| Errors | a code in `error` (`subscription_inactive`, `plan_feature_missing`, `device_revoked`), words for a person in `message` | `error` as an object with `code` and `message`; `code` |
 | Ids | integers | strings (letters, figures, `-`, `_`, `.` only go into an address) |
 
 ## What waits on TimelyChurch

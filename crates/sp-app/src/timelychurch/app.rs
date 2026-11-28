@@ -77,6 +77,8 @@ impl crate::App {
                         &[("church", &church)],
                     )),
                     Said::Disconnected => running.home_state.notices.trouble(super::sync::disconnected_words()),
+                    // TimelyChurch's own words (cleaned, and said as its) or ours.
+                    Said::Refused(words) => running.home_state.notices.trouble(words),
                 }
             }
             // Checks that can't reach TimelyChurch: in the card at once, in the notices once an
@@ -458,9 +460,10 @@ impl crate::App {
     }
 
     /// Counts a TimelyChurch song put on screen from a TimelyChurch service's playlist, on the
-    /// service's date, once per song per service (see the module's notes).
+    /// service's date, once per song per service (see the module's notes). Refused for now, it
+    /// still counts: the uses wait on disk until TimelyChurch answers again.
     fn timelychurch_count_uses(&mut self) {
-        if !self.timelychurch.connected() && self.timelychurch.status != Status::Reading {
+        if !matches!(self.timelychurch.status, Status::Connected | Status::Refused | Status::Reading) {
             return;
         }
         let Some(live) = self.show.live() else {

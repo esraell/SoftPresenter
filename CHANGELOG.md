@@ -11,6 +11,10 @@ The media section lays its pictures and videos in rows.
 
 - **Media in rows.** The media section now lays its pictures and videos in rows, each at its usual size, and shows a row and a half so you can see there is more. Scroll it up and down, or drag its top edge to show a row more, up to three and a half; it remembers the height. In a picture's ⋯ menu, Move Left and Move Right are now Move Earlier and Move Later.
 
+### Fixed
+
+- **TimelyChurch refusing for now.** When TimelyChurch turns SoftPresenter's requests down because the church's subscription isn't active or its plan doesn't include it, Settings › Integrations › TimelyChurch and the notices now show TimelyChurch's own message, the connection is kept, and nothing more is asked until you press Check Now or start SoftPresenter again; songs shown meanwhile are still told to TimelyChurch once it answers. Before, SoftPresenter forgot the connection as if the computer had been disconnected there, so it had to be paired again; now only a computer disconnected in TimelyChurch does. TimelyChurch is still offered only for trying, until its Worship API ships.
+
 ## 0.9.0-dev.30 — 28 November 2026 (development build)
 
 A new first-start setup, SoftPresenter in German, Quick Help on everything, slides shown with a click or a double-click, NDI installed from inside SoftPresenter, a redesigned Edit view, VoxLive captions kept off the screens you choose, song parts in your language, and SoftPresenter on older Intel Macs.

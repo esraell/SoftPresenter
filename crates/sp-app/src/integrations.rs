@@ -822,6 +822,7 @@ fn timelychurch_state(view: &crate::timelychurch::View) -> (Color32, String) {
             (Color32::from_rgb(230, 170, 60), t("integrations.timelychurch.state.trouble", "Can't reach it").to_owned())
         }
         S::Connected => (GOOD, t("integrations.state.connected", "Connected").to_owned()),
+        S::Refused => (CARE, t("integrations.timelychurch.state.refused", "Paused").to_owned()),
     }
 }
 
@@ -872,7 +873,7 @@ fn timelychurch_page(ui: &mut egui::Ui, view: &mut crate::timelychurch::View) {
             parts::note(ui, t("integrations.timelychurch.reading", "Reading the connection kept on this computer…"));
         }
         S::NotConnected | S::Pairing | S::Disconnected => timelychurch_connect(ui, view, &mut request),
-        S::Connected => timelychurch_connected(ui, view, &mut request),
+        S::Connected | S::Refused => timelychurch_connected(ui, view, &mut request),
     }
     let note = t(
         "integrations.timelychurch.disconnect.note",
@@ -948,7 +949,8 @@ fn timelychurch_connect(
 
 /// Connected: the playlists made from TimelyChurch's upcoming services, each with how it stands
 /// against its service; then the church and when it was last checked, its address, Check Now and
-/// Disconnect, and the songs shown that are still to be told.
+/// Disconnect, and the songs shown that are still to be told. Refused for now (403), the same,
+/// with TimelyChurch's words (plain text, already cleaned) and that the connection is kept.
 fn timelychurch_connected(
     ui: &mut egui::Ui,
     view: &crate::timelychurch::View,
@@ -995,7 +997,10 @@ fn timelychurch_connected(
             });
         }
     });
-    let about = if view.trouble.is_some() {
+    let refused = view.status == crate::timelychurch::Status::Refused;
+    let about = if refused {
+        t("integrations.timelychurch.state.refused", "Paused")
+    } else if view.trouble.is_some() {
         t("integrations.timelychurch.state.trouble", "Can't reach it")
     } else {
         t("integrations.state.connected", "Connected")
@@ -1003,6 +1008,15 @@ fn timelychurch_connected(
     parts::card(ui, t("integrations.connection.title", "Connection"), about, None, |ui| {
         if let Some(trouble) = &view.trouble {
             warn(ui, trouble);
+        }
+        if refused {
+            parts::note(
+                ui,
+                t(
+                    "integrations.timelychurch.refused.kept",
+                    "The connection is kept: nothing more is asked of TimelyChurch until you press Check Now or SoftPresenter starts again.",
+                ),
+            );
         }
         let when = if view.checking {
             t("integrations.timelychurch.checking", "checking now").to_owned()
@@ -2249,6 +2263,39 @@ mod tests {
         });
     }
 
+    /// TimelyChurch connected, and refused for now (403) in its own words, as long as they may be.
+    fn timelychurch_refused() -> Services {
+        let mut services = timelychurch_connected();
+        services.timelychurch.status = crate::timelychurch::Status::Refused;
+        let words = format!("TimelyChurch says: {}\u{2026}", "Your church's subscription is inactive. ".repeat(5));
+        services.timelychurch.trouble = Some(words.chars().take(219).collect());
+        services
+    }
+
+    #[test]
+    fn timelychurch_refused_for_now_says_so_keeps_its_services_and_tries_again() {
+        crate::i18n::with_language(crate::i18n::Language::English, || {
+            let ctx = crate::studio::tests::styled();
+            let mut services = timelychurch_refused();
+            services.timelychurch.trouble = Some("TimelyChurch says: Subscription inactive.".to_owned());
+            let words = drawn(&ctx, &mut services, 740.0, vec![]);
+            for wanted in [
+                "Upcoming services",
+                "Sunday Morning",
+                "PAUSED",
+                "TimelyChurch says: Subscription inactive.",
+                "The connection is kept: nothing more is asked of TimelyChurch until you press Check Now or SoftPresenter starts again.",
+                "Check Now",
+                "Disconnect",
+            ] {
+                assert!(has(&words, wanted), "{wanted}: {:?}", words.iter().map(|(w, _)| w).collect::<Vec<_>>());
+            }
+            assert!(!has(&words, "Pairing code"), "the token is kept: no pairing again");
+            click(&ctx, &mut services, "Check Now");
+            assert_eq!(services.timelychurch.request.take(), Some(crate::timelychurch::Request::CheckNow));
+        });
+    }
+
     #[test]
     fn timelychurch_connects_with_the_address_and_the_pairing_code() {
         use crate::timelychurch::Request as R;
@@ -2297,6 +2344,17 @@ mod tests {
         signing_in.canva.phase = crate::canva::Phase::SigningIn;
         let mut trouble = timelychurch_connected();
         trouble.timelychurch.trouble = Some(crate::notices::unreachable("TimelyChurch"));
+        // The longest a message can be with no space in it (cleaned to 200 letters at most).
+        let mut refused_unbroken = timelychurch_refused();
+        refused_unbroken.timelychurch.trouble = Some(format!("TimelyChurch says: {}\u{2026}", "x".repeat(199)));
+        let mut refused_ours = timelychurch_refused();
+        refused_ours.timelychurch.trouble = Some(
+            crate::i18n::t(
+                "integrations.timelychurch.refused.subscription",
+                "Your church's TimelyChurch subscription isn't active, so its services can't come in for now.",
+            )
+            .to_owned(),
+        );
         vec![
             ("voxlive", voxlive_connected()),
             ("voxlive refused", refused),
@@ -2309,6 +2367,9 @@ mod tests {
             ("canva signing in", signing_in),
             ("timelychurch", timelychurch_connected()),
             ("timelychurch trouble", trouble),
+            ("timelychurch refused", timelychurch_refused()),
+            ("timelychurch refused, one long word", refused_unbroken),
+            ("timelychurch refused, our words", refused_ours),
             ("timelychurch signed out", timelychurch_signed_out()),
         ]
     }

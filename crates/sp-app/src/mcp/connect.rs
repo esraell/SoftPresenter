@@ -97,21 +97,10 @@ fn same_program(written: &str, program: &str, windows: bool) -> bool {
 }
 
 /// Words from another program's file or output, as the window shows them: one line, without
-/// format characters, cut short when long.
+/// format characters, cut short when long; "?" when nothing is left.
 fn plain_words(words: &str, most: usize) -> String {
-    let flat: String = words
-        .chars()
-        .filter(|c| !super::tools::formats_text(*c))
-        .map(|c| if c.is_control() { ' ' } else { c })
-        .collect();
-    let flat = flat.split_whitespace().collect::<Vec<_>>().join(" ");
-    if flat.chars().count() > most {
-        format!("{}\u{2026}", flat.chars().take(most).collect::<String>().trim_end())
-    } else if flat.is_empty() {
-        "?".to_owned()
-    } else {
-        flat
-    }
+    let flat = super::tools::plain_line(words, most);
+    if flat.is_empty() { "?".to_owned() } else { flat }
 }
 
 // ---------------------------------------------------------------------------------------------

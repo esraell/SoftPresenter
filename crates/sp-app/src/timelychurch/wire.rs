@@ -7,7 +7,7 @@
 //! Every field may be missing or `null` without losing the rest: an empty name, no items, no
 //! translations. Ids may come as numbers or as strings.
 
-use serde::{Deserialize, Deserializer, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 /// Where the device's requests go, under the church's TimelyChurch address: version 1 of the
 /// Worship API, as TimelyChurch's answer wrote the paths. A version 2 would be a new set of
@@ -70,6 +70,30 @@ impl Id {
         !self.0.is_empty()
             && self.0.len() <= 64
             && self.0.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+    }
+
+    /// The id as a whole number, when it is one as written: figures only, no sign and no 0 in
+    /// front ("007" is not 7), small enough for 64 bits. Anything else is only a string.
+    pub fn as_number(&self) -> Option<i64> {
+        let number: i64 = self.0.parse().ok()?;
+        (number >= 0 && number.to_string() == self.0).then_some(number)
+    }
+}
+
+/// An id as a song use sends it: a JSON number when it is a whole number ([`Id::as_number`]),
+/// as TimelyChurch's ids are and as it prefers them (strings are taken too), else a string.
+fn id_as_number<S: Serializer>(id: &Id, to: S) -> Result<S::Ok, S::Error> {
+    match id.as_number() {
+        Some(number) => to.serialize_i64(number),
+        None => to.serialize_str(&id.0),
+    }
+}
+
+/// The same for an id that may be missing (`null`).
+fn optional_id_as_number<S: Serializer>(id: &Option<Id>, to: S) -> Result<S::Ok, S::Error> {
+    match id {
+        Some(id) => id_as_number(id, to),
+        None => to.serialize_none(),
     }
 }
 
@@ -371,9 +395,12 @@ pub struct TranslationSection {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct SongUse {
-    /// assumed: "song_id".
+    /// "song_id": a number when the id is a whole number (TimelyChurch, November 2026: numbers
+    /// or strings are taken), else a string.
+    #[serde(serialize_with = "id_as_number")]
     pub song_id: Id,
-    /// assumed: "arrangement_id", `null` for the song's default.
+    /// "arrangement_id", the same; `null` for the song's default.
+    #[serde(serialize_with = "optional_id_as_number")]
     pub arrangement_id: Option<Id>,
     /// When it was shown, RFC 3339 with the computer's offset (assumed: "used_at").
     pub used_at: String,
@@ -385,28 +412,74 @@ pub struct SongUse {
     pub key: Option<String>,
 }
 
-/// What a refusal says, when it says anything (assumed: "error" and "message").
+/// What a refusal says, when it says anything (assumed: a code in "error", or in "error" as an
+/// object with "code" and "message", or in "code"; its words in "message"). Not checked against
+/// TimelyChurch's OpenAPI file yet.
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(default)]
 pub struct Refusal {
     pub error: Option<serde_json::Value>,
-    pub message: Option<String>,
+    pub code: Option<serde_json::Value>,
+    pub message: Option<serde_json::Value>,
 }
 
+/// The most letters of a refusal's words shown, "…" included.
+const MOST_SAID: usize = 200;
+
 impl Refusal {
-    /// The refusal's own words, short and on one line, if it has any.
-    pub fn words(body: &str) -> Option<String> {
-        let refusal: Refusal = serde_json::from_str(body).ok()?;
-        let error = match &refusal.error {
-            Some(serde_json::Value::String(text)) => Some(text.clone()),
-            Some(serde_json::Value::Object(fields)) => {
-                fields.get("message").and_then(serde_json::Value::as_str).map(str::to_owned)
-            }
+    /// The refusal in a reply's body; an empty one when the body isn't one.
+    pub fn read(body: &str) -> Refusal {
+        serde_json::from_str(body).unwrap_or_default()
+    }
+
+    /// Its code (`subscription_inactive`), when it gives one that is a code: letters, figures and
+    /// `_`, `-` or `.`, at most 64 of them, in lower case. Nothing else from it is ever matched
+    /// or logged as a code.
+    pub fn code(&self) -> Option<String> {
+        fn text(value: Option<&serde_json::Value>) -> Option<&str> {
+            value.and_then(serde_json::Value::as_str).map(str::trim)
+        }
+        let in_error = match &self.error {
+            Some(serde_json::Value::Object(fields)) => text(fields.get("code")),
+            error => text(error.as_ref()),
+        };
+        let fit = |code: &&str| {
+            !code.is_empty()
+                && code.len() <= 64
+                && code.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
+        };
+        [in_error, text(self.code.as_ref())].into_iter().flatten().find(fit).map(str::to_ascii_lowercase)
+    }
+
+    /// Its own words for a person ("message", or "message" in an "error" object), as the
+    /// window may show them: see [`shown`].
+    pub fn message(&self) -> Option<String> {
+        let message = match (&self.message, &self.error) {
+            (Some(serde_json::Value::String(text)), _) => Some(text.as_str()),
+            (_, Some(serde_json::Value::Object(fields))) => fields.get("message").and_then(serde_json::Value::as_str),
             _ => None,
         };
-        let words = refusal.message.or(error)?;
-        let words: String = words.chars().filter(|c| !c.is_control()).take(200).collect();
-        let words = words.trim();
-        (!words.is_empty()).then(|| words.to_owned())
+        shown(message?)
     }
+
+    /// The refusal's own words, short and on one line, if it has any: its message, else what
+    /// "error" says.
+    pub fn words(body: &str) -> Option<String> {
+        let refusal = Refusal::read(body);
+        refusal.message().or_else(|| match &refusal.error {
+            Some(serde_json::Value::String(text)) => shown(text),
+            _ => None,
+        })
+    }
+}
+
+/// Words a server sent, as the window shows them: plain text on one line, without control
+/// characters or the characters that change how text around them reads (right-to-left
+/// overrides, zero-width letters), at most 200 letters with "…" at a cut; `None` when nothing
+/// is left. Nothing in them is ever made a link.
+pub fn shown(words: &str) -> Option<String> {
+    // Only the start of a long answer is looked at, whatever it holds.
+    let start: String = words.chars().take(MOST_SAID * 20).collect();
+    let line = crate::mcp::plain_line(&start, MOST_SAID - 1);
+    (!line.is_empty()).then_some(line)
 }
