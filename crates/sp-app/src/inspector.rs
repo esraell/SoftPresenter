@@ -3276,6 +3276,16 @@ fn behind_row(
     });
 }
 
+/// A number's unit, in faint words after its box and centred on it: the row's controls stand on
+/// its foot, where a plain label would sit low against the box.
+fn unit_beside(ui: &mut egui::Ui, unit: &str) {
+    let font = FontId::proportional(12.0);
+    let words = ui.painter().layout_no_wrap(unit.to_owned(), font, crate::studio::TEXT_FAINT);
+    let (cell, _) = ui.allocate_exact_size(vec2(words.size().x, KEY), Sense::hover());
+    let at = pos2(cell.min.x, cell.center().y - words.size().y / 2.0);
+    ui.painter().galley(at, words, crate::studio::TEXT_FAINT);
+}
+
 /// How tall the line under a build's row is: room for two lines, whatever it says.
 const SAYS_TALL: f32 = 32.0;
 
@@ -3429,12 +3439,12 @@ fn build_tab(ui: &mut egui::Ui, state: &mut HomeState) {
             row(ui, column, captions[2], |ui| {
                 let what = t("quickhelp.inspector.build_seconds", "How long the build takes, in seconds.");
                 number(ui, &mut build.seconds, (NUMBER, what), |d| d.speed(0.05).range(0.0..=10.0).max_decimals(2));
-                ui.label(egui::RichText::new(unit).size(12.0).color(crate::studio::TEXT_FAINT));
+                unit_beside(ui, unit);
             });
             row(ui, column, captions[3], |ui| {
                 let what = t("quickhelp.inspector.build_delay", "How long it waits before it starts, in seconds.");
                 number(ui, &mut build.delay, (NUMBER, what), |d| d.speed(0.05).range(0.0..=30.0).max_decimals(2));
-                ui.label(egui::RichText::new(unit).size(12.0).color(crate::studio::TEXT_FAINT));
+                unit_beside(ui, unit);
             });
             if coming_in && is_text {
                 row(ui, column, captions[4], |ui| {
@@ -3983,6 +3993,30 @@ mod tests {
                     for (said, place) in word_rects(&mut with_builds(built), &theme) {
                         assert!(place.max.x <= PANEL_WIDTH + 0.5, "{language:?}: {said:?} ends at {place:?}");
                     }
+                }
+            });
+        }
+    }
+
+    #[test]
+    fn the_unit_beside_lasts_and_delay_is_centred_on_the_numbers_box_in_every_language() {
+        let theme = Theme::builtin();
+        for language in LANGUAGES {
+            crate::i18n::with_language(language, || {
+                let mut state = with_panel(with_builds(true), Panel::BuildIn);
+                let words = word_rects(&mut state, &theme);
+                let unit = t("inspector.build.unit", "seconds");
+                let units: Vec<Rect> = words.iter().filter(|(said, _)| said == unit).map(|(_, place)| *place).collect();
+                assert_eq!(units.len(), 2, "{language:?}: beside Lasts and beside Delay: {words:?}");
+                // Each is level with the caption of its row, which is centred on the row's key.
+                for (caption, place) in
+                    [(t("inspector.build.lasts", "Lasts"), units[0]), (t("inspector.build.delay", "Delay"), units[1])]
+                {
+                    let row = words.iter().find(|(said, _)| *said == caption.to_uppercase()).map(|(_, place)| *place);
+                    let row = row.unwrap_or_else(|| panic!("{language:?}: {caption}"));
+                    let apart = (place.center().y - row.center().y).abs();
+                    assert!(apart <= 1.5, "{language:?} {caption}: the unit is {apart} off the row's middle");
+                    assert!(place.max.x <= PANEL_WIDTH + 0.5, "{language:?}: {place:?}");
                 }
             });
         }
