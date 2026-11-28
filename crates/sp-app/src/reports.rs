@@ -45,8 +45,8 @@ use crate::log_scrub::Scrubber;
 pub use facts::{Facts, GpuFacts};
 
 /// Where the reports of a public build go: the SoftPresenter project's own server. Not a
-/// secret: the route takes a report from anyone, and checks it strictly. Integration requests
-/// go there too (`integration_request`).
+/// secret: the route takes a report from anyone, and checks it strictly. Reports of a problem and
+/// requests go there too (`report_request`).
 pub(crate) const SERVER: &str = "https://reports.softpresenter.com";
 const ROUTE: &str = "/v1/public/report";
 

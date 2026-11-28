@@ -374,6 +374,7 @@
   "integrations.ask.see": "Ansehen, was gesendet wird",
   "integrations.ask.back": "Zurück zum Formular",
   "integrations.ask.see.about": "Das ist alles, was mit deinem Text gesendet wird. Es ist bereinigt wie die anonymen Berichte: keine Liedtexte, kein Bibeltext, keine Dateinamen.",
+  "integrations.ask.see.about.also": "Das ist alles, was mit deinem Text gesendet wird. Der erste Teil sagt, was außerdem gesendet wird; die Angaben zu diesem Computer und sein aktuelles Protokoll darunter sind bereinigt wie die anonymen Berichte: keine Liedtexte, kein Bibeltext, keine Dateinamen.",
   "integrations.ask.see.gathering": "Angaben zu diesem Computer werden gesammelt…",
   "integrations.ask.note.with": "Daran sehen wir, welches System du meinst. Kein Name, keine E-Mail. Niemand antwortet: Korrekturen und Neues stehen in den Neuigkeiten.",
   "integrations.ask.note.without": "Gesendet wird nur dein Text, mit SoftPresenter {version} und {system}. Kein Name, keine E-Mail. Niemand antwortet: Korrekturen und Neues stehen in den Neuigkeiten.",

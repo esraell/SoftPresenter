@@ -292,7 +292,7 @@ pub fn settings_ui(ui: &mut egui::Ui, state: &mut HomeState, show: &Show) {
     crate::ndi_download::window::window(ui.ctx(), &mut state.ndi_download, crate::ndi_download::Place::Settings);
     // The Report a Problem or Ask for Something window: from Report or Request… under the list,
     // About's row, and the last card of Integrations.
-    crate::report_request::window(ui.ctx(), &mut state.report_request);
+    crate::report_request::window(ui.ctx(), &mut state.report_request, crate::report_request::Place::Settings);
 }
 
 /// The list: "Settings", the groups and their rows, and Report or Request… under them.

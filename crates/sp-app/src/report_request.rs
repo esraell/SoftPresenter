@@ -18,6 +18,10 @@
 //! again as it was. Choosing another kind changes the fields' questions and nothing else. Once
 //! sent, the window opens empty.
 //!
+//! **Another part of the program may send something with a report of something that isn't
+//! working** ([`Companion`]); See What's Sent then says so first. A build that sets none sends the
+//! request alone.
+//!
 //! **A test copy sends nowhere** (quiet, with a data folder of its own, or saving a picture):
 //! Send says so instead. The one exception is the testing aid in [`target`].
 //!
@@ -29,7 +33,7 @@
 pub mod attachment;
 
 use std::path::PathBuf;
-use std::sync::{Arc, Condvar, Mutex, mpsc};
+use std::sync::{Arc, Condvar, Mutex, OnceLock, mpsc};
 use std::time::Duration;
 
 use egui::text::{LayoutJob, TextFormat};
@@ -211,6 +215,35 @@ pub struct Target {
 /// How a request goes out, given the gzip body: [`post`], or a stand-in in the tests.
 type Post = fn(&Target, &[u8]) -> Result<(), Why>;
 
+/// Which window the report window is drawn over: Settings (its key under the list, About's row,
+/// the Integrations card), or the operator's window.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Place {
+    #[default]
+    Settings,
+    Home,
+}
+
+/// Something else another part of the program sends with a report of something that isn't
+/// working, while the tick is on: what See What's Sent says of it, and how it goes. Set once, as
+/// the app starts ([`set_companion`]); a build that sets none sends the request alone.
+pub struct Companion {
+    /// What See What's Sent says also goes, in the window's language, first, above the rest.
+    pub words: fn() -> String,
+    /// Sends it, given what was typed (the three fields, a blank line between them). Called once
+    /// for each report, on the send's own thread, as the request goes; never on the window's.
+    pub send: fn(&str),
+}
+
+static COMPANION: OnceLock<Companion> = OnceLock::new();
+
+/// Sets what goes with a report of something that isn't working ([`Companion`]), once. A build
+/// that sends nothing more never calls it.
+#[allow(dead_code)]
+pub fn set_companion(companion: Companion) {
+    let _ = COMPANION.set(companion);
+}
+
 /// The attachment of one opening of the window: gathered on a thread of its own, waited for by
 /// a send that comes before it is ready.
 #[derive(Default)]
@@ -269,6 +302,14 @@ pub struct ReportRequest {
     /// Where the log is read from, once asked; the app's own log's folder.
     log_folder: Option<Option<PathBuf>>,
     post: Post,
+    /// Which window it is drawn over.
+    place: Place,
+    /// What goes with a report of something that isn't working ([`Companion`]), if anything does.
+    companion: Option<&'static Companion>,
+    /// The companion went with these words already (Try Again doesn't send it again).
+    companion_sent: bool,
+    /// Testing aid: Send as soon as the gathering is in (`demo("live-send")`).
+    send_once_gathered: bool,
 }
 
 impl Default for ReportRequest {
@@ -290,6 +331,10 @@ impl Default for ReportRequest {
             target: None,
             log_folder: None,
             post,
+            place: Place::Settings,
+            companion: COMPANION.get(),
+            companion_sent: false,
+            send_once_gathered: false,
         }
     }
 }
@@ -431,6 +476,15 @@ impl ReportRequest {
     /// computer); one already shown keeps its own, so Send still sends what See What's Sent
     /// showed, and so does a request on its way.
     pub fn open(&mut self, kind: Option<Kind>) {
+        self.open_in(Place::Settings, kind);
+    }
+
+    /// As [`ReportRequest::open`], over the window `place` names. A window already shown stays
+    /// where it is.
+    pub fn open_in(&mut self, place: Place, kind: Option<Kind>) {
+        if !self.shown {
+            self.place = place;
+        }
         self.poll();
         if self.phase == Phase::Sent {
             self.phase = Phase::Form;
@@ -490,7 +544,16 @@ impl ReportRequest {
     /// What See What's Sent shows: everything that goes with the words, in words, once it is
     /// gathered; exactly what Send sends.
     pub fn sent_text(&self) -> Option<String> {
-        self.attachment().map(|attachment| attachment.text())
+        let text = self.attachment()?.text();
+        Some(match self.companion_for_this() {
+            Some(companion) => format!("{}\n\n{text}", (companion.words)()),
+            None => text,
+        })
+    }
+
+    /// The companion, when one goes with this report: something that isn't working.
+    fn companion_for_this(&self) -> Option<&'static Companion> {
+        self.companion.filter(|_| self.kind == Kind::Problem)
     }
 
     /// The JSON Send would send now, for these words and this gathering (the tests read it).
@@ -522,6 +585,7 @@ impl ReportRequest {
                 self.how.clear();
                 self.include = true;
                 self.seeing = false;
+                self.companion_sent = false;
                 Phase::Sent
             }
             Err(why) => Phase::Failed(why),
@@ -579,9 +643,20 @@ impl ReportRequest {
         };
         let gathering = if self.include { self.gathering.clone() } else { None };
         let kind = self.kind;
+        // What goes with a report of something that isn't working, while the tick is on: once for
+        // these words, not again with Try Again.
+        let companion = self
+            .companion
+            .filter(|_| kind == Kind::Problem && self.include && !self.companion_sent)
+            .map(|companion| (companion.send, [name.as_str(), what.as_str(), how.as_str()].map(str::to_owned)));
+        self.companion_sent |= companion.is_some();
         let (tx, rx) = mpsc::channel();
         let post = self.post;
         let started = std::thread::Builder::new().name("report request".to_owned()).spawn(move || {
+            if let Some((send, typed)) = companion {
+                let typed: Vec<&str> = typed.iter().map(String::as_str).filter(|words| !words.is_empty()).collect();
+                send(&typed.join("\n\n"));
+            }
             let attachment = gathering.and_then(|gathering| gathering.wait(GATHER_WAIT));
             let json = body(kind, &name, &what, &how, attachment.as_deref());
             let answer = match compressed(&json) {
@@ -609,12 +684,20 @@ impl ReportRequest {
     /// state with made-up words and a made-up computer, to see it in a picture. Nothing is sent
     /// and nothing of this computer's is read. `-live` opens it the way a click does instead, with
     /// See What's Sent showing what the event loop and the gathering thread find of this computer
-    /// and this copy's log (a capture run still sends nothing).
+    /// and this copy's log (a capture run still sends nothing). `-live-send` opens it so, with
+    /// made-up words at Something Isn't Working, and presses Send once the gathering is in: it goes
+    /// only where `SOFTPRESENTER_REQUEST_TEST_URL` points (a server on this computer), with
+    /// whatever companion the build has.
     pub fn demo(&mut self, state: &str) {
-        if state == "live" {
+        if state == "live" || state == "live-send" {
             *self = ReportRequest::default();
             self.open(None);
-            self.seeing = true;
+            self.seeing = state == "live";
+            if state == "live-send" {
+                self.name = "A live run".to_owned();
+                self.what = "Sent by a test copy, once it had gathered this computer\u{2019}s details.".to_owned();
+                self.send_once_gathered = true;
+            }
             return;
         }
         *self = ReportRequest::default();
@@ -790,11 +873,17 @@ fn key_width(ui: &egui::Ui, words: &str) -> f32 {
     crate::studio::widest(ui, &[words], &FontId::proportional(12.5)) + 26.0
 }
 
-/// The window, over the window of `ctx` (Settings), while it is shown.
-pub fn window(ctx: &egui::Context, ask: &mut ReportRequest) {
+/// The window, over the window of `ctx` (the one `place` names), while it is shown there.
+pub fn window(ctx: &egui::Context, ask: &mut ReportRequest, place: Place) {
     ask.poll();
-    if !ask.shown {
+    if !ask.shown || ask.place != place {
         return;
+    }
+    // Testing aid: `demo("live-send")` presses Send once the gathering is in.
+    if ask.send_once_gathered && ask.attachment().is_some() {
+        ask.send_once_gathered = false;
+        let ctx = ctx.clone();
+        ask.send(move || ctx.request_repaint());
     }
     let screen = ctx.content_rect();
     let sheet = Rect::from_center_size(screen.center(), SIZE);
@@ -1152,16 +1241,20 @@ fn tick_row(ui: &mut egui::Ui, row: Rect, ask: &mut ReportRequest, open: bool) {
 /// See What's Sent, in the fields' place: a line saying what it is, then the whole of it in the
 /// fixed-width face, to scroll; "Gathering…" until it is ready.
 fn see_whats_sent(ui: &mut egui::Ui, place: Rect, ask: &ReportRequest) {
-    let about = ui.painter().layout(
+    // With a companion, its words come first and are its own: the anonymous reports' cleaning is
+    // said of the details and the log after them only.
+    let about = if ask.companion_for_this().is_some() {
+        t(
+            "integrations.ask.see.about.also",
+            "This is all that goes with what you typed. The first part says what else goes; this computer\u{2019}s details and its recent log after it are cleaned as the anonymous reports are: no song words, no Bible text, no file names.",
+        )
+    } else {
         t(
             "integrations.ask.see.about",
             "This is all that goes with what you typed. It is cleaned as the anonymous reports are: no song words, no Bible text, no file names.",
         )
-        .to_owned(),
-        FontId::proportional(12.0),
-        TEXT_FAINT,
-        place.width(),
-    );
+    };
+    let about = ui.painter().layout(about.to_owned(), FontId::proportional(12.0), TEXT_FAINT, place.width());
     let about_height = about.size().y;
     ui.painter().galley(place.min, about, TEXT_FAINT);
     let well = Rect::from_min_max(pos2(place.min.x, place.min.y + about_height + GAP), place.max);

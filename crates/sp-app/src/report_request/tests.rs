@@ -81,9 +81,9 @@ fn drawn(ask: &mut ReportRequest, events: Vec<egui::Event>) -> Vec<String> {
         events,
         ..Default::default()
     };
-    let mut first = ctx.run_ui(input(Vec::new()), |ui| window(ui.ctx(), ask));
+    let mut first = ctx.run_ui(input(Vec::new()), |ui| window(ui.ctx(), ask, Place::Settings));
     first.textures_delta.clear();
-    let mut output = ctx.run_ui(input(events), |ui| window(ui.ctx(), ask));
+    let mut output = ctx.run_ui(input(events), |ui| window(ui.ctx(), ask, Place::Settings));
     output.textures_delta.clear();
     let mut words = Vec::new();
     for clipped in &output.shapes {
@@ -361,7 +361,7 @@ fn while_sending_all_is_greyed_there_are_no_keys_and_it_cant_go_twice() {
 fn while_the_answer_or_the_details_are_awaited_the_window_looks_again_soon() {
     let delay = |ask: &mut ReportRequest| {
         let ctx = egui::Context::default();
-        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| window(ui.ctx(), ask));
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| window(ui.ctx(), ask, Place::Settings));
         output.textures_delta.clear();
         output.viewport_output.get(&egui::ViewportId::ROOT).map(|viewport| viewport.repaint_delay)
     };
@@ -616,7 +616,7 @@ fn the_github_key_opens_the_form_for_the_kind_with_nothing_typed_in_it() {
         let ctx = egui::Context::default();
         let screen = Rect::from_min_size(pos2(0.0, 0.0), vec2(1100.0, 700.0));
         ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| {
-            window(ui.ctx(), &mut ask);
+            window(ui.ctx(), &mut ask, Place::Settings);
         })
         .drop_without_applying_deltas();
         let sheet = Rect::from_center_size(screen.center(), SIZE);
@@ -633,12 +633,12 @@ fn the_github_key_opens_the_form_for_the_kind_with_nothing_typed_in_it() {
                 events: vec![egui::Event::PointerMoved(at)],
                 ..Default::default()
             },
-            |ui| window(ui.ctx(), &mut ask),
+            |ui| window(ui.ctx(), &mut ask, Place::Settings),
         )
         .drop_without_applying_deltas();
         let mut output = ctx.run_ui(
             egui::RawInput { screen_rect: Some(screen), events: vec![click(true), click(false)], ..Default::default() },
-            |ui| window(ui.ctx(), &mut ask),
+            |ui| window(ui.ctx(), &mut ask, Place::Settings),
         );
         output.textures_delta.clear();
         let opened_url = output.platform_output.commands.iter().find_map(|command| match command {
@@ -825,7 +825,7 @@ impl Pointer {
 
     fn frame(&self, ask: &mut ReportRequest, events: Vec<egui::Event>) -> egui::FullOutput {
         let raw = egui::RawInput { screen_rect: Some(self.screen), events, ..Default::default() };
-        let mut output = self.ctx.run_ui(raw, |ui| window(ui.ctx(), ask));
+        let mut output = self.ctx.run_ui(raw, |ui| window(ui.ctx(), ask, Place::Settings));
         output.textures_delta.clear();
         output
     }
@@ -971,4 +971,126 @@ fn settle_for(ask: &mut ReportRequest, most: Duration) {
         ask.poll();
         std::thread::sleep(Duration::from_millis(20));
     }
+}
+
+/// What the stand-in companion was given, for the one test that reads it.
+static COMPANION_SENT: Mutex<Vec<String>> = Mutex::new(Vec::new());
+fn companion_words() -> String {
+    "Also sent: the test's own report.".to_owned()
+}
+fn companion_send(typed: &str) {
+    COMPANION_SENT.lock().unwrap().push(typed.to_owned());
+}
+static TEST_COMPANION: Companion = Companion { words: companion_words, send: companion_send };
+
+#[test]
+fn a_companion_goes_with_a_problem_once_while_ticked_and_see_whats_sent_says_so_first() {
+    english(|| {
+        let sent_with =
+            |name: &str| COMPANION_SENT.lock().unwrap().iter().filter(|typed| typed.starts_with(name)).count();
+        let mut ask = ReportRequest { companion: Some(&TEST_COMPANION), ..ready(offline) };
+        opened(&mut ask, None);
+        let text = ask.sent_text().unwrap();
+        assert!(text.starts_with("Also sent: the test's own report.\n\n"), "said first: {text}");
+        // The line over it says the anonymous reports' cleaning is of what comes after it.
+        ask.toggle_seeing();
+        let words = drawn(&mut ask, Vec::new());
+        assert!(has(&words, "The first part says what else goes;"), "{words:?}");
+        assert!(!has(&words, "It is cleaned as the anonymous reports are"), "{words:?}");
+        ask.toggle_seeing();
+        ask.choose(Kind::Idea);
+        assert!(!ask.sent_text().unwrap().contains("Also sent"), "only for something that isn't working");
+        ask.choose(Kind::Problem);
+        // Sent once, with the words typed, on the send's thread; not again with Try Again.
+        ask.name = "Companion one".to_owned();
+        ask.what = "It froze".to_owned();
+        ask.how = "Just before".to_owned();
+        ask.send(|| {});
+        settle(&mut ask);
+        assert_eq!(ask.phase, Phase::Failed(Why::Offline));
+        assert!(COMPANION_SENT.lock().unwrap().contains(&"Companion one\n\nIt froze\n\nJust before".to_owned()));
+        ask.send(|| {});
+        settle(&mut ask);
+        assert_eq!(sent_with("Companion one"), 1, "Try Again doesn't send it again");
+        ask.post = taken;
+        ask.send(|| {});
+        settle(&mut ask);
+        assert_eq!(ask.phase, Phase::Sent);
+        assert_eq!(sent_with("Companion one"), 1);
+        // New words, sent again; unticked or another kind, never.
+        for (name, kind, include, goes) in [
+            ("Companion two", Kind::Problem, true, 1),
+            ("Companion three", Kind::Problem, false, 0),
+            ("Companion four", Kind::Idea, true, 0),
+            ("Companion five", Kind::Integration, true, 0),
+        ] {
+            ask.close();
+            opened(&mut ask, Some(kind));
+            ask.set_include(include);
+            ask.name = name.to_owned();
+            ask.what = "Words".to_owned();
+            ask.send(|| {});
+            settle(&mut ask);
+            assert_eq!(ask.phase, Phase::Sent, "{name}");
+            assert_eq!(sent_with(name), goes, "{name}");
+        }
+    });
+    // A build that sets none: nothing more is said or sent.
+    let mut ask = ready(taken);
+    opened(&mut ask, None);
+    assert!(ask.companion.is_none(), "no test sets the companion of the whole program");
+    assert!(!english(|| ask.sent_text().unwrap()).contains("Also sent"));
+}
+
+#[test]
+fn it_is_drawn_only_over_the_window_it_was_opened_over() {
+    english(|| {
+        let title = "Report a Problem or Ask for Something";
+        let words_over = |ask: &mut ReportRequest, place: Place| {
+            // The first frame only measures it.
+            let ctx = egui::Context::default();
+            ctx.run_ui(egui::RawInput::default(), |ui| window(ui.ctx(), ask, place)).drop_without_applying_deltas();
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| window(ui.ctx(), ask, place));
+            output.textures_delta.clear();
+            let mut words = Vec::new();
+            output.shapes.iter().for_each(|clipped| collect(&clipped.shape, &mut words));
+            has(&words, title)
+        };
+        let mut ask = ready(taken);
+        ask.open_in(Place::Home, Some(Kind::Problem));
+        assert_eq!(ask.kind, Kind::Problem);
+        assert!(words_over(&mut ask, Place::Home));
+        assert!(!words_over(&mut ask, Place::Settings), "not over Settings too");
+        // Asked for from Settings while it is up: it stays where it is.
+        ask.open(Some(Kind::Integration));
+        assert!(words_over(&mut ask, Place::Home) && !words_over(&mut ask, Place::Settings));
+        // Shut, then opened from Settings: over Settings.
+        ask.close();
+        ask.open(None);
+        assert!(words_over(&mut ask, Place::Settings) && !words_over(&mut ask, Place::Home));
+    });
+}
+
+#[test]
+fn the_live_send_demo_sends_once_the_gathering_is_in_and_only_then() {
+    english(|| {
+        let mut ask = ReportRequest::default();
+        ask.demo("live-send");
+        assert!(ask.shown && ask.wants_seen() && !ask.seeing);
+        ask.target = Some(Some(Target { url: "http://127.0.0.1:9/v1/request".to_owned(), local: true }));
+        ask.post = recording;
+        drawn(&mut ask, Vec::new());
+        assert_eq!(ask.phase, Phase::Form, "nothing goes before the gathering is in");
+        ask.seen_wanted = false;
+        ask.gathering = Some(gathered());
+        drawn(&mut ask, Vec::new());
+        settle(&mut ask);
+        assert_eq!(ask.phase, Phase::Sent);
+        let sent = RECORDED.lock().unwrap().iter().map(|gzip| gunzip(gzip)).find(|json| {
+            serde_json::from_slice::<serde_json::Value>(json).is_ok_and(|value| value["name"] == "A live run")
+        });
+        let value: serde_json::Value = serde_json::from_slice(&sent.expect("sent")).unwrap();
+        assert_eq!(value["kind"], "problem");
+        assert!(value.get("details").is_some(), "{value}");
+    });
 }

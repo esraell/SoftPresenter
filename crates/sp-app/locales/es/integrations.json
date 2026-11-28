@@ -395,6 +395,7 @@
   "integrations.ask.see": "Ver lo que se envía",
   "integrations.ask.back": "Volver al formulario",
   "integrations.ask.see.about": "Esto es todo lo que va con lo que has escrito. Se limpia como los informes anónimos: sin letras de canciones, sin texto bíblico, sin nombres de archivos.",
+  "integrations.ask.see.about.also": "Esto es todo lo que va con lo que has escrito. La primera parte dice qué más va; los datos de este ordenador y su registro reciente, debajo, se limpian como los informes anónimos: sin letras de canciones, sin texto bíblico, sin nombres de archivos.",
   "integrations.ask.see.gathering": "Reuniendo los datos de este ordenador…",
   "integrations.ask.note.with": "Nos dicen de qué sistema hablas. Ni nombre ni correo. Nadie responde: los arreglos y las novedades salen en Novedades.",
   "integrations.ask.note.without": "Solo se envía lo que has escrito, con SoftPresenter {version} y {system}. Ni nombre ni correo. Nadie responde: los arreglos y las novedades salen en Novedades.",

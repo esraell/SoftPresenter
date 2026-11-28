@@ -11299,7 +11299,8 @@ impl App {
                     // its first kind (report) or in a state with made-up words and a made-up
                     // computer: -idea, -integration, -see, -bare, -filled, -sending, -sent,
                     // -failed or -refused; or -live, opened as a click opens it, See What's Sent
-                    // showing what this computer really gives (`ReportRequest::demo`).
+                    // showing what this computer really gives; or -live-send, which then sends to
+                    // a server on this computer (`ReportRequest::demo`).
                     name if name == "report" || name.starts_with("report-") => {
                         state.preferences_pane = home::Pane::About;
                         let demo = name.strip_prefix("report").unwrap_or("").trim_start_matches('-');

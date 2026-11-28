@@ -3017,6 +3017,8 @@ fn home_view(
         crate::setup::setup_ui(ui.ctx(), show, state, &mut commands);
     }
     crate::ndi_download::window::window(ui.ctx(), &mut state.ndi_download, crate::ndi_download::Place::Home);
+    // The report window, when it was opened over this window rather than Settings.
+    crate::report_request::window(ui.ctx(), &mut state.report_request, crate::report_request::Place::Home);
     if ui.input(|input| command_key(input, egui::Key::Comma, false)) {
         state.preferences_open = true;
     }
