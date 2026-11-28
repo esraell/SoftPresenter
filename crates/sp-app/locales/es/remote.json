@@ -62,6 +62,7 @@
   "remote.wrong.notice": "Se han probado varias veces contraseñas incorrectas del control remoto en la última hora. Mira Ajustes › Mando del móvil.",
   "remote.not_written": "No se pudo escribir {file}: {error}",
   "remote.no_random": "La fuente aleatoria del sistema no respondió.",
+  "remote.paired.unnamed": "Un dispositivo emparejado",
   "remote.password.needs": "Una contraseña necesita al menos {n} letras, cifras o signos.",
   "remote.password.longest": "Una contraseña puede tener como mucho {n} caracteres.",
   "remote.cert.no_key": "No se pudo crear una clave: {error}",

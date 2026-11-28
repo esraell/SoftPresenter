@@ -6,6 +6,10 @@
 //! - A device that signs in is given a long random token from the system's random source, as a
 //!   cookie; only the token's SHA-256 is kept, with the device's name (from its browser), when
 //!   it was first and last seen, and from which address.
+//! - A program (a button panel's module or plugin) is let in instead by a pairing the operator
+//!   opens: a one-time code of six figures, for two minutes, that five wrong codes close. It is
+//!   kept as a device is, in the role chosen when the pairing was opened, with the name it gave
+//!   itself cleaned and cut.
 //! - Forgetting a device forgets its token; a new password forgets every device.
 //! - Wrong passwords from an address are answered more and more slowly, then not at all for a
 //!   while; so are wrong passwords from everywhere together, past a limit a minute.
@@ -17,7 +21,8 @@ use std::time::{Duration, Instant, SystemTime};
 
 use serde::{Deserialize, Serialize};
 
-use crate::i18n::{t, tf};
+use super::policy::Role;
+use crate::i18n::{t, tf, tg};
 
 /// The shortest password Settings takes.
 pub const SHORTEST_PASSWORD: usize = 10;
@@ -68,6 +73,12 @@ pub struct Device {
     pub last_seen: u64,
     /// The address it last came from.
     pub ip: String,
+    /// What it may do: Control for a page signed in with the password, the role chosen when
+    /// the pairing was opened for a program. A file from before roles has none, and every
+    /// device then had signed in with the password: Control. Always written, so a paired
+    /// device is never kept without it.
+    #[serde(default)]
+    pub role: Role,
 }
 
 /// The settings and devices, kept in a folder only this user may enter.
@@ -160,6 +171,21 @@ impl Store {
         if self.saved.password.as_deref() != Some(verified) {
             return Err("The password changed a moment ago: sign in with the new one.".to_owned());
         }
+        self.keep(name, Role::Control, ip)
+    }
+
+    /// Remembers a program that has just typed the code of a pairing opened in `role`; returns
+    /// its token and its id, as [`Store::remember`] does. The code was the proof, so no
+    /// password is asked for. Its name, which it chose itself, is kept as [`program_name`]
+    /// cleans it.
+    #[cfg_attr(not(test), allow(dead_code))] // Asked for by the pairing endpoint, which comes next.
+    pub fn remember_paired(&mut self, name: &str, role: Role, ip: IpAddr) -> Result<(String, String), String> {
+        self.keep(&program_name(name), role, ip)
+    }
+
+    /// Keeps a new device with a new token, once there is room for it. Nothing is kept if the
+    /// file can't be written.
+    fn keep(&mut self, name: &str, role: Role, ip: IpAddr) -> Result<(String, String), String> {
         // Devices not seen for half a year go now, so they don't take the places of the rest.
         self.forget_unused(now_seconds());
         if self.saved.devices.len() >= MOST_DEVICES {
@@ -177,8 +203,14 @@ impl Store {
             first_seen: now,
             last_seen: now,
             ip: ip.to_string(),
+            role,
         });
-        self.save()?;
+        if let Err(error) = self.save() {
+            // Its token is never handed out, so a device kept only here could never come in;
+            // and a pairing tried again would keep it twice.
+            self.saved.devices.retain(|device| device.id != id);
+            return Err(error);
+        }
         Ok((token, id))
     }
 
@@ -368,6 +400,152 @@ pub fn device_name(agent: &str) -> String {
     match system {
         Some(system) => format!("{browser} on {system}"),
         None => browser.to_owned(),
+    }
+}
+
+// The pairing endpoint, which comes next, is what asks for the pairing's parts below; until it
+// lands only the tests do.
+
+/// The figures in a pairing code.
+#[cfg_attr(not(test), allow(dead_code))]
+pub const PAIRING_DIGITS: usize = 6;
+/// How long a pairing code works once it is opened.
+#[cfg_attr(not(test), allow(dead_code))]
+pub const PAIRING_LASTS: Duration = Duration::from_secs(120);
+/// Wrong codes, from everywhere together, that close a pairing.
+#[cfg_attr(not(test), allow(dead_code))]
+pub const PAIRING_WRONG_CLOSES: u32 = 5;
+
+/// Every code there is (1,000,000), and the random numbers below which each comes up equally
+/// often (4,294 numbers each): a number drawn from there up is drawn again, as taking its
+/// remainder would make the lower codes likelier.
+#[cfg_attr(not(test), allow(dead_code))]
+const CODES: u32 = 10u32.pow(PAIRING_DIGITS as u32);
+#[cfg_attr(not(test), allow(dead_code))]
+const CODES_DRAWN_BELOW: u32 = u32::MAX / CODES * CODES;
+// Whole runs of every code below it, and fewer numbers than one more run from it up.
+const _: () = assert!(CODES_DRAWN_BELOW.is_multiple_of(CODES) && u32::MAX - CODES_DRAWN_BELOW < CODES);
+
+/// A pairing the operator opened, for a program (a button panel's module or plugin) to be
+/// remembered in the role chosen: its code works once, for [`PAIRING_LASTS`], and closes after
+/// [`PAIRING_WRONG_CLOSES`] wrong codes. Never copied, so a pairing spent stays spent; nor is
+/// its code printed with it.
+#[cfg_attr(not(test), allow(dead_code))]
+pub struct Pairing {
+    code: String,
+    role: Role,
+    opened: Instant,
+    wrong: u32,
+    spent: bool,
+}
+
+/// What a code typed for a pairing gets.
+#[cfg_attr(not(test), allow(dead_code))]
+#[derive(Debug, PartialEq, Eq)]
+pub enum PairTry {
+    /// The code: the program may be remembered in this role. The pairing is spent.
+    Right(Role),
+    /// Not the code; `closed` when it was the last wrong one the pairing takes.
+    Wrong { closed: bool },
+    /// The pairing has run out, has been used, or has closed after too many wrong codes.
+    RunOut,
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
+impl Pairing {
+    /// Opens a pairing for `role`, with a new code from the system's random source.
+    pub fn open(role: Role, now: Instant) -> Result<Pairing, String> {
+        Ok(Pairing { code: pairing_code()?, role, opened: now, wrong: 0, spent: false })
+    }
+
+    /// The code, for the operator to read out to the program.
+    pub fn code(&self) -> &str {
+        &self.code
+    }
+
+    pub fn role(&self) -> Role {
+        self.role
+    }
+
+    /// How long the code still works; `None` once it has run out, been used or closed.
+    pub fn left(&self, now: Instant) -> Option<Duration> {
+        if self.spent || self.wrong >= PAIRING_WRONG_CLOSES {
+            return None;
+        }
+        (self.opened + PAIRING_LASTS)
+            .checked_duration_since(now)
+            .filter(|left| !left.is_zero())
+            .map(|left| left.min(PAIRING_LASTS))
+    }
+
+    /// A code typed for this pairing. Only the six figures themselves are right: nothing is
+    /// trimmed or read as a number, and they are compared in time that doesn't depend on where
+    /// they differ. The right code spends the pairing, so the same code at the same moment gets
+    /// [`PairTry::RunOut`].
+    pub fn try_code(&mut self, typed: &str, now: Instant) -> PairTry {
+        if self.left(now).is_none() {
+            return PairTry::RunOut;
+        }
+        if same(typed.as_bytes(), self.code.as_bytes()) {
+            self.spent = true;
+            return PairTry::Right(self.role);
+        }
+        self.wrong = self.wrong.saturating_add(1);
+        PairTry::Wrong { closed: self.wrong >= PAIRING_WRONG_CLOSES }
+    }
+
+    /// The program that typed the right code couldn't be remembered (too many devices, or the
+    /// file couldn't be written): its code works again for the time it has left. Wrong codes
+    /// stay counted.
+    pub fn unspend(&mut self) {
+        self.spent = false;
+    }
+}
+
+impl std::fmt::Debug for Pairing {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Pairing")
+            .field("role", &self.role)
+            .field("wrong", &self.wrong)
+            .field("spent", &self.spent)
+            .finish_non_exhaustive()
+    }
+}
+
+/// A new pairing code: [`PAIRING_DIGITS`] figures, each code as likely as any other.
+#[cfg_attr(not(test), allow(dead_code))]
+fn pairing_code() -> Result<String, String> {
+    let random = ring::rand::SystemRandom::new();
+    // About one number in 4,440 is drawn again; a thousand in a row is a broken random source.
+    for _ in 0..1000 {
+        let mut bytes = [0u8; 4];
+        ring::rand::SecureRandom::fill(&random, &mut bytes)
+            .map_err(|_| t("remote.no_random", "The system's random source didn't answer.").to_owned())?;
+        let drawn = u32::from_be_bytes(bytes);
+        if drawn < CODES_DRAWN_BELOW {
+            return Ok(format!("{:0width$}", drawn % CODES, width = PAIRING_DIGITS));
+        }
+    }
+    Err(t("remote.no_random", "The system's random source didn't answer.").to_owned())
+}
+
+/// The most characters a program's name keeps.
+#[cfg_attr(not(test), allow(dead_code))]
+const LONGEST_PROGRAM_NAME: usize = 60;
+
+/// A name a program gave itself when it paired ("Companion on studio-pc"), made fit to keep,
+/// show and log: the characters that turn text around (U+202A–U+202E, U+2066–U+2069) and
+/// control characters become spaces, each run of spaces one, and it is cut at 60 characters.
+/// A name left with nothing in it is "A paired device".
+#[cfg_attr(not(test), allow(dead_code))]
+pub fn program_name(asked: &str) -> String {
+    let turns = |c: char| matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}');
+    let spaced: String = asked.chars().map(|c| if c.is_control() || turns(c) { ' ' } else { c }).collect();
+    let joined = spaced.split_whitespace().collect::<Vec<_>>().join(" ");
+    let cut: String = joined.chars().take(LONGEST_PROGRAM_NAME).collect();
+    match cut.trim_end() {
+        "" => tg("remote.paired.unnamed", "A paired device").to_owned(),
+        name => name.to_owned(),
     }
 }
 
@@ -704,5 +882,238 @@ mod tests {
         assert!(a.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_'));
         assert_eq!(base64url(b"hi"), "aGk");
         assert_eq!(base64url(b"any carnal pleas"), "YW55IGNhcm5hbCBwbGVhcw");
+    }
+
+    fn six_digits(code: &str) -> bool {
+        code.len() == PAIRING_DIGITS && code.bytes().all(|b| b.is_ascii_digit())
+    }
+
+    /// A six-digit code that isn't `code`.
+    fn another_code(code: &str) -> String {
+        let last = code.as_bytes()[PAIRING_DIGITS - 1] - b'0';
+        format!("{}{}", &code[..PAIRING_DIGITS - 1], (last + 1) % 10)
+    }
+
+    #[test]
+    fn a_pairing_code_is_six_digits_and_works_once_within_two_minutes() {
+        let t0 = Instant::now();
+        let mut pairing = Pairing::open(Role::Buttons, t0).expect("opened");
+        let code = pairing.code().to_owned();
+        assert!(six_digits(&code), "{code}");
+        assert_eq!(pairing.role(), Role::Buttons);
+        assert_eq!(pairing.left(t0), Some(PAIRING_LASTS));
+        assert_eq!(pairing.try_code(&code, t0 + Duration::from_secs(119)), PairTry::Right(Role::Buttons));
+        // A used pairing is spent: the same code again is too late.
+        assert_eq!(pairing.try_code(&code, t0 + Duration::from_secs(119)), PairTry::RunOut);
+        assert_eq!(pairing.left(t0 + Duration::from_secs(119)), None);
+        // One never used runs out after two minutes.
+        let mut fresh = Pairing::open(Role::Buttons, t0).expect("opened");
+        let code = fresh.code().to_owned();
+        assert_eq!(fresh.left(t0 + Duration::from_secs(119)), Some(Duration::from_secs(1)));
+        assert_eq!(fresh.left(t0 + PAIRING_LASTS), None, "two minutes to the instant is over");
+        assert_eq!(fresh.try_code(&code, t0 + Duration::from_secs(121)), PairTry::RunOut);
+        assert_eq!(fresh.left(t0 + Duration::from_secs(121)), None);
+        // Asked about a moment before it opened, it still has only its two minutes.
+        let later = Pairing::open(Role::Control, t0 + Duration::from_secs(10)).expect("opened");
+        assert_eq!(later.left(t0), Some(PAIRING_LASTS));
+        // Its code is never printed with it.
+        assert!(!format!("{fresh:?}").contains(&code), "{fresh:?}");
+    }
+
+    #[test]
+    fn five_wrong_codes_close_the_pairing() {
+        let t0 = Instant::now();
+        let mut pairing = Pairing::open(Role::Control, t0).expect("opened");
+        let code = pairing.code().to_owned();
+        // Anything but the six figures themselves is wrong: nothing is trimmed or read as a number.
+        let wrong = [another_code(&code), format!(" {code}"), code[..PAIRING_DIGITS - 1].to_owned(), String::new()];
+        assert_eq!(wrong.len() as u32, PAIRING_WRONG_CLOSES - 1);
+        for typed in &wrong {
+            assert_eq!(pairing.try_code(typed, t0), PairTry::Wrong { closed: false }, "{typed:?}");
+        }
+        assert_eq!(pairing.try_code(&format!("{code}\n"), t0), PairTry::Wrong { closed: true });
+        assert_eq!(pairing.try_code(&code, t0), PairTry::RunOut, "closed, the right code is too late");
+        assert_eq!(pairing.left(t0), None);
+    }
+
+    #[test]
+    fn a_spent_pairing_works_again_only_when_unspent_in_time() {
+        let t0 = Instant::now();
+        let mut pairing = Pairing::open(Role::Buttons, t0).expect("opened");
+        let code = pairing.code().to_owned();
+        assert_eq!(pairing.try_code(&another_code(&code), t0), PairTry::Wrong { closed: false });
+        assert_eq!(pairing.try_code(&code, t0), PairTry::Right(Role::Buttons));
+        // The device couldn't be remembered: the same code works again, its wrong codes still counted.
+        pairing.unspend();
+        assert_eq!(pairing.left(t0), Some(PAIRING_LASTS));
+        for _ in 2..PAIRING_WRONG_CLOSES {
+            assert_eq!(pairing.try_code(&another_code(&code), t0), PairTry::Wrong { closed: false });
+        }
+        assert_eq!(pairing.try_code(&code, t0), PairTry::Right(Role::Buttons));
+        // Unspent, a closed one stays closed and one run out stays run out.
+        pairing.unspend();
+        assert_eq!(pairing.try_code(&another_code(&code), t0), PairTry::Wrong { closed: true });
+        pairing.unspend();
+        assert_eq!(pairing.try_code(&code, t0), PairTry::RunOut);
+        let mut late = Pairing::open(Role::Buttons, t0).expect("opened");
+        let code = late.code().to_owned();
+        assert_eq!(late.try_code(&code, t0 + Duration::from_secs(60)), PairTry::Right(Role::Buttons));
+        late.unspend();
+        assert_eq!(late.try_code(&code, t0 + PAIRING_LASTS), PairTry::RunOut);
+    }
+
+    #[test]
+    fn codes_are_spread_over_every_six_digit_number() {
+        // Numbers drawn from 4,294,000,000 up are drawn again, so each code has 4,294 numbers.
+        assert_eq!(CODES_DRAWN_BELOW, 4_294_000_000);
+        let now = Instant::now();
+        let codes: Vec<String> =
+            (0..2000).map(|_| Pairing::open(Role::Buttons, now).expect("opened").code().to_owned()).collect();
+        assert!(codes.iter().all(|code| six_digits(code)), "{codes:?}");
+        let distinct: std::collections::HashSet<&String> = codes.iter().collect();
+        assert!(distinct.len() >= 1990, "only {} distinct", distinct.len());
+        let firsts: std::collections::HashSet<u8> = codes.iter().map(|code| code.as_bytes()[0]).collect();
+        assert_eq!(firsts.len(), 10, "first figures {firsts:?}");
+    }
+
+    #[test]
+    fn a_paired_device_is_kept_with_its_role_and_only_its_tokens_hash() {
+        let folder = folder("paired");
+        let ip: IpAddr = "192.168.1.40".parse().unwrap();
+        let mut store = Store::open(&folder);
+        let (token, id) = store.remember_paired("Companion on studio-pc", Role::Buttons, ip).expect("remembered");
+        assert!(token.len() >= 43, "a 256-bit token: {token}");
+        let device = store.saved.devices.iter().find(|d| d.id == id).expect("kept");
+        assert_eq!(device.role, Role::Buttons);
+        assert_eq!(device.name, "Companion on studio-pc");
+        assert_ne!(device.token, token);
+        assert_eq!(device.token, token_hash(&token));
+        assert_eq!(store.device_of(&token).map(|d| d.id.clone()), Some(id.clone()));
+        let written = std::fs::read_to_string(folder.join("settings.json")).expect("written");
+        assert!(!written.contains(&token));
+        assert!(written.contains(r#""role": "buttons""#), "{written}");
+        let again = Store::open(&folder);
+        assert_eq!(again.device_of(&token).map(|d| d.role), Some(Role::Buttons));
+        // A device signed in with the password is Control, and says so in the file too.
+        let hash = hash_password("a long password").expect("hashed");
+        store.set_password(hash.clone()).expect("set");
+        let (page, _) = store.remember("Safari on an iPad", ip, &hash).expect("remembered");
+        assert_eq!(store.device_of(&page).map(|d| d.role), Some(Role::Control));
+        let written = std::fs::read_to_string(folder.join("settings.json")).expect("written");
+        assert!(written.contains(r#""role": "control""#), "{written}");
+        // The name is kept cleaned, whoever asked.
+        let (odd, _) = store.remember_paired("Deck\u{202e}one\n", Role::Control, ip).expect("remembered");
+        assert_eq!(store.device_of(&odd).map(|d| d.name.clone()), Some("Deck one".to_owned()));
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn a_paired_device_takes_a_place_as_any_device_does() {
+        let folder = folder("paired-full");
+        let ip: IpAddr = "192.168.1.41".parse().unwrap();
+        let mut store = Store::open(&folder);
+        let now = now_seconds();
+        for n in 0..MOST_DEVICES {
+            store.saved.devices.push(Device {
+                id: format!("d{n}"),
+                name: "Safari on an iPad".to_owned(),
+                token: token_hash(&format!("token {n}")),
+                first_seen: now,
+                last_seen: now,
+                ip: ip.to_string(),
+                role: Role::Control,
+            });
+        }
+        let full = store.remember_paired("Companion on studio-pc", Role::Buttons, ip).expect_err("full");
+        assert!(full.contains("devices are remembered already"), "{full}");
+        assert_eq!(store.saved.devices.len(), MOST_DEVICES);
+        // One not seen for half a year makes room.
+        store.saved.devices[0].last_seen = now - FORGET_UNUSED_AFTER - 1;
+        let (token, _) = store.remember_paired("Companion on studio-pc", Role::Buttons, ip).expect("remembered");
+        assert!(store.device_of(&token).is_some());
+        assert_eq!(store.saved.devices.len(), MOST_DEVICES);
+        assert!(store.saved.devices.iter().all(|d| d.id != "d0"));
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn a_device_the_file_cant_take_is_not_kept() {
+        let folder = folder("unwritten");
+        let ip: IpAddr = "192.168.1.43".parse().unwrap();
+        let mut store = Store::open(&folder);
+        let hash = hash_password("a long password").expect("hashed");
+        store.set_password(hash.clone()).expect("set");
+        // A folder where the file's new copy is written first: every write fails.
+        let in_the_way = folder.join(".settings.json.partial");
+        std::fs::create_dir(&in_the_way).expect("made");
+        assert!(store.remember_paired("Companion on studio-pc", Role::Buttons, ip).is_err());
+        assert!(store.remember("Safari on an iPad", ip, &hash).is_err());
+        assert!(store.saved.devices.is_empty(), "kept with a token nobody was given");
+        // Tried again once the file can be written, it is kept once.
+        std::fs::remove_dir(&in_the_way).expect("removed");
+        let (token, _) = store.remember_paired("Companion on studio-pc", Role::Buttons, ip).expect("remembered");
+        assert_eq!(store.saved.devices.len(), 1);
+        assert!(Store::open(&folder).device_of(&token).is_some());
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn a_device_saved_before_roles_is_control() {
+        let folder = folder("before-roles");
+        std::fs::create_dir_all(&folder).expect("made");
+        let now = now_seconds();
+        let device = |role: &str| {
+            format!(
+                r#"{{"id": "old1", "name": "Safari on an iPad", "token": "{}", "first_seen": {now}, "last_seen": {now}, "ip": "192.168.1.20"{role}}}"#,
+                token_hash("an old token")
+            )
+        };
+        let file = |role: &str| format!(r#"{{"on": true, "port": 4316, "devices": [{}]}}"#, device(role));
+        std::fs::write(folder.join("settings.json"), file("")).expect("written");
+        let store = Store::open(&folder);
+        assert!(store.saved.on);
+        assert_eq!(store.device_of("an old token").map(|d| d.role), Some(Role::Control));
+        // A role this copy doesn't know makes the file unreadable: a fresh store, as for any such file.
+        std::fs::write(folder.join("settings.json"), file(r#", "role": "admin""#)).expect("written");
+        let store = Store::open(&folder);
+        assert!(!store.saved.on);
+        assert!(store.saved.devices.is_empty());
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn a_new_password_forgets_paired_devices_too() {
+        let folder = folder("paired-password");
+        let ip: IpAddr = "192.168.1.42".parse().unwrap();
+        let mut store = Store::open(&folder);
+        store.set_password(hash_password("first password").expect("hashed")).expect("set");
+        let (buttons, _) = store.remember_paired("Companion on studio-pc", Role::Buttons, ip).expect("remembered");
+        let (control, _) = store.remember_paired("Stream Deck plugin", Role::Control, ip).expect("remembered");
+        assert!(store.device_of(&buttons).is_some() && store.device_of(&control).is_some());
+        store.set_password(hash_password("second password").expect("hashed")).expect("set");
+        assert!(store.device_of(&buttons).is_none());
+        assert!(store.device_of(&control).is_none());
+        assert!(Store::open(&folder).saved.devices.is_empty());
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn a_programs_name_is_cleaned_and_cut() {
+        use crate::i18n::{Language, with_language};
+        assert_eq!(program_name("Companion\u{202e}evil\n\t on  pc"), "Companion evil on pc");
+        assert_eq!(program_name(&"x".repeat(10_000)).chars().count(), 60);
+        // Every character that turns text around goes, and every control character.
+        let turning: String = ('\u{202a}'..='\u{202e}').chain('\u{2066}'..='\u{2069}').collect();
+        assert_eq!(program_name(&format!("a{turning}b\u{0}c\u{1b}[31md\u{7f}e\u{85}f")), "a b c [31md e f");
+        // Cut by characters, never bytes, and with no space left at the end.
+        assert_eq!(program_name(&"é".repeat(100)), "é".repeat(60));
+        assert_eq!(program_name(&format!("{} more", "y".repeat(59))), "y".repeat(59));
+        assert_eq!(program_name("  Companion on studio-pc  "), "Companion on studio-pc");
+        assert_eq!(with_language(Language::English, || program_name("  ")), "A paired device");
+        assert_eq!(with_language(Language::English, || program_name("\u{202e}\n\u{2069}")), "A paired device");
+        assert_eq!(with_language(Language::Spanish, || program_name("")), "Un dispositivo emparejado");
+        // Cleaned once, it stays as it is.
+        let once = program_name("Companion\u{202e}evil\n\t on  pc");
+        assert_eq!(program_name(&once), once);
     }
 }

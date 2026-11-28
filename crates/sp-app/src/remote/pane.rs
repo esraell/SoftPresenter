@@ -459,6 +459,7 @@ mod tests {
             first_seen: now,
             last_seen: now,
             ip: ip.to_owned(),
+            role: super::super::policy::Role::Control,
         }
     }
 
