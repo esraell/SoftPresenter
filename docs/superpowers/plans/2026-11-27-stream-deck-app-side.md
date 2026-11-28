@@ -26,6 +26,8 @@
   - opening a new pairing replaces the open one.
 - **Tokens and names:** a paired device keeps only its token's SHA-256, like every device. It counts toward `MOST_DEVICES` (50), and a new password forgets it.
 - **The rule for Buttons:** a command shape that only **reads**, or that changes only **what is on the screens, what plays, or whether something is shown**, is open. A shape that **makes, deletes, renames, moves, edits or sets** anything kept is closed. Buttons is always a subset of Control.
+  - **Exceptions, open by name:** the window's own show-running switches, though remembered: `continuous on|off`, `stage layout SCREEN LAYOUT`, `audio shuffle|through|loop|crossfade` (ruling, 2026-11-28).
+  - **A row may allow any second word (`*`) only where that word is a free name or a flag.** A command with a fixed set of sub-commands lists them, so one added later stays closed.
 - **Strings:** every new string goes through `t()`/`tf()`, with es, ru and uk in `crates/sp-app/locales/{es,ru,uk}/remote.json`, inserted as lines, never by re-serialising.
 - **Commits:** in the repo's style, ending with only `Co-Authored-By: Claude <model> <noreply@anthropic.com>`. Never push. Never a bare `sp`.
 - **Builds:** on the mini-server in `~/sp-build/streamdeck`, through `~/sp-build/bin/slot`, with `CARGO_INCREMENTAL=0` and `-j 2` until the session in charge says dev.29's gate is through. Stop below 40 GB free (it was 50 GB on 27 Nov).
