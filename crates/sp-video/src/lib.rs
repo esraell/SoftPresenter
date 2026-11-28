@@ -207,6 +207,8 @@ impl Frames {
             Frames::Video(video) => match video.now() {
                 #[cfg(target_os = "macos")]
                 Source::System(frames) => frames.next(),
+                #[cfg(target_os = "macos")]
+                Source::Opening => None,
                 Source::Ffmpeg(frames) => frames.next(),
             },
             Frames::Web(frames) => frames.next(),
@@ -222,6 +224,8 @@ impl Frames {
         match self {
             Frames::Video(video) => match video.now() {
                 Source::System(frames) => frames.next_texture(import, device),
+                // Nothing yet: the screens keep what they have, and take nothing by copying either.
+                Source::Opening => GpuNext::Nothing,
                 Source::Ffmpeg(_) => GpuNext::Unavailable,
             },
             Frames::Web(_) => GpuNext::Unavailable,
@@ -249,6 +253,8 @@ impl Frames {
             Frames::Video(video) => match video.now() {
                 #[cfg(target_os = "macos")]
                 Source::System(frames) => frames.next_with(|lent| show(Lending::Rows(lent))),
+                #[cfg(target_os = "macos")]
+                Source::Opening => None,
                 Source::Ffmpeg(frames) => frames.next_with(show),
             },
             Frames::Web(frames) => {
@@ -387,10 +393,12 @@ impl<'a> Lent<'a> {
     }
 }
 
-/// A video engine: the system's player, or FFmpeg.
+/// A video engine: the system's player, or FFmpeg; or the system's player still opening.
 enum Engine {
     #[cfg(target_os = "macos")]
     System(mac::Player),
+    #[cfg(target_os = "macos")]
+    SystemOpening(Box<SystemOpening>),
     Ffmpeg(Box<ffmpeg::Player>),
 }
 
@@ -400,21 +408,197 @@ macro_rules! either {
         match $self {
             #[cfg(target_os = "macos")]
             Engine::System($engine) => $call,
+            #[cfg(target_os = "macos")]
+            Engine::SystemOpening($engine) => $call,
             Engine::Ffmpeg($engine) => $call,
         }
     };
+}
+
+/// How long the system's player may take to read a video's file before FFmpeg is asked to play
+/// it instead, in milliseconds (see [`set_open_limit`]).
+static OPEN_LIMIT_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(10_000);
+
+/// How long the system's player may take to read a video's file (on a Mac, on a thread of its
+/// own) before it is given up on and FFmpeg is asked to play the video instead: ten seconds
+/// unless the app says otherwise (the same limit the screens wait for a video's first picture).
+pub fn set_open_limit(limit: Duration) {
+    let ms = u64::try_from(limit.as_millis()).unwrap_or(u64::MAX).max(1);
+    OPEN_LIMIT_MS.store(ms, std::sync::atomic::Ordering::Relaxed);
+}
+
+#[cfg(target_os = "macos")]
+fn open_limit() -> Duration {
+    Duration::from_millis(OPEN_LIMIT_MS.load(std::sync::atomic::Ordering::Relaxed))
+}
+
+/// A video the system's player is opening: its file is read on a thread of its own (see
+/// [`mac::Opening`]), and the player is made on the main thread once it has been, by
+/// [`Engine::finish_opening`]. What is asked of it meanwhile is kept, and done then.
+#[cfg(target_os = "macos")]
+struct SystemOpening {
+    opening: mac::Opening,
+    path: PathBuf,
+    since: Instant,
+    looping: bool,
+    volume: Option<f32>,
+    playing: bool,
+    seek: Option<f64>,
+    /// Why it won't play: the system's player didn't open it in time, and FFmpeg can't either.
+    problem: Option<String>,
+}
+
+#[cfg(target_os = "macos")]
+impl SystemOpening {
+    fn new(opening: mac::Opening, path: &Path) -> Box<SystemOpening> {
+        Box::new(SystemOpening {
+            opening,
+            path: path.to_owned(),
+            since: Instant::now(),
+            looping: false,
+            volume: None,
+            playing: false,
+            seek: None,
+            problem: None,
+        })
+    }
+
+    fn fps(&self) -> f64 {
+        0.0
+    }
+
+    fn play(&mut self) {
+        self.playing = true;
+    }
+
+    fn pause(&mut self) {
+        self.playing = false;
+    }
+
+    fn playing(&self) -> bool {
+        self.playing
+    }
+
+    fn seek(&mut self, to: f64) {
+        self.seek = Some(to);
+    }
+
+    fn position(&self) -> f64 {
+        self.seek.unwrap_or(0.0).max(0.0)
+    }
+
+    fn duration(&self) -> Option<f64> {
+        None
+    }
+
+    fn set_looping(&mut self, looping: bool) {
+        self.looping = looping;
+    }
+
+    fn set_volume(&mut self, volume: f32) {
+        self.volume = Some(volume);
+    }
+
+    fn ended(&self) -> bool {
+        false
+    }
+
+    fn problem(&self) -> Option<String> {
+        self.problem.clone()
+    }
+
+    fn tick(&mut self) -> Duration {
+        Duration::from_millis(20)
+    }
+
+    /// Does to the engine that took its place what was asked of it meanwhile.
+    fn hand_asked_to(&self, engine: &mut Engine) {
+        engine.set_looping(self.looping);
+        if let Some(volume) = self.volume {
+            engine.set_volume(volume);
+        }
+        if let Some(to) = self.seek {
+            engine.seek(to);
+        }
+        if self.playing {
+            engine.play();
+        }
+    }
 }
 
 impl Engine {
     /// Opens a video, paused at its start: with the system's player for an MP4 or MOV (on the
     /// main thread), otherwise with FFmpeg, which is never waited for (see [`ffmpeg::Player`]).
     /// How its pictures reach the screens is counted in `pace`.
+    ///
+    /// The system's player is never waited for either: its file is read on a thread of its own,
+    /// and the player made from what it read on a later tick ([`Engine::finish_opening`]).
     fn open(path: &Path, lend: Lend, pace: &Arc<pace::Pace>) -> Result<Engine, String> {
+        // Past a few files the system is still holding, another goes to FFmpeg.
         #[cfg(target_os = "macos")]
-        if system_first(path) {
-            return mac::Player::open(path, pace.clone()).map(Engine::System);
+        if system_first(path) && !mac::Opening::too_many_waiting() {
+            return mac::Opening::start(path).map(|opening| Engine::SystemOpening(SystemOpening::new(opening, path)));
         }
         Engine::open_with_ffmpeg(path, lend, pace)
+    }
+
+    /// The system's player, opening a video, takes its place once the file has been read: made
+    /// here, on the main thread, with what was asked of it meanwhile. If the file hasn't been read
+    /// within the limit ([`set_open_limit`]), FFmpeg takes its place instead, and an answer that
+    /// comes after is let go on the thread that read it. Says what to put in the log once the
+    /// engine has changed (or the video is known not to play); `None` otherwise.
+    #[cfg(target_os = "macos")]
+    fn finish_opening(&mut self, lend: Lend, pace: &Arc<pace::Pace>) -> Option<String> {
+        let Engine::SystemOpening(opening) = self else { return None };
+        if opening.problem.is_some() {
+            return None;
+        }
+        let name = opening.path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+        let (mut engine, note) = match opening.opening.answer() {
+            Ok(Some(loaded)) => {
+                let took = loaded.took;
+                match mac::Player::finish(loaded, pace.clone()) {
+                    Ok(player) => {
+                        let fps = player.fps();
+                        let said = format!(
+                            "opened {name} with the system's player in {took:?} (its file read on a thread of its \
+                             own), {}",
+                            if fps > 0.0 {
+                                format!("{} fps", fps_words(fps))
+                            } else {
+                                "its pictures a second not said".to_owned()
+                            }
+                        );
+                        (Engine::System(player), said)
+                    }
+                    Err(problem) => {
+                        opening.problem = Some(problem.clone());
+                        return Some(format!("the system's player could not open {name}: {problem}"));
+                    }
+                }
+            }
+            Ok(None) if opening.since.elapsed() < open_limit() => return None,
+            waited => {
+                let why = match waited {
+                    Err(()) => "reading its file ended with no answer".to_owned(),
+                    Ok(_) => format!("hadn't read its file after {:?}", opening.since.elapsed()),
+                };
+                match Engine::open_with_ffmpeg(&opening.path, lend, pace) {
+                    Ok(engine) => (engine, format!("the system's player {why}: FFmpeg plays {name} instead")),
+                    Err(problem) => {
+                        let said = format!(
+                            "{name} didn't open within {} seconds, and FFmpeg can't play it: {problem}",
+                            open_limit().as_secs_f64().round()
+                        );
+                        opening.problem = Some(said.clone());
+                        return Some(format!("the system's player {why}, and FFmpeg can't play {name}: {problem}"));
+                    }
+                }
+            }
+        };
+        opening.hand_asked_to(&mut engine);
+        *self = engine;
+        Some(note)
     }
 
     fn open_with_ffmpeg(path: &Path, lend: Lend, pace: &Arc<pace::Pace>) -> Result<Engine, String> {
@@ -433,6 +617,8 @@ impl Engine {
         match self {
             #[cfg(target_os = "macos")]
             Engine::System(_) => true,
+            #[cfg(target_os = "macos")]
+            Engine::SystemOpening(opening) => opening.problem.is_some(),
             Engine::Ffmpeg(player) => player.ready(),
         }
     }
@@ -441,6 +627,8 @@ impl Engine {
         match self {
             #[cfg(target_os = "macos")]
             Engine::System(player) => Source::System(player.frames()),
+            #[cfg(target_os = "macos")]
+            Engine::SystemOpening(_) => Source::Opening,
             Engine::Ffmpeg(player) => Source::Ffmpeg(player.frames()),
         }
     }
@@ -495,6 +683,9 @@ impl Engine {
 enum Source {
     #[cfg(target_os = "macos")]
     System(mac::Frames),
+    /// The system's player is still opening it: no pictures yet.
+    #[cfg(target_os = "macos")]
+    Opening,
     Ffmpeg(ffmpeg::Frames),
 }
 
@@ -552,6 +743,11 @@ impl Player {
     /// player meanwhile is carried out there once it has. Until then its pictures a second are
     /// 0 and its length isn't known; [`Player::ready`] says when its first picture has come,
     /// and a file FFmpeg can't play says so through [`Player::problem`], not here.
+    ///
+    /// Nor is the system's player waited for (on a Mac): its file is read on a thread of its own,
+    /// which the system can keep waiting for minutes, and the player is made on a later
+    /// [`Player::tick`]; until then it isn't [`Player::ready`]. One whose file hasn't been read
+    /// within the limit ([`set_open_limit`]) is played by FFmpeg instead.
     pub fn open(path: &Path, lend: Lend) -> Result<Player, String> {
         let pace = Arc::default();
         Engine::open(path, lend, &pace).map(|engine| Player::with(engine, path, lend, pace))
@@ -593,7 +789,7 @@ impl Player {
 
     /// True once the video can be put on the screens: its first picture has come, or it is
     /// known that none will ([`Player::problem`]). Until then whoever shows it keeps on screen
-    /// what was there. The system's player is ready at once.
+    /// what was there. The system's player is ready once its file has been read.
     pub fn ready(&self) -> bool {
         self.engine.ready()
     }
@@ -630,7 +826,7 @@ impl Player {
     pub fn ffmpeg_asked(&self) -> Option<String> {
         match &self.engine {
             #[cfg(target_os = "macos")]
-            Engine::System(_) => None,
+            Engine::System(_) | Engine::SystemOpening(_) => None,
             Engine::Ffmpeg(player) => Some(player.asked()),
         }
     }
@@ -643,7 +839,7 @@ impl Player {
         }
         match &mut self.engine {
             #[cfg(target_os = "macos")]
-            Engine::System(_) => None,
+            Engine::System(_) | Engine::SystemOpening(_) => None,
             Engine::Ffmpeg(player) => player.take_note(),
         }
     }
@@ -803,6 +999,8 @@ impl Player {
     /// Keeps it going (a looping video starts again at its end), and hands over to a file lined
     /// up at the end of the pass. Says how soon to call again.
     pub fn tick(&mut self) -> Duration {
+        #[cfg(target_os = "macos")]
+        self.finish_opening();
         self.tell_fps();
         self.pace.tick(self.moving());
         if self.next.is_some()
@@ -811,6 +1009,22 @@ impl Player {
             return wait;
         }
         self.engine.tick()
+    }
+
+    /// The system's player, opening this video or the file lined up, takes its place once the
+    /// file has been read (or FFmpeg does, past the limit): see [`Engine::finish_opening`]. The
+    /// screens take the new engine's pictures through the same [`Frames`].
+    #[cfg(target_os = "macos")]
+    fn finish_opening(&mut self) {
+        if let Some(note) = self.engine.finish_opening(self.lend, &self.pace) {
+            *self.source.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = self.engine.source();
+            self.note = Some(note);
+        }
+        if let Some((next, _)) = self.next.as_mut()
+            && let Some(note) = next.finish_opening(self.lend, &self.pace)
+        {
+            self.note = Some(note);
+        }
     }
 
     /// With a file lined up: hands over to it at the end of the pass, or says how soon to look
@@ -996,6 +1210,63 @@ mod tests {
             PixelOrder::Rgba => [pixel[0], pixel[1], pixel[2]],
             PixelOrder::Bgra => [pixel[2], pixel[1], pixel[0]],
         }
+    }
+
+    /// A video the system's player is opening never holds up whoever opened it: while the
+    /// system keeps its file's reading waiting (a stand-in here that answers only when told, as
+    /// macOS did for minutes behind a question nobody answered), it isn't ready, gives no
+    /// picture, and every tick returns at once; past the limit FFmpeg takes it, with what was
+    /// asked of it meanwhile, its pictures coming through the same frames; and the system's
+    /// answer when it comes after is taken by no one and let go.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_video_the_systems_player_cant_read_in_time_goes_to_ffmpeg_and_holds_up_nothing() {
+        let Some(ffmpeg) = ffmpeg::tool("ffmpeg") else {
+            crate::skipped("FFmpeg isn't on this computer: the system's player giving up wasn't checked");
+            return;
+        };
+        let dir = std::env::temp_dir().join(format!("softpresenter-system-open-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let red = dir.join("red.mkv");
+        marker_video(&ffmpeg, &red, true);
+        // Only this test opens with the system's player, so the limit set here is its own.
+        const LIMIT: Duration = Duration::from_millis(400);
+        set_open_limit(LIMIT);
+        let (opening, late) = mac::Opening::stand_in();
+        let mut player =
+            Player::with(Engine::SystemOpening(SystemOpening::new(opening, &red)), &red, Lend::Rows, Arc::default());
+        player.set_looping(true);
+        player.set_volume(0.0);
+        player.play();
+        let frames = player.frames();
+        let began = Instant::now();
+        let mut longest = Duration::ZERO;
+        while began.elapsed() + Duration::from_millis(100) < LIMIT {
+            let ticked = Instant::now();
+            player.tick();
+            longest = longest.max(ticked.elapsed());
+            assert!(!player.ready(), "ready before its file was read");
+            assert!(!player.uses_ffmpeg() && player.problem().is_none());
+            assert!(frames.next().is_none(), "a picture before its file was read");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(longest < Duration::from_millis(50), "a tick waited {longest:?} while the file was being read");
+        // Past the limit FFmpeg takes it, and its pictures come through the frames handed out.
+        let mut picture = None;
+        while picture.is_none() && began.elapsed() < Duration::from_secs(10) {
+            player.tick();
+            picture = frames.next();
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let note = player.take_note().unwrap_or_default();
+        set_open_limit(Duration::from_secs(10));
+        // The system's answer, after: no one takes it, and it is let go here.
+        let refused = late.send(mac::Loaded::read_now(&red));
+        drop(player);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(picture.is_some(), "FFmpeg gave no picture after the system's player was given up on");
+        assert!(note.contains("FFmpeg plays red.mkv instead"), "the log is told: {note}");
+        assert!(refused.is_err(), "the late answer was taken by someone");
     }
 
     /// A file lined up takes over where the video playing would go round: the screens' pictures

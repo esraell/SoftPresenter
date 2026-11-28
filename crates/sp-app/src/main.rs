@@ -234,11 +234,6 @@ fn wait_for_videos_let_go() {
     }
 }
 
-/// A video's pictures a second for the log, as `29.97 fps`, or that the file doesn't say.
-fn fps_said(fps: f64) -> String {
-    if fps > 0.0 { format!("{} fps", sp_video::fps_words(fps)) } else { "its pictures a second not said".to_owned() }
-}
-
 /// What reloading every song from its file did.
 #[derive(Default)]
 struct Reloaded {
@@ -2910,6 +2905,9 @@ struct App {
     /// What plays on the Announcements layer: a song, a picture, a video or a media playlist
     /// (see `announcements`).
     announcing: Option<announcements::Announcing>,
+    /// What the operator was told of a video on the Announcements layer that hadn't started in
+    /// time, taken back once it is no longer true (see `announcements`).
+    announcement_not_started: Option<String>,
     /// A media playlist playing.
     media_cycle: Option<MediaCycle>,
     /// What is known of the files in followed folders, and when the folders were last looked
@@ -3950,22 +3948,14 @@ impl App {
         let quiet = self.quiet();
         let Some(running) = self.running.as_mut() else { return };
         // The video behind the slide goes to the GPU from this thread only (the screens'), so
-        // FFmpeg may give its pictures as planes the GPU turns into colours. A video FFmpeg
-        // plays is never waited for here: FFmpeg is asked what it is and started on the
-        // player's own thread, which says in the log how long each step took (`tick_video`).
+        // FFmpeg may give its pictures as planes the GPU turns into colours. A video is never
+        // waited for here: FFmpeg is asked what it is and started on the player's own thread,
+        // and the system's player reads its file on a thread of its own (which the system has
+        // kept waiting for minutes); each says in the log how long it took (`tick_video`).
         match sp_video::Player::open(&item.path, sp_video::Lend::Planes) {
             Ok(mut player) => {
-                let said = if player.uses_ffmpeg() {
-                    format!("opening {} with FFmpeg", item.path.display())
-                } else {
-                    format!(
-                        "opened {} with the system's player in {:?}, {}",
-                        item.path.display(),
-                        started.elapsed(),
-                        fps_said(player.fps())
-                    )
-                };
-                applog::event("video", &said);
+                let engine = if player.uses_ffmpeg() { "FFmpeg" } else { "the system's player" };
+                applog::event("video", &format!("opening {} with {engine}", item.path.display()));
                 player.set_looping(loops);
                 // A quiet run (a test) makes no sound: someone may be working at this computer.
                 if quiet {
@@ -14642,6 +14632,9 @@ fn main() -> ExitCode {
         (to_documents, bible_store::data_dir().map(|dir| song_ids::settle(&dir, true)).unwrap_or_default())
     };
     applog::start();
+    // The system's player (on a Mac) gets as long to read a video's file as the screens wait
+    // for a video's first picture; then FFmpeg is asked instead (see `sp_video::set_open_limit`).
+    sp_video::set_open_limit(video_wait::limit());
     // Says in the log how the last run ended if it didn't quit, and notes this one until the app
     // has quit (any return from here on). A list of the displays, which may run beside the copy
     // running on this folder, leaves that copy's note alone.
@@ -14974,6 +14967,7 @@ fn main() -> ExitCode {
         unread: Vec::new(),
         paced: writer::Paced::default(),
         announcing: None,
+        announcement_not_started: None,
         stamps,
         writer: {
             let proxy = event_loop.create_proxy();

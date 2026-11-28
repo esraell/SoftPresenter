@@ -1107,11 +1107,12 @@ struct Opening {
 }
 
 /// Testing aid: SOFTPRESENTER_VIDEO_OPEN_SLOW=<ms> makes every video FFmpeg plays that many
-/// milliseconds slower to open, before FFmpeg is asked what the video is, as on a computer where
+/// milliseconds slower to open, before FFmpeg is asked what the video is (and every video the
+/// system's player plays on a Mac, before its file is read), as on a computer where
 /// starting FFmpeg's programs is slow (a virus scanner reading them, a busy processor): to see
 /// that the window, `sp` and the screens never wait for a video to open. `<ms>@<words>` holds
 /// back only a file whose name holds the words, so one video can be slow while another plays.
-fn slow_open(path: &Path) -> Duration {
+pub(crate) fn slow_open(path: &Path) -> Duration {
     let Ok(said) = std::env::var("SOFTPRESENTER_VIDEO_OPEN_SLOW") else { return Duration::ZERO };
     slow_open_for(&said, path)
 }

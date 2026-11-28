@@ -19,6 +19,7 @@ The media section lays its pictures and videos in rows.
 ### Fixed
 
 - **TimelyChurch refusing for now.** When TimelyChurch turns SoftPresenter's requests down because the church's subscription isn't active or its plan doesn't include it, Settings › Integrations › TimelyChurch and the notices now show TimelyChurch's own message, the connection is kept, and nothing more is asked until you press Check Now or start SoftPresenter again; songs shown meanwhile are still told to TimelyChurch once it answers. Before, SoftPresenter forgot the connection as if the computer had been disconnected there, so it had to be paired again; now only a computer disconnected in TimelyChurch does. TimelyChurch is still offered only for trying, until its Worship API ships.
+- **Videos opening on a Mac.** A video the Mac's own player opens (an MP4 or MOV), such as the Announcements layer's video at start, no longer holds up the window, `sp` or the screens while the Mac reads the file: until it has opened, the Announcements layer shows the video's still (or black, when there is none yet), and the media layer keeps what was on screen. A Mac kept one waiting for minutes behind a macOS question about the Documents folder that nobody had answered. One the Mac's own player hasn't opened within 10 seconds is now handed to FFmpeg instead, and the Announcements layer now says, as the media layer does, when its video hasn't started after 10 seconds, and takes that back once it starts or the layer goes on to something else.
 
 ## 0.9.0-dev.30 — 28 November 2026 (development build)
 

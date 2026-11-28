@@ -1628,6 +1628,184 @@ fn a_video_slow_to_open_holds_up_neither_sp_nor_the_window() {
     assert!(long.is_empty(), "the window's thread was held up while the video opened: {long:?}");
 }
 
+/// A short MP4, which a Mac's own player is asked to play first (and FFmpeg when it is given up
+/// on), made with the FFmpeg the app finds. `None`, said, when it can't be made here.
+fn mp4_for_the_system(run: &Run, what: &str) -> Option<PathBuf> {
+    let Some(ffmpeg) = sp_video::ffmpeg_program() else {
+        say_skipped(what, "FFmpeg isn't on this computer");
+        return None;
+    };
+    let video = run.file("Welcome Loop.mp4");
+    let made = Command::new(ffmpeg)
+        .args(["-v", "error", "-y", "-f", "lavfi", "-i", "color=c=gray:s=64x36:r=30:d=2", "-c:v", "mpeg4"])
+        .arg(&video)
+        .stdin(Stdio::null())
+        .status();
+    if !made.is_ok_and(|status| status.success()) {
+        say_skipped(what, "this computer's FFmpeg can't make an MP4");
+        return None;
+    }
+    Some(video)
+}
+
+/// An MP4 a Mac's own player opens, its file read on a thread of its own, plays on the media
+/// layer and on the Announcements layer as before: the log says the system's player opened it
+/// (not FFmpeg), and the screens showed its pictures.
+#[test]
+fn an_mp4_the_systems_player_opens_on_its_own_thread_plays() {
+    let name = "an_mp4_the_systems_player_opens_on_its_own_thread_plays";
+    if !cfg!(target_os = "macos") {
+        say_skipped(name, "only a Mac's own player opens an MP4");
+        return;
+    }
+    let Some(run) = Run::new(name) else { return };
+    let Some(video) = mp4_for_the_system(&run, name) else { return };
+    let copy = run.start(&[]);
+    copy.ok(&["media", "add", &video.to_string_lossy()]);
+    for (show, clear) in
+        [(vec!["media", "show", "welcome loop"], "media"), (vec!["announce", "media", "welcome loop"], "announcements")]
+    {
+        let opened_before = run.log().matches("opened Welcome Loop.mp4 with the system's player in ").count();
+        copy.ok(&show);
+        let began = Instant::now();
+        while run.log().matches("opened Welcome Loop.mp4 with the system's player in ").count() == opened_before {
+            assert!(
+                began.elapsed() < Duration::from_secs(10),
+                "the system's player never opened it ({clear}){}",
+                run.context()
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        std::thread::sleep(Duration::from_millis(1500));
+        let counted_before =
+            run.log().lines().filter(|line| line.contains("Welcome Loop.mp4 at ") && line.contains(" shown, ")).count();
+        copy.ok(&["clear", clear]);
+        if clear == "media" {
+            // The screens took its pictures: the log's count of them as it stops.
+            let stopped = Instant::now();
+            loop {
+                let log = run.log();
+                let counted = log
+                    .lines()
+                    .filter(|line| line.contains("Welcome Loop.mp4 at ") && line.contains(" shown, "))
+                    .count();
+                if counted > counted_before
+                    && let Some(shown) = pictures_shown(&log, "Welcome Loop.mp4")
+                {
+                    assert!(shown > 0, "the screens showed none of its pictures{}", run.context());
+                    break;
+                }
+                assert!(
+                    stopped.elapsed() < Duration::from_secs(10),
+                    "the log never counted its pictures{}",
+                    run.context()
+                );
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        }
+    }
+    // The system's player played it: it was neither given up on nor found unable to play it,
+    // so FFmpeg never took it (and the pictures counted were the system's).
+    let log = run.log();
+    for said in ["FFmpeg plays Welcome Loop.mp4 instead", "Welcome Loop.mp4 with FFmpeg", "could not be played"] {
+        assert!(!log.contains(said), "the log says {said:?}: the system's player didn't play it{}", run.context());
+    }
+    let quitted = copy.quit();
+    quitted.assert_clean(&run);
+}
+
+/// An announcements video a Mac's own player is slow to open (on a church's Mac at start-up the
+/// system kept it reading the file's tracks for minutes, and the window, `sp` and the screens
+/// waited with it) holds up nothing: `announce` answers at once and `status` all along, the
+/// window's thread is never busy for long, the layer stays on (showing the video's still); once
+/// the limit passes the system's player is given up on and FFmpeg asked instead (an answer the
+/// system gives after is let go), the operator is told once that the video hasn't started, and
+/// Clear takes that back. Only a Mac's own player reads a file this way: elsewhere FFmpeg plays
+/// every video, and `a_video_slow_to_open_holds_up_neither_sp_nor_the_window` covers it.
+#[test]
+fn an_announcements_video_slow_to_open_holds_up_neither_sp_nor_the_window() {
+    let name = "an_announcements_video_slow_to_open_holds_up_neither_sp_nor_the_window";
+    if !cfg!(target_os = "macos") {
+        say_skipped(name, "only a Mac's own player opens an MP4");
+        return;
+    }
+    let Some(run) = Run::new(name) else { return };
+    let Some(video) = mp4_for_the_system(&run, name) else { return };
+    const LIMIT: Duration = Duration::from_secs(2);
+    // Testing aids: SOFTPRESENTER_VIDEO_OPEN_SLOW holds every video back 30 s, the system's
+    // player reading its file and FFmpeg alike; SOFTPRESENTER_VIDEO_WAIT makes the limit 2 s.
+    let copy = run.start(&[("SOFTPRESENTER_VIDEO_OPEN_SLOW", "30000"), ("SOFTPRESENTER_VIDEO_WAIT", "2000")]);
+    copy.ok(&["media", "add", &video.to_string_lossy()]);
+    let usual = copy.ok(&["status"]).took;
+    let held_up = (usual * 10).clamp(Duration::from_millis(300), Duration::from_secs(2));
+    let began = Instant::now();
+    let announced = copy.ok(&["announce", "media", "welcome loop"]);
+    assert!(
+        announced.took < held_up,
+        "sp announce waited {:?} for a video held back 30 s (a status: {usual:?}){}",
+        announced.took,
+        run.context()
+    );
+    // While the system's player opens it, and past the limit, the window's loop answers.
+    let (mut asked, mut longest) = (0, Duration::ZERO);
+    while began.elapsed() < LIMIT + Duration::from_millis(1500) {
+        let status = copy.ok(&["status"]);
+        assert!(!status.data["announcements"].is_null(), "the layer stays on: {}", status.data);
+        asked += 1;
+        longest = longest.max(status.took);
+    }
+    say(&format!(
+        "{name}: announce answered in {:?}; status answered {asked} times, the slowest in {longest:?}",
+        announced.took
+    ));
+    assert!(
+        longest < held_up,
+        "a status waited {longest:?} while the video opened (usually {usual:?}){}",
+        run.context()
+    );
+    // The system's player was the one opening it, and was given up on at the limit.
+    let log = run.log();
+    assert!(
+        log.contains("playing the video Welcome Loop.mp4 with the system's player"),
+        "the system's player opened it{}",
+        run.context()
+    );
+    let given_up = Instant::now();
+    while !run.log().contains("FFmpeg plays Welcome Loop.mp4 instead") {
+        assert!(
+            given_up.elapsed() < Duration::from_secs(10),
+            "the system's player was never given up on{}",
+            run.context()
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    // The operator is told once, naming the file.
+    let mut told = not_started_notices(&copy);
+    while told.is_empty() && given_up.elapsed() < Duration::from_secs(10) {
+        std::thread::sleep(Duration::from_millis(100));
+        told = not_started_notices(&copy);
+    }
+    assert_eq!(told.len(), 1, "told once that the video hasn't started: {told:?}{}", run.context());
+    assert!(told[0].starts_with("Welcome Loop.mp4: "), "{told:?}");
+    // Clear takes the notice back.
+    copy.ok(&["clear", "announcements"]);
+    let cleared = Instant::now();
+    while !not_started_notices(&copy).is_empty() {
+        assert!(cleared.elapsed() < Duration::from_secs(5), "Clear left the notice up{}", run.context());
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let quitted = copy.quit();
+    quitted.assert_clean(&run);
+    let log = run.log();
+    let after = log.find("playing the video Welcome Loop.mp4").map_or("", |at| &log[at..]);
+    let long: Vec<&str> = stalls(after)
+        .into_iter()
+        .filter(|(seconds, _)| *seconds >= held_up.as_secs_f64().max(1.0))
+        .map(|(_, line)| line)
+        .collect();
+    assert!(long.is_empty(), "the window's thread was held up while the video opened: {long:?}");
+}
+
 /// The notices that say a video hasn't started in time (`video_wait`), as `sp notices` lists
 /// them.
 fn not_started_notices(copy: &Copy) -> Vec<String> {
