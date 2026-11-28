@@ -113,23 +113,23 @@ pub enum Publish {
 /// When the state for pages is looked at.
 ///
 /// The loop comes round to it once it has done what it came for (`about_to_wait`), but only
-/// after drawing every window that asked to be drawn meanwhile, and a command or a key asks the
+/// after drawing every window that asked to be drawn meanwhile, and a command asks the
 /// operator's window to be drawn for what it changed. A drawing takes a few milliseconds with a
 /// graphics card, and a second or more on a computer that draws with its processor (GitHub's
-/// Windows runners), which pages would wait for. So the state is also looked at before
-/// each drawing of a window, and right after each command.
+/// Windows runners), which pages would wait for. So the state is also published right after
+/// each command that may have changed something.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Pass {
     /// Once the loop has done what it came for: what happened is published, at most every
     /// [`PUBLISH_EVERY`], and nothing is left to look at until something happens again.
     Loop,
-    /// Before a window is drawn: what the loop's events changed, paced as [`Pass::Loop`]. What
-    /// the drawing itself changes is the loop's to publish.
-    Drawing,
     /// Right after a command (from `sp`, a page, an AI assistant) that may have changed
-    /// something: published now, whatever the pace. Commands are few (a page may send twenty a
-    /// second, forty in a burst), and someone waits for each one's change. What the loop does
-    /// after it (the clocks it runs, what follows from the change) is still the loop's to publish.
+    /// something: published now, whatever the pace. Commands are few, and someone waits for each
+    /// one's change: a page may send twenty a second (forty in a burst) and all pages together
+    /// forty a second (eighty in a burst), and `sp`'s and an assistant's come one at a time over
+    /// the command socket, each answered before the next is read. The seldom-changing parts go
+    /// only when they are due, and what the loop does after it (the clocks it runs, what follows
+    /// from the change) is still the loop's to publish.
     Command,
     /// For a page just connected: now, every part.
     Connected,
@@ -137,8 +137,7 @@ pub enum Pass {
 
 impl Pass {
     /// Whether a publish on this pass leaves nothing for the loop to look at until something
-    /// happens again. One before the loop has done what it came for doesn't: what follows from
-    /// a command, and what a drawing changes, are still to come.
+    /// happens again. One right after a command doesn't: what follows from it is still to come.
     pub fn settles(self) -> bool {
         matches!(self, Pass::Loop | Pass::Connected)
     }
@@ -631,12 +630,6 @@ impl crate::App {
         self.publish_remote_state(Pass::Command);
     }
 
-    /// Before a window is drawn: what the loop's events changed goes to the pages first
-    /// ([`Pass::Drawing`]).
-    pub(crate) fn publish_remote_before_drawing(&mut self) {
-        self.publish_remote_state(Pass::Drawing);
-    }
-
     /// Publishes the state for pages on this `pass`, if any are connected and [`Cadence::next`]
     /// says so; says when to look again.
     fn publish_remote_state(&mut self, pass: Pass) -> Option<Instant> {
@@ -856,9 +849,6 @@ mod tests {
         Nothing,
         /// An event, or a clock's time.
         Stir,
-        /// A window drawn, as the loop draws one before it comes round to the state: what came
-        /// before it is looked at first ([`Pass::Drawing`]), then the drawing stirs.
-        Drawing,
         /// A command: it stirs, and is published at once ([`Pass::Command`]).
         Command,
     }
@@ -921,10 +911,6 @@ mod tests {
             match came {
                 Came::Nothing => {}
                 Came::Stir => cadence.stirred = true,
-                Came::Drawing => {
-                    look(&mut cadence, at, Pass::Drawing);
-                    cadence.stirred = true;
-                }
                 Came::Command => {
                     cadence.stirred = true;
                     look(&mut cadence, at, Pass::Command);
@@ -945,17 +931,11 @@ mod tests {
         // Each second the clock's time stirs the loop, and the window is drawn for it a moment
         // later (macOS adds a couple of wakes of its own after each, which nothing stirs): two
         // publishes a second, the second 50 ms after the first, by the state's own clock (one
-        // wake a second), and the seldom-changing parts go with one of them. Looking before
-        // each drawing adds none: nothing has happened since the clock's publish.
+        // wake a second), and the seldom-changing parts go with one of them.
         let mut came = Vec::new();
         for second in 0..60u64 {
             let at = second * 1000 + 4 + second % 3;
-            came.extend([
-                (at, Came::Stir),
-                (at + 2, Came::Nothing),
-                (at + 20, Came::Drawing),
-                (at + 29, Came::Nothing),
-            ]);
+            came.extend([(at, Came::Stir), (at + 2, Came::Nothing), (at + 20, Came::Stir), (at + 29, Came::Nothing)]);
         }
         let (published, own) = passes(&came, MINUTE);
         assert!((115..=122).contains(&published.len()), "{} publishes: {published:?}", published.len());
@@ -997,26 +977,21 @@ mod tests {
     }
 
     /// The loop draws the windows that asked before it comes round to the state, and a drawing
-    /// takes a second or more on a computer that draws with its processor: a command's
-    /// change goes at once, and what a key changed goes before the drawing, not after it.
+    /// takes a second or more on a computer that draws with its processor: a command's change
+    /// goes at once, whatever the pace.
     #[test]
-    fn a_change_goes_before_the_windows_drawing_and_a_commands_whatever_the_pace() {
+    fn a_commands_change_goes_at_once_whatever_the_pace() {
         let now = Instant::now();
         let stirred = Cadence { published: Some(now), published_slow: Some(now), stirred: true };
-        // Something happened since the last publish, 60 ms ago: published before the drawing.
-        assert_eq!(stirred.next(now + ms(60), Pass::Drawing, false), Publish::Now { slow: false });
-        // 10 ms after it: paced as the loop's own pass is, at most every 50 ms.
-        assert_eq!(stirred.next(now + ms(10), Pass::Drawing, false), Publish::At(now + PUBLISH_EVERY));
-        // Nothing happened: nothing to publish before a drawing (the backstop is the loop's).
-        let calm = Cadence { stirred: false, ..stirred };
-        assert_eq!(calm.next(now + ms(60), Pass::Drawing, false), Publish::At(now + SLOW_EVERY + PUBLISH_EVERY));
+        // The loop's own pass, 10 ms after a publish: paced, at most every 50 ms.
+        assert_eq!(stirred.next(now + ms(10), Pass::Loop, false), Publish::At(now + PUBLISH_EVERY));
         // A command, 10 ms after a publish: now, whatever the pace; with the seldom-changing
         // parts only when they are due.
         assert_eq!(stirred.next(now + ms(10), Pass::Command, false), Publish::Now { slow: false });
         assert_eq!(stirred.next(now + SLOW_EVERY, Pass::Command, false), Publish::Now { slow: true });
         // Only the loop's own pass, and a new page's, leave nothing to look at.
         assert!(Pass::Loop.settles() && Pass::Connected.settles());
-        assert!(!Pass::Drawing.settles() && !Pass::Command.settles());
+        assert!(!Pass::Command.settles());
 
         // Over time: the clock's publish at 1 s, then a command 10 ms later goes in its own pass,
         // and the loop looks again 50 ms after it, for what followed from the command.
@@ -1065,16 +1040,11 @@ mod tests {
         let ndi = body_of(main, "fn sync_ndi(");
         assert!(ndi.contains("report.stopped_now.is_empty()") && ndi.contains("request_redraw()"), "NDI notice");
         // And what doesn't wait for the windows' drawing, which comes before the loop's own
-        // pass: a command's change (from `sp` or a page, and from an AI assistant), and what
-        // came before a drawing.
+        // pass: a command's change (from `sp` or a page, and from an AI assistant).
         let command = body_of(main, "fn run_control(");
         assert!(command.contains("self.publish_remote_after_command()"), "run_control no longer publishes at once");
         let assistant = body_of(include_str!("../mcp.rs"), "fn mcp_control(");
         assert!(assistant.contains("self.publish_remote_after_command()"), "mcp_control no longer publishes at once");
-        let window = body_of(main, "fn window_event(");
-        let before =
-            window.find("self.publish_remote_before_drawing()").expect("window_event publishes before drawing");
-        assert!(before < window.find("self.remote.stir()").unwrap_or(0), "it publishes before the drawing stirs");
     }
 
     #[test]

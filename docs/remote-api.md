@@ -214,10 +214,15 @@ page last had. The answer is a snapshot, or (resuming) a change with exactly wha
 Each change carries **whole parts** (replace the part, don't merge into it), only the parts
 that changed, and the version they changed at. Versions go up by one per change, counting from
 1 each time Remote Control is switched on, under a new **epoch** (a random word). Changes are
-coalesced: at most about twenty a second, and none while nothing changes. A command's change
-(the page's own, or one sent at the computer with `sp`) is sent as soon as the command has been
-carried out, whatever was sent just before it; it and the command's reply may come in either
-order. The state is taken from what the app already keeps, never by looking at its window.
+coalesced: about twenty a second at most, and one more for each command, and none while
+nothing changes. A command's change (the page's own, or one sent at the computer with `sp`) is
+sent as soon as the command has been carried out, whatever was sent just before it, and it and
+the command's reply may come in either order. Its seldom-changing parts (`playlists`,
+`library`, `versions`, and `bin` unless the command put the bin in another order or took an
+item out of it) go when they are next due, with a later change. What a key or a click at the
+computer, a clock, or what follows from a command changes goes once the app has done what it
+was doing, which takes a second or more on a computer that is slow to draw its window. The
+state is taken from what the app already keeps, never by looking at its window.
 
 **When the app's language changes** (Settings › Language, the setup's first step,
 `sp settings set language=es` at the computer, or the computer's language answering while the

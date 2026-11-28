@@ -5463,6 +5463,7 @@ impl App {
                 None => applog::event("control", &format!("{:?} -> {outcome}", control::shown_args(args))),
             }
         }
+        let changed = reply.ok && !control::only_reads(args);
         send(reply);
         // A screen changed from the command line reaches the screens now, not at the window's
         // next redraw (which an idle or hidden window may not have for a while).
@@ -5470,8 +5471,8 @@ impl App {
         self.sync_panels(el);
         // And the remote pages hear of what it changed now, not once the window has been drawn
         // for it, which the loop does before it comes round to the state for pages (a second or
-        // more on a computer that draws with its processor).
-        if !control::only_reads(args) {
+        // more on a computer that draws with its processor). A refusal changed nothing.
+        if changed {
             self.publish_remote_after_command();
         }
     }
@@ -13682,12 +13683,6 @@ impl ApplicationHandler<AppEvent> for App {
             };
             format!("{which} told {}", repaints::event_name(&event))
         });
-        // The loop draws the windows that asked before it comes round to the state for remote
-        // pages, and a drawing takes a second or more on a computer that draws with its
-        // processor: what the events before it changed (a key, a menu) goes to the pages first.
-        if matches!(event, WindowEvent::RedrawRequested) {
-            self.publish_remote_before_drawing();
-        }
         self.remote.stir();
         reports::ui::window_event(&event);
         match &event {

@@ -2991,11 +2991,14 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
 - **The page keeps its own open item and picks**, so two computers never fight over the
   window's: it names the item each time (`next --aim ITEM`, `go --aim ITEM SLIDE`), and the
   window's open item, picks and chosen song stay as they are.
-- **What it is sent**: the whole state when it connects, then only what changed, at most twenty
-  times a second and nothing while nothing changes, each change with a version number, so a
-  page that reconnects is sent exactly what it missed. A command's change (the page's own, or
-  one from `sp`) goes as soon as the command is done, without waiting for the window to be drawn
-  again. Times are sent as times of day (when a
+- **What it is sent**: the whole state when it connects, then only what changed, about twenty
+  times a second at most (and once more for each command) and nothing while nothing changes,
+  each change with a version number, so a page that reconnects is sent exactly what it missed.
+  A command's change (the page's own, or one from `sp`) goes as soon as the command is done,
+  without waiting for the window to be drawn again; the seldom-changing parts (the playlists,
+  the library, the theme versions) go when they are next due. A key or a click in the window, a
+  clock, and what follows from a command go once the app has done what it was doing, drawing
+  the window among it. Times are sent as times of day (when a
   timer started, when a video would have been at its start), never as a ticking count.
   Pictures of slides are drawn by the window's own painter when a page asks for one, and kept
   while the slide looks the same; the live preview is the window's own Program preview, read
