@@ -101,6 +101,7 @@
   "notices.song.not_saved": "{file}: no se pudo guardar ({error}).",
   "notices.import.empty_folder": "{folder}: no hay canciones en esta carpeta",
   "notices.import.no_slides": "{file}: no se encontraron diapositivas",
+  "notices.import.no_slides_reason": "no se encontraron diapositivas",
   "notices.bundle.unread_entry": "{name} (no se pudo leer: {error})",
   "notices.bundle.none_read_more": "No se pudo leer ninguna de las canciones de {name}: {list} y {more} más.",
   "notices.bundle.none_read": "No se pudo leer ninguna de las canciones de {name}: {list}.",
@@ -334,6 +335,7 @@
   "notices.pack.left_out": "Se dejó fuera de la colección: {names}.",
   "notices.pack.empty": "La colección no tenía canciones.",
   "notices.import.already": " ya está en la biblioteca.",
+  "notices.import.unreadable_here": " ya está en la biblioteca, en un archivo que no se puede leer; ese archivo se ha dejado como está.",
   "notices.import.pictures_only": "{name} solo puede entrar como imágenes: no es un archivo .pptx.",
   "notices.import.as_pictures": "{name} (como imágenes)",
   "notices.bundle.more_in_log": " y {n} más (mira el registro)",
@@ -479,5 +481,8 @@
   "notices.unread.stage_layouts": "SoftPresenter no ha podido leer los diseños del escenario, así que ha empezado con los habituales.",
   "notices.unread.bible_page": "SoftPresenter no ha podido leer cómo estaba la página de la Biblia, así que se abre como de costumbre.",
   "notices.unread.bible_history": "SoftPresenter no ha podido leer los pasajes de la Biblia buscados antes, así que el historial empieza vacío.",
-  "notices.status.words_hidden": "(letra oculta)"
+  "notices.status.words_hidden": "(letra oculta)",
+  "notices.songs.unreadable_why": "{title} no se puede leer: {reason}",
+  "notices.songs.not_written_over": "{title} no se ha guardado: su archivo no se puede leer y se conserva como está.",
+  "notices.songs.unreadable": ["{n} canción no se puede leer y sigue en la biblioteca, marcada como que no se puede leer: {list}", "{n} canciones no se pueden leer y siguen en la biblioteca, marcadas como que no se pueden leer: {list}"]
 }

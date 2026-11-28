@@ -101,6 +101,7 @@
   "notices.song.not_saved": "{file}: не удалось сохранить ({error}).",
   "notices.import.empty_folder": "{folder}: в этой папке нет песен",
   "notices.import.no_slides": "{file}: слайды не найдены",
+  "notices.import.no_slides_reason": "слайды не найдены",
   "notices.bundle.unread_entry": "{name} (не удалось прочитать: {error})",
   "notices.bundle.none_read_more": "{name}: не удалось прочитать ни одной песни: {list} и ещё {more}.",
   "notices.bundle.none_read": "{name}: не удалось прочитать ни одной песни: {list}.",
@@ -334,6 +335,7 @@
   "notices.pack.left_out": "Не вошло в набор: {names}.",
   "notices.pack.empty": "В наборе не было песен.",
   "notices.import.already": " уже есть в библиотеке.",
+  "notices.import.unreadable_here": " уже есть в библиотеке, в файле, который не удаётся прочитать; этот файл оставлен как есть.",
   "notices.import.pictures_only": "{name}: можно добавить только картинками, это не файл .pptx.",
   "notices.import.as_pictures": "{name} (картинками)",
   "notices.bundle.more_in_log": " и ещё {n} (см. журнал)",
@@ -479,5 +481,8 @@
   "notices.unread.stage_layouts": "SoftPresenter не смог прочитать макеты сцены, поэтому запустился с обычными макетами.",
   "notices.unread.bible_page": "SoftPresenter не смог прочитать, как была настроена страница Библии, поэтому она открывается как обычно.",
   "notices.unread.bible_history": "SoftPresenter не смог прочитать ранее найденные места Библии, поэтому история пуста.",
-  "notices.status.words_hidden": "(слова скрыты)"
+  "notices.status.words_hidden": "(слова скрыты)",
+  "notices.songs.unreadable_why": "{title} не удаётся прочитать: {reason}",
+  "notices.songs.not_written_over": "{title} не сохранена: её файл не удаётся прочитать, и он оставлен как есть.",
+  "notices.songs.unreadable": ["{n} песню не удаётся прочитать, она остаётся в библиотеке с пометкой «не читается»: {list}", "{n} песни не удаётся прочитать, они остаются в библиотеке с пометкой «не читается»: {list}", "{n} песен не удаётся прочитать, они остаются в библиотеке с пометкой «не читается»: {list}"]
 }

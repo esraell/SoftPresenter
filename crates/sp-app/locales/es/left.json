@@ -57,6 +57,7 @@
   "left.empty.all": "Aún no hay canciones. Crea una o importa algunas.",
   "left.empty.library": "Aún no hay canciones aquí. Crea una, importa algunas o arrastra canciones sobre el nombre de esta biblioteca.",
   "left.empty.filter": "Ninguna canción coincide.",
+  "left.unreadable": "no se puede leer",
   "left.already_in": "{item} ya está en {list}.",
   "left.some_already_in": ["{n} de ellos ya está en {list}.", "{n} de ellos ya están en {list}."],
   "left.added": "Se añadió {item} a {list}.",

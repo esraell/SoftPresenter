@@ -101,6 +101,7 @@
   "notices.song.not_saved": "{file}: не вдалося зберегти ({error}).",
   "notices.import.empty_folder": "{folder}: у цій папці немає пісень",
   "notices.import.no_slides": "{file}: слайдів не знайдено",
+  "notices.import.no_slides_reason": "слайдів не знайдено",
   "notices.bundle.unread_entry": "{name} (не вдалося прочитати: {error})",
   "notices.bundle.none_read_more": "Не вдалося прочитати жодної пісні з {name}: {list} і ще {more}.",
   "notices.bundle.none_read": "Не вдалося прочитати жодної пісні з {name}: {list}.",
@@ -334,6 +335,7 @@
   "notices.pack.left_out": "Не ввійшло до пакета: {names}.",
   "notices.pack.empty": "У пакеті не було пісень.",
   "notices.import.already": " вже є в бібліотеці.",
+  "notices.import.unreadable_here": " уже є в бібліотеці, у файлі, який не вдається прочитати; цей файл залишено як є.",
   "notices.import.pictures_only": "{name} можна імпортувати лише як зображення: це не файл .pptx.",
   "notices.import.as_pictures": "{name} (як зображення)",
   "notices.bundle.more_in_log": " і ще {n} (див. журнал)",
@@ -479,5 +481,8 @@
   "notices.unread.stage_layouts": "SoftPresenter не зміг прочитати макети сцени, тож запустився зі звичайними макетами.",
   "notices.unread.bible_page": "SoftPresenter не зміг прочитати, як була налаштована сторінка Біблії, тож вона відкривається як зазвичай.",
   "notices.unread.bible_history": "SoftPresenter не зміг прочитати знайдені раніше місця Біблії, тож історія порожня.",
-  "notices.status.words_hidden": "(слова сховано)"
+  "notices.status.words_hidden": "(слова сховано)",
+  "notices.songs.unreadable_why": "{title} не вдається прочитати: {reason}",
+  "notices.songs.not_written_over": "{title} не збережено: її файл не вдається прочитати, і його залишено як є.",
+  "notices.songs.unreadable": ["{n} пісню не вдається прочитати, вона лишається в бібліотеці з позначкою «не читається»: {list}", "{n} пісні не вдається прочитати, вони лишаються в бібліотеці з позначкою «не читається»: {list}", "{n} пісень не вдається прочитати, вони лишаються в бібліотеці з позначкою «не читається»: {list}"]
 }

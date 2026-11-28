@@ -609,6 +609,16 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   shows above it, so they can be dropped on a playlist or a library (a result dragged from the
   find box goes only into the list shown, with no chooser); a new song made while a library
   is shown goes into it. Which of the two the column was left listing is kept between runs.
+  A song file of the library that can't be read at start (cut short, from a newer version, a
+  cloud file not on the computer, or with no slides) is never left out: it is listed after the
+  songs (in All Songs, and in a library that has it), faint and marked **can't be read**, with
+  its title when its file still says one; pointing at it says why, and so does a click, in a
+  cue. It can't be opened or dragged. A notice at start names the first five with why, and the
+  log names each file. Its id (from its file's name) is kept: a song file with the same id
+  brought in again is refused as being in the library already (a song pack's is skipped as here
+  already), and nothing is ever written over its file (a save that would, the built-in sample's
+  say, is refused with a notice). A song of the same title from another kind of file (words, a document) still
+  comes in, as a song of its own.
 - A playlist lists its items in running order: each with its number, its title, a small mark
   for a Bible passage, a picture or video, a media playlist or a placeholder, an orange number on
   the one on screen (whose row is brought into view when it goes on screen), and ⋯ for its

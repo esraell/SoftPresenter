@@ -351,6 +351,9 @@ pub struct HomeState {
     pub picked_media: Vec<usize>,
     /// How long each video of the media bin is, in seconds, once read (for its tile).
     pub media_lengths: std::collections::HashMap<sp_model::Uuid, f64>,
+    /// The library's song files that couldn't be read at start: listed after the songs, marked
+    /// "can't be read", never dropped, and never written over (`load::Unreadable`).
+    pub unreadable_songs: Vec<crate::load::Unreadable>,
     pub media_anchor: Option<usize>,
     /// The items of the playlist in front picked out (several with Command or Shift).
     pub item_picks: ItemPicks,
@@ -2097,6 +2100,7 @@ impl Default for HomeState {
             song_anchor: None,
             picked_media: Vec::new(),
             media_lengths: std::collections::HashMap::new(),
+            unreadable_songs: Vec::new(),
             media_anchor: None,
             item_picks: ItemPicks::default(),
             removed: Vec::new(),

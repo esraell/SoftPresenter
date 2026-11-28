@@ -3695,6 +3695,42 @@ pub fn listed_songs(show: &Show, state: &mut HomeState) -> std::sync::Arc<crate:
     }
 }
 
+/// The library's song files that couldn't be read at start, after the songs of the list: those
+/// the library shown has (all of them in All Songs) that the filter lets through, each a faint
+/// row marked "can't be read". Pointing at one says why, always; a click says it in a cue under
+/// it. Nothing opens, nothing is dragged and nothing is on its menu: the song isn't in the show.
+/// How many were listed.
+fn unreadable_song_rows(ui: &mut egui::Ui, state: &mut HomeState) -> usize {
+    let keys: Option<&[String]> = state
+        .library_shown
+        .and_then(|id| state.libraries.iter().find(|library| library.id == id))
+        .map(|library| library.songs.as_slice());
+    let listed: Vec<(String, String)> = state
+        .unreadable_songs
+        .iter()
+        .filter(|song| keys.is_none_or(|keys| song.key().is_some_and(|key| keys.contains(&key))))
+        .filter(|song| matches_filter(&song.title, &state.filter))
+        .map(|song| (song.title.clone(), song.why()))
+        .collect();
+    for (title, why) in &listed {
+        let look = ListRow {
+            title,
+            tag: Some(t("left.unreadable", "can't be read")),
+            faint: true,
+            hint: t(
+                "quickhelp.left.unreadable",
+                "This song's file can't be read. It stays listed so it isn't lost, and its file is never written over.",
+            ),
+            ..ListRow::default()
+        };
+        let (response, _) = list_row(ui, &look);
+        if response.greyed(why.as_str()).clicked() {
+            state.notices.refuse(why.clone());
+        }
+    }
+    listed.len()
+}
+
 /// The songs of the library chosen (or every song): a click opens a song, its "more" button
 /// (or a right-click) opens its menu, and it can be dragged onto a playlist or a library in
 /// the chooser, which shows while songs are carried.
@@ -3849,11 +3885,12 @@ fn library_songs(ui: &mut egui::Ui, show: &Show, state: &mut HomeState, commands
             response.context_menu(|ui| song_menu(ui, show, state, commands, index, &mut asks, None));
         }
         ui.add_space(tops[shown.len()] - tops[end]);
+        let unreadable_listed = unreadable_song_rows(ui, state);
         let ctx = ui.ctx().clone();
         sweep_rows(ui, state, crate::home::Picking::Songs, &rows, shown, list, pointer, down, |picked| {
             egui::DragAndDrop::set_payload(&ctx, SongDrag(picked));
         });
-        if total == 0 {
+        if total == 0 && unreadable_listed == 0 {
             let empty = if in_library {
                 t(
                     "left.empty.library",
@@ -3864,7 +3901,7 @@ fn library_songs(ui: &mut egui::Ui, show: &Show, state: &mut HomeState, commands
             };
             ui.add_space(12.0);
             ui.label(egui::RichText::new(empty).size(12.5).color(TEXT_FAINT));
-        } else if shown.is_empty() {
+        } else if shown.is_empty() && unreadable_listed == 0 {
             ui.add_space(12.0);
             ui.label(egui::RichText::new(t("left.empty.filter", "No songs match.")).size(12.5).color(TEXT_FAINT));
         }

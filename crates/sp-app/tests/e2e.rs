@@ -885,6 +885,71 @@ fn a_list_of_the_displays_leaves_a_damaged_media_bin_to_the_start_that_opens_the
     copy.quit().assert_clean(&run);
 }
 
+/// A song file of the library that can't be read (one a newer version wrote) stays: the start
+/// says so in the notices, with its title and why, and the same song brought in again (a song file
+/// with its id) is not taken in as a second copy, nor written over the file that can't be read.
+#[test]
+fn a_library_song_that_cant_be_read_is_told_and_never_imported_again() {
+    let Some(run) = Run::new("a_library_song_that_cant_be_read_is_told_and_never_imported_again") else { return };
+    let id = "6b1f8f3e-3c4a-4d2e-9a51-6f0f2b9c1a77";
+    let songs = run.data.join("Songs");
+    std::fs::create_dir_all(&songs).expect("the library's Songs folder");
+    let newer = serde_json::json!({
+        "format": "softpresenter-presentation",
+        "version": 999,
+        "id": id,
+        "title": "Evening Hymn",
+    })
+    .to_string();
+    let unreadable = songs.join(format!("{id}.sppres"));
+    std::fs::write(&unreadable, &newer).expect("the song file a newer version wrote");
+    let words = run.file("Evening Hymn.txt");
+    std::fs::write(&words, "Evening Hymn\n\nThe day is done, the lamps are lit\n").expect("the words");
+    let copy = run.start(&[]);
+    let reply = copy.ok(&["notices"]);
+    let told: Vec<&str> = reply
+        .data
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|notice| notice["text"].as_str())
+        .filter(|text| text.contains("can't be read") && text.contains("Evening Hymn"))
+        .collect();
+    assert_eq!(told.len(), 1, "said once, with its title: {}{}", reply.text, run.context());
+    assert!(told[0].starts_with("1 song can't be read"), "{told:?}");
+    assert!(run.log().contains("can't be read"), "the log says so{}", run.context());
+    // The same song again, readable this time, as a song file with its id: made from one the app
+    // writes for words imported, with that id put in.
+    copy.ok(&["song", "import", &words.to_string_lossy()]);
+    let began = Instant::now();
+    let written = loop {
+        let found = std::fs::read_dir(&songs)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|entry| entry.path())
+            .find(|path| *path != unreadable && path.extension().is_some_and(|ending| ending == "sppres"));
+        if let Some(found) =
+            found.and_then(|path| std::fs::read_to_string(path).ok()).filter(|text| text.trim_end().ends_with('}'))
+        {
+            break found;
+        }
+        assert!(began.elapsed() < Duration::from_secs(20), "the imported song was written{}", run.context());
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    let mut same: Value = serde_json::from_str(&written).expect("the song file the app wrote");
+    same["id"] = Value::from(id);
+    same["title"] = Value::from("Evening Hymn (again)");
+    let again = run.file("again.sppres");
+    std::fs::write(&again, same.to_string()).expect("the same song again");
+    let reply = copy.sp(&["song", "import", &again.to_string_lossy()]);
+    assert!(reply.text.contains("in a file that can't be read"), "it said why it didn't come in: {}", reply.text);
+    let titles = copy.ok(&["songs"]);
+    assert!(!titles.text.contains("Evening Hymn (again)"), "no second copy: {}", titles.text);
+    assert_eq!(std::fs::read_to_string(&unreadable).ok().as_deref(), Some(newer.as_str()), "its file is as it was");
+    copy.quit().assert_clean(&run);
+}
+
 /// A setting changed a moment before quitting, while its save waits its turn (the small
 /// settings files are written at most every 300 ms each), is on disk after the quit.
 #[test]

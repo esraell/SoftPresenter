@@ -84,6 +84,7 @@
   "quickhelp.left.filter": "Tippe, um nur die Einträge anzuzeigen, deren Namen diese Buchstaben enthalten.",
   "quickhelp.left.item": "Diesen Eintrag öffnen. Seine Folien erscheinen in der Mitte; auf den Bildschirmen ändert sich nichts.",
   "quickhelp.left.song": "Dieses Lied öffnen. Seine Folien erscheinen in der Mitte; auf den Bildschirmen ändert sich nichts.",
+  "quickhelp.left.unreadable": "Die Datei dieses Lieds kann nicht gelesen werden. Es bleibt in der Liste, damit es nicht verloren geht, und seine Datei wird nie überschrieben.",
   "quickhelp.mcp.copy": "Die Einrichtung kopieren, die SoftPresenter zu dieser App hinzufügt, um sie selbst einzufügen.",
   "quickhelp.mcp.off": "Kein KI-Assistent kann sich verbinden.",
   "quickhelp.mcp.prepare": "Ein Assistent kann Lieder und Bibelstellen finden und Abläufe vorbereiten. Die Bildschirme kann er nicht ändern.",

@@ -57,6 +57,7 @@
   "left.empty.all": "Noch keine Lieder. Erstelle eins oder importiere welche.",
   "left.empty.library": "Hier sind noch keine Lieder. Erstelle eins, importiere welche oder ziehe Lieder auf den Namen dieser Bibliothek.",
   "left.empty.filter": "Keine passenden Lieder.",
+  "left.unreadable": "nicht lesbar",
   "left.already_in": "„{item}“ ist schon in „{list}“.",
   "left.some_already_in": ["{n} davon ist schon im Ablauf {list}.", "{n} davon sind schon im Ablauf {list}."],
   "left.added": "„{item}“ zu „{list}“ hinzugefügt.",

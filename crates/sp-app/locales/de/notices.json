@@ -101,6 +101,7 @@
   "notices.song.not_saved": "{file}: konnte nicht gespeichert werden ({error}).",
   "notices.import.empty_folder": "{folder}: keine Lieder in diesem Ordner",
   "notices.import.no_slides": "{file}: keine Folien gefunden",
+  "notices.import.no_slides_reason": "keine Folien gefunden",
   "notices.bundle.unread_entry": "{name} (konnte nicht gelesen werden: {error})",
   "notices.bundle.none_read_more": "Keines der Lieder in {name} konnte gelesen werden: {list} und noch {more}.",
   "notices.bundle.none_read": "Keines der Lieder in {name} konnte gelesen werden: {list}.",
@@ -334,6 +335,7 @@
   "notices.pack.left_out": "Nicht aus dem Paket übernommen: {names}.",
   "notices.pack.empty": "Das Paket enthielt keine Lieder.",
   "notices.import.already": " ist schon in der Bibliothek.",
+  "notices.import.unreadable_here": " ist schon in der Bibliothek, in einer Datei, die nicht gelesen werden kann; diese Datei bleibt, wie sie ist.",
   "notices.import.pictures_only": "{name} kann nur als Bilder importiert werden: Es ist keine .pptx-Datei.",
   "notices.import.as_pictures": "{name} (als Bilder)",
   "notices.bundle.more_in_log": " und noch {n} (siehe Protokoll)",
@@ -479,5 +481,8 @@
   "notices.unread.stage_layouts": "SoftPresenter konnte seine Bühnenlayouts nicht lesen und ist deshalb mit den üblichen gestartet.",
   "notices.unread.bible_page": "SoftPresenter konnte nicht lesen, wie die Bibelseite eingerichtet war, deshalb öffnet sie sich wie üblich.",
   "notices.unread.bible_history": "SoftPresenter konnte die zuvor nachgeschlagenen Bibelstellen nicht lesen, deshalb ist der Verlauf leer.",
-  "notices.status.words_hidden": "(Text verborgen)"
+  "notices.status.words_hidden": "(Text verborgen)",
+  "notices.songs.unreadable_why": "{title} kann nicht gelesen werden: {reason}",
+  "notices.songs.not_written_over": "{title} wurde nicht gespeichert: Seine Datei kann nicht gelesen werden und bleibt, wie sie ist.",
+  "notices.songs.unreadable": ["{n} Lied kann nicht gelesen werden und bleibt in der Bibliothek, markiert als nicht lesbar: {list}", "{n} Lieder können nicht gelesen werden und bleiben in der Bibliothek, markiert als nicht lesbar: {list}"]
 }

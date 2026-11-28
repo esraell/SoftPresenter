@@ -19,6 +19,96 @@ pub struct Loaded {
     pub path: PathBuf,
 }
 
+/// A song file of the library that couldn't be read at start. It stays listed ("can't be
+/// read"), with why, and is never dropped or written over: its id is kept from its file's name
+/// (the library names each file by its song's id) or what of its text can be read, so an
+/// import of the same song never makes a second copy, and libraries and playlists that name it
+/// keep naming it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Unreadable {
+    pub path: PathBuf,
+    /// Its title as far as its text says one, else its file's name.
+    pub title: String,
+    /// Its song's id, when its file's name or its text gives one.
+    pub id: Option<sp_model::Uuid>,
+    /// Why it couldn't be read, in the language set.
+    pub reason: String,
+}
+
+impl Unreadable {
+    /// What can be found of a song file that couldn't be read: its title and id from what of
+    /// its text is JSON (a song from a newer version, say), else from its file's name.
+    pub fn of(path: &Path, reason: String) -> Unreadable {
+        let text = std::fs::metadata(path)
+            .ok()
+            .filter(|meta| meta.len() <= LARGEST_SONG_FILE * 4)
+            .and_then(|_| std::fs::read_to_string(path).ok());
+        let json: Option<serde_json::Value> = text.and_then(|text| serde_json::from_str(&text).ok());
+        let said = |key: &str| json.as_ref().and_then(|json| json.get(key)?.as_str().map(str::trim).map(str::to_owned));
+        let stem = path.file_stem().map(|stem| stem.to_string_lossy().into_owned()).unwrap_or_default();
+        let id = sp_model::Uuid::parse_str(&stem)
+            .ok()
+            .or_else(|| said("id").and_then(|id| sp_model::Uuid::parse_str(&id).ok()));
+        let title = said("title").filter(|title| !title.is_empty()).unwrap_or(stem);
+        Unreadable { path: path.to_owned(), title, id, reason }
+    }
+
+    /// The key libraries and playlists know it by (its id), when it has one.
+    pub fn key(&self) -> Option<String> {
+        self.id.map(|id| id.to_string())
+    }
+
+    /// What the window says of it: its title, and why it can't be read.
+    pub fn why(&self) -> String {
+        tf(
+            "notices.songs.unreadable_why",
+            "{title} can't be read: {reason}",
+            &[("title", &crate::i18n::quoted(&self.title)), ("reason", &self.reason)],
+        )
+    }
+}
+
+/// The notice that song files of the library can't be read: how many, and each with why (the
+/// first few). Nothing when all could be read.
+pub fn unreadable_told(unreadable: &[Unreadable]) -> Option<String> {
+    const NAMED: usize = 5;
+    if unreadable.is_empty() {
+        return None;
+    }
+    let mut list: Vec<String> = unreadable.iter().take(NAMED).map(Unreadable::why).collect();
+    if unreadable.len() > NAMED {
+        list.push("\u{2026}".to_owned());
+    }
+    Some(crate::i18n::tn(
+        "notices.songs.unreadable",
+        unreadable.len() as u64,
+        "{n} song can't be read and stays in the library, marked as can't be read: {list}",
+        "{n} songs can't be read and stay in the library, marked as can't be read: {list}",
+        &[("list", &list.join("; "))],
+    ))
+}
+
+/// Reads the library's own song files: the songs, and each file that couldn't be read, with
+/// why (never left out unsaid).
+pub fn load_library(paths: &[PathBuf]) -> (Vec<Loaded>, Vec<Unreadable>) {
+    let mut songs = Vec::new();
+    let mut unreadable = Vec::new();
+    for path in paths {
+        let read = read_song_file(path).and_then(|song| {
+            if song.slide_count() == 0 {
+                Err(t("notices.import.no_slides_reason", "no slides found").to_owned())
+            } else {
+                Ok(song)
+            }
+        });
+        match read {
+            Ok(song) => songs.push(Loaded { song, path: path.clone() }),
+            Err(reason) => unreadable.push(Unreadable::of(path, reason)),
+        }
+    }
+    (songs, unreadable)
+}
+
 /// The extension of SoftPresenter's own song file.
 pub const SONG_EXTENSION: &str = "sppres";
 /// The extension songs were saved with before the project was renamed; they still open, and
@@ -725,6 +815,60 @@ fn load_one(path: &Path, songs: &mut Vec<Loaded>, problems: &mut Vec<String>) {
 
 #[cfg(test)]
 mod tests {
+
+    /// A library song file that can't be read is never left out: it comes back with its title
+    /// and id (from its text when that is JSON, as a newer version's is, else from its file's
+    /// name) and why, and the readable ones are read as before.
+    #[test]
+    fn a_library_song_that_cant_be_read_is_kept_with_its_title_id_and_why() {
+        use super::*;
+        let folder = std::env::temp_dir().join(format!("softpresenter-unreadable-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        let good = sp_model::parse_song_text("Morning Light", "Morning light on the hill\n");
+        let good_path = folder.join(format!("{}.{SONG_EXTENSION}", good.id));
+        std::fs::write(&good_path, sp_model::to_json(&good)).unwrap();
+        // From a newer version: its title and id can still be read.
+        let newer_id = sp_model::Uuid::new_v4();
+        let newer = serde_json::json!({
+            "format": "softpresenter-presentation",
+            "version": 999,
+            "id": newer_id.to_string(),
+            "title": "Evening Hymn",
+        });
+        let newer_path = folder.join(format!("{newer_id}.{SONG_EXTENSION}"));
+        std::fs::write(&newer_path, newer.to_string()).unwrap();
+        // Cut short (a power cut while it was written): only its file's name says what it is.
+        let cut_id = sp_model::Uuid::new_v4();
+        let cut_path = folder.join(format!("{cut_id}.{SONG_EXTENSION}"));
+        std::fs::write(&cut_path, "{\"format\": \"softpresenter-pres").unwrap();
+        // Empty.
+        let empty_path = folder.join(format!("Empty.{SONG_EXTENSION}"));
+        std::fs::write(&empty_path, "").unwrap();
+        let paths = vec![good_path.clone(), newer_path.clone(), cut_path.clone(), empty_path.clone()];
+        let (songs, unreadable) = crate::i18n::with_language(crate::i18n::Language::English, || load_library(&paths));
+        assert_eq!(songs.iter().map(|loaded| loaded.song.title.as_str()).collect::<Vec<_>>(), ["Morning Light"]);
+        let kept: Vec<(&Path, &str, Option<sp_model::Uuid>)> =
+            unreadable.iter().map(|u| (u.path.as_path(), u.title.as_str(), u.id)).collect();
+        assert_eq!(
+            kept,
+            [
+                (newer_path.as_path(), "Evening Hymn", Some(newer_id)),
+                (cut_path.as_path(), cut_id.to_string().as_str(), Some(cut_id)),
+                (empty_path.as_path(), "Empty", None),
+            ]
+        );
+        assert!(unreadable.iter().all(|u| !u.reason.is_empty()), "each says why: {unreadable:?}");
+        assert_eq!(unreadable[0].key(), Some(newer_id.to_string()));
+        let told = crate::i18n::with_language(crate::i18n::Language::English, || unreadable_told(&unreadable[..1]));
+        let told = told.expect("a notice");
+        assert!(
+            told.starts_with("1 song can't be read and stays in the library, marked as can't be read: \u{201c}Evening Hymn\u{201d} can't be read: "),
+            "{told}"
+        );
+        assert_eq!(unreadable_told(&[]), None);
+        let _ = std::fs::remove_dir_all(&folder);
+    }
 
     #[test]
     fn a_sound_or_a_binary_file_is_not_imported_as_a_song() {

@@ -84,6 +84,7 @@
   "quickhelp.left.filter": "Escribe para ver solo los elementos cuyo nombre contiene estas letras.",
   "quickhelp.left.item": "Abrir este elemento. Sus diapositivas aparecen en el centro; en pantalla no cambia nada.",
   "quickhelp.left.song": "Abrir esta canción. Sus diapositivas aparecen en el centro; en pantalla no cambia nada.",
+  "quickhelp.left.unreadable": "El archivo de esta canción no se puede leer. Sigue en la lista para que no se pierda, y su archivo nunca se sobrescribe.",
   "quickhelp.mcp.copy": "Copiar la configuración que añade SoftPresenter a esta app, para pegarla tú mismo.",
   "quickhelp.mcp.off": "Ningún asistente de IA puede conectarse.",
   "quickhelp.mcp.prepare": "Un asistente puede buscar canciones y pasajes y preparar listas. No puede cambiar las pantallas.",

@@ -1241,6 +1241,14 @@ fn already() -> &'static str {
     crate::i18n::t("notices.import.already", " is already in the library.")
 }
 
+/// How the sentence saying a song imported is the library's song whose file can't be read ends.
+fn unreadable_here() -> &'static str {
+    crate::i18n::t(
+        "notices.import.unreadable_here",
+        " is in the library already, in a file that can't be read; that file was left as it is.",
+    )
+}
+
 /// The log's line for an import: the songs that came in, from how many files, how long it took
 /// and how many files couldn't be read; then any songs the library had already and files still
 /// being read.
@@ -2960,6 +2968,9 @@ struct App {
     /// The settings files the start couldn't read, kept aside (`whole_file`): told in the notices
     /// once the window's state is made.
     unread: Vec<whole_file::Unread>,
+    /// The library's song files the start couldn't read, handed to the window's state (which
+    /// lists them, "can't be read") and told in the notices once it is made.
+    unreadable_songs: Vec<load::Unreadable>,
     /// The small settings files' saves, handed to the library's writer at most every
     /// `writer::PACE` each, so the window never waits for the disk.
     paced: writer::Paced,
@@ -7260,6 +7271,20 @@ impl App {
     /// saw it (see `outside`).
     fn write_song(&mut self, index: usize, file: PathBuf, make_folder: bool, keep_old_in: Option<PathBuf>) {
         let Some(song) = self.show.presentations().get(index).cloned() else { return };
+        // Never over a library song file that couldn't be read (the built-in sample's, whose id
+        // is fixed, edited while its saved file can't be read): said, and that file kept.
+        if let Some(running) = self.running.as_mut()
+            && let Some(unreadable) = running.home_state.unreadable_songs.iter().find(|u| u.path == file)
+        {
+            let said = crate::i18n::tf(
+                "notices.songs.not_written_over",
+                "{title} wasn't saved: its file can't be read, and is kept as it is.",
+                &[("title", &crate::i18n::quoted(&unreadable.title))],
+            );
+            applog::event("saving", &format!("did not write over {}: it can't be read", file.display()));
+            running.home_state.notices.lasting_trouble(said);
+            return;
+        }
         let mut save = writer::Save::new(file.clone(), writer::Kind::Song, self.stamps.guard(&file), move || {
             sp_model::to_json(&song).into_bytes()
         });
@@ -8266,7 +8291,18 @@ impl App {
         let mut renamed: HashMap<Uuid, Uuid> = HashMap::new();
         let mut taken = Vec::new();
         let mut skipped = Vec::new();
+        // The library's songs whose files can't be read: one of them in the pack is skipped as
+        // here already, never a second copy and never written over that file.
+        let unreadable: Vec<Uuid> = self
+            .running
+            .as_ref()
+            .map(|running| running.home_state.unreadable_songs.iter().filter_map(|u| u.id).collect())
+            .unwrap_or_default();
         for song in &opened.songs {
+            if unreadable.contains(&song.id) {
+                skipped.push(song.title.clone());
+                continue;
+            }
             let here = existing(&self.show, song.id, &self.bible_slots);
             match (here, same) {
                 (Some(_), pack::Same::Skip) => skipped.push(song.title.clone()),
@@ -9033,6 +9069,16 @@ impl App {
         // A song from another program's file comes in tidied, before it is looked for in the
         // library, so the same file imported again is found there (`load::as_imported`).
         song = load::as_imported(song, path);
+        // A song file with the id of a library song whose file can't be read is that song: it
+        // never comes in as a second copy, nor is written over that file.
+        if load::is_song_file(path)
+            && self.running.as_ref().is_some_and(|running| {
+                running.home_state.unreadable_songs.iter().any(|unreadable| unreadable.id == Some(song.id))
+            })
+        {
+            done.problems.push(format!("{}{}", song.title, unreadable_here()));
+            return;
+        }
         let look = import_key(&song);
         if let Some(at) = already_here(&song, have, ids, self.show.presentations()) {
             done.problems.push(format!("{}{}", song.title, already()));
@@ -9664,7 +9710,13 @@ impl App {
     /// Adds a song to the show with a file of its own in the Songs folder, handed to the
     /// library's writer at once (so it is on disk before a library or playlist naming it), and
     /// returns its place and the key the song list knows it by.
-    fn store_song(&mut self, song: sp_model::Presentation) -> (usize, String) {
+    fn store_song(&mut self, mut song: sp_model::Presentation) -> (usize, String) {
+        // Never into the file of a library song that couldn't be read (one named by the same id).
+        if self.running.as_ref().is_some_and(|running| {
+            running.home_state.unreadable_songs.iter().any(|unreadable| unreadable.id == Some(song.id))
+        }) {
+            song.id = Uuid::new_v4();
+        }
         let (id, title) = (song.id, song.title.clone());
         // New songs live in the app's Songs folder, each in a file named by its id.
         let path = song_ids::library_path(id);
@@ -13317,6 +13369,11 @@ impl ApplicationHandler<AppEvent> for App {
                 // A settings file that couldn't be read was kept aside and the start went on with
                 // the usual settings: said once, in the language just set.
                 whole_file::tell(&mut running.home_state.notices, self.unread.drain(..));
+                // Song files that couldn't be read: listed, marked, and said once.
+                running.home_state.unreadable_songs = std::mem::take(&mut self.unreadable_songs);
+                if let Some(told) = load::unreadable_told(&running.home_state.unreadable_songs) {
+                    running.home_state.notices.trouble(told);
+                }
                 // Start-up belongs in macros: what Settings once said to play when the app opened
                 // becomes a macro that plays it (and runs below, as it did), said once.
                 // The macro is named in the notice as it is called.
@@ -14752,9 +14809,14 @@ fn main() -> ExitCode {
         .map(|entry| entry.path())
         .filter(|path| load::is_song_file(path))
         .collect();
-    let (mut made_here, problems) = load::load_songs(&own);
-    for problem in &problems {
-        eprintln!("{problem}");
+    // A song file that can't be read is never left out unsaid: logged here, then listed in the
+    // library ("can't be read") and told in the notices once the window opens.
+    let (mut made_here, unreadable_songs) = load::load_library(&own);
+    for unreadable in &unreadable_songs {
+        applog::event(
+            "library",
+            &format!("{} can't be read ({}); it stays listed", unreadable.path.display(), unreadable.reason),
+        );
     }
     // In the alphabets' own order (Ё with Е, Ґ after Г, Ñ after N, á with a…).
     made_here.sort_by_cached_key(|loaded| catalog::alphabet_key(&loaded.song.title));
@@ -15009,6 +15071,7 @@ fn main() -> ExitCode {
         voxlive_preview: None,
         media_playlists: Vec::new(),
         unread: Vec::new(),
+        unreadable_songs,
         paced: writer::Paced::default(),
         announcing: None,
         announcement_not_started: None,
