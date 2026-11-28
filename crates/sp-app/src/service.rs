@@ -920,6 +920,10 @@ pub struct Prefs {
     /// bar's ? key). Off on a new install.
     #[serde(default)]
     pub quick_help: bool,
+    /// How many whole rows of tiles the media section shows, with half of the next (1 to 3; a
+    /// file from before the rows has 0, which is read as 1).
+    #[serde(default)]
+    pub media_rows: u8,
     /// What each key that runs the show does (Settings › Keys): the style, and the keys changed
     /// from it. A file from before the table: SoftPresenter's style, nothing changed.
     #[serde(default)]
@@ -1011,6 +1015,7 @@ impl Default for Prefs {
             song_order: "listed".to_owned(),
             keys_on_buttons: false,
             quick_help: false,
+            media_rows: 1,
             keys: crate::key_table::KeyTable::default(),
             slide_click: String::new(),
             screens_details: false,

@@ -650,8 +650,16 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   while it is also picked out). A tile drags to a new place in the strip, in All Media as in a
   media playlist put together by hand: the tile goes faint, an ink line shows the side of the
   tile it will land beside, no tile moves until it is let go, and what is on screen stays on
-  screen with its ring, and the strip scrolls while a tile is held near either end (and at any time by a trackpad or a mouse's wheel, turned up or down, since the row scrolls only along); the ⋯
-  menu's Move Left and Move Right move it one place (greyed at either end, and in a media
+  screen with its ring. The tiles are in rows: each keeps its size (128 by 72 and its name, 10
+  apart) and they wrap from the left, the right edge ragged, never stretched. The section shows
+  one whole row and part of the next, which says there is more, and scrolls up and down by the
+  wheel or a swipe, with no scroll bar; its top edge is a grip (a short bar shows under the
+  pointer) that gives it a row more or a row fewer when dragged, a whole row at a time, up to
+  three rows and a half, remembered on this computer. At a row's end the same place can be
+  shown after the last tile of one row or before the first of the next: the ink line is on
+  whichever tile the pointer is over, and the section scrolls while a tile is held near its
+  top or bottom edge; the ⋯
+  menu's Move Earlier and Move Later move it one place (greyed at either end, and in a media
   playlist that follows a folder, where they say under the pointer "This playlist follows a
   folder; its order is the folder's."), and `sp media move` does the same. All Media's order is the bin's own, kept for the next start, and the one `sp media` and
   the phone list. The slides fade into the panel

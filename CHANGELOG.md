@@ -5,7 +5,11 @@ Versions are numbered 0.x until version 1, and until then things may still chang
 
 ## Unreleased
 
-Nothing yet.
+The media section lays its pictures and videos in rows.
+
+### New
+
+- **Media in rows.** The media section now lays its pictures and videos in rows, each at its usual size, and shows a row and a half so you can see there is more. Scroll it up and down, or drag its top edge to show a row more, up to three and a half; it remembers the height. In a picture's ⋯ menu, Move Left and Move Right are now Move Earlier and Move Later.
 
 ## 0.9.0-dev.30 — 28 November 2026 (development build)
 

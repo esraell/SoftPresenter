@@ -1114,7 +1114,7 @@ Running the show
 
 Layers and controls
   media show ITEM | media add FILE… | media samples | media delete ITEM --yes
-  media move ITEM left|right | media move ITEM to N
+  media move ITEM earlier|later | media move ITEM to N
   media-playlist play NAME | media-playlist stop
   message show NAME | message hide
   prop show NAME | prop hide NAME
@@ -3174,7 +3174,7 @@ impl crate::App {
             Some("move") => {
                 // The bin's own order, which All Media shows: one place left or right, as the
                 // tile's menu moves it, or to a place by its number.
-                const USAGE: &str = "media move ITEM left|right | media move ITEM to N";
+                const USAGE: &str = "media move ITEM earlier|later | media move ITEM to N";
                 let names = self.media_names();
                 let (item, slot) = match &args[2..] {
                     [item @ .., to, place] if to.eq_ignore_ascii_case("to") && !item.is_empty() => {
@@ -3189,8 +3189,8 @@ impl crate::App {
                     [item @ .., way] if !item.is_empty() => {
                         let at = crate::control::find_media(self.show.media(), &item.join(" "))?;
                         let right = match way.to_lowercase().as_str() {
-                            "left" => false,
-                            "right" => true,
+                            "left" | "earlier" => false,
+                            "right" | "later" => true,
                             _ => return Err(USAGE.to_owned()),
                         };
                         match (right, at) {

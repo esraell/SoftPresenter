@@ -489,6 +489,14 @@ pub struct HomeState {
     /// Where each tile of the media strip was drawn last, in the strip's order (for tests, and to
     /// aim a testing aid's drag).
     pub media_tiles: Vec<Rect>,
+    /// How many whole rows of tiles the media section shows, with half of the next: one unless
+    /// its top edge was dragged, up to three. Remembered on this computer.
+    pub media_rows: u8,
+    /// The media section's top edge being dragged: the pointer's height and the rows it showed
+    /// when the drag began.
+    pub media_grip: Option<(f32, u8)>,
+    /// Where that edge's grip was drawn last (for tests).
+    pub media_grip_place: Option<Rect>,
     /// The media bin's places changed since the last frame, so a tile being carried by the
     /// pointer ([`MediaDrag`], which holds a place) is let go at the next one.
     pub media_carry_stale: bool,
@@ -2145,6 +2153,9 @@ impl Default for HomeState {
             live_menu: None,
 
             media_tiles: Vec::new(),
+            media_rows: 1,
+            media_grip: None,
+            media_grip_place: None,
             media_carry_stale: false,
             updates_key: None,
             updates_bar: None,
@@ -2784,6 +2795,7 @@ impl HomeState {
             song_order: self.song_order.name().to_owned(),
             keys_on_buttons: self.keys_on_buttons,
             quick_help: self.quick_help,
+            media_rows: self.media_rows,
             keys: self.keys.clone(),
             slide_click: self.slide_click_chosen.map_or_else(String::new, |click| click.code().to_owned()),
             screens_details: self.screens_details,
@@ -2832,6 +2844,8 @@ impl HomeState {
         self.song_order = crate::kept::SongOrder::named(&prefs.song_order);
         self.keys_on_buttons = prefs.keys_on_buttons;
         self.quick_help = prefs.quick_help;
+        // (A file from before the rows has none: a row and a half.)
+        self.media_rows = prefs.media_rows.clamp(*crate::studio::MEDIA_ROWS.start(), *crate::studio::MEDIA_ROWS.end());
         self.keys = prefs.keys.clone();
         self.slide_click_chosen = crate::key_table::SlideClick::from_code(&prefs.slide_click);
         self.screens_details = prefs.screens_details;
@@ -12921,32 +12935,280 @@ mod tests {
         assert_eq!(show.live_media(), Some(1));
     }
 
-    #[test]
-    fn a_mouse_wheel_over_the_strip_scrolls_through_sixty_pictures_to_the_last() {
+    /// A show with so many pictures in its media bin.
+    fn show_with_pictures(count: usize) -> Show {
         let mut show = show(3);
-        for n in 0..60 {
+        for n in 0..count {
             let name = format!("{n}.png");
             show.add_media(sp_model::MediaItem::new(name.clone(), name.into()));
         }
-        let ctx = egui::Context::default();
-        let mut state = HomeState::default();
-        let mut clock = 0.0;
-        let mut run = |state: &mut HomeState, events: Vec<Event>| {
-            clock += 0.05;
-            let raw = RawInput { focused: true, time: Some(clock), events, ..input(None) };
-            let output = ctx.run_ui(raw, |ui| {
-                home_ui(ui, &show, state, &Theme::builtin(), &mut |_| None, Preview::default(), None);
+        show
+    }
+
+    /// Runs frames of the home view in a window `wide` by 800, with the same context and clock.
+    struct MediaRun {
+        ctx: egui::Context,
+        clock: f64,
+        wide: f32,
+    }
+
+    impl MediaRun {
+        fn new(wide: f32) -> MediaRun {
+            MediaRun { ctx: egui::Context::default(), clock: 0.0, wide }
+        }
+
+        fn frame(&mut self, show: &Show, state: &mut HomeState, events: Vec<Event>) {
+            self.clock += 0.05;
+            let raw = RawInput {
+                screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(self.wide, 800.0))),
+                focused: true,
+                time: Some(self.clock),
+                events,
+                ..RawInput::default()
+            };
+            let output = self.ctx.run_ui(raw, |ui| {
+                home_ui(ui, show, state, &Theme::builtin(), &mut |_| None, Preview::default(), None);
             });
             output.drop_without_applying_deltas();
+        }
+
+        fn settle(&mut self, show: &Show, state: &mut HomeState) {
+            for _ in 0..3 {
+                self.frame(show, state, Vec::new());
+            }
+        }
+
+        /// Presses at `from`, drags to `to` over a few frames and holds there (`hold` frames),
+        /// letting go when `drop`.
+        fn drag(
+            &mut self,
+            show: &Show,
+            state: &mut HomeState,
+            from: egui::Pos2,
+            to: egui::Pos2,
+            hold: usize,
+            drop: bool,
+        ) {
+            let press = |pos, pressed| Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            };
+            self.frame(show, state, vec![Event::PointerMoved(from)]);
+            self.frame(show, state, vec![press(from, true)]);
+            for step in 1..=6 {
+                self.frame(show, state, vec![Event::PointerMoved(from + (to - from) * (step as f32 / 6.0))]);
+            }
+            for _ in 0..hold {
+                self.frame(show, state, vec![Event::PointerMoved(to)]);
+            }
+            if drop {
+                self.frame(show, state, vec![press(to, false)]);
+                self.frame(show, state, Vec::new());
+            }
+        }
+    }
+
+    /// The tiles as rows: each row's tiles, top to bottom (a row's tiles share their top).
+    fn rows_of(tiles: &[Rect]) -> Vec<Vec<Rect>> {
+        let mut rows: Vec<Vec<Rect>> = Vec::new();
+        for tile in tiles {
+            match rows.last_mut() {
+                Some(row) if (row[0].min.y - tile.min.y).abs() < 0.5 => row.push(*tile),
+                _ => rows.push(vec![*tile]),
+            }
+        }
+        rows
+    }
+
+    #[test]
+    fn media_tiles_keep_their_size_and_wrap_into_rows_from_the_left() {
+        use crate::studio::{MEDIA_ROW, MEDIA_TILE};
+        let show = show_with_pictures(22);
+        let mut columns_seen = Vec::new();
+        for wide in [1280.0, 1000.0, 1600.0] {
+            let (mut run, mut state) = (MediaRun::new(wide), HomeState::default());
+            run.settle(&show, &mut state);
+            let tiles = state.media_tiles.clone();
+            assert_eq!(tiles.len(), 22);
+            let section = state.media_grip_place.expect("the section's top edge");
+            let rows = rows_of(&tiles);
+            assert!(rows.len() > 1, "22 pictures take more than one row at {wide}");
+            for tile in &tiles {
+                let off = tile.size() - MEDIA_TILE;
+                assert!(
+                    off.x.abs() < 0.01 && off.y.abs() < 0.01,
+                    "no tile is stretched or squeezed at {wide}: {tile:?}"
+                );
+                assert!(tile.min.x >= section.min.x && tile.max.x <= section.max.x, "{tile:?} in {section:?}");
+            }
+            let columns = rows[0].len();
+            for (at, row) in rows.iter().enumerate() {
+                // From the left, each its own width apart, every row starting at the same place.
+                assert_eq!(row[0].min.x, rows[0][0].min.x, "row {at} starts where the first does");
+                for pair in row.windows(2) {
+                    assert!((pair[1].min.x - pair[0].max.x - 10.0).abs() < 0.01, "10 apart in row {at}");
+                }
+                // Every row but the last is full, and the last isn't longer.
+                let last = at + 1 == rows.len();
+                assert!(if last { row.len() <= columns } else { row.len() == columns }, "row {at} of {wide}");
+                if at > 0 {
+                    let pitch = row[0].min.y - rows[at - 1][0].min.y;
+                    assert!((pitch - MEDIA_ROW).abs() < 0.01, "rows are {MEDIA_ROW} apart, not {pitch}");
+                }
+            }
+            // A row is as long as fits: one more tile would pass the section's edge, less the room
+            // kept round the rows.
+            let past = rows[0][columns - 1].max.x + 10.0 + MEDIA_TILE.x;
+            assert!(past > section.max.x - 40.0, "another tile would have fitted in a row at {wide}");
+            assert_eq!(columns, crate::studio::media_columns(section.width() - 40.0));
+            columns_seen.push(columns);
+        }
+        assert!(columns_seen[1] < columns_seen[0] && columns_seen[0] < columns_seen[2], "{columns_seen:?}");
+    }
+
+    #[test]
+    fn the_media_section_shows_a_row_and_a_half_and_its_top_edge_gives_whole_rows() {
+        use crate::studio::{MEDIA_ROW, media_bin_height, media_rows_dragged};
+        // The design's sizes: a row and a half is 148 where the one row was 100; a whole row more
+        // each time, and never more than three and a half.
+        assert_eq!((media_bin_height(1), media_bin_height(2), media_bin_height(3)), (148.0, 252.0, 356.0));
+        assert_eq!((media_bin_height(0), media_bin_height(9)), (148.0, 356.0));
+        assert_eq!(media_rows_dragged(1, MEDIA_ROW), 2);
+        assert_eq!(media_rows_dragged(1, 0.4 * MEDIA_ROW), 1, "less than half a row is no row");
+        assert_eq!(media_rows_dragged(1, 0.6 * MEDIA_ROW), 2);
+        assert_eq!(media_rows_dragged(1, 9.0 * MEDIA_ROW), 3, "never more than three and a half");
+        assert_eq!(media_rows_dragged(3, -9.0 * MEDIA_ROW), 1, "nor fewer than one and a half");
+        assert_eq!(media_rows_dragged(2, -MEDIA_ROW), 1);
+        let show = show_with_pictures(60);
+        let (mut run, mut state) = (MediaRun::new(1280.0), HomeState::default());
+        run.settle(&show, &mut state);
+        assert_eq!(state.media_rows, 1, "a row and a half unless changed");
+        // What is in sight: whole rows, and part of the next but not all of it.
+        let in_sight = |state: &HomeState| {
+            let rows = rows_of(&state.media_tiles);
+            let foot = rows[0][0].min.y - 3.0 + media_bin_height(state.media_rows);
+            let whole = rows.iter().filter(|row| row[0].max.y <= foot).count();
+            let part = rows.iter().filter(|row| row[0].min.y < foot && row[0].max.y > foot).count();
+            (whole, part)
         };
-        run(&mut state, Vec::new());
-        run(&mut state, Vec::new());
+        assert_eq!(in_sight(&state), (1, 1), "one row, and part of the second");
+        let top = |state: &HomeState| state.media_grip_place.expect("the grip").min.y;
+        let first = top(&state);
+        // The top edge dragged up a row's height: a row more, a whole row taller.
+        let grip = state.media_grip_place.expect("the grip").center();
+        run.drag(&show, &mut state, grip, grip - vec2(0.0, MEDIA_ROW), 1, true);
+        run.settle(&show, &mut state);
+        assert_eq!(state.media_rows, 2);
+        assert!((first - top(&state) - MEDIA_ROW).abs() < 0.01, "a whole row taller");
+        assert_eq!(in_sight(&state), (2, 1));
+        // Dragged far up: three and a half, and no more.
+        let grip = state.media_grip_place.expect("the grip").center();
+        run.drag(&show, &mut state, grip, grip - vec2(0.0, 5.0 * MEDIA_ROW), 1, true);
+        run.settle(&show, &mut state);
+        assert_eq!(state.media_rows, 3);
+        assert!((first - top(&state) - 2.0 * MEDIA_ROW).abs() < 0.01);
+        assert_eq!(in_sight(&state), (3, 1));
+        // A little way down is no row fewer; far down is a row and a half again.
+        let grip = state.media_grip_place.expect("the grip").center();
+        run.drag(&show, &mut state, grip, grip + vec2(0.0, 0.3 * MEDIA_ROW), 1, true);
+        assert_eq!(state.media_rows, 3);
+        let grip = state.media_grip_place.expect("the grip").center();
+        run.drag(&show, &mut state, grip, grip + vec2(0.0, 6.0 * MEDIA_ROW), 1, true);
+        run.settle(&show, &mut state);
+        assert_eq!(state.media_rows, 1);
+        assert!((first - top(&state)).abs() < 0.01);
+        // Nothing was shown, picked or moved by dragging the edge.
+        assert!(state.media_request.is_none() && state.picked_media.is_empty() && state.sweep.is_none());
+        // It is remembered with the window's other choices, and a file from before the rows
+        // (nothing kept) is a row and a half.
+        state.media_rows = 3;
+        let kept = state.prefs();
+        assert_eq!(kept.media_rows, 3);
+        let mut next = HomeState::default();
+        next.apply_prefs(&kept);
+        assert_eq!(next.media_rows, 3);
+        next.apply_prefs(&crate::service::Prefs { media_rows: 0, ..kept.clone() });
+        assert_eq!(next.media_rows, 1);
+        next.apply_prefs(&crate::service::Prefs { media_rows: 9, ..kept });
+        assert_eq!(next.media_rows, 3);
+    }
+
+    #[test]
+    fn the_drop_place_among_rows_is_by_the_tile_the_pointer_is_over() {
+        use crate::studio::drop_slot_in_rows;
+        // Two rows of three, and a third of one.
+        let tile = |column: usize, row: usize| {
+            Rect::from_min_size(pos2(10.0 + column as f32 * 138.0, 10.0 + row as f32 * 104.0), vec2(128.0, 94.2))
+        };
+        let tiles: Vec<Rect> = (0..7).map(|place| tile(place % 3, place / 3)).collect();
+        let slot = |at: egui::Pos2| drop_slot_in_rows(&tiles, at);
+        let line_x = |at: egui::Pos2| slot(at).1.expect("a line").center().x;
+        let line_row = |at: egui::Pos2| (slot(at).1.expect("a line").min.y, slot(at).1.expect("a line").max.y);
+        // The near half of a tile: before it; the far half: after it.
+        assert_eq!(slot(tiles[1].left_center() + vec2(3.0, 0.0)).0, 1);
+        assert_eq!(slot(tiles[1].right_center() - vec2(3.0, 0.0)).0, 2);
+        assert_eq!(slot(tiles[4].left_center() + vec2(3.0, 0.0)).0, 4);
+        // At a wrap the same place is shown on whichever tile the pointer is over: after the last
+        // of a row, or before the first of the next.
+        let (after_last, before_first) =
+            (tiles[2].right_center() - vec2(3.0, 0.0), tiles[3].left_center() + vec2(3.0, 0.0));
+        assert_eq!((slot(after_last).0, slot(before_first).0), (3, 3), "the same place");
+        assert!(line_x(after_last) > tiles[2].max.x && line_row(after_last) == (tiles[2].min.y, tiles[2].max.y));
+        assert!(line_x(before_first) < tiles[3].min.x && line_row(before_first) == (tiles[3].min.y, tiles[3].max.y));
+        // The line stands midway between two tiles of a row, and is as tall as the tiles.
+        let between = slot(tiles[1].left_center() + vec2(3.0, 0.0)).1.expect("a line");
+        assert_eq!(between.center().x, (tiles[0].max.x + tiles[1].min.x) / 2.0);
+        assert_eq!((between.width(), between.height()), (3.0, 94.2));
+        // Past the end of the last, short row: after the last tile. Above the first row or below
+        // the last, the nearest row.
+        assert_eq!(slot(pos2(700.0, tiles[6].center().y)).0, 7);
+        assert_eq!(slot(pos2(tiles[1].center().x + 10.0, -50.0)).0, 2);
+        assert_eq!(slot(pos2(0.0, 900.0)).0, 6);
+        assert_eq!(drop_slot_in_rows(&[], pos2(0.0, 0.0)), (0, None));
+    }
+
+    #[test]
+    fn a_tile_dragged_to_another_row_is_asked_to_move_there_and_nothing_moves_before() {
+        let show = show_with_pictures(22);
+        let (mut run, mut state) = (MediaRun::new(1280.0), HomeState { media_rows: 3, ..HomeState::default() });
+        run.settle(&show, &mut state);
+        let tiles = state.media_tiles.clone();
+        let columns = rows_of(&tiles)[0].len();
+        // The first, held over the near half of the second row's first tile: nothing has moved.
+        let to = tiles[columns].left_center() + vec2(3.0, 0.0);
+        run.drag(&show, &mut state, tiles[0].center(), to, 2, false);
+        assert_eq!(state.media_tiles, tiles, "no tile moves until it is let go");
+        assert!(state.media_request.is_none());
+        // Let go there: before that tile, which is after the whole first row.
+        let (mut run, mut state) = (MediaRun::new(1280.0), HomeState { media_rows: 3, ..HomeState::default() });
+        run.settle(&show, &mut state);
+        run.drag(&show, &mut state, tiles[0].center(), to, 1, true);
+        assert_eq!(state.media_request, Some(MediaRequest::Move(vec![0], columns)));
+        // The same place, shown on the last tile of the first row.
+        let (mut run, mut state) = (MediaRun::new(1280.0), HomeState { media_rows: 3, ..HomeState::default() });
+        run.settle(&show, &mut state);
+        let to = tiles[columns - 1].right_center() - vec2(3.0, 0.0);
+        run.drag(&show, &mut state, tiles[0].center(), to, 1, true);
+        assert_eq!(state.media_request, Some(MediaRequest::Move(vec![0], columns)));
+        // Up a row: the second row's second, before the first row's third.
+        let (mut run, mut state) = (MediaRun::new(1280.0), HomeState { media_rows: 3, ..HomeState::default() });
+        run.settle(&show, &mut state);
+        let to = tiles[2].left_center() + vec2(3.0, 0.0);
+        run.drag(&show, &mut state, tiles[columns + 1].center(), to, 1, true);
+        assert_eq!(state.media_request, Some(MediaRequest::Move(vec![columns + 1], 2)));
+    }
+
+    #[test]
+    fn a_mouse_wheel_over_the_section_scrolls_through_sixty_pictures_to_the_last() {
+        let show = show_with_pictures(60);
+        let (mut run, mut state) = (MediaRun::new(1280.0), HomeState::default());
+        run.settle(&show, &mut state);
         assert_eq!(state.media_tiles.len(), 60);
         let window = Rect::from_min_size(pos2(0.0, 0.0), vec2(1280.0, 800.0));
         let (first, last) = (state.media_tiles[0], state.media_tiles[59]);
         assert!(!window.contains(last.center()), "the last picture starts out of sight");
-        // A wheel that only turns up and down, with the pointer over the strip.
-        let over = first.center();
         let wheel = |down: f32| Event::MouseWheel {
             unit: egui::MouseWheelUnit::Point,
             delta: vec2(0.0, -down),
@@ -12954,49 +13216,40 @@ mod tests {
             phase: egui::TouchPhase::Move,
             source: egui::MouseWheelSource::Wheel,
         };
-        run(&mut state, vec![Event::PointerMoved(over)]);
-        // Turned down, the row moves on towards its end, until the last picture is in sight.
+        run.frame(&show, &mut state, vec![Event::PointerMoved(first.center())]);
+        // Turned down, the rows move up, until the last picture is in sight.
         let mut turns = 0;
         while !window.contains(state.media_tiles[59].center()) && turns < 400 {
-            run(&mut state, vec![wheel(120.0)]);
-            for _ in 0..4 {
-                run(&mut state, Vec::new());
-            }
+            run.frame(&show, &mut state, vec![wheel(120.0)]);
+            run.settle(&show, &mut state);
             turns += 1;
         }
         let shown_last = state.media_tiles[59];
         assert!(window.contains(shown_last.center()), "the last picture is reached by the wheel: {shown_last:?}");
-        assert!(state.media_tiles[0].max.x < first.min.x, "and the first has gone off the start");
-        // Turned back up, the row comes back to its start.
+        assert!(state.media_tiles[0].max.y < first.min.y, "and the first row has gone off the top");
+        assert_eq!(state.media_tiles[0].min.x, first.min.x, "nothing moves sideways");
+        // Turned back up, the rows come back to the start.
         for _ in 0..400 {
-            run(&mut state, vec![wheel(-120.0)]);
-            for _ in 0..4 {
-                run(&mut state, Vec::new());
-            }
-            if (state.media_tiles[0].min.x - first.min.x).abs() < 0.5 {
+            run.frame(&show, &mut state, vec![wheel(-120.0)]);
+            run.settle(&show, &mut state);
+            if (state.media_tiles[0].min.y - first.min.y).abs() < 0.5 {
                 break;
             }
         }
-        assert!((state.media_tiles[0].min.x - first.min.x).abs() < 0.5, "back at the start");
+        assert!((state.media_tiles[0].min.y - first.min.y).abs() < 0.5, "back at the start");
         // Nothing was shown, picked or moved by scrolling.
         assert!(state.media_request.is_none() && state.picked_media.is_empty());
-        // Away from the strip the wheel leaves the row alone (it scrolls what is under it).
-        let before = state.media_tiles[0].min.x;
-        run(&mut state, vec![Event::PointerMoved(pos2(640.0, 200.0)), wheel(120.0)]);
-        for _ in 0..4 {
-            run(&mut state, Vec::new());
-        }
-        assert_eq!(state.media_tiles[0].min.x, before);
+        // Away from the section the wheel leaves its rows alone (it scrolls what is under it).
+        let before = state.media_tiles[0].min.y;
+        run.frame(&show, &mut state, vec![Event::PointerMoved(pos2(640.0, 200.0)), wheel(120.0)]);
+        run.settle(&show, &mut state);
+        assert_eq!(state.media_tiles[0].min.y, before);
     }
 
     #[test]
-    fn a_tile_held_at_the_strips_end_scrolls_all_media_as_it_does_a_media_playlist() {
-        // Many more pictures than the strip has room for.
-        let mut show = show(3);
-        for n in 0..60 {
-            let name = format!("{n}.png");
-            show.add_media(sp_model::MediaItem::new(name.clone(), name.into()));
-        }
+    fn a_tile_held_at_the_sections_top_or_bottom_scrolls_all_media_as_it_does_a_media_playlist() {
+        // Many more pictures than the section has room for.
+        let show = show_with_pictures(60);
         let by_hand = |show: &Show| {
             let mut playlist = crate::media::Playlist::new("Loop".to_owned());
             playlist.files = show.media().iter().map(|item| item.path.clone()).collect();
@@ -13007,50 +13260,42 @@ mod tests {
             }
         };
         for mut state in [HomeState::default(), by_hand(&show)] {
-            let ctx = egui::Context::default();
-            let mut clock = 0.0;
-            let mut run = |state: &mut HomeState, events: Vec<Event>| {
-                clock += 0.05;
-                let raw = RawInput { focused: true, time: Some(clock), events, ..input(None) };
-                let output = ctx.run_ui(raw, |ui| {
-                    home_ui(ui, &show, state, &Theme::builtin(), &mut |_| None, Preview::default(), None);
-                });
-                output.drop_without_applying_deltas();
-            };
-            run(&mut state, Vec::new());
-            run(&mut state, Vec::new());
-            let from = state.media_tiles[0].center();
-            let press = |pos, pressed| Event::PointerButton {
-                pos,
-                button: egui::PointerButton::Primary,
-                pressed,
-                modifiers: Modifiers::NONE,
-            };
-            run(&mut state, vec![Event::PointerMoved(from)]);
-            run(&mut state, vec![press(from, true)]);
-            run(&mut state, vec![Event::PointerMoved(from + vec2(30.0, 0.0))]);
-            let before = state.media_tiles[1].min.x;
-            // The pointer walks right, resting a few frames at each step, until it is near the
-            // strip's end (wherever this window's layout puts it) and the row starts to move; it
-            // stops if it leaves the strip, where the tile is carried instead.
-            let mut moved = false;
-            let mut x = from.x + 30.0;
-            while x < 1280.0 && !moved {
-                x += 20.0;
-                for _ in 0..3 {
-                    run(&mut state, vec![Event::PointerMoved(pos2(x, from.y))]);
-                }
-                moved = state.media_tiles[1].min.x < before - 1.0;
-                if state.sweep.is_none_or(|sweep| sweep.carried) {
-                    break;
-                }
-            }
+            let playlist = state.media_playlist_shown.is_some();
+            let mut run = MediaRun::new(1280.0);
+            run.settle(&show, &mut state);
+            let tiles = state.media_tiles.clone();
+            let from = tiles[0].center();
+            // The part of the next row in sight is at the section's foot: held there, the rows
+            // move up under the tile.
+            let foot = tiles[0].min.y - 3.0 + crate::studio::media_bin_height(1);
+            let held = pos2(from.x + 40.0, foot - 8.0);
+            run.drag(&show, &mut state, from, held, 12, false);
             assert!(
-                moved,
-                "the row scrolls under a tile held at the strip's end (playlist: {})",
-                state.media_playlist_shown.is_some()
+                state.sweep.is_some_and(|sweep| !sweep.carried),
+                "still dragged in the section (playlist: {playlist})"
             );
+            let down = tiles[0].min.y - state.media_tiles[0].min.y;
+            assert!(down > 20.0, "the rows scroll under a tile held at the foot (playlist: {playlist}): {down}");
+            // Held on the part of the next row that shows, clear of the edge, nothing scrolls: it
+            // is a place to drop on.
+            let on_next_row = pos2(from.x + 40.0, foot - crate::studio::MEDIA_SCROLL_EDGE - 6.0);
+            // (A few frames first: what was asked at the edge is taken up a frame or two later.)
+            for _ in 0..3 {
+                run.frame(&show, &mut state, vec![Event::PointerMoved(on_next_row)]);
+            }
+            let before = state.media_tiles[0].min.y;
+            for _ in 0..6 {
+                run.frame(&show, &mut state, vec![Event::PointerMoved(on_next_row)]);
+            }
+            assert_eq!(state.media_tiles[0].min.y, before, "no scrolling away from the edge (playlist: {playlist})");
             assert!(state.media_request.is_none() && !state.media_playlists_changed, "nothing moves before the drop");
+            // Held at the top, they come back.
+            let top = pos2(from.x + 40.0, tiles[0].min.y + 4.0);
+            for _ in 0..40 {
+                run.frame(&show, &mut state, vec![Event::PointerMoved(top)]);
+            }
+            let back = tiles[0].min.y - state.media_tiles[0].min.y;
+            assert!(back < down, "and back under one held at the top (playlist: {playlist}): {back} of {down}");
         }
     }
 
@@ -13181,7 +13426,7 @@ mod tests {
                 home_ui(ui, show, state, &Theme::builtin(), &mut |_| None, Preview::default(), None);
             })
         };
-        let menu_open = |output: &egui::FullOutput| crate::studio::tests::place_of(output, "Move Left").is_some();
+        let menu_open = |output: &egui::FullOutput| crate::studio::tests::place_of(output, "Move Earlier").is_some();
         run(&show, &mut state, Vec::new()).drop_without_applying_deltas();
         // A right-click on the first picture opens its menu.
         let at = state.media_tiles[0].center();
@@ -13214,7 +13459,7 @@ mod tests {
     }
 
     #[test]
-    fn move_left_and_move_right_go_one_place_and_are_greyed_at_either_end() {
+    fn move_earlier_and_move_later_go_one_place_and_are_greyed_at_either_end() {
         use crate::studio::{media_moves, move_media_one};
         let show = show_with_three_media();
         let mut state = HomeState::default();
@@ -15896,6 +16141,9 @@ mod tests {
     fn set_to_a_double_click_a_verse_on_the_page_is_picked_by_a_click_and_put_on_by_a_double_click() {
         let ctx = egui::Context::default();
         let (mut show, mut state) = looked_up_for_a_double_click(&ctx, BibleView::Page);
+        // (The media section folded away: the page under test then has room for two verses of
+        // this passage whatever height the section's rows take in this small window.)
+        state.media_hidden = true;
         let slot = state.bible.slots.map(|slots| slots[state.bible.showing]).unwrap();
         let alpha = Some(SlideRef { presentation: 0, slide: 0 });
         // One click on John 3:17, not on screen: picked for Enter, nothing goes on.
