@@ -228,10 +228,13 @@ pub enum Place {
 /// working, while the tick is on: what See What's Sent says of it, and how it goes. Set once, as
 /// the app starts ([`set_companion`]); a build that sets none sends the request alone.
 pub struct Companion {
-    /// What See What's Sent says also goes, in the window's language, first, above the rest.
-    pub words: fn() -> String,
+    /// What See What's Sent says also goes, in the window's language, first, above the rest; or
+    /// nothing, when nothing more goes now (then nothing more is said or sent). Asked on the
+    /// window's thread, as it draws: it must not wait.
+    pub words: fn() -> Option<String>,
     /// Sends it, given what was typed (the three fields, a blank line between them). Called once
-    /// for each report, on the send's own thread, as the request goes; never on the window's.
+    /// for each report (again only when the words or the kind change), on the send's own thread,
+    /// as the request goes; never on the window's.
     pub send: fn(&str),
 }
 
@@ -306,8 +309,9 @@ pub struct ReportRequest {
     place: Place,
     /// What goes with a report of something that isn't working ([`Companion`]), if anything does.
     companion: Option<&'static Companion>,
-    /// The companion went with these words already (Try Again doesn't send it again).
-    companion_sent: bool,
+    /// The kind and words the companion went with last (Try Again with the same ones doesn't send
+    /// it again; other words or another kind do).
+    companion_sent: Option<[String; 4]>,
     /// Testing aid: Send as soon as the gathering is in (`demo("live-send")`).
     send_once_gathered: bool,
 }
@@ -333,7 +337,7 @@ impl Default for ReportRequest {
             post,
             place: Place::Settings,
             companion: COMPANION.get(),
-            companion_sent: false,
+            companion_sent: None,
             send_once_gathered: false,
         }
     }
@@ -479,10 +483,12 @@ impl ReportRequest {
         self.open_in(Place::Settings, kind);
     }
 
-    /// As [`ReportRequest::open`], over the window `place` names. A window already shown stays
-    /// where it is.
+    /// As [`ReportRequest::open`], over the window `place` names; a window shown over the other
+    /// comes over this one, unless a request is on its way.
     pub fn open_in(&mut self, place: Place, kind: Option<Kind>) {
-        if !self.shown {
+        // Shown over the other window (which may have been closed since), it comes over this one,
+        // unless a request is on its way from there.
+        if self.waiting.is_none() {
             self.place = place;
         }
         self.poll();
@@ -545,15 +551,16 @@ impl ReportRequest {
     /// gathered; exactly what Send sends.
     pub fn sent_text(&self) -> Option<String> {
         let text = self.attachment()?.text();
-        Some(match self.companion_for_this() {
-            Some(companion) => format!("{}\n\n{text}", (companion.words)()),
+        Some(match self.companion_words() {
+            Some(words) => format!("{words}\n\n{text}"),
             None => text,
         })
     }
 
-    /// The companion, when one goes with this report: something that isn't working.
-    fn companion_for_this(&self) -> Option<&'static Companion> {
-        self.companion.filter(|_| self.kind == Kind::Problem)
+    /// What the companion says goes with this report, when something does: for something that
+    /// isn't working, and only while the companion says something goes now.
+    fn companion_words(&self) -> Option<String> {
+        self.companion.filter(|_| self.kind == Kind::Problem).and_then(|companion| (companion.words)())
     }
 
     /// The JSON Send would send now, for these words and this gathering (the tests read it).
@@ -585,7 +592,7 @@ impl ReportRequest {
                 self.how.clear();
                 self.include = true;
                 self.seeing = false;
-                self.companion_sent = false;
+                self.companion_sent = None;
                 Phase::Sent
             }
             Err(why) => Phase::Failed(why),
@@ -643,13 +650,18 @@ impl ReportRequest {
         };
         let gathering = if self.include { self.gathering.clone() } else { None };
         let kind = self.kind;
-        // What goes with a report of something that isn't working, while the tick is on: once for
-        // these words, not again with Try Again.
+        // What goes with a report of something that isn't working, while the tick is on and the
+        // companion says something goes now: once for this kind and these words, not again with
+        // Try Again; other words or another kind send it again.
+        let sent_with = [kind.code(), name.as_str(), what.as_str(), how.as_str()].map(str::to_owned);
         let companion = self
             .companion
-            .filter(|_| kind == Kind::Problem && self.include && !self.companion_sent)
+            .filter(|_| self.include && self.companion_words().is_some())
+            .filter(|_| self.companion_sent.as_ref() != Some(&sent_with))
             .map(|companion| (companion.send, [name.as_str(), what.as_str(), how.as_str()].map(str::to_owned)));
-        self.companion_sent |= companion.is_some();
+        if companion.is_some() {
+            self.companion_sent = Some(sent_with);
+        }
         let (tx, rx) = mpsc::channel();
         let post = self.post;
         let started = std::thread::Builder::new().name("report request".to_owned()).spawn(move || {
@@ -687,7 +699,8 @@ impl ReportRequest {
     /// and this copy's log (a capture run still sends nothing). `-live-send` opens it so, with
     /// made-up words at Something Isn't Working, and presses Send once the gathering is in: it goes
     /// only where `SOFTPRESENTER_REQUEST_TEST_URL` points (a server on this computer), with
-    /// whatever companion the build has.
+    /// whatever companion the build has, which sends wherever it sends: never in a build whose
+    /// companion is pointed at a real server.
     pub fn demo(&mut self, state: &str) {
         if state == "live" || state == "live-send" {
             *self = ReportRequest::default();
@@ -1243,7 +1256,7 @@ fn tick_row(ui: &mut egui::Ui, row: Rect, ask: &mut ReportRequest, open: bool) {
 fn see_whats_sent(ui: &mut egui::Ui, place: Rect, ask: &ReportRequest) {
     // With a companion, its words come first and are its own: the anonymous reports' cleaning is
     // said of the details and the log after them only.
-    let about = if ask.companion_for_this().is_some() {
+    let about = if ask.companion_words().is_some() {
         t(
             "integrations.ask.see.about.also",
             "This is all that goes with what you typed. The first part says what else goes; this computer\u{2019}s details and its recent log after it are cleaned as the anonymous reports are: no song words, no Bible text, no file names.",

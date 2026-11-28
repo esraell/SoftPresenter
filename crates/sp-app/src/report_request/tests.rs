@@ -975,8 +975,8 @@ fn settle_for(ask: &mut ReportRequest, most: Duration) {
 
 /// What the stand-in companion was given, for the one test that reads it.
 static COMPANION_SENT: Mutex<Vec<String>> = Mutex::new(Vec::new());
-fn companion_words() -> String {
-    "Also sent: the test's own report.".to_owned()
+fn companion_words() -> Option<String> {
+    Some("Also sent: the test's own report.".to_owned())
 }
 fn companion_send(typed: &str) {
     COMPANION_SENT.lock().unwrap().push(typed.to_owned());
@@ -1061,13 +1061,21 @@ fn it_is_drawn_only_over_the_window_it_was_opened_over() {
         assert_eq!(ask.kind, Kind::Problem);
         assert!(words_over(&mut ask, Place::Home));
         assert!(!words_over(&mut ask, Place::Settings), "not over Settings too");
-        // Asked for from Settings while it is up: it stays where it is.
+        // Asked for from Settings while it is up: it comes over Settings (the window it was over
+        // may have been closed), with what is typed.
+        ask.name = "Kept".to_owned();
         ask.open(Some(Kind::Integration));
-        assert!(words_over(&mut ask, Place::Home) && !words_over(&mut ask, Place::Settings));
-        // Shut, then opened from Settings: over Settings.
-        ask.close();
-        ask.open(None);
         assert!(words_over(&mut ask, Place::Settings) && !words_over(&mut ask, Place::Home));
+        assert_eq!(ask.name, "Kept");
+        // And back over the operator's window, as the notices list's key asks.
+        ask.open_in(Place::Home, Some(Kind::Problem));
+        assert!(words_over(&mut ask, Place::Home) && !words_over(&mut ask, Place::Settings));
+        // While a request is on its way it stays where it was sent from.
+        let (_tx, rx) = mpsc::channel();
+        ask.phase = Phase::Sending;
+        ask.waiting = Some(rx);
+        ask.open(None);
+        assert!(words_over(&mut ask, Place::Home) && !words_over(&mut ask, Place::Settings));
     });
 }
 
@@ -1092,5 +1100,72 @@ fn the_live_send_demo_sends_once_the_gathering_is_in_and_only_then() {
         let value: serde_json::Value = serde_json::from_slice(&sent.expect("sent")).unwrap();
         assert_eq!(value["kind"], "problem");
         assert!(value.get("details").is_some(), "{value}");
+    });
+}
+
+/// A stand-in companion that says nothing goes now, as one whose reports are switched off.
+static QUIET_COMPANION_SENT: Mutex<Vec<String>> = Mutex::new(Vec::new());
+fn quiet_words() -> Option<String> {
+    None
+}
+fn quiet_send(typed: &str) {
+    QUIET_COMPANION_SENT.lock().unwrap().push(typed.to_owned());
+}
+static QUIET_COMPANION: Companion = Companion { words: quiet_words, send: quiet_send };
+
+#[test]
+fn a_companion_that_says_nothing_goes_now_is_neither_said_nor_sent() {
+    english(|| {
+        let mut ask = ReportRequest { companion: Some(&QUIET_COMPANION), ..ready(taken) };
+        opened(&mut ask, None);
+        let text = ask.sent_text().unwrap();
+        assert!(text.starts_with("SoftPresenter "), "nothing said first: {text}");
+        ask.toggle_seeing();
+        assert!(has(&drawn(&mut ask, Vec::new()), "It is cleaned as the anonymous reports are"));
+        ask.toggle_seeing();
+        ask.name = "Quiet companion".to_owned();
+        ask.what = "It froze".to_owned();
+        ask.send(|| {});
+        settle(&mut ask);
+        assert_eq!(ask.phase, Phase::Sent);
+        assert!(QUIET_COMPANION_SENT.lock().unwrap().is_empty(), "nothing more was sent");
+    });
+}
+
+#[test]
+fn after_a_failed_send_other_words_or_another_kind_send_the_companion_again() {
+    english(|| {
+        let sent_with =
+            |name: &str| COMPANION_SENT.lock().unwrap().iter().filter(|typed| typed.starts_with(name)).count();
+        let mut ask = ReportRequest { companion: Some(&TEST_COMPANION), ..ready(offline) };
+        opened(&mut ask, None);
+        ask.name = "Changed words".to_owned();
+        ask.what = "First".to_owned();
+        ask.send(|| {});
+        settle(&mut ask);
+        assert_eq!((ask.phase, sent_with("Changed words\n\nFirst")), (Phase::Failed(Why::Offline), 1));
+        // Try Again with the same words: not again.
+        ask.send(|| {});
+        settle(&mut ask);
+        assert_eq!(sent_with("Changed words\n\nFirst"), 1);
+        // Other words: again, with them.
+        ask.what = "Second".to_owned();
+        ask.send(|| {});
+        settle(&mut ask);
+        assert_eq!(sent_with("Changed words\n\nSecond"), 1);
+        // Another kind and back: the companion goes with a problem only, so an idea sends none,
+        // and the problem again, after the idea, sends it again.
+        ask.choose(Kind::Idea);
+        ask.send(|| {});
+        settle(&mut ask);
+        assert_eq!(sent_with("Changed words\n\nSecond"), 1, "none with an idea");
+        ask.choose(Kind::Problem);
+        ask.send(|| {});
+        settle(&mut ask);
+        assert_eq!(sent_with("Changed words\n\nSecond"), 1, "the same kind and words as the last it went with");
+        ask.what = "Third".to_owned();
+        ask.send(|| {});
+        settle(&mut ask);
+        assert_eq!(sent_with("Changed words\n\nThird"), 1);
     });
 }
