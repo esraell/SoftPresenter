@@ -2519,9 +2519,10 @@ fn a_bible_passage_goes_on_screen_and_steps_verse_by_verse() {
 }
 
 /// The figures of a source's line saying how its pictures went out (`sp_ndi::Minute::words`): how
-/// many new pictures it sent, how many came late, and the longest wait between two while they
-/// moved, in milliseconds (`None` when nothing moved).
-fn ndi_lines(log: &str, name: &str) -> Vec<(u32, u32, Option<f64>)> {
+/// many new pictures it sent, how many came late, how many a newer one overtook before they were
+/// sent, and the longest wait between two while they moved, in milliseconds (`None` when nothing
+/// moved).
+fn ndi_lines(log: &str, name: &str) -> Vec<(u32, u32, u32, Option<f64>)> {
     let number = |text: &str, before: &str| -> Option<f64> {
         let upto = &text[..text.find(before)?];
         upto.rsplit(|c: char| !(c.is_ascii_digit() || c == '.')).next()?.parse().ok()
@@ -2531,9 +2532,33 @@ fn ndi_lines(log: &str, name: &str) -> Vec<(u32, u32, Option<f64>)> {
         .filter_map(|line| {
             let sent = number(line, " pictures sent")? as u32;
             let late = number(line, " late,")? as u32;
-            Some((sent, late, number(line, " ms, ").filter(|_| line.contains("longest gap"))))
+            let skipped = number(line, " skipped")? as u32;
+            Some((sent, late, skipped, number(line, " ms, ").filter(|_| line.contains("longest gap"))))
         })
         .collect()
+}
+
+/// The fades a copy's `go` and `next` began, from its log, in order: how many of each one's
+/// pictures went to NDI by the screens' own count, `None` for one that didn't end whole (no "A
+/// Dissolve fade of" line before the next began); and whether a screen's window was uncovered
+/// before it ended. An uncovered window has every screen drawn again at once, which ends a fade
+/// under way there and on NDI, so a quiet copy's window, behind everything on a computer running
+/// other tests whose windows come and go over it, has fades cut short that say nothing of NDI's
+/// pace.
+fn fades_in(log: &str) -> Vec<(Option<u32>, bool)> {
+    let mut fades: Vec<(Option<u32>, bool)> = Vec::new();
+    for line in log.lines() {
+        if line.contains("[control] [\"go\"") || line.contains("[control] [\"next\"]") {
+            fades.push((None, false));
+        } else if let Some((sent, uncovered)) = fades.last_mut().filter(|(sent, _)| sent.is_none()) {
+            *uncovered |= line.contains("the window is uncovered");
+            *sent = line
+                .split_once(" of its pictures went to NDI")
+                .filter(|_| line.contains(" fade of "))
+                .and_then(|(before, _)| before.rsplit(' ').next()?.parse().ok());
+        }
+    }
+    fades
 }
 
 #[test]
@@ -2555,81 +2580,126 @@ fn a_window_whose_pictures_come_late_never_holds_up_the_pictures_sent_over_ndi()
     ]);
     let file = run.file("Hill Road.txt");
     std::fs::write(&file, words).expect("the song's file");
-    // A second screen goes to a stand-in for NDI that somebody is always watching, and says how
-    // its pictures went out every two seconds; every picture the first screen's window asks
-    // for comes 150 ms late, as when the window system holds a window's pictures back.
-    let copy = run.start(&[
-        ("SOFTPRESENTER_NDI", "Late window"),
-        ("SOFTPRESENTER_PRETEND_NDI", "2"),
-        ("SOFTPRESENTER_SLOW_PRESENT", "150"),
-    ]);
-    let gpu = run.log().lines().find(|line| line.contains("[gpu]")).unwrap_or_default().to_owned();
-    if gpu.contains("software graphics") || gpu.contains(", Cpu,") {
-        say_skipped(name, "this computer draws in software, too slowly to time pictures by");
-        copy.quit().assert_clean(&run);
-        return;
-    }
-    copy.ok(&["song", "import", &file.to_string_lossy()]);
-    copy.ok(&["settings", "set", "transition=dissolve:2"]);
-    // How busy this computer is meanwhile: the longest a sleep of 5 ms takes here. On one
-    // building and testing other things at once it takes several times that, and so does
-    // every wait in the copy, whatever the copy does.
-    let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let theirs = done.clone();
-    let busy = std::thread::spawn(move || {
-        let mut longest = Duration::ZERO;
-        while !theirs.load(Ordering::Relaxed) {
-            let began = Instant::now();
-            std::thread::sleep(Duration::from_millis(5));
-            longest = longest.max(began.elapsed());
+    // Three tries at most: a try with fewer than three of its five fades whole, the others cut
+    // short by a window uncovered (`fades_in`), is made again.
+    const TRIES: u32 = 3;
+    for attempt in 1..=TRIES {
+        // A second screen goes to a stand-in for NDI that somebody is always watching, and says
+        // how its pictures went out every two seconds; every picture the first screen's window
+        // asks for comes 150 ms late, as when the window system holds a window's pictures back.
+        let copy = run.start(&[
+            ("SOFTPRESENTER_NDI", "Late window"),
+            ("SOFTPRESENTER_PRETEND_NDI", "2"),
+            ("SOFTPRESENTER_SLOW_PRESENT", "150"),
+        ]);
+        if attempt == 1 {
+            let gpu = run.log().lines().find(|line| line.contains("[gpu]")).unwrap_or_default().to_owned();
+            if gpu.contains("software graphics") || gpu.contains(", Cpu,") {
+                say_skipped(name, "this computer draws in software, too slowly to time pictures by");
+                copy.quit().assert_clean(&run);
+                return;
+            }
+            copy.ok(&["song", "import", &file.to_string_lossy()]);
         }
-        longest
-    });
-    copy.ok(&["go", "Hill Road"]);
-    std::thread::sleep(Duration::from_millis(2600));
-    // Four dissolves of two seconds, each some sixty pictures at NDI's pace, with a rest of
-    // half a second or so on each verse, as an operator reading along rests.
-    for _ in 0..4 {
-        copy.ok(&["next"]);
+        copy.ok(&["settings", "set", "transition=dissolve:2"]);
+        // How busy this computer is meanwhile: the longest a sleep of 5 ms takes here. On one
+        // building and testing other things at once it takes several times that, and so does
+        // every wait in the copy, whatever the copy does.
+        let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let theirs = done.clone();
+        let busy = std::thread::spawn(move || {
+            let mut longest = Duration::ZERO;
+            while !theirs.load(Ordering::Relaxed) {
+                let began = Instant::now();
+                std::thread::sleep(Duration::from_millis(5));
+                longest = longest.max(began.elapsed());
+            }
+            longest
+        });
+        copy.ok(&["go", "Hill Road"]);
         std::thread::sleep(Duration::from_millis(2600));
-    }
-    // The source's last line, and a moment for the window's last picture to come.
-    std::thread::sleep(Duration::from_millis(2500));
-    done.store(true, Ordering::Relaxed);
-    let slept = busy.join().unwrap_or_default();
-    let quitted = copy.quit();
-    quitted.assert_clean(&run);
-    let log = &quitted.log;
-    // The window was held up, time after time, and said so...
-    assert!(log.contains("comes 150 ms late"), "the switch was not taken{}", run.context());
-    assert!(log.contains("was given its next picture after"), "the window was never passed over{}", run.context());
-    // ...and NDI kept its own pace beside it. As it was, each time the window fell behind the
-    // screens waited 50 ms for it, so a fade's pictures went out 20 a second with one in ten
-    // late and one in fifteen standing still for two pictures' times or more, and every rest
-    // between two fades was taken for a picture that stood still half a second. (A computer
-    // busy with other tests may still be late with a picture or two: one is let pass.)
-    let lines = ndi_lines(log, "Late window");
-    let sent: u32 = lines.iter().map(|(sent, ..)| sent).sum();
-    let late: u32 = lines.iter().map(|(_, late, _)| late).sum();
-    let longest = lines.iter().filter_map(|(.., gap)| *gap).fold(0.0, f64::max);
-    let stood: Vec<&str> = log.lines().filter(|line| line.contains("stood still")).collect();
-    let more: u32 =
-        stood.iter().filter_map(|line| line.split_once(" more since")?.0.rsplit('(').next()?.parse::<u32>().ok()).sum();
-    let stood_still = stood.len() as u32 + more;
-    say(&format!(
-        "NDI beside a window 150 ms late: {sent} new pictures, {late} late, {stood_still} stood still, longest gap \
-         {longest:.1} ms"
-    ));
-    assert!(longest > 0.0, "no line said how the pictures went out{}", run.context());
-    if slept > Duration::from_millis(30) && (sent < 250 || late > 6 || stood_still > 1 || longest > 150.0) {
-        let why = format!("this computer was too busy to time pictures by (a sleep of 5 ms took {slept:.0?})");
-        say_skipped(name, &why);
+        // Four dissolves of two seconds, each some sixty pictures at NDI's pace, with a rest of
+        // half a second or so on each verse, as an operator reading along rests.
+        for _ in 0..4 {
+            copy.ok(&["next"]);
+            std::thread::sleep(Duration::from_millis(2600));
+        }
+        // The source's last line, and a moment for the window's last picture to come.
+        std::thread::sleep(Duration::from_millis(2500));
+        done.store(true, Ordering::Relaxed);
+        let slept = busy.join().unwrap_or_default();
+        let quitted = copy.quit();
+        quitted.assert_clean(&run);
+        // (This start's part of the log: a copy started again in the same folder writes on.)
+        let log = quitted.log.rsplit("[start] SoftPresenter").next().unwrap_or_default();
+        // The window was held up, time after time, and said so...
+        assert!(log.contains("comes 150 ms late"), "the switch was not taken{}", run.context());
+        assert!(log.contains("was given its next picture after"), "the window was never passed over{}", run.context());
+        // ...and NDI kept its own pace beside it. As it was, each time the window fell behind
+        // the screens waited 50 ms for it, so a fade's pictures went out 20 a second (some forty
+        // of a fade's sixty) with one in ten late and one in fifteen standing still for two
+        // pictures' times or more, and every rest between two fades was taken for a picture that
+        // stood still half a second. (A computer busy with other tests may still be late with a
+        // picture or two: one is let pass.) Each fade that ran whole is judged by how many of its
+        // pictures went to NDI; one cut short by a window uncovered is set aside, and said.
+        let lines = ndi_lines(log, "Late window");
+        let sent: u32 = lines.iter().map(|(sent, ..)| sent).sum();
+        let late: u32 = lines.iter().map(|(_, late, ..)| late).sum();
+        let skipped: u32 = lines.iter().map(|(_, _, skipped, _)| skipped).sum();
+        let longest = lines.iter().filter_map(|(.., gap)| *gap).fold(0.0, f64::max);
+        let stood: Vec<&str> = log.lines().filter(|line| line.contains("stood still")).collect();
+        let more: u32 = stood
+            .iter()
+            .filter_map(|line| line.split_once(" more since")?.0.rsplit('(').next()?.parse::<u32>().ok())
+            .sum();
+        let stood_still = stood.len() as u32 + more;
+        let fades = fades_in(log);
+        let whole: Vec<u32> = fades.iter().filter_map(|(fade, _)| *fade).collect();
+        let cut = fades.iter().filter(|(fade, uncovered)| fade.is_none() && *uncovered).count();
+        let cut_otherwise = fades.iter().filter(|(fade, uncovered)| fade.is_none() && !*uncovered).count();
+        let uncovered = fades.iter().filter(|(_, uncovered)| *uncovered).count();
+        say(&format!(
+            "NDI beside a window 150 ms late, try {attempt}: {sent} new pictures, {late} late, {stood_still} stood \
+             still, longest gap {longest:.1} ms; of {} fades, {uncovered} with a window uncovered during them, {} \
+             whole, sending {whole:?} of their pictures to NDI, {cut} cut short by a window uncovered, \
+             {cut_otherwise} cut short otherwise",
+            fades.len(),
+            whole.len()
+        ));
+        assert!(longest > 0.0, "no line said how the pictures went out{}", run.context());
+        let slow_fade = whole.iter().any(|fade| *fade < 50);
+        if slept > Duration::from_millis(30)
+            && (slow_fade || cut_otherwise > 0 || late > 6 || stood_still > 1 || longest > 150.0)
+        {
+            let why = format!("this computer was too busy to time pictures by (a sleep of 5 ms took {slept:.0?})");
+            say_skipped(name, &why);
+            return;
+        }
+        assert_eq!(fades.len(), 5, "go and four nexts began five fades{}", run.context());
+        assert_eq!(cut_otherwise, 0, "a fade ended early with no window uncovered{}", run.context());
+        if whole.len() < 3 {
+            if attempt < TRIES {
+                continue;
+            }
+            let why = format!(
+                "in each of {TRIES} tries, other windows uncovered the screen's window during most of its fades, \
+                 which cuts them short"
+            );
+            say_skipped(name, &why);
+            return;
+        }
+        for fade in &whole {
+            assert!(*fade >= 50, "a fade of two seconds sent only {fade} of its pictures to NDI{}", run.context());
+        }
+        // The screens' count is the source's: it sent as many new pictures as the whole fades
+        // handed it, less those a newer one overtook (the cut fades' pictures besides).
+        let handed: u32 = whole.iter().sum();
+        assert!(sent + skipped + 3 >= handed, "the source sent {sent} of {handed} pictures{}", run.context());
+        assert!(late <= 6, "{late} pictures went out late{}", run.context());
+        assert!(stood_still <= 1, "NDI pictures stood still {stood_still} times{}", run.context());
+        assert!(longest <= 150.0, "a picture came {longest:.1} ms after the one before{}", run.context());
         return;
     }
-    assert!(sent >= 250, "only {sent} new pictures went out in five fades of two seconds{}", run.context());
-    assert!(late <= 6, "{late} pictures went out late{}", run.context());
-    assert!(stood_still <= 1, "NDI pictures stood still {stood_still} times{}", run.context());
-    assert!(longest <= 150.0, "a picture came {longest:.1} ms after the one before{}", run.context());
 }
 
 #[test]
