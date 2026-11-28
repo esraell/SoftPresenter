@@ -773,4 +773,27 @@ mod tests {
         }
         assert_eq!(Keying::parse("sideways"), None);
     }
+
+    #[test]
+    fn build_scripts_read_their_crates_folder_as_they_run_not_as_they_were_compiled() {
+        // A build folder copied from another checkout keeps its compiled build scripts; one that
+        // baked its crate's folder in with `env!` then looked for files (this one, the DeckLink
+        // headers) in that checkout, and failed once it was gone. Every build script in the
+        // workspace reads the folder Cargo gives the run.
+        // Testing aid: SOFTPRESENTER_TEST_ROOT=<a copy of the repository> reads the build scripts
+        // there, for test programs built on one computer and run on another.
+        let root = std::env::var_os("SOFTPRESENTER_TEST_ROOT")
+            .map_or_else(|| std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."), std::path::PathBuf::from);
+        let crates = root.join("crates");
+        let mut scripts = 0;
+        for entry in std::fs::read_dir(&crates).expect("the crates folder") {
+            let script = entry.expect("a crate's folder").path().join("build.rs");
+            let Ok(text) = std::fs::read_to_string(&script) else { continue };
+            scripts += 1;
+            for baked in ["env!(\"CARGO_", "env!(\"OUT_DIR\")"] {
+                assert!(!text.contains(baked), "{} bakes in {baked}", script.display());
+            }
+        }
+        assert!(scripts >= 2, "this crate's build script and the app's were read ({scripts})");
+    }
 }

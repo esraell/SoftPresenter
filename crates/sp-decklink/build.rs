@@ -13,10 +13,11 @@ fn main() {
         "linux" => "Linux",
         _ => return,
     };
-    let include = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../third_party/decklink-sdk")
-        .join(headers)
-        .join("include");
+    // This crate's folder as Cargo gives it to the run, not as it was when the script was
+    // compiled (`env!`): a build folder copied from another checkout keeps the compiled script,
+    // which would otherwise look for the headers in that checkout, gone or out of date.
+    let manifest = std::env::var_os("CARGO_MANIFEST_DIR").expect("Cargo sets CARGO_MANIFEST_DIR");
+    let include = std::path::Path::new(&manifest).join("../../third_party/decklink-sdk").join(headers).join("include");
     println!("cargo::rerun-if-changed={}", include.display());
     cc::Build::new().cpp(true).std("c++17").include(&include).file("bridge/bridge.cpp").compile("sp_decklink_bridge");
     if target == "macos" {
