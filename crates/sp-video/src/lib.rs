@@ -507,8 +507,9 @@ impl SystemOpening {
         self.problem.clone()
     }
 
+    /// Looked at often while its file is read; seldom once it is known it won't play.
     fn tick(&mut self) -> Duration {
-        Duration::from_millis(20)
+        Duration::from_millis(if self.problem.is_some() { 500 } else { 20 })
     }
 
     /// Does to the engine that took its place what was asked of it meanwhile.
@@ -1041,6 +1042,13 @@ impl Player {
         // again (or stays on its last picture, until the wait for the other is over) rather than
         // the screens waiting on it.
         if !self.next.as_ref().is_some_and(|(next, _)| next.ready()) {
+            // The system's player knows it has reached its end (and goes round, looping) only
+            // when ticked: ticked meanwhile, or it would stay on its last picture, never ended,
+            // for as long as the file lined up takes. FFmpeg's goes on by itself.
+            #[cfg(target_os = "macos")]
+            if let Engine::System(engine) = &mut self.engine {
+                engine.tick();
+            }
             self.round_again_if_ended();
             return (playing || self.round_meanwhile).then_some(Duration::from_millis(20));
         }

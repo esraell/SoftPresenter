@@ -4790,6 +4790,9 @@ impl App {
     /// Keeps the video on screen going (a looping one starts again at its end) and the
     /// operator's view of it up to date. Says when to look again.
     fn tick_video(&mut self) -> Option<Instant> {
+        // The player first: one the system's player was opening may have opened just now (see
+        // `sp_video::Player::tick`), which the wait below then sees at once.
+        let ticked = self.video.as_mut().map(|(_, player)| player.tick());
         // The screens kept what they showed while the video opened: its first picture has
         // come (or it is known that none will), or it has been too long, so they are told of
         // it now, and the video that played on meanwhile is let go.
@@ -4807,7 +4810,7 @@ impl App {
         let looked = Instant::now();
         let due = self.video_wait.as_ref().and_then(|wait| Some((wait.due(looked)?, wait.overdue())));
         let (id, player) = self.video.as_mut()?;
-        let wait = match (looked + player.tick(), due) {
+        let wait = match (looked + ticked.unwrap_or(Duration::from_millis(20)), due) {
             (at, Some((due, true))) => at.max(due),
             (at, Some((due, false))) => at.min(due),
             (at, None) => at,

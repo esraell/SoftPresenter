@@ -7,7 +7,7 @@ pub use cover::{DisplayWatch, cover_display, terminate_app};
 pub use gpu::{GpuImport, GpuNext};
 
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -193,13 +193,26 @@ impl Loaded {
     }
 }
 
-/// How many files are being read for the system's player now, each on a thread of its own.
-static READING: AtomicUsize = AtomicUsize::new(0);
+/// The files being read for the system's player now, each on a thread of its own: a number for
+/// each, and when it began.
+static READING: Mutex<Vec<(u64, Instant)>> = Mutex::new(Vec::new());
 
-/// With this many files still being read, the system is holding them (a question nobody has
-/// answered, say): another video goes to FFmpeg rather than leave yet another thread waiting
-/// (a media playlist would open one each time round).
+/// The number the next file read is known by in [`READING`].
+static READ_NUMBER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// With this many files still being read after [`HELD`], the system is holding them (a question
+/// nobody has answered, say): another video goes to FFmpeg rather than leave yet another thread
+/// waiting (a media playlist would open one each time round). Files that began less than that
+/// ago don't count: a slide with several videos opens them all at once.
 const MOST_READING: usize = 4;
+
+/// How long a file's reading takes before it counts as held by the system: reading one takes a
+/// few milliseconds.
+const HELD: Duration = Duration::from_secs(1);
+
+fn reading() -> std::sync::MutexGuard<'static, Vec<(u64, Instant)>> {
+    READING.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
 
 /// A video the system's player is opening. Reading the file's tracks is the one part of opening
 /// that waits on the system, and the system has been seen to make it wait for minutes (a Mac at
@@ -219,28 +232,31 @@ impl Opening {
         // Testing aid: SOFTPRESENTER_VIDEO_OPEN_SLOW holds this video back, as for FFmpeg.
         let slow = crate::ffmpeg::slow_open(path);
         let (tell, answer) = std::sync::mpsc::channel();
-        READING.fetch_add(1, Ordering::Relaxed);
+        let number = READ_NUMBER.fetch_add(1, Ordering::Relaxed);
+        reading().push((number, Instant::now()));
+        let done = move || reading().retain(|(read, _)| *read != number);
         std::thread::Builder::new()
             .name("video open".to_owned())
             .spawn(move || {
                 let began = Instant::now();
                 std::thread::sleep(slow);
-                let loaded = Loaded::read(&text, began);
-                READING.fetch_sub(1, Ordering::Relaxed);
+                // Whatever the system hands back to be let go later is let go here.
+                let loaded = objc2::rc::autoreleasepool(|_| Loaded::read(&text, began));
+                done();
                 // No one waits any more (the player gave up on it, or was let go): it goes.
                 let _ = tell.send(loaded);
             })
             .map_err(|e| {
-                READING.fetch_sub(1, Ordering::Relaxed);
+                done();
                 format!("The video could not be opened: {e}")
             })?;
         Ok(Opening { answer })
     }
 
-    /// Whether so many files are still being read (see [`MOST_READING`]) that another video
-    /// should go to FFmpeg instead.
+    /// Whether so many files have been read for longer than [`HELD`] (see [`MOST_READING`])
+    /// that another video should go to FFmpeg instead.
     pub fn too_many_waiting() -> bool {
-        READING.load(Ordering::Relaxed) >= MOST_READING
+        reading().iter().filter(|(_, began)| began.elapsed() >= HELD).count() >= MOST_READING
     }
 
     /// A stand-in for a test: the opening answers only what is sent to it, as a system that

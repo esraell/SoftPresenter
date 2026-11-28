@@ -351,17 +351,15 @@ impl crate::App {
         let mut video = None;
         let asked = Instant::now();
         if crate::media::is_video(&item.path) {
-            // Its still stands in until the video's first picture comes. With none read yet,
-            // black does (the layer is drawn on black): otherwise the window, drawing its
-            // preview, would read the video's still itself, on its own thread, and the media
+            // Its still stands in until the video's first picture comes. On a Mac, with none
+            // read yet, black does (the layer is drawn on black): otherwise the window, drawing
+            // its preview, would read the video's still itself, on its own thread, and the media
             // bin's readers have none because reading the file is held up (as macOS holds it
             // while its question about the Documents folder goes unanswered), which would hold
-            // the window too.
-            let still = self
-                .bin_pictures
-                .small(item.id)
-                .cloned()
-                .or_else(|| sp_render::Picture::from_rgba(1, 1, vec![0, 0, 0, 255]));
+            // the window too. Elsewhere the still is read for the screens as it was.
+            let still = self.bin_pictures.small(item.id).cloned().or_else(|| {
+                cfg!(target_os = "macos").then(|| sp_render::Picture::from_rgba(1, 1, vec![0, 0, 0, 255])).flatten()
+            });
             if let Some(still) = still {
                 sp_render::show_picture(&name, still);
             }
@@ -398,10 +396,12 @@ impl crate::App {
             crate::applog::event("announcements", &format!("playing {title}"));
         }
         self.send_announcement(what, &shown, title);
-        // The wait for the video's first picture, counted from when it was asked for.
+        // The wait for the video's first picture, counted from when it was asked for: on a
+        // Mac, where the system's player can be kept waiting on the file (elsewhere the layer
+        // shows its still until the first picture, with nothing said, as before).
         let first_picture = video
             .as_ref()
-            .filter(|player| !player.ready())
+            .filter(|player| cfg!(target_os = "macos") && !player.ready())
             .map(|_| crate::video_wait::FirstPicture::new(asked, crate::video_wait::limit()));
         self.announcing = Some(Announcing {
             what,
