@@ -374,7 +374,7 @@ impl Remote {
     }
 
     /// Announces Remote Control on the network as it runs now, once the server listens: on the
-    /// responder kept across a restart, or one started now. When nothing is to be announced
+    /// responder kept across a restart, over the record it announced, or on one started now. When nothing is to be announced
     /// (this computer only, say), the responder stops. Not being announced never stops Remote
     /// Control: it is logged, once until it is announced again, and programs can still be given
     /// the address.
@@ -511,17 +511,13 @@ impl Remote {
         Ok(())
     }
 
-    /// Switches off: every connection closes, and the record is taken back before the server
-    /// stops. Switched off to start again at once (`restarting`), the responder is kept for the
-    /// record that follows; otherwise it stops too.
+    /// Switches off: every connection closes. Switched off for good, announcing stops: the record
+    /// is taken back before the server stops. Switched off to start again at once
+    /// (`restarting`), the responder and its record are kept: once the server listens again, the
+    /// next record is registered over it, in place (`announce_as_it_runs`), so lists keep the
+    /// computer; a restart that ends up announcing nothing stops it then.
     fn off(&mut self, restarting: bool) {
-        if restarting {
-            // The restart step: the old record is taken back now, and the next is announced on
-            // this same responder once the server listens again (`announce_as_it_runs`).
-            if let Some(responder) = self.announcer.as_mut() {
-                responder.withdraw();
-            }
-        } else {
+        if !restarting {
             self.stop_announcing_soon();
         }
         if let Some(running) = self.running.take() {
@@ -535,8 +531,8 @@ impl Remote {
         self.set_on(false);
     }
 
-    /// Switches off and on again at once, to listen anew: the responder is kept for the record
-    /// that follows, and stops when it doesn't come back on.
+    /// Switches off and on again at once, to listen anew: the responder and its record are kept,
+    /// for the next record to be registered over it, and stop when it doesn't come back on.
     fn off_and_on(&mut self, bridge: impl FnOnce() -> Bridge) -> Result<(), String> {
         self.off(true);
         let on = self.switch(true, bridge);
@@ -2287,18 +2283,19 @@ mod tests {
     fn a_restart_announces_again_on_the_same_responder() {
         let (mut trial, asked) = Trial::announcing("announce-restart");
         trial.on();
-        // A new port: the old record taken back, the new one announced, on the one responder.
+        // A new port: registered over the old record, on the one responder, never taken back
+        // (lists keep the computer).
         let port = free_port();
         trial.remote.set_port(port, unreachable_bridge).expect("a new port");
         let said = self::asked(&asked);
-        assert_eq!((said.started, said.withdrawn, said.stopped_soon, said.stopped_now), (1, 1, 0, 0));
+        assert_eq!((said.started, said.withdrawn, said.stopped_soon, said.stopped_now), (1, 0, 0, 0));
         assert_eq!(said.announced.len(), 2);
         assert_eq!((said.announced[1].0, said.announced[1].1.port), (1, port));
         // A new certificate: with the new key.
         let before = said.announced[1].1.clone();
         trial.remote.new_certificate(unreachable_bridge).expect("a new certificate");
         let said = self::asked(&asked);
-        assert_eq!((said.started, said.withdrawn, said.announced.len()), (1, 2, 3));
+        assert_eq!((said.started, said.withdrawn, said.announced.len()), (1, 0, 3));
         let renewed = said.announced[2].clone();
         assert_eq!(renewed.0, 1);
         assert_ne!(renewed.1.fingerprint_hex, before.fingerprint_hex);
@@ -2309,8 +2306,30 @@ mod tests {
         trial.remote.cert_checked = None;
         assert_eq!(trial.remote.renew_certificate_when_due(0, unreachable_bridge), Ok(true));
         let said = self::asked(&asked);
-        assert_eq!((said.started, said.withdrawn, said.stopped_soon), (1, 3, 0));
+        assert_eq!((said.started, said.withdrawn, said.stopped_soon), (1, 0, 0));
         assert_eq!(said.announced.last(), Some(&renewed));
+    }
+
+    #[test]
+    fn only_stopping_takes_the_record_back_and_a_restart_registers_over_it() {
+        let (mut trial, asked) = Trial::announcing("announce-in-place");
+        trial.on();
+        let counts = |asked: &Arc<Mutex<announce::Asked>>| {
+            let said = self::asked(asked);
+            (said.started, said.announced.len(), said.withdrawn)
+        };
+        assert_eq!(counts(&asked), (1, 1, 0));
+        // A restart that goes on announcing: one record registered over the old, no take-back.
+        trial.remote.set_port(free_port(), unreachable_bridge).expect("a new port");
+        assert_eq!(counts(&asked), (1, 2, 0), "a restart took the record back");
+        // On this computer only, announcing stops: one take-back.
+        trial.listen(&["this-computer"]).expect("here");
+        assert_eq!(counts(&asked), (1, 2, 1));
+        // On the network again, a responder of its own; then switched off: one take-back.
+        trial.listen(&["network"]).expect("the network");
+        assert_eq!(counts(&asked), (2, 3, 1));
+        trial.off();
+        assert_eq!(counts(&asked), (2, 3, 2));
     }
 
     #[test]

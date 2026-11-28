@@ -132,8 +132,9 @@ someone typing its address.
   `SOFTPRESENTER_QUIET=1`, and not when the computer has no name on the network (the log says
   so). Switching Remote Control off, or to this computer only, takes the record back at once,
   with a goodbye, so lists drop the computer. A new port, a new certificate or one made again
-  when due starts the server again, and the record with it: the old one is taken back and the
-  new one gives the new port and key; lists may drop the computer for about a second meanwhile.
+  when due starts the server again, and the record is replaced where it is, with the new port
+  and key: lists keep the computer, though for about a second after a new port or key they may
+  still give the old one.
   If it can't be announced (the port for announcing can't be opened, or the record is refused),
   Remote Control stays on, and the log says so once.
 - **When the app quits,** through its own Quit or ended by the system (a log-out, a shut-down),

@@ -8,9 +8,10 @@
 //! never in a quiet test copy. The record carries nothing secret: its version, the key's
 //! fingerprint (public: every connection presents the key) and the WebSocket's path.
 //!
-//! The responder is kept across a restart of Remote Control (a new port, where it listens, a new
-//! certificate, one made again): the old record is taken back and the next announced on the
-//! same responder, so nothing waits for a responder to stop and another to start.
+//! The responder is kept across a restart of Remote Control that goes on announcing (a new port,
+//! a new certificate, one made again): the next record is registered over the old one, of the
+//! same name, in place, so lists keep the computer and nothing waits for a responder to stop and
+//! another to start. The record is taken back only when announcing stops.
 
 use std::time::Duration;
 
@@ -111,7 +112,8 @@ fn service(instance: &str, port: u16, fingerprint_hex: &str) -> Result<mdns_sd::
 /// What announces the record: the multicast DNS responder ([`Daemon`]), or in a test a stand-in
 /// that only counts what it is asked (`Counted`).
 pub trait Responder: Send {
-    /// Announces the record, taking back first any other this responder announced.
+    /// Announces the record, in place of the one this responder announced under the same name
+    /// (its port and fields replaced where they are); one of another name is taken back first.
     fn announce(&mut self, record: &Announcement) -> Result<(), &'static str>;
     /// Takes the record back, with a goodbye, if one is announced. Asked, never waited for.
     fn withdraw(&mut self);
