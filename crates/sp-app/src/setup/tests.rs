@@ -1273,6 +1273,78 @@ fn a_bible_that_fails_to_download_leaves_the_bible_page_as_it_was_and_says_so() 
 }
 
 #[test]
+fn the_bibles_preview_is_read_off_the_window_and_drawn_when_it_comes() {
+    with_language(Language::English, || {
+        let ctx = egui::Context::default();
+        let env = env(System::Mac);
+        let mut state = home("bible-preview");
+        // The setup is drawn first on the step before, so the card is in place (a window's first
+        // drawing of it only works out its size).
+        state.setup = Some(Setup::opened_at("songs"));
+        draw(&ctx, &mut state, &env);
+        let kjv = state.bible.shelf.position("kjv").expect("the King James is built in");
+        let read = |state: &HomeState| state.bible.shelf.reader(kjv).is_some_and(|reader| reader.loaded.is_some());
+        assert!(!read(&state), "nothing has read it yet");
+        // One drawing of the Bibles step: an English church's one translation, the King James,
+        // is chosen, and its John 3:16 is asked for on a thread of its own. The window hasn't
+        // read the Bible, the picture waits, empty, with its caption, and the window asks to be
+        // drawn again shortly, to take the verse (no thread can wake it).
+        state.setup.as_mut().expect("the setup is open").step = Step::Bibles;
+        let show = Show::new(Vec::new());
+        let frame = |state: &mut HomeState| {
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1100.0, 700.0))),
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| {
+                let mut commands = Vec::new();
+                setup_ui_in(ui.ctx(), &show, state, &mut commands, &env);
+            });
+            output.textures_delta.clear();
+            let mut texts = Vec::new();
+            for clipped in &output.shapes {
+                if let egui::Shape::Text(text) = &clipped.shape {
+                    texts.push((text.galley.text().to_owned(), text.visual_bounding_rect()));
+                }
+            }
+            texts
+        };
+        // Whether the Bibles step asked to be drawn again in the drawing before the last (egui
+        // keeps the callers of the drawing before).
+        let asked = |ctx: &egui::Context| {
+            ctx.repaint_causes().iter().any(|cause| cause.file.replace('\\', "/").ends_with("setup/bibles.rs"))
+        };
+        let once = frame(&mut state);
+        let top = state.setup.as_ref().and_then(|setup| setup.bibles.top.clone());
+        assert_eq!(top.as_deref(), Some("kjv"), "the King James is chosen");
+        assert!(!read(&state), "the window's thread didn't read the Bible");
+        frame(&mut state);
+        assert!(asked(&ctx), "the window is drawn again shortly while the Bible is read");
+        assert!(!once.iter().any(|(text, _)| text == "John 3:16"), "the verse waits: {once:?}");
+        assert!(said(&once, "John 3:16, as passages will show.") && !said(&once, "once downloaded"), "{once:?}");
+        let waiting = place(&once, "John 3:16, as passages will show.");
+        // It comes: drawn, in the same place, and kept on the shelf for the Bible page.
+        let began = std::time::Instant::now();
+        let words = loop {
+            let words = draw(&ctx, &mut state, &env);
+            if words.iter().any(|(text, _)| text == "John 3:16") {
+                break words;
+            }
+            assert!(began.elapsed() < std::time::Duration::from_secs(30), "John 3:16 never came: {words:?}");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        };
+        assert!(read(&state), "the Bible read is kept on the shelf");
+        assert_eq!(place(&words, "John 3:16, as passages will show."), waiting, "nothing moved when it came");
+        // Come, the step asks for no more drawings.
+        frame(&mut state);
+        frame(&mut state);
+        assert!(!asked(&ctx), "nothing is waited for any more");
+        // Kept: no thread is asked for it again.
+        assert!(state.setup.as_ref().is_some_and(|setup| setup.bibles.reading.is_empty()));
+    });
+}
+
+#[test]
 fn one_translation_empties_the_row_below_once_its_bible_is_here() {
     let mut state = home("bible-arrives");
     let web = state.bible.shelf.position("web").unwrap();

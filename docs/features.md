@@ -1952,7 +1952,8 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   Elberfelder 1905 next under More Bibles) under For your languages, every
   other under More Bibles, by language, the church's first, then Other languages; with two
   languages each row has On top and Below (the two swap; Below again leaves one), with one
-  language a plain choice of one; John 3:16 shows beside them; one not on the computer says
+  language a plain choice of one; John 3:16 shows beside them (each Bible read for it away from
+  the window, the picture waiting, empty, until it is); one not on the computer says
   Downloads with Continue, starts downloading then and takes its row on the Bible page once it
   is here. **4 Screens:** which display the congregation sees (by name, never the main
   display; the screen goes there at once, and Identify shows each screen's name) and an

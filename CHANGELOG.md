@@ -16,10 +16,8 @@ The media section lays its pictures and videos in rows.
 
 - **Animation tab in two rows.** The Edit view's Animation tab is now two rows that never move, Comes on and Goes off, each an effect with a line under it saying what will happen ("On a click of Next, a paragraph at a time, over 0.5 s."). The dots beside an effect open the rest in a small panel over the rows: From or To for a fly, Starts, Lasts, Delay, and By paragraph for text. Click order is below, as before. Nothing saved changes.
 - **A picked box shows on light.** A picked box's white outline in the Edit view now has a thin dark edge, so it shows on the Light backdrop and on a light slide.
-
-### Better
-
 - **A mark under each language in the end-mark window.** For a song with a translation, with Under set to Each language, the small slide in The end of a song window, and the one in Settings › Slides, now show a mark under each language, each in its own words' size and colour, as the screens do; they showed one mark whatever was chosen. A large mark is drawn smaller where the small slide has no room for it.
+- **The setup's Bibles step without a pause.** The John 3:16 picture beside the Bibles is now read away from the window, so choosing a Bible doesn't hold the window up for a moment (most noticeable on an older computer); the picture shows as soon as that Bible is read.
 
 ### Fixed
 
