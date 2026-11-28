@@ -126,6 +126,12 @@ fn nothing_private_passes_whatever_area_it_is_in() {
         // A clock time of its own, which beside the arrival time would tell the time zone.
         ("output", "The screens' thread was held 87.0 ms from 21:04:11.512. Longest step: paint, 80.0 ms.".to_owned()),
         ("video", "first picture at 9:05:00".to_owned()),
+        // A file's name with a space before its ending, as a video's minute of pictures says it.
+        (
+            "video",
+            "Smith funeral .mp4 at 29.97 fps, in the 60 s it played: 1798 pictures expected, 1798 shown".to_owned(),
+        ),
+        ("video", "Smith funeral .mov takes over at the end of the pass".to_owned()),
     ];
     for (area, words) in private {
         assert_eq!(log_line(&logged("1.0", area, &words), &s), None, "[{area}] {words}");
