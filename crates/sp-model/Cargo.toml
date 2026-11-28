@@ -11,6 +11,11 @@ serde.workspace = true
 serde_json.workspace = true
 # Zips read with limits (bounded_zip): Bibles and presentation files.
 zip.workspace = true
+# Not used directly: zip's deflate (`deflate-flate2`) takes flate2 with no backend of its own,
+# so this names the workspace's (`rust_backend`). Without it sp-model built alone
+# (`cargo build -p sp-model`) stopped at "You need to choose a zlib backend", relying on
+# another crate of the build to choose one.
+flate2.workspace = true
 # Letters written as a letter and a mark joined into one (NFC), when songs are tidied.
 icu_normalizer.workspace = true
 
