@@ -195,7 +195,6 @@ impl Store {
     /// list of paired devices; returns its token and its id, as [`Store::remember`] does. The
     /// code was the proof, so no password is asked for. Its name, which it chose itself, is
     /// kept as [`program_name`] cleans it.
-    #[cfg_attr(not(test), allow(dead_code))] // Asked for by the pairing endpoint, which comes next.
     pub fn remember_paired(&mut self, name: &str, role: Role, ip: IpAddr) -> Result<(String, String), String> {
         self.keep(&program_name(name), Some(role), ip)
     }
@@ -428,25 +427,17 @@ pub fn device_name(agent: &str) -> String {
     }
 }
 
-// The pairing endpoint, which comes next, is what asks for the pairing's parts below; until it
-// lands only the tests do.
-
 /// The figures in a pairing code.
-#[cfg_attr(not(test), allow(dead_code))]
 pub const PAIRING_DIGITS: usize = 6;
 /// How long a pairing code works once it is opened.
-#[cfg_attr(not(test), allow(dead_code))]
 pub const PAIRING_LASTS: Duration = Duration::from_secs(120);
 /// Wrong codes, from everywhere together, that close a pairing.
-#[cfg_attr(not(test), allow(dead_code))]
 pub const PAIRING_WRONG_CLOSES: u32 = 5;
 
 /// Every code there is (1,000,000), and the random numbers below which each comes up equally
 /// often (4,294 numbers each): a number drawn from there up is drawn again, as taking its
 /// remainder would make the lower codes likelier.
-#[cfg_attr(not(test), allow(dead_code))]
 const CODES: u32 = 10u32.pow(PAIRING_DIGITS as u32);
-#[cfg_attr(not(test), allow(dead_code))]
 const CODES_DRAWN_BELOW: u32 = u32::MAX / CODES * CODES;
 // Whole runs of every code below it, and fewer numbers than one more run from it up.
 const _: () = assert!(CODES_DRAWN_BELOW.is_multiple_of(CODES) && u32::MAX - CODES_DRAWN_BELOW < CODES);
@@ -455,7 +446,6 @@ const _: () = assert!(CODES_DRAWN_BELOW.is_multiple_of(CODES) && u32::MAX - CODE
 /// remembered in the role chosen: its code works once, for [`PAIRING_LASTS`], and closes after
 /// [`PAIRING_WRONG_CLOSES`] wrong codes. Never copied, so a pairing spent stays spent; nor is
 /// its code printed with it.
-#[cfg_attr(not(test), allow(dead_code))]
 pub struct Pairing {
     code: String,
     role: Role,
@@ -465,7 +455,6 @@ pub struct Pairing {
 }
 
 /// What a code typed for a pairing gets.
-#[cfg_attr(not(test), allow(dead_code))]
 #[derive(Debug, PartialEq, Eq)]
 pub enum PairTry {
     /// The code: the program may be remembered in this role. The pairing is spent.
@@ -476,7 +465,6 @@ pub enum PairTry {
     RunOut,
 }
 
-#[cfg_attr(not(test), allow(dead_code))]
 impl Pairing {
     /// Opens a pairing for `role`, with a new code from the system's random source.
     pub fn open(role: Role, now: Instant) -> Result<Pairing, String> {
@@ -538,7 +526,6 @@ impl std::fmt::Debug for Pairing {
 }
 
 /// A new pairing code: [`PAIRING_DIGITS`] figures, each code as likely as any other.
-#[cfg_attr(not(test), allow(dead_code))]
 fn pairing_code() -> Result<String, String> {
     let random = ring::rand::SystemRandom::new();
     // About one number in 4,440 is drawn again; a thousand in a row is a broken random source.
@@ -555,20 +542,17 @@ fn pairing_code() -> Result<String, String> {
 
 /// The code a random number makes: its remainder by a million, in six figures; `None` from
 /// [`CODES_DRAWN_BELOW`] up, where the lower codes would come up once more than the rest.
-#[cfg_attr(not(test), allow(dead_code))]
 fn code_of(drawn: u32) -> Option<String> {
     (drawn < CODES_DRAWN_BELOW).then(|| format!("{:0width$}", drawn % CODES, width = PAIRING_DIGITS))
 }
 
 /// The most characters a program's name keeps.
-#[cfg_attr(not(test), allow(dead_code))]
 const LONGEST_PROGRAM_NAME: usize = 60;
 
 /// A name a program gave itself when it paired ("Companion on studio-pc"), made fit to keep,
 /// show and log: control characters, the characters that turn text around and the ones that
 /// show nothing ([`unseen`]) become spaces, each run of spaces one, and it is cut at 60
 /// characters. A name left with nothing in it is "A paired device".
-#[cfg_attr(not(test), allow(dead_code))]
 pub fn program_name(asked: &str) -> String {
     let spaced: String = asked.chars().map(|c| if c.is_control() || unseen(c) { ' ' } else { c }).collect();
     let joined = spaced.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -584,7 +568,6 @@ pub fn program_name(asked: &str) -> String {
 /// could make two names that look alike differ (a soft hyphen, the marks of a direction,
 /// zero-width spaces and joiners, invisible operators, the byte-order mark, interlinear
 /// annotation, tags).
-#[cfg_attr(not(test), allow(dead_code))]
 fn unseen(c: char) -> bool {
     matches!(
         c,

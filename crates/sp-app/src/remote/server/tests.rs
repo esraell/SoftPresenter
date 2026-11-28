@@ -947,3 +947,298 @@ fn hosts_are_the_connections_own_address() {
     let v6: SocketAddr = "[fe80::1]:4316".parse().unwrap();
     assert!(host_allowed("[fe80::1]:4316", v6));
 }
+
+/// A six-figure code that isn't `code`.
+fn another_code(code: &str) -> String {
+    let last = code.as_bytes()[code.len() - 1] - b'0';
+    format!("{}{}", &code[..code.len() - 1], (last + 1) % 10)
+}
+
+/// An answer's JSON body.
+fn said(answer: &Answer) -> serde_json::Value {
+    serde_json::from_slice(&answer.body).unwrap_or_else(|_| panic!("JSON: {}", answer.text()))
+}
+
+impl Test {
+    /// A code sent to pair, as a program sends it: JSON, with no Origin and no cookie.
+    async fn pair_request(&self, code: &str, name: &str) -> Answer {
+        let body = serde_json::json!({"code": code, "name": name}).to_string();
+        self.http("POST", "/api/pair", &[("Content-Type", "application/json")], body.as_bytes()).await
+    }
+
+    fn pair(&self, code: &str, name: &str) -> Answer {
+        self.runtime.block_on(self.pair_request(code, name))
+    }
+
+    /// Pairs with `code`, and the token the program was given.
+    fn paired_token(&self, code: &str, name: &str) -> String {
+        let answer = self.pair(code, name);
+        assert_eq!(answer.status, 200, "{}", answer.text());
+        said(&answer)["token"].as_str().expect("a token").to_owned()
+    }
+
+    fn paired(&self) -> Vec<auth::Device> {
+        self.shared.store.lock().unwrap().saved.paired.clone()
+    }
+}
+
+#[test]
+fn a_program_pairs_with_the_code_and_connects_with_its_role() {
+    let test = start_test("pair-buttons");
+    let (code, left) = test.shared.open_pairing(Role::Buttons).expect("opened");
+    assert_eq!(left, auth::PAIRING_LASTS);
+    assert_eq!(test.shared.pairing_left().map(|(role, _)| role), Some(Role::Buttons));
+    let answer = test.pair(&code, "Companion on test");
+    assert_eq!(answer.status, 200, "{}", answer.text());
+    // The token is in the answer only: no cookie is set for a program.
+    assert!(answer.header("set-cookie").is_none());
+    assert_eq!(answer.header("cache-control"), Some("no-store"));
+    let said = said(&answer);
+    assert_eq!(said["ok"], true);
+    assert_eq!(said["device"]["name"], "Companion on test");
+    assert_eq!(said["device"]["role"], "buttons");
+    let token = said["token"].as_str().expect("a token").to_owned();
+    let id = said["device"]["id"].as_str().expect("an id").to_owned();
+    // Kept in the paired list, in the role the pairing was opened in, its token only as a hash.
+    let paired = test.paired();
+    assert_eq!(paired.len(), 1);
+    assert_eq!((paired[0].id.as_str(), paired[0].role), (id.as_str(), Role::Buttons));
+    assert_eq!(paired[0].token, auth::token_hash(&token));
+    assert!(test.shared.store.lock().unwrap().saved.devices.is_empty());
+    assert!(test.shared.pairing_left().is_none(), "the code is spent");
+    test.runtime.block_on(async {
+        // It connects as a page does: the token as the cookie, this server's Origin.
+        let mut program = test.socket(&token, Some(&test.origin())).await.expect("connected");
+        program.send(tungstenite::Message::text(r#"{"type":"hello"}"#)).await.expect("sent");
+        let snapshot = next_json(&mut program).await;
+        assert_eq!(snapshot["you"]["role"], "buttons");
+        assert_eq!(snapshot["you"]["device"], "Companion on test");
+        // What Buttons keeps nothing of is refused in its words, and never reaches the app.
+        let args = ["song", "delete", "X", "--yes"].map(str::to_owned);
+        assert!(policy::refusal(Role::Control, &args).is_none(), "Control may");
+        let words = crate::i18n::with_language(Language::English, || policy::refusal(Role::Buttons, &args))
+            .expect("Buttons may not");
+        let delete = serde_json::json!({"type": "command", "id": 1, "args": args});
+        program.send(tungstenite::Message::text(delete.to_string())).await.expect("sent");
+        let refused = next_json(&mut program).await;
+        assert_eq!(refused["id"], 1);
+        assert_eq!(refused["reply"]["ok"], false);
+        assert_eq!(refused["reply"]["text"], words.as_str());
+        // Running the show reaches it.
+        let next = serde_json::json!({"type": "command", "id": 2, "args": ["next"]});
+        program.send(tungstenite::Message::text(next.to_string())).await.expect("sent");
+        let reply = next_json(&mut program).await;
+        assert_eq!(reply["id"], 2);
+        assert_eq!(reply["reply"]["ok"], true);
+    });
+    assert_eq!(test.fake.commands.lock().unwrap().clone(), vec![vec!["next".to_owned()]]);
+}
+
+#[test]
+fn pairing_with_editing_gives_control() {
+    let test = start_test("pair-control");
+    let (code, _) = test.shared.open_pairing(Role::Control).expect("opened");
+    // The name it gives itself is cleaned before it is kept, logged or answered.
+    let answer = test.pair(&code, "Stream\u{202e}Deck\n plugin");
+    assert_eq!(answer.status, 200, "{}", answer.text());
+    let said = said(&answer);
+    assert_eq!(said["device"]["name"], "Stream Deck plugin");
+    assert_eq!(said["device"]["role"], "control");
+    let token = said["token"].as_str().expect("a token").to_owned();
+    assert_eq!(test.paired()[0].name, "Stream Deck plugin");
+    test.runtime.block_on(async {
+        let mut program = test.socket(&token, Some(&test.origin())).await.expect("connected");
+        program.send(tungstenite::Message::text(r#"{"type":"hello"}"#)).await.expect("sent");
+        let snapshot = next_json(&mut program).await;
+        assert_eq!(snapshot["you"]["role"], "control");
+        assert_eq!(snapshot["you"]["device"], "Stream Deck plugin");
+        let delete = serde_json::json!({"type": "command", "id": 1, "args": ["song", "delete", "X", "--yes"]});
+        program.send(tungstenite::Message::text(delete.to_string())).await.expect("sent");
+        assert_eq!(next_json(&mut program).await["reply"]["ok"], true);
+    });
+    assert_eq!(test.fake.commands.lock().unwrap().len(), 1, "Control's command reached the app");
+}
+
+#[test]
+fn a_code_is_spent_once_even_when_two_come_together() {
+    let test = start_test("pair-twice");
+    let (code, _) = test.shared.open_pairing(Role::Buttons).expect("opened");
+    let (one, two) = test.runtime.block_on(async {
+        tokio::join!(test.pair_request(&code, "Companion one"), test.pair_request(&code, "Companion two"))
+    });
+    let mut statuses = [one.status, two.status];
+    statuses.sort_unstable();
+    assert_eq!(statuses, [200, 410], "{} / {}", one.text(), two.text());
+    assert_eq!(test.paired().len(), 1, "one device remembered");
+}
+
+#[test]
+fn wrong_codes_are_counted_by_the_guard() {
+    let test = start_test("pair-wrong");
+    let (code, _) = test.shared.open_pairing(Role::Control).expect("opened");
+    let wrong = another_code(&code);
+    for _ in 0..3 {
+        let answer = test.pair(&wrong, "Guesser");
+        assert_eq!(answer.status, 401, "{}", answer.text());
+        assert_eq!(said(&answer)["text"], "That code isn't right.");
+    }
+    // The fourth in a row must wait, as a fourth wrong password does; and while it waits, even
+    // the right code isn't looked at, nor a password: it is the same guard.
+    let slowed = test.pair(&wrong, "Guesser");
+    assert_eq!(slowed.status, 429, "{}", slowed.text());
+    assert_eq!(slowed.header("retry-after"), Some("1"));
+    assert_eq!(test.pair(&code, "Guesser").status, 429);
+    assert_eq!(test.sign_in(PASSWORD).status, 429, "the same guard as sign-in");
+    assert!(test.paired().is_empty(), "no device is made");
+    assert!(test.shared.store.lock().unwrap().saved.devices.is_empty());
+    // Waited out, the right code still works: the one refused unread didn't spend it.
+    std::thread::sleep(Duration::from_millis(1100));
+    assert_eq!(test.pair(&code, "Companion").status, 200);
+
+    // The wrong code that closes the pairing (five from anywhere, Pairing's own rule) lets it
+    // go: the next is told none is open. Tried here with no network, from five addresses, so no
+    // one address waits; on a server of its own, so the guard above counts none of them.
+    let closing = start_test("pair-closes");
+    let (code, _) = closing.shared.open_pairing(Role::Buttons).expect("opened");
+    let wrong = another_code(&code);
+    let tried: Vec<auth::PairTry> =
+        (1..=5).map(|n| closing.shared.try_pairing(&wrong, IpAddr::from([127, 0, 0, n]), Instant::now())).collect();
+    let open = || auth::PairTry::Wrong { closed: false };
+    assert_eq!(tried, vec![open(), open(), open(), open(), auth::PairTry::Wrong { closed: true }]);
+    assert!(closing.shared.pairing_left().is_none());
+    let after = closing.pair(&code, "Companion");
+    assert_eq!(after.status, 409, "{}", after.text());
+    assert_eq!(said(&after)["text"], "No pairing is open: choose Pair a Device in SoftPresenter first.");
+    // The answer to the wrong code that closes it says so.
+    let (code, _) = closing.shared.open_pairing(Role::Buttons).expect("opened");
+    let wrong = another_code(&code);
+    for n in 2..=5 {
+        assert_eq!(closing.shared.try_pairing(&wrong, IpAddr::from([127, 0, 0, n]), Instant::now()), open());
+    }
+    let last = closing.pair(&wrong, "Guesser");
+    assert_eq!(last.status, 401, "{}", last.text());
+    assert_eq!(said(&last)["text"], "Too many wrong codes: the pairing has closed. Open it again in SoftPresenter.");
+    assert_eq!(closing.pair(&code, "Companion").status, 409);
+    assert!(closing.paired().is_empty());
+}
+
+#[test]
+fn no_pairing_open_and_a_run_out_code_are_refused_in_words() {
+    let test = start_test("pair-none");
+    let none = test.pair("123456", "Companion");
+    assert_eq!(none.status, 409, "{}", none.text());
+    assert_eq!(said(&none)["text"], "No pairing is open: choose Pair a Device in SoftPresenter first.");
+    // In the app's language.
+    test.shared.set_language(Language::Spanish);
+    assert_eq!(
+        said(&test.pair("123456", "Companion"))["text"],
+        "No hay ningún emparejamiento abierto: elige primero Emparejar un dispositivo en SoftPresenter."
+    );
+    test.shared.set_language(Language::English);
+    // A code used once has run out for the next.
+    let (code, _) = test.shared.open_pairing(Role::Buttons).expect("opened");
+    assert_eq!(test.pair(&code, "Companion").status, 200);
+    let again = test.pair(&code, "Another");
+    assert_eq!(again.status, 410, "{}", again.text());
+    assert_eq!(said(&again)["text"], "That code has run out: open Pair a Device again.");
+    // Closed at the computer, none is open.
+    let (code, _) = test.shared.open_pairing(Role::Buttons).expect("opened");
+    test.shared.close_pairing();
+    assert!(test.shared.pairing_left().is_none());
+    assert_eq!(test.pair(&code, "Companion").status, 409);
+    assert_eq!(test.paired().len(), 1);
+}
+
+#[test]
+fn a_browser_page_elsewhere_cant_pair() {
+    let test = start_test("pair-origin");
+    let (code, _) = test.shared.open_pairing(Role::Control).expect("opened");
+    let body = serde_json::json!({"code": code, "name": "Companion"}).to_string();
+    let post =
+        |headers: &[(&str, &str)]| test.runtime.block_on(test.http("POST", "/api/pair", headers, body.as_bytes()));
+    // A program sends no Origin; a page elsewhere (or one that hides where it is) is refused.
+    let plain_http = format!("http://{}", test.host());
+    for origin in ["https://evil.example", "http://127.0.0.1", plain_http.as_str(), "null", ""] {
+        let answer = post(&[("Origin", origin), ("Content-Type", "application/json")]);
+        assert_eq!(answer.status, 403, "{origin:?}");
+    }
+    // Only JSON: a form or text post, which a page elsewhere can send unasked, is refused.
+    for kind in ["text/plain", "application/x-www-form-urlencoded", "multipart/form-data"] {
+        assert_eq!(post(&[("Content-Type", kind)]).status, 415, "{kind}");
+    }
+    assert_eq!(post(&[]).status, 415, "no Content-Type");
+    // Only POST.
+    let got = test.runtime.block_on(test.http("GET", "/api/pair", &[], b""));
+    assert_eq!(got.status, 405);
+    // Host is checked here as everywhere.
+    assert_eq!(post(&[("Host", "evil.example"), ("Content-Type", "application/json")]).status, 421);
+    // None of those tried the code: it still works, from this server's own page as from a program.
+    assert!(test.paired().is_empty());
+    let origin = test.origin();
+    let answer = post(&[("Origin", origin.as_str()), ("Content-Type", "application/json")]);
+    assert_eq!(answer.status, 200, "{}", answer.text());
+    assert!(answer.header("set-cookie").is_none());
+    assert_eq!(test.paired().len(), 1);
+}
+
+#[test]
+fn pairing_when_fifty_devices_are_remembered_is_refused_and_keeps_the_code() {
+    let test = start_test("pair-full");
+    {
+        let mut store = test.shared.store.lock().unwrap();
+        let now = auth::now_seconds();
+        for n in 0..auth::MOST_DEVICES {
+            store.saved.devices.push(auth::Device {
+                id: format!("d{n}"),
+                name: "Safari on an iPad".to_owned(),
+                token: auth::token_hash(&format!("token of d{n}")),
+                first_seen: now,
+                last_seen: now,
+                ip: "127.0.0.1".to_owned(),
+                role: Role::Control,
+            });
+        }
+    }
+    let (code, _) = test.shared.open_pairing(Role::Buttons).expect("opened");
+    let full = test.pair(&code, "Companion");
+    assert_eq!(full.status, 503, "{}", full.text());
+    let text = said(&full)["text"].as_str().unwrap_or_default().to_owned();
+    assert!(text.contains("devices are remembered already"), "{text}");
+    assert!(test.paired().is_empty());
+    assert!(test.shared.pairing_left().is_some(), "the code works again");
+    // One forgotten, the same code pairs.
+    assert!(test.shared.store.lock().unwrap().forget("d0"));
+    let answer = test.pair(&code, "Companion");
+    assert_eq!(answer.status, 200, "{}", answer.text());
+    assert_eq!(test.paired().len(), 1);
+    assert_eq!(test.pair(&code, "Companion").status, 410, "and then it is spent");
+}
+
+#[test]
+fn a_new_password_closes_a_paired_devices_open_socket_with_4401() {
+    let test = start_test("pair-password");
+    let (code, _) = test.shared.open_pairing(Role::Buttons).expect("opened");
+    let token = test.paired_token(&code, "Companion on test");
+    test.runtime.block_on(async {
+        let mut program = test.socket(&token, Some(&test.origin())).await.expect("connected");
+        program.send(tungstenite::Message::text(r#"{"type":"hello"}"#)).await.expect("sent");
+        assert_eq!(next_json(&mut program).await["you"]["role"], "buttons");
+        test.shared.store.lock().unwrap().set_password(auth::hash_password("a new password").unwrap()).unwrap();
+        test.shared.sign_out_all();
+        assert_eq!(closed_with(&mut program).await, Some(close::SIGNED_OUT));
+    });
+    assert!(test.shared.store.lock().unwrap().device_of(&token).is_none());
+    assert!(test.runtime.block_on(test.socket(&token, Some(&test.origin()))).is_err());
+}
+
+#[test]
+fn a_new_password_or_forget_all_closes_an_open_pairing() {
+    let test = start_test("pair-sign-out");
+    let (code, _) = test.shared.open_pairing(Role::Buttons).expect("opened");
+    // What a new password and Forget All both do once every device is forgotten.
+    test.shared.sign_out_all();
+    assert!(test.shared.pairing_left().is_none());
+    let answer = test.pair(&code, "Companion");
+    assert_eq!(answer.status, 409, "{}", answer.text());
+    assert!(test.paired().is_empty());
+}

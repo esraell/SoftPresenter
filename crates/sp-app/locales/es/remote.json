@@ -1,5 +1,5 @@
 {
-  "_note": "Español de España; see topbar.json. Settings › Remote Control and what Remote Control says in SoftPresenter's window (the address, password, remembered devices, wrong passwords, certificate notices), and the sentences the app's server says to the phone's page (sign-in answers, refusals, errors, a playlist item's words: remote.signin, remote.refused, remote.at_computer, remote.error, remote.item); the phone's page has its own tables for its own words. lang-tables.js has no rows for it. remote.day.format is a chrono date format (%-d day, %-m month, %Y year), not words.",
+  "_note": "Español de España; see topbar.json. Settings › Remote Control and what Remote Control says in SoftPresenter's window (the address, password, remembered devices, wrong passwords, certificate notices), and the sentences the app's server says to the phone's page (sign-in answers, a program's pairing answers, refusals, errors, a playlist item's words: remote.signin, remote.pair, remote.refused, remote.at_computer, remote.error, remote.item); the phone's page has its own tables for its own words. lang-tables.js has no rows for it. remote.day.format is a chrono date format (%-d day, %-m month, %Y year), not words.",
   "remote.ago.now": "ahora mismo",
   "remote.ago.minutes": "hace {n} min",
   "remote.ago.hours": "hace {n} h",
@@ -72,6 +72,10 @@
   "remote.signin.wrong": "Esa contraseña no es correcta.",
   "remote.signin.wait": "Demasiadas contraseñas incorrectas. Inténtalo de nuevo dentro de {n} s.",
   "remote.signin.no_password": "No hay contraseña: pon una en Ajustes › Mando del móvil.",
+  "remote.pair.wrong": "Ese código no es correcto.",
+  "remote.pair.closed": "Demasiados códigos incorrectos: el emparejamiento se ha cerrado. Vuelve a abrirlo en SoftPresenter.",
+  "remote.pair.none": "No hay ningún emparejamiento abierto: elige primero Emparejar un dispositivo en SoftPresenter.",
+  "remote.pair.run_out": "Ese código ha caducado: vuelve a abrir Emparejar un dispositivo.",
   "remote.error.binary": "Envía los mensajes como texto (JSON).",
   "remote.error.not_json": "Eso no es JSON.",
   "remote.error.signed_out": "Se ha cerrado la sesión de este dispositivo.",

@@ -1,5 +1,5 @@
 {
-  "_note": "Ukrainian; see topbar.json and docs/translating.md. Settings › Phone remote (Пульт на телефоні) and what Remote Control (Дистанційне керування) says in SoftPresenter's window (the address, password, remembered devices, wrong passwords, certificate notices), and the sentences the app's server says to the phone's page (sign-in answers, refusals, errors, a playlist item's words: remote.signin, remote.refused, remote.at_computer, remote.error, remote.item), kept short and plain; the phone's page has its own tables for its own words. Protocol words (hello, command, preview, args, JSON) and sp's own commands stay as typed. remote.day.format is a chrono date format, not words: Ukrainian writes 25.11.2026 (%d.%m.%Y). remote.wrong.many is said with one form for any number, so the count stands after a colon.",
+  "_note": "Ukrainian; see topbar.json and docs/translating.md. Settings › Phone remote (Пульт на телефоні) and what Remote Control (Дистанційне керування) says in SoftPresenter's window (the address, password, remembered devices, wrong passwords, certificate notices), and the sentences the app's server says to the phone's page (sign-in answers, a program's pairing answers, refusals, errors, a playlist item's words: remote.signin, remote.pair, remote.refused, remote.at_computer, remote.error, remote.item), kept short and plain; the phone's page has its own tables for its own words. Protocol words (hello, command, preview, args, JSON) and sp's own commands stay as typed. remote.day.format is a chrono date format, not words: Ukrainian writes 25.11.2026 (%d.%m.%Y). remote.wrong.many is said with one form for any number, so the count stands after a colon.",
   "remote.ago.now": "щойно",
   "remote.ago.minutes": "{n} хв тому",
   "remote.ago.hours": "{n} год тому",
@@ -72,6 +72,10 @@
   "remote.signin.wrong": "Пароль неправильний.",
   "remote.signin.wait": "Забагато неправильних паролів. Спробуйте ще раз через {n} с.",
   "remote.signin.no_password": "Пароль не встановлено: встановіть його в Налаштування › Пульт на телефоні.",
+  "remote.pair.wrong": "Код неправильний.",
+  "remote.pair.closed": "Забагато неправильних кодів: підключення закрито. Відкрийте його знову в SoftPresenter.",
+  "remote.pair.none": "Підключення не відкрито: спершу виберіть «Підключити пристрій» у SoftPresenter.",
+  "remote.pair.run_out": "Термін дії коду минув: знову відкрийте «Підключити пристрій».",
   "remote.error.binary": "Надсилайте повідомлення як текст (JSON).",
   "remote.error.not_json": "Це не JSON.",
   "remote.error.signed_out": "Цей пристрій вийшов із системи.",
