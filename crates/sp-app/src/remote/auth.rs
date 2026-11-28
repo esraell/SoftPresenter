@@ -61,9 +61,47 @@ pub struct Saved {
     pub devices: Vec<Device>,
     /// The programs let in by a pairing code, each in the role chosen for it. Kept apart from
     /// `devices` so that a SoftPresenter from before pairing, which knows no roles, passes over
-    /// them and drops them when it writes the file, instead of letting them in as Control.
-    #[serde(default)]
+    /// them and drops them when it writes the file, instead of letting them in as Control. One
+    /// kept without a role is Buttons ([`paired_devices`]).
+    #[serde(default, deserialize_with = "paired_devices")]
     pub paired: Vec<Device>,
+}
+
+/// The paired devices as the file keeps them: a program kept with no role (a file put together
+/// by hand, or by another tool) is let in as Buttons, the role that keeps nothing, never as the
+/// Control a page signed in with the password is given ([`Device::role`]). Read here, in the
+/// one place where the list is known, so that every device read stays a plain [`Device`] with a
+/// [`Role`], and no place that reads one can forget which list it came from.
+fn paired_devices<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Vec<Device>, D::Error> {
+    /// A [`Device`] as kept in `paired`, its role Buttons when it has none.
+    #[derive(Deserialize)]
+    struct Kept {
+        id: String,
+        name: String,
+        token: String,
+        first_seen: u64,
+        last_seen: u64,
+        ip: String,
+        #[serde(default = "buttons")]
+        role: Role,
+    }
+    fn buttons() -> Role {
+        Role::Buttons
+    }
+    let kept = Vec::<Kept>::deserialize(deserializer)?;
+    // Every field by name, so a field added to `Device` is added here too or doesn't build.
+    Ok(kept
+        .into_iter()
+        .map(|Kept { id, name, token, first_seen, last_seen, ip, role }| Device {
+            id,
+            name,
+            token,
+            first_seen,
+            last_seen,
+            ip,
+            role,
+        })
+        .collect())
 }
 
 /// The port Remote Control listens on unless another is chosen.
@@ -89,8 +127,9 @@ pub struct Device {
     pub ip: String,
     /// What it may do: Control for a page signed in with the password (in `devices`), the role
     /// chosen when the pairing was opened for a program (in `paired`). A file from before roles
-    /// has none, and every device then had signed in with the password: Control. Always
-    /// written, so a paired device is never kept without it.
+    /// has none, and every device then had signed in with the password: Control. A paired one
+    /// kept without it is Buttons ([`paired_devices`]). Always written, so a paired device is
+    /// never kept without it.
     #[serde(default)]
     pub role: Role,
 }
@@ -1303,6 +1342,41 @@ mod tests {
         let store = Store::open(&folder);
         assert!(!store.saved.on);
         assert!(store.saved.devices.is_empty());
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    /// A device kept with no role (a file put together by hand or by another tool) is let in as
+    /// the list it is in says: a page signed in with the password as Control, as every one is,
+    /// and a paired program as Buttons, the role that keeps nothing, never as Control.
+    #[test]
+    fn a_device_kept_without_a_role_is_control_signed_in_and_buttons_paired() {
+        let folder = folder("no-roles");
+        std::fs::create_dir_all(&folder).expect("made");
+        let now = now_seconds();
+        let device = |id: &str, token: &str, role: &str| {
+            format!(
+                r#"{{"id": "{id}", "name": "{id}", "token": "{}", "first_seen": {now}, "last_seen": {now}, "ip": "192.168.1.20"{role}}}"#,
+                token_hash(token)
+            )
+        };
+        let file = |page: &str, program: &str| {
+            format!(r#"{{"on": true, "port": 4316, "devices": [{page}], "paired": [{program}]}}"#)
+        };
+        let page = device("page", "a page", "");
+        std::fs::write(folder.join("settings.json"), file(&page, &device("deck", "a deck", ""))).expect("written");
+        let store = Store::open(&folder);
+        assert!(store.saved.on, "the file was read");
+        assert_eq!(store.device_of("a page").map(|d| d.role), Some(Role::Control));
+        assert_eq!(store.device_of("a deck").map(|d| d.role), Some(Role::Buttons));
+        // A program paired with editing allowed stays so.
+        let editing = device("deck", "a deck", r#", "role": "control""#);
+        std::fs::write(folder.join("settings.json"), file(&page, &editing)).expect("written");
+        assert_eq!(Store::open(&folder).device_of("a deck").map(|d| d.role), Some(Role::Control));
+        // And a role this copy doesn't know, in either list, makes the file unreadable.
+        let unknown = device("deck", "a deck", r#", "role": "admin""#);
+        std::fs::write(folder.join("settings.json"), file(&page, &unknown)).expect("written");
+        let store = Store::open(&folder);
+        assert!(!store.saved.on && store.saved.devices.is_empty() && store.saved.paired.is_empty());
         let _ = std::fs::remove_dir_all(&folder);
     }
 
