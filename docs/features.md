@@ -3013,8 +3013,8 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   folded under **Port and certificate**, the port with Use, the key fingerprint in two lines and
   Make a New Certificate); **Password** (Set or Not set yet: once set, one row with Change
   Password…, which opens the two fields with Cancel and Change Password; with none, the two
-  fields and Set Password; a saved password too short to be safe, in amber, and wrong ones tried
-  in the last hour, amber from three); **Connected now**; and **Devices remembered**.
+  fields and Set Password; a saved password too short to be safe, in amber, and wrong passwords
+  or pairing codes tried in the last hour, amber from three); **Connected now**; and **Devices remembered**.
 - **Run the show from another device** on the church's network: a computer, tablet or phone
   opens the address Settings › Phone remote shows (`https://` the computer's address and the
   port, 4316 unless changed; 1024 up) and signs in with a password of at least ten characters.

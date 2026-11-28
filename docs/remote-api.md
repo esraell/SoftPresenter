@@ -682,7 +682,7 @@ the same commands as `sp`: `["notices", "answer", "ID", "ACTION_ID"]` answers a 
 of its own actions (`outside:reload`, `outside:keep`; any other is refused), `["notices",
 "seen"]` marks every entry seen (as closing the list does), `["notices", "clear"]` is Clear All
 (a question stays until answered). Entries about security (a new certificate key, wrong
-passwords tried several times in the hour) are the page's to read but not to dismiss: from a
+passwords or pairing codes tried several times in the hour) are the page's to read but not to dismiss: from a
 page, `seen` leaves them unseen and `clear` keeps them until the operator has seen them in the
 app (closing the list there marks them seen).
 
@@ -887,7 +887,7 @@ nothing).
 | Reaching the computer's own web services | Pages can't put web pages on slides; and no web page on a slide (a page's, or a song pack's) can redirect, post or frame its way to plain http on this computer, only one opened at such an address itself (a test's) |
 | Sending the screens to anyone on the network | Pages can't turn on NDI output |
 | The computer's folders and user name | Absolute paths in replies and state are cut to file names; VoxLive's key is shown to pages only as `vxk_…`; Canva's switch-off steps (which name home folder places) aren't sent |
-| Somebody guessing at the password | Wrong passwords in the last hour are shown in Settings, and from three on in the status line, in red |
+| Somebody guessing at the password | Wrong passwords in the last hour, counted with wrong pairing codes, are shown in Settings, and from three on in the status line, in red |
 | The log | Readable by the user only (it names devices and addresses) |
 | Keys, sign-ins, the menu bar (Quit, Install Command Line Tool), Remote Control's own settings | Closed to pages |
 | Script injection into the page | Strict CSP (no inline script, no eval), `textContent` only, no framing |

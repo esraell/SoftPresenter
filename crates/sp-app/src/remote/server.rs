@@ -504,7 +504,8 @@ impl Shared {
         }
     }
 
-    /// Wrong passwords in the last hour, for Settings and the status line.
+    /// Wrong passwords and pairing codes in the last hour (the guard counts them together), for
+    /// Settings and the status line.
     pub fn wrong_passwords_lately(&self) -> usize {
         self.guard.lock().map_or(0, |guard| guard.wrong_lately(Instant::now()))
     }

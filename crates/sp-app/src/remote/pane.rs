@@ -230,17 +230,22 @@ fn password_card(ui: &mut egui::Ui, view: &mut View) {
             password_fields(ui, view, forgets);
         }
         if view.wrong > 0 {
-            let words = match view.wrong {
-                1 => t("remote.wrong.one", "A wrong password was tried in the last hour.").to_owned(),
-                n => tf(
-                    "remote.wrong.many",
-                    "{n} wrong passwords were tried in the last hour.",
-                    &[("n", &crate::i18n::count(n as u64))],
-                ),
-            };
-            parts::coloured_note(ui, &words, if view.wrong >= 3 { CARE } else { TEXT_FAINT });
+            parts::coloured_note(ui, &wrong_words(view.wrong), if view.wrong >= 3 { CARE } else { TEXT_FAINT });
         }
     });
+}
+
+/// How many wrong tries came in the last hour, under the password: wrong pairing codes are
+/// counted with wrong passwords, by the same guard, so the words name both.
+pub(super) fn wrong_words(wrong: usize) -> String {
+    match wrong {
+        1 => t("remote.wrong.one", "A wrong password or pairing code was tried in the last hour.").to_owned(),
+        n => tf(
+            "remote.wrong.many",
+            "{n} wrong passwords or pairing codes were tried in the last hour.",
+            &[("n", &crate::i18n::count(n as u64))],
+        ),
+    }
 }
 
 /// "The saved password is shorter than…", in amber, above the password's rows.
@@ -525,7 +530,7 @@ mod tests {
         assert!(words.iter().any(|(said, _)| said.starts_with("By address: https://192.168.1.20:4316.")));
         assert!(has(&words, "SET") && has(&words, "Change Password\u{2026}"));
         assert!(words.iter().any(|(said, _)| said.starts_with("The saved password is shorter than 10 characters")));
-        assert!(has(&words, "3 wrong passwords were tried in the last hour."));
+        assert!(has(&words, "3 wrong passwords or pairing codes were tried in the last hour."));
         assert!(has(&words, "DISCONNECT CLOSES A PAGE; THE DEVICE STAYS REMEMBERED"));
         assert!(has(&words, "A DEVICE FORGOTTEN SIGNS IN AGAIN WITH THE PASSWORD"));
         assert!(has(&words, "Disconnect") && has(&words, "Forget") && has(&words, "Forget All"));

@@ -212,12 +212,22 @@ pub struct Remote {
     cert_checked: Option<Instant>,
     /// When devices not seen for half a year were last looked for.
     devices_checked: Option<Instant>,
-    /// Wrong passwords have been said in the notices, and not yet stopped for the hour.
+    /// Wrong passwords or pairing codes have been said in the notices, and not yet stopped for
+    /// the hour.
     wrong_said: bool,
 }
 
-/// How many wrong passwords in the hour are said in the notices.
+/// How many wrong passwords or pairing codes in the hour are said in the notices.
 const WRONG_TO_SAY: usize = 3;
+
+/// The notice said when wrong tries keep coming: wrong pairing codes are counted with wrong
+/// passwords, by the same guard, so the words name both.
+fn wrong_notice() -> &'static str {
+    t(
+        "remote.wrong.notice",
+        "Wrong Remote Control passwords or pairing codes were tried several times in the last hour. See Settings › Phone remote.",
+    )
+}
 
 /// Slides drawn for pages each time the event loop goes round, at most.
 pub const DRAW_AT_ONCE: usize = 3;
@@ -1367,13 +1377,7 @@ impl crate::App {
         if wrong >= WRONG_TO_SAY && !self.remote.wrong_said {
             self.remote.wrong_said = true;
             if let Some(running) = self.running.as_mut() {
-                running.home_state.notices.secure(
-                    crate::notices::Kind::Trouble,
-                    t(
-                        "remote.wrong.notice",
-                        "Wrong Remote Control passwords were tried several times in the last hour. See Settings › Phone remote.",
-                    ),
-                );
+                running.home_state.notices.secure(crate::notices::Kind::Trouble, wrong_notice());
                 running.home_window.request_redraw();
             }
         } else if wrong == 0 {
@@ -2061,6 +2065,36 @@ mod tests {
         assert!(trial.store().saved.this_computer_only);
         assert!(trial.remote.problem.is_some());
         drop(held);
+    }
+
+    /// The guard counts wrong pairing codes with wrong passwords, so the notice and Settings'
+    /// count name both, in every language: "pairing code" is each language's own word for it, as
+    /// the replies to a program pairing say it.
+    #[test]
+    fn wrong_pairing_codes_are_said_with_wrong_passwords() {
+        let english = |words: fn() -> String| with_language(Language::English, words);
+        assert_eq!(
+            english(|| wrong_notice().to_owned()),
+            "Wrong Remote Control passwords or pairing codes were tried several times in the last hour. See Settings \
+             › Phone remote."
+        );
+        assert_eq!(english(|| pane::wrong_words(1)), "A wrong password or pairing code was tried in the last hour.");
+        assert_eq!(english(|| pane::wrong_words(5)), "5 wrong passwords or pairing codes were tried in the last hour.");
+        for (language, code) in [
+            (Language::Spanish, "código"),
+            (Language::Russian, "код"),
+            (Language::Ukrainian, "код"),
+            (Language::German, "code"),
+        ] {
+            for n in [1, 2, 5, 21] {
+                let said = with_language(language, || pane::wrong_words(n));
+                assert!(said.to_lowercase().contains(code), "{language:?} {n}: {said}");
+                assert!(said.contains(&crate::i18n::count(n as u64)) || n == 1, "{language:?} {n}: {said}");
+            }
+            let notice = with_language(language, wrong_notice);
+            assert!(notice.to_lowercase().contains(code), "{language:?}: {notice}");
+            assert_eq!(english_of(notice), english(|| wrong_notice().to_owned()), "{language:?}");
+        }
     }
 
     #[test]
