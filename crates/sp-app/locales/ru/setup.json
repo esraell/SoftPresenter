@@ -106,6 +106,7 @@
   "setup.ready.about": "Вот что настроено. Всё можно изменить в Настройках в любое время.",
   "setup.ready.on_top_below": "{top} сверху, {below} снизу",
   "setup.ready.no_bibles": "Пока нет",
+  "setup.ready.the_recommended": ["{bibles} (рекомендуемый выбор)", "{bibles} (рекомендуемый выбор)", "{bibles} (рекомендуемый выбор)"],
   "setup.ready.libraries": ["{n} библиотеке", "{n} библиотеках", "{n} библиотеках"],
   "setup.ready.from_computer": ["{n} песня с этого компьютера, в {libraries}", "{n} песни с этого компьютера, в {libraries}", "{n} песен с этого компьютера, в {libraries}"],
   "setup.ready.free_songs": ["{n} песня из бесплатных сборников", "{n} песни из бесплатных сборников", "{n} песен из бесплатных сборников"],

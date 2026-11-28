@@ -106,6 +106,7 @@
   "setup.ready.about": "Das ist jetzt eingestellt. Alles lässt sich jederzeit in den Einstellungen ändern.",
   "setup.ready.on_top_below": "{top} oben, {below} unten",
   "setup.ready.no_bibles": "Noch keine",
+  "setup.ready.the_recommended": ["{bibles} (die empfohlene)", "{bibles} (die empfohlenen)"],
   "setup.ready.libraries": ["{n} Bibliothek", "{n} Bibliotheken"],
   "setup.ready.from_computer": ["{n} Lied von diesem Computer, in {libraries}", "{n} Lieder von diesem Computer, in {libraries}"],
   "setup.ready.free_songs": ["{n} Lied aus kostenlosen Liederbüchern", "{n} Lieder aus kostenlosen Liederbüchern"],

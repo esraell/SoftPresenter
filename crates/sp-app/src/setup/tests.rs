@@ -283,7 +283,7 @@ fn a_first_start_goes_through_the_five_steps_to_the_end() {
 }
 
 #[test]
-fn skip_changes_nothing_and_ready_says_what_is_missing() {
+fn skip_changes_nothing_but_the_bibles_and_ready_says_what_is_missing() {
     with_language(Language::English, || {
         let ctx = egui::Context::default();
         let env = env(System::Windows);
@@ -291,7 +291,6 @@ fn skip_changes_nothing_and_ready_says_what_is_missing() {
         for screen in &mut state.screens {
             screen.output = Output::Off;
         }
-        let rows = state.bible.rows.clone();
         assert!(press(&ctx, &mut state, &env, "Get Started"));
         for step in [Step::Languages, Step::Songs, Step::Bibles, Step::Screens] {
             assert_eq!(step_of(&state), step);
@@ -300,7 +299,11 @@ fn skip_changes_nothing_and_ready_says_what_is_missing() {
         assert_eq!(step_of(&state), Step::Ready);
         assert!(state.church_languages.is_empty() && state.free_songbooks.asks.is_empty());
         assert!(state.find_songs.asks.is_empty() && state.bible.wanted.is_empty());
-        assert_eq!(state.bible.rows, rows);
+        // Skip on Bibles, on a first start, took the recommended Bible on this computer for
+        // the languages the step started with (English): the King James alone, downloaded
+        // from nowhere (skip_on_bibles_takes_the_recommended_on_this_computer_on_a_first_start_only).
+        assert_eq!(state.bible.rows[0].bible, state.bible.shelf.position("kjv"));
+        assert_eq!(state.bible.rows.get(1).and_then(|row| row.bible), None);
         let words = draw(&ctx, &mut state, &env);
         // No screen chosen is the one thing Ready warns about, with Choose; no songs says so.
         assert!(said(&words, "No screen chosen yet: slides won\u{2019}t show anywhere until one is."), "{words:?}");
@@ -880,6 +883,26 @@ fn ready_cases() -> Vec<ReadyCase> {
                     .to_owned(),
             );
         }),
+        // Bibles skipped on a first start, the two longest names on this computer said as the
+        // recommended ones.
+        ("the recommended Bibles", Some(standing(true)), |state| {
+            let mut names: Vec<(usize, usize)> = state
+                .bible
+                .shelf
+                .bibles
+                .iter()
+                .enumerate()
+                .map(|(at, bible)| (bible.name.chars().count(), at))
+                .collect();
+            names.sort();
+            let longest: Vec<usize> = names.iter().rev().take(2).map(|(_, at)| *at).collect();
+            state.bible.rows[0].bible = longest.first().copied();
+            state.bible.rows[1].bible = longest.get(1).copied();
+            let mut setup = Setup::opened_at("ready");
+            setup.skipped.push(Step::Bibles);
+            setup.bibles.recommended = true;
+            state.setup = Some(setup);
+        }),
         ("a Bible failed to download", Some(standing(true)), |state| {
             let offered = crate::bible::OFFERED.iter().find(|bible| state.bible.shelf.position(bible.id).is_none());
             state.bible.wanted_failed = offered.map(|bible| (bible.id.to_owned(), 0)).into_iter().collect();
@@ -954,7 +977,9 @@ fn every_step_fits_a_window_of_1100_by_700_with_nothing_to_scroll() {
                         state.setup_done = again;
                         state.church_languages = vec!["ru".to_owned(), "uk".to_owned()];
                         prepare(&mut state);
-                        state.setup = Some(Setup::opened_at("ready"));
+                        if state.setup.is_none() {
+                            state.setup = Some(Setup::opened_at("ready"));
+                        }
                         let env = Env { reports, ..env(system) };
                         let words = draw(&ctx, &mut state, &env);
                         check_fit(&ctx, &words, &format!("{language:?} {system:?} again={again} Ready, {case}"));
@@ -1344,6 +1369,87 @@ fn opened_again_and_continued_through_it_still_changes_nothing() {
         let choice = &state.setup.as_ref().unwrap().bibles;
         assert_eq!((choice.top.as_deref(), choice.below.as_deref()), (Some("kjv"), None));
         crate::songbooks::set_church_languages(&[]);
+    });
+}
+
+/// The Bible page's two rows, as the short names of their Bibles.
+fn rows_of(state: &HomeState) -> (Option<String>, Option<String>) {
+    let id = |row: usize| {
+        state.bible.rows.get(row).and_then(|row| row.bible).map(|at| state.bible.shelf.bibles[at].id.clone())
+    };
+    (id(0), id(1))
+}
+
+fn bible_name(state: &HomeState, id: &str) -> String {
+    let at = state.bible.shelf.position(id).expect("the Bible is on the shelf");
+    state.bible.shelf.bibles[at].name.clone()
+}
+
+#[test]
+fn skip_on_bibles_takes_the_recommended_on_this_computer_on_a_first_start_only() {
+    with_language(Language::English, || {
+        let ctx = egui::Context::default();
+        let env = env(System::Mac);
+        let some = |id: &str| Some(id.to_owned());
+        // Skips the Bibles step of a setup opened there for a church showing `languages`, and
+        // gives what Ready's Bibles line says.
+        let skip = |state: &mut HomeState, languages: &[&str]| {
+            state.church_languages = languages.iter().map(|code| (*code).to_owned()).collect();
+            state.setup = Some(Setup::opened_at("bibles"));
+            draw(&ctx, state, &env);
+            assert!(press(&ctx, state, &env, "Skip"));
+            assert_eq!(step_of(state), Step::Screens);
+            assert!(state.bible.wanted.is_empty(), "nothing is downloaded");
+            state.setup.as_mut().unwrap().step = Step::Ready;
+            let words = draw(&ctx, state, &env);
+            let line = ready::bibles_ready_line(state).words;
+            let shown = words.iter().find(|(text, _)| text.starts_with(&line)).map(|(text, _)| text.clone());
+            shown.unwrap_or_else(|| panic!("Ready doesn't say {line:?}: {words:?}"))
+        };
+        // A first start, an English church: the King James alone, the recommended one.
+        let mut state = home("skip-bibles-en");
+        let said_now = skip(&mut state, &["en"]);
+        assert_eq!(rows_of(&state), (some("kjv"), None));
+        assert_eq!(said_now, format!("{} (the recommended)", bible_name(&state, "kjv")));
+        // English on top, Russian below: the King James on top, the Synodal below.
+        let mut state = home("skip-bibles-en-ru");
+        let said_now = skip(&mut state, &["en", "ru"]);
+        assert_eq!(rows_of(&state), (some("kjv"), some("syn")));
+        let both = format!("{} on top, {} below", bible_name(&state, "kjv"), bible_name(&state, "syn"));
+        assert_eq!(said_now, format!("{both} (the recommended)"));
+        // Ukrainian on top, English below: the Ukrainian Bible is a download, so the King James
+        // is the one, alone.
+        let mut state = home("skip-bibles-uk-en");
+        assert!(bibles::recommended(&bibles::every(&state.bible.shelf, false), "uk").is_none());
+        skip(&mut state, &["uk", "en"]);
+        assert_eq!(rows_of(&state), (some("kjv"), None));
+        // Ukrainian alone: no Bible of it on this computer, so nothing changes or is said.
+        let mut state = home("skip-bibles-uk");
+        let rows = state.bible.rows.clone();
+        let said_now = skip(&mut state, &["uk"]);
+        assert_eq!(state.bible.rows, rows);
+        assert!(!said_now.contains("recommended"), "{said_now}");
+        // Passed with a choice of its own first, a Skip after it changes nothing.
+        let mut state = home("skip-bibles-passed");
+        state.setup = Some(Setup::opened_at("bibles"));
+        draw(&ctx, &mut state, &env);
+        state.setup.as_mut().unwrap().bibles.only("web");
+        assert!(press(&ctx, &mut state, &env, "Continue"));
+        assert_eq!(rows_of(&state), (some("web"), None));
+        assert!(press(&ctx, &mut state, &env, "Back"));
+        assert!(press(&ctx, &mut state, &env, "Skip"));
+        assert_eq!(rows_of(&state), (some("web"), None));
+        state.setup.as_mut().unwrap().step = Step::Ready;
+        assert!(!said(&draw(&ctx, &mut state, &env), "(the recommended)"));
+        // Opened again, Skip changes nothing, whatever the languages recommend.
+        let mut state = home("skip-bibles-again");
+        state.setup_done = true;
+        state.bible.rows[0].bible = state.bible.shelf.position("bsb");
+        state.bible.rows[1].bible = state.bible.shelf.position("web");
+        let rows = state.bible.rows.clone();
+        let said_now = skip(&mut state, &["en"]);
+        assert_eq!(state.bible.rows, rows);
+        assert!(!said_now.contains("recommended"), "{said_now}");
     });
 }
 

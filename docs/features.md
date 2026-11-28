@@ -1970,8 +1970,13 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   Windows will ask (the firewall, the first time a screen is sent over NDI or Remote Control is
   switched on: choose Allow for private networks), and What the reports send. Linux asks
   nothing, so it has only the second fold. Its words fit the system: no Mac names or menus
-  off a Mac. A step left with Skip or Back changes nothing, and Skip Setup (or Escape) says
-  where the setup lives. Settings › About › Set up SoftPresenter… (and Help › Set Up SoftPresenter… on a
+  off a Mac. A step left with Skip or Back changes nothing, except Skip on Bibles on a first
+  start: the Bible page then takes the recommended Bibles already on the computer (those of the
+  church's first two languages, the first on top; one whose Bible is still to download is left
+  out; nothing is downloaded, and nothing changes once the step was passed with Continue or when
+  none is on the computer, as for a church showing only Spanish, Ukrainian or German, which
+  keeps the Synodal and the King James), and Ready's Bibles line ends "(the recommended)". Skip Setup (or
+  Escape) says where the setup lives. Settings › About › Set up SoftPresenter… (and Help › Set Up SoftPresenter… on a
   Mac) opens it again, as a sheet over the
   window with the answers as they stand (the languages, where they were never asked, are those of
   the Bibles the Bible page shows; the recommended songbooks are marked but none is ticked);

@@ -6,8 +6,9 @@
 //! and how anonymous reports stand. It is shown once, on the first start, filling the window,
 //! and can be opened again from Settings (and the SoftPresenter menu on a Mac), as a sheet over
 //! the window. Every choice is the same one Settings, the import menu and the Bible page make,
-//! so nothing here is kept apart from them, and a step left with Skip or Back changes nothing.
-//! Its words fit the system it runs on (`System`).
+//! so nothing here is kept apart from them, and a step left with Skip or Back changes nothing,
+//! but for Skip on Bibles on a first start, which gives the Bible page the recommended Bibles
+//! already on this computer. Its words fit the system it runs on (`System`).
 
 mod bibles;
 mod languages;
@@ -107,7 +108,8 @@ pub struct Setup {
     again: Option<bool>,
     /// The furthest step reached: the steps along the top up to it can be clicked.
     seen: usize,
-    /// The steps left with Skip, which changed nothing.
+    /// The steps left with Skip, which changed nothing (but Bibles on a first start, which took
+    /// the recommended ones on this computer).
     skipped: Vec<Step>,
     /// The languages the church shows, the one on top first, as chosen on the Languages step.
     /// They are saved, and choose the recommendations outside the setup too, once that step is
@@ -374,6 +376,12 @@ pub fn setup_ui_in(ctx: &egui::Context, show: &Show, state: &mut HomeState, comm
             Some(Pressed::Leave) => open = false,
             Some(Pressed::Back) => go(&mut setup, state, step.at().saturating_sub(1), env, ui.ctx()),
             Some(Pressed::Skip) => {
+                // On a first start, Skip on Bibles gives the Bible page the recommended Bibles
+                // already on this computer, so a church that skips it still reads its own
+                // language; any other Skip changes nothing.
+                if step == Step::Bibles && !again {
+                    bibles::skipped_on_first_start(&mut setup, state);
+                }
                 if !setup.skipped.contains(&step) {
                     setup.skipped.push(step);
                 }

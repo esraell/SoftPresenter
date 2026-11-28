@@ -105,6 +105,12 @@ pub struct Choice {
     pub below: Option<String>,
     /// More Bibles is open.
     pub more_open: bool,
+    /// The step was passed with Continue (or a step further on clicked): its choice went to the
+    /// Bible page, and a Skip after it changes nothing.
+    pub(super) passed: bool,
+    /// Skipped on a first start, it gave the Bible page the recommended Bibles on this computer:
+    /// Ready says so.
+    pub(super) recommended: bool,
     /// John 3:16 in the Bibles on this computer already read for the picture, by short name.
     verses: HashMap<String, Verse>,
     /// The Bibles being read for the picture on a thread of their own, by short name.
@@ -273,6 +279,33 @@ pub fn passed(setup: &mut Setup, state: &mut HomeState, env: &Env, ctx: &egui::C
         let ctx = ctx.clone();
         bible.downloads.start(offered.id, offered.checksum, move || ctx.request_repaint());
     }
+    setup.bibles.passed = true;
+    setup.bibles.recommended = false;
+}
+
+/// The Bibles the step recommends that are on this computer: the recommended one of each of the
+/// church's first two languages (`languages`), the first language's first, among `here`. One
+/// whose Bible is still to download is left out, and the other moves up.
+pub fn recommended_here<'a>(here: &'a [Entry], languages: &[String]) -> Vec<&'a Entry> {
+    let two: Vec<String> = languages.iter().take(2).cloned().collect();
+    recommended_for(here, &two)
+}
+
+/// Skip on the step, on a first start (opened again, Skip changes nothing): the Bible page takes
+/// the recommended Bibles already on this computer ([`recommended_here`]), the first on top and
+/// the second below, or one translation; nothing is downloaded. With none on this computer, or
+/// once the step has been passed with a choice of its own, nothing changes.
+pub fn skipped_on_first_start(setup: &mut Setup, state: &mut HomeState) {
+    if setup.bibles.passed {
+        return;
+    }
+    let here = every(&state.bible.shelf, false);
+    let picked = recommended_here(&here, &setup.languages);
+    let Some(top) = picked.first() else { return };
+    let choice =
+        Choice { top: Some(top.id.clone()), below: picked.get(1).map(|bible| bible.id.clone()), ..Choice::default() };
+    apply(&choice, &mut state.bible, false, &mut |_| {});
+    setup.bibles.recommended = true;
 }
 
 /// Gives the Bible page the choice (see [`passed`]); `start` is told each Bible to download.

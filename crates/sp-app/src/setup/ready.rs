@@ -144,6 +144,18 @@ pub(super) fn bibles_ready_line(state: &HomeState) -> Line {
     Line { words, mark: Mark::Tick }
 }
 
+/// The Bibles line (`bibles`, naming `count` Bibles) once Skip on a first start gave the Bible
+/// page the recommended ones: "King James Version (the recommended)".
+pub(super) fn the_recommended(bibles: &str, count: usize) -> String {
+    tn(
+        "setup.ready.the_recommended",
+        count as u64,
+        "{bibles} (the recommended)",
+        "{bibles} (the recommended)",
+        &[("bibles", bibles)],
+    )
+}
+
 /// What a line of the list says, and how it is marked.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Line {
@@ -359,7 +371,11 @@ pub fn step(ui: &mut egui::Ui, setup: &mut Setup, state: &mut HomeState, env: &E
             ui.set_width(left);
             let songs = songs_line(state);
             let screens = screens_line(state);
-            let bibles = bibles_ready_line(state);
+            let mut bibles = bibles_ready_line(state);
+            // Skipped on a first start, it took the recommended Bibles on this computer.
+            if setup.bibles.recommended && setup.skipped.contains(&Step::Bibles) && bibles.mark == Mark::Tick {
+                bibles.words = the_recommended(&bibles.words, super::bibles::names(state).len());
+            }
             let answered = !state.church_languages.is_empty() || !setup.skipped.contains(&Step::Languages);
             let mut lines: Vec<(&str, Line, Key)> = vec![
                 (
