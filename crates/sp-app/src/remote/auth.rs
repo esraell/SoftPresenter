@@ -8,8 +8,8 @@
 //!   it was first and last seen, and from which address.
 //! - A program (a button panel's module or plugin) is let in instead by a pairing the operator
 //!   opens: a one-time code of six figures, for two minutes, that five wrong codes close. It is
-//!   kept as a device is, in the role chosen when the pairing was opened, with the name it gave
-//!   itself cleaned and cut.
+//!   kept as a device is, in a list of its own (which a build from before pairing drops), in
+//!   the role chosen when the pairing was opened, with the name it gave itself cleaned and cut.
 //! - Forgetting a device forgets its token; a new password forgets every device.
 //! - Wrong passwords from an address are answered more and more slowly, then not at all for a
 //!   while; so are wrong passwords from everywhere together, past a limit a minute.
@@ -48,8 +48,14 @@ pub struct Saved {
     /// [`SHORTEST_PASSWORD`] (one saved before that was asked for): Settings asks for a new one.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub password_short: bool,
+    /// The pages signed in with the password: Control, every one.
     #[serde(default)]
     pub devices: Vec<Device>,
+    /// The programs let in by a pairing code, each in the role chosen for it. Kept apart from
+    /// `devices` so that a SoftPresenter from before pairing, which knows no roles, passes over
+    /// them and drops them when it writes the file, instead of letting them in as Control.
+    #[serde(default)]
+    pub paired: Vec<Device>,
 }
 
 /// The port Remote Control listens on unless another is chosen.
@@ -73,10 +79,10 @@ pub struct Device {
     pub last_seen: u64,
     /// The address it last came from.
     pub ip: String,
-    /// What it may do: Control for a page signed in with the password, the role chosen when
-    /// the pairing was opened for a program. A file from before roles has none, and every
-    /// device then had signed in with the password: Control. Always written, so a paired
-    /// device is never kept without it.
+    /// What it may do: Control for a page signed in with the password (in `devices`), the role
+    /// chosen when the pairing was opened for a program (in `paired`). A file from before roles
+    /// has none, and every device then had signed in with the password: Control. Always
+    /// written, so a paired device is never kept without it.
     #[serde(default)]
     pub role: Role,
 }
@@ -107,12 +113,23 @@ impl Store {
     /// (their pages are for the caller to close).
     pub fn forget_unused(&mut self, now: u64) -> Vec<String> {
         let unused = |device: &Device| now.saturating_sub(device.last_seen) >= FORGET_UNUSED_AFTER;
-        let gone: Vec<String> = self.saved.devices.iter().filter(|d| unused(d)).map(|d| d.id.clone()).collect();
+        let gone: Vec<String> = self.every_device().filter(|d| unused(d)).map(|d| d.id.clone()).collect();
         if !gone.is_empty() {
             self.saved.devices.retain(|device| !unused(device));
+            self.saved.paired.retain(|device| !unused(device));
             let _ = self.save();
         }
         gone
+    }
+
+    /// Every device remembered: the pages signed in with the password, then the programs paired.
+    fn every_device(&self) -> impl Iterator<Item = &Device> {
+        self.saved.devices.iter().chain(&self.saved.paired)
+    }
+
+    /// Whether a device is still remembered, by its id (it is let in no more once it isn't).
+    pub fn remembers(&self, id: &str) -> bool {
+        self.every_device().any(|device| device.id == id)
     }
 
     pub fn folder(&self) -> &Path {
@@ -140,12 +157,12 @@ impl Store {
         }
     }
 
-    /// The device a token belongs to, if one does. Every device's hash is compared in full,
-    /// in time that doesn't depend on where they differ.
+    /// The device a token belongs to, if one does. Every device's hash, in both lists, is
+    /// compared in full, in time that doesn't depend on where they differ.
     pub fn device_of(&self, token: &str) -> Option<&Device> {
         let wanted = token_hash(token);
         let mut found = None;
-        for device in &self.saved.devices {
+        for device in self.every_device() {
             if same(device.token.as_bytes(), wanted.as_bytes()) {
                 found = Some(device);
             }
@@ -157,7 +174,7 @@ impl Store {
 
     /// Notes that a device was seen now, from this address.
     pub fn seen(&mut self, id: &str, ip: IpAddr) {
-        if let Some(device) = self.saved.devices.iter_mut().find(|d| d.id == id) {
+        if let Some(device) = self.saved.devices.iter_mut().chain(&mut self.saved.paired).find(|d| d.id == id) {
             device.last_seen = now_seconds();
             device.ip = ip.to_string();
             self.seen_unsaved = true;
@@ -171,24 +188,25 @@ impl Store {
         if self.saved.password.as_deref() != Some(verified) {
             return Err("The password changed a moment ago: sign in with the new one.".to_owned());
         }
-        self.keep(name, Role::Control, ip)
+        self.keep(name, None, ip)
     }
 
-    /// Remembers a program that has just typed the code of a pairing opened in `role`; returns
-    /// its token and its id, as [`Store::remember`] does. The code was the proof, so no
-    /// password is asked for. Its name, which it chose itself, is kept as [`program_name`]
-    /// cleans it.
+    /// Remembers a program that has just typed the code of a pairing opened in `role`, in the
+    /// list of paired devices; returns its token and its id, as [`Store::remember`] does. The
+    /// code was the proof, so no password is asked for. Its name, which it chose itself, is
+    /// kept as [`program_name`] cleans it.
     #[cfg_attr(not(test), allow(dead_code))] // Asked for by the pairing endpoint, which comes next.
     pub fn remember_paired(&mut self, name: &str, role: Role, ip: IpAddr) -> Result<(String, String), String> {
-        self.keep(&program_name(name), role, ip)
+        self.keep(&program_name(name), Some(role), ip)
     }
 
-    /// Keeps a new device with a new token, once there is room for it. Nothing is kept if the
-    /// file can't be written.
-    fn keep(&mut self, name: &str, role: Role, ip: IpAddr) -> Result<(String, String), String> {
+    /// Keeps a new device with a new token, once there is room for it in the two lists
+    /// together: a page signed in with the password (`paired` None) as Control, a program in
+    /// the role it was paired in. Nothing is kept if the file can't be written.
+    fn keep(&mut self, name: &str, paired: Option<Role>, ip: IpAddr) -> Result<(String, String), String> {
         // Devices not seen for half a year go now, so they don't take the places of the rest.
         self.forget_unused(now_seconds());
-        if self.saved.devices.len() >= MOST_DEVICES {
+        if self.saved.devices.len() + self.saved.paired.len() >= MOST_DEVICES {
             return Err(format!(
                 "{MOST_DEVICES} devices are remembered already. Forget one in Settings › Phone remote first."
             ));
@@ -196,19 +214,22 @@ impl Store {
         let token = random_word(32)?;
         let id = random_word(9)?;
         let now = now_seconds();
-        self.saved.devices.push(Device {
+        let device = Device {
             id: id.clone(),
             name: name.to_owned(),
             token: token_hash(&token),
             first_seen: now,
             last_seen: now,
             ip: ip.to_string(),
-            role,
-        });
+            role: paired.unwrap_or(Role::Control),
+        };
+        let list = if paired.is_some() { &mut self.saved.paired } else { &mut self.saved.devices };
+        list.push(device);
         if let Err(error) = self.save() {
             // Its token is never handed out, so a device kept only here could never come in;
             // and a pairing tried again would keep it twice.
             self.saved.devices.retain(|device| device.id != id);
+            self.saved.paired.retain(|device| device.id != id);
             return Err(error);
         }
         Ok((token, id))
@@ -216,18 +237,21 @@ impl Store {
 
     /// Forgets one device, by id; true if it was remembered.
     pub fn forget(&mut self, id: &str) -> bool {
-        let before = self.saved.devices.len();
+        let count = |saved: &Saved| saved.devices.len() + saved.paired.len();
+        let before = count(&self.saved);
         self.saved.devices.retain(|device| device.id != id);
-        let gone = self.saved.devices.len() != before;
+        self.saved.paired.retain(|device| device.id != id);
+        let gone = count(&self.saved) != before;
         if gone {
             let _ = self.save();
         }
         gone
     }
 
-    /// Forgets every device.
+    /// Forgets every device, paired ones too.
     pub fn forget_all(&mut self) {
         self.saved.devices.clear();
+        self.saved.paired.clear();
         let _ = self.save();
     }
 
@@ -242,11 +266,12 @@ impl Store {
     }
 
     /// Sets a new password (already hashed, and so at least [`SHORTEST_PASSWORD`] long): every
-    /// device is forgotten with the old one.
+    /// device, paired ones too, is forgotten with the old one.
     pub fn set_password(&mut self, hash: String) -> Result<(), String> {
         self.saved.password = Some(hash);
         self.saved.password_short = false;
         self.saved.devices.clear();
+        self.saved.paired.clear();
         self.save()
     }
 }
@@ -521,12 +546,18 @@ fn pairing_code() -> Result<String, String> {
         let mut bytes = [0u8; 4];
         ring::rand::SecureRandom::fill(&random, &mut bytes)
             .map_err(|_| t("remote.no_random", "The system's random source didn't answer.").to_owned())?;
-        let drawn = u32::from_be_bytes(bytes);
-        if drawn < CODES_DRAWN_BELOW {
-            return Ok(format!("{:0width$}", drawn % CODES, width = PAIRING_DIGITS));
+        if let Some(code) = code_of(u32::from_be_bytes(bytes)) {
+            return Ok(code);
         }
     }
     Err(t("remote.no_random", "The system's random source didn't answer.").to_owned())
+}
+
+/// The code a random number makes: its remainder by a million, in six figures; `None` from
+/// [`CODES_DRAWN_BELOW`] up, where the lower codes would come up once more than the rest.
+#[cfg_attr(not(test), allow(dead_code))]
+fn code_of(drawn: u32) -> Option<String> {
+    (drawn < CODES_DRAWN_BELOW).then(|| format!("{:0width$}", drawn % CODES, width = PAIRING_DIGITS))
 }
 
 /// The most characters a program's name keeps.
@@ -534,19 +565,42 @@ fn pairing_code() -> Result<String, String> {
 const LONGEST_PROGRAM_NAME: usize = 60;
 
 /// A name a program gave itself when it paired ("Companion on studio-pc"), made fit to keep,
-/// show and log: the characters that turn text around (U+202A–U+202E, U+2066–U+2069) and
-/// control characters become spaces, each run of spaces one, and it is cut at 60 characters.
-/// A name left with nothing in it is "A paired device".
+/// show and log: control characters, the characters that turn text around and the ones that
+/// show nothing ([`unseen`]) become spaces, each run of spaces one, and it is cut at 60
+/// characters. A name left with nothing in it is "A paired device".
 #[cfg_attr(not(test), allow(dead_code))]
 pub fn program_name(asked: &str) -> String {
-    let turns = |c: char| matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}');
-    let spaced: String = asked.chars().map(|c| if c.is_control() || turns(c) { ' ' } else { c }).collect();
+    let spaced: String = asked.chars().map(|c| if c.is_control() || unseen(c) { ' ' } else { c }).collect();
     let joined = spaced.split_whitespace().collect::<Vec<_>>().join(" ");
     let cut: String = joined.chars().take(LONGEST_PROGRAM_NAME).collect();
     match cut.trim_end() {
         "" => tg("remote.paired.unnamed", "A paired device").to_owned(),
         name => name.to_owned(),
     }
+}
+
+/// The characters a name may not keep, though they are no control characters: the ones that
+/// turn text around (U+202A–U+202E, U+2066–U+2069), and the ones that show nothing, which
+/// could make two names that look alike differ (a soft hyphen, the marks of a direction,
+/// zero-width spaces and joiners, invisible operators, the byte-order mark, interlinear
+/// annotation, tags).
+#[cfg_attr(not(test), allow(dead_code))]
+fn unseen(c: char) -> bool {
+    matches!(
+        c,
+        '\u{ad}'
+            | '\u{61c}'
+            | '\u{180e}'
+            | '\u{200b}'..='\u{200f}'
+            | '\u{202a}'..='\u{202e}'
+            | '\u{2060}'..='\u{2064}'
+            | '\u{2066}'..='\u{2069}'
+            | '\u{206a}'..='\u{206f}'
+            | '\u{feff}'
+            | '\u{fff9}'..='\u{fffb}'
+            | '\u{e0001}'
+            | '\u{e0020}'..='\u{e007f}'
+    )
 }
 
 /// Wrong passwords from one address, and how long it must wait.
@@ -966,6 +1020,11 @@ mod tests {
     fn codes_are_spread_over_every_six_digit_number() {
         // Numbers drawn from 4,294,000,000 up are drawn again, so each code has 4,294 numbers.
         assert_eq!(CODES_DRAWN_BELOW, 4_294_000_000);
+        assert_eq!(code_of(0).as_deref(), Some("000000"));
+        assert_eq!(code_of(42).as_deref(), Some("000042"));
+        assert_eq!(code_of(4_293_999_999).as_deref(), Some("999999"));
+        assert_eq!(code_of(4_294_000_000), None);
+        assert_eq!(code_of(u32::MAX), None);
         let now = Instant::now();
         let codes: Vec<String> =
             (0..2000).map(|_| Pairing::open(Role::Buttons, now).expect("opened").code().to_owned()).collect();
@@ -983,22 +1042,29 @@ mod tests {
         let mut store = Store::open(&folder);
         let (token, id) = store.remember_paired("Companion on studio-pc", Role::Buttons, ip).expect("remembered");
         assert!(token.len() >= 43, "a 256-bit token: {token}");
-        let device = store.saved.devices.iter().find(|d| d.id == id).expect("kept");
+        // Kept in a list of its own, apart from the pages signed in with the password.
+        assert!(store.saved.devices.is_empty());
+        let device = store.saved.paired.iter().find(|d| d.id == id).expect("kept");
         assert_eq!(device.role, Role::Buttons);
         assert_eq!(device.name, "Companion on studio-pc");
         assert_ne!(device.token, token);
         assert_eq!(device.token, token_hash(&token));
         assert_eq!(store.device_of(&token).map(|d| d.id.clone()), Some(id.clone()));
+        assert!(store.remembers(&id));
         let written = std::fs::read_to_string(folder.join("settings.json")).expect("written");
         assert!(!written.contains(&token));
-        assert!(written.contains(r#""role": "buttons""#), "{written}");
+        let file: serde_json::Value = serde_json::from_str(&written).expect("JSON");
+        assert_eq!(file["paired"][0]["id"], id.as_str(), "{written}");
+        assert_eq!(file["paired"][0]["role"], "buttons", "{written}");
+        assert_eq!(file["devices"], serde_json::json!([]), "{written}");
         let again = Store::open(&folder);
         assert_eq!(again.device_of(&token).map(|d| d.role), Some(Role::Buttons));
         // A device signed in with the password is Control, and says so in the file too.
         let hash = hash_password("a long password").expect("hashed");
         store.set_password(hash.clone()).expect("set");
-        let (page, _) = store.remember("Safari on an iPad", ip, &hash).expect("remembered");
+        let (page, page_id) = store.remember("Safari on an iPad", ip, &hash).expect("remembered");
         assert_eq!(store.device_of(&page).map(|d| d.role), Some(Role::Control));
+        assert!(store.saved.devices.iter().any(|d| d.id == page_id));
         let written = std::fs::read_to_string(folder.join("settings.json")).expect("written");
         assert!(written.contains(r#""role": "control""#), "{written}");
         // The name is kept cleaned, whoever asked.
@@ -1007,32 +1073,127 @@ mod tests {
         let _ = std::fs::remove_dir_all(&folder);
     }
 
+    fn a_device(id: &str, ip: IpAddr, role: Role) -> Device {
+        let now = now_seconds();
+        Device {
+            id: id.to_owned(),
+            name: "Safari on an iPad".to_owned(),
+            token: token_hash(&format!("token of {id}")),
+            first_seen: now,
+            last_seen: now,
+            ip: ip.to_string(),
+            role,
+        }
+    }
+
     #[test]
     fn a_paired_device_takes_a_place_as_any_device_does() {
         let folder = folder("paired-full");
         let ip: IpAddr = "192.168.1.41".parse().unwrap();
         let mut store = Store::open(&folder);
-        let now = now_seconds();
-        for n in 0..MOST_DEVICES {
-            store.saved.devices.push(Device {
-                id: format!("d{n}"),
-                name: "Safari on an iPad".to_owned(),
-                token: token_hash(&format!("token {n}")),
-                first_seen: now,
-                last_seen: now,
-                ip: ip.to_string(),
-                role: Role::Control,
-            });
+        let hash = hash_password("a long password").expect("hashed");
+        store.set_password(hash.clone()).expect("set");
+        // The two lists together hold the 50 places.
+        for n in 0..30 {
+            store.saved.devices.push(a_device(&format!("d{n}"), ip, Role::Control));
+        }
+        for n in 0..(MOST_DEVICES - 30) {
+            store.saved.paired.push(a_device(&format!("p{n}"), ip, Role::Buttons));
         }
         let full = store.remember_paired("Companion on studio-pc", Role::Buttons, ip).expect_err("full");
         assert!(full.contains("devices are remembered already"), "{full}");
-        assert_eq!(store.saved.devices.len(), MOST_DEVICES);
-        // One not seen for half a year makes room.
-        store.saved.devices[0].last_seen = now - FORGET_UNUSED_AFTER - 1;
+        let full = store.remember("Chrome on Windows", ip, &hash).expect_err("full");
+        assert!(full.contains("devices are remembered already"), "{full}");
+        assert_eq!(store.saved.devices.len() + store.saved.paired.len(), MOST_DEVICES);
+        // One not seen for half a year makes room, in either list.
+        store.saved.paired[0].last_seen = now_seconds() - FORGET_UNUSED_AFTER - 1;
         let (token, _) = store.remember_paired("Companion on studio-pc", Role::Buttons, ip).expect("remembered");
         assert!(store.device_of(&token).is_some());
-        assert_eq!(store.saved.devices.len(), MOST_DEVICES);
-        assert!(store.saved.devices.iter().all(|d| d.id != "d0"));
+        assert!(store.saved.paired.iter().all(|d| d.id != "p0"));
+        store.saved.paired[0].last_seen = now_seconds() - FORGET_UNUSED_AFTER - 1;
+        let (page, _) = store.remember("Chrome on Windows", ip, &hash).expect("remembered");
+        assert!(store.device_of(&page).is_some());
+        assert_eq!(store.saved.devices.len(), 31);
+        assert_eq!(store.saved.devices.len() + store.saved.paired.len(), MOST_DEVICES);
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn forgetting_reaches_paired_devices() {
+        let folder = folder("paired-forget");
+        let ip: IpAddr = "192.168.1.44".parse().unwrap();
+        let later: IpAddr = "192.168.1.45".parse().unwrap();
+        let mut store = Store::open(&folder);
+        let (one, one_id) = store.remember_paired("Companion on studio-pc", Role::Buttons, ip).expect("remembered");
+        let (two, two_id) = store.remember_paired("Stream Deck plugin", Role::Control, ip).expect("remembered");
+        let (three, three_id) = store.remember_paired("Bitfocus Companion", Role::Buttons, ip).expect("remembered");
+        // Seen, it is noted as any device is.
+        store.seen(&two_id, later);
+        assert_eq!(store.device_of(&two).map(|d| d.ip.clone()), Some(later.to_string()));
+        // Forgotten by its id, here and in the file.
+        assert!(store.forget(&one_id));
+        assert!(store.device_of(&one).is_none());
+        assert!(!store.remembers(&one_id));
+        assert!(Store::open(&folder).device_of(&one).is_none());
+        assert!(!store.forget(&one_id), "already forgotten");
+        // Not seen for half a year: not let in, then forgotten.
+        let now = now_seconds();
+        store.saved.paired.iter_mut().find(|d| d.id == three_id).expect("there").last_seen =
+            now - FORGET_UNUSED_AFTER - 1;
+        assert!(store.device_of(&three).is_none());
+        assert_eq!(store.forget_unused(now), vec![three_id.clone()]);
+        assert!(!store.remembers(&three_id));
+        // Forget All forgets the paired ones too.
+        assert!(store.remembers(&two_id));
+        store.forget_all();
+        assert!(store.device_of(&two).is_none());
+        assert!(Store::open(&folder).saved.paired.is_empty());
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn an_older_build_drops_paired_devices_instead_of_letting_them_in() {
+        // What a build from before pairing knows of the file: no roles and no paired list. Serde
+        // passes over what it doesn't know, and that build writes back only what it knows.
+        #[derive(Serialize, Deserialize)]
+        struct Before {
+            #[serde(default)]
+            on: bool,
+            #[serde(default = "default_port")]
+            port: u16,
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            password: Option<String>,
+            #[serde(default)]
+            devices: Vec<BeforeDevice>,
+        }
+        #[derive(Serialize, Deserialize)]
+        struct BeforeDevice {
+            id: String,
+            name: String,
+            token: String,
+            first_seen: u64,
+            last_seen: u64,
+            ip: String,
+        }
+        let folder = folder("older-build");
+        let ip: IpAddr = "192.168.1.46".parse().unwrap();
+        let mut store = Store::open(&folder);
+        let hash = hash_password("a long password").expect("hashed");
+        store.set_password(hash.clone()).expect("set");
+        let (page, _) = store.remember("Safari on an iPad", ip, &hash).expect("remembered");
+        let (program, _) = store.remember_paired("Companion on studio-pc", Role::Buttons, ip).expect("remembered");
+        let written = std::fs::read(folder.join("settings.json")).expect("written");
+        let before: Before = serde_json::from_slice(&written).expect("an older build reads it");
+        // That build lets in only the page: the program's token is nowhere it looks.
+        let hashes: Vec<&str> = before.devices.iter().map(|d| d.token.as_str()).collect();
+        assert_eq!(hashes, vec![token_hash(&page).as_str()]);
+        // It saves, and this build reads its file: nothing paired is left, and the page is Control.
+        std::fs::write(folder.join("settings.json"), serde_json::to_vec_pretty(&before).expect("JSON"))
+            .expect("written");
+        let after = Store::open(&folder);
+        assert!(after.saved.paired.is_empty());
+        assert!(after.device_of(&program).is_none());
+        assert_eq!(after.device_of(&page).map(|d| d.role), Some(Role::Control));
         let _ = std::fs::remove_dir_all(&folder);
     }
 
@@ -1049,10 +1210,12 @@ mod tests {
         assert!(store.remember_paired("Companion on studio-pc", Role::Buttons, ip).is_err());
         assert!(store.remember("Safari on an iPad", ip, &hash).is_err());
         assert!(store.saved.devices.is_empty(), "kept with a token nobody was given");
+        assert!(store.saved.paired.is_empty(), "kept with a token nobody was given");
         // Tried again once the file can be written, it is kept once.
         std::fs::remove_dir(&in_the_way).expect("removed");
         let (token, _) = store.remember_paired("Companion on studio-pc", Role::Buttons, ip).expect("remembered");
-        assert_eq!(store.saved.devices.len(), 1);
+        assert_eq!(store.saved.paired.len(), 1);
+        assert!(store.saved.devices.is_empty());
         assert!(Store::open(&folder).device_of(&token).is_some());
         let _ = std::fs::remove_dir_all(&folder);
     }
@@ -1073,6 +1236,7 @@ mod tests {
         let store = Store::open(&folder);
         assert!(store.saved.on);
         assert_eq!(store.device_of("an old token").map(|d| d.role), Some(Role::Control));
+        assert!(store.saved.paired.is_empty(), "a file from before pairing has nothing paired");
         // A role this copy doesn't know makes the file unreadable: a fresh store, as for any such file.
         std::fs::write(folder.join("settings.json"), file(r#", "role": "admin""#)).expect("written");
         let store = Store::open(&folder);
@@ -1093,7 +1257,7 @@ mod tests {
         store.set_password(hash_password("second password").expect("hashed")).expect("set");
         assert!(store.device_of(&buttons).is_none());
         assert!(store.device_of(&control).is_none());
-        assert!(Store::open(&folder).saved.devices.is_empty());
+        assert!(Store::open(&folder).saved.paired.is_empty());
         let _ = std::fs::remove_dir_all(&folder);
     }
 
@@ -1105,6 +1269,21 @@ mod tests {
         // Every character that turns text around goes, and every control character.
         let turning: String = ('\u{202a}'..='\u{202e}').chain('\u{2066}'..='\u{2069}').collect();
         assert_eq!(program_name(&format!("a{turning}b\u{0}c\u{1b}[31md\u{7f}e\u{85}f")), "a b c [31md e f");
+        // So does every character that shows nothing, which could make two names that look
+        // alike differ: a zero-width space and a soft hyphen inside a name, and each of the rest.
+        assert_eq!(program_name("Stream\u{200b}Deck soft\u{ad}ware"), "Stream Deck soft ware");
+        let unseen: Vec<char> = ['\u{ad}', '\u{61c}', '\u{180e}', '\u{feff}', '\u{e0001}']
+            .into_iter()
+            .chain('\u{200b}'..='\u{200f}')
+            .chain('\u{2060}'..='\u{2064}')
+            .chain('\u{206a}'..='\u{206f}')
+            .chain('\u{fff9}'..='\u{fffb}')
+            .chain('\u{e0020}'..='\u{e007f}')
+            .collect();
+        assert_eq!(unseen.len(), 5 + 5 + 5 + 6 + 3 + 96);
+        for c in unseen {
+            assert_eq!(program_name(&format!("a{c}b")), "a b", "U+{:04X}", u32::from(c));
+        }
         // Cut by characters, never bytes, and with no space left at the end.
         assert_eq!(program_name(&"é".repeat(100)), "é".repeat(60));
         assert_eq!(program_name(&format!("{} more", "y".repeat(59))), "y".repeat(59));

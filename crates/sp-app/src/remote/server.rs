@@ -496,9 +496,10 @@ impl Shared {
         self.guard.lock().map_or(0, |guard| guard.wrong_lately(Instant::now()))
     }
 
-    /// Whether a device is still remembered.
+    /// Whether a device is still remembered (a page signed in with the password, or a program
+    /// paired).
     fn remembered(&self, device: &str) -> bool {
-        self.store.lock().is_ok_and(|store| store.saved.devices.iter().any(|d| d.id == device))
+        self.store.lock().is_ok_and(|store| store.remembers(device))
     }
 
     /// The pictures of slides kept are let go (the themes changed, say): they are drawn again
