@@ -1084,9 +1084,15 @@ const BAR_HIGH: f32 = 4.0;
 const BAR_UNDER_WORDS: f32 = 4.0;
 const ROOM: f32 = 12.0;
 
+/// A version's name as long as this project's are likely to get (three numbers of two digits, and
+/// a pre-release word with a number of three), which the row keeps room for before a check: a
+/// newer version's name isn't known until it turns up, and the row must not grow then. A name
+/// longer than this (than the build's own, when that is longer) may still make the row taller.
+const LONG_VERSION: &str = "10.10.10-beta.100";
+
 /// Every state the row can be in for this build, to size it by: a build from the public source
 /// checks, finds and fails; one whose updater fetches also downloads, has one ready and fails
-/// to fetch. With the version in hand, or this one's, in their sentences.
+/// to fetch. With the version in hand, this one's and [`LONG_VERSION`] in their sentences.
 fn reachable(now: &Status, build: Build, own: &str) -> Vec<Status> {
     let in_hand = now
         .fetch
@@ -1098,12 +1104,17 @@ fn reachable(now: &Status, build: Build, own: &str) -> Vec<Status> {
             | Fetch::Cancelled { version } => version.clone(),
         })
         .or_else(|| now.last.as_ref().and_then(|(found, _)| found.newer().map(str::to_owned)));
-    // Sized for this build's own version in every state, and for the one in hand as well when
-    // there is one: with only the one in hand, a row whose sentences wrap for this version's
-    // length would change height the moment a shorter-named version turned up (a development
-    // build, "0.9.0-dev.30", finding "0.9.1").
+    // Sized for this build's own version in every state, for a long name a newer version may
+    // have, and for the one in hand as well when there is one: with only the one in hand, a row
+    // whose sentences wrap for this version's length would change height the moment a
+    // shorter-named version turned up (a development build, "0.9.0-dev.30", finding "0.9.1"),
+    // and with only this one's, the moment a longer-named one did (0.9.0 finding 0.10.0-dev.12).
     let mut versions = vec![own.to_owned()];
-    versions.extend(in_hand.filter(|version| version != own));
+    for other in [Some(LONG_VERSION.to_owned()), in_hand].into_iter().flatten() {
+        if !versions.contains(&other) {
+            versions.push(other);
+        }
+    }
     let found = |found: Found| Status { last: Some((found, 0)), ..Status::default() };
     let mut all = vec![
         Status::default(),
@@ -1926,8 +1937,7 @@ mod tests {
         // A development build's own version is long ("0.9.0-dev.30"), and sentences that name a
         // version wrap sooner for it than for a short one. The row is sized for its own version
         // in every state, so it is as tall before a check as while "0.9.1" comes down. (A version
-        // found whose name is longer than this build's own can still make the row taller when it
-        // turns up: its name isn't known before.)
+        // whose name is longer than this build's own: the next test.)
         for own in ["0.9.0-dev.30", "0.9.0-development.300000", "0.9.0"] {
             for width in [700.0, 560.0, 440.0] {
                 for build in [PUBLIC, FETCHES] {
@@ -1951,6 +1961,70 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    #[test]
+    fn the_row_keeps_its_height_when_a_version_with_a_longer_name_turns_up() {
+        use crate::studio::tests::drawn;
+        // A version found may have a longer name than this build's own (dev.9 finding dev.10, a
+        // release finding the next one's pre-release), and its name isn't known before it turns
+        // up. The row is as tall before any check as once it is found, coming down, ready, failed
+        // or cancelled, in every language. No heights are named.
+        let pairs = [
+            ("0.9.0-dev.9", "0.9.0-dev.10"),
+            ("0.9.0-dev.30", "0.9.0-dev.100"),
+            ("0.9.0", "0.10.0-dev.12"),
+            ("0.9.0", "1.0.0-beta.12"),
+            ("0.9.0-dev.30", "10.10.10-beta.100"),
+        ];
+        let height = |status: &Status, build: Build, own: &str, width: f32| -> f32 {
+            let ctx = crate::studio::tests::styled();
+            let mut state = crate::home::HomeState::default();
+            let mut row = None;
+            drawn(&ctx, vec![], |ui| {
+                ui.set_width(width);
+                row = Some(draw_row_of(ui, &mut state, status, build, own));
+            })
+            .drop_without_applying_deltas();
+            row.expect("drawn").height()
+        };
+        for language in crate::i18n::Language::ALL {
+            crate::i18n::with_language(language, || {
+                for width in [700.0, 560.0, 440.0] {
+                    for (own, newer) in pairs {
+                        let version = newer.to_owned();
+                        let mut turned_up = vec![(
+                            PUBLIC,
+                            found(Found::Newer { version: version.clone(), page: format!("{PAGES}tag/v{newer}") }),
+                        )];
+                        for status in [
+                            fetching(Fetch::Downloading {
+                                version: version.clone(),
+                                done: 999_000_000,
+                                total: 999_000_000,
+                            }),
+                            fetching(Fetch::Ready { version: version.clone() }),
+                            fetching(Fetch::Cancelled { version: version.clone() }),
+                            found(Found::DevFetching { version: version.clone() }),
+                        ] {
+                            turned_up.push((FETCHES, status));
+                        }
+                        for why in [Trouble::NoNetwork, Trouble::Blocked, Trouble::NotSigned, Trouble::Timeout] {
+                            let failed = Fetch::Failed { version: version.clone(), why, retries: true };
+                            turned_up.push((FETCHES, fetching(failed)));
+                        }
+                        for (build, status) in turned_up {
+                            let before = height(&Status::default(), build, own, width);
+                            assert_eq!(
+                                height(&status, build, own, width),
+                                before,
+                                "{language:?} at {width}, as {own}: the row grows when {newer} turns up: {status:?}"
+                            );
+                        }
+                    }
+                }
+            });
         }
     }
 
