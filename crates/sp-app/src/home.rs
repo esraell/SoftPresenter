@@ -13555,6 +13555,54 @@ mod tests {
         assert!(state.sweep.is_some());
     }
 
+    /// A media tile whose file is missing, or can't be read, says so in place of its picture, in
+    /// the app's amber (take care), with Locate… under it, inside the tile; the others don't.
+    #[test]
+    fn a_missing_media_tile_says_so_in_amber_with_locate() {
+        let mut show = show(3);
+        let items: Vec<sp_model::MediaItem> = ["gone.png", "broken.png", "here.png"]
+            .iter()
+            .map(|name| sp_model::MediaItem::new((*name).into(), (*name).into()))
+            .collect();
+        for item in &items {
+            show.add_media(item.clone());
+        }
+        let mut state = HomeState::default();
+        state.media_unavailable.insert(items[0].id, crate::media::Unavailable::Missing);
+        state.media_unavailable.insert(items[1].id, crate::media::Unavailable::Unreadable);
+        let ctx = egui::Context::default();
+        let output = crate::i18n::with_language(crate::i18n::Language::English, || {
+            ctx.run_ui(input(None), |ui| {
+                home_ui(ui, &show, &mut state, &Theme::builtin(), &mut |_| None, Preview::default(), None);
+            })
+        });
+        fn walk(shape: &egui::Shape, texts: &mut Vec<(String, Color32, Rect)>) {
+            match shape {
+                egui::Shape::Text(text) => {
+                    let ink = text.galley.job.sections.first().map_or(text.fallback_color, |s| s.format.color);
+                    texts.push((text.galley.text().to_owned(), ink, text.visual_bounding_rect()));
+                }
+                egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| walk(shape, texts)),
+                _ => {}
+            }
+        }
+        let mut texts = Vec::new();
+        output.shapes.iter().for_each(|clipped| walk(&clipped.shape, &mut texts));
+        output.drop_without_applying_deltas();
+        let drawn = |words: &str| texts.iter().filter(|(text, _, _)| text == words).collect::<Vec<_>>();
+        assert_eq!(state.media_tiles.len(), 3, "three tiles");
+        for (words, tile) in [("Missing", state.media_tiles[0]), ("Can't be read", state.media_tiles[1])] {
+            let found = drawn(words);
+            assert_eq!(found.len(), 1, "{words} once: {found:?}");
+            let (_, ink, rect) = found[0];
+            assert_eq!(*ink, crate::studio::CARE, "{words} in the warning colour");
+            assert!(tile.contains_rect(*rect), "{words} on its tile");
+        }
+        let locate: Vec<Rect> = drawn("Locate\u{2026}").into_iter().map(|(_, _, rect)| *rect).collect();
+        assert_eq!(locate.len(), 2, "a Locate… key on each of the two");
+        assert!(locate.iter().all(|key| !state.media_tiles[2].intersects(*key)), "none on the tile that is fine");
+    }
+
     #[test]
     fn a_tiles_menu_goes_with_its_picture_and_closes_when_the_picture_leaves_the_bin() {
         // The same three pictures (the same items), in whatever order asked for.

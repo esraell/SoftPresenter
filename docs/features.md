@@ -685,7 +685,7 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   menu on its bar, and in the File menu.
 - **Media whose file isn't there.** An item the media bin had when SoftPresenter last closed
   whose file can't be read at the start is never taken out of the bin (nor out of its file, at
-  the next save): its tile shows, in place of its picture, **Missing** (the file isn't there:
+  the next save): its tile shows, in place of its picture and in amber, **Missing** (the file isn't there:
   on a drive not plugged in, a share not reachable, a cloud file not on the computer, a library
   carried to another computer) or **Can't be read** (there, but no picture or video any more, or
   a video while FFmpeg isn't on the computer), and a **Locate…** key, also first in its ⋯ menu,

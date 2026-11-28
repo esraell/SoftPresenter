@@ -6768,7 +6768,8 @@ pub fn media_strip(
                             let image = Rect::from_min_size(rect.min, image_size);
                             ui.painter().rect_filled(image, RADIUS, Color32::BLACK);
                             // One that can't be shown now (missing, or can't be read): what it is,
-                            // in place of its picture, and Locate… to find its file.
+                            // in place of its picture, in amber so a file gone before a service
+                            // stands out, and Locate… to find its file.
                             let unavailable = state.media_unavailable.get(&item.id).copied();
                             match (unavailable, thumb(ThumbOf::Media(index))) {
                                 (Some(why), _) => {
@@ -6777,7 +6778,7 @@ pub fn media_strip(
                                         Align2::CENTER_CENTER,
                                         why.word(),
                                         FontId::proportional(12.0),
-                                        TEXT_DIM,
+                                        CARE,
                                     );
                                     let key = Rect::from_center_size(
                                         pos2(image.center().x, image.max.y - 19.0),
