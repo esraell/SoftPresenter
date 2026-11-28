@@ -109,7 +109,8 @@ again, it listens here still. `sp remote listen network` goes back to every netw
   this SoftPresenter only. (A page opened at `localhost` all the same still passes the `Host`
   check, and the certificate still names it.)
 - **Changing it while Remote Control is on** starts the server again on the new address, as a
-  new port does: every page's connection closes (`sp` says how many), and a pairing open closes.
+  new port does: every connection closes, a page's or a paired program's (`sp` says how many),
+  and a pairing open closes.
 - A SoftPresenter from before this choice reads past it, and listens on every network; when it
   saves Remote Control's settings, the choice is gone.
 

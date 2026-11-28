@@ -3041,7 +3041,8 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   listens on (never `localhost`, which a browser may look up as `::1` first), and none for other
   devices, and `sp remote` says where it listens. `sp remote listen network` goes back to every
   network the computer is on, as it comes. Changing it while on starts it again on the new
-  address, which closes every page's connection (`sp` says how many) and a pairing open.
+  address, which closes every connection, a page's or a paired program's (`sp` says how many),
+  and a pairing open.
   Settings has no switch for it yet.
 - **Found on the network**: while Remote Control is on and listens on the network, it announces
   itself (Bonjour, `_softpresenter._tcp`) under the computer's own name, with its port and the

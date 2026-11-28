@@ -4312,7 +4312,7 @@ fn remote_listen_this_computer_is_kept_and_disconnects_the_pages() {
 
     // This computer only: started again there at once, the page's connection closed, and said.
     let here = copy.ok(&["remote", "listen", "this-computer"]);
-    assert_eq!(here.text.lines().next(), Some(format!("{THIS_COMPUTER} 1 page was disconnected.").as_str()));
+    assert_eq!(here.text.lines().next(), Some(format!("{THIS_COMPUTER} 1 connection was closed.").as_str()));
     assert!(here.text.contains(&format!("Remote Control is on: open https://127.0.0.1:{port}")), "{}", here.text);
     assert!(!here.text.contains("By address"), "{}", here.text);
     assert_eq!(here.data["listen"], "this-computer");

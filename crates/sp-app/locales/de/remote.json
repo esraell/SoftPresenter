@@ -87,7 +87,7 @@
   "remote.pair.switch_on": "Schalte zuerst die Fernsteuerung ein: sp remote on.",
   "remote.listen.this_computer": "Die Fernsteuerung ist nur auf diesem Computer erreichbar: Ein Programm hier kann sich verbinden, andere Geräte nicht.",
   "remote.listen.network": "Die Fernsteuerung ist in jedem Netzwerk erreichbar, mit dem dieser Computer verbunden ist.",
-  "remote.listen.disconnected": ["{n} Seite wurde getrennt.", "{n} Seiten wurden getrennt."],
+  "remote.listen.disconnected": ["{n} Verbindung wurde geschlossen.", "{n} Verbindungen wurden geschlossen."],
   "remote.device.listed": "Gerät {id}: {name}",
   "remote.device.runs_the_show": "(steuert den Gottesdienst)",
   "remote.device.may_edit": "(darf bearbeiten)",

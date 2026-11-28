@@ -87,7 +87,7 @@
   "remote.pair.switch_on": "Activa primero el control remoto: sp remote on.",
   "remote.listen.this_computer": "El control remoto escucha solo en este ordenador: un programa de aquí puede conectarse; otros dispositivos no.",
   "remote.listen.network": "El control remoto escucha en todas las redes a las que está conectado este ordenador.",
-  "remote.listen.disconnected": ["Se desconectó {n} página.", "Se desconectaron {n} páginas."],
+  "remote.listen.disconnected": ["Se cerró {n} conexión.", "Se cerraron {n} conexiones."],
   "remote.device.listed": "Dispositivo {id}: {name}",
   "remote.device.runs_the_show": "(lleva el culto)",
   "remote.device.may_edit": "(puede editar)",

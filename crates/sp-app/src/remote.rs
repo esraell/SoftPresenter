@@ -602,8 +602,8 @@ impl Remote {
 
     /// Where it listens, kept: on this computer only, for a remote that runs on it, or on every
     /// network the computer is on. With Remote Control on, it listens on the new address at
-    /// once, as for a new port: every page's connection closes, and a pairing open with it. How
-    /// many pages were connected.
+    /// once, as for a new port: every connection closes (a page's or a paired program's), and a
+    /// pairing open with it. How many connections were open.
     pub fn set_this_computer_only(&mut self, only: bool, bridge: impl FnOnce() -> Bridge) -> Result<usize, String> {
         let store = self.store.clone().ok_or(t("remote.no_folder", "There is no data folder."))?;
         {
@@ -630,7 +630,7 @@ impl Remote {
 
     /// `sp remote listen this-computer|network` (the words after `listen`): where it listens,
     /// kept ([`Remote::set_this_computer_only`]), and what to say of it: where it listens now,
-    /// and how many pages were disconnected as it started again there.
+    /// and how many connections (pages and paired programs) closed as it started again there.
     pub fn listen(&mut self, words: &[String], bridge: impl FnOnce() -> Bridge) -> Result<String, String> {
         let words: Vec<String> = words.iter().map(|word| word.to_lowercase()).collect();
         let only = match words.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
@@ -977,8 +977,8 @@ fn listening_line(this_computer_only: bool) -> &'static str {
     }
 }
 
-/// What `sp remote listen` says: where it listens now, and how many pages lost their connection
-/// as it started again there.
+/// What `sp remote listen` says: where it listens now, and how many connections closed as it
+/// started again there: pages and paired programs alike, each its own connection.
 fn listen_said(this_computer_only: bool, disconnected: usize) -> String {
     let said = listening_line(this_computer_only);
     if disconnected == 0 {
@@ -987,8 +987,8 @@ fn listen_said(this_computer_only: bool, disconnected: usize) -> String {
     let gone = tn(
         "remote.listen.disconnected",
         disconnected as u64,
-        "{n} page was disconnected.",
-        "{n} pages were disconnected.",
+        "{n} connection was closed.",
+        "{n} connections were closed.",
         &[],
     );
     format!("{said} {gone}")
@@ -2102,10 +2102,11 @@ mod tests {
         let english = |only, pages| with_language(Language::English, || listen_said(only, pages));
         assert_eq!(english(true, 0), THIS_COMPUTER);
         assert_eq!(english(false, 0), NETWORK);
-        // The pages connected lose their connection as it starts again on the new address.
-        assert_eq!(english(true, 1), format!("{THIS_COMPUTER} 1 page was disconnected."));
-        assert_eq!(english(false, 2), format!("{NETWORK} 2 pages were disconnected."));
-        for language in [Language::Spanish, Language::Russian, Language::Ukrainian] {
+        // Every connection closes as it starts again on the new address: a page's, and a paired
+        // program's too, so connections are counted, not pages.
+        assert_eq!(english(true, 1), format!("{THIS_COMPUTER} 1 connection was closed."));
+        assert_eq!(english(false, 2), format!("{NETWORK} 2 connections were closed."));
+        for language in [Language::Spanish, Language::Russian, Language::Ukrainian, Language::German] {
             for (only, pages) in [(true, 0), (false, 0), (true, 1), (false, 3), (true, 21)] {
                 let said = with_language(language, || listen_said(only, pages));
                 assert_ne!(said, english(only, pages), "{language:?} has its own words");
