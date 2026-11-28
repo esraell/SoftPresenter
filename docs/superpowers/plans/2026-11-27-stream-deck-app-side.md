@@ -120,6 +120,11 @@
   - `pub enum PairTry { Right(Role), Wrong { closed: bool }, RunOut }`.
   - `Store::remember_paired(&mut self, name: &str, role: Role, ip: IpAddr) -> Result<(String, String), String>` returns (token, id). It applies `forget_unused` and `MOST_DEVICES` exactly as `remember` does. It needs no password check, because the code was the proof.
   - `pub fn program_name(asked: &str) -> String`.
+  - **Ruling, 2026-11-28 (Task 2's review):**
+    - **Paired devices are kept in their own list,** `Saved.paired: Vec<Device>`, with `#[serde(default)]`. `Saved.devices` holds only password sign-ins, which are always Control.
+    - **Why:** an older build ignores and drops `paired`, so it refuses a paired device instead of letting it in as Control.
+    - **Both lists** are searched by `device_of`, cleared by `forget`, `forget_all` and `set_password`, and pruned by `forget_unused`, and they count together toward `MOST_DEVICES`.
+    - **`program_name`** also turns these invisible format characters into spaces: U+00AD, U+061C, U+180E, U+200B–U+200F, U+2060–U+2064, U+206A–U+206F, U+FEFF, U+FFF9–U+FFFB, U+E0001 and U+E0020–U+E007F.
 
 - [ ] **Step 1: Write the failing tests:**
   - **`a_pairing_code_is_six_digits_and_works_once_within_two_minutes`:**
