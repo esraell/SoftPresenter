@@ -1699,10 +1699,10 @@ function renderShowCentre() {
     <div class="seg">${[['grid', I.grid, 'Grid'], ['easy', I.easy, 'Words only'], ['table', I.table, 'Table']].map(([k, ic, t]) => html`<button class="${st.view === k ? 'on' : ''}" data-a="view:${k}" title="${t}">${ic}</button>`)}</div>
     <input type="range" min="130" max="340" value="${st.size}" data-i="size" aria-label="Slide size">`);
   const list = (mv ? mv.items.map(mediaById).filter(Boolean) : DOC.media).filter(m => !m.deck), mt = DOC.mediaTransition;
-  put('media', html`<div class="media-h"><span class="cap">Media</span><kbd class="kh">${keyText('⇧⌘M')} then 1–9</kbd><button class="pill" data-a="menu:mediaSrc">${keepWidthOf(mv ? mv.name : 'All Media', ['All Media', ...DOC.mediaPlaylists.map(p => p.name)], 'capped')} ▾</button>
+  put('media', html`${mediaRowsOn() && !state.mediaHidden ? html`<div class="media-grip" data-grip="media" title="Drag to give the media more rows, or fewer" aria-label="Drag to give the media more rows, or fewer"></div>` : ''}<div class="media-h"><span class="cap">Media</span><kbd class="kh">${keyText('⇧⌘M')} then 1–9</kbd><button class="pill" data-a="menu:mediaSrc">${keepWidthOf(mv ? mv.name : 'All Media', ['All Media', ...DOC.mediaPlaylists.map(p => p.name)], 'capped')} ▾</button>
       ${mv ? html`<button class="btn sm" data-a="playMp:${mv.id}">${I.play} Play this playlist</button>${mv.follow ? html`<span class="pill">Follows ${mv.follow}</span>` : ''}` : ''}
       <span class="sp"></span><button class="pill" data-a="menu:mediaTr">${keepWidthOf(mt.kind === 'Cut' ? 'Cut' : `${mt.kind} ${mt.time}s`, M.mediaTr().map(x => x.t))} ▾</button><button class="iconbtn" data-a="addMedia" title="Add pictures or videos">${I.plus}</button><button class="iconbtn sh-mhide ${state.mediaHidden ? 'up' : ''}" data-a="mediaHide" title="${state.mediaHidden ? 'Show the media strip' : 'Hide the media strip'}" aria-label="${state.mediaHidden ? 'Show the media strip' : 'Hide the media strip'}">${I.chev}</button></div>
-    <div class="bin" ${{ hidden: !!state.mediaHidden }}>${brokenFile('bin') ? brokenCard('The media bin couldn’t be read', 'Its file', 'Until SoftPresenter starts again, pictures and videos can’t be added to it, removed or changed.') : list.length ? list.map(m => html`<button class="clip ${state.mediaOn === m.id ? 'on' : ''} ${state.mediaPick.includes(m.id) ? 'pickd' : ''}" data-a="media:${m.id}" data-m="media:${m.id}" draggable="true" data-drag="media:${m.id}">
+    <div class="bin ${mediaRowsOn() ? 'rows' : ''}" ${{ hidden: !!state.mediaHidden, style: mediaRowsOn() ? `--rows:${mediaRows()}` : null }}>${brokenFile('bin') ? brokenCard('The media bin couldn’t be read', 'Its file', 'Until SoftPresenter starts again, pictures and videos can’t be added to it, removed or changed.') : list.length ? list.map(m => html`<button class="clip ${state.mediaOn === m.id ? 'on' : ''} ${state.mediaPick.includes(m.id) ? 'pickd' : ''}" data-a="media:${m.id}" data-m="media:${m.id}" draggable="true" data-drag="media:${m.id}">
       <div class="pic" style="background:${m.bg}">${m.poster ? html`<img class="sl-img" src="${m.poster}" alt="" draggable="false">` : ''}${m.video ? html`<span class="vlen">${lenText(m.length || 0)}</span>` : ''}${(m.starts || []).length + (m.ends || []).length ? html`<span class="sh-clipacts" aria-label="Does things when it starts or ends">${(m.starts || []).length + (m.ends || []).length}</span>` : ''}<span class="sh-clipmore" data-a="menu:media,${m.id}" title="More">${I.more}</span></div><div class="nm" title="${m.name}">${mediaLabel(m)}</div></button>`) : html`<button class="sh-binempty" data-a="addMedia">${I.plus} ${mv ? 'This media playlist is empty. Add pictures or videos' : 'Add pictures or videos to show behind the words'}</button>${!mv && samplesMissing().length ? html`<button class="sh-binempty sh-binsample" data-a="sampleBackgrounds">Or use the sample backgrounds</button>` : ''}`}</div>`);
 }
 A.trans = ([kind]) => mutate(() => { DOC.settings.transition = { kind, time: kind === 'Cut' ? 0 : .5, dir: 'Left' }; });
@@ -1721,6 +1721,17 @@ A.playMp = ([id]) => playMediaPlaylist(id);
 A.addMedia = () => pickFiles('image/*,video/*', addMediaFiles);
 // The media strip folds away to its heading and back (it was View › Media Bin in the Mac menu); ⇧⌘M opens it again to number what is in it
 A.mediaHide = () => { state.mediaHidden = !state.mediaHidden; render(); };
+// Media in rows (the owner, 28 November: "it should stack in rows instead of being one big row, one big row isnt rly optimal to
+// find things quickly"). Tiles keep their size and wrap; the section shows a row and a half unless changed (his: "so the media bar
+// dosent take up all the space for slides"), up to three and a half, and scrolls up and down for the rest. Its top edge drags to give it more rows or fewer, a row at a time; remembered on this
+// computer. ?mediarow=1 shows the one long row as it was.
+const MEDIA_ROW_H = 104;      // a tile (72) with its name, and the gap under it; the section shows its rows and half of the next (the owner: "1 and a half")
+const mediaRowsOn = () => state.mediaRowsOff !== true;
+const mediaRows = () => Math.max(1, Math.min(3, DOC.settings.mediaRows || 1));      // one row and a half unless changed; up to three and a half
+document.addEventListener('pointerdown', e => { const g = e.target.closest && e.target.closest('[data-grip="media"]'); if (!g) return; e.preventDefault(); const y0 = e.clientY, r0 = mediaRows(); g.setPointerCapture(e.pointerId); g.classList.add('on');
+  const move = ev => { const r = Math.max(1, Math.min(3, r0 + Math.round((y0 - ev.clientY) / MEDIA_ROW_H))); if (r !== mediaRows()) { DOC.settings.mediaRows = r; const b = document.querySelector('.bin.rows'); if (b) b.style.setProperty('--rows', r); } };
+  const up = () => { g.removeEventListener('pointermove', move); g.removeEventListener('pointerup', up); g.removeEventListener('pointercancel', up); g.classList.remove('on'); render(); };
+  g.addEventListener('pointermove', move); g.addEventListener('pointerup', up); g.addEventListener('pointercancel', up); });
 // The sample backgrounds that come with the app (CC0, drawn for it; design-requests/backgrounds): added to the media bin as any
 // picture is, and gathered in their own media playlist so they are easy to find and to remove together. One already in the
 // bin is not added twice; once all are in, the media playlist itself is how to reach them.
@@ -1754,7 +1765,7 @@ M.media = ([id]) => { const m = mediaById(id), d = decks().find(x => x.key === s
   d && { t: `Add to “${d.song.title}” as a Slide`, f: () => mutate(() => { d.song.slides.push(slide('', '', '', { media: id, label: m.name, objects: [] })); }) },
   { t: 'Media Playlists', sub: DOC.mediaPlaylists.map(p => ({ t: p.name, on: p.items.includes(id), f: () => mutate(() => { p.items.includes(id) ? p.items.splice(p.items.indexOf(id), 1) : p.items.push(id); }) })) },
   // by keyboard or menu, the same move as a drag: one place at a time, greyed at either end
-  ...(L => { const i = L.indexOf(id); return [{ sep: true }, { t: 'Move Left', dim: i <= 0, f: () => mutate(() => mediaMove(id, L[i - 1], false)) }, { t: 'Move Right', dim: i < 0 || i >= L.length - 1, f: () => mutate(() => mediaMove(id, L[i + 1], true)) }]; })(mediaShown()),
+  ...(L => { const i = L.indexOf(id); return [{ sep: true }, { t: mediaRowsOn() ? 'Move Earlier' : 'Move Left', dim: i <= 0, f: () => mutate(() => mediaMove(id, L[i - 1], false)) }, { t: mediaRowsOn() ? 'Move Later' : 'Move Right', dim: i < 0 || i >= L.length - 1, f: () => mutate(() => mediaMove(id, L[i + 1], true)) }]; })(mediaShown()),
   { sep: true }, state.mediaView ? (() => { const mp = byId(DOC.mediaPlaylists, state.mediaView), all = state.mediaPick.includes(id) ? state.mediaPick : [id]; return mp.follow ? { t: `Remove from “${mp.name}”`, dim: true, f: () => refuse('It follows a folder: what is in the folder is in it, by name') } : { t: all.length > 1 ? `Remove ${all.length} Items from “${mp.name}”` : `Remove from “${mp.name}”`, f: () => mutate(() => { mp.items = mp.items.filter(x => !all.includes(x)); state.mediaPick = []; }) }; })() : { t: 'Delete…', f: () => confirmDo(`Delete “${m.name}” from the media bin?`, 'The file stays where it is on the computer. This can’t be undone.', 'Delete', () => mutate(() => { DOC.media.splice(DOC.media.indexOf(m), 1); DOC.mediaPlaylists.forEach(p => { p.items = p.items.filter(x => x !== id); }); if (state.mediaOn === id) state.mediaOn = null; })) }]; };
 // When it starts / When it ends (automation slice 1, 26 November): a picture's or video's own lists of steps, run wherever it
 // plays (Media or Announcements layer) as the operator puts it live; "ends" is any way it leaves the screen. One sheet, opened
@@ -2757,9 +2768,9 @@ function renderEditCentre() {
   }
   const z = state.zoom, width = z === 'Fit' ? 'min(100%, calc((100vh - 342px) * 16 / 9))' : (1920 * +z / 100) + 'px';
   put('slides', html`${bar(html`${t.type === 'slide' ? html`<button class="btn" data-a="edWords" title="The song's words as text">Words</button>` : ''}<button class="iconbtn ui-ur" data-a="undo" aria-label="Undo" title="Undo (${keyText('⌘Z')})">${I.undo}</button><button class="iconbtn ui-ur" data-a="redo" aria-label="Redo" title="Redo (${keyText('⇧⌘Z')})">${I.redo}</button><i class="rule"></i>
-      <select class="sel" data-c="edZoom" aria-label="Zoom">${options(['Fit', '25', '50', '75', '100', '150', '200'].map(x => [x, x === 'Fit' ? 'Fit' : x + '%']), z)}</select><button class="btn ${state.gridOn ? 'onkey' : ''}" data-a="edGrid" title="A grid that boxes snap to">Grid</button>
+      <select class="sel" data-c="edZoom" aria-label="Zoom">${options(['Fit', '25', '50', '75', '100', '150', '200'].map(x => [x, x === 'Fit' ? 'Fit' : x + '%']), z)}</select><button class="btn ${state.gridOn ? 'onkey' : ''}" data-a="edGrid" title="A grid that boxes snap to">Grid</button><button class="btn sq ed-bd" data-a="menu:edBackdrop" aria-label="Backdrop" title="Backdrop: what shows behind the slide while you edit. It never goes on the screens."><i class="bd-sw bd-${edBackdrop()}" ${{ style: edBackdrop() === 'media' ? 'background:' + edBackdropMedia() : null }}></i></button>
       ${t.type === 'slide' ? html`<i class="rule"></i><button class="btn ${state.liveEdit ? 'onkey' : ''}" data-a="edLive" title="Send changes to the screens as they are made">Live edit</button>` : ''}`)}
-    <div class="ed-stage ${z === 'Fit' ? '' : 'zoomed'}"><div class="ed-frame" style="width:${width}">${edAddRow()}<div class="thumb canvas" id="canvas">${slideHTML(t.holder, t.ctx, true)}
+    <div class="ed-stage ${z === 'Fit' ? '' : 'zoomed'}"><div class="ed-frame" style="width:${width}">${edAddRow()}<div class="thumb canvas bd-${edBackdrop()}" id="canvas" ${{ style: edBackdrop() === 'media' ? '--bd-media:' + edBackdropMedia() : null }}>${slideHTML(t.holder, t.ctx, true)}
       ${state.gridOn ? html`<i class="ed-grid"></i>` : ''}<i class="ed-safe"></i>${edRulers(t)}<i class="guide v"></i><i class="guide h"></i></div></div></div>
     <div class="ed-hint sub"><b class="ed-keys">Here the keyboard edits. Space and the arrows don’t run the show; click a slide or Clear All for that.</b>Click to pick · Shift-click picks more · drag to move · handles resize · click a picked text box again to type</div>
     ${stale ? html`<div class="stale"><span>The screen still shows the old version</span><button class="btn primary" data-a="edPush">Update screen</button></div>` : ''}`);
@@ -2773,6 +2784,13 @@ function edRulers(t) {
 }
 C.edZoom = v => { state.zoom = v; render(); };
 A.edGrid = () => { state.gridOn = !state.gridOn; render(); };
+// The editor's backdrop (the owner, 28 November: on the black slide "you cant really see" a shadow being tried; "what do you think
+// the bg should be? … or should it be checkered?"). A view of the editor only: what stands in for the slide's own background
+// while editing. It never changes the slide, the theme or the screens, and is remembered on this computer.
+const ED_BACKDROPS = [['check', 'Checkered'], ['slide', 'As on Screen'], ['light', 'Light'], ['media', 'The Media on Screen']];
+const edBackdropMedia = () => { const m = state.mediaOn ? mediaById(state.mediaOn) : null; return m ? m.bg : null; };
+const edBackdrop = () => { const b = DOC.settings.edBackdrop || 'check'; return b === 'media' && !edBackdropMedia() ? 'check' : b; };      // checkered unless chosen otherwise (the owner: "checkered should be defualt")
+M.edBackdrop = () => ED_BACKDROPS.map(([k, t]) => ({ t, on: edBackdrop() === k, dim: k === 'media' && !edBackdropMedia(), f: () => { if (k === 'media' && !edBackdropMedia()) return refuse('No media is on screen'); DOC.settings.edBackdrop = k; render(); } }));
 A.edWords = () => { state.reflow = true; state.sels = []; render(); };
 A.edLive = () => { state.liveEdit = !state.liveEdit; if (state.liveEdit && edIsLive(edTarget())) putUp(); render(); };
 A.edPush = () => { putUp(); render(); };
@@ -3019,6 +3037,28 @@ function renderInspector() {
       row('Goes off', sel('build.out', ['None', 'Dissolve', 'Fly Out', 'Zoom'], b.out)),
       o.kind === 'text' ? row('Text', html`<button class="btn ${b.byPara ? 'onkey' : ''}" data-a="edToggle:build.byPara">By paragraph</button>`) : '',
       html`<div class="hint">Next sets a slide’s click builds going in order before it moves on; Previous takes them back. They play in the preview on the right when the slide goes up.</div>`];
+    // The Animation tab, redrawn to the Text tab's pattern (28 November; ?animold=1 shows the rows above). The app's tab kept
+    // every row in place and greyed more than half of them for a box with no builds. Here a box has two rows, how it comes on
+    // and how it goes off, each with one line saying what will happen; the rest opens from ⋯ as a small panel over the rows.
+    if (state.animNew !== false) { const open = n => state.ipop === n, isText = o.kind === 'text', B = { secs: 0.5, outSecs: 0.5, outDelay: 0, to: 'Left', ...b }, inOn = B.in !== 'None', outOn = B.out !== 'None';
+      const more = (n, title, on) => html`<button class="btn sq imore ${open(n) ? 'onkey' : ''}" data-a="ipop:${n}" aria-expanded="${open(n)}" ${{ disabled: !on, title: on ? title : 'Choose an effect first' }}>⋯</button>`;
+      const pop = (n, title, rows) => open(n) ? html`<div class="ipop" role="group" aria-label="${title}"><div class="ipop-h"><span class="cap">${title}</span><button class="iconbtn" data-a="ipop:${n}" aria-label="Close">${I.x}</button></div>${rows}</div>` : '';
+      const prow = (label, ctl) => html`<div class="irow"><span class="cap">${label}</span><div class="ctl">${ctl}</div></div>`;
+      const rowp = (label, ctl, p) => html`<div class="irow ${p ? 'haspop' : ''}"><span class="cap">${label}</span><div class="ctl">${ctl}</div>${p || ''}</div>`;
+      const says = t => html`<div class="irow isay"><span class="cap"></span><div class="ctl sub">${t}</div></div>`, secs = n => `${n} second${+n === 1 ? '' : 's'}`;
+      const inSays = !inOn ? 'Shows with the slide, at once.' : `${B.when === 'With the slide' ? 'With the slide' : 'On a click of Next'}${isText && B.byPara ? ', a paragraph at a time' : ''}, over ${secs(B.secs)}${+B.delay ? `, after ${secs(B.delay)}` : ''}.`;
+      const outSays = !outOn ? 'Stays until the slide changes.' : `When Next is clicked, over ${secs(B.outSecs)}${+B.outDelay ? `, after ${secs(B.outDelay)}` : ''}.`;
+      const eff = edEff(t), nameOf = x => (x.kind === 'text' ? String(x.text || '').split('\n')[0] : x.name) || x.name || 'A box', built = x => ({ in: 'None', when: 'With the slide', out: 'None', ...(x.build || {}) });
+      const order = [...eff.filter(x => built(x).in !== 'None' && built(x).when !== 'With the slide').map(x => `${nameOf(x)}: ${built(x).in}`), ...eff.filter(x => built(x).out !== 'None').map(x => `${nameOf(x)}: ${built(x).out}`)];
+      body = [rowp('Comes on', [sel('build.in', ['None', 'Dissolve', 'Fly In', 'Zoom'], B.in), more('animin', 'Comes on: when, how long, and from where', inOn)],
+          pop('animin', 'Comes on', [B.in === 'Fly In' ? prow('From', sel('build.from', ['Left', 'Right', 'Top', 'Bottom'], B.from)) : '', prow('Starts', sel('build.when', ['With the slide', 'On a click of Next'], B.when)),
+            prow('Lasts', [num('build.secs', B.secs, { min: '0', max: '10', step: '0.1' }), html`<span class="sub">seconds</span>`]), prow('Delay', [num('build.delay', B.delay, { min: '0', max: '30', step: '0.5' }), html`<span class="sub">seconds</span>`]),
+            isText ? prow('Text', [html`<button class="btn ${B.byPara ? 'onkey' : ''}" data-a="edToggle:build.byPara">By paragraph</button>`]) : '',
+            isText && B.byPara ? html`<p class="ipop-say sub">${B.when === 'With the slide' ? 'Each paragraph follows the last after its time in seconds.' : 'Each click shows the next paragraph.'}</p>` : ''])), says(inSays),
+        rowp('Goes off', [sel('build.out', ['None', 'Dissolve', 'Fly Out', 'Zoom'], B.out), more('animout', 'Goes off: how long, and to where', outOn)],
+          pop('animout', 'Goes off', [B.out === 'Fly Out' ? prow('To', sel('build.to', ['Left', 'Right', 'Top', 'Bottom'], B.to)) : '', prow('Lasts', [num('build.outSecs', B.outSecs, { min: '0', max: '10', step: '0.1' }), html`<span class="sub">seconds</span>`]),
+            prow('Delay', [num('build.outDelay', B.outDelay, { min: '0', max: '30', step: '0.5' }), html`<span class="sub">seconds</span>`]), html`<p class="ipop-say sub">It leaves when Next is clicked.</p>`])), says(outSays),
+        html`<div class="iorder"><span class="cap">Click order</span>${order.length ? html`<ol>${order.map(x => html`<li>${x}</li>`)}</ol>` : html`<p class="sub">No builds wait for a click. Next goes straight to the next slide.</p>`}</div>`]; }
   }
   // Slide notes live in one place, the foot of this column, whatever is picked (the owner, 27 November: 4A)
   put('tabbody', html`<div class="insp">${body}</div>${t.type === 'slide' ? html`<div class="insp-foot"><button class="btn quiet" data-a="edNotes" title="For the operator and the stage screen">Slide Notes</button></div>` : ''}`);
@@ -3249,7 +3289,7 @@ function renderSettingsLeft() {
   put('left', html`<div class="sect"><div class="sect-h"><span class="cap">Settings</span></div>
     ${GROUPS.map(([g, xs]) => html`<div class="st-navg"><span class="cap">${g}</span>${xs.map(x => { const sa = secState(x);
       return html`<button class="rowbtn ${x === state.section ? 'on' : ''}" data-a="section:${x}"><span class="st-ni" aria-hidden="true">${ST_ICON[x] || ''}</span><span class="t">${x}</span>${sa ? html`${sa[1] ? html`<i class="led lit"></i>` : ''}<span class="st-rd mono">${sa[0]}</span>` : ''}</button>`; })}</div>`)}
-    <button class="btn sh-add" data-a="setup" style="margin-top:14px">Set up SoftPresenter…</button></div>`);
+    <button class="btn sh-add" data-a="report" style="margin-top:14px">Report or Request…</button></div>`);
 }
 A.section = ([s]) => { state.section = SEC_WAS[s] || s; state.integ = null; render(); };
 // why: a reason the row does nothing now; the row is greyed and the reason takes the note's place
@@ -3442,7 +3482,7 @@ function renderSettings() {
       ${stLine('Carry on to the next item', onoff(st.continuous, 'continuous'), 'Next at the end of a song opens the one after it')}`, html`<span class="sub">A song or a slide can have its own</span>`),
     card('In your window', 'How your windows are laid out for you. The room never sees this', html`
       ${stLine('Slides are shown as', seg([['grid', 'Grid'], ['easy', 'Words only'], ['table', 'Table']], st.view, 'view'))}
-      ${stLine('Interface size', seg([['auto', 'Automatic'], ['100', '100%'], ['125', '125%'], ['150', '150%'], ['175', '175%']], st.uiSize || 'auto', 'uiSize'), uiSizeLine(st.uiSize || 'auto'))}`)]; }
+      ${stLine('Interface size', seg([['auto', 'Automatic'], ['80', '80%'], ['90', '90%'], ['100', '100%'], ['125', '125%'], ['150', '150%'], ['175', '175%']], st.uiSize || 'auto', 'uiSize'), uiSizeLine(st.uiSize || 'auto'))}`)]; }
   if (sec === 'Language') { const cur = st.uiLang || 'auto', auto = UI_LANG_OWN[(navigator.language || 'en').slice(0, 2)] || 'English';
     // The app's own words (designed 23 November). Each language is named in itself; the remote page follows this choice.
     body = card('Language', 'The words of SoftPresenter itself: buttons, menus and messages. Changes at once', html`
@@ -3569,7 +3609,8 @@ function renderSettings() {
     // Help, problems and licences in a card of their own (26 November), so everything about updating fits above them at 1100 × 700
     card('Help and licences', 'The guide, reporting a problem, the licences', html`
       ${stLine('Help', html`<button class="btn" data-a="say:The guide opens in the browser">Open the guide</button>`, 'How to set up the screens, run a service and more, on the web')}
-      ${stLine('Something wrong?', html`<button class="btn" data-a="say:A new issue opens on GitHub, with the version filled in">Report an issue…</button>`, 'Opens a new issue on GitHub, with the version filled in')}
+      ${stLine('Something wrong, or an idea?', html`<button class="btn" data-a="report">Report or Request…</button>`, 'Tell us what isn’t working or what you’d like, with this computer’s details if you choose')}
+      ${stLine('First-time setup', html`<button class="btn" data-a="setup">Set up SoftPresenter…</button>`, 'Go through the setup again; your answers are filled in. Also in the Help menu')}
       ${stLine('Licences', html`<button class="btn" data-a="say:The licences open">Licences…</button>`, 'SoftPresenter’s and those of the parts it carries')}`),
     (r => card('Anonymous reports', 'How the app runs, never what you show', html`
       ${stLine('Send anonymous reports', onoff(r.on, 'reportsOn'), `SoftPresenter ${r.on ? 'sends' : 'can send'} anonymous reports of how it runs and what goes wrong: the kind of computer, speeds, crashes. Never your songs, Bible text, file names or anything about you.`)}
@@ -3843,24 +3884,42 @@ A.deckEdit = () => { const p = deckP(); if (p.phase !== 'code') return; p.edit =
 // contact them if so"). What is typed stays until it is sent, however the window is left. No contact details: asked who would write back, he said
 // "nobody writes back, it just shows in an update", so none are collected.
 const ASK_WHY = { network: 'there is no internet connection', server: 'the server didn’t answer' }; let askT = 0;
-const askSt = () => state.integAsk || (state.integAsk = { phase: 'form', app: '', what: '', how: '', why: null });
+// Report a Problem or Ask for Something (the owner, 28 November: "for non technical people i think in the app settings, we should
+// remove or hide the 'setup softpresenter' and instead put a 'report/request feature' button … a popup will show and they can
+// fill it out to what they need, also with that it will grab log of their machine and whatnot so we know to what system they
+// mean"). It grows from Request an Integration: one window, three kinds, the same three fields under each kind's own words, so
+// choosing a kind moves nothing. Nobody writes back; no name, no email.
+const ASK_KINDS = { problem: { t: 'Something Isn’t Working', a: 'What isn’t working, in a few words', b: 'What happens, and what should happen instead?', c: 'What were you doing just before?', ph: 'For example: the video froze on the second song' },
+  idea: { t: 'An Idea', a: 'The idea, in a few words', b: 'What should SoftPresenter do?', c: 'How would your church use it?', ph: 'For example: a countdown that starts by itself at 9:55' },
+  connect: { t: 'Connect an App or Device', a: 'App, service or device', b: 'What should it do in SoftPresenter?', c: 'How does your church use it?', ph: 'For example: bring this week’s set list in as a playlist' } };
+const askSt = () => state.integAsk || (state.integAsk = { phase: 'form', kind: 'problem', app: '', what: '', how: '', incl: true, see: false, why: null });
 const askRead = () => { const a = askSt(); for (const k of ['app', 'what', 'how']) { const el = $('ask-' + k); if (el) a[k] = el.value; } return a; };
-function askSheet() { const a = askSt(), ph = a.phase, busy = ph === 'sending', os = APPLE ? 'macOS' : WINDOWS ? 'Windows' : 'Linux', off = { disabled: busy };
-  const form = html`<label class="ra-f"><span>App, service or device</span><input class="field" id="ask-app" value="${a.app}" placeholder="Its name" maxlength="80" ${off}></label>
-      <label class="ra-f"><span>What should it do in SoftPresenter?</span><textarea class="field ra-t" id="ask-what" rows="3" placeholder="For example: bring this week’s set list in as a playlist" maxlength="600" ${off}>${a.what}</textarea></label>
-      <label class="ra-f"><span>How does your church use it? <i>Optional</i></span><textarea class="field ra-t" id="ask-how" rows="2" maxlength="600" ${off}>${a.how}</textarea></label>
-      <p class="ra-note">Only this is sent: what you typed, SoftPresenter ${APP_VERSION} and ${os}. No name, no email, no logs, no songs. Nobody writes back: if it’s built, What’s new says so.</p>
+function askSheet() { const a = askSt(), ph = a.phase, busy = ph === 'sending', os = APPLE ? 'macOS' : WINDOWS ? 'Windows' : 'Linux', off = { disabled: busy }, K = ASK_KINDS[a.kind] || ASK_KINDS.problem;
+  const kinds = html`<div class="seg ra-kinds" role="radiogroup" aria-label="What it is">${Object.entries(ASK_KINDS).map(([k, v]) => html`<button class="${a.kind === k ? 'on' : ''}" role="radio" aria-checked="${a.kind === k ? 'true' : 'false'}" data-a="askKind:${k}" ${off}>${v.t}</button>`)}</div>`;
+  const fields = html`<label class="ra-f"><span>${K.a}</span><input class="field" id="ask-app" value="${a.app}" maxlength="80" ${off}></label>
+      <label class="ra-f"><span>${K.b}</span><textarea class="field ra-t" id="ask-what" rows="3" placeholder="${K.ph}" maxlength="600" ${off}>${a.what}</textarea></label>
+      <label class="ra-f"><span>${K.c} <i>Optional</i></span><textarea class="field ra-t" id="ask-how" rows="2" maxlength="600" ${off}>${a.how}</textarea></label>`;
+  // what goes with it, shown whole in the fields' place (the same height), so the window keeps its size
+  const sent = html`<p class="ra-note">This is all that goes with what you typed. It is cleaned as the anonymous reports are: no song words, no Bible text, no file names.</p><pre class="mono ra-sent" tabindex="0">${`Version: ${APP_VERSION} (a1b2c3d, development)\nSystem: ${os} 15.1, arm64\nProcessor: Apple M2, 8 cores\nMemory: 16 GB\nGraphics: Apple M2, Metal\nDisplays: 1920 × 1080 at 2×, 60 Hz (main); 1920 × 1080 at 1×, 60 Hz\nScreens: 2, 2 on (a display; NDI)\nNDI: yes · DeckLink: no · FFmpeg: yes\nLanguage: English\nRunning for: 2 h 14 min\n\nThe log’s last lines that pass the cleaning (19):\nshow  slide 3 went on screen\nvideo  opened in 0.4 s\nvideo  dropped 3 frames\nshow  cleared all\n…`}</pre>`;
+  const form = html`${kinds}${a.see ? sent : fields}
+      <div class="ra-incl"><label class="ra-tick"><input type="checkbox" id="ask-incl" data-c="askIncl" ${{ checked: a.incl, disabled: busy }}><span>Include this computer’s details and its recent log</span></label><button class="btn sm" data-a="askSee" ${{ disabled: busy || !a.incl }}>${keepWidth(a.see ? 1 : 0, ['See What’s Sent', 'Back to the Form'])}</button></div>
+      <p class="ra-note">${a.incl ? 'They tell us which system you mean.' : `Only what you typed is sent, with SoftPresenter ${APP_VERSION} and ${os}.`} No name, no email. Nobody writes back: fixes and new things show in What’s new.</p>
       <p class="ra-say ${ph === 'failed' ? 'care' : ''}" aria-live="polite">${busy ? 'Sending…' : ph === 'failed' ? `It couldn’t be sent: ${ASK_WHY[a.why] || ASK_WHY.network}. What you typed is kept.` : ''}</p>`;
-  const body = ph === 'sent' ? html`<div class="ni-done"><span class="ni-tick" aria-hidden="true">${I.check}</span><p class="ni-lead">Sent. Thank you.</p><p class="ni-sub">We read every request. If it’s built, What’s new will say so.</p></div>
-      <ul class="ni-next"><li><b>What happens next</b><span>Requests are weighed together: the more churches ask for one, the sooner it comes.</span></li></ul>` : form;
+  const body = ph === 'sent' ? html`<div class="ni-done"><span class="ni-tick" aria-hidden="true">${I.check}</span><p class="ni-lead">Sent. Thank you.</p><p class="ni-sub">We read every one. ${a.kind === 'problem' ? 'When it’s fixed, What’s new will say so.' : 'If it’s built, What’s new will say so.'}</p></div>
+      <ul class="ni-next"><li><b>What happens next</b><span>${a.kind === 'problem' ? 'Problems that stop a service come first.' : 'Requests are weighed together: the more churches ask for one, the sooner it comes.'}</span></li></ul>` : form;
   const send = { t: ph === 'failed' ? 'Try Again' : 'Send', primary: true, keep: true, f: () => { askGo(); return false; } };
   const buttons = ph === 'sent' ? [{ t: 'Done', primary: true }] : busy ? [] : [{ t: 'Open an Issue on GitHub ↗', f: () => { askRead(); toast('GitHub opens in your browser, with a new issue'); return false; }, keep: true }, { t: 'Cancel', f: () => { askRead(); } }, send];
-  openSheet({ key: 'integAsk', title: 'Request an Integration', cls: 'ni ra', body: html`<div class="ra-body" data-ra="${ph}">${body}</div>`, buttons, shut: () => { clearTimeout(askT); const x = state.integAsk; if (x && (x.phase === 'sent')) state.integAsk = null; else if (x) { askRead(); if (x.phase === 'sending') x.phase = 'form'; } } }); }
-const askGo = () => { const a = askRead(); if (!a.app.trim() || !a.what.trim()) return refuse('Say which app or device, and what it should do');
+  openSheet({ key: 'integAsk', title: 'Report a Problem or Ask for Something', cls: 'ni ra', body: html`<div class="ra-body" data-ra="${ph}" data-kind="${a.kind}">${body}</div>`, buttons, shut: () => { clearTimeout(askT); const x = state.integAsk; if (x && (x.phase === 'sent')) state.integAsk = null; else if (x) { askRead(); x.see = false; if (x.phase === 'sending') x.phase = 'form'; } } }); }
+const askGo = () => { const a = askRead(); if (a.see) { a.see = false; askSheet(); } if (!a.app.trim() || !a.what.trim()) return refuse(a.kind === 'connect' ? 'Say which app or device, and what it should do' : 'Say what it is in a few words, and a little more below');
   a.phase = 'sending'; askSheet(); clearTimeout(askT); askT = setTimeout(() => { if (!state.integAsk || a.phase !== 'sending') return;
     if (state.integAskFail) { a.phase = 'failed'; a.why = state.integAskFail; state.integAskFail = null; } else a.phase = 'sent';
     if (state.sheet && state.sheet.key === 'integAsk') askSheet(); }, 1100); };
-A.integAsk = () => { const a = askSt(); if (a.phase === 'sent') state.integAsk = null; askSheet(); };
+A.askKind = ([k]) => { const a = askRead(); if (a.phase !== 'form' && a.phase !== 'failed') return; a.kind = k; askSheet(); };
+A.askSee = () => { const a = askRead(); a.see = !a.see; askSheet(); };
+C.askIncl = v => { const a = askRead(); a.incl = !!($('ask-incl') || {}).checked; if (!a.incl) a.see = false; askSheet(); };
+// the Integrations card opens it at Connect an App or Device; Settings' key opens it at Something Isn't Working
+A.integAsk = () => { const a = askSt(); if (a.phase === 'sent') state.integAsk = null; askSt().kind = 'connect'; askSheet(); };
+A.report = () => { const a = askSt(); if (a.phase === 'sent') state.integAsk = null; if (!askSt().app && !askSt().what) askSt().kind = 'problem'; askSheet(); };
 function integPage(it, card) {
   if (it.id === 'deck') { const r = rmSet(), on = !!DOC.settings.remote, devs = deckDevs();
     return [integLead('Run the show from the buttons your volunteers already use. The buttons are set up in Companion or the Stream Deck app; here you only pair them.'),
@@ -4275,12 +4334,19 @@ const keyLayoutName = () => keyStyle() === 'softprojector' ? 'SoftProjector' : '
 const keyAddedNote = k => { if (!/^[a-z0-9]$/.test(k)) return 'Added'; const g = DOC.groups.find(x => x.key === k.toUpperCase());
   return g ? `Added · no longer jumps to ${g.name}` : 'Added · in Bible it still types'; };
 // What each style is, in a line that has its place whichever is chosen
+// How a slide goes on screen by the mouse (the owner, 28 November: "double-click as the default if they select 'Coming from
+// SoftProjector'; if not, then one click"). It follows the key layout until chosen here; then it is the operator's own.
+// Double: a click on another item's slide only picks it (grey outline; Enter or a double-click shows it); within the item
+// already on screen, one click shows. Not acted out in the prototype: its slides still go on with one click.
+const clickMode = () => DOC.settings.clickMode || (keyStyle() === 'softprojector' ? 'double' : 'one');
+A.clickMode = ([v]) => mutate(() => { DOC.settings.clickMode = v; });
 const keyStyleLine = () => keyStyle() === 'softprojector'
   ? (APPLE ? 'As in SoftProjector, Esc hides the words and leaves the background up.' : 'As in SoftProjector: Esc hides the words, F5 shows, F2 adds to the playlist; F1 clears all.')
   : (APPLE ? 'Esc clears everything; the layer keys under the preview clear one layer each.' : 'Esc and F1 clear everything; F2 to F6 clear one layer each.');
 const keyTable = () => { const K = DOC.settings.keyDoes, none = ['next', 'previous', 'first', 'last'].filter(a => !keysDoing(a).length).map(keyDoName);
   return html`<div class="st-kt" role="table" aria-label="What each key does">
     <div class="st-kt-style"><span class="cap">Key layout</span><div class="seg st-kt-seg" role="radiogroup" aria-label="Key layout">${[['softpresenter', 'Standard'], ['softprojector', 'Like SoftProjector']].map(([v, n]) => html`<button class="${keyStyle() === v ? 'on' : ''}" role="radio" aria-checked="${keyStyle() === v ? 'true' : 'false'}" data-a="keyStyle:${v}">${n}</button>`)}</div><span class="st-kt-sline">${keyStyleLine()}</span></div>
+    <div class="st-kt-style"><span class="cap">Show a slide with</span><div class="seg st-kt-seg" role="radiogroup" aria-label="Show a slide with">${[['one', 'One Click'], ['double', 'A Double-Click']].map(([v, n]) => html`<button class="${clickMode() === v ? 'on' : ''}" role="radio" aria-checked="${clickMode() === v ? 'true' : 'false'}" data-a="clickMode:${v}">${n}</button>`)}</div><span class="st-kt-sline">${clickMode() === 'double' ? 'As in SoftProjector. Within the item already on screen, one click still shows.' : 'A click on any slide puts it on screen.'}</span></div>
     <div class="st-kt-r st-kt-h" role="row"><span class="cap" role="columnheader">Key</span><span class="cap" role="columnheader">Does</span><span class="st-kt-say" role="status">${state.keySay || ''}</span></div>
     ${keyRows().map(k => { const base = keyBase().includes(k), was = base && K[k] !== keyDefault(k);
       return html`<div class="st-kt-r ${was ? 'was' : ''} ${base ? '' : 'added'} ${state.keyFlash === k ? 'flash' : ''}" role="row" data-key="${k === ' ' ? 'Space' : k}"><span role="cell"><span class="st-key mono">${keyText(keyLabel(k))}</span></span>
@@ -4437,6 +4503,7 @@ const endLookBody = th => { const em = endMarkOf(th), eg = DOC.songs.find(s => s
       <div class="em-row"><span class="cap">Size</span><div class="em-size"><button class="btn sq" data-a="endLookSize:${th.id},-10" title="Smaller" ${em.size <= 40 ? 'disabled' : ''}>A−</button><span class="em-pct">${em.size}%</span><button class="btn sq" data-a="endLookSize:${th.id},10" title="Bigger" ${em.size >= 160 ? 'disabled' : ''}>A+</button><span class="sub">of the words’ size</span></div></div>
       <div class="em-row"><span class="cap">Colour</span><div class="em-col">${pick(!em.color, `endLookSet:${th.id},color,`, 'Same as the words')}${SWATCHES.map(c => html`<button class="swt ${em.color === c ? 'on' : ''}" style="background:${c}" data-a="endLookSet:${th.id},color,${c}" title="${c}"></button>`)}</div></div>
       <div class="em-row"><span class="cap">Place</span><div class="em-chips">${pick(em.at === 'under', `endLookSet:${th.id},at,under`, 'Under the last line')}${pick(em.at === 'bottom', `endLookSet:${th.id},at,bottom`, 'Bottom of the screen')}</div></div>
+      <div class="em-row ${em.at === 'bottom' ? 'dim' : ''}" ${{ title: em.at === 'bottom' ? 'At the bottom of the screen there is one mark' : null }}><span class="cap">Under</span><div class="em-chips">${pick((em.under || 'each') === 'each', `endLookSet:${th.id},under,each`, 'Each language')}${pick(em.under === 'last', `endLookSet:${th.id},under,last`, 'The last words only')}</div></div>
       <p class="em-note">${DOC.settings.endMark ? 'On a full last slide the mark moves down, as far as the screen allows. If there is still no room, the words are made a little smaller for it, or the mark is.' : 'The mark is switched off in Settings › Slides. Its look is kept for when it is on.'}</p>
     </div></div>`; };
 A.endLook = ([id] = []) => { const th = themeFor(null, id); openSheet({ key: 'endLook', title: `The end of a song · ${th.name}`, wide: true, cls: 'em-sheet', body: endLookBody(th), buttons: [{ t: 'Done', primary: true }] }); };
@@ -4620,7 +4687,7 @@ function suBody(n) {
       <p class="su-lead">${u.again ? 'Your answers are filled in. Change what you like; nothing else changes.' : 'A minute to get ready for Sunday: your languages, your songs, your Bibles and the screens. Everything can be changed later, in Settings.'}</p>
       <div class="su-ui"><span class="cap">Language of SoftPresenter</span>${uiLangMenu()}</div>
       <div class="su-ui su-from"><span class="cap">Coming from SoftProjector?</span><div class="seg su-yn" role="radiogroup" aria-label="Coming from SoftProjector?">${[['yes', 'Yes', true], ['no', 'No', false]].map(([v, n, b]) => html`<button class="${u.sp === b ? 'on' : ''}" role="radio" aria-checked="${u.sp === b ? 'true' : 'false'}" data-a="suFrom:${v}">${n}</button>`)}</div></div>
-      <p class="su-small su-from-line">${APPLE ? 'Yes keeps SoftProjector’s Esc, which hides the words and leaves the background up, and its * * * under a song’s last slide.' : 'Yes keeps SoftProjector’s keys (Esc hides the words, F5 shows, F2 adds to the playlist) and its * * * under a song’s last slide.'} Both can be changed in Settings › Keys and Settings › Slides.</p>
+      <p class="su-small su-from-line">${APPLE ? 'Yes keeps SoftProjector’s Esc, which hides the words and leaves the background up, its double-click to show a slide, and its * * * under a song’s last slide.' : 'Yes keeps SoftProjector’s keys (Esc hides the words, F5 shows, F2 adds to the playlist), its double-click to show a slide, and its * * * under a song’s last slide.'} All can be changed in Settings › Keys and Settings › Slides.</p>
       ${isPrerelease() ? html`<div class="su-pre"><b>This is a pre-release (${APP_VERSION})</b><span>Things may still change: the core of how SoftPresenter works and looks will stay, and bugs will be fixed in the versions that come next. Check for updates (Settings › About) tells you when one is out.</span></div>` : ''}</div>`;
   // Languages: which the church shows, and in what order, beside a slide that shows it
   if (n === 1) {
@@ -4713,7 +4780,7 @@ function suBody(n) {
       ${item(0, 'Reports', r.startsOff ? 'Off until turned on; they help us fix problems. Never your songs, Bible text, file names or anything about you.' : 'Anonymous: speeds and crashes. Never your songs, Bible text, file names or anything about you.', false, repKey, !r.on)}
     </div><figure class="su-prev"><div class="su-prev-pic">${prev}</div><figcaption class="su-small">How songs will look. Change the look in Edit › Themes.</figcaption></figure></div>
     ${suFolds()}
-    ${u.again ? '' : html`<p class="su-tips"><b>Click a slide</b> to put it on screen, <b>Space</b> for the next, <b>Esc</b> to ${spWill(u).style === 'softprojector' ? 'hide the words' : 'clear'}. Later, in Settings: <b>Remote Control</b>, to run the slides from a phone.</p>`}`;      // the first-timer's tips; run again from Settings, the sheet leaves them out
+    ${u.again ? '' : html`<p class="su-tips"><b>Click a slide</b> to put it on screen, <b>Space</b> for the next, <b>Esc</b> to ${spWill(u).style === 'softprojector' ? 'hide the words' : 'clear'}. Later, in Settings: <b>Phone remote</b>, to run the slides from a phone. Click <b>?</b> at the top right for Quick Help.</p>`}`;      // the first-timer's tips; run again from Settings, the sheet leaves them out
 }
 // Ready's two folds side by side, one line, and the open one's words across the whole width under them: what the computer will
 // ask (none on Linux), and what the reports send. One open at a time; a fold's key keeps its size open or closed.
@@ -5145,6 +5212,7 @@ const REMOTE_WORDS = {
    "Door": "Tür",
    "Drag it into a playlist": "Zieh es in einen Ablauf",
    "Drag it into a playlist or a library": "Zieh es in einen Ablauf oder eine Bibliothek",
+   "Drag to give the media more rows, or fewer": "Ziehen, um den Medien mehr oder weniger Reihen zu geben",
    "Duplicate": "Duplizieren",
    "Edit": {
     "in": [
@@ -5157,7 +5225,6 @@ const REMOTE_WORDS = {
    },
    "Edit this slide": "Diese Folie bearbeiten",
    "Edit Words": "Text bearbeiten",
-   "Every key (press ?)": "Alle Tasten (drücke ?)",
    "Every other transition": "Alle anderen Übergänge und wie lange sie dauern",
    "every song you keep": "alle deine Lieder",
    "Fade": "Verblassen",
@@ -5212,7 +5279,9 @@ const REMOTE_WORDS = {
    "More": "Mehr",
    "Move": "Auswahl bewegen",
    "Move Down": "Nach unten",
+   "Move Earlier": "Früher",
    "Move In": "Hereinfahren",
+   "Move Later": "Später",
    "Move Up": "Nach oben",
    "Mute": "Stummschalten",
    "New": "Neuer Timer",
@@ -5227,6 +5296,7 @@ const REMOTE_WORDS = {
    "No song is open": "Kein Lied geöffnet",
    "No songs here yet. Make one, import some, or drag songs onto this library’s name.": "Hier sind noch keine Lieder. Erstelle eins, importiere welche oder ziehe Lieder auf den Namen dieser Bibliothek.",
    "No tracks yet. Add music files from this computer.": "Noch keine Tracks. Füge Musikdateien von diesem Computer hinzu.",
+   "Not connected to SoftPresenter.": "Keine Verbindung zu SoftPresenter.",
    "Notes": "Notizen",
    "Nothing found": "Nichts gefunden",
    "Nothing showing": "Nichts aktiv",
@@ -5274,8 +5344,11 @@ const REMOTE_WORDS = {
    "Prev": "Zurück",
    "Previous": "Zurück",
    "Previous slide": "Vorherige Folie",
+   "Previous track": "Vorheriger Track",
    "Props": "Grafiken",
    "Push": "Schieben",
+   "Quick Help": "Schnellhilfe",
+   "Quick Help: switch it on, then point at anything to see what it does. For every key, press ?": "Schnellhilfe: Schalte sie ein und zeige dann auf etwas, um zu sehen, was es tut. Für alle Tasten drücke ?",
    "Ready": "Bereit",
    "Reconnecting…": "Verbindung wird wiederhergestellt …",
    "Redo": "Wiederholen",
@@ -5355,7 +5428,28 @@ const REMOTE_WORDS = {
    "Zoom In": "Hineinzoomen",
    "Letting a phone, iPad or Mac show its screen is decided at the computer, not from the remote page.": "Ob ein Handy, iPad oder Mac seinen Bildschirm zeigen darf, entscheidest du am Computer, nicht über die Fernsteuerung.",
    "There is no track to play. Add music at the computer.": "Es gibt keinen Track zum Abspielen. Füge am Computer Musik hinzu.",
-   "Not connected to SoftPresenter.": "Keine Verbindung zu SoftPresenter."
+   "Find a song, a line of its words, or a Bible verse. Press / to start typing.": "Finde ein Lied, eine Textzeile oder einen Bibelvers. Drück /, um zu tippen.",
+   "Open this item. Its slides show in the middle; nothing changes on screen.": "Diesen Eintrag öffnen. Seine Folien erscheinen in der Mitte; auf den Bildschirmen ändert sich nichts.",
+   "More to do with this.": "Weitere Aktionen dazu.",
+   "Type to show only the items whose names have these letters.": "Tippe, um nur die Einträge anzuzeigen, deren Namen diese Buchstaben enthalten.",
+   "Put this slide on screen.": "Diese Folie auf die Bildschirme bringen.",
+   "Show this picture or video on the media layer, behind the words.": "Dieses Bild oder Video auf der Medienebene zeigen, hinter dem Text.",
+   "Choose what goes in this empty place in the playlist.": "Wähle, was an diesen leeren Platz im Ablauf kommt.",
+   "Change slides at once, with no fade.": "Folien wechseln sofort, ohne Blende.",
+   "Fade from one slide to the next.": "Von einer Folie zur nächsten überblenden.",
+   "How large the slides are drawn here.": "Wie groß die Folien hier gezeichnet werden.",
+   "Which screens this preview shows: the audience’s or the stage’s.": "Welche Bildschirme diese Vorschau zeigt: die im Saal oder die auf der Bühne.",
+   "Take everything off the screens.": "Alles von den Bildschirmen nehmen.",
+   "Put this timer back to its full time.": "Diesen Timer auf seine volle Zeit zurücksetzen.",
+   "Type words to show once, without keeping them as a message.": "Text eintippen, um ihn einmal zu zeigen, ohne ihn als Nachricht zu speichern.",
+   "Show this message on the screens, or take it off.": "Diese Nachricht auf den Bildschirmen zeigen oder wieder wegnehmen.",
+   "Choose which audio playlist plays.": "Wähle, welche Audioliste spielt.",
+   "Move to another place in the track.": "Zu einer anderen Stelle im Track springen.",
+   "How loud the music plays.": "Wie laut die Musik spielt.",
+   "Add music to this audio playlist.": "Musik zu dieser Audioliste hinzufügen.",
+   "Show or hide the playlist.": "Den Ablauf anzeigen oder verbergen.",
+   "Go back to the slide before.": "Zurück zur vorherigen Folie.",
+   "Go on to the next slide.": "Weiter zur nächsten Folie."
   },
   "patterns": [
    {
@@ -5557,6 +5651,7 @@ const REMOTE_WORDS = {
    "Door": "Puerta",
    "Drag it into a playlist": "Arrástralo a una lista",
    "Drag it into a playlist or a library": "Arrástralo a una lista o a una biblioteca",
+   "Drag to give the media more rows, or fewer": "Arrastra para dar más filas a los medios, o menos",
    "Duplicate": "Duplicar",
    "Edit": {
     "in": [
@@ -5569,7 +5664,6 @@ const REMOTE_WORDS = {
    },
    "Edit this slide": "Editar esta diapositiva",
    "Edit Words": "Editar letra",
-   "Every key (press ?)": "Todas las teclas (pulsa ?)",
    "Every other transition": "Todas las demás transiciones, y lo que tardan",
    "every song you keep": "todas tus canciones",
    "Fade": "Desvanecer",
@@ -5624,7 +5718,9 @@ const REMOTE_WORDS = {
    "More": "Más",
    "Move": "Moverse",
    "Move Down": "Bajar",
+   "Move Earlier": "Mover antes",
    "Move In": "Entrar",
+   "Move Later": "Mover después",
    "Move Up": "Subir",
    "Mute": "Silenciar",
    "New": "Temporizador nuevo",
@@ -5639,6 +5735,7 @@ const REMOTE_WORDS = {
    "No song is open": "No hay ninguna canción abierta",
    "No songs here yet. Make one, import some, or drag songs onto this library’s name.": "Aún no hay canciones aquí. Crea una, importa algunas o arrastra canciones sobre el nombre de esta biblioteca.",
    "No tracks yet. Add music files from this computer.": "Aún no hay pistas. Añade archivos de música de este ordenador.",
+   "Not connected to SoftPresenter.": "No hay conexión con SoftPresenter.",
    "Notes": "Notas",
    "Nothing found": "No se encontró nada",
    "Nothing showing": "No se muestra nada",
@@ -5689,6 +5786,8 @@ const REMOTE_WORDS = {
    "Previous track": "Pista anterior",
    "Props": "Gráficos",
    "Push": "Empujar",
+   "Quick Help": "Ayuda rápida",
+   "Quick Help: switch it on, then point at anything to see what it does. For every key, press ?": "Ayuda rápida: actívala y señala cualquier cosa para ver qué hace. Para ver todas las teclas, pulsa ?",
    "Ready": "Listo",
    "Reconnecting…": "Reconectando…",
    "Redo": "Rehacer",
@@ -5768,7 +5867,28 @@ const REMOTE_WORDS = {
    "Zoom In": "Acercar",
    "Letting a phone, iPad or Mac show its screen is decided at the computer, not from the remote page.": "Dejar que un teléfono, iPad o Mac muestre su pantalla se decide en el ordenador, no desde la página remota.",
    "There is no track to play. Add music at the computer.": "No hay ninguna pista para reproducir. Añade música en el ordenador.",
-   "Not connected to SoftPresenter.": "No hay conexión con SoftPresenter."
+   "Find a song, a line of its words, or a Bible verse. Press / to start typing.": "Busca una canción, una línea de su letra o un versículo. Pulsa / para empezar a escribir.",
+   "Open this item. Its slides show in the middle; nothing changes on screen.": "Abrir este elemento. Sus diapositivas aparecen en el centro; en pantalla no cambia nada.",
+   "More to do with this.": "Más acciones para esto.",
+   "Type to show only the items whose names have these letters.": "Escribe para ver solo los elementos cuyo nombre contiene estas letras.",
+   "Put this slide on screen.": "Poner esta diapositiva en pantalla.",
+   "Show this picture or video on the media layer, behind the words.": "Mostrar esta imagen o este vídeo en la capa multimedia, detrás de la letra.",
+   "Choose what goes in this empty place in the playlist.": "Elige qué va en este lugar vacío de la lista.",
+   "Change slides at once, with no fade.": "Cambia de diapositiva al instante, sin fundido.",
+   "Fade from one slide to the next.": "Funde una diapositiva con la siguiente.",
+   "How large the slides are drawn here.": "El tamaño con que se dibujan aquí las diapositivas.",
+   "Which screens this preview shows: the audience’s or the stage’s.": "Qué pantallas muestra esta vista previa: las del público o las del escenario.",
+   "Take everything off the screens.": "Quita todo de las pantallas.",
+   "Put this timer back to its full time.": "Devuelve este temporizador a su tiempo completo.",
+   "Type words to show once, without keeping them as a message.": "Escribe un texto para mostrarlo una vez, sin guardarlo como mensaje.",
+   "Show this message on the screens, or take it off.": "Muestra este mensaje en las pantallas, o quítalo.",
+   "Choose which audio playlist plays.": "Elige qué lista de audio suena.",
+   "Move to another place in the track.": "Ve a otro punto de la pista.",
+   "How loud the music plays.": "El volumen de la música.",
+   "Add music to this audio playlist.": "Añade música a esta lista de audio.",
+   "Show or hide the playlist.": "Muestra u oculta la lista.",
+   "Go back to the slide before.": "Vuelve a la diapositiva anterior.",
+   "Go on to the next slide.": "Pasa a la siguiente diapositiva."
   },
   "patterns": [
    {
@@ -5970,6 +6090,7 @@ const REMOTE_WORDS = {
    "Door": "Двери",
    "Drag it into a playlist": "Перетащите в список",
    "Drag it into a playlist or a library": "Перетащите в список или в библиотеку",
+   "Drag to give the media more rows, or fewer": "Потяните, чтобы дать медиа больше рядов или меньше",
    "Duplicate": "Дублировать",
    "Edit": {
     "in": [
@@ -5982,7 +6103,6 @@ const REMOTE_WORDS = {
    },
    "Edit this slide": "Изменить этот слайд",
    "Edit Words": "Изменить слова",
-   "Every key (press ?)": "Все клавиши (нажмите ?)",
    "Every other transition": "Все остальные переходы и их длительность",
    "every song you keep": "все ваши песни",
    "Fade": "Затухание",
@@ -6037,7 +6157,9 @@ const REMOTE_WORDS = {
    "More": "Ещё",
    "Move": "Перемещаться",
    "Move Down": "Переместить вниз",
+   "Move Earlier": "Раньше",
    "Move In": "Въезд",
+   "Move Later": "Позже",
    "Move Up": "Переместить вверх",
    "Mute": "Выключить звук",
    "New": "Новый таймер",
@@ -6052,6 +6174,7 @@ const REMOTE_WORDS = {
    "No song is open": "Песня не открыта",
    "No songs here yet. Make one, import some, or drag songs onto this library’s name.": "Здесь пока нет песен. Создайте песню, импортируйте или перетащите песни на название этой библиотеки.",
    "No tracks yet. Add music files from this computer.": "Треков пока нет. Добавьте музыкальные файлы с этого компьютера.",
+   "Not connected to SoftPresenter.": "Нет связи с SoftPresenter.",
    "Notes": "Заметки",
    "Nothing found": "Ничего не найдено",
    "Nothing showing": "Ничего не показано",
@@ -6102,7 +6225,9 @@ const REMOTE_WORDS = {
    "Previous track": "Предыдущий трек",
    "Props": "Накладки",
    "Push": "Выталкивание",
-   "Ready": "ГОТОВО",
+   "Quick Help": "Быстрая справка",
+   "Quick Help: switch it on, then point at anything to see what it does. For every key, press ?": "Быстрая справка: включите её и наведите указатель на что угодно, чтобы узнать, что это делает. Все клавиши — нажмите ?",
+   "Ready": "Готово",
    "Reconnecting…": "Переподключение…",
    "Redo": "Повторить",
    "Remote Control": "Удалённое управление",
@@ -6181,7 +6306,28 @@ const REMOTE_WORDS = {
    "Zoom In": "Приближение",
    "Letting a phone, iPad or Mac show its screen is decided at the computer, not from the remote page.": "Разрешить телефону, iPad или Mac показывать свой экран можно только за компьютером, а не со страницы пульта.",
    "There is no track to play. Add music at the computer.": "Нет трека для воспроизведения. Добавьте музыку за компьютером.",
-   "Not connected to SoftPresenter.": "Нет связи с SoftPresenter."
+   "Find a song, a line of its words, or a Bible verse. Press / to start typing.": "Найдите песню, строку её текста или стих Библии. Нажмите /, чтобы начать ввод.",
+   "Open this item. Its slides show in the middle; nothing changes on screen.": "Открыть этот пункт. Его слайды появятся посередине; на экране ничего не изменится.",
+   "More to do with this.": "Другие действия с этим.",
+   "Type to show only the items whose names have these letters.": "Введите буквы, чтобы показать только названия, в которых они есть.",
+   "Put this slide on screen.": "Показать этот слайд на экране.",
+   "Show this picture or video on the media layer, behind the words.": "Показать эту картинку или видео на слое медиа, за словами.",
+   "Choose what goes in this empty place in the playlist.": "Выберите, что будет на этом пустом месте в списке.",
+   "Change slides at once, with no fade.": "Слайды сменяются сразу, без перехода.",
+   "Fade from one slide to the next.": "Плавный переход от слайда к слайду.",
+   "How large the slides are drawn here.": "Размер слайдов в этом окне.",
+   "Which screens this preview shows: the audience’s or the stage’s.": "Какие экраны показывает этот предпросмотр: зала или сцены.",
+   "Take everything off the screens.": "Убрать всё с экранов.",
+   "Put this timer back to its full time.": "Вернуть таймер к полному времени.",
+   "Type words to show once, without keeping them as a message.": "Напечатайте слова, чтобы показать их один раз, не сохраняя как сообщение.",
+   "Show this message on the screens, or take it off.": "Показать это сообщение на экранах или убрать его.",
+   "Choose which audio playlist plays.": "Выберите, какой аудиосписок играет.",
+   "Move to another place in the track.": "Перейти к другому месту трека.",
+   "How loud the music plays.": "Громкость музыки.",
+   "Add music to this audio playlist.": "Добавить музыку в этот аудиосписок.",
+   "Show or hide the playlist.": "Показать или скрыть список.",
+   "Go back to the slide before.": "Вернуться к предыдущему слайду.",
+   "Go on to the next slide.": "Перейти к следующему слайду."
   },
   "patterns": [
    {
@@ -6383,6 +6529,7 @@ const REMOTE_WORDS = {
    "Door": "Двері",
    "Drag it into a playlist": "Перетягніть у список",
    "Drag it into a playlist or a library": "Перетягніть у список або в бібліотеку",
+   "Drag to give the media more rows, or fewer": "Потягніть, щоб дати медіа більше рядів або менше",
    "Duplicate": "Дублювати",
    "Edit": {
     "in": [
@@ -6395,7 +6542,6 @@ const REMOTE_WORDS = {
    },
    "Edit this slide": "Редагувати цей слайд",
    "Edit Words": "Редагувати слова",
-   "Every key (press ?)": "Усі клавіші (натисніть ?)",
    "Every other transition": "Усі інші переходи і їхня тривалість",
    "every song you keep": "усі ваші пісні",
    "Fade": "Згасання",
@@ -6450,7 +6596,9 @@ const REMOTE_WORDS = {
    "More": "Більше",
    "Move": "Переміщення",
    "Move Down": "Перемістити нижче",
+   "Move Earlier": "Раніше",
    "Move In": "Насування",
+   "Move Later": "Пізніше",
    "Move Up": "Перемістити вище",
    "Mute": "Вимкнути звук",
    "New": "Новий таймер",
@@ -6465,6 +6613,7 @@ const REMOTE_WORDS = {
    "No song is open": "Жодну пісню не відкрито",
    "No songs here yet. Make one, import some, or drag songs onto this library’s name.": "Тут ще немає пісень. Створіть пісню, імпортуйте кілька або перетягніть пісні на назву цієї бібліотеки.",
    "No tracks yet. Add music files from this computer.": "Треків ще немає. Додайте музичні файли з цього компʼютера.",
+   "Not connected to SoftPresenter.": "Немає звʼязку з SoftPresenter.",
    "Notes": "Нотатки",
    "Nothing found": "Нічого не знайдено",
    "Nothing showing": "Нічого не показується",
@@ -6515,7 +6664,9 @@ const REMOTE_WORDS = {
    "Previous track": "Попередній трек",
    "Props": "Накладки",
    "Push": "Виштовхування",
-   "Ready": "ГОТОВО",
+   "Quick Help": "Швидка довідка",
+   "Quick Help: switch it on, then point at anything to see what it does. For every key, press ?": "Швидка довідка: увімкніть її і наведіть вказівник на будь-що, щоб дізнатися, що це робить. Усі клавіші — натисніть ?",
+   "Ready": "Готово",
    "Reconnecting…": "Перепідключення…",
    "Redo": "Повторити",
    "Remote Control": "Дистанційне керування",
@@ -6594,7 +6745,28 @@ const REMOTE_WORDS = {
    "Zoom In": "Наближення",
    "Letting a phone, iPad or Mac show its screen is decided at the computer, not from the remote page.": "Дозволити телефону, iPad чи Mac показувати свій екран можна лише за компʼютером, не зі сторінки пульта.",
    "There is no track to play. Add music at the computer.": "Немає треку для відтворення. Додайте музику за компʼютером.",
-   "Not connected to SoftPresenter.": "Немає звʼязку з SoftPresenter."
+   "Find a song, a line of its words, or a Bible verse. Press / to start typing.": "Знайдіть пісню, рядок її тексту або вірш Біблії. Натисніть /, щоб почати введення.",
+   "Open this item. Its slides show in the middle; nothing changes on screen.": "Відкрити цей пункт. Його слайди зʼявляться посередині; на екрані нічого не зміниться.",
+   "More to do with this.": "Інші дії з цим.",
+   "Type to show only the items whose names have these letters.": "Введіть літери, щоб показати лише назви, у яких вони є.",
+   "Put this slide on screen.": "Показати цей слайд на екрані.",
+   "Show this picture or video on the media layer, behind the words.": "Показати це зображення чи відео на шарі медіа, за словами.",
+   "Choose what goes in this empty place in the playlist.": "Виберіть, що буде на цьому порожньому місці у списку.",
+   "Change slides at once, with no fade.": "Слайди змінюються одразу, без переходу.",
+   "Fade from one slide to the next.": "Плавний перехід від слайда до слайда.",
+   "How large the slides are drawn here.": "Розмір слайдів у цьому вікні.",
+   "Which screens this preview shows: the audience’s or the stage’s.": "Які екрани показує цей перегляд: зали чи сцени.",
+   "Take everything off the screens.": "Прибрати все з екранів.",
+   "Put this timer back to its full time.": "Повернути таймер до повного часу.",
+   "Type words to show once, without keeping them as a message.": "Введіть текст, щоб показати його один раз, не зберігаючи як повідомлення.",
+   "Show this message on the screens, or take it off.": "Показати це повідомлення на екранах або прибрати його.",
+   "Choose which audio playlist plays.": "Виберіть, який аудіосписок грає.",
+   "Move to another place in the track.": "Перейти до іншого місця треку.",
+   "How loud the music plays.": "Гучність музики.",
+   "Add music to this audio playlist.": "Додати музику до цього аудіосписку.",
+   "Show or hide the playlist.": "Показати або сховати список.",
+   "Go back to the slide before.": "Повернутися до попереднього слайда.",
+   "Go on to the next slide.": "Перейти до наступного слайда."
   },
   "patterns": [
    {
@@ -7510,6 +7682,111 @@ function altKey(code) {
 const keyList = a => keysDoing(a).map(keyLabel).join('  ');
 const onoffKeys = () => html`<button class="btn ${DOC.settings.showKeys ? 'onkey' : ''}" data-a="showKeys">${sw(DOC.settings.showKeys, 'On', 'Off')}</button>`;
 A.showKeys = () => { DOC.settings.showKeys = !DOC.settings.showKeys; render(); if (state.sheet) A.keysSheet(); };
+// Quick Help (the owner, 28 November: "when the mouse is hovering over the bible input field, the helper text comes down, and
+// that's kinda unnecessary when they don't need it … it should only show up if they click on the question mark button in the top
+// right, just like Logic Pro has it"). Hints are off until the ? key at the top right is lit. Three hints show whatever it is set to:
+// why a greyed control is greyed, the whole of a name cut short, and the ? key's own, since it has to explain itself.
+// Drawn two ways for him to choose: a hint under the thing pointed at (the default here), or one panel that stays put (?qh=panel).
+// A hint for literally everything (the owner, 28 November: "we should add hints for litterly everything now since people turn it
+// on deliberitly to find out what things do"). Where a control has no hint written on it, one comes from, in this order:
+// this table, by what the control does (its action, then its action without its last part); then the sentence of the Settings
+// row it sits in. A control with neither shows nothing, and the self-test counts those.
+const QH_HINTS = {
+  find: 'Find a song, a line of its words, or a Bible verse. Press / to start typing.',
+  openItem: 'Open this item. Its slides show in the middle; nothing changes on screen.',
+  go: 'Put this slide on screen.', goAt: 'Put this slide on screen.',
+  media: 'Show this picture or video on the media layer, behind the words.',
+  fillSlot: 'Choose what goes in this empty place in the playlist.',
+  playMp: 'Play this media playlist’s items one after another, on the media layer.',
+  'trans:Cut': 'Change slides at once, with no fade.', 'trans:Dissolve': 'Fade from one slide to the next.', trans: 'How one slide changes to the next.',
+  monitor: 'Which screens this preview shows: the audience’s or the stage’s.',
+  'timer:run': 'Start this timer, or stop it.', 'timer:reset': 'Put this timer back to its full time.', timer: 'This timer’s controls.',
+  tab: 'Show this list in the right column.', mode: 'Go to this part of SoftPresenter.', 'mode:settings': 'Open Settings.',
+  clear: 'Take this layer off the screens.', 'clear:all': 'Take everything off the screens.',
+  bibleSide: 'What the left column shows: the books, the passages shown before, or nothing.',
+  bibleBooks: 'Choose a book.', bibleChapter: 'Open this chapter.', bibleVerse: 'Click to pick. Double-click to put it on screen.',
+  bRef: 'Type a reference, such as John 3:16, and press Enter.',
+  'bibleView:Page': 'Show the chapter as a page of text.', 'bibleView:Slides': 'Show the passage as the slides that go on screen.', bibleView: 'How the passage is laid out here.',
+  bibleOptions: 'How verses are split into slides, and what shows with them.', bibleFold: 'Change which translations show.',
+  edKind: 'What to edit: slides, themes, props or stage layouts.', edSong: 'Edit this song’s slides.', edSlideGo: 'Edit this slide.',
+  edPick: 'Pick this box on the slide. Double-click to rename it.', edZoom: 'How large the slide is drawn here. It doesn’t change the slide.',
+  'itab:Text': 'The words’ look: font, size, colour and spacing.', 'itab:Box': 'The box itself: its place, size, turn and order.', 'itab:Animation': 'How the box comes onto the slide and leaves it.', itab: 'A page of this box’s settings.',
+  fontSheet: 'Choose the font.', 'edIn:style.weight': 'How heavy the letters are.', 'edIn:style.size': 'The size of the words, in points.',
+  'edIn:frame': 'Where the box is and how big, in the slide’s pixels (1920 × 1080).', 'edIn:rotation': 'Turn the box, in degrees.',
+  'edIn:opacity': 'How solid the box is. At 100% nothing shows through it.', 'edIn:gradient': 'Fade the background from one colour to another.',
+  'edIn:stroke': 'The outline’s width, in points.', 'edIn:style': 'A part of the words’ look.', edIn: 'Change this value.',
+  'edStyle:copy': 'Copy this box’s look, to paste onto another.', 'edStyle:paste': 'Give this box the look that was copied.', edStyle: 'Copy or paste a box’s look.',
+  'edBump:stroke': 'Outline the box. ⋯ sets the outline’s width and colour.',
+  'edToggle:shadow': 'A soft shadow under the box.', 'edToggle:style.bold': 'Bold.', 'edToggle:style.italic': 'Italic.', 'edToggle:style.underline': 'Underline.', 'edToggle:style.strike': 'A line through the words.',
+  'edObj:front': 'Bring this box in front of the one above it.', 'edObj:back': 'Send this box behind the one below it.', 'edObj:rename': 'Name this box.', 'edObj:dup': 'Make a copy of this box.', 'edObj:del': 'Delete this box.',
+  edSet: 'Use this colour.', thSet: 'Use this colour.', ipop: 'More settings for this row.', edLive: 'Send changes to the screens as they are made.', words: 'Edit all the song’s words at once, as text.',
+  section: 'Open this page of Settings.', setup: 'Go through the first-time setup again. Your answers are filled in.',
+  scrOpen: 'Open this screen’s settings, or go back to all the screens.', scrOn: 'Switch this screen on or off.',
+  scrPurpose: 'What this screen is for. Choosing one sets the screen up for that job.', scrSet: 'Send this screen to this display or output.',
+  scrFine: 'The rest of this screen’s settings: layers, see-through, key, colour and edges.', scrLayer: 'Show or hide this layer on this screen.',
+  'scrMove': 'Move this screen up or down the list.', scrRemove: 'Remove this screen from SoftPresenter. The display itself is left alone.', scrAdd: 'Add a screen.',
+  integ: 'Open this integration’s page.', integAsk: 'Tell us which app or device you’d like SoftPresenter to work with.',
+  report: 'Tell us what isn’t working, or what you’d like SoftPresenter to do.', askKind: 'Choose what this is.', askSee: 'Show exactly what is sent with it.',
+  updCheck: 'Look for a newer SoftPresenter now.', updNotes: 'What changed in each version.', updCancel: 'Stop the download and delete what was fetched.', updNow: 'Install the update and start SoftPresenter again.',
+  reportsSee: 'Show the next report, whole, before anything is sent.', reportsCopy: 'Copy the report.',
+  rmDrop: 'Close this device’s connection. It stays remembered.', rmForget: 'Forget this device. It signs in, or pairs, again.', rmForgetAll: 'Forget every device.',
+  deckPair: 'Show a one-time code to pair a Stream Deck or Companion.', quickHelp: 'Quick Help: switch it on, then point at anything to see what it does. For every key, press ?',
+  keysSheet: 'The list of every key.', sheetClose: 'Close this window.', sheetBtn: null,
+  messageOnce: 'Type words to show once, without keeping them as a message.', message: 'Show this message on the screens, or take it off.',
+  'setPick:copyrightAt,first': 'Show the copyright line on a song’s first slide.', 'setPick:copyrightAt,last': 'Show the copyright line on a song’s last slide.',
+  'setPick:copyrightAt,every': 'Show the copyright line on every slide of a song.', 'setPick:copyrightAt,none': 'Never show the copyright line.', setPick: 'Use this choice.',
+  'setVal:ccliLicence': 'Your church’s CCLI licence number, shown in the copyright line.', setVal: 'Change this value.',
+  endLook: 'Choose the end mark’s sign, size, colour and place.', transPick: 'Change slides this way.', transSheet: 'Every kind of change between slides, with its time and direction.',
+  'view:grid': 'Show the slides as a grid of pictures.', 'view:list': 'Show the slides as a list of their words.', 'view:table': 'Show the slides as a table, with their groups and keys.', view: 'How the slides are laid out here.',
+  'i:filter': 'Type to show only the items whose names have these letters.', 'i:size': 'How large the slides are drawn here.',
+  'edSlideOp:add': 'Add a slide after this one.', 'edSlideOp:dup': 'Make a copy of this slide.', 'edSlideOp:del': 'Delete this slide.', edSlideOp: 'Add, copy, delete or move this slide.',
+  'edSlide:label': 'The slide’s group, such as Verse or Chorus.', 'edSlide:template': 'Which of the theme’s layouts this slide uses.', 'edSlide:advance': 'Go on to the next slide by itself after a time.', edSlide: 'A setting of this slide.',
+  edThemeOf: 'Edit the theme layout this slide uses.',
+  'test:off': 'Take the test picture off the screens.', test: 'Put a test picture on the screens, for lining them up.',
+  scrDetails: 'A technical line on every card: its output in full, format, key and theme.', scrAddAsk: 'Add a screen, starting from what it is for.',
+  mirrorOn: 'Let a phone, iPad or Mac show its screen through SoftPresenter.',
+  soundMain: 'Make this the main sound output.', sound: 'Choose where this sound plays.', volume: 'How loud the music plays.', soundLevel: 'How loud a video’s sound plays.', 'i:volume': 'How loud the music plays.', 'i:soundLevel': 'How loud a video’s sound plays.',
+  'soundStream:music': 'Send music to the stream. Off keeps walk-in music out of it.', 'soundStream:video': 'Send a video’s sound to the stream.',
+  groupAdd: 'Add a group, such as Bridge or Tag, with its own colour.', groupName: 'This group’s name.', groupColour: 'This group’s colour.', groupKey: 'The key that goes to this group.',
+  'mcpLevel:off': 'No AI assistant can connect.', 'mcpLevel:prep': 'An assistant can find songs and passages and prepare playlists. It can’t change the screens.', 'mcpLevel:run': 'An assistant can also change what is on screen, asking you each time.', mcpLevel: 'What an AI assistant may do.',
+  endLookSet: 'Use this for the end mark.', endLookSize: 'Make the end mark smaller or larger.',
+  uiSize: 'How large the buttons and words are in your windows.',
+  'clickMode:one': 'A click on any slide puts it on screen.', 'clickMode:double': 'A double-click puts a slide on screen. Within the item already on screen, one click does.', 'keyStyle:standard': 'SoftPresenter’s own keys.', 'keyStyle:softprojector': 'Esc and the F keys do what they do in SoftProjector.', keyStyle: 'Which set of keys runs the show.',
+  keyDoes: 'Choose what this key does in the show.', keyAdd: 'Add another key, or a clicker’s button, and choose what it does.', keysReset: 'Put every key back to what it did at first.',
+  cvFilter: 'Show only these rows.',
+  'step:-1': 'Go back to the slide before.', 'step:1': 'Go on to the next slide.', step: 'Go to the slide before or after.',
+  nav: 'Show or hide the playlist.', audioPl: 'Choose which audio playlist plays.', 'i:seek': 'Move to another place in the track.',
+  'audio:play': 'Play the track, or pause it.', 'audio:track': 'Play this track.', 'audio:add': 'Add music to this audio playlist.', audio: 'A control of the audio player.',
+  out: 'Switch these screens on or off.', menu: 'More to do with this.', say: null };
+const qhFind = el => { for (const attr of ['data-a', 'data-c', 'data-i']) { let k = el.getAttribute(attr); if (k && attr === 'data-i') k = 'i:' + k; while (k) { if (QH_HINTS[k]) return QH_HINTS[k]; const cut = Math.max(k.lastIndexOf(','), k.lastIndexOf('.'), k.lastIndexOf(':')); k = cut > 0 ? k.slice(0, cut) : ''; } }
+  if (el.id && QH_HINTS[el.id]) return QH_HINTS[el.id];
+  const row = el.closest('.sline'), line = row && row.querySelector(':scope > div:first-child > span'); if (line && line.textContent.trim()) return line.textContent.trim();
+  if (el.tagName === 'SUMMARY') return 'Open or close this part.';
+  return ''; };
+const qhHintOf = el => el.getAttribute('title') || el.dataset.hint || qhFind(el);
+const QH_PANEL = new URLSearchParams(location.search).get('qh') === 'panel';
+const qhOn = () => !!DOC.settings.quickHelp;
+const qhPaint = () => { const b = document.querySelector('.keysbtn'); if (b) { b.classList.toggle('onkey', qhOn()); b.setAttribute('aria-pressed', String(qhOn())); }
+  let p = document.getElementById('qhpanel'); if (QH_PANEL && qhOn()) { if (!p) { p = document.createElement('div'); p.id = 'qhpanel'; document.body.appendChild(p); } qhSay(null); } else if (p) p.remove(); qhHide(); };
+const qhTipEl = () => document.getElementById('qhtip') || (() => { const t = document.createElement('div'); t.id = 'qhtip'; t.hidden = true; t.setAttribute('role', 'tooltip'); document.body.appendChild(t); return t; })();
+const qhHide = () => { const t = document.getElementById('qhtip'); if (t) t.hidden = true; };
+const qhName = el => (el.getAttribute('aria-label') || (el.querySelector(':scope > span') || el).textContent || '').replace(/\s+/g, ' ').trim().slice(0, 40);
+const qhSay = (el, hint) => { const p = document.getElementById('qhpanel'); if (!p) return;
+  put(p, html`<div class="qh-h"><span class="cap">Quick Help</span><button class="btn sm" data-a="keysSheet">Every Key</button></div><b>${el ? qhName(el) || 'This' : 'Point at anything'}</b><p>${el ? hint : 'Its name and what it does show here. Click ? again to put Quick Help away.'}</p>`); };
+const qhTip = (el, hint) => { const t = qhTipEl(), r = el.getBoundingClientRect(); t.textContent = hint; t.hidden = false; const w = t.offsetWidth, h = t.offsetHeight;
+  t.style.left = Math.max(8, Math.min(innerWidth - w - 8, r.left + r.width / 2 - w / 2)) + 'px'; t.style.top = (r.bottom + 8 + h > innerHeight ? r.top - h - 8 : r.bottom + 8) + 'px'; };
+// A hint lives in title in this prototype. On pointing, it moves to data-hint so the browser's own tip never shows, and Quick Help decides.
+document.addEventListener('mouseover', e => { const el = e.target.closest && e.target.closest('[title], [data-hint], button, select, input, summary, [data-a], [data-c]'); if (!el) { qhHide(); return; }
+  if (el.hasAttribute('title')) { el.dataset.hint = el.getAttribute('title'); el.removeAttribute('title'); }
+  const hint = el.dataset.hint || qhFind(el); if (!hint) return qhHide();
+  const greyed = el.disabled || el.matches('.na, [aria-disabled="true"]'), cut = el.scrollWidth > el.clientWidth + 1, always = greyed || cut || el.dataset.always === '1';
+  if (qhOn() && QH_PANEL && !always) { qhHide(); return qhSay(el, hint); }
+  // a key drawn as a picture alone always says its name (a name is a label, not help); what it does shows only with Quick Help on
+  const picName = !el.textContent.trim() && el.getAttribute('aria-label');
+  if (qhOn() || always) qhTip(el, hint); else if (picName) qhTip(el, picName); else qhHide(); }, true);
+document.addEventListener('mouseout', e => { const el = e.target.closest && e.target.closest('[data-hint], button, select, input, summary, [data-a], [data-c]'); if (el && !el.contains(e.relatedTarget)) { qhHide(); if (QH_PANEL && qhOn()) qhSay(null); } }, true);
+document.addEventListener('mousedown', qhHide, true);
+A.quickHelp = () => { DOC.settings.quickHelp = !qhOn(); qhPaint(); };
 A.keysSheet = () => {
   // ← and → move the cue only while they are still Previous and Next; the clears no key does are their buttons alone
   const cueKeys = ['ArrowLeft', 'ArrowRight'].filter(k => DOC.settings.keyDoes[k] === (k === 'ArrowLeft' ? 'previous' : 'next')),
@@ -7626,6 +7903,13 @@ const DEMOS = {
   bible: () => { lookUp(parseRef('ps 23 1-4')); go('bible', null, 1); }, bibleRows: () => { state.mode = 'bible'; B().fold = false; B().view = 'slides'; render(); }, bibleOptions: () => { state.mode = 'bible'; render(); A.bibleOptions(); },
   bibles: () => { state.mode = 'bible'; render(); A.biblesSheet(); },
   biblenew: () => { state.bibleNew = true; DEMOS.bible(); }, biblesnew: () => { state.bibleNew = true; DEMOS.bible(); A.bbOpen(); }, biblenewone: () => { state.bibleNew = true; B().rows.splice(1); DEMOS.bible(); }, biblenewpassage: () => { state.bibleNew = true; B().opts.per = 'passage'; B().opts.refAt = 'none'; DEMOS.bible(); },
+  backdrop: () => { DOC.settings.edBackdrop = 'check'; DEMOS.edit(); }, backdropblack: () => { DOC.settings.edBackdrop = 'slide'; DEMOS.edit(); }, backdroplight: () => { DOC.settings.edBackdrop = 'light'; DEMOS.edit(); }, backdropmedia: () => { DOC.settings.edBackdrop = 'media'; DEMOS.edit(); },
+  animtab: () => { DEMOS.edit(); state.itab = 'Animation'; render(); },
+  animset: () => { DEMOS.edit(); const o = edTarget().holder.objects.find(x => x.id === state.sels[0]); o.build = { in: 'Fly In', from: 'Bottom', when: 'On a click of Next', delay: 0, secs: 0.5, out: 'Dissolve', byPara: true }; state.itab = 'Animation'; render(); },
+  animin: () => { DEMOS.animset(); state.ipop = 'animin'; render(); }, animout: () => { DEMOS.animset(); state.ipop = 'animout'; render(); },
+  // media in rows: many items (mediarows), three rows (mediarows3), one (mediarows1); add ?mediarow=1 for the one long row
+  mediarows: () => { if (DOC.media.some(x => x.id === 'mx0')) return render(); const base = DOC.media.slice(); for (let i = 0; i < 17; i++) { const b = base[i % base.length]; DOC.media.push({ ...b, id: 'mx' + i, name: ['Sunrise', 'Pines', 'Harbour', 'Linen', 'Slate', 'Meadow', 'Dusk', 'Stone', 'River', 'Cloud', 'Field', 'Amber', 'Night', 'Shore', 'Hills', 'Frost', 'Ember 2'][i] }); } render(); },
+  mediarows3: () => { DOC.settings.mediaRows = 3; DEMOS.mediarows(); }, mediarows2: () => { DOC.settings.mediaRows = 2; DEMOS.mediarows(); },
   boxtab: () => { DEMOS.edit(); state.itab = 'Box'; render(); }, boxgrad: () => { DEMOS.edit(); state.ipop = 'boxgrad'; render(); }, boxoutline: () => { DEMOS.boxtab(); state.ipop = 'boxoutline'; render(); },
   edit: () => { enterEdit(DOC.playlists[0].items[3].id, 2); state.sels = [edTarget().holder.objects[0].id]; state.itab = 'Text'; render(); }, editShape: () => { enterEdit(DOC.playlists[0].items[3].id, 0); edInsert('shape', 'star'); }, textnew: () => { state.inspNew = true; DEMOS.edit(); }, textnewshadow: () => { state.inspNew = true; state.ipop = 'shadow'; DEMOS.edit(); }, textnewspacing: () => { state.inspNew = true; state.ipop = 'spacing'; DEMOS.edit(); }, textnewlines: () => { state.inspNew = true; state.ipop = 'lines'; DEMOS.edit(); }, textnewgrad: () => { state.inspNew = true; state.ipop = 'gradient'; DEMOS.edit(); },
   themes: () => { state.mode = 'themes'; render(); }, layout: () => editOther('layout', DOC.stageLayouts[0].id), prop: () => editOther('prop', DOC.props[1].id),
@@ -7666,7 +7950,8 @@ const DEMOS = {
   dbg: () => { const sc = document.createElement('script'); sc.src = 'dbg.js'; document.body.appendChild(sc); },
   identify: () => { state.mode = 'settings'; state.identify = true; render(); }, ann: () => { state.ann = { song: DOC.songs[5].id, q: 0, left: 8 }; render(); },
 };
-if (q.get('boxold')) state.boxNew = false;      // the Box tab as it was, for comparison
+if (q.get('mediarow')) state.mediaRowsOff = true; if (q.get('boxold')) state.boxNew = false; if (q.get('animold')) state.animNew = false;      // the Box tab as it was, for comparison
+qhPaint();
 if (DEMOS[q.get('demo')]) DEMOS[q.get('demo')]();
 // The two screen switches are written in the page itself: their keys, as the computer names them
 for (const [id, k] of [['outAudience', '⇧⌘1'], ['outStage', '⇧⌘2']]) { const b = $(id); if (b) { b.title = b.title.replace(k, keyText(k)); const t = b.querySelector('.kh'); if (t) t.textContent = keyText(k); } }
@@ -7743,6 +8028,14 @@ Object.assign(DEMOS, {      // Testing aids: notices, the status button and its 
   notesnew: () => { toast('“Harbour Lights” added to Wednesday Evening'); trouble('SoftPresenter didn’t answer. Open it, then connect again.'); render(); },
   // A newer build installed over the running copy (as built, 24 November): said once, as information; nothing restarts by itself
   reports: () => { A.setup([4]); }, reportseu: () => { state.reportsEU = true; DOC.settings.reports = null; A.setup([4]); },
+  // Quick Help: on with a hint showing (qhelp), off with only a greyed key's reason showing (qhelpoff); add &qh=panel for the panel
+  qhelp: () => { DOC.settings.quickHelp = true; qhPaint(); const el = document.getElementById('outAudience'); if (el) el.dispatchEvent(new MouseEvent('mouseover', { bubbles: true })); },
+  qhelpoff: () => { DOC.settings.quickHelp = false; qhPaint(); const el = document.getElementById('outAudience'); if (el) el.dispatchEvent(new MouseEvent('mouseover', { bubbles: true })); },
+  qhelpself: () => { DOC.settings.quickHelp = false; qhPaint(); const el = document.querySelector('.keysbtn'); if (el) el.dispatchEvent(new MouseEvent('mouseover', { bubbles: true })); },
+  // Report a Problem or Ask for Something: from Settings' key (report), an idea (reportidea), what is sent (reportsee), untick (reportbare)
+  report: () => { state.mode = 'settings'; state.section = 'About'; state.integAsk = null; render(); A.report(); },
+  reportidea: () => { DEMOS.report(); A.askKind(['idea']); }, reportsee: () => { DEMOS.report(); A.askSee(); },
+  reportbare: () => { DEMOS.report(); askSt().incl = false; askSheet(); }, reportsent: () => { DEMOS.report(); askSt().phase = 'sent'; askSheet(); },
   // Request an Integration: the card, and its window empty, filled, sending, sent, and failed
   integask: () => { state.mode = 'settings'; state.section = 'Integrations'; state.integ = null; state.integAsk = null; render(); A.integAsk(); },
   integaskcard: () => { state.mode = 'settings'; state.section = 'Integrations'; state.integ = null; render(); const el = document.querySelector('.st-icard.more'); if (el) el.scrollIntoView({ block: 'end' }); },
@@ -7827,7 +8120,7 @@ Object.assign(DEMOS, {
   ndilost: () => { DEMOS.edit(); edInsert('ndi', 'STREAM-PC (Camera 1)'); state.ndiLost = ['STREAM-PC (Camera 1)']; trouble('NDI “Camera 1” stopped sending. Its slides show without it until it is back.'); render(); },
   webadd: () => { DEMOS.edit(); edInsert('web', ''); render(); },
 });
-if (/^(ndi|webadd|deck|rmdevices|rmlocal|integask|scrvox)/.test(q.get('demo') || '') && DEMOS[q.get('demo')]) DEMOS[q.get('demo')]();
+if (/^(ndi|webadd|deck|rmdevices|rmlocal|integask|scrvox|qhelp|mediarows|report)/.test(q.get('demo') || '') && DEMOS[q.get('demo')]) DEMOS[q.get('demo')]();
 // Testing aid: the inspector's tabs for each kind: a picture, a web page's Box, and two kinds picked together
 Object.assign(DEMOS, {
   insppic: () => { DEMOS.edit(); edInsert('media', 'm1'); render(); },

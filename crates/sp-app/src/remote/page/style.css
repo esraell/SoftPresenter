@@ -2384,7 +2384,7 @@ textarea.ed-notes { width: 100%; min-height: 140px; resize: vertical; font: inhe
 .dp-row > .btn { flex: none; align-self: center; }
 /* Request an Integration: the dashed card is a key now; its window keeps one size in every state */
 .st-icard.more { gap: 8px; padding: 16px 24px; } .st-icard.more > span:not(.btn) { line-height: 1.4; } .st-icard.more .btn { margin-top: 8px; color: var(--ink); align-self: center; } .st-icard.more:hover { border-color: var(--faint); background: none; }
-.ra-body { height: 356px; display: flex; flex-direction: column; gap: 10px; padding-top: 2px; }
+.ra-body { height: 410px; display: flex; flex-direction: column; gap: 10px; padding-top: 2px; }
 .ra-f { display: grid; gap: 5px; font-size: 12.5px; color: var(--dim); } .ra-f i { font-style: normal; color: var(--faint); margin-left: 4px; } .ra-f .field { color: var(--ink); font-size: 13.5px; }
 .ra-t { height: auto; padding: 7px 10px; line-height: 1.4; resize: none; } .ra-two { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
 .ra-note { margin: 0; font-size: 12px; line-height: 1.4; color: var(--faint); } .ra-say { margin: 0; min-height: 2.8em; font-size: 13px; line-height: 1.4; color: var(--dim); } .ra-say.care { color: var(--next); }
@@ -2396,4 +2396,31 @@ textarea.ed-notes { width: 100%; min-height: 140px; resize: vertical; font: inhe
 /* the Box tab, redrawn: Opacity's number keeps one width; the degree sign sits tight to its number */
 .iread { width: 44px; text-align: right; font-size: 12px; color: var(--dim); font-variant-numeric: tabular-nums; flex: none; } .ideg { margin-left: -4px; margin-right: 6px; }
 .ifill { display: flex; flex-wrap: nowrap; gap: 3px; } .ifill .swt { width: 18px; height: 18px; flex: none; }
+/* Quick Help: the ? key lit while it is on; a hint under the thing pointed at; or (the other way drawn) one panel that stays put */
+.keysbtn.onkey { background: var(--ink); color: #111; }
+#qhtip { position: fixed; z-index: 200; max-width: 280px; padding: 7px 10px; border-radius: 8px; background: #2c2c2c; color: var(--ink); font-size: 12.5px; line-height: 1.4; box-shadow: 0 0 0 1px var(--line), 0 10px 30px rgba(0,0,0,.5); pointer-events: none; }
+#qhpanel { position: fixed; z-index: 190; left: 22px; bottom: 22px; width: 300px; height: 104px; padding: 10px 12px; border-radius: 12px; background: #242424; box-shadow: 0 0 0 1px var(--line), 0 18px 50px rgba(0,0,0,.55); display: grid; grid-template-rows: auto auto 1fr; gap: 3px; }
+#qhpanel .qh-h { display: flex; align-items: center; justify-content: space-between; } #qhpanel b { font-size: 13.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; } #qhpanel p { margin: 0; font-size: 12.5px; line-height: 1.4; color: var(--dim); overflow: hidden; }
+/* The editor's backdrop: stands in for the slide's own background while editing, and never goes on the screens */
+.canvas.bd-check > .bg:first-child, .bd-sw.bd-check { background: repeating-conic-gradient(#3a3a3a 0% 25%, #2a2a2a 0% 50%) 50% / 28px 28px !important; }
+.canvas.bd-light > .bg:first-child, .bd-sw.bd-light { background: #b9b9b9 !important; }
+.canvas.bd-media > .bg:first-child { background: var(--bd-media) !important; }
+.ed-bd { gap: 7px; } .bd-sw { width: 14px; height: 14px; border-radius: 4px; box-shadow: inset 0 0 0 1px var(--line); background: #000; flex: none; } .bd-sw.bd-check { background-size: 7px 7px !important; }
+/* The Animation tab, redrawn: each row's one line of what will happen keeps one height; the click order below */
+.irow.isay { margin-top: -6px; min-height: 0; } .irow.isay .ctl { font-size: 12px; line-height: 1.35; height: 2.7em; overflow: hidden; align-items: flex-start; color: var(--dim); }
+.ipop-say { margin: 2px 0 0; font-size: 12px; line-height: 1.4; }
+.iorder { margin-top: 6px; padding-top: 12px; border-top: 1px solid var(--line); display: grid; gap: 6px; } .iorder ol { margin: 0; padding-left: 20px; display: grid; gap: 3px; font-size: 12.5px; } .iorder p { margin: 0; font-size: 12px; line-height: 1.4; }
+.imore:disabled { opacity: .35; cursor: default; }
+.irow.isay .ctl.sub, .ipop-say.sub, .iorder p.sub { text-transform: none; letter-spacing: 0; font-family: inherit; }
+.irow.isay .ctl.sub { font-size: 12.5px; }
 .st-picks.c6 { grid-template-columns: repeat(6, minmax(0, 1fr)); }
+.em-row.dim { opacity: .45; pointer-events: none; }
+/* Media in rows: tiles keep their size and wrap; the section shows whole rows and scrolls up and down; its top edge drags */
+.bin.rows { flex-wrap: wrap; align-content: flex-start; overflow-x: hidden; overflow-y: auto; height: calc(var(--rows, 1) * 104px + 44px); scrollbar-width: none; overscroll-behavior: contain; } .bin.rows::-webkit-scrollbar { display: none; }
+.bin.rows > .clip { flex: none; }
+.media-grip { height: 9px; margin: -6px 0 -3px; cursor: ns-resize; position: relative; touch-action: none; } .media-grip::after { content: ""; position: absolute; left: 50%; top: 3px; width: 36px; height: 3px; margin-left: -18px; border-radius: 2px; background: var(--key-hi); opacity: 0; transition: opacity .12s; }
+.media-grip:hover::after, .media-grip.on::after { opacity: 1; }
+/* Report a Problem or Ask for Something: the kinds across the top; what is sent shows in the fields' place at the same height */
+.ui-sheet.ra { width: min(520px, 100%); } .ra-kinds { display: grid; grid-template-columns: repeat(3, 1fr); margin-bottom: 2px; } .ra-kinds button { white-space: nowrap; }
+.ra-sent { margin: 0; height: 216px; overflow: auto; padding: 10px 12px; border-radius: 9px; background: var(--well); font-size: 11.5px; line-height: 1.5; color: var(--dim); white-space: pre-wrap; }
+.ra-incl { display: flex; align-items: center; gap: 10px; } .ra-tick { flex: 1; display: flex; align-items: center; gap: 8px; font-size: 13px; cursor: pointer; } .ra-tick input { width: 16px; height: 16px; accent-color: var(--ink); }
