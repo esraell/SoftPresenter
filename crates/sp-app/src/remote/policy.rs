@@ -175,14 +175,17 @@ pub const CLOSED_SUBCOMMANDS: &[(&str, &[&str])] = &[
 /// The commands open to a device paired to run the show (Buttons), by first word, each with the
 /// second words open to it: `""` for the command alone, `"#"` for a number (`playlist 2`),
 /// `"REFERENCE"` for a word that isn't one of `bible`'s own (a passage to look up), and `"*"`
-/// for any (a command none of whose shapes keeps anything). A shape that only reads, or
-/// changes only what is on the screens, what plays or whether something is shown, is open; one
-/// that makes, deletes, renames, moves, edits or sets anything kept is not.
+/// for any. A shape that only reads, or changes only what is on the screens, what plays or
+/// whether something is shown, is open; one that makes, deletes, renames, moves, edits or sets
+/// anything kept is not.
 ///
-/// Default deny at both words: a first word not here, or a second word not listed, is refused,
-/// so a sub-command added later stays closed to Buttons until it is looked at. A few shapes of
-/// the sub-commands listed keep something, and are refused by their words in
-/// `buttons_refusal`. Every word in [`OPEN`] is here or in [`BUTTONS_CLOSED`].
+/// Default deny at both words: a first word not here, or a second word not listed, is refused.
+/// `"*"` is only for a command whose second word is a free name or words (a song, a group,
+/// words to look for) or an option, and none of whose shapes keeps anything; a test lists
+/// them. Every command with a set of words of its own lists them, so a sub-command added later
+/// stays closed to Buttons until it is looked at. A few shapes of the sub-commands listed keep
+/// something, and are refused by their words in `buttons_refusal`. Every word in [`OPEN`] is
+/// here or in [`BUTTONS_CLOSED`].
 pub const BUTTONS_OPEN: &[(&str, &[&str])] = &[
     // What is going on.
     ("help", &["*"]),
@@ -192,8 +195,8 @@ pub const BUTTONS_OPEN: &[(&str, &[&str])] = &[
     // A slide's objects, of a playlist's item or of a song by its number: a song named could be
     // one of the words that change a slide.
     ("slide", &["item", "#"]),
-    ("playlists", &["*"]),
-    ("libraries", &["*"]),
+    ("playlists", &[""]),
+    ("libraries", &[""]),
     // A library's songs by its number, or shown in the window.
     ("library", &["open", "#"]),
     // The playlist in front's items, or a playlist's by its number; an item opened, or a
@@ -205,17 +208,18 @@ pub const BUTTONS_OPEN: &[(&str, &[&str])] = &[
     // A sync makes a new announcements video, and the divider page is kept.
     ("canva", &["", "status", "pages"]),
     ("catalog", &["", "status", "languages", "search", "list", "newer"]),
-    ("songbooks", &["*"]),
+    ("songbooks", &[""]),
     ("songbook", &[""]),
-    ("themes", &["*"]),
-    ("screens", &["*"]),
-    ("timers", &["*"]),
-    ("messages", &["*"]),
-    ("props", &["*"]),
-    ("macros", &["*"]),
-    // How the tracks follow on (shuffle, through, loop, crossfade) is remembered, as continuous
-    // is, and is what plays; tracks are added at the computer, audio playlists made and
-    // deleted with editing allowed.
+    ("themes", &[""]),
+    ("screens", &[""]),
+    ("timers", &[""]),
+    ("messages", &[""]),
+    ("props", &[""]),
+    ("macros", &[""]),
+    // How the tracks follow on (shuffle, through, loop, crossfade) is remembered, but it is one
+    // of the window's own show-running switches, as Continuous and a stage screen's layout are:
+    // flipped during a service, no content changed, and flipped back the same way. Tracks are
+    // added at the computer, audio playlists made and deleted with editing allowed.
     (
         "audio",
         &[
@@ -238,21 +242,39 @@ pub const BUTTONS_OPEN: &[(&str, &[&str])] = &[
         ],
     ),
     // Running the show.
-    ("next", &["*"]),
-    ("previous", &["*"]),
-    ("prev", &["*"]),
-    ("back", &["*"]),
-    ("first", &["*"]),
-    ("last", &["*"]),
+    // A step takes only the options naming the item a page has open.
+    ("next", &["", "--aim", "--rev"]),
+    ("previous", &["", "--aim", "--rev"]),
+    ("prev", &["", "--aim", "--rev"]),
+    ("back", &["", "--aim", "--rev"]),
+    ("first", &[""]),
+    ("last", &[""]),
     ("go", &["*"]),
     ("select", &["*"]),
-    ("clear", &["*"]),
-    ("audience", &["*"]),
+    (
+        "clear",
+        &[
+            "",
+            "all",
+            "slide",
+            "slides",
+            "media",
+            "props",
+            "messages",
+            "message",
+            "audio",
+            "announcements",
+            "announcement",
+        ],
+    ),
+    ("audience", &["on", "off"]),
     // Which layout a stage screen shows is what is on the screens; where a layout's objects
     // sit, and what its picture shows, are kept in the layout.
     ("stage", &["on", "off", "message", "layouts", "layout", "objects"]),
-    ("identify", &["*"]),
-    ("view", &["*"]),
+    ("identify", &["on", "off"]),
+    // What the operator's window shows; Edit Words (`view words`) saves nothing until the
+    // operator does.
+    ("view", &["service", "show", "edit", "bible", "themes", "words", "reflow"]),
     ("message", &["show", "hide"]),
     ("prop", &["show", "hide"]),
     ("timer", &["start", "stop", "reset"]),
@@ -260,18 +282,18 @@ pub const BUTTONS_OPEN: &[(&str, &[&str])] = &[
     ("announce", &["*"]),
     ("bible", &["REFERENCE", "text", "search", "history"]),
     ("song", &["info", "arrangements", "text"]),
-    ("job", &["*"]),
+    ("job", &["#"]),
     ("search", &["*"]),
     ("group", &["*"]),
     ("hotkey", &["*"]),
-    ("continuous", &["*"]),
-    ("video", &["*"]),
-    ("test", &["*"]),
-    ("bibles", &["*"]),
+    ("continuous", &["on", "off"]),
+    ("video", &["play", "pause", "restart", "seek", "loop", "mute"]),
+    ("test", &["bars", "colorbars", "colourbars", "grid", "white", "off"]),
+    ("bibles", &[""]),
     ("settings", &[""]),
-    ("groups", &["*"]),
-    ("displays", &["*"]),
-    ("decklink", &["*"]),
+    ("groups", &[""]),
+    ("displays", &[""]),
+    ("decklink", &[""]),
     ("theme", &["templates"]),
     // A version switched on or off, now or kept on, is what the screens show; versions are
     // made, renamed and taken off themes with editing allowed.
@@ -1180,6 +1202,32 @@ mod tests {
             assert_eq!(refusal(Role::Control, &words(line)), None, "{line} should be open to Control");
             assert!(buttons(line).is_some(), "{line} should be refused to Buttons");
         }
+    }
+
+    /// A command with a set of words of its own lists them for Buttons, so a word it doesn't
+    /// know yet (a sub-command added later) is refused to Buttons, though Control lets it
+    /// through to the handler; any word is open only after a free name, words or an option.
+    #[test]
+    fn a_word_a_command_doesnt_know_yet_stays_closed_to_buttons() {
+        for line in [
+            "video frobnicate",
+            "test frobnicate",
+            "clear frobnicate",
+            "view frobnicate",
+            "audience frobnicate",
+            "identify frobnicate",
+            "continuous frobnicate",
+            "next frobnicate",
+            "first frobnicate",
+            "timers frobnicate",
+            "job frobnicate",
+        ] {
+            assert_eq!(refusal(Role::Control, &words(line)), None, "{line} should reach the handler from Control");
+            assert!(buttons(line).is_some(), "{line} should be refused to Buttons");
+        }
+        let any: Vec<&str> =
+            BUTTONS_OPEN.iter().filter(|(_, open)| open.contains(&"*")).map(|(word, _)| *word).collect();
+        assert_eq!(any, ["help", "status", "slides", "go", "select", "announce", "search", "group", "hotkey"]);
     }
 
     #[test]
