@@ -4269,6 +4269,10 @@ fn remote_listen_this_computer_is_kept_and_disconnects_the_pages() {
     assert!(off.text.lines().any(|line| line == NETWORK), "{}", off.text);
     copy.refused(&["remote", "listen"], "remote listen this-computer | remote listen network");
     copy.refused(&["remote", "listen", "everywhere"], "remote listen this-computer | remote listen network");
+    // Said while off: where it listens, and that it is off.
+    let kept_off = copy.ok(&["remote", "listen", "network"]);
+    let first_two: Vec<&str> = kept_off.text.lines().take(2).collect();
+    assert_eq!(first_two, [NETWORK, "Remote Control is off."], "{}", kept_off.text);
     let port = std::net::TcpListener::bind("127.0.0.1:0").expect("a free port").local_addr().expect("port").port();
     copy.ok(&["remote", "port", &port.to_string()]);
     let on = copy.ok(&["remote", "on"]);

@@ -269,6 +269,12 @@ impl Remote {
         self.saved().is_some_and(|saved| saved.this_computer_only)
     }
 
+    /// Whether it listens on this computer only, as the operator is told: while on, what runs
+    /// (the choice it was switched on with); while off, the choice kept.
+    pub fn listens_here(&self) -> bool {
+        if self.is_on() { self.here_only } else { self.this_computer_only() }
+    }
+
     /// Something happened that may have changed the state pages are sent: an event came to the
     /// app (a key, a click, a drawing of a window, a command, a thread's news) or the loop woke at
     /// a clock's time. The state is published once the loop has done what it came for (and right
@@ -380,10 +386,14 @@ impl Remote {
         // Where it listens is decided here, each time it is switched on (a new port or
         // certificate switches it off and on too), from what is kept now.
         let bind = listen_on(this_computer_only, self.quiet);
+        // A test never listens on the network: the computers the tests run on may be live.
+        #[cfg(test)]
+        assert!(bind.is_loopback(), "a test would listen on the network");
         let running = server::start(server::Config { bind, port, cert }, shared)?;
         let only = if this_computer_only { ", on this computer only" } else { "" };
         crate::applog::event("remote", &format!("Switched on, on port {}{only}.", running.local.port()));
         self.here_only = this_computer_only;
+        self.problem = None;
         self.cert_checked = Some(Instant::now());
         self.running = Some(running);
         self.fingerprint = Some(fingerprint);
@@ -415,14 +425,30 @@ impl Remote {
             if store.saved.port == port {
                 return Ok(());
             }
+            let kept = store.saved.port;
             store.saved.port = port;
-            store.save()?;
+            // Not kept: nothing changes, and what is said stays true.
+            if let Err(problem) = store.save() {
+                store.saved.port = kept;
+                return Err(problem);
+            }
         }
         if self.running.is_some() {
-            self.switch(false, unreachable_bridge)?;
-            self.switch(true, bridge)?;
+            self.restart(bridge)?;
         }
         Ok(())
+    }
+
+    /// Switches off and on again, to listen anew. When it can't listen again it is off, and
+    /// says so with the reason: in the reply, which ends "Remote Control is off.", in the log,
+    /// and in `problem`, as when it can't switch on as the app opens.
+    fn restart(&mut self, bridge: impl FnOnce() -> Bridge) -> Result<(), String> {
+        self.switch(false, unreachable_bridge)?;
+        self.switch(true, bridge).map_err(|problem| {
+            crate::applog::problem("remote", &format!("Could not switch Remote Control on again: {problem}"));
+            self.problem = Some(problem.clone());
+            format!("{problem}\n{}", t("remote.off", "Remote Control is off."))
+        })
     }
 
     /// Where it listens, kept: on this computer only, for a remote that runs on it, or on every
@@ -435,7 +461,11 @@ impl Remote {
             let mut store = store.lock().map_err(|_| t("remote.busy", "Busy."))?;
             if store.saved.this_computer_only != only {
                 store.saved.this_computer_only = only;
-                store.save()?;
+                // Not kept: nothing changes, and what is said stays true.
+                if let Err(problem) = store.save() {
+                    store.saved.this_computer_only = !only;
+                    return Err(problem);
+                }
                 let said = if only { "Listens on this computer only." } else { "Listens on every network." };
                 crate::applog::event("remote", said);
             }
@@ -445,8 +475,7 @@ impl Remote {
             return Ok(0);
         }
         let pages = self.page_count();
-        self.switch(false, unreachable_bridge)?;
-        self.switch(true, bridge)?;
+        self.restart(bridge)?;
         Ok(pages)
     }
 
@@ -992,21 +1021,25 @@ impl crate::App {
         let pairing = self.remote.pairing_left();
         let address = self.remote.address();
         let address_ip = self.remote.address_by_ip().filter(|ip| address.as_ref() != Some(ip));
-        let this_computer_only = self.remote.this_computer_only();
+        // While on, where the server running listens; while off, where it is kept to.
+        let listens_here = self.remote.listens_here();
         let open = |address: &str| format!("Remote Control is on: open {address}");
         let mut lines = vec![match (&address, said) {
             (_, Some(said)) => said,
             (Some(address), None) => open(address),
             (None, None) => "Remote Control is off.".to_owned(),
         }];
-        if told_where && let Some(address) = &address {
-            lines.push(open(address));
+        if told_where {
+            lines.push(match &address {
+                Some(address) => open(address),
+                None => t("remote.off", "Remote Control is off.").to_owned(),
+            });
         }
         if let Some(ip) = &address_ip {
             lines.push(format!("By address: {ip} (the browser may warn again if the address changes)"));
         }
         if !told_where {
-            lines.push(listening_line(this_computer_only).to_owned());
+            lines.push(listening_line(listens_here).to_owned());
         }
         if let Some(fingerprint) = self.remote.fingerprint().filter(|_| self.remote.is_on()) {
             lines.push(format!("Key fingerprint (SHA-256): {fingerprint}"));
@@ -1030,7 +1063,7 @@ impl crate::App {
             serde_json::json!({
                 "on": self.remote.is_on(),
                 "port": self.remote.port(),
-                "listen": if this_computer_only { "this-computer" } else { "network" },
+                "listen": if listens_here { "this-computer" } else { "network" },
                 "address": address,
                 "address_by_ip": address_ip,
                 "fingerprint": self.remote.fingerprint().filter(|_| self.remote.is_on()),
@@ -1782,6 +1815,101 @@ mod tests {
         trial.remote.quiet = false;
         trial.on_here();
         here(&trial, "the app opened again");
+    }
+
+    /// A folder where Remote Control's settings are written first, so that writing them fails.
+    fn block_saving(trial: &Trial) -> PathBuf {
+        let blocker = trial.folder.join(".settings.json.partial");
+        std::fs::create_dir(&blocker).expect("a folder in the way");
+        blocker
+    }
+
+    fn free_port() -> u16 {
+        std::net::TcpListener::bind("127.0.0.1:0").expect("a free port").local_addr().expect("port").port()
+    }
+
+    #[test]
+    fn where_to_listen_that_cant_be_kept_changes_nothing() {
+        let mut trial = Trial::new("listen-unsaved");
+        trial.on();
+        let before = trial.remote.shared().cloned().expect("on");
+        let blocker = block_saving(&trial);
+        let refused = trial.listen(&["this-computer"]).expect_err("it can't be kept");
+        assert!(refused.starts_with("Could not write "), "{refused}");
+        // Nothing changed: not the choice, not the server, not what the operator is told.
+        assert!(!trial.store().saved.this_computer_only, "the choice changed though it wasn't kept");
+        assert!(trial.remote.shared().is_some_and(|now| Arc::ptr_eq(now, &before)), "the server started again");
+        assert!(!trial.remote.here_only);
+        assert!(!trial.remote.listens_here(), "said to listen here while it listens on every network");
+        assert_eq!(with_language(Language::English, || listening_line(trial.remote.listens_here())), NETWORK);
+        // Once it can be written, said again: kept in the file too, and listening here.
+        std::fs::remove_dir(&blocker).expect("the folder taken away");
+        assert_eq!(trial.listen(&["this-computer"]), Ok(THIS_COMPUTER.to_owned()));
+        assert!(auth::Store::open(&trial.folder).saved.this_computer_only, "not kept in the file");
+        assert!(trial.remote.here_only && trial.remote.listens_here());
+    }
+
+    #[test]
+    fn a_port_that_cant_be_kept_changes_nothing() {
+        let mut trial = Trial::new("port-unsaved");
+        trial.on();
+        let (kept, listening) = (trial.store().saved.port, trial.local().port());
+        let before = trial.remote.shared().cloned().expect("on");
+        let blocker = block_saving(&trial);
+        let port = free_port();
+        let refused = with_language(Language::English, || trial.remote.set_port(port, unreachable_bridge))
+            .expect_err("it can't be kept");
+        assert!(refused.starts_with("Could not write "), "{refused}");
+        assert_eq!(trial.store().saved.port, kept, "the port changed though it wasn't kept");
+        assert_eq!(trial.remote.port(), kept);
+        assert!(trial.remote.shared().is_some_and(|now| Arc::ptr_eq(now, &before)), "the server started again");
+        assert_eq!(trial.local().port(), listening);
+        // Once it can be written: kept in the file, and listened on.
+        std::fs::remove_dir(&blocker).expect("the folder taken away");
+        trial.remote.set_port(port, unreachable_bridge).expect("kept");
+        assert_eq!(auth::Store::open(&trial.folder).saved.port, port);
+        assert_eq!(trial.local().port(), port);
+    }
+
+    #[test]
+    fn where_it_listens_is_said_as_it_runs_while_on() {
+        let mut trial = Trial::new("listen-said");
+        trial.on();
+        // Kept without starting again: while on, what runs is what is said.
+        trial.store().saved.this_computer_only = true;
+        assert!(!trial.remote.listens_here(), "said to listen here while it listens on every network");
+        // Off, the choice kept is said; on again, it runs.
+        trial.off();
+        assert!(trial.remote.listens_here());
+        trial.on();
+        assert!(trial.remote.here_only && trial.remote.listens_here());
+    }
+
+    #[test]
+    fn a_restart_that_fails_says_remote_control_is_off() {
+        let mut trial = Trial::new("restart-fails");
+        trial.on();
+        // Another program holds the port it is to listen on next.
+        let held = std::net::TcpListener::bind("127.0.0.1:0").expect("a port held");
+        let port = held.local_addr().expect("port").port();
+        let refused = with_language(Language::English, || trial.remote.set_port(port, unreachable_bridge))
+            .expect_err("the port is held");
+        assert!(refused.starts_with(&format!("Port {port} is in use")), "{refused}");
+        assert!(refused.ends_with("\nRemote Control is off."), "{refused}");
+        assert!(!trial.remote.is_on());
+        assert_eq!(trial.remote.problem.as_deref(), refused.lines().next(), "Settings isn't told");
+        // On again on a port of its own, the problem is over.
+        trial.store().saved.port = 0;
+        trial.on();
+        assert_eq!(trial.remote.problem, None);
+        // The same when where it listens changes: the choice is kept, to listen there once it can.
+        trial.store().saved.port = port;
+        let refused = trial.listen(&["this-computer"]).expect_err("the port is held");
+        assert!(refused.ends_with("\nRemote Control is off."), "{refused}");
+        assert!(!trial.remote.is_on());
+        assert!(trial.store().saved.this_computer_only);
+        assert!(trial.remote.problem.is_some());
+        drop(held);
     }
 
     #[test]
