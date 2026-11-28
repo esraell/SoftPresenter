@@ -6114,6 +6114,22 @@ fn media_strip_height(rows: u8) -> f32 {
     4.0 + 30.0 + 6.0 + media_bin_height(rows) + 14.0
 }
 
+/// How tall the bar over the media section is (the transition, Continuous, the views).
+const DOCK_BAR: f32 = 49.0;
+/// The least room the slides keep over that bar, about two rows of them: the media section never
+/// shows more rows than leave it.
+pub const MEDIA_SLIDES_KEEP: f32 = 224.0;
+
+/// The most whole rows the media section can show in a middle column `column` high and leave
+/// the slides their room: three and a half where there is room, down to a row and a half, which
+/// it always has.
+pub fn media_rows_that_fit(column: f32) -> u8 {
+    MEDIA_ROWS
+        .rev()
+        .find(|rows| column - media_strip_height(*rows) - GAP - DOCK_BAR >= MEDIA_SLIDES_KEEP)
+        .unwrap_or(*MEDIA_ROWS.start())
+}
+
 /// How many tiles go in a row `width` wide (never none), each its own size, with the room
 /// round the row that keeps a ring from being cut off.
 pub fn media_columns(width: f32) -> usize {
@@ -6146,7 +6162,7 @@ pub fn dock_bar(ui: &mut egui::Ui, state: &mut HomeState) {
     let panel = egui::Panel::bottom("slide bar")
         .resizable(false)
         .show_separator_line(false)
-        .exact_size(49.0)
+        .exact_size(DOCK_BAR)
         .frame(Frame::new().fill(SHELF));
     panel.show(ui, |ui| {
         let bar = ui.max_rect();
@@ -6502,7 +6518,12 @@ pub fn media_strip(
     // opened by itself while a file is being dropped.
     let folded = state.media_hidden && !crate::file_drop::media_coming(state);
     let empty = show.media().is_empty();
-    let height = if folded { 30.0 } else { media_strip_height(state.media_rows) } + GAP;
+    // As many rows as were chosen, but never more than leave the slides their room in this
+    // window: a choice the window can't afford is shown as what fits, and comes back in a taller
+    // window.
+    state.media_rows_fit = media_rows_that_fit(ui.available_height());
+    let rows = state.media_rows.min(state.media_rows_fit);
+    let height = if folded { 30.0 } else { media_strip_height(rows) } + GAP;
     let margin =
         if folded { egui::Margin::symmetric(20, 0) } else { egui::Margin { left: 20, right: 20, top: 4, bottom: 14 } };
     // The foot of the middle column: its lower corners are the column's.
@@ -6776,7 +6797,8 @@ pub fn media_strip(
 }
 /// The media section's top edge is a grip: a short bar shows while the pointer is on it, and
 /// dragging it up or down gives the section a row more or a row fewer, a whole row at a time,
-/// between a row and a half and three and a half. `area` is the section.
+/// between a row and a half and three and a half, or as many as leave the slides their room in
+/// this window. `area` is the section.
 fn media_grip(ui: &egui::Ui, state: &mut HomeState, area: Rect) {
     let grip = Rect::from_min_max(pos2(area.min.x, area.min.y - 3.0), pos2(area.max.x, area.min.y + 6.0));
     let response = ui
@@ -6787,13 +6809,14 @@ fn media_grip(ui: &egui::Ui, state: &mut HomeState, area: Rect) {
     if response.drag_started()
         && let Some(at) = at
     {
-        state.media_grip = Some((at.y, state.media_rows));
+        state.media_grip = Some((at.y, state.media_rows.min(state.media_rows_fit)));
     }
     if response.dragged()
         && let (Some((from, rows)), Some(at)) = (state.media_grip, at)
     {
         ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeVertical);
-        state.media_rows = media_rows_dragged(rows, from - at.y);
+        // (Rows the window can't afford aren't offered.)
+        state.media_rows = media_rows_dragged(rows, from - at.y).min(state.media_rows_fit);
     }
     if response.drag_stopped() {
         state.media_grip = None;

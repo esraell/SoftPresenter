@@ -656,7 +656,9 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   one whole row and part of the next, which says there is more, and scrolls up and down by the
   wheel or a swipe, with no scroll bar; its top edge is a grip (a short bar shows under the
   pointer) that gives it a row more or a row fewer when dragged, a whole row at a time, up to
-  three rows and a half, remembered on this computer. At a row's end the same place can be
+  three rows and a half, remembered on this computer; it never shows more rows than leave the
+  slides about two rows' room (224) over the bar, so in a small window the grip offers fewer and
+  a taller choice is shown as what fits (at 1100 by 700, two and a half). At a row's end the same place can be
   shown after the last tile of one row or before the first of the next: the ink line is on
   whichever tile the pointer is over, and the section scrolls while a tile is held near its
   top or bottom edge; the ⋯

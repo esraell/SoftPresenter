@@ -4060,8 +4060,10 @@ mod tests {
         // The bar is over the media strip, at the foot of the middle column, which starts
         // after the left column. In it: the transition switch, a line, Continuous, a line,
         // Undo and Redo.
-        // (The media section under it shows a row and a half: 48 more than the one row did.)
-        let middle = 800.0 - crate::studio::GAP - 151.0 - 48.0 - 49.0 + 25.0;
+        // (The media section under it shows a row and a half, which is that much more than the
+        // one row of 100 the 151 was counted for.)
+        let rows = crate::studio::media_bin_height(1) - 100.0;
+        let middle = 800.0 - crate::studio::GAP - 151.0 - rows - 49.0 + 25.0;
         let left = crate::studio::LEFT_WIDTH + 2.0 * crate::studio::GAP + 20.0;
         let continuous = pos2(left + 210.7 + 13.0 + 47.0, middle);
         let asked = click(&ctx, &show, &mut state, continuous, &mut time);
