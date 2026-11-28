@@ -13822,15 +13822,16 @@ impl ApplicationHandler<AppEvent> for App {
                     running.home_window.request_redraw();
                 }
                 // Uncovered again: a frame skipped while the window was hidden must not leave old
-                // words on screen. Do not also redraw on RedrawRequested: presenting a frame makes
-                // the system ask for another, which loops without end.
+                // words on screen; a fade under way goes on (`Output::uncovered`). Do not also
+                // redraw on RedrawRequested: presenting a frame makes the system ask for another,
+                // which loops without end.
                 WindowEvent::Occluded(false) => {
                     applog::event(
                         "screens",
                         &format!("{}: the window is uncovered", screen_name(&running.home_state, screen)),
                     );
                     if let Some(output) = &running.output {
-                        output.send(OutputMsg::Redraw);
+                        output.send(OutputMsg::Uncovered);
                     }
                 }
                 // Said in the log, as uncovering is: while macOS counts a screen's window as

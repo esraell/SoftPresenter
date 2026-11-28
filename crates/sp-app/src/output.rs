@@ -230,8 +230,12 @@ pub enum OutputMsg {
     Resized(Uuid, u32, u32),
     /// The textures the live preview is drawn into, for the window to show while a video plays.
     PreviewTargets(Vec<wgpu::Texture>),
-    /// Draw the current frame again: a window was uncovered or asked to be redrawn.
+    /// Draw the current frame again, at once (a fade under way ends): something the screens
+    /// show has changed, or a window asked to be redrawn.
     Redraw,
+    /// A screen's window was uncovered: a picture it was given while covered may not have
+    /// reached it. Drawn as `Output::uncovered` says, which never cuts a fade short.
+    Uncovered,
     /// Send a screen over NDI under this name, at this many pictures a second, or stop with
     /// `None`. Sent again with another name or rate, the source starts again with them.
     SetNdi {
@@ -1004,6 +1008,26 @@ impl OutputHandle {
         let wake = tx.clone();
         // The NDI sources tell the thread when their receivers come and go, on the same channel.
         let from_ndi = tx.clone();
+        // Testing aid: SOFTPRESENTER_UNCOVER_EVERY=MS tells the screens every MS milliseconds that
+        // a screen's window was uncovered, as when other windows come and go over it (over a quiet
+        // run's, behind everything, on a computer running other tests), so what that does to a
+        // fade under way can be seen without moving a window.
+        let uncover_every = std::env::var("SOFTPRESENTER_UNCOVER_EVERY").ok().and_then(|ms| ms.trim().parse().ok());
+        if let Some(every) = uncover_every.filter(|ms: &u64| *ms > 0).map(Duration::from_millis) {
+            crate::applog::event(
+                "output",
+                &format!("Testing aid: a screen's window is said to be uncovered every {} ms.", every.as_millis()),
+            );
+            let uncover = tx.clone();
+            let _ = std::thread::Builder::new().name("uncover aid".to_owned()).spawn(move || {
+                loop {
+                    std::thread::sleep(every);
+                    if uncover.send(OutputMsg::Uncovered).is_err() {
+                        break;
+                    }
+                }
+            });
+        }
         let thread = std::thread::Builder::new()
             .name("output".to_owned())
             .spawn(move || {
@@ -1222,6 +1246,9 @@ struct Target {
     close_mark: Arc<sp_render::CloseMark>,
     /// How many times the X as it is now couldn't be shown (see `CLOSE_TRIES`).
     close_tries: u8,
+    /// The window was uncovered while a fade was under way: it is shown again the picture it
+    /// has (see `Output::uncovered`).
+    uncovered: bool,
 }
 
 impl Target {
@@ -1522,6 +1549,9 @@ struct Output {
     steady: Vec<Steady>,
     /// What the fade under way has drawn so far, for the log line each fade ends with.
     fade_drawn: Option<FadeDrawn>,
+    /// A screen's window was uncovered while a fade was under way: every screen is drawn again
+    /// once it has ended (see `uncovered`).
+    draw_when_faded: bool,
     /// Blends the textures of a cached fade (see `Draw`).
     blend: sp_render::FadeBlend,
     /// The NDI sources that are switched on, and the texture their picture is drawn into.
@@ -1776,6 +1806,7 @@ fn run(
         fade_cache: fade_cache_wanted(),
         steady: Vec::new(),
         fade_drawn: None,
+        draw_when_faded: false,
         blend: sp_render::FadeBlend::new(&device),
         started: Instant::now(),
         timing: crate::applog::Timing::new("screen drawings"),
@@ -1956,6 +1987,11 @@ fn run(
             // Drawing waits for the screen's next refresh, which paces the fade and the builds.
             if output.fading.is_some() {
                 output.step_fade();
+                // A window was uncovered during the fade: now that it has ended, every screen
+                // is drawn again (see `Output::uncovered`).
+                if output.fading.is_none() && std::mem::take(&mut output.draw_when_faded) {
+                    output.draw(false);
+                }
                 // With no window to wait for (only NDI or DeckLink fade), a pause paces the
                 // steps, as a covered window's does.
                 if output.targets.is_empty() {
@@ -1987,6 +2023,8 @@ fn run(
         // Whether a window passed over has been given its next picture: it is shown what it
         // is owed, and nothing is drawn for that.
         let mut window_came = false;
+        // Whether a screen's window was uncovered (see `Output::uncovered`).
+        let mut uncovered = false;
         while let Some(msg) = next {
             // The live preview's textures made again at another size (the operator's window
             // draws at another scale) ask for the preview alone, as another screen to look at
@@ -2005,6 +2043,7 @@ fn run(
                         | OutputMsg::PreviewScreen(_)
                         | OutputMsg::CloseButton { .. }
                         | OutputMsg::NextPictureCame
+                        | OutputMsg::Uncovered
                 );
             ndi_or_preview |= matches!(msg, OutputMsg::NdiReceivers | OutputMsg::PreviewScreen(_));
             match msg {
@@ -2083,6 +2122,7 @@ fn run(
                     output.held.since(Part::Setup, For::Window(id), setting_up);
                 }
                 OutputMsg::Redraw => {}
+                OutputMsg::Uncovered => uncovered = true,
                 OutputMsg::SetNdi { id, name, rate } => output.set_ndi(id, name, rate),
                 OutputMsg::NdiSilent(silent) => {
                     output.ndi_silent = silent;
@@ -2225,6 +2265,9 @@ fn run(
             let owed = output.ndi_state != Shown::default() || output.ndi_lost.owed();
             if ndi_or_preview && ndi_count_needs_drawing(&output.ndi_seen(), &output.ndi_drawn_for, owed) {
                 output.draw_ndi();
+            }
+            if uncovered {
+                output.uncovered();
             }
         } else {
             output.draw(new_picture);
@@ -2492,6 +2535,7 @@ impl Output {
             state: Shown::default(),
             passed_over: None,
             passed_over_said: false,
+            uncovered: false,
             close: None,
             close_shown: None,
             close_mark,
@@ -3344,8 +3388,9 @@ impl Output {
     }
 
     /// Draws the current frame everywhere. A new picture fades in over the one on screen when
-    /// the frame asks for a dissolve; anything else (a resize, an uncovered window) is drawn
-    /// at once.
+    /// the frame asks for a dissolve; anything else (a resize, a screen's look changed) is drawn
+    /// at once, ending a fade under way. (An uncovered window is drawn this way only while no
+    /// fade is under way: see `uncovered`.)
     fn draw(&mut self, new_picture: bool) {
         self.draw_with(new_picture, Which::All);
     }
@@ -3511,9 +3556,11 @@ impl Output {
         let frame = self.frame.clone();
         self.windows_behind = true;
         // A whole drawing is made for anything that could change a slide: the slides kept over
-        // a video are made again from what is shown now.
+        // a video are made again from what is shown now. It is the drawing a window uncovered
+        // during a fade was owed, too.
         if which == Which::All {
             self.steady.clear();
+            self.draw_when_faded = false;
         }
         // How far a fade already under way has got, before the clock is started again.
         let amount = self.fading.map(|(started, look)| fade_amount(started, look.duration()));
@@ -4485,6 +4532,25 @@ impl Output {
         true
     }
 
+    /// A screen's window was uncovered (`OutputMsg::Uncovered`): a picture it was given while it
+    /// was covered may never have reached it (macOS shows none of a covered window's pictures).
+    /// With no fade under way every screen is drawn again, as for any change. While one is under
+    /// way that would cut it short, in every window and on NDI, for something nobody watching has
+    /// any part in: it was cut so whenever another window came or went over a screen's. Instead
+    /// the windows it runs in are shown its next step anyway, every other window is shown again
+    /// the picture it has (`show_windows_again`), and every screen is drawn again once it ends.
+    fn uncovered(&mut self) {
+        if self.fading.is_none() {
+            self.draw(false);
+            return;
+        }
+        for target in &mut self.targets {
+            target.uncovered = true;
+        }
+        self.show_windows_again();
+        self.draw_when_faded = true;
+    }
+
     /// Shows again, in each window that is owed it, the picture it already has: one copy into
     /// the window, nothing painted. A window is owed it when its X is to look different from
     /// the X it shows (see `close_button`), or when it was passed over, its next picture not
@@ -4494,14 +4560,16 @@ impl Output {
     /// cut the slide before, until something else was drawn. Not in a window that is fading,
     /// whose steps show it; nor in one with no picture painted yet, which shows it with its
     /// first. An X that couldn't be shown is tried again a few times, a moment apart; a window
-    /// still waiting for its next picture is shown when that comes (its thread says so).
+    /// still waiting for its next picture is shown when that comes (its thread says so). A
+    /// window uncovered during a fade is owed it too (see `uncovered`).
     fn show_windows_again(&mut self) {
         self.close_again_at = None;
         let until = self.windows_until();
         for index in 0..self.targets.len() {
+            let uncovered = std::mem::take(&mut self.targets[index].uncovered);
             let target = &self.targets[index];
             let close_due = target.close != target.close_shown && target.close_tries < CLOSE_TRIES;
-            if !(close_due || target.passed_over.is_some()) || target.fade.is_some() {
+            if !(close_due || uncovered || target.passed_over.is_some()) || target.fade.is_some() {
                 continue;
             }
             // A key shows its fill's picture as a key; any other window its own picture, solid

@@ -2702,6 +2702,57 @@ fn a_window_whose_pictures_come_late_never_holds_up_the_pictures_sent_over_ndi()
     }
 }
 
+/// A screen's window uncovered while a fade is under way (another window going from over it, as
+/// over a quiet copy's, behind everything, on a computer running other tests) lets the fade go on
+/// to its end, in the windows and on NDI. It used to have every screen drawn again at once, which
+/// ended the fade there and then: on every screen and over NDI the slide jumped to the next.
+#[test]
+fn a_window_uncovered_during_a_fade_never_cuts_the_fade_short() {
+    let name = "a_window_uncovered_during_a_fade_never_cuts_the_fade_short";
+    let Some(run) = Run::new(name) else { return };
+    let words = song_text(&[
+        ("Verse 1", "Morning light on the hill"),
+        ("Verse 2", "We walk the quiet road"),
+        ("Verse 3", "Evening comes with gentle rain"),
+    ]);
+    let file = run.file("Hill Road.txt");
+    std::fs::write(&file, words).expect("the song's file");
+    // A screen sent to a stand-in for NDI that somebody always watches, and the screens told a
+    // window was uncovered four times a second: several times in every fade of two seconds.
+    let copy = run.start(&[
+        ("SOFTPRESENTER_NDI", "Uncovered"),
+        ("SOFTPRESENTER_PRETEND_NDI", "2"),
+        ("SOFTPRESENTER_UNCOVER_EVERY", "250"),
+    ]);
+    copy.ok(&["song", "import", &file.to_string_lossy()]);
+    copy.ok(&["settings", "set", "transition=dissolve:2"]);
+    // Each fade's line in the log is waited for, as long as a slow computer may need for it; a
+    // fade cut short never writes one.
+    let wait_for_fades = |ended: usize| {
+        let began = Instant::now();
+        while run.log().matches(" fade of ").count() < ended && began.elapsed() < Duration::from_secs(15) {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    };
+    copy.ok(&["go", "Hill Road"]);
+    wait_for_fades(1);
+    for ended in 2..=3 {
+        copy.ok(&["next"]);
+        wait_for_fades(ended);
+    }
+    let quitted = copy.quit();
+    quitted.assert_clean(&run);
+    let log = &quitted.log;
+    assert!(log.contains("is said to be uncovered every 250 ms"), "the switch was not taken{}", run.context());
+    // Each of the three fades ran to its end, and said how many of its pictures went to NDI.
+    let fades = fades_in(log);
+    say(&format!("Fades with a window uncovered four times a second: {fades:?}"));
+    assert_eq!(fades.len(), 3, "go and two nexts began three fades{}", run.context());
+    for (at, (sent, _)) in fades.iter().enumerate() {
+        assert!(sent.is_some(), "fade {} was cut short{}", at + 1, run.context());
+    }
+}
+
 #[test]
 fn quitting_while_an_ndi_screen_is_watched_stops_its_source_first_every_time() {
     let Some(run) = Run::new("quitting_while_an_ndi_screen_is_watched_stops_its_source_first_every_time") else {
