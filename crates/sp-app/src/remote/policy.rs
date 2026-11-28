@@ -272,9 +272,10 @@ pub const BUTTONS_OPEN: &[(&str, &[&str])] = &[
     // sit, and what its picture shows, are kept in the layout.
     ("stage", &["on", "off", "message", "layouts", "layout", "objects"]),
     ("identify", &["on", "off"]),
-    // What the operator's window shows; Edit Words (`view words`) saves nothing until the
-    // operator does.
-    ("view", &["service", "show", "edit", "bible", "themes", "words", "reflow"]),
+    // Which view the operator's window shows; a view switched to keeps what is typed in Edit
+    // Words. Not Edit Words itself (`view words`, `view reflow`): opened again, it puts the
+    // song's words in place of what the operator has typed there and not finished with Done.
+    ("view", &["service", "show", "edit", "bible", "themes"]),
     ("message", &["show", "hide"]),
     ("prop", &["show", "hide"]),
     ("timer", &["start", "stop", "reset"]),
@@ -1149,6 +1150,11 @@ mod tests {
         "theme main Christmas",
         "version add Offering to Main",
         "macro startup Opening on",
+        // Edit Words opened again puts the song's words in place of what the operator has
+        // typed there and not yet finished with Done.
+        "view words",
+        "view words Amazing",
+        "view reflow",
     ];
 
     #[test]

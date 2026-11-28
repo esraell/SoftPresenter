@@ -302,11 +302,11 @@ may include a Canva sync (a new announcements video). Buttons can never do more 
 - **Open:** what is going on (`status`, `help`, the lists, `slides`, a playlist's or a library's
   items by number, a song's info, arrangements and text, a Bible passage looked up, `search`,
   `catalog search`); running the show (`next`, `previous`, `first`, `last`, `go`, `select`, the
-  clears, `audience`, `identify`, `stage on|off|message`, `view`, showing and hiding a message
-  or a prop, a timer's start, stop and reset, `macro run` (the macro's own steps, whatever they
-  are), `announce`, the media and audio
-  players and the video's controls, `group`, `hotkey`, the test patterns, a theme version used
-  or put off).
+  clears, `audience`, `identify`, `stage on|off|message`, `view service|show|edit|bible|themes`
+  (a view switched to keeps what the operator has typed in Edit Words), showing and hiding a
+  message or a prop, a timer's start, stop and reset, `macro run` (the macro's own steps,
+  whatever they are), `announce`, the media and audio players and the video's controls, `group`,
+  `hotkey`, the test patterns, a theme version used or put off).
 - **The window's own show-running switches**, open by name though they are remembered:
   `continuous on|off`, which layout a stage screen shows (`stage layout`), and the audio
   player's `shuffle`, `through`, `loop` and `crossfade`. They are flipped during a service,
@@ -314,9 +314,11 @@ may include a Canva sync (a new announcements video). Buttons can never do more 
 - **Refused**, with "A device paired to run the show can't use “WORDS”; pair it again with
   editing allowed." (in the app's language): everything else, such as `screen …`, `undo`,
   `redo`, making, renaming or deleting songs, playlists, themes and their versions, `settings
-  set`, `message show --text`, `bible … --add`, `song info SONG key=value`, and everything
-  Control is refused. A first word or second word not listed is refused, so a command or
-  sub-command added later stays closed to Buttons until it is looked at.
+  set`, `message show --text`, `bible … --add`, `song info SONG key=value`, `view words` and
+  `view reflow` (Edit Words opened again puts the song's words in place of what the operator has
+  typed there and not finished with Done), and everything Control is refused. A first word or
+  second word not listed is refused, so a command or sub-command added later stays closed to
+  Buttons until it is looked at.
 - **Send the lists bare:** `["songs"]`, `["timers"]`, `["macros"]`, never `["songs",
   "--json"]`. Buttons refuses a word it doesn't list after a command, `--json` too, and the
   reply's `data` is there either way. The lists that take nothing after them for Buttons are

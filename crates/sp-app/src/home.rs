@@ -19871,6 +19871,68 @@ mod tests {
         }
     }
 
+    /// A view asked for by name (`view service|show|edit|bible|themes`, from `sp` or a remote,
+    /// as the View menu asks) keeps what is typed in Edit Words: back in the Service view it is
+    /// there still, as it was typed, until Done or Cancel. Only `view words` puts the song's own
+    /// words in its place, and a device paired to run the show can't send that. `service` and
+    /// `show`, asked for in the Service view, change nothing; their case is the way back from
+    /// each of the others.
+    #[test]
+    fn a_view_asked_for_keeps_what_is_typed_in_edit_words() {
+        let ctx = egui::Context::default();
+        let show = three_songs();
+        let middle = pos2(700.0, 420.0);
+        let click = |pressed: bool| Event::PointerButton {
+            pos: middle,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        let mut state = HomeState { reflow: Some((0, "Words".to_owned())), ..HomeState::default() };
+        frame_events(&ctx, &show, &mut state, vec![], 0.0);
+        frame_events(&ctx, &show, &mut state, vec![Event::PointerMoved(middle), click(true)], 0.05);
+        frame_events(&ctx, &show, &mut state, vec![click(false)], 0.1);
+        frame_events(&ctx, &show, &mut state, vec![Event::Text(" typed here".to_owned())], 0.15);
+        let typed = state.reflow.clone();
+        assert!(typed.as_ref().is_some_and(|(_, words)| words.contains("typed here")), "typed in");
+        // As `ctl_view` asks for each (`show` is the Service view's old name).
+        let mut time = 0.2;
+        for (word, view) in [("service", 0), ("show", 0), ("edit", 1), ("bible", 2), ("themes", 3)] {
+            state.view_request = Some(view);
+            frame_events(&ctx, &show, &mut state, vec![], time);
+            frame_events(&ctx, &show, &mut state, vec![], time + 0.01);
+            assert!(state.view_request.is_none(), "view {word} was taken");
+            match word {
+                "edit" => assert_eq!(state.edit_kind(), Some(EditKind::Slides), "view edit"),
+                "bible" => assert!(state.bible_open, "view bible"),
+                "themes" => {
+                    assert!(matches!(state.theme_request, Some(ThemeRequest::Edit(_))), "view themes");
+                    // The app opens the Theme Editor as `open_theme_editor` does: the theme's
+                    // first template as the draft.
+                    let theme = Theme::builtin();
+                    state.theme_request = None;
+                    state.editing =
+                        Some(EditDraft::of_slide(theme.templates[0].as_slide(crate::editor::sample_words()), 0));
+                    state.theme_edit = Some(ThemeEdit::of(0, theme));
+                    frame_events(&ctx, &show, &mut state, vec![], time + 0.015);
+                    assert_eq!(state.edit_kind(), Some(EditKind::Themes), "view themes");
+                }
+                _ => assert!(state.edit_kind().is_none() && !state.bible_open, "view {word}"),
+            }
+            assert_eq!(state.reflow, typed, "view {word}");
+            state.view_request = Some(0);
+            frame_events(&ctx, &show, &mut state, vec![], time + 0.02);
+            // The Theme Editor is asked to leave, and the app closes it as this does.
+            if state.theme_edit.as_ref().is_some_and(|edit| edit.leave) {
+                state.leave_theme_editor();
+            }
+            frame_events(&ctx, &show, &mut state, vec![], time + 0.03);
+            assert!(state.edit_kind().is_none() && !state.bible_open, "back in the Service view after view {word}");
+            assert_eq!(state.reflow, typed, "back from view {word}");
+            time += 0.1;
+        }
+    }
+
     /// Where the notices' status button was drawn last.
     fn notices_button(ctx: &egui::Context) -> Rect {
         ctx.read_response(crate::notices::button_id()).expect("the status button is drawn").rect
