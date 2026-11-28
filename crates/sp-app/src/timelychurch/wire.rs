@@ -73,12 +73,17 @@ impl Id {
     }
 
     /// The id as a whole number, when it is one as written: figures only, no sign and no 0 in
-    /// front ("007" is not 7), small enough for 64 bits. Anything else is only a string.
+    /// front ("007" is not 7), and no more than [`LARGEST_EXACT`], so a server that reads JSON
+    /// numbers as JavaScript does gets it exactly. Anything else is only a string.
     pub fn as_number(&self) -> Option<i64> {
         let number: i64 = self.0.parse().ok()?;
-        (number >= 0 && number.to_string() == self.0).then_some(number)
+        ((0..=LARGEST_EXACT).contains(&number) && number.to_string() == self.0).then_some(number)
     }
 }
+
+/// The largest whole number a JSON reader working in JavaScript's numbers keeps exactly:
+/// 2^53 − 1.
+pub const LARGEST_EXACT: i64 = (1 << 53) - 1;
 
 /// An id as a song use sends it: a JSON number when it is a whole number ([`Id::as_number`]),
 /// as TimelyChurch's ids are and as it prefers them (strings are taken too), else a string.
@@ -185,14 +190,16 @@ impl std::fmt::Debug for PairReply {
 }
 
 impl PairReply {
-    /// The church's name, wherever the reply put it.
+    /// The church's name, wherever the reply put it, as the window shows it: plain text on one
+    /// line, without control or format characters, 100 letters at most (see `shown`).
     pub fn church_name(&self) -> String {
         let name = if self.church.name.trim().is_empty() {
             self.church_name.as_deref().unwrap_or("")
         } else {
             self.church.name.as_str()
         };
-        super::plain(name)
+        let start: String = name.chars().take(MOST_SAID * 20).collect();
+        crate::mcp::plain_line(&super::plain(&start), 99)
     }
 }
 
@@ -432,10 +439,16 @@ impl Refusal {
         serde_json::from_str(body).unwrap_or_default()
     }
 
-    /// Its code (`subscription_inactive`), when it gives one that is a code: letters, figures and
-    /// `_`, `-` or `.`, at most 64 of them, in lower case. Nothing else from it is ever matched
-    /// or logged as a code.
+    /// Its code (`subscription_inactive`), when it gives one that is a code: the first of
+    /// [`Refusal::codes`].
     pub fn code(&self) -> Option<String> {
+        self.codes().into_iter().next()
+    }
+
+    /// Every code it gives, wherever it gives one ("error", "error.code", "code"), that is a
+    /// code: letters, figures and `_`, `-` or `.`, at most 64 of them, in lower case. Nothing
+    /// else from it is ever matched or logged as a code.
+    pub fn codes(&self) -> Vec<String> {
         fn text(value: Option<&serde_json::Value>) -> Option<&str> {
             value.and_then(serde_json::Value::as_str).map(str::trim)
         }
@@ -448,7 +461,13 @@ impl Refusal {
                 && code.len() <= 64
                 && code.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
         };
-        [in_error, text(self.code.as_ref())].into_iter().flatten().find(fit).map(str::to_ascii_lowercase)
+        [in_error, text(self.code.as_ref())].into_iter().flatten().filter(fit).map(str::to_ascii_lowercase).collect()
+    }
+
+    /// The device was revoked: `device_revoked` in any of the places a code may be, whatever
+    /// the others say. Then the computer was disconnected, and the token is forgotten.
+    pub fn revoked(&self) -> bool {
+        self.codes().iter().any(|code| code == "device_revoked")
     }
 
     /// Its own words for a person ("message", or "message" in an "error" object), as the

@@ -501,6 +501,16 @@ fn null_fields_and_other_spellings_read() {
             .expect("reads");
     assert_eq!((pair.token.as_str(), pair.church_name().as_str()), ("t", "Grace & Peace"));
     assert!(!format!("{pair:?}").contains("\"t\""), "the token never shows");
+    // A church's name is shown as plain text on one line, escapes decoded first, and short.
+    let named = |name: String| {
+        serde_json::from_value::<PairReply>(serde_json::json!({"token": "t", "church": {"name": name}}))
+            .expect("reads")
+            .church_name()
+    };
+    assert_eq!(named("Grace\u{202e} Church\n&#x202E;Hall\u{200b}".to_owned()), "Grace Church Hall");
+    let long = named("Church ".repeat(40));
+    assert_eq!(long.chars().count(), 100, "{long}");
+    assert!(long.ends_with('\u{2026}'));
     assert_eq!(Refusal::words(r#"{"error": {"code": "x", "message": "Turned off"}}"#).as_deref(), Some("Turned off"));
 }
 
@@ -531,6 +541,17 @@ fn a_refusal_gives_its_code_and_its_words() {
     assert_eq!(read("<html>Forbidden</html>"), (None, None), "not JSON: nothing");
     let blank = serde_json::json!({"message": " \u{200b}\u{202e}\n\t "}).to_string();
     assert_eq!(read(&blank), (None, None), "nothing left to show");
+    // A revoked device, wherever the code says so, whatever else the refusal says.
+    let revoked = |body: &str| Refusal::read(body).revoked();
+    assert!(revoked(r#"{"error": "forbidden", "code": "device_revoked"}"#), "the second place too");
+    assert!(revoked(r#"{"error": {"code": "DEVICE_REVOKED", "message": "Gone."}}"#));
+    assert!(revoked(r#"{"error": "device_revoked", "code": "subscription_inactive"}"#));
+    assert!(!revoked(r#"{"error": "subscription_inactive", "message": "device_revoked"}"#), "words are no code");
+    assert!(!revoked(r#"{"error": "forbidden", "code": "device_revoked_not"}"#));
+    assert_eq!(
+        Refusal::read(r#"{"error": "forbidden", "code": "device_revoked"}"#).code().as_deref(),
+        Some("forbidden")
+    );
 }
 
 #[test]
@@ -573,8 +594,24 @@ fn a_song_use_sends_whole_number_ids_as_numbers() {
     use serde_json::json;
     assert_eq!(sent("101", Some("1011")), (json!(101), json!(1011), json!("501")), "service_id stays as it was");
     assert_eq!(sent("0", None), (json!(0), serde_json::Value::Null, json!("501")));
-    assert_eq!(sent("9223372036854775807", None).0, json!(9_223_372_036_854_775_807_i64), "the largest that fits");
-    for string in ["9223372036854775808", "99999999999999999999", "007", "-5", "+5", "1.5", "1e3", "abc-13", ""] {
+    assert_eq!(
+        sent("9007199254740991", None).0,
+        json!(9_007_199_254_740_991_i64),
+        "the largest a JavaScript reader keeps exactly: 2^53 - 1"
+    );
+    for string in [
+        "9007199254740992",
+        "9223372036854775807",
+        "9223372036854775808",
+        "99999999999999999999",
+        "007",
+        "-5",
+        "+5",
+        "1.5",
+        "1e3",
+        "abc-13",
+        "",
+    ] {
         assert_eq!(sent(string, Some(string)).0, json!(string), "{string}");
         assert_eq!(sent(string, Some(string)).1, json!(string), "{string}");
     }
@@ -788,6 +825,11 @@ mod with_the_demo_church {
         );
         // A 403 that says the device was revoked, and any 401: disconnected.
         assert_eq!(refused_with(serde_json::json!({"error": "device_revoked"})), Err(Problem::Disconnected));
+        assert_eq!(
+            refused_with(serde_json::json!({"error": "forbidden", "code": "device_revoked"})),
+            Err(Problem::Disconnected),
+            "device_revoked in any place a code may be"
+        );
         assert_eq!(
             refused_with(serde_json::json!({"error": {"code": "device_revoked", "message": "Gone."}})),
             Err(Problem::Disconnected)
@@ -1079,7 +1121,11 @@ mod with_the_demo_church {
         let files = Files::at(root.clone());
         let mut connection = Connection::new(Some(church.address.clone()), Some(files.clone()));
         let today = chrono::Local::now().date_naive();
-        for revoke in [None, Some(r#"{"error": "device_revoked", "message": "Disconnected by an administrator."}"#)] {
+        for revoke in [
+            None,
+            Some(r#"{"error": "device_revoked", "message": "Disconnected by an administrator."}"#),
+            Some(r#"{"error": "forbidden", "code": "device_revoked"}"#),
+        ] {
             connection.pair(&church.address, CODE).expect("started");
             until(&mut connection, |c| c.status != Status::Pairing);
             assert_eq!(connection.status, Status::Connected);

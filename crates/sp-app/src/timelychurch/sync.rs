@@ -11,7 +11,7 @@
 //!   (404) is noted as gone.
 //! - **Applying** is the app's (`apply`), on the window's thread: new songs and new playlists at
 //!   once; changes to songs and playlists only while nothing is on screen.
-//! - **Problems:** a refused token (401, or a 403 that says `device_revoked`) means the computer
+//! - **Problems:** a refused token (401, or a 403 that says `device_revoked` anywhere) means the computer
 //!   was disconnected in TimelyChurch: the token is forgotten, and nothing more is asked until it
 //!   is connected again. Any other 403 (the church's subscription isn't active, its plan doesn't
 //!   include this) is a refusal for now: the token is kept, TimelyChurch's words are shown, said

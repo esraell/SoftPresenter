@@ -146,7 +146,8 @@ open in the editor waits until it is closed; what waits is looked at again every
 no new check starts meanwhile (Check Now still does). Notices say what came, what was brought up to date, what is offered
 and what was removed.
 
-**Problems:** a 401, or a 403 whose code is `device_revoked`, means the computer was
+**Problems:** a 401, or a 403 that says `device_revoked` in any place a code may be (`error`,
+`error.code` or `code`, whatever the others say), means the computer was
 disconnected in TimelyChurch: the token is forgotten, the card and the notices say "This
 computer was disconnected from TimelyChurch", and nothing more is asked until it is connected
 again. Any other 403 (`subscription_inactive`, `plan_feature_missing`, a code not known yet, or
@@ -164,7 +165,8 @@ that change how text around them reads (right-to-left overrides and isolates, ze
 letters) taken out (`wire::shown`, through the same cleaning as other programs' words in the AI
 assistants' card), at most 200 letters with "…" at a cut, and never made a link. Only its first
 4,000 letters are looked at. Its code is used only when it is letters, figures, `_`, `-` and `.`
-(64 at most), in lower case. A 429 (or 503 with Retry-After) is waited
+(64 at most), in lower case. The church's name from pairing is cleaned the same way (100
+letters at most). A 429 (or 503 with Retry-After) is waited
 out. No network: the playlists and songs already made work as they are (they are ordinary
 songs and playlists, saved as every other is), the card says TimelyChurch can't be reached, and
 it asks again five minutes later. The notices say so only if that check can't reach it either,
@@ -262,7 +264,7 @@ name below is marked `assumed:` in `wire.rs`; the likeliest other spellings are 
 | Item | `position`, `type` (`song`, `reading`, `sermon`, `heading`, `worship`, other), `title`, `song_id`, `arrangement_id`, `key`, `notes`, `worship_spot`, `reference`, `song_updated_at` | `order`; `kind`; `name`; `spot`; `scripture_reference`, `passage`; `song_last_changed`, `song_changed_at` |
 | Song | `id`, `title`, `authors` (a list), `ccli_number`, `copyright`, `key`, `arrangement` (`id`, `name`, `key`, `is_default`), `sections` (`name`, `lines`), `order` (strings), `translations`, `updated_at` | `name`; `author`, or one line with commas; `ccli`, `ccli_song_number`; `copyright_info`, `copyright_line`; `default`; `label`; `sequence`, `section_order`, `order_sung`, objects with a `name`; `last_changed`… |
 | Translation | `language`, `title`, `sections` (`name`, `lines` with `null`) | `language_code`, `lang` |
-| Song use | `song_id`, `arrangement_id` (JSON numbers when whole numbers, as TimelyChurch prefers; strings otherwise, which it takes too), `used_at`, `service_id`, `service_type`, `key`; header `Idempotency-Key` | — |
+| Song use | `song_id`, `arrangement_id` (JSON numbers when whole numbers up to 2^53 − 1, as TimelyChurch prefers; strings otherwise, which it takes too), `used_at`, `service_id`, `service_type`, `key`; header `Idempotency-Key` | — |
 | Errors | a code in `error` (`subscription_inactive`, `plan_feature_missing`, `device_revoked`), words for a person in `message` | `error` as an object with `code` and `message`; `code` |
 | Ids | integers | strings (letters, figures, `-`, `_`, `.` only go into an address) |
 

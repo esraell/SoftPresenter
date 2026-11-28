@@ -2891,7 +2891,7 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   wait while anything is on screen. A TimelyChurch song put on screen from its service's
   playlist on the service's day is told to TimelyChurch once per service, queued on disk with
   its own idempotency key until sent. A computer disconnected in TimelyChurch (a 401, or a 403
-  that says `device_revoked`) forgets the token, says "This computer was disconnected from
+  that says `device_revoked` in any place a code may be) forgets the token, says "This computer was disconnected from
   TimelyChurch" and stops asking. Any other 403 (the church's subscription isn't active, its plan
   doesn't include this) keeps the token: the card says Paused with TimelyChurch's own message
   ("TimelyChurch says: …", plain text on one line, at most 200 letters, control and
@@ -2899,7 +2899,9 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   its code, and that the connection is kept; the notices and the log say it once, and nothing
   more is asked (songs shown are still counted, to send later) until Check Now or the next
   start. A song use sends `song_id` and `arrangement_id` as JSON numbers when they are whole
-  numbers. A check that can't reach it is said in the
+  numbers up to 2^53 − 1 (the largest a server reading JSON as JavaScript does keeps exactly),
+  as strings otherwise. The church's name from pairing is shown cleaned the same way, 100
+  letters at most. A check that can't reach it is said in the
   card at once ("TimelyChurch can't be reached. …", why in the log only), and in the notices,
   as VoxLive's is, only when a check two minutes or more after the first still can't (so the
   next check, five minutes later), once until a check reaches it or the computer is

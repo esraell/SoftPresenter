@@ -6,7 +6,7 @@
 //!   HTTPS (plain http only to this computer, for the test stand-in).
 //! - Each request gives up after a while, and a reply may be only so big.
 //! - What went wrong is one of a few [`Problem`]s the caller acts on: disconnected (401, or a
-//!   403 that says `device_revoked`), refused for now (any other 403: the church's subscription
+//!   403 that says `device_revoked` anywhere), refused for now (any other 403: the church's subscription
 //!   or plan; the token is kept), asked to wait (429), not reached (the network is down: keep
 //!   working offline), or another.
 
@@ -27,7 +27,7 @@ const LARGEST_REPLY: u64 = 8 * 1024 * 1024;
 /// What went wrong with a request.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Problem {
-    /// The computer was disconnected in TimelyChurch (401, or a 403 with `device_revoked`): the
+    /// The computer was disconnected in TimelyChurch (401, or a 403 with `device_revoked` in any place a code may be): the
     /// token is forgotten, and nothing more is asked until it is paired again.
     Disconnected,
     /// TimelyChurch turned the request down for now (any other 403: `subscription_inactive`,
@@ -167,10 +167,10 @@ fn trouble(status: u16, body: &str, wait: Option<Duration>) -> Problem {
         401 => Problem::Disconnected,
         403 => {
             let refusal = wire::Refusal::read(body);
-            let code = refusal.code();
-            if code.as_deref() == Some("device_revoked") {
+            if refusal.revoked() {
                 return Problem::Disconnected;
             }
+            let code = refusal.code();
             let words = refused_words(code.as_deref(), refusal.message());
             Problem::Refused { code, words }
         }
