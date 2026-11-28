@@ -2569,7 +2569,8 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   end_mark=on|off`; off until switched on): three stars, `*    *    *`, under the words of a
   song's last slide. The card shows a small slide with the first
   song's last words (and the last line of their translation, when it has one) and the mark
-  under them, beside Mark the end of a song, On or Off.
+  under them (under each language, as the main theme's look has it), beside Mark the end of a
+  song, On or Off.
   - **Its look is the theme's.** Which mark (one of seven: `* * *`, `- - -`, `° ° °`,
     `• • •`, `● ● ●`, `▪ ▪ ▪`, `■ ■ ■`), its size (40% to 160% of the words' size in steps of 10,
     80% as it comes), its colour (the words' own, or one of eight), its place (under the
@@ -2584,8 +2585,13 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
     it will be, and Mark, Size, Colour, Place and Under at its right; a change applies at once
     and Done closes it. Under is greyed while Place is Bottom of the screen (its hint: "At the
     bottom of the screen there is one mark"); its choices' hints say what each does with a
-    translation on screen. The small slide still draws one mark, under its last line,
-    whichever is chosen. It opens from Settings › Slides' **Change how it looks…** (the main
+    translation on screen. For a song with a translation, the small slide draws a mark under
+    each language while Under is Each language and Place is under the last line: the main
+    words' mark in the room kept between the two languages (drawn smaller where it doesn't fit
+    there, from about 100% up), in their size and colour, and the translation's under it, in
+    its own; otherwise one mark, in the main words' look. A mark with no room for its size at
+    the foot of the small slide is drawn smaller too. The words stay where they are whichever
+    is chosen. It opens from Settings › Slides' **Change how it looks…** (the main
     theme's) and from **Song end** › Change… among a theme's own rows in Edit › Themes (a song
     template open, nothing picked). Nothing in it moves as choices change. Each mark's chip
     shows three of it, in chips of one width; the window writes the marks in SoftPresenter

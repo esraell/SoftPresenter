@@ -1554,8 +1554,17 @@ mod tests {
         state.end_mark = true;
         let drawn = crate::studio::tests::drawn(&ctx, vec![], |ui| settings_ui(ui, &mut state, &show));
         let place = |words: &str| crate::studio::tests::place_of(&drawn, words);
-        let [light, translated, stars] = ["light", "svitlo", mark].map(|words| place(words).expect(words));
-        assert!(light.y < translated.y && translated.y < stars.y, "{light:?} {translated:?} {stars:?}");
+        let [light, translated] = ["light", "svitlo"].map(|words| place(words).expect(words));
+        // A mark under each language, as a theme has it unless it chose the last words only: the
+        // words' between the two languages, the translation's under it.
+        let mut stars: Vec<f32> =
+            words_drawn(&drawn).into_iter().filter(|(words, _)| words == mark).map(|(_, at)| at.center().y).collect();
+        stars.sort_by(f32::total_cmp);
+        assert_eq!(stars.len(), 2, "{stars:?}");
+        assert!(
+            light.y < stars[0] && stars[0] < translated.y && translated.y < stars[1],
+            "{light:?} {stars:?} {translated:?}"
+        );
         for absent in ["Left out", "One", "Ranok"] {
             assert!(place(absent).is_none(), "{absent}");
         }

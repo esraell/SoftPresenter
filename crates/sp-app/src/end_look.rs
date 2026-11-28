@@ -3,7 +3,8 @@
 //! from two doors: Settings › Slides' "Change how it looks…", for the main theme, and the Theme
 //! Editor's "Song end" row, for the theme open there. It is drawn in the window its door is in.
 //!
-//! At its left is a small last slide with the mark as it will show; at its right five rows,
+//! At its left is a small last slide with the mark as it will show (a mark under each language,
+//! for a song with a translation and Under at Each language); at its right five rows,
 //! each one line (Mark, Size, Colour, Place, and Under: each language's words or the last words
 //! only, on a slide with a translation; greyed while the mark is at the bottom of the screen,
 //! where there is one), and a sentence. A change applies at once, and
@@ -219,7 +220,12 @@ fn sentence(on: bool) -> &'static str {
 /// The small last slide: the first song's last slide as sung (the one the screens mark,
 /// `end_mark::last_sung`), the last two lines of its words and the last line of its translation
 /// when it has one, and the mark as `look` has it while `on`: under them, half a line down, or
-/// at the bottom of the slide. The words keep their place whichever, and with the mark off.
+/// at the bottom of the slide. With a translation, and Under at Each language, each language
+/// has its mark in its own words' size and colour (unless the look gives one): the words' in the
+/// room between the two, the translation's under it. The words keep their place whichever, and
+/// with the mark off: the room between the languages is kept in every look, as large as a mark
+/// at the words' own size needs. A mark with no room for its size there, or at the foot of the
+/// slide, is drawn smaller to fit, as the screens draw a mark smaller where there is no room.
 pub fn sample(ui: &egui::Ui, place: Rect, show: &Show, look: &EndLook, on: bool) {
     // Drawn for a slide 192 wide, and larger with the slide.
     let scale = place.width() / 192.0;
@@ -238,35 +244,95 @@ pub fn sample(ui: &egui::Ui, place: Rect, show: &Show, look: &EndLook, on: bool)
         lines[lines.len().saturating_sub(most)..].iter().map(|line| (*line).to_owned()).collect()
     };
     let room = place.width() - 28.0 * scale;
-    let lines: Vec<_> = last_lines(sp_model::Role::primary(), 2)
-        .iter()
-        .map(|line| (parts::one_line(ui, line, crate::studio::reading(words_size), TEXT, room), TEXT))
-        .chain(last_lines(sp_model::Role::translation(), 1).iter().map(|line| {
-            (parts::one_line(ui, line, crate::studio::reading(translation_size), TEXT_DIM, room), TEXT_DIM)
-        }))
-        .collect();
+    let lay_out = |lines: Vec<String>, size: f32, ink: Color32| -> Vec<std::sync::Arc<egui::Galley>> {
+        lines.iter().map(|line| parts::one_line(ui, line, crate::studio::reading(size), ink, room)).collect()
+    };
+    let words = lay_out(last_lines(sp_model::Role::primary(), 2), words_size, TEXT);
+    let translation = lay_out(last_lines(sp_model::Role::translation(), 1), translation_size, TEXT_DIM);
+    let mark_of = |size: f32, ink: Color32| {
+        parts::one_line(ui, &look.mark.text(), crate::studio::marks(ui.ctx(), size), ink, f32::INFINITY)
+    };
     let gap = 2.0 * scale;
-    let height: f32 =
-        lines.iter().map(|(line, _)| line.size().y).sum::<f32>() + gap * lines.len().saturating_sub(1) as f32;
+    let both = !words.is_empty() && !translation.is_empty();
+    // The room between the languages: a mark at the words' size, whichever mark (so it is the
+    // same in every look), and a gap from each language.
+    let mark_high = |mark: EndMark| {
+        let font = crate::studio::marks(ui.ctx(), words_size);
+        parts::one_line(ui, &mark.text(), font, TEXT, f32::INFINITY).size().y
+    };
+    let between = if both { EndMark::ALL.into_iter().map(mark_high).fold(0.0, f32::max) + 2.0 * gap } else { 0.0 };
+    let tall = |lines: &[std::sync::Arc<egui::Galley>]| {
+        lines.iter().map(|line| line.size().y).sum::<f32>() + gap * lines.len().saturating_sub(1) as f32
+    };
+    let height = tall(&words) + tall(&translation) + between;
     // The words sit a little above the middle, where they stay whatever the mark does.
     let mut y = place.center().y - 8.0 * scale - height / 2.0;
-    for (line, ink) in lines {
-        let line_height = line.size().y;
-        painter.galley(pos2(place.center().x - line.size().x / 2.0, y), line, ink);
-        y += line_height + gap;
+    // Where the last line drawn ends, and where the words' (not the translation's) end.
+    let (mut bottom, mut words_bottom) = (y, y);
+    for (lines, ink, translating) in [(words, TEXT, false), (translation, TEXT_DIM, true)] {
+        if translating && both {
+            y = bottom + between;
+        }
+        for line in lines {
+            let line_height = line.size().y;
+            painter.galley(pos2(place.center().x - line.size().x / 2.0, y), line, ink);
+            bottom = y + line_height;
+            y = bottom + gap;
+        }
+        if !translating {
+            words_bottom = bottom;
+        }
     }
     if !on {
         return;
     }
-    let size = words_size * f32::from(look.size) / 100.0;
-    let ink = look.colour.map_or(TEXT, crate::home::color32);
-    let mark = parts::one_line(ui, &look.mark.text(), crate::studio::marks(ui.ctx(), size), ink, f32::INFINITY);
-    let top = match look.place {
-        EndPlace::Under => y - gap + words_size * 0.5,
-        // As low as it may go: 3% above the slide's bottom.
-        EndPlace::Bottom => place.max.y - place.height() * 0.03 - mark.size().y,
+    // A mark for words of `size` in `ink`, at the look's size, drawn smaller where it is taller
+    // than `room` (down to 40% of the words), as the screens draw a mark smaller where there is
+    // no room: so it lies on the slide and never over words.
+    let fitted = |words: f32, ink: Color32, room: f32| {
+        let mut size = words * f32::from(look.size) / 100.0;
+        let mut mark = mark_of(size, ink);
+        // (Twice at most: a galley's height may round up a little at the smaller size.)
+        for _ in 0..2 {
+            let smaller = (size * room / mark.size().y.max(1.0)).max(words * 0.4);
+            if mark.size().y <= room || smaller >= size {
+                break;
+            }
+            size = smaller;
+            mark = mark_of(size, ink);
+        }
+        mark
     };
-    painter.galley(pos2(place.center().x - mark.size().x / 2.0, top), mark, ink);
+    let ink_for = |words: Color32| look.colour.map_or(words, crate::home::color32);
+    let centred = |mark: std::sync::Arc<egui::Galley>, top: f32, ink: Color32| {
+        painter.galley(pos2(place.center().x - mark.size().x / 2.0, top), mark, ink);
+    };
+    // As low as a mark may go: 3% above the slide's bottom.
+    let floor = place.max.y - place.height() * 0.03;
+    if both && look.place == EndPlace::Under && look.under == EndUnder::EachLanguage {
+        // The words' mark in the room between the languages.
+        let ink = ink_for(TEXT);
+        let upper = fitted(words_size, ink, between - 2.0 * gap);
+        let top = words_bottom + (between - upper.size().y) / 2.0;
+        centred(upper, top, ink);
+        // The translation's under it, in its look.
+        let (ink, top) = (ink_for(TEXT_DIM), bottom + translation_size * 0.5);
+        centred(fitted(translation_size, ink, floor - top), top, ink);
+        return;
+    }
+    // One mark, in the largest words' look.
+    let ink = ink_for(TEXT);
+    match look.place {
+        EndPlace::Under => {
+            let top = bottom + words_size * 0.5;
+            centred(fitted(words_size, ink, floor - top), top, ink);
+        }
+        EndPlace::Bottom => {
+            let mark = fitted(words_size, ink, floor - bottom - gap);
+            let top = floor - mark.size().y;
+            centred(mark, top, ink);
+        }
+    }
 }
 
 /// A chip's block: the well's grey, outlined in the one accent when it is the choice. With it,
@@ -1026,6 +1092,128 @@ mod tests {
                     assert!(!t(key, english).is_empty(), "{language:?}: {key}");
                 }
             });
+        }
+    }
+
+    /// What the small slide drew, at `width` across, for `show` with `look` (on or off): each
+    /// piece of words with where it was drawn, its size and its ink.
+    fn sampled(show: &Show, look: &EndLook, on: bool, width: f32) -> Vec<(String, Rect, f32, Color32)> {
+        fn walk(shape: &egui::Shape, found: &mut Vec<(String, Rect, f32, Color32)>) {
+            match shape {
+                egui::Shape::Text(text) => {
+                    let format = text.galley.job.sections.first().map(|section| section.format.clone());
+                    let (size, ink) = format.map_or((0.0, Color32::TRANSPARENT), |f| (f.font_id.size, f.color));
+                    found.push((
+                        text.galley.text().to_owned(),
+                        text.galley.rect.translate(text.pos.to_vec2()),
+                        size,
+                        ink,
+                    ));
+                }
+                egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| walk(shape, found)),
+                _ => {}
+            }
+        }
+        let ctx = crate::studio::tests::styled();
+        let place = Rect::from_min_size(pos2(40.0, 40.0), vec2(width, (width * 9.0 / 16.0).round()));
+        let output = crate::studio::tests::drawn(&ctx, vec![], |ui| sample(ui, place, show, look, on));
+        let mut found = Vec::new();
+        output.shapes.iter().for_each(|clipped| walk(&clipped.shape, &mut found));
+        output.drop_without_applying_deltas();
+        found
+    }
+
+    #[test]
+    fn end_look_the_small_slide_has_a_mark_under_each_language_when_each_gets_one() {
+        let one_language =
+            || Show::new(vec![std::sync::Arc::new(sp_model::parse_song_text("Song", "One\n\nMorning\nlight\n"))]);
+        let yellow = COLOURS[4];
+        let usual = EndLook::default();
+        // The card's slide, 192 across, and the window's at its widest.
+        for width in [192.0, SLIDE] {
+            let scale = width / 192.0;
+            let (words_size, translation_size) = (15.0 * scale, 11.0 * scale);
+            let marks_of = |drawn: &[(String, Rect, f32, Color32)], look: &EndLook| -> Vec<(Rect, f32, Color32)> {
+                drawn
+                    .iter()
+                    .filter(|(text, ..)| *text == look.mark.text())
+                    .map(|(_, at, size, ink)| (*at, *size, *ink))
+                    .collect()
+            };
+            let place = |drawn: &[(String, Rect, f32, Color32)], words: &str| -> Rect {
+                drawn.iter().find(|(text, ..)| text == words).unwrap_or_else(|| panic!("{words} isn't drawn")).1
+            };
+            // Each language: the words' mark between the languages, in the words' ink and at
+            // most their size; the translation's under it, in its ink and at its size.
+            for colour in [None, Some(yellow)] {
+                let look = EndLook { colour, ..usual };
+                let drawn = sampled(&song(), &look, true, width);
+                let marks = marks_of(&drawn, &look);
+                assert_eq!(marks.len(), 2, "at {width}, {colour:?}: {drawn:?}");
+                let (light, svitlo) = (place(&drawn, "light"), place(&drawn, "svitlo"));
+                let (upper, lower) =
+                    if marks[0].0.min.y < marks[1].0.min.y { (marks[0], marks[1]) } else { (marks[1], marks[0]) };
+                assert!(
+                    upper.0.min.y >= light.max.y && upper.0.max.y <= svitlo.min.y,
+                    "between: {upper:?} {light:?} {svitlo:?}"
+                );
+                assert!(lower.0.min.y >= svitlo.max.y, "under the translation: {lower:?} {svitlo:?}");
+                assert!(upper.1 <= words_size * 0.8 + 0.01, "{upper:?}");
+                assert!((lower.1 - translation_size * 0.8).abs() < 0.01, "{lower:?}");
+                assert_eq!(
+                    (upper.2, lower.2),
+                    colour.map_or((TEXT, TEXT_DIM), |c| (crate::home::color32(c), crate::home::color32(c)))
+                );
+            }
+            // The last words only, the bottom of the screen, or a song in one language: one mark,
+            // in the words' look.
+            for (show, look) in [
+                (song(), EndLook { under: EndUnder::LastWords, ..usual }),
+                (song(), EndLook { place: EndPlace::Bottom, ..usual }),
+                (one_language(), usual),
+            ] {
+                let drawn = sampled(&show, &look, true, width);
+                let marks = marks_of(&drawn, &look);
+                assert_eq!(marks.len(), 1, "at {width}, {look:?}: {drawn:?}");
+                assert!((marks[0].1 - words_size * 0.8).abs() < 0.01 && marks[0].2 == TEXT, "{marks:?}");
+            }
+            // Whatever the look, the words stay where they are with the mark off, and every mark
+            // lies on the slide and over no words: one with no room for its size (between the
+            // languages, or at the foot of a small slide) is drawn smaller to fit.
+            for show in [song(), one_language()] {
+                let words_of = |drawn: &[(String, Rect, f32, Color32)]| -> Vec<(String, Rect)> {
+                    drawn
+                        .iter()
+                        .filter(|(text, ..)| !text.contains('\u{a0}'))
+                        .map(|(text, at, ..)| (text.clone(), *at))
+                        .collect()
+                };
+                let off = words_of(&sampled(&show, &usual, false, width));
+                assert!(!off.is_empty(), "the words are drawn");
+                for mark in EndMark::ALL {
+                    for size in [EndLook::SMALLEST, 80, 100, EndLook::LARGEST] {
+                        for (place, under) in [
+                            (EndPlace::Under, EndUnder::EachLanguage),
+                            (EndPlace::Under, EndUnder::LastWords),
+                            (EndPlace::Bottom, EndUnder::EachLanguage),
+                        ] {
+                            let look = EndLook { mark, size, colour: None, place, under };
+                            let drawn = sampled(&show, &look, true, width);
+                            assert_eq!(words_of(&drawn), off, "at {width}: {look:?} moved the words");
+                            let floor = 40.0 + (width * 9.0 / 16.0).round() * 0.97;
+                            for (at, ..) in marks_of(&drawn, &look) {
+                                assert!(at.max.y <= floor + 0.5, "at {width}: {look:?} off the slide: {at:?}");
+                                for (words, line) in &off {
+                                    assert!(
+                                        !at.intersects(line.shrink(0.5)),
+                                        "at {width}: {look:?} over {words}: {at:?}"
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 
