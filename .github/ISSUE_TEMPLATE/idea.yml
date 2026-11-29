@@ -8,6 +8,9 @@ body:
         Describe what you need in your own words. Please don't paste screenshots or text from
         other presentation software: SoftPresenter is built from descriptions of what people
         need, not from other products.
+
+        You can also send an idea from SoftPresenter itself, with no GitHub account: Settings ›
+        About › **Report or Request…**, then **An Idea**.
   - type: textarea
     id: what
     attributes:

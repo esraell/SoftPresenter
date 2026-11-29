@@ -63,6 +63,25 @@ for others will be signed with a proper Developer ID when there are any.
    commits' messages, with their sign-offs, become its body. The maintainer may tidy that body
    when merging.
 
+## Keeping a fork up to date
+
+SoftPresenter changes often, so bring your fork up to the newest `master` before you start a
+change, and again before you send it:
+
+1. On GitHub, open your fork and press **Sync fork**. Or, on your computer:
+
+       git remote add upstream https://github.com/esraell/SoftPresenter.git   # only the first time
+       git fetch upstream
+       git switch master
+       git merge upstream/master
+       git push
+
+2. Then bring your branch up to it: `git switch <your-branch>` and `git rebase master`. Where git
+   stops on a conflict, keep what your change needs on top of the newer code, `git add` the file
+   and `git rebase --continue`.
+
+Stuck? Open an issue, tick "I'm working from a fork", and say what you changed.
+
 ## Commits
 
 Every commit in SoftPresenter, from the maintainer, from AI tools and from contributors, is

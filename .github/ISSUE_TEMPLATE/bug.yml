@@ -5,8 +5,16 @@ body:
   - type: markdown
     attributes:
       value: |
-        Thanks for reporting this. A security problem? Please don't file it here: use the
-        Security tab's **Report a vulnerability** instead (see SECURITY.md).
+        Thanks for reporting this.
+
+        **The easiest way to send the details is from SoftPresenter itself:** Settings › About ›
+        **Report or Request…**. It sends what you type with your computer's details and the
+        recent log, cleaned of song words, Bible text and file names, and See What's Sent shows
+        all of it first. Use this form if you'd like to follow the fix here, or if SoftPresenter
+        won't start.
+
+        A security problem? Please don't file it here: use the Security tab's **Report a
+        vulnerability** instead (see SECURITY.md).
   - type: textarea
     id: what-you-did
     attributes:
@@ -20,32 +28,51 @@ body:
   - type: textarea
     id: what-happened
     attributes:
-      label: What happened, and what you expected
-      placeholder: The audience screen went black. I expected the next song's first slide.
+      label: What happened
+      placeholder: The audience screen went black.
+    validations:
+      required: true
+  - type: textarea
+    id: what-you-expected
+    attributes:
+      label: What you expected
+      placeholder: The next song's first slide.
     validations:
       required: true
   - type: input
     id: version
     attributes:
       label: SoftPresenter version
-      description: From SoftPresenter > About SoftPresenter. If you built it yourself, also the commit from `git log -1 --oneline`.
-      placeholder: 0.1.0 (a184a56)
-    validations:
-      required: true
-  - type: input
-    id: macos
-    attributes:
-      label: macOS version
-      placeholder: macOS 27.0
+      description: It's in Settings › About. If you built it yourself, also the commit from `git log -1 --oneline`.
+      placeholder: 0.9.0-dev.31
     validations:
       required: true
   - type: dropdown
-    id: chip
+    id: os
     attributes:
-      label: Your Mac
+      label: Operating system
       options:
-        - Apple silicon (M1 or later)
-        - Intel
+        - macOS
+        - Windows
+        - Linux
+    validations:
+      required: true
+  - type: input
+    id: os-version
+    attributes:
+      label: OS version
+      placeholder: macOS 15.5, Windows 11 24H2, Ubuntu 24.04…
+    validations:
+      required: true
+  - type: dropdown
+    id: computer
+    attributes:
+      label: Your computer
+      options:
+        - Apple silicon Mac (M1 or later)
+        - Intel Mac
+        - Windows PC
+        - Linux PC
         - Not sure
     validations:
       required: true
@@ -60,13 +87,25 @@ body:
     attributes:
       label: Log
       description: |
-        Attach or paste `~/Library/Logs/SoftPresenter/SoftPresenter.log`. It can contain song
-        titles and file names, so read it before you share it.
+        Attach or paste `SoftPresenter.log`. On a Mac it's in `~/Library/Logs/SoftPresenter/`,
+        on Windows in `%APPDATA%\SoftPresenter\`, and on Linux in `~/.local/share/softpresenter/`.
+        It can contain song titles and file names, so read it before you share it.
   - type: textarea
     id: screenshots
     attributes:
       label: Screenshots
       description: Of SoftPresenter only, please.
+  - type: checkboxes
+    id: fork
+    attributes:
+      label: Your copy
+      description: |
+        Changed SoftPresenter in a fork of your own? Tick this, and say above what you changed.
+        For help bringing a fork up to date, see
+        [Keeping a fork up to date](https://github.com/esraell/SoftPresenter/blob/master/CONTRIBUTING.md#keeping-a-fork-up-to-date)
+        in CONTRIBUTING.md.
+      options:
+        - label: I'm working from a fork.
   - type: checkboxes
     id: checks
     attributes:

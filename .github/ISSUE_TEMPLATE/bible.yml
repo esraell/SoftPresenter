@@ -6,7 +6,9 @@ body:
     attributes:
       value: |
         SoftPresenter offers a Bible only if its terms let anyone pass it on: public domain, or
-        an open licence. docs/licences/bibles.md lists the ones offered now.
+        an open licence.
+        [docs/licences/bibles.md](https://github.com/esraell/SoftPresenter/blob/master/docs/licences/bibles.md)
+        lists the ones offered now.
   - type: input
     id: name
     attributes:

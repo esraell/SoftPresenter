@@ -3,3 +3,6 @@ contact_links:
   - name: Report a security problem
     url: https://github.com/esraell/SoftPresenter/security/advisories/new
     about: Please report security problems privately, as SECURITY.md describes, never as an issue.
+  - name: Send a report from SoftPresenter
+    url: https://github.com/esraell/SoftPresenter/blob/master/PRIVACY.md#reporting-a-problem-or-asking-for-something
+    about: No GitHub account needed. In the app, Settings › About › Report or Request… sends a problem or an idea, with the log if you like. This says what it sends.
