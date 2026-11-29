@@ -927,6 +927,9 @@ fn a_media_file_not_there_at_the_start_stays_in_the_bin_and_comes_back() {
     // Never put on screen: refused, and nothing on the media layer.
     copy.refused(&["media", "show", "On the drive.png"], "isn't on this computer");
     assert!(copy.status()["media"].is_null(), "nothing on the media layer{}", run.context());
+    // Nor on the Announcements layer.
+    copy.refused(&["announce", "media", "On the drive.png"], "isn't on this computer");
+    assert!(copy.status()["announcements"].is_null(), "nothing on the Announcements layer{}", run.context());
     // The bin changes meanwhile (a picture added), and is saved: still with it.
     let other = run.file("Other.png");
     write_png(&other, [200, 90, 30]);

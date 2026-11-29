@@ -272,8 +272,16 @@ impl crate::App {
             },
             Announce::Media(id) => match self.show.media().iter().position(|item| item.id == id) {
                 Some(index) => {
-                    self.show_media_announcement(what, 0, index);
-                    None
+                    // One missing, or that can't be read, isn't shown: said, as a click on it is.
+                    let refused = self
+                        .running
+                        .as_ref()
+                        .and_then(|running| running.home_state.media_unavailable.get(&id))
+                        .map(|why| why.refusal(&self.show.media()[index].name));
+                    if refused.is_none() {
+                        self.show_media_announcement(what, 0, index);
+                    }
+                    refused
                 }
                 None => Some(
                     t("tools.announce.media_gone", "That picture or video isn't in the media bin any more.").to_owned(),
@@ -562,8 +570,12 @@ impl crate::App {
                 self.announcing.as_ref().map(|_| Instant::now() + Duration::from_millis(50))
             }
             Announce::Media(id) => {
-                // A picture or video that has left the media bin leaves the layer.
-                if !self.show.media().iter().any(|have| have.id == id) {
+                // A picture or video that has left the media bin leaves the layer, as does one
+                // found missing or unreadable (put there by a macro at the start, before its file
+                // was found not to be there).
+                let unavailable =
+                    self.running.as_ref().is_some_and(|running| running.home_state.media_unavailable.contains_key(&id));
+                if unavailable || !self.show.media().iter().any(|have| have.id == id) {
                     self.apply(vec![sp_engine::Command::Clear(sp_engine::Layer::Announcements)]);
                     return None;
                 }
