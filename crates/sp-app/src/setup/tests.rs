@@ -844,8 +844,8 @@ fn songs_from_this_computer_that_did_not_all_come_in_are_said_on_ready() {
 }
 
 /// Draws the setup once more, after `draw` has given it its sizes, and gives each text drawn with
-/// whether its lines were cut short.
-fn cut_short(ctx: &egui::Context, state: &mut HomeState, env: &Env) -> Vec<(String, bool)> {
+/// whether its lines were cut short and where it was drawn, and every filled rectangle (the cards).
+fn cut_short(ctx: &egui::Context, state: &mut HomeState, env: &Env) -> (Vec<(String, bool, Rect)>, Vec<Rect>) {
     draw(ctx, state, env);
     let show = Show::new(Vec::new());
     let input = egui::RawInput {
@@ -858,12 +858,18 @@ fn cut_short(ctx: &egui::Context, state: &mut HomeState, env: &Env) -> Vec<(Stri
     });
     output.textures_delta.clear();
     let mut found = Vec::new();
+    let mut cards = Vec::new();
     for clipped in &output.shapes {
-        if let egui::Shape::Text(text) = &clipped.shape {
-            found.push((text.galley.text().to_owned(), text.galley.elided));
+        match &clipped.shape {
+            egui::Shape::Text(text) => {
+                let at = text.galley.rect.translate(text.pos.to_vec2());
+                found.push((text.galley.text().to_owned(), text.galley.elided, at));
+            }
+            egui::Shape::Rect(rect) if rect.fill.a() > 0 => cards.push(rect.rect),
+            _ => {}
         }
     }
-    found
+    (found, cards)
 }
 
 #[test]
@@ -888,9 +894,18 @@ fn an_import_that_stopped_part_way_is_said_whole_on_ready_in_every_language() {
                     state.setup = Some(Setup::opened_at("ready"));
                     let line = ready::songs_line(&state).words;
                     assert!(line.ends_with(crate::find_songs::import_failed_words()), "{what}: {line}");
-                    let drawn = cut_short(&ctx, &mut state, &env(system));
-                    let shown = drawn.iter().find(|(text, _)| *text == line);
-                    assert!(shown.is_some_and(|(_, cut)| !cut), "{what}: Ready cuts {line:?} short: {drawn:?}");
+                    let (drawn, cards) = cut_short(&ctx, &mut state, &env(system));
+                    let shown = drawn.iter().find(|(text, _, _)| *text == line);
+                    let Some((_, cut, at)) = shown else { panic!("{what}: Ready doesn't show {line:?}: {drawn:?}") };
+                    assert!(!cut, "{what}: Ready cuts {line:?} short");
+                    // Its own card is the smallest one round its words' middle, and holds them
+                    // whole, however many lines the system's fonts make of them.
+                    let card = cards
+                        .iter()
+                        .filter(|card| card.contains(at.center()))
+                        .min_by(|a, b| a.area().total_cmp(&b.area()))
+                        .unwrap_or_else(|| panic!("{what}: no card round {line:?}"));
+                    assert!(card.expand(0.5).contains_rect(*at), "{what}: {line:?} at {at:?} passes its card {card:?}");
                 }
             }
         });
