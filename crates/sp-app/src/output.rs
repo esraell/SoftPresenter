@@ -1012,7 +1012,8 @@ impl OutputHandle {
         // a screen's window was uncovered, as when other windows come and go over it (over a quiet
         // run's, behind everything, on a computer running other tests), so what that does to a
         // fade under way can be seen without moving a window.
-        let uncover_every = std::env::var("SOFTPRESENTER_UNCOVER_EVERY").ok().and_then(|ms| ms.trim().parse().ok());
+        let uncover_every =
+            crate::testing_aids::var("SOFTPRESENTER_UNCOVER_EVERY").and_then(|ms| ms.trim().parse().ok());
         if let Some(every) = uncover_every.filter(|ms: &u64| *ms > 0).map(Duration::from_millis) {
             crate::applog::event(
                 "output",

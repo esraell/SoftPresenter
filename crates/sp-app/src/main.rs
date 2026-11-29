@@ -1905,11 +1905,9 @@ fn log_keys() -> bool {
 fn slow_drawing_testing_aid() {
     static SLOW: std::sync::OnceLock<Option<Duration>> = std::sync::OnceLock::new();
     let slow = SLOW.get_or_init(|| {
-        let own_folder = std::env::var_os("SOFTPRESENTER_DATA").is_some_and(|folder| !folder.is_empty());
-        std::env::var("SOFTPRESENTER_SLOW_DRAWING")
-            .ok()
+        testing_aids::var("SOFTPRESENTER_SLOW_DRAWING")
             .and_then(|ms| ms.trim().parse::<u64>().ok())
-            .filter(|ms| own_folder && *ms > 0)
+            .filter(|ms| *ms > 0)
             .map(|ms| Duration::from_millis(ms.min(10_000)))
     });
     if let Some(slow) = *slow {
