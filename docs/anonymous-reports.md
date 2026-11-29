@@ -52,7 +52,7 @@ file, so the two can't drift apart.
   (`SOFTPRESENTER_DATA`), or only to save a picture. (The testing switch in
   [AGENTS.md](../AGENTS.md) sends a test copy's reports to a server on the same computer.)
 - When: one report every fifteen minutes, one as the app quits (waited for for two seconds at
-  the most), one as a start fails (the same way, before the program ends) and one for a crash (at the next start if it could not go), none sooner than a
+  the most), one as a start fails (the same way, before the program ends; not yet on Windows) and one for a crash (at the next start if it could not go), none sooner than a
   minute after the person was told (in a later run, a crash that waits and the report at quit
   go at once). With no network they wait on disk, 256 KB at the
   most, the oldest going first.

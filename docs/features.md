@@ -2144,8 +2144,8 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   isn't there, a home window that couldn't be made, the window system refusing) shows the same
   window, saying what went wrong in the system's words, that starting again (or restarting the
   computer) may fix it, and where to tell us. Every failed start, the graphics' too, is said in
-  the log (`[start] The start failed: …`) and, where anonymous reports are on and the person
-  was told in an earlier run, sent at once in a report: an event (`start_failed`,
+  the log (`[start] The start failed: …`) and, on a Mac or Linux (not yet on Windows), where
+  anonymous reports are on and the person was told in an earlier run, sent at once in a report: an event (`start_failed`,
   `start_failed_no_gpu`, `start_failed_shader`), and for the graphics' failures the line (the
   others' words are the system's, which may name a display or a file, so only the event goes).
   The program waits up to three
