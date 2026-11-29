@@ -59,7 +59,7 @@
   "remote.no_folder.short": "No hay carpeta de datos.",
   "remote.port.done": "Ahora el puerto es el {port}.",
   "remote.cert.made": "Se ha creado un certificado nuevo.",
-  "remote.wrong.notice": "Se han probado varias veces contraseñas del control remoto o códigos de emparejamiento incorrectos en la última hora. Mira Ajustes › Mando del móvil.",
+  "remote.wrong.notice": "Se han probado varias veces contraseñas incorrectas del control remoto o códigos de emparejamiento incorrectos en la última hora. Mira Ajustes › Mando del móvil.",
   "remote.not_written": "No se pudo escribir {file}: {error}",
   "remote.no_random": "La fuente aleatoria del sistema no respondió.",
   "remote.paired.unnamed": "Un dispositivo emparejado",
