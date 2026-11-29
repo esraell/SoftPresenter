@@ -210,7 +210,9 @@ pub const ANY_COPY: &[&str] = &[
     // the app's own environment.
     "SOFTPRESENTER_NDI_FILE",
     // A tester's, on a computer with no new build: more in the log, or one of two ways that
-    // both work.
+    // both work, or what is off until it has been tried on real machines (Remote Control's
+    // announcement on the network).
+    "SOFTPRESENTER_REMOTE_ANNOUNCE",
     "SOFTPRESENTER_LOG_REPAINTS",
     "SOFTPRESENTER_FADE_CACHE",
     "SOFTPRESENTER_GPU_MEMORY",
@@ -262,6 +264,12 @@ pub fn set(name: &str) -> bool {
 pub fn capture_var(name: &str) -> Option<String> {
     debug_assert!(CAPTURE.contains(&name), "{name} is not a capture switch");
     if test_copy() || capture_run() { std::env::var(name).ok() } else { None }
+}
+
+/// A switch honoured in any copy, as set.
+pub fn any_copy_var(name: &str) -> Option<String> {
+    debug_assert!(ANY_COPY.contains(&name), "{name} is not a switch for any copy");
+    std::env::var(name).ok()
 }
 
 /// Whether a switch for a picture is set, where it is honoured.

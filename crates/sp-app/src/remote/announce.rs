@@ -4,8 +4,9 @@
 //!
 //! What is announced is worked out by plain functions, so it can be checked without touching the
 //! network ([`announcement`], [`txt`]); only [`Daemon::start`] opens sockets, and it is asked
-//! to only while Remote Control is on and listens on the network: never on this computer only,
-//! never in a quiet test copy. The record carries nothing secret: its version, the key's
+//! to only in a copy started with `SOFTPRESENTER_REMOTE_ANNOUNCE=1` (off otherwise, until it has been
+//! tried on real networks: [`SWITCH`]), while Remote Control is on and listens on the network:
+//! never on this computer only, never in a quiet test copy. The record carries nothing secret: its version, the key's
 //! fingerprint (public: every connection presents the key) and the WebSocket's path.
 //!
 //! The responder is kept across a restart of Remote Control that goes on announcing (a new port,
@@ -31,11 +32,23 @@ pub fn txt(fingerprint_hex: &str) -> Vec<(&'static str, String)> {
     vec![("v", VERSION.to_owned()), ("fp", fingerprint_hex.to_owned()), ("ws", WS_PATH.to_owned())]
 }
 
-/// Whether Remote Control, on, announces itself: only when it listens on the network, so never
-/// on this computer only, and never in a quiet test copy (which listens on this computer only
-/// whatever is chosen).
-pub fn should_announce(quiet: bool, this_computer_only: bool) -> bool {
-    !quiet && !this_computer_only
+/// The switch that lets Remote Control announce itself: until the announcement has been tried on
+/// real networks (the Mac's question about the local network, the Windows firewall), it runs only
+/// in a copy started with `SOFTPRESENTER_REMOTE_ANNOUNCE=1`, so a copy with the phone remote on asks the
+/// system nothing new, in a service or out of one.
+pub const SWITCH: &str = "SOFTPRESENTER_REMOTE_ANNOUNCE";
+
+/// Whether this copy was started with `SOFTPRESENTER_REMOTE_ANNOUNCE=1` (read once).
+pub fn switched_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| crate::testing_aids::any_copy_var(SWITCH).is_some_and(|on| on.trim() == "1"))
+}
+
+/// Whether Remote Control, on, announces itself: only with its switch set ([`SWITCH`]), and only
+/// when it listens on the network, so never on this computer only, and never in a quiet test copy
+/// (which listens on this computer only whatever is chosen).
+pub fn should_announce(switched_on: bool, quiet: bool, this_computer_only: bool) -> bool {
+    switched_on && !quiet && !this_computer_only
 }
 
 /// The key's fingerprint as the record carries it, in 64 small hex figures, from the one
@@ -69,6 +82,8 @@ fn host(instance: &str) -> String {
 
 /// How Remote Control runs, as far as the announcement goes.
 pub struct State<'a> {
+    /// The copy was started with `SOFTPRESENTER_REMOTE_ANNOUNCE=1` ([`switched_on`]).
+    pub switched_on: bool,
     /// The port the server listens on, while it is on.
     pub listening_on: Option<u16>,
     /// A quiet test copy.
@@ -89,12 +104,12 @@ pub struct Announcement {
     pub fingerprint_hex: String,
 }
 
-/// What Remote Control announces as it runs: nothing while it is off, listens on this computer
-/// only or is a quiet test copy; otherwise the computer's name, the port the server listens on
+/// What Remote Control announces as it runs: nothing without its switch, while it is off, listens
+/// on this computer only or is a quiet test copy; otherwise the computer's name, the port the server listens on
 /// and the key's fingerprint. `Err` says why it can't be announced though it should be.
 pub fn announcement(state: &State<'_>) -> Result<Option<Announcement>, &'static str> {
     let Some(port) = state.listening_on else { return Ok(None) };
-    if !should_announce(state.quiet, state.this_computer_only) {
+    if !should_announce(state.switched_on, state.quiet, state.this_computer_only) {
         return Ok(None);
     }
     let name = state.local_name.and_then(instance).ok_or("this computer has no name on the network to be listed by")?;
@@ -298,15 +313,27 @@ mod tests {
 
     #[test]
     fn nothing_is_announced_when_quiet_or_this_computer_only() {
-        assert!(should_announce(false, false), "on, for the network, in a person's copy");
-        assert!(!should_announce(false, true), "this computer only");
-        assert!(!should_announce(true, false), "a quiet test copy");
-        assert!(!should_announce(true, true));
+        assert!(should_announce(true, false, false), "on, for the network, in a person's copy");
+        assert!(!should_announce(true, false, true), "this computer only");
+        assert!(!should_announce(true, true, false), "a quiet test copy");
+        assert!(!should_announce(true, true, true));
+    }
+
+    #[test]
+    fn nothing_is_announced_without_its_switch() {
+        for (quiet, here) in [(false, false), (false, true), (true, false), (true, true)] {
+            assert!(!should_announce(false, quiet, here), "quiet {quiet}, this computer only {here}");
+        }
+        let unswitched = State { switched_on: false, ..on_for_the_network() };
+        assert_eq!(announcement(&unswitched), Ok(None));
+        // Nothing to say either: not announced on purpose is no failure.
+        assert_eq!(announcement(&State { local_name: None, fingerprint: None, ..unswitched }), Ok(None));
     }
 
     /// Remote Control as a person's copy runs it, on, for the network.
     fn on_for_the_network() -> State<'static> {
         State {
+            switched_on: true,
             listening_on: Some(4316),
             quiet: false,
             this_computer_only: false,

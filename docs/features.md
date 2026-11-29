@@ -3046,8 +3046,10 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   address, which closes every connection, a page's or a paired program's (`sp` says how many),
   and a pairing open.
   Settings has no switch for it yet.
-- **Found on the network**: while Remote Control is on and listens on the network, it announces
-  itself (Bonjour, `_softpresenter._tcp`) under the computer's own name, with its port and the
+- **Found on the network** (off for now: only in a copy started with `SOFTPRESENTER_REMOTE_ANNOUNCE=1`,
+  until it has been tried on real networks, so a copy with the phone remote on asks the Mac or
+  the Windows firewall nothing new): while Remote Control is on and listens on the network, it
+  announces itself (Bonjour, `_softpresenter._tcp`) under the computer's own name, with its port and the
   key's fingerprint, so a program can list this computer instead of someone typing its address
   ([remote-api.md](remote-api.md#finding-the-computer)). Never on this computer only, nor in a
   quiet test copy; switching off, or to this computer only, takes it back at once, and a new

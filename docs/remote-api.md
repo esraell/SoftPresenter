@@ -116,6 +116,11 @@ again, it listens here still. `sp remote listen network` goes back to every netw
 
 ### Finding the computer
 
+**Off for now.** Until it has been tried on real networks (the Mac's question about the local
+network, the Windows firewall), the announcement runs only in a copy started with
+`SOFTPRESENTER_REMOTE_ANNOUNCE=1`; without it, nothing is announced and a program is given the
+address. What follows is what such a copy does.
+
 While Remote Control is on and listens on the network, the app announces itself on the local
 network with DNS-SD over multicast DNS (Bonjour), so a program can list the computer instead of
 someone typing its address.
@@ -135,7 +140,8 @@ someone typing its address.
   with any fields. Show `fp` beside the computer's name, or compare it with the fingerprint the
   person pastes in, but still pin the key the person confirmed, and check the key each
   connection presents ([Pin the key first](#pin-the-key-first)), never the record.
-- **When it is announced:** only while Remote Control is on and listens on the network. Never
+- **When it is announced:** only in a copy started with `SOFTPRESENTER_REMOTE_ANNOUNCE=1`, and only
+  while Remote Control is on and listens on the network. Never
   with [this computer only](#this-computer-only), never in a test copy started with
   `SOFTPRESENTER_QUIET=1`, and not when the computer has no name on the network (the log says
   so). Switching Remote Control off, or to this computer only, takes the record back at once,
@@ -878,7 +884,7 @@ nothing).
 | A stolen or old device | Forget (or a new password) revokes at once, closing its open pages |
 | The password kept in a button panel's software (its settings, its exports) | Programs don't take it: they pair with a one-time code the operator opens at the computer (`sp remote pair`), and keep only a device token of their own, which Forget, Forget All or a new password revokes |
 | Someone on the network answering in the computer's place, to catch a pairing code or a token | The program pins the key: the person confirms the key fingerprint the app says (pasted in, or compared), and on every connection, before sending anything, the program checks the server's key against it (and, once paired, against the one it kept), closing the connection on any other. Never "accept any certificate" |
-| Someone on the network announcing a record in the computer's place ([finding the computer](#finding-the-computer)) | The record only lists the computer: a program still pins the key the person confirmed, never the record's `fp`. The app's own record carries nothing secret, and is announced only while Remote Control listens on the network |
+| Someone on the network announcing a record in the computer's place ([finding the computer](#finding-the-computer)) | The record only lists the computer: a program still pins the key the person confirmed, never the record's `fp`. The app's own record carries nothing secret, and is announced only while Remote Control listens on the network, in a copy started with `SOFTPRESENTER_REMOTE_ANNOUNCE=1` |
 | Guessing a pairing code | Six random figures, open only once the operator opens it, for 2 minutes, once; five wrong codes from anywhere close it; wrong codes count with wrong passwords in the guard's waits, and an address that must wait isn't checked; a code opened before a new password or Forget All lets nobody in after |
 | A paired program, or anyone at its buttons, doing more than run the show | The Buttons role: of what Control may send, only what reads or changes what is on the screens, what plays or whether something is shown, by an allowlist where anything new is closed (a macro it runs does the steps the operator gave it); the role is chosen at the computer, never by the program |
 | Another site's page using a signed-in browser (cross-site requests, cross-site WebSocket) | SameSite=Strict, HttpOnly cookie; `Origin` checked on the WebSocket and every POST; sign-in needs JSON |

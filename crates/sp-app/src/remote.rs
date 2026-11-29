@@ -183,6 +183,9 @@ pub struct Remote {
     local_name: Option<String>,
     /// That it couldn't be announced has been logged, and it hasn't been announced since.
     announce_failure_said: bool,
+    /// The copy was started with `SOFTPRESENTER_REMOTE_ANNOUNCE=1`: without it, Remote Control never
+    /// announces itself ([`announce::SWITCH`]).
+    announce_switched: bool,
     /// Testing aid (tests only): announcing goes to a stand-in that counts what it is asked and
     /// sends nothing, as a person's copy named church-mac would announce, though this copy is
     /// quiet and still listens on this computer only.
@@ -259,6 +262,7 @@ impl Remote {
             fingerprint: None,
             local_name: None,
             announce_failure_said: false,
+            announce_switched: announce::switched_on(),
             #[cfg(test)]
             announcing_for_tests: None,
             problem: None,
@@ -368,6 +372,7 @@ impl Remote {
         let (quiet, local_name) =
             if self.announcing_for_tests.is_some() { (false, Some("church-mac.local")) } else { (quiet, local_name) };
         announce::announcement(&announce::State {
+            switched_on: self.announce_switched,
             listening_on: self.running.as_ref().map(|running| running.local.port()),
             quiet,
             this_computer_only: self.here_only,
@@ -1602,6 +1607,8 @@ mod tests {
             let mut trial = Trial::new(name);
             let asked = Arc::new(Mutex::new(announce::Asked::default()));
             trial.remote.announcing_for_tests = Some(asked.clone());
+            // As a copy started with SOFTPRESENTER_REMOTE_ANNOUNCE=1.
+            trial.remote.announce_switched = true;
             (trial, asked)
         }
 
@@ -2197,11 +2204,12 @@ mod tests {
         let mut trial = Trial::new("announce");
         // What a person's copy would announce, as this computer named church-mac, asked of the
         // state alone: nothing is ever announced from a test (`Daemon::start` refuses).
+        // (Started with SOFTPRESENTER_REMOTE_ANNOUNCE=1, as only such a copy announces.)
         let wanted = |trial: &mut Trial| {
             trial.remote.local_name = Some("church-mac.local".to_owned());
-            trial.remote.quiet = false;
+            (trial.remote.quiet, trial.remote.announce_switched) = (false, true);
             let wanted = trial.remote.announcement();
-            trial.remote.quiet = true;
+            (trial.remote.quiet, trial.remote.announce_switched) = (true, false);
             wanted
         };
         let hex = |trial: &Trial| announce::fingerprint_hex(trial.remote.fingerprint().expect("on")).expect("a key");
@@ -2236,10 +2244,10 @@ mod tests {
         trial.listen(&["network"]).expect("the network");
         assert_eq!(wanted(&mut trial), Ok(Some(renewed)));
         // No name on the network to be announced by: said, never made up.
-        trial.remote.quiet = false;
+        (trial.remote.quiet, trial.remote.announce_switched) = (false, true);
         trial.remote.local_name = None;
         assert!(trial.remote.announcement().is_err());
-        trial.remote.quiet = true;
+        (trial.remote.quiet, trial.remote.announce_switched) = (true, false);
         // Off: nothing.
         trial.off();
         assert_eq!(wanted(&mut trial), Ok(None));
@@ -2254,6 +2262,18 @@ mod tests {
     /// The key Remote Control presents now, as the record carries it.
     fn key_announced(trial: &Trial) -> String {
         announce::fingerprint_hex(trial.remote.fingerprint().expect("on")).expect("a key")
+    }
+
+    #[test]
+    fn without_its_switch_remote_control_on_for_the_network_announces_nothing() {
+        let (mut trial, asked) = Trial::announcing("announce-unswitched");
+        trial.remote.announce_switched = false;
+        trial.on();
+        let said = self::asked(&asked);
+        assert_eq!((said.started, said.announced.len()), (0, 0), "no responder, nothing announced");
+        assert!(trial.remote.announcer.is_none());
+        // On the network still, as it was asked, and nothing logged as a failure.
+        assert!(!trial.remote.announce_failure_said);
     }
 
     #[test]
