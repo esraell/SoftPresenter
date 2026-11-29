@@ -81,20 +81,26 @@ under Settings › About › What's new. In short:
 - **Bible.** Four Bibles come with the app and seventy-seven more, in 29 languages, install from
   its Bibles window; up to four translations on one slide, and book names in English, Russian,
   Ukrainian and German.
-- **Media.** Pictures and videos behind the words or on their own, and an announcements layer
-  that loops by itself. Video the Mac plays goes to the screens without being copied. A web page,
+- **Media.** Pictures and videos behind the words or on their own, laid out in rows in the media
+  bin, and an announcements layer that loops by itself. One whose file can't be reached stays in
+  the bin, marked Missing, with Locate… to find it. Video the Mac plays goes to the screens
+  without being copied. A web page,
   an NDI source or an AirPlay screen goes on a slide as a box that fills it, behind the words.
 - **Screens.** Any number of audience screens on displays, in windows, over NDI or out of a
   DeckLink card, each with its own look and theme; stage screens with layouts you design.
   VoxLive captions can be left off any screen, such as the livestream.
 - **Remote Control.** Run the show from a computer or tablet on the church's network: switched
   on in Settings, the app serves a page over HTTPS behind a password
-  ([docs/remote-api.md](docs/remote-api.md)).
+  ([docs/remote-api.md](docs/remote-api.md)). A program, such as a button panel's, can pair with
+  a one-time code from `sp remote pair` and then only runs the show.
 - **Quick Help.** The ? at the top right switches it on: then pointing at anything says what it
   does. Off, hover hints stay out of the way.
 - **Languages.** SoftPresenter itself speaks English, Spanish, Russian, Ukrainian and German.
-- **Ask for what's missing.** Settings › Integrations › Request an Integration sends what you
-  would like connected, with no account and nothing about you.
+  Search finds a word with or without ё or its accents, and A–Z follows each alphabet.
+- **Report a problem or ask for something.** Settings › About › Report or Request… tells the
+  project what isn't working, an idea, or an app or device to connect, with no account and
+  nothing about you. It can add the computer's details and a cleaned log, and See What's Sent
+  shows all of it first.
 
 ## A service from start to finish
 
