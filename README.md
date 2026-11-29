@@ -397,6 +397,20 @@ runs passed (about three minutes; the script's first lines say what it needs). T
 runs the copy's own unit test, which `cargo test --workspace` leaves out (the copy is not a
 workspace crate).
 
+## Support SoftPresenter
+
+SoftPresenter is free and open source, and it stays that way. It is built and tested in spare time,
+on real church services. If it serves your church, you can help keep it going through
+[GitHub Sponsors](https://github.com/sponsors/esraell), once a month or once.
+
+What sponsorship pays for:
+
+- **Code signing for Mac and Windows**, so installing it no longer shows an "unverified developer" warning.
+- **The servers** that deliver updates and receive problem reports.
+- **Test machines**: older Macs and Windows PCs, so it keeps working on the computers churches already have.
+
+Not able to give? Telling another church about it, reporting a problem or translating helps just as much.
+
 ## Contributing, security and conduct
 
 Bug reports, ideas and Bible requests go in [Issues](https://github.com/esraell/SoftPresenter/issues/new/choose);
