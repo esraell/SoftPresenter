@@ -134,11 +134,11 @@ impl FirstPicture {
 }
 
 /// The wait for a web page box's first picture as it goes on the screens: VoxLive's captions,
-/// whose live page (it can start a paid translation) is opened only then, or loaded afresh
-/// after they left the screens. Until the page has drawn, the screens keep what they showed, so
-/// the transition goes from it to the captions themselves, rather than to an empty slide the
-/// captions then jump into; for at most the same limit as a video's first picture. `None`, no
-/// wait, for a page that has drawn already (kept running since, or loaded ahead).
+/// whose live page (it can start a paid translation) is opened anew each time they go on (it is
+/// closed as they leave every screen). Until the page has drawn, the screens keep what they
+/// showed, so the transition goes from it to the captions themselves, rather than to an empty
+/// slide the captions then jump into; for at most the same limit as a video's first picture.
+/// `None`, no wait, for a page that has drawn already.
 pub fn web_page_going_on(has_picture: bool, now: Instant, limit: Duration) -> Option<FirstPicture> {
     (!has_picture).then(|| FirstPicture::new(now, limit))
 }

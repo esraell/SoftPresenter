@@ -49,6 +49,12 @@ objc2 = "0.6"
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSResponder", "NSRunningApplication"] }
 pollster.workspace = true
 
+# A web page's window kept off every display: AppKit's windows are made on the main thread,
+# where the usual harness never runs a test, so it runs its own (tests/web_window.rs).
+[[test]]
+name = "web_window"
+harness = false
+
 # Calls into the system's media frameworks need `unsafe`; this crate alone allows it, and only
 # in its macOS module. Every unsafe block says why it is sound.
 [lints.rust]

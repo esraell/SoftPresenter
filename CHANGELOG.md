@@ -12,6 +12,7 @@ Clearer words in Spanish, Russian, Ukrainian and German, each screen showing onl
 - **One transition for everything.** Whatever goes on screen with no transition of its own now goes on by the one chosen under the slides: Bible passages, VoxLive's captions, a clear, announcements, and a message, a prop or the copyright line put over a song. A song or slide with its own transition still uses it for its slides, and hiding and showing the words still dissolve.
 - **VoxLive's captions fade in.** Put on screen, VoxLive's captions came in at once, after an empty slide faded in; the screens now keep what they showed until the captions' page has drawn (10 seconds at most), so the fade goes to the captions themselves.
 - **VoxLive tab.** A click anywhere on a VoxLive screen's card puts its captions on the screens, and a second click leaves them there. The card on screen has an Off Screen button, the only one that takes them off. The line of capitals under the cards is gone.
+- **VoxLive's page stays out of sight.** The window VoxLive's captions are drawn in is kept off every display. Should the computer move it onto one, as when displays change, it is now put back at once, so it can't show the captions over the operator's window.
 
 ### Fixed
 
@@ -21,7 +22,7 @@ Clearer words in Spanish, Russian, Ukrainian and German, each screen showing onl
 - **Edit Words keeps what you typed.** Words typed in Edit Words were thrown away, without a word, if SoftPresenter quit before Done was clicked, or if something else opened in its place: a song or Bible passage found with the find box, a catalog song, a prop to edit, or Edit Words for another song. They are now kept as Done keeps them. Cancel and Escape still leave them, and opening Edit Words again on the same song keeps what you typed instead of starting again from the song's words.
 - **A name typed just before quitting.** A playlist's or a library's new name, typed but not yet finished with Return, was lost when SoftPresenter quit; it is kept now.
 - **What the room sees and VoxLive.** The Program preview showed VoxLive's captions even with the room's screen set to leave them out (while another screen, a stream, showed them); it now shows them only when the room's screen does.
-- **VoxLive's captions start fresh.** Taken off the screens and put back, VoxLive's captions still showed the earlier lines; they now start again with none of them.
+- **VoxLive's captions start fresh.** Taken off the screens and put back, VoxLive's captions still showed the earlier lines, because their page kept running for 15 minutes after it left the screens. It now closes as soon as the captions leave every screen (Off Screen, Clear, another slide, or their screen switched off), and opens anew each time they go back on, so they start with none of the earlier lines.
 - **VoxLive came on by a key.** Return or Space could put VoxLive's captions on when a card in the VoxLive tab had the keyboard; now only a click on the card, or its number, puts them on.
 
 ## 0.9.0-dev.31 — 29 November 2026 (development build)

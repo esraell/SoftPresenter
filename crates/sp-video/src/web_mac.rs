@@ -284,21 +284,15 @@ impl Page {
         self.view.setHidden(!shown);
     }
 
-    /// Loads the page afresh. It counts as loading until it has, so no picture is asked for
-    /// meanwhile (a half-drawn page is never shown); one already asked for is of the page
-    /// before, and `WebFrames::put` lets it go.
-    pub fn reload(&self) {
-        self.guard.ivars().loading.set(0);
-        // SAFETY: a plain call on a live web view, on the main thread.
-        let _ = unsafe { self.view.reload() };
-    }
-
-    /// Puts the window back where it is kept, far off every screen: true when it was found on a
-    /// display (the system has moved it: it is see-through, kept in front and 1920 × 1080, so
-    /// a page there would show over whatever is on that display).
+    /// Puts the window back where it is kept, far off every screen, when it is found on a
+    /// display (the system has moved it: it is see-through, kept in front and as big as a
+    /// screen, so a page there would show over whatever is on that display); true then. A
+    /// window on no display is left where it is.
     pub fn keep_off_screen(&self) -> bool {
         let found = self.window.screen().is_some();
-        self.window.setFrameOrigin(off_screen());
+        if found {
+            self.window.setFrameOrigin(off_screen());
+        }
         found
     }
 
@@ -318,7 +312,6 @@ impl Page {
         let Some(mtm) = MainThreadMarker::new() else { return };
         self.asked.set(Some(Instant::now()));
         let (asked, frames, (width, height)) = (self.asked.clone(), self.frames.clone(), self.size);
-        let round = frames.round();
         let done = RcBlock::new(move |image: *mut NSImage, _error: *mut NSError| {
             asked.set(None);
             // SAFETY: WebKit passes a live image, or null when there is none.
@@ -326,7 +319,7 @@ impl Page {
             // SAFETY: a null rectangle and no context or hints ask for the whole image.
             let picture = unsafe { image.CGImageForProposedRect_context_hints(std::ptr::null_mut(), None, None) };
             if let Some(frame) = picture.and_then(|picture| crate::mac::draw_at(&picture, width, height)) {
-                frames.put(round, frame);
+                frames.put(frame);
             }
         });
         // SAFETY: plain calls on the main thread; the block is copied by WebKit and called

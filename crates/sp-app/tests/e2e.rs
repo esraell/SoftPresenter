@@ -4970,9 +4970,9 @@ fn voxlives_live_display_is_never_opened_while_no_screen_shows_the_captions() {
 }
 
 /// VoxLive's captions taken off the screens and put back start fresh, with none of the earlier
-/// lines: their live display, kept running a while for the service, is loaded afresh as it
-/// leaves the screens (asked for again), so it is the new page that goes back on. Web pages on
-/// slides are opened on macOS only.
+/// lines: their live display is closed as soon as they leave every screen (it isn't asked for
+/// again meanwhile), and put back it is a new page, opened anew. The log says what put them on.
+/// Web pages on slides are opened on macOS only.
 #[test]
 fn voxlive_put_back_on_screen_starts_a_fresh_page() {
     let name = "voxlive_put_back_on_screen_starts_a_fresh_page";
@@ -5004,16 +5004,24 @@ fn voxlive_put_back_on_screen_starts_a_fresh_page() {
             std::thread::sleep(Duration::from_millis(100));
         }
     };
+    let logged = |words: &str, what: &str| {
+        let began = Instant::now();
+        while !run.log().contains(words) {
+            assert!(began.elapsed() < Duration::from_secs(10), "{what}{}", run.context());
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    };
     copy.ok(&["voxlive", "show", "1"]);
     asked_for(1, "the live display wasn't opened");
+    logged("[voxlive] on screen: Spanish \u{b7} ES, by sp", "the log doesn't say what put it on");
     std::thread::sleep(Duration::from_secs(1));
-    // Taken off: loaded afresh at once, still off the screens.
+    // Taken off: closed at once, its window with it.
     copy.ok(&["clear", "slide"]);
-    asked_for(2, "the live display wasn't loaded afresh as it left the screens");
-    // Put back: the same page, loaded afresh, not a third.
+    logged("VoxLive's live display left every screen: closed", "the live display wasn't closed");
+    std::thread::sleep(Duration::from_secs(1));
+    assert_eq!(voxlive.live_display_asked(), 1, "nothing asked for it again meanwhile{}", run.context());
+    // Put back: a new page.
     copy.ok(&["voxlive", "show", "1"]);
-    std::thread::sleep(Duration::from_secs(2));
-    assert_eq!(voxlive.live_display_asked(), 2, "put back, it is the page loaded afresh{}", run.context());
-    assert!(run.log().contains("loaded afresh for next time"), "the log says so{}", run.context());
+    asked_for(2, "put back, the live display wasn't opened anew");
     copy.quit().assert_clean(&run);
 }

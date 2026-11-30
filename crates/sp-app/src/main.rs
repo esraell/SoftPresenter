@@ -901,6 +901,8 @@ struct LookPreview {
     /// When the look last changed (pictures come faster for a moment after).
     changed_at: Option<Instant>,
     asked: Option<Instant>,
+    /// Its window was found on a display, and the log has said so (once).
+    strayed: bool,
 }
 
 /// The page of a web page box, kept running while it is wanted.
@@ -917,8 +919,8 @@ struct WebBox {
     asked: Option<Instant>,
     /// How many of its pictures went to the operator's window (for SOFTPRESENTER_TRACE_WEB).
     pictures: u32,
-    /// A page that costs, once off the screens, is kept running until then.
-    warm_until: Option<Instant>,
+    /// Its window was found on a display, and the log has said so (once).
+    strayed: bool,
     /// It went on the screens before it had drawn: the screens keep what they showed until it
     /// has (`video_wait::web_page_going_on`).
     first: Option<video_wait::FirstPicture>,
@@ -937,10 +939,6 @@ impl WebBox {
         }
     }
 }
-
-/// How long a page that costs (a VoxLive screen's live display) keeps running after it leaves
-/// the screens, so going back to it is at once.
-const WEB_WARM_FOR: Duration = Duration::from_secs(15 * 60);
 
 /// The free page that stands in for one that costs to open: a VoxLive screen's test pattern for
 /// its live display.
@@ -1053,7 +1051,7 @@ fn voxlive_captions(show: &Show, voxlive_slot: usize, behind: Option<&Slide>) ->
 /// address, its size, and whether it is on the screens (they take its pictures) or loaded ahead.
 type WantedWeb = (String, String, u32, u32, bool);
 
-/// The pages the web page boxes want, before those kept warm (`App::sync_web_pages`): the boxes
+/// The pages the web page boxes want (`App::sync_web_pages`): the boxes
 /// of the slide on screen and the layout behind it (`live`), on the screens when `live_shown`
 /// (while it isn't, the slide on screen is VoxLive's captions and no screen going out shows
 /// them, so its boxes are only loaded ahead, as the rest are); those of the stage screens'
@@ -4319,7 +4317,8 @@ impl App {
     /// and never loaded again only because its slide is shown again. A VoxLive screen's live
     /// address (it starts a paid translation) is never loaded ahead, nor opened for the screens
     /// while no screen going out shows VoxLive's captions (`screens::voxlive_wanted`): then the
-    /// boxes of the captions on screen are only loaded ahead, as their free test pattern. True
+    /// boxes of the captions on screen are only loaded ahead, as their free test pattern. It is
+    /// closed as soon as it leaves every screen, and opened anew each time it goes back. True
     /// when the pages on screen changed (the screens are then told of them by
     /// `refresh_output`).
     fn sync_web_pages(&mut self) -> bool {
@@ -4345,29 +4344,7 @@ impl App {
             ahead.extend(state.and_then(|state| state.editing.as_ref()).map(|draft| draft.slide.objects.as_slice()));
             web_boxes_wanted(&live, captions_wanted, &stage, &ahead)
         };
-        // A page that costs, once shown, is kept running a while after it leaves the screens,
-        // so going back to it (a verse, then the captions again) is at once: it is running for
-        // the service anyway.
         let now = Instant::now();
-        let listed = &self.voxlive.screens;
-        for web in &mut self.web_pages {
-            // One that costs and has just left the screens starts its while.
-            if web.live
-                && web_costs(web.page.address())
-                && !wanted.iter().any(|(key, .., live)| *live && *key == web.key)
-            {
-                web.warm_until = Some(now + WEB_WARM_FOR);
-            }
-            // Each is its own VoxLive screen's (by its address): one VoxLive no longer lists
-            // (deleted there, or VoxLive disconnected here) isn't kept for it.
-            if web.warm_until.is_some() && !listed.iter().any(|screen| screen.url == web.page.address()) {
-                web.warm_until = None;
-            }
-            if web.warm_until.is_some_and(|until| until > now) && !wanted.iter().any(|(key, ..)| *key == web.key) {
-                let (width, height) = web.page.size();
-                wanted.push((web.key.clone(), web.page.address().to_owned(), width, height, false));
-            }
-        }
         // Those on screen first, then as many loaded ahead as there is room for.
         wanted.sort_by_key(|(.., live)| !*live);
         wanted.truncate(MOST_WEB_PAGES);
@@ -4382,20 +4359,6 @@ impl App {
         for (key, url, width, height, live) in wanted {
             if let Some(at) = kept.iter().position(|web| web.key == key) {
                 let mut web = kept.remove(at);
-                if web.live && !live && web_costs(web.page.address()) {
-                    web.warm_until = Some(now + WEB_WARM_FOR);
-                    // Off the screens, it is loaded afresh at once, still kept running: put back
-                    // on a screen, VoxLive's captions start again with none of the earlier ones
-                    // (their page keeps every line it has shown), and the new page has drawn by
-                    // then, or the screens wait for it. Nothing of the old page is shown meanwhile.
-                    web.page.reload();
-                    sp_render::forget_picture(&web.key);
-                    web.pictures = 0;
-                    let host = web_host(web.page.address());
-                    applog::event("web", &format!("a page left the screens: loaded afresh for next time ({host})"));
-                } else if live {
-                    web.warm_until = None;
-                }
                 web.live = live;
                 self.web_pages.push(web);
                 continue;
@@ -4413,7 +4376,7 @@ impl App {
                         shown: true,
                         asked: None,
                         pictures: 0,
-                        warm_until: None,
+                        strayed: false,
                         first: None,
                     });
                 }
@@ -4423,12 +4386,21 @@ impl App {
                 }
             }
         }
+        // Those no longer wanted are closed, their windows with them. VoxLive's live display is
+        // wanted only while a screen going out shows it, so it closes as soon as it leaves every
+        // screen (Off Screen, a clear, another slide, its screen's switch or the screen turned
+        // off), and put back on a screen it is a new page, with none of the earlier captions.
         for gone in kept {
-            applog::event("web", &format!("closed a web page box ({})", web_host(gone.page.address())));
+            let host = web_host(gone.page.address());
+            if web_costs(gone.page.address()) {
+                applog::event("web", &format!("VoxLive's live display left every screen: closed ({host})"));
+            } else {
+                applog::event("web", &format!("closed a web page box ({host})"));
+            }
             sp_render::forget_picture(&gone.key);
         }
-        // VoxLive's live page just gone on the screens, not drawn yet, is waited for (opened
-        // only now, or loaded afresh since it was last on them). Other pages are loaded ahead.
+        // VoxLive's live page just gone on the screens, not drawn yet (it is opened only then),
+        // is waited for. Other pages are loaded ahead.
         for web in &mut self.web_pages {
             if !web.live {
                 web.first = None;
@@ -4440,10 +4412,33 @@ impl App {
         live_now != live_before
     }
 
+    /// Keeps every web page's window (the boxes' pages, the free test pattern among them, and
+    /// VoxLive's look preview) off every display, far off where it is always kept: it is
+    /// see-through, in front and as big as a screen, so on a display it would show its page over
+    /// whatever is there. Should the system have moved one onto a display (as the displays
+    /// change), it is put back at once, and the log says so once for that page. Looked at on
+    /// every pass and as the displays change.
+    fn keep_web_windows_off_screen(&mut self) {
+        let boxes = self.web_pages.iter_mut().map(|web| (&web.page, &mut web.strayed));
+        let preview = self.voxlive_preview.as_mut().map(|preview| (&preview.page, &mut preview.strayed));
+        for (page, strayed) in boxes.chain(preview) {
+            if page.keep_off_screen() && !std::mem::replace(strayed, true) {
+                applog::event(
+                    "web",
+                    &format!(
+                        "a web page box's window had come onto a display; moved off again ({})",
+                        web_host(page.address())
+                    ),
+                );
+            }
+        }
+    }
+
     /// Keeps the pages of web page boxes drawing: one on screen asks for a new picture as often
     /// as the screens can show one, one loaded ahead twice a second (its picture goes to the
     /// operator's window: the editor and thumbnails). Says when to look again.
     fn tick_web(&mut self) -> Option<Instant> {
+        self.keep_web_windows_off_screen();
         // The pages on screen can change without the slide changing (a screen's VoxLive switch
         // turned on while the captions are up): the screens are told at once.
         if self.sync_web_pages() {
@@ -4469,11 +4464,9 @@ impl App {
         let editing = self.running.as_ref().is_some_and(|running| running.home_state.editing.is_some());
         for web in &mut self.web_pages {
             // A page runs while it is on the screens, until its first picture (for the
-            // thumbnails), while a slide is being edited, and while one that costs is kept warm
-            // (it stays connected for the service); otherwise it rests, loaded, and runs again
-            // at once when it goes on screen.
-            let warm = web.warm_until.is_some_and(|until| until > now);
-            let runs = web.live || web.pictures == 0 || editing || warm;
+            // thumbnails) and while a slide is being edited; otherwise it rests, loaded, and
+            // runs again at once when it goes on screen.
+            let runs = web.live || web.pictures == 0 || editing;
             if web.shown != runs {
                 web.page.set_shown(runs);
                 web.shown = runs;
@@ -4718,6 +4711,7 @@ impl App {
                                     painted_at: None,
                                     changed_at: None,
                                     asked: None,
+                                    strayed: false,
                                 }),
                                 Err(problem) => {
                                     applog::problem("voxlive", &problem);
@@ -5921,8 +5915,8 @@ impl App {
         self.look_at_first_picture();
         self.sync_slide_video();
         self.sync_web_pages();
-        // VoxLive's live page just gone on the screens and not drawn yet (it is opened only
-        // now, or was loaded afresh as it last left them): the screens are told nothing new
+        // VoxLive's live page just gone on the screens and not drawn yet (it is opened anew
+        // each time it goes on them): the screens are told nothing new
         // until it has, or until `video_wait::limit()`, keeping what they showed, so they go
         // from it to the page itself as from one slide to another (`tick_web` tells them then).
         self.look_at_web_pictures();
@@ -14031,22 +14025,10 @@ impl ApplicationHandler<AppEvent> for App {
                     running.displays_seen = None;
                     running.displays_look_at = Instant::now() + DISPLAYS_LOOK_EVERY;
                 }
-                // A web page's window is kept far off every screen, see-through and in front: it
-                // is put back there, should the change have brought it onto a display, where it
-                // would show over whatever is there (the operator's window).
-                let pages = self.web_pages.iter().map(|web| &web.page);
-                for page in pages.chain(self.voxlive_preview.iter().map(|preview| &preview.page)) {
-                    if page.keep_off_screen() {
-                        applog::problem(
-                            "web",
-                            &format!(
-                                "a web page's window was found on a display after the displays changed, and was put \
-                                 back off every screen ({})",
-                                web_host(page.address())
-                            ),
-                        );
-                    }
-                }
+                // A web page's window is kept far off every screen: put back at once, should the
+                // change have brought it onto a display, where it would show over whatever is
+                // there (the operator's window).
+                self.keep_web_windows_off_screen();
                 self.sync_screens(el);
                 // Said in the log every time, with each display's size and place as just looked
                 // at: the system also says so when the list of displays stays as it was (which

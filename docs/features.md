@@ -1697,8 +1697,8 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   loaded and drawn by the time its slide goes on screen; nothing shows on the screens until it
   has, and a page shown again isn't loaded again. Once loaded and drawn for the thumbnails, a
   page off the screens rests (no animation, next to no work) until its slide goes on screen,
-  when it runs again at once; it keeps running while a slide is being edited, and a VoxLive
-  display kept warm after leaving the screens keeps running too. On the screens, a page is
+  when it runs again at once; it keeps running while a slide is being edited. (A VoxLive
+  screen's live display isn't kept: it closes as it leaves every screen.) On the screens, a page is
   copied as often as the screens show a picture while it moves, ten times a second once it has
   looked the same for a second (a caption page between lines), and a copy the same as the last
   doesn't make the screens draw again. The editor and the slide thumbnails show it
@@ -3025,12 +3025,14 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   captions (an audience screen whose VoxLive captions are on, or one a stage screen going out
   shows a picture of): with every screen's switch off, it isn't opened at all, and it opens at once
   when one is switched on while the captions are up. Thumbnails and the editor show its free test
-  pattern. Once shown, it keeps running for 15 minutes after it leaves the screens (a screen's
-  switch turned off counts as leaving them), and is loaded afresh as it leaves them, so put back
-  on it starts again with none of the earlier captions, and has mostly drawn by then. Put on
-  before its page has drawn (opened only then, or put back at once), the screens keep what they
-  showed until it has, for at most the 10 seconds a video's first picture is waited for, so the
-  transition goes to the captions themselves rather than to an empty slide they then jump into. A slide of your own with a web page box showing a VoxLive screen's live
+  pattern. It is closed, its window with it, as soon as the captions leave every screen (Off
+  Screen, a clear, another slide, or a screen's switch or the screen itself turned off), and
+  opened anew each time they go back on, so they start again with none of the earlier captions.
+  Put on, the screens keep what they showed until its page has drawn, for at most the 10 seconds
+  a video's first picture is waited for, so the transition goes to the captions themselves rather
+  than to an empty slide they then jump into. A web page's window (a box's page, the free test
+  pattern, a look's preview) is kept far off every display; one the system has moved onto a
+  display is put back at once, and the log says so. A slide of your own with a web page box showing a VoxLive screen's live
   display, or one whose theme layout has such a box, counts as VoxLive's captions too.
 
 ## Remote Control
