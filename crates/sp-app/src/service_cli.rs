@@ -365,6 +365,7 @@ impl crate::App {
         let title = moving.title().to_owned();
         playlist.items.insert(to - 1, moving);
         let name = playlist.name.clone();
+        crate::applog::event("playlist", &crate::service::moved_words(&[which], to - 1, playlist.items.len()));
         // In the playlist in front, the open item stays open wherever it now is.
         if at == state.services.current {
             state.services.chosen = state.services.chosen.map(|open| crate::service::moved_place(open, which, to - 1));

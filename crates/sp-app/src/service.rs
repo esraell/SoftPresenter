@@ -375,6 +375,16 @@ impl Default for Services {
     }
 }
 
+/// The log's words for items of a playlist moved (`[playlist]`): how many, from which places
+/// (`from`, counted from 0 as they were), to which place (`to`, the first's, counted from 0 as it
+/// is now) of how many items. Places and counts only, never a name, so that a playlist found in
+/// another order at the next start can be told from a move that never happened.
+pub fn moved_words(from: &[usize], to: usize, count: usize) -> String {
+    let places: Vec<String> = from.iter().map(|at| (at + 1).to_string()).collect();
+    let items = if from.len() == 1 { "item" } else { "items" };
+    format!("moved {} {items} from {} to {} of {count}", from.len(), places.join(", "), to + 1)
+}
+
 /// Where an item at `place` is after the item at `from` is moved to `to` (both places in the
 /// list as it is before and after the move).
 pub fn moved_place(place: usize, from: usize, to: usize) -> usize {
@@ -1196,6 +1206,12 @@ fn to_save_at(path: std::path::PathBuf, services: &Services) -> crate::writer::S
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_move_is_said_by_places_and_counts() {
+        assert_eq!(moved_words(&[2], 0, 5), "moved 1 item from 3 to 1 of 5");
+        assert_eq!(moved_words(&[1, 3], 4, 6), "moved 2 items from 2, 4 to 5 of 6");
+    }
 
     #[test]
     fn a_settings_file_that_cant_be_read_is_kept_aside_and_never_saved_over() {

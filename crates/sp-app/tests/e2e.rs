@@ -3518,6 +3518,10 @@ fn a_playlist_reordered_keeps_its_order_after_a_restart() {
     let read = last("playlists read at start: ").expect("the playlists read at the start");
     assert_eq!(written, read, "{log}");
     assert!(!written.contains("Sunday") && !written.contains("Gamma"), "names stay out of the log: {written}");
+    // And of the move, by places and counts.
+    let moved: Vec<&str> = log.lines().filter(|line| line.contains("[playlist] moved")).collect();
+    assert_eq!(moved.len(), 1, "{log}");
+    assert!(moved[0].ends_with("[playlist] moved 1 item from 3 to 1 of 3"), "{}", moved[0]);
     copy.quit().assert_clean(&run);
 }
 

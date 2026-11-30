@@ -5418,12 +5418,17 @@ fn playlist_items(ui: &mut egui::Ui, show: &Show, state: &mut HomeState, command
         if let [_, _, ..] = moving.as_slice() {
             // Still picked out where they have gone.
             if let Some(now) = state.services.move_items(&moving, slot) {
+                let count = state.services.front().items.len();
+                let to = now.get(moving[0]).copied().unwrap_or_default();
+                crate::applog::event("playlist", &crate::service::moved_words(&moving, to, count));
                 let picks = &mut state.item_picks;
                 picks.places = picks.places.iter().filter_map(|at| now.get(*at).copied()).collect();
                 picks.anchor = picks.anchor.and_then(|at| now.get(at).copied());
                 picks.made_in(&state.services);
             }
         } else if state.services.move_item(index, slot) {
+            let (count, to) = (state.services.front().items.len(), state.services.chosen.unwrap_or_default());
+            crate::applog::event("playlist", &crate::service::moved_words(&[index], to, count));
             state.item_picks.places = state.services.chosen.into_iter().collect();
             state.item_picks.anchor = state.services.chosen;
             state.item_picks.made_in(&state.services);
