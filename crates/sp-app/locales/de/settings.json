@@ -408,6 +408,6 @@
   "settings.endlook.under.each.hint": "Ist eine Übersetzung zu sehen, bekommt jede Sprache das Zeichen, in der Farbe ihres Texts.",
   "settings.endlook.under.last.hint": "Ist eine Übersetzung zu sehen, bekommt nur der unterste Text auf der Folie das Zeichen.",
   "settings.endlook.under.one": "Unten am Bildschirm gibt es nur ein Zeichen",
-  "settings.endlook.note": "Wo unter dem Text kein Platz für das Zeichen ist, wird es nicht gezeichnet. Der Text wird dafür nie verschoben oder verkleinert.",
+  "settings.endlook.note": "Ist die letzte Folie voll, rückt das Zeichen nach unten, so weit der Bildschirm es zulässt. Reicht der Platz dann immer noch nicht, wird dafür der Text etwas verkleinert oder das Zeichen.",
   "settings.endlook.note.off": "Das Zeichen ist unter Einstellungen › Folien ausgeschaltet. Sein Aussehen bleibt für später erhalten."
 }

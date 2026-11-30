@@ -8,7 +8,7 @@
   "freesongbooks.install": "Instalar",
   "freesongbooks.remove": "Quitar",
   "freesongbooks.remove_title": "¿Quitar {name}?",
-  "freesongbooks.remove_note": "Sus canciones salen de tu biblioteca y van a la papelera, salvo las que has cambiado y las que usa una lista o otra biblioteca, que se quedan como tuyas. Se puede volver a instalar.",
+  "freesongbooks.remove_note": "Sus canciones salen de tu biblioteca y van a la papelera, salvo las que has cambiado y las que usa una lista u otra biblioteca, que se quedan como tuyas. Se puede volver a instalar.",
   "freesongbooks.rights": "Las canciones son de sus autores; la licencia de una iglesia (como CCLI) cubre mostrarlas en sus cultos.",
   "freesongbooks.songs": ["{n} canción", "{n} canciones"],
   "freesongbooks.size": "{size} MB",
