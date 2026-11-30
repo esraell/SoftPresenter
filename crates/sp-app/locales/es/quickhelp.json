@@ -41,7 +41,7 @@
   "quickhelp.inspector.build_side": "El lado por el que entra volando, o hacia el que sale.",
   "quickhelp.inspector.build_start": "Si la animación empieza con la diapositiva o espera al siguiente clic.",
   "quickhelp.inspector.caps": "Las mayúsculas y minúsculas del texto, se haya escrito como se haya escrito.",
-  "quickhelp.inspector.effect_switch": "Activar o desactivar este efecto; la tecla de al lado ajusta su aspecto.",
+  "quickhelp.inspector.effect_switch": "Activar o desactivar este efecto; el botón de al lado ajusta su aspecto.",
   "quickhelp.inspector.fill_kind": "Un color liso, o uno que se funde en otro.",
   "quickhelp.inspector.fits": "Cómo encaja la imagen en su cuadro.",
   "quickhelp.inspector.font": "Elegir la fuente. Escribe en su lista para buscar una.",

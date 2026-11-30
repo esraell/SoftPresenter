@@ -62,7 +62,7 @@
   "right.tab.stage": "Escenario",
   "right.tab.audio": "Audio",
   "right.tab.voxlive": "VoxLive",
-  "right.tab.numbered": "{tab}, numerados",
+  "right.tab.numbered": "{tab}, con números",
   "right.video.play": "Reproducir",
   "right.video.pause": "Pausa",
   "right.video.restart": "Volver a empezar, desde el principio",

@@ -1,7 +1,7 @@
 {
   "_note": "Español de España; see topbar.json. The Import Slides sheet and the sheet that asks how a presentation file comes in (as slides or as pictures). lang-tables.js rows were used where they exist (Close, Cancel); the rest is written in the same style.",
   "import.slides.line": "El texto sigue siendo texto, listo para editar. Se lee del archivo en un momento. Los gráficos y las tablas entran como imágenes",
-  "import.pictures.line": "El aspecto exacto, cada diapositiva una imagen. Una aplicación que abre el archivo lo dibuja sin verse y luego se cierra",
+  "import.pictures.line": "El aspecto exacto, cada diapositiva una imagen. Una aplicación de este ordenador que pueda abrir el archivo lo dibuja sin mostrarse y luego se cierra",
   "import.kind.pptx_ppsx": "archivos .pptx y .ppsx",
   "import.kind.pptx": "archivos .pptx",
   "import.kind.ppt": "archivos .ppt y .pps",

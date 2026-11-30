@@ -16,7 +16,7 @@
   "mirror.name.use": "Usar",
   "mirror.who.caption": "QUIÉN PUEDE CONECTARSE",
   "mirror.ask": "Preguntarme cada vez",
-  "mirror.ask.hint": "Cuando un dispositivo quiere mostrar su pantalla, SoftPresenter te pregunta en los avisos antes de tomar su imagen",
+  "mirror.ask.hint": "Cuando un dispositivo quiere mostrar su pantalla, SoftPresenter te pregunta en los avisos antes de recibir su imagen",
   "mirror.ask.off": "Cualquiera en esta red puede conectarse sin que se te pregunte. Su pantalla sigue viéndose solo donde pongas un cuadro y saques la diapositiva en pantalla.",
   "mirror.now.caption": "CONECTADO AHORA",
   "mirror.stop": "Detener",

@@ -75,7 +75,7 @@
   "left.song.libraries.none": "Aún no hay bibliotecas. Crea una donde se eligen las listas y las bibliotecas.",
   "left.song.duplicate": "Duplicar",
   "left.song.export.hint": "Guardar como paquete de canciones, para abrirlo en otro ordenador",
-  "left.song.loop": "Volver a la primera diapositiva",
+  "left.song.loop": "Repetir desde la primera diapositiva",
   "left.song.loop.hint": "Siguiente en la última diapositiva vuelve a la primera, para un bucle de anuncios",
   "left.song.announce.hint": "Sus diapositivas pasan solas por encima de las diapositivas (cada una el tiempo de su Pasar a la siguiente, u 8 segundos)",
   "left.song.transition": "Transición",

@@ -5,7 +5,7 @@
   "keys.done": "Hecho",
   "keys.show_on_buttons": "Teclas en los botones",
   "keys.show_on_buttons.hint": "Escribir junto a cada botón su tecla, todo el tiempo",
-  "keys.group.running": "Las diapositivas",
+  "keys.group.running": "Pasar las diapositivas",
   "keys.group.clearing": "Borrar",
   "keys.group.places": "Ir a sitios",
   "keys.group.live": "Las herramientas en vivo",
@@ -24,7 +24,7 @@
   "keys.running.2": "Diapositiva anterior",
   "keys.running.3": "El elemento de arriba o de abajo; en Biblia, elegir el versículo anterior o siguiente",
   "keys.running.4": "La diapositiva elegida pasa a pantalla (encontrada con / o buscada, o elegida en Biblia); si no, el elemento abierto, desde su primera diapositiva",
-  "keys.running.6": "Saltar a un grupo (C para el coro), o a la tecla propia de una diapositiva; en Biblia, empezar la siguiente referencia",
+  "keys.running.6": "Saltar a un grupo (C para el coro), o a una diapositiva con su propia tecla; en Biblia, empezar la siguiente referencia",
   "keys.clearing.1": "Borrar todo",
   "keys.places.1": "Culto, Biblia (lista para una referencia), Editar",
   "keys.places.2": "También Biblia (Negrita al editar una diapositiva)",
@@ -89,5 +89,5 @@
   "keys.list.add_to_playlist": "Añadir a la lista la canción abierta, o el pasaje",
   "keys.list.remove_from_playlist": "Quitar de la lista los elementos elegidos",
   "keys.foot": "Las teclas de Ajustes › Teclas hacen lo que allí se indica. Cualquier otra tecla se puede añadir.",
-  "keys.said.mark": "«{key}»"
+  "keys.said.mark": "“{key}”"
 }

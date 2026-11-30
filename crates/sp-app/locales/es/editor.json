@@ -47,7 +47,7 @@
   "editor.layout.about": "Cada objeto muestra algo en directo: la letra en pantalla, la diapositiva siguiente, el reloj, un temporizador, las notas, el mensaje al escenario o lo que muestra una pantalla del público. Añade más con Añadir, encima del escenario. Haz clic en uno para cambiarlo.",
   "editor.layout.unused": "Ninguna pantalla del escenario usa este diseño. Cada pantalla del escenario elige su diseño en la pestaña Escenario.",
   "editor.layout.used_by": "Pantallas del escenario con este diseño: {screens}.",
-  "editor.item.shows": "MUESTRA",
+  "editor.item.shows": "QUÉ MUESTRA",
   "editor.item.timer.first": "El primero en marcha",
   "editor.item.timer.gone": "(un temporizador que ya no existe)",
   "editor.item.timer": "Temporizador",
