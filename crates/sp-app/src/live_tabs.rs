@@ -2688,11 +2688,15 @@ impl<'a> StagePictures<'a> {
 
 /// The Stage tab with no stage screen set up: the key that adds one at the heading's right
 /// (where the other tabs have their +), one line saying there is none, and the layouts as
-/// pictures of what a stage screen would show now, so the tab is never empty and a first-timer
-/// sees what a stage screen gives. The line and the key are the first things in the tab, so
-/// they show in the smallest window, where the pictures go on below. Nothing here switches
-/// anything: there is no stage screen to switch, and nobody to send a stage message to.
+/// pictures of what a stage screen would show now, so a first-timer sees what a stage screen
+/// gives. The tab fits its column without scrolling: only the rows of pictures that fit whole
+/// are shown, and where none does (the smallest window) the line says what a stage screen
+/// shows instead of pointing at pictures. Nothing here switches anything: there is no stage
+/// screen to switch, and nobody to send a stage message to.
 fn no_stage_screen(ui: &mut egui::Ui, show: &sp_engine::Show, state: &mut HomeState, thumb: &mut Thumb) {
+    // The tab is drawn in a scroll area as tall as the column's room (`live_tabs`), whose foot
+    // has the room the tab ends with (the gap after its last row, and 4 points).
+    let bottom = ui.max_rect().max.y - GAP - 4.0;
     let (row, _) = heading(ui, t("right.tab.stage", "Stage"), None);
     let font = FontId::proportional(11.5);
     let add = t("tools.stage.add_screen", "Add a Stage Screen…");
@@ -2707,14 +2711,34 @@ fn no_stage_screen(ui: &mut egui::Ui, show: &sp_engine::Show, state: &mut HomeSt
     {
         add_stage_screen(state);
     }
-    empty_note(
-        ui,
-        t(
-            "tools.stage.none",
-            "There is no stage screen yet. Add one to show the people on stage one of these layouts.",
-        ),
+    let these = t(
+        "tools.stage.none",
+        "There is no stage screen yet. Add one to show the people on stage one of these layouts.",
     );
-    layout_tiles(ui, show, state, thumb, None);
+    // Whether a row of pictures fits whole under the line that points at them.
+    let wrap = ui.available_width();
+    let note = ui.painter().layout(these.to_owned(), FontId::proportional(12.0), TEXT_FAINT, wrap);
+    let first_row = ui.cursor().min.y + note.size().y + GAP + layout_tile_size(wrap).2;
+    if first_row <= bottom {
+        empty_note(ui, these);
+        layout_tiles(ui, show, state, thumb, None, Some(bottom));
+    } else {
+        empty_note(
+            ui,
+            t(
+                "tools.stage.none_short",
+                "There is no stage screen yet. Add one to show the people on stage the words and what comes next.",
+            ),
+        );
+    }
+}
+
+/// A layout tile's width, its picture's size and its height, in a column `width` wide: two
+/// tiles across, 8 points apart, each a picture of the stage over the layout's name.
+fn layout_tile_size(width: f32) -> (f32, egui::Vec2, f32) {
+    let tile_wide = (width - 8.0) / 2.0;
+    let picture = vec2(tile_wide - 12.0, (tile_wide - 12.0) * 9.0 / 16.0);
+    (tile_wide, picture, 6.0 + picture.y + 6.0 + 17.0 + 8.0)
 }
 
 /// Adds a stage screen and opens it in the Screens window, as that window's + under Stage does.
@@ -2733,28 +2757,30 @@ fn add_stage_screen(state: &mut HomeState) {
 /// all the same height. With stage screens (`screens` is the layout they all show, or none when
 /// they differ) the one in use is outlined, with a tick, and a click or its number switches:
 /// the layout asked for is returned. With no stage screen (`None`) the tiles are pictures only.
+/// With a `bottom`, only the rows that end above it are drawn: never a row cut in half.
 fn layout_tiles(
     ui: &mut egui::Ui,
     show: &sp_engine::Show,
     state: &mut HomeState,
     thumb: &mut Thumb,
     screens: Option<Option<sp_model::Uuid>>,
+    bottom: Option<f32>,
 ) -> Option<sp_model::Uuid> {
     if state.stage_layouts.is_empty() {
         state.stage_layouts = crate::stage::builtin_layouts();
     }
     let pictures = StagePictures::of(show, state);
     let width = ui.available_width();
-    let tile_wide = (width - 8.0) / 2.0;
-    let picture = vec2(tile_wide - 12.0, (tile_wide - 12.0) * 9.0 / 16.0);
-    let tile_tall = 6.0 + picture.y + 6.0 + 17.0 + 8.0;
+    let (tile_wide, picture, tile_tall) = layout_tile_size(width);
     let mut switch_to = None;
     let mut row = Rect::NOTHING;
     for (place, layout) in state.stage_layouts.iter().enumerate() {
         if place % 2 == 0 {
-            if place > 0 {
-                ui.add_space(1.0);
+            let space = if place > 0 { 1.0 } else { 0.0 };
+            if bottom.is_some_and(|bottom| ui.cursor().min.y + space + tile_tall > bottom) {
+                break;
             }
+            ui.add_space(space);
             row = ui.allocate_exact_size(vec2(width, tile_tall), Sense::hover()).0;
         }
         let tile = Rect::from_min_size(
@@ -2878,7 +2904,7 @@ fn stage_tab(ui: &mut egui::Ui, show: &sp_engine::Show, state: &mut HomeState, t
 
     // Every layout as a tile with a picture of what the stage would show in it now; the one in
     // use is outlined, with a tick. One click switches.
-    if let Some(layout) = layout_tiles(ui, show, state, thumb, Some(same.then_some(shown))) {
+    if let Some(layout) = layout_tiles(ui, show, state, thumb, Some(same.then_some(shown)), None) {
         for &at in &targets {
             state.screens[at].stage_layout = Some(layout);
         }
@@ -3646,6 +3672,17 @@ mod tests {
         show: &sp_engine::Show,
         state: &mut HomeState,
     ) -> (usize, Vec<(String, Rect)>) {
+        frame_sized(ctx, show, state, 1400.0)
+    }
+
+    /// A frame of the tabs in a column 340 points wide and `tall` high: how many pictures of
+    /// their own were drawn, and every text with where it was drawn.
+    fn frame_sized(
+        ctx: &egui::Context,
+        show: &sp_engine::Show,
+        state: &mut HomeState,
+        tall: f32,
+    ) -> (usize, Vec<(String, Rect)>) {
         fn walk(shape: &egui::Shape, into: &mut Vec<(String, Rect)>) {
             match shape {
                 egui::Shape::Text(text) => into.push((text.galley.text().to_owned(), text.visual_bounding_rect())),
@@ -3654,7 +3691,7 @@ mod tests {
             }
         }
         let raw = RawInput {
-            screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(340.0, 1400.0))),
+            screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(340.0, tall))),
             time: Some(next(ctx)),
             ..RawInput::default()
         };
@@ -3759,6 +3796,54 @@ mod tests {
                 for pair in names.chunks(2).filter(|pair| pair.len() == 2) {
                     assert!((pair[0].min.y - pair[1].min.y).abs() < 2.0, "{language:?}: {pair:?}");
                 }
+            });
+        }
+    }
+
+    #[test]
+    fn with_no_stage_screen_the_stage_tab_shows_only_rows_of_layouts_that_fit_whole() {
+        use crate::i18n::Language;
+        use crate::screens::{Output, Screen};
+        let layouts = crate::stage::builtin_layouts().len();
+        for language in [Language::English, Language::Spanish, Language::Russian, Language::Ukrainian, Language::German]
+        {
+            crate::i18n::with_language(language, || {
+                let show = show();
+                let these = t(
+                    "tools.stage.none",
+                    "There is no stage screen yet. Add one to show the people on stage one of these layouts.",
+                );
+                let short = t(
+                    "tools.stage.none_short",
+                    "There is no stage screen yet. Add one to show the people on stage the words and what comes next.",
+                );
+                let mut seen = Vec::new();
+                // From a column with no room for a picture to one with room for every layout.
+                for tall in (200..=1000).step_by(6).map(|tall| tall as f32) {
+                    let mut state = HomeState { live_tab: 4, ..HomeState::default() };
+                    state.screens = vec![Screen::new("Room".to_owned(), Output::Window)];
+                    let (pictures, texts) = frame_sized(&egui::Context::default(), &show, &mut state, tall);
+                    let has = |wanted: &str| texts.iter().any(|(said, _)| said == wanted);
+                    // Nothing goes on past the column's foot: a row is shown whole or not at all.
+                    for (said, rect) in &texts {
+                        assert!(
+                            rect.max.y <= tall,
+                            "{language:?} at {tall}: \u{201c}{said}\u{201d} ends at {}",
+                            rect.max.y
+                        );
+                    }
+                    assert!(pictures == layouts || pictures % 2 == 0, "{language:?} at {tall}: {pictures} pictures");
+                    let names = state.stage_layouts.iter().filter(|layout| has(&layout.name)).count();
+                    assert_eq!(names, pictures, "{language:?} at {tall}: a name under every picture, and no other");
+                    // The line points at the pictures only when there are some.
+                    assert_eq!((has(these), has(short)), (pictures > 0, pictures == 0), "{language:?} at {tall}");
+                    assert!(has(t("tools.stage.add_screen", "Add a Stage Screen\u{2026}")), "{language:?} at {tall}");
+                    if !seen.contains(&pictures) {
+                        seen.push(pictures);
+                    }
+                }
+                // None, some rows and then every layout were shown along the way.
+                assert!(seen.contains(&0) && seen.contains(&2) && seen.contains(&layouts), "{language:?}: {seen:?}");
             });
         }
     }

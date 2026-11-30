@@ -251,6 +251,7 @@
   "tools.audio.not_started": "Не вдалося запустити {name} ({error}).",
   "tools.audio.output_stuck": "Звуковий вихід компʼютера не приймає звук.",
   "tools.stage.none": "Екрана для сцени поки немає. Додайте його, щоб показувати тим, хто на сцені, один із цих макетів.",
+  "tools.stage.none_short": "Екрана для сцени поки немає. Додайте його, щоб показувати тим, хто на сцені, текст і те, що буде далі.",
   "tools.stage.add_screen": "Додати екран для сцени…",
   "tools.stage.which_screen": "Екран для сцени",
   "tools.stage.which_screen.short": "Екран",

@@ -250,6 +250,7 @@
   "tools.audio.not_started": "{name} konnte nicht gestartet werden ({error}).",
   "tools.audio.output_stuck": "Die Tonausgabe des Computers nimmt keinen Ton an.",
   "tools.stage.none": "Noch kein Bildschirm auf der Bühne. Füge einen hinzu, um den Leuten auf der Bühne eines dieser Layouts zu zeigen.",
+  "tools.stage.none_short": "Noch kein Bildschirm auf der Bühne. Füge einen hinzu, um den Leuten auf der Bühne den Text und das, was als Nächstes kommt, zu zeigen.",
   "tools.stage.add_screen": "Bildschirm auf der Bühne hinzufügen…",
   "tools.stage.which_screen": "Welcher Bildschirm auf der Bühne",
   "tools.stage.which_screen.short": "Bildschirm",
