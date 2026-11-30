@@ -399,9 +399,10 @@ struct NdiReadback {
 }
 
 /// How long an NDI picture copied back from the GPU is waited for with nothing said of it,
-/// before it is given up: looked for in its buffer, and counted lost if it is not there. While
-/// one is waited for, no newer picture is drawn for NDI or DeckLink, so a copy never said to
-/// be done held both still until the app was started again.
+/// before it is looked for in its buffer: sent if it is there, and waited for on if it is not
+/// (`after_unanswered`). While one is waited for, no newer picture is drawn for NDI or
+/// DeckLink, so a copy done but never said to be held both still until the app was started
+/// again.
 ///
 /// One comes back in 9 ms on an M4 Pro Mac, and the slowest in a Sunday's 131 minutes took 27 ms.
 /// A computer drawing in software takes up to a second and a half over one drawing of the
@@ -443,19 +444,33 @@ fn readback_unanswered(coming: bool, waited: Duration) -> Option<Unanswered> {
     }
 }
 
-/// The log's line for a copy back from the GPU that was no longer waited for: why, how long
-/// after it was asked for, whether the picture was in its buffer after all (`there`), and how
-/// many more went the same way since the line was last written.
+/// What becomes of a copy back from the GPU whose answer is no longer waited for, by why and
+/// by whether the picture is in its buffer all the same (`there`): handed over as one that came
+/// back (`Some(true)`), counted lost (`Some(false)`), or waited for on (`None`). One whose answer
+/// was dropped and isn't there can never come. One nothing was said of for two seconds that
+/// isn't there is still being copied, by a GPU only slow with it: given up, every copy would be
+/// given up the same way on a computer that slow, and NDI would never show a new picture.
+fn after_unanswered(why: Unanswered, there: bool) -> Option<bool> {
+    match (why, there) {
+        (_, true) => Some(true),
+        (Unanswered::Dropped, false) => Some(false),
+        (Unanswered::TooLong, false) => None,
+    }
+}
+
+/// The log's line for a copy back from the GPU whose answer was no longer waited for: why, how
+/// long after it was asked for, whether the picture was in its buffer after all (`there`), and
+/// how many more went the same way since the line was last written.
 fn unanswered_words(why: Unanswered, waited: Duration, there: bool, more: u32) -> String {
     let ms = waited.as_millis();
     let what = match why {
         Unanswered::Dropped => format!("The answer to an NDI picture's copy back from the GPU was dropped, {ms} ms on"),
         Unanswered::TooLong => format!("Nothing was said of an NDI picture's copy back from the GPU in {ms} ms"),
     };
-    let then = if there {
-        "the picture was there, and was sent"
-    } else {
-        "the picture was not there: given up, and drawn again"
+    let then = match after_unanswered(why, there) {
+        Some(true) => "the picture was there, and was sent",
+        Some(false) => "the picture was not there: given up, and drawn again",
+        None => "the picture was not there yet: still waited for",
     };
     let again = if more > 0 { format!(" ({more} more since the last such line)") } else { String::new() };
     format!("{what}; {then}{again}")
@@ -3454,21 +3469,17 @@ impl Output {
         }
     }
 
-    /// An NDI picture's copy back from the GPU is no longer waited for (see
-    /// `readback_unanswered`). True when the picture is in its buffer all the same, to be
-    /// handed over as one that came back; false when it is not, and counts as lost, its buffer
-    /// not used again. Said in the log with how long it had been waited for, at most once a
-    /// second for each of the two, the next line saying how many more there were.
-    fn ndi_unanswered(&mut self, readback: &NdiReadback, why: Unanswered) -> bool {
+    /// An NDI picture's copy back from the GPU whose answer is no longer waited for (see
+    /// `readback_unanswered`), looked for in its buffer (`after_unanswered`): `Some(true)` when
+    /// the picture is there all the same, to be handed over as one that came back;
+    /// `Some(false)` when its answer was dropped and it is not, and counts as lost, its buffer
+    /// not used again; `None` when it is still being copied, and is waited for on, its answer
+    /// with it. Said in the log with how long it had been waited for, at most once a second for
+    /// each of there and not there, the next line saying how many more there were.
+    fn ndi_unanswered(&mut self, readback: &NdiReadback, why: Unanswered) -> Option<bool> {
         let waited = readback.asked.elapsed();
         // The buffer itself says whether the copy is in it, whatever became of the answer.
         let there = readback.buffer.slice(..).get_mapped_range().is_ok();
-        // One still asked for is asked for no longer. (One whose answer was dropped is not
-        // being asked for: there is nothing to take back, and the graphics library would call
-        // taking it back an error.)
-        if !there && why == Unanswered::TooLong {
-            readback.buffer.unmap();
-        }
         if let Some(more) = self.ndi_unanswered_said[usize::from(there)].told(Instant::now()) {
             let words = unanswered_words(why, waited, there, more);
             // Nobody saw anything of an answer dropped whose picture was sent at once.
@@ -3478,7 +3489,7 @@ impl Output {
                 crate::applog::problem("output", &words);
             }
         }
-        there
+        after_unanswered(why, there)
     }
 
     /// Tells the NDI sources among `ids` that somebody is watching (or whose count isn't known)
@@ -3531,12 +3542,13 @@ impl Output {
             let coming = Arc::strong_count(&readback.done) > 1;
             let mut done = readback.done.lock().ok().and_then(|done| *done);
             self.held.since(Part::Locks, For::Nothing, locking);
-            // One nothing will be said of, or nothing was said of for too long, is not waited
-            // for without end: it is looked for in its buffer, and lost if it is not there.
+            // One nothing will be said of, or nothing was said of for too long, is looked for
+            // in its buffer: sent if it is there; lost if its answer was dropped; waited for on
+            // if it is only still being copied.
             if done.is_none()
                 && let Some(why) = readback_unanswered(coming, readback.asked.elapsed())
             {
-                done = Some(self.ndi_unanswered(&readback, why));
+                done = self.ndi_unanswered(&readback, why);
             }
             // Testing aid: SOFTPRESENTER_NDI_LOSE (see `PretendLost`).
             let watched = |id: &Uuid| self.ndi.iter().any(|(have, ndi)| have == id && ndi.receivers() > Some(0));
@@ -6166,9 +6178,29 @@ mod tests {
         );
         assert_eq!(
             unanswered_words(Unanswered::TooLong, ms(2003), false, 4),
-            "Nothing was said of an NDI picture's copy back from the GPU in 2003 ms; the picture was not there: \
-             given up, and drawn again (4 more since the last such line)"
+            "Nothing was said of an NDI picture's copy back from the GPU in 2003 ms; the picture was not there \
+             yet: still waited for (4 more since the last such line)"
         );
+        assert_eq!(
+            unanswered_words(Unanswered::Dropped, ms(40), false, 0),
+            "The answer to an NDI picture's copy back from the GPU was dropped, 40 ms on; the picture was not \
+             there: given up, and drawn again"
+        );
+    }
+
+    /// A copy still being copied after two seconds was taken back and its picture lost: on a
+    /// computer whose copies take that long, every one went the same way and NDI never showed
+    /// a new picture.
+    #[test]
+    fn a_copy_back_only_slow_is_waited_for_and_one_whose_answer_was_dropped_is_not() {
+        // In its buffer: sent, whatever became of the answer.
+        assert_eq!(after_unanswered(Unanswered::Dropped, true), Some(true));
+        assert_eq!(after_unanswered(Unanswered::TooLong, true), Some(true));
+        // Its answer dropped, and not there: none can come, so it is lost and drawn again.
+        assert_eq!(after_unanswered(Unanswered::Dropped, false), Some(false));
+        // Nothing said for two seconds, not there, and its answer still to come: still being
+        // copied, so waited for on.
+        assert_eq!(after_unanswered(Unanswered::TooLong, false), None);
     }
 
     /// A set-up that met other work on the GPU and worked at its next try left no trace in

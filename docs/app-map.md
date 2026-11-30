@@ -539,8 +539,9 @@ An NDI picture's copy back from the GPU that the graphics library never says is 
 waited for without end (`finish_ndi` in `output.rs`): one whose answer was dropped (wgpu-core
 30 drops the answers of the copies that finish while a window's surface is set up, if another
 thread hands the GPU work at that moment) is looked for in its buffer at once, and one nothing
-was said of for two seconds then. The picture found there is sent; one not there counts as
-lost. Each is an `[output]` line with how long it was waited for, as is each set-up of a
+was said of for two seconds then. The picture found there is sent; one not there whose answer
+was dropped counts as lost, and one not there yet after two seconds, still being copied by a slow
+GPU, is waited for on, as before the limit. Each is an `[output]` line with how long it was waited for, as is each set-up of a
 window's surface that met other work on the GPU (how many tries, the size, and whether the next
 try worked); each kind is written at most once a second, the next line saying how many more.
 
