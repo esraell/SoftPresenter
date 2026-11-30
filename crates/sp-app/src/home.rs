@@ -559,6 +559,9 @@ pub struct HomeState {
     /// A VoxLive screen chosen in the VoxLive tab, by its slide in the VoxLive item, to put on
     /// screen.
     pub voxlive_go: Option<usize>,
+    /// Off Screen was pressed in the VoxLive tab: the captions on screen come off (the slide
+    /// layer cleared). Only that button takes them off; a click on a card puts them on.
+    pub voxlive_off: bool,
     /// When a song's copyright line is shown, and the church's CCLI licence number.
     pub copyright_show: crate::service::CopyrightShow,
     pub ccli_licence: String,
@@ -2058,6 +2061,7 @@ impl Default for HomeState {
             mirror: Default::default(),
             voxlive_slot: None,
             voxlive_go: None,
+            voxlive_off: false,
             copyright_show: crate::service::CopyrightShow::Never,
             ccli_licence: String::new(),
             lists: crate::kept::Lists::default(),

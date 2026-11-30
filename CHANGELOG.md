@@ -11,6 +11,7 @@ Clearer words in Spanish, Russian, Ukrainian and German, each screen showing onl
 
 - **One transition for everything.** Whatever goes on screen with no transition of its own now goes on by the one chosen under the slides: Bible passages, VoxLive's captions, a clear, announcements, and a message, a prop or the copyright line put over a song. A song or slide with its own transition still uses it for its slides, and hiding and showing the words still dissolve.
 - **VoxLive's captions fade in.** Put on screen, VoxLive's captions came in at once, after an empty slide faded in; the screens now keep what they showed until the captions' page has drawn (10 seconds at most), so the fade goes to the captions themselves.
+- **VoxLive tab.** A click anywhere on a VoxLive screen's card puts its captions on the screens, and a second click leaves them there. The card on screen has an Off Screen button, the only one that takes them off. The line of capitals under the cards is gone.
 
 ### Fixed
 

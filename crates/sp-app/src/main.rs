@@ -4855,6 +4855,13 @@ impl App {
         {
             self.apply(vec![Command::GoTo(sp_engine::SlideRef { presentation: self.voxlive_slot, slide })]);
         }
+        // Off Screen in the VoxLive tab: the captions on screen come off, as Clear takes a slide
+        // off (nothing takes their place). Pressed as they went off by other means, it does
+        // nothing.
+        let off = self.running.as_mut().is_some_and(|running| std::mem::take(&mut running.home_state.voxlive_off));
+        if off && self.show.live().is_some_and(|at| at.presentation == self.voxlive_slot) {
+            self.apply(vec![Command::Clear(sp_engine::Layer::Slides)]);
+        }
         // A VoxLive screen is on screen: VoxLive out of reach is said at once then.
         let on_screen = self.show.live().is_some_and(|at| at.presentation == self.voxlive_slot);
         if let Some(running) = self.running.as_mut() {

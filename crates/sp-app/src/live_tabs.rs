@@ -2891,17 +2891,20 @@ fn stage_tab(ui: &mut egui::Ui, show: &sp_engine::Show, state: &mut HomeState, t
     }
 }
 
-/// The VoxLive tab: the church's VoxLive screens, a card each. Show puts that screen's captions
-/// on the screens in place of what is there (a verse, a song); a click on a verse brings the
-/// verse back. On the Bible page too, where this column stays.
+/// The VoxLive tab: the church's VoxLive screens, a card each. A click on a card (or its Show)
+/// puts that screen's captions on the screens in place of what is there (a verse, a song); a
+/// click on it again leaves them there. Only Off Screen, the button of the card on screen, takes
+/// them off; a click on a verse puts the verse on in their place. On the Bible page too, where
+/// this column stays.
 fn voxlive_tab(ui: &mut egui::Ui, show: &sp_engine::Show, state: &mut HomeState) {
     let Some(slot) = state.voxlive_slot else { return };
     let Some(item) = show.presentations().get(slot) else { return };
     heading(ui, t("tools.voxlive.screens", "VoxLive screens"), None);
     let live = show.live().filter(|at| at.presentation == slot).map(|at| at.slide);
     let button_font = FontId::proportional(12.5);
-    let (show_words, on_screen) = (t("tools.show", "Show"), t("tools.voxlive.on_screen", "On screen"));
-    let button_wide = flat_button_width(ui, &[show_words, on_screen], &button_font, 13.0);
+    let (show_words, off_screen) = (t("tools.show", "Show"), t("tools.voxlive.off_screen", "Off Screen"));
+    let button_wide = flat_button_width(ui, &[show_words, off_screen], &button_font, 13.0);
+    let show_hint = || t("tools.voxlive.show.hint", "Put these captions on the screens, in place of what is there");
     for (index, (group, _)) in item.slides().enumerate() {
         let on = live == Some(index);
         card(ui, if on { CARD_SHOWN } else { CARD }, |ui| {
@@ -2927,6 +2930,8 @@ fn voxlive_tab(ui: &mut egui::Ui, show: &sp_engine::Show, state: &mut HomeState)
                 .map(|about| fitted(ui, &about, FontId::proportional(12.0), TEXT_FAINT, text_wide, 1));
             let block = name.size().y + sub.as_ref().map_or(0.0, |sub| sub.size().y);
             let (row, _) = ui.allocate_exact_size(vec2(width, block.max(30.0)), Sense::hover());
+            // The whole card puts the captions on; on screen already, they stay (it is no switch).
+            let back = card_back(ui, row, egui::Id::unique(("voxlive card", index))).hint(show_hint());
             let y = row.center().y;
             let top = y - block / 2.0;
             let name_tall = name.size().y;
@@ -2935,35 +2940,24 @@ fn voxlive_tab(ui: &mut egui::Ui, show: &sp_engine::Show, state: &mut HomeState)
                 ui.painter().galley(pos2(row.min.x, top + name_tall), sub, TEXT_FAINT);
             }
             let button = Rect::from_min_size(pos2(row.max.x - button_wide, y - 15.0), vec2(button_wide, 30.0));
-            let (words, look, hint) = if on {
-                (
-                    on_screen,
-                    Flat::On,
-                    t("tools.voxlive.on_screen.hint", "On the screens now. A verse or a slide clicked brings it back"),
-                )
-            } else {
-                (
-                    show_words,
-                    Flat::Plain,
-                    t("tools.voxlive.show.hint", "Put these captions on the screens, in place of what is there"),
-                )
-            };
             let id = egui::Id::unique(("voxlive show", index));
             let picked = numbered(ui, state, row, index);
-            if flat_button(ui, button, id, words, button_font.clone(), look, true).hint(hint).clicked() || picked {
+            if on {
+                let hint = t("tools.voxlive.off_screen.hint", "Take these captions off the screens");
+                if flat_button(ui, button, id, off_screen, button_font.clone(), Flat::On, true).hint(hint).clicked() {
+                    state.voxlive_off = true;
+                }
+            } else if flat_button(ui, button, id, show_words, button_font.clone(), Flat::Plain, true)
+                .hint(show_hint())
+                .clicked()
+            {
+                state.voxlive_go = Some(index);
+            }
+            if back.clicked() || picked {
                 state.voxlive_go = Some(index);
             }
         });
     }
-    ui.label(
-        egui::RichText::new(t(
-            "tools.voxlive.note",
-            "LIVE CAPTIONS TAKE THE PLACE OF THE SLIDE. CLICK A VERSE OR A SLIDE TO BRING IT BACK.",
-        ))
-        .font(fixed(11.5))
-        .extra_letter_spacing(0.6)
-        .color(TEXT_DIM),
-    );
 }
 
 #[cfg(test)]
@@ -3674,5 +3668,56 @@ mod tests {
         drawn_tab(&mut state, vec![Event::Text(" music".to_owned())]).drop_without_applying_deltas();
         drawn_tab(&mut state, vec![key(egui::Key::Enter)]).drop_without_applying_deltas();
         assert_eq!(state.audio.shown().name, "Walk-in music", "Return keeps what was typed");
+    }
+
+    /// The VoxLive tab: a click anywhere on a screen's card puts its captions on; a second click
+    /// on the card, with them on screen, leaves them there (it is no switch); the button of the
+    /// card on screen reads Off Screen, and only it takes them off. Nothing is written under the
+    /// cards.
+    #[test]
+    fn a_voxlive_card_puts_it_up_and_only_off_screen_takes_it_down() {
+        use sp_engine::{Command, SlideRef};
+        let screen = crate::voxlive::Screen {
+            id: "abc2345".to_owned(),
+            name: "Spanish".to_owned(),
+            language: "es".to_owned(),
+            mode: "captions".to_owned(),
+            url: "https://voxlive.app/listen/grace/screen/abc2345".to_owned(),
+            ..Default::default()
+        };
+        let label = screen.label();
+        let item = crate::voxlive::item(std::slice::from_ref(&screen));
+        let mut show = sp_engine::Show::new(vec![Arc::new(parse_song_text("One", "Words\n")), Arc::new(item)]);
+        let ctx = egui::Context::default();
+        let mut state = HomeState { voxlive_slot: Some(1), live_tab: 6, ..HomeState::default() };
+        state.voxlive.screens = vec![screen];
+        let texts = frame(&ctx, &show, &mut state, vec![], next(&ctx));
+        let name = place_of(&texts, &label);
+        assert!(texts.iter().any(|(text, _)| text == "Show"));
+        // A click on the card's name, away from its button.
+        point(&ctx, &show, &mut state, name, true);
+        assert_eq!(state.voxlive_go, Some(0), "a click on the card puts its captions on");
+        assert!(!state.voxlive_off);
+        // The app puts them on.
+        state.voxlive_go = None;
+        show.apply(Command::GoTo(SlideRef { presentation: 1, slide: 0 }));
+        let texts = point(&ctx, &show, &mut state, name, true);
+        assert!(!state.voxlive_off, "a second click on the card leaves them on");
+        assert_ne!(state.voxlive_go, None, "it asks for them on again, which changes nothing");
+        state.voxlive_go = None;
+        // Its button now takes them off.
+        assert!(!texts.iter().any(|(text, _)| text == "Show"), "no Show while on screen");
+        let off = place_of(&texts, "Off Screen");
+        let texts = point(&ctx, &show, &mut state, off, true);
+        assert!(state.voxlive_off, "Off Screen takes them off");
+        assert_eq!(state.voxlive_go, None, "and asks for nothing on");
+        // Nothing written under the cards: the last words drawn are the card's.
+        let card_bottom =
+            texts.iter().filter(|(text, _)| *text == label || text == "Off Screen" || text.ends_with("Captions"));
+        let card_bottom = card_bottom.map(|(_, at)| at.max.y);
+        let card_bottom = card_bottom.fold(f32::MIN, f32::max);
+        let below: Vec<&String> =
+            texts.iter().filter(|(_, at)| at.min.y > card_bottom + 12.0).map(|(text, _)| text).collect();
+        assert!(below.is_empty(), "nothing under the cards: {below:?}");
     }
 }

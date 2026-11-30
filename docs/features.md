@@ -3014,7 +3014,11 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   to show it by itself). Clicking one of its slides puts that screen's live captions on the
   screens in place of what was there (a verse, a song); clicking the verse brings it back. The
   **VoxLive tab** beside Timers, Messages and the rest (in the right column, so on the Bible page
-  too) has the same screens as cards, each with Show (On screen while it shows). A screen's live display, which can start a paid
+  too) has the same screens as cards: a click on a card, or on its Show, puts that screen's
+  captions on, and a second click on the card leaves them on (it is no switch); the card on screen
+  has Off Screen instead of Show, the only key there that takes them off (the slide layer
+  cleared, as Clear does; a verse clicked puts the verse on in their place). Nothing is written
+  under the cards. A screen's live display, which can start a paid
   translation, is opened only on the real screens, and only while a screen going out shows the
   captions (an audience screen whose VoxLive captions are on, or one a stage screen going out
   shows a picture of): with every screen's switch off, it isn't opened at all, and it opens at once
