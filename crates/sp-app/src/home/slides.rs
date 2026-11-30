@@ -2963,6 +2963,92 @@ pub fn slide_grid(
     slide_scroll(ui, show, state, &[deck], None, thumb, commands);
 }
 
+/// How tall the line of a found verse's words is, under the strip of its tile.
+const FOUND_WORDS: f32 = 22.0;
+
+/// The verses the Bible page's search found, under Slides, in place of the passage's slides:
+/// each as the slide it makes, drawn as the Bible theme draws it, in tiles the size the slides
+/// are; its name in the strip under its picture, and under that one line of its words, those
+/// searched for a little lighter (`bible_page::found_line`). Over them how many there are, and
+/// Close, as over the page's list. A click opens the verse as a click in that list does: its
+/// chapter's slides stand here, its own ringed and picked for Enter (so no Whole chapter is
+/// offered). Nothing goes on screen.
+pub fn found_grid(
+    ui: &mut egui::Ui,
+    show: &Show,
+    state: &mut HomeState,
+    thumb: &mut dyn FnMut(ThumbOf) -> Option<(TextureId, bool)>,
+) {
+    let mut picked: Option<Option<(usize, bool)>> = None;
+    let count = state.bible.found.len();
+    egui::ScrollArea::vertical().id_salt("bible found slides").auto_shrink([false, false]).show(ui, |ui| {
+        let origin = ui.max_rect().min;
+        let across = (ui.available_width() - 2.0 * EDGE).max(60.0);
+        let grid = Grid::new(SlideView::Grid, across, state.columns);
+        let left = origin.x + EDGE + INSET;
+        let head = crate::bible_page::FOUND_HEAD;
+        let tile = vec2(grid.tile.x, grid.tile.y + FOUND_WORDS);
+        let rows = count.div_ceil(grid.columns).max(1) as f32;
+        let total = head + 2.0 * INSET + rows * tile.y + (rows - 1.0) * GAP_Y + FOOT;
+        ui.allocate_rect(Rect::from_min_size(origin, vec2(ui.available_width(), total)), Sense::hover());
+        let clip = ui.clip_rect();
+        // The line over them starts where the tiles do.
+        let over = Rect::from_min_size(pos2(left - crate::bible_page::FOUND_PAD, origin.y), vec2(across, head));
+        if crate::bible_page::found_head(ui, over, count) {
+            picked = Some(None);
+        }
+        for at in 0..count {
+            let (row, column) = ((at / grid.columns) as f32, (at % grid.columns) as f32);
+            let min = pos2(left + column * (tile.x + GAP_X), origin.y + head + INSET + row * (tile.y + GAP_Y));
+            let rect = Rect::from_min_size(min, tile);
+            if rect.max.y < clip.min.y || rect.min.y > clip.max.y {
+                continue;
+            }
+            let found = state.bible.found[at].clone();
+            let name = crate::bible_page::found_name(&state.bible, &found).to_uppercase();
+            let response = ui.interact(rect, egui::Id::unique(("bible found tile", at)), Sense::click());
+            if response.hovered() {
+                ui.painter().rect_filled(rect.expand(INSET), 10.0, ROW_HOVER);
+            }
+            let picture = Rect::from_min_size(rect.min, grid.picture);
+            ui.painter().rect_filled(picture, ROUND, Color32::BLACK);
+            if let Some(slide) = state.bible.found_slide(&found.kept) {
+                match thumb(ThumbOf::BibleSlide(slide)) {
+                    Some((texture, overflow)) => {
+                        egui::Image::from_texture((texture, picture.size())).corner_radius(ROUND).paint_at(ui, picture);
+                        if overflow {
+                            // Its words don't fit their box: take care.
+                            let mark = picture.right_top() + vec2(-14.0, 14.0);
+                            ui.painter().circle_filled(mark, 9.0, crate::studio::CARE);
+                            ui.painter().text(mark, Align2::CENTER_CENTER, "!", semibold(13.0), Color32::BLACK);
+                        }
+                    }
+                    None => ui.ctx().request_repaint(),
+                }
+            }
+            // The strip: the ink dot of slides the app makes, and the verse's name, cut short
+            // with "…" in a tile too narrow for it (the whole of it is then said on hover).
+            let middle = picture.max.y + STRIP / 2.0;
+            ui.painter().circle_filled(pos2(rect.min.x + 3.0 + 4.0, middle), 4.0, TEXT);
+            let room = rect.max.x - 3.0 - (rect.min.x + 18.0);
+            let named = crate::studio::spaced_within(ui, &name, fixed_semibold(12.0), TEXT, 0.5, room);
+            let cut = named.elided;
+            ui.painter().galley(pos2(rect.min.x + 18.0, middle - named.size().y / 2.0), named, TEXT);
+            // Its words, on one line.
+            let font = crate::studio::reading(13.0);
+            let (words, _) =
+                crate::bible_page::found_line(ui, &found.words, &found.matched, font, (TEXT_DIM, TEXT), tile.x - 6.0);
+            let line = picture.max.y + STRIP + (FOUND_WORDS - 4.0) / 2.0;
+            ui.painter().galley(pos2(rect.min.x + 3.0, line - words.size().y / 2.0), words, TEXT_DIM);
+            let hint = t("biblepage.found.verse.hint", "Open this verse, picked for Enter");
+            if response.full_name_and_hint(hint, cut.then_some(name.as_str())).clicked() {
+                picked = Some(Some((at, false)));
+            }
+        }
+    });
+    crate::bible_page::found_picked(show, state, picked);
+}
+
 /// The slides fade into the panel's grey just above the dock, so a row cut off there reads as
 /// "more below".
 fn paint_fade(ui: &egui::Ui, area: Rect) {

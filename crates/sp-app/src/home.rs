@@ -25,7 +25,7 @@ mod slides;
 pub use import_sheet::{AskImport, ImportAnswer, SlidesChoice};
 pub use settings::{Pane, settings_ui};
 pub use slides::{arrangement_name, chorus_after_name};
-use slides::{slide_area, slide_grid};
+use slides::{found_grid, slide_area, slide_grid};
 
 /// The pills that hold toolbar items, and text fields.
 const FIELD: Color32 = crate::studio::CARD;
@@ -992,6 +992,9 @@ pub struct BiblePage {
     pub message: Option<String>,
     /// Verses found by the last search.
     pub found: Vec<crate::bible::FoundVerse>,
+    /// The slide each verse found makes, by what is looked up for it, for the search's verses
+    /// under Slides ([`BiblePage::found_slide`]), and the choices they were made with.
+    pub found_slides: (String, std::collections::HashMap<String, Option<Slide>>),
     /// The words typed in the reference field whose verses are listed now, if any.
     pub live_words: Option<String>,
     /// When Scripture Lookup was last typed in: its passage is made a moment after typing
@@ -1090,6 +1093,7 @@ impl Default for BiblePage {
             pending: None,
             message: None,
             found: Vec::new(),
+            found_slides: Default::default(),
             live_words: None,
             typed_at: None,
             focus_lookup: false,
@@ -1910,6 +1914,27 @@ impl BiblePage {
             return Err(trouble.or(found.message).unwrap_or_else(|| "Nothing found.".to_owned()));
         }
         Ok(found.verses)
+    }
+
+    /// The slide a verse found makes (its first, should it make several), as the page would make
+    /// it now: in the translations chosen, with the options and the template of the moment. Made
+    /// once and kept while those stay as they are, so its picture is drawn once however the
+    /// words typed go on; `None` when the verse makes no slide.
+    pub fn found_slide(&mut self, kept: &str) -> Option<&Slide> {
+        /// How many are kept before they are all made afresh.
+        const KEPT: usize = 4 * crate::find::PAGE_VERSES;
+        let made_with = format!("{} {:?}", self.choices(), self.template);
+        if self.found_slides.0 != made_with || self.found_slides.1.len() >= KEPT {
+            self.found_slides = (made_with, Default::default());
+        }
+        if !self.found_slides.1.contains_key(kept) {
+            let slide = self.row_choices().ok().and_then(|rows| {
+                let passage = crate::bible::build_passage(kept, &rows, &self.options, self.template).ok()?;
+                passage.slide(0).map(|(_, slide)| slide.clone())
+            });
+            self.found_slides.1.insert(kept.to_owned(), slide);
+        }
+        self.found_slides.1.get(kept).and_then(Option::as_ref)
     }
 
     /// Lists verses Search found (in place of the slides), or says why there are none.
@@ -9011,8 +9036,15 @@ fn bible_area(
             Frame::new().inner_margin(side(40, 0)).show(ui, |ui| crate::bible_page::paint_title(ui, &words, &pill));
         }
         Frame::new().inner_margin(side(28, 0)).show(ui, |ui| {
+            // What a search found takes the passage's place, in the view chosen: under Slides each
+            // verse found as its slide (as rows of words in the slides' words-only views, which
+            // show no pictures), on the page as a list to read.
             if !state.bible.found.is_empty() {
-                crate::bible_page::found_list(ui, show, state);
+                if slides && state.slide_view == SlideView::Grid {
+                    found_grid(ui, show, state, thumb);
+                } else {
+                    crate::bible_page::found_list(ui, show, state);
+                }
                 return;
             }
             match showing {
@@ -11344,8 +11376,9 @@ mod tests {
         }
     }
 
-    /// A verse found by its words, opened from the page's list (the verse, or its Whole chapter)
-    /// or from the find box, opens in the view chosen, Page or Slides, as a reference typed does.
+    /// A verse found by its words, opened from the page's list (the verse, or its Whole chapter),
+    /// from its slide among the verses found under Slides, or from the find box, opens in the
+    /// view chosen, Page or Slides, as a reference typed does.
     #[test]
     fn a_verse_found_by_its_words_opens_in_the_view_chosen() {
         // Whether the page (not the slides) was drawn last: the found verse's row on it.
@@ -11363,7 +11396,9 @@ mod tests {
             }
         };
         for view in [BibleView::Slides, BibleView::Page] {
-            for chapter in [false, true] {
+            // Under Slides the verses found are slides, with no Whole chapter: a verse opened
+            // there stands among its chapter's slides already.
+            for chapter in [false, true].into_iter().filter(|chapter| !chapter || view == BibleView::Page) {
                 let ctx = egui::Context::default();
                 let mut show = service_with_bible_places();
                 let mut state = HomeState { bible_open: true, ..HomeState::default() };
@@ -11375,8 +11410,13 @@ mod tests {
                 frame_then_app(&ctx, &mut show, &mut state, vec![Event::Text("valley of the shadow".to_owned())], 0.2);
                 frame_then_app(&ctx, &mut show, &mut state, vec![], 0.3);
                 assert!(!state.bible.found.is_empty(), "listed");
-                let button = ctx.read_response(egui::Id::unique(("bible found chapter", 0usize))).expect("drawn").rect;
-                let at = if chapter { button.center() } else { pos2(button.min.x - 120.0, button.center().y) };
+                let at = if view == BibleView::Slides {
+                    ctx.read_response(egui::Id::unique(("bible found tile", 0usize))).expect("drawn").rect.center()
+                } else {
+                    let button =
+                        ctx.read_response(egui::Id::unique(("bible found chapter", 0usize))).expect("drawn").rect;
+                    if chapter { button.center() } else { pos2(button.min.x - 120.0, button.center().y) }
+                };
                 let press = |pressed| Event::PointerButton {
                     pos: at,
                     button: egui::PointerButton::Primary,
@@ -11427,6 +11467,91 @@ mod tests {
             assert!(!state.bible.shown.is_empty());
             assert_eq!(verse_in_page(&ctx), view == BibleView::Page, "{view:?}: from the find box");
         }
+    }
+
+    /// The owner's report of 29 November 2026: with Slides chosen, words typed in the Bible
+    /// page's own field ("in the beginning") listed their verses as rows of words to read, as the
+    /// page does. Under Slides each verse found is a slide; the page keeps its list.
+    #[test]
+    fn verses_found_by_words_are_slides_under_slides_and_a_list_on_the_page() {
+        let tile = |ctx: &egui::Context, at: usize| ctx.read_response(egui::Id::unique(("bible found tile", at)));
+        let row = |ctx: &egui::Context, at: usize| ctx.read_response(egui::Id::unique(("bible found chapter", at)));
+        // The view chosen, how the slides are shown (tiles, or rows of words with no pictures),
+        // and whether the verses found are then slides.
+        for (view, slide_view, as_slides) in [
+            (BibleView::Slides, SlideView::Grid, true),
+            (BibleView::Page, SlideView::Grid, false),
+            (BibleView::Slides, SlideView::Easy, false),
+        ] {
+            let said = format!("{view:?}, {slide_view:?}");
+            let ctx = egui::Context::default();
+            let mut show = service_with_bible_places();
+            let mut state = HomeState { bible_open: true, slide_view, ..HomeState::default() };
+            state.bible.slots = Some([2, 3]);
+            state.bible.view = view;
+            frame_then_app(&ctx, &mut show, &mut state, vec![], 0.0);
+            state.bible.focus_lookup = true;
+            frame_then_app(&ctx, &mut show, &mut state, vec![], 0.1);
+            frame_then_app(&ctx, &mut show, &mut state, vec![Event::Text("in the beginning".to_owned())], 0.2);
+            frame_then_app(&ctx, &mut show, &mut state, vec![], 0.3);
+            assert!(state.bible.found.len() > 2, "{said}: its verses are found without Return");
+            assert_eq!(state.bible.view, view, "{said}");
+            assert_eq!(tile(&ctx, 0).is_some(), as_slides, "{said}: the verses found as slides only under Slides");
+            assert_eq!(row(&ctx, 0).is_some(), !as_slides, "{said}: as the list to read only otherwise");
+            if !as_slides {
+                continue;
+            }
+            // Each is the slide its verse makes, made once: the same slide at every drawing.
+            let kept = state.bible.found[0].kept.clone();
+            let slide = state.bible.found_slide(&kept).map(|slide| slide.id).expect("the verse's slide");
+            frame_then_app(&ctx, &mut show, &mut state, vec![], 0.35);
+            assert_eq!(state.bible.found_slide(&kept).map(|slide| slide.id), Some(slide));
+            // Tiles of one size, none touching another.
+            let (first, second) = (tile(&ctx, 0).expect("drawn").rect, tile(&ctx, 1).expect("drawn").rect);
+            assert_eq!(first.size(), second.size());
+            assert!(first.max.x + 8.0 <= second.min.x || first.max.y + 8.0 <= second.min.y, "{first:?} {second:?}");
+            // A click on one opens its verse among its chapter's slides, picked for Enter: the
+            // view stays Slides, and nothing goes on screen.
+            let at = first.center();
+            let press = |pressed| Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            };
+            let mut commands = Vec::new();
+            // (Two frames after the click: what was drawn is asked of the last two.)
+            for (events, time) in [
+                (vec![Event::PointerMoved(at)], 0.4),
+                (vec![press(true)], 0.45),
+                (vec![press(false)], 0.5),
+                (vec![], 0.6),
+                (vec![], 0.7),
+            ] {
+                commands.extend(frame_then_app(&ctx, &mut show, &mut state, events, time));
+            }
+            assert!(state.bible.found.is_empty(), "the verses found give way to the passage");
+            assert_eq!((state.bible.view, state.bible.shown.as_str()), (BibleView::Slides, kept.as_str()));
+            assert!(tile(&ctx, 0).is_none() && row(&ctx, 0).is_none());
+            let slot = state.bible.slots.unwrap()[state.bible.showing];
+            assert!(show.presentations()[slot].slide_count() > 1, "its chapter's slides");
+            assert_eq!(state.pick(&show).map(|at| at.presentation), Some(slot), "picked for Enter");
+            assert!(!goes_on_screen(&commands), "{commands:?}");
+            assert_eq!(show.live(), Some(SlideRef { presentation: 0, slide: 0 }));
+        }
+    }
+
+    /// The slide a verse found makes is made again when what makes it changes (the options, the
+    /// translations), and kept otherwise.
+    #[test]
+    fn a_found_verses_slide_follows_the_pages_choices() {
+        let mut page = bible_page();
+        let slide = page.found_slide("John 3:16").cloned().expect("a slide");
+        assert_eq!(page.found_slide("John 3:16").map(|slide| slide.id), Some(slide.id), "kept");
+        assert!(page.found_slide("Nothing 1:1").is_none(), "no such verse: no slide");
+        page.options.show_verse_numbers = !page.options.show_verse_numbers;
+        let again = page.found_slide("John 3:16").cloned().expect("a slide");
+        assert_ne!(again.id, slide.id, "made again with the options of the moment");
     }
 
     #[test]

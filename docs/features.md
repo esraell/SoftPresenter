@@ -1488,14 +1488,18 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   they come from more than one Bible, says which. Words are compared as the library's search
   compares them: case, ё and е, accents (`cancion` finds canción), stress marks and punctuation
   make no difference; so too in the find box's verses and `sp bible search`. The verses are
-  listed in place of the page as the words are typed (from three letters, found on a thread of
-  their own so typing never waits, only the newest words answered), with no need for Return; a
-  click opens a verse, Whole chapter its chapter with the verse picked, and emptying the words
-  brings the page back. The words searched for are a little lighter than the rest of their
-  verse, and a line too short for its verse starts a word or two before them (after an
-  ellipsis) rather than cut them off. A verse read in another language than it was found in (the
-  Аа button) has no words lit unless it has them too. (The page's separate Search field is gone;
-  `sp bible search` still lists verses for words.)
+  listed in place of the passage as the words are typed (from three letters, found on a thread
+  of their own so typing never waits, only the newest words answered), with no need for Return,
+  in the view chosen. On the page (and under Slides while the slides are shown as words only or
+  as a table) they are a list to read: a click opens a verse, Whole chapter its chapter with the
+  verse picked. Under Slides each verse found is its slide, as the Bible theme draws it in the
+  translations chosen, in tiles the size the slides are, with its name under its picture and one
+  line of its words under that; a click opens the verse among its chapter's slides, picked for
+  Enter. In both, the words searched for are a little lighter than the rest of their verse, and a
+  line too short for its verse starts a word or two before them (after an ellipsis) rather than
+  cut them off. A verse read in another language than it was found in (the Аа button) has no
+  words lit unless it has them too. Emptying the words brings the passage back. (The page's
+  separate Search field is gone; `sp bible search` still lists verses for words.)
 - The page follows what is typed in the reference field a moment after typing stops, without
   waiting for Return (nothing goes on screen until a verse or slide is clicked, or picked and
   Enter pressed). While a book's name is being typed, the books it could be are offered under

@@ -1344,6 +1344,8 @@ pub fn paint_title(ui: &mut egui::Ui, words: &str, pill: &str) {
 
 /// How tall the line over the verses found is: how many there are, and Close.
 pub(crate) const FOUND_HEAD: f32 = 30.0;
+/// How far in from the left of its line the count of the verses found starts.
+pub(crate) const FOUND_PAD: f32 = PAD_X;
 
 /// The line over the verses found, in `head`: how many there are, then Close, as wide as its
 /// word needs and never narrower than in English. Returns whether Close was clicked.
@@ -1369,7 +1371,8 @@ pub(crate) fn found_name(page: &crate::home::BiblePage, found: &crate::bible::Fo
 /// Verses found by words (typed in the reference field, or by `sp bible search`), in place of
 /// the page: each opens as its verse with a click (picked for Enter), or as its whole chapter
 /// with the verse picked. The words searched for are a little lighter than the rest of their
-/// verse ([`found_line`]). Nothing goes on screen.
+/// verse ([`found_line`]). Nothing goes on screen. Under Slides the verses are slides instead
+/// (`home::slides::found_grid`).
 pub fn found_list(ui: &mut egui::Ui, show: &Show, state: &mut HomeState) {
     let mut picked: Option<Option<(usize, bool)>> = None;
     let count = state.bible.found.len();

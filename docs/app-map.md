@@ -346,10 +346,12 @@ show from here. Only the keys that clear reach the screens (`home_key_command` i
   (`HomeState::enter_after`), which puts it on screen once the passage is in its place, through
   `App::enter_key` as the key does.
 - Words (not a reference) typed in the reference field list the verses holding them as they are
-  typed, in place of the page, found on a thread of their own (`find.rs`, `search_page` and
-  `Finder`, compared folded by `verses_holding`); `sp bible search` lists them too. The words
-  searched for are drawn lighter in the list (`bible_page.rs`, `found_list`) from where they
-  stand in each verse (`catalog::found_in`, `bible_page::found_line`).
+  typed, in place of the passage, found on a thread of their own (`find.rs`, `search_page` and
+  `Finder`, compared folded by `verses_holding`); `sp bible search` lists them too. On the page
+  they are a list (`bible_page.rs`, `found_list`), under Slides their slides
+  (`home/slides.rs`, `found_grid`; each made once by `BiblePage::found_slide`); the words
+  searched for are drawn lighter from where they stand in each verse (`catalog::found_in`,
+  `bible_page::found_line`).
 - Chapter and verse numbers follow the language: what is typed is read in the numbering of the
   language typed (`bible::numbering_of`: the first Bible in use in it, else English or Synodal,
   else the first translation's), turned into the first translation's for the slides

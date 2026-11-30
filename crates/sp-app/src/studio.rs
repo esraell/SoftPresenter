@@ -153,7 +153,14 @@ fn spaced_in(ctx: &egui::Context, text: &str, font: FontId, ink: Color32, spacin
 /// [`spaced`] on one line at most `room` wide: words that are wider are cut short with "…"
 /// after the last letter that fits, never in the middle of one, and the galley says so
 /// (`elided`), so the whole of them can be shown on hover.
-fn spaced_within(ui: &egui::Ui, text: &str, font: FontId, ink: Color32, spacing: f32, room: f32) -> Arc<egui::Galley> {
+pub fn spaced_within(
+    ui: &egui::Ui,
+    text: &str,
+    font: FontId,
+    ink: Color32,
+    spacing: f32,
+    room: f32,
+) -> Arc<egui::Galley> {
     let mut job = egui::text::LayoutJob::default();
     let format = egui::TextFormat { font_id: font, color: ink, extra_letter_spacing: spacing, ..Default::default() };
     job.append(text, 0.0, format);

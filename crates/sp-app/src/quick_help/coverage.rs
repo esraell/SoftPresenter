@@ -106,6 +106,14 @@ fn cases() -> Vec<(String, Vec<Silent>)> {
     // The Bible view.
     let mut state = HomeState { bible_open: true, ..HomeState::default() };
     case("Bible view", home(&show, &mut state));
+    // The Bible view with verses found by their words: the page's list, and under Slides their slides.
+    for (name, view) in [("the list", crate::home::BibleView::Page), ("slides", crate::home::BibleView::Slides)] {
+        let mut state = HomeState { bible_open: true, ..HomeState::default() };
+        state.bible.view = view;
+        state.bible.found = state.bible.verses_with("the beginning").unwrap_or_default();
+        assert!(!state.bible.found.is_empty(), "verses to list");
+        case(&format!("Bible view, verses found as {name}"), home(&show, &mut state));
+    }
     // Edit: a song's slide.
     let editing = crate::editor::EditDraft::of(&show, SlideRef { presentation: 0, slide: 0 });
     let mut state = HomeState { editing, ..HomeState::default() };
