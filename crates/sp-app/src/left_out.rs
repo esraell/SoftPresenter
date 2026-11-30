@@ -8,7 +8,10 @@
 //! the boxes the Bible page's translations go in, and a song's two languages when a song here
 //! has both. A template is asked only about the slides it would be chosen for, by the same
 //! choice the screens make ([`sp_model::Theme::template_for`]), so "One language" never says it
-//! leaves the translation out while "Two languages" is there to take it.
+//! leaves the translation out while "Two languages" is there to take it. Both the choice and
+//! what is left out are [`sp_model::Theme::left_out_of`], the function the screens draw by, so
+//! words a template still shows (the main words in a box that took the Main box's place) are
+//! never listed.
 
 use sp_engine::Show;
 use sp_model::{BIBLE_TEMPLATE, Object, Role, Slide, Theme, ThemeTemplate};
@@ -66,23 +69,26 @@ pub fn of(state: &HomeState, show: &Show) -> Vec<LeftOut> {
 /// it, and of a song's two languages when a song's slide in both would be and
 /// `translated_song` says a song has both (asked only then: it reads every song).
 fn roles(theme: &Theme, open: &ThemeTemplate, bible: &[Role], translated_song: impl FnOnce() -> bool) -> Vec<Role> {
-    let chosen_for = |roles: &[Role], bible: bool| {
+    // What a screen leaves off a slide carrying these roles, asked of the theme exactly as the
+    // screens ask it (`Theme::left_out_of`, which `Theme::shown` draws by): nothing when the
+    // slide would be drawn with another template.
+    let left_out_by_open = |roles: &[Role], bible: bool| {
         let words = roles.iter().map(|role| Object::text(role.clone(), String::new())).collect();
         let probe = Slide { template: bible.then_some(BIBLE_TEMPLATE), ..Slide::new(words) };
-        theme.template_for(&probe).is_some_and(|template| template.id == open.id)
+        match theme.left_out_of(&probe) {
+            Some((template, left_out)) if template.id == open.id => left_out,
+            _ => Vec::new(),
+        }
     };
     let mut left_out = Vec::new();
-    if !bible.is_empty() && chosen_for(bible, true) {
-        left_out = open.roles_left_out(bible);
+    if !bible.is_empty() {
+        left_out = left_out_by_open(bible, true);
     }
-    let song = [Role::primary(), Role::translation()];
-    if chosen_for(&song, false) {
-        let of_song = open.roles_left_out(&song);
-        if !of_song.is_empty() && translated_song() {
-            for role in of_song {
-                if !left_out.contains(&role) {
-                    left_out.push(role);
-                }
+    let of_song = left_out_by_open(&[Role::primary(), Role::translation()], false);
+    if !of_song.is_empty() && translated_song() {
+        for role in of_song {
+            if !left_out.contains(&role) {
+                left_out.push(role);
             }
         }
     }
@@ -218,6 +224,67 @@ mod tests {
             );
             edit.version = Some(sp_model::Uuid::from_u128(7));
             assert!(of(&HomeState { theme_edit: Some(edit), ..HomeState::default() }, &translated).is_empty());
+        });
+    }
+
+    /// The template at `at` of the built-in theme with its Main box deleted and a box of the
+    /// person's own added in its place, as the Theme Editor does it.
+    fn main_replaced(at: usize) -> ThemeEdit {
+        let mut edit = editing(at, &[]);
+        let template = &mut edit.theme.templates[at];
+        let mut added = template.style_for(&Role::primary()).expect("a Main box").clone();
+        template.boxes.retain(|style| style.role != Role::primary());
+        added.role = template.unused_role("Verse Text", &[]);
+        template.boxes.push(added);
+        edit
+    }
+
+    /// The roles a screen drawn with `theme` leaves off a slide carrying `in_use`.
+    fn screens_leave_off(theme: &Theme, in_use: &[Role], bible: bool) -> Vec<Role> {
+        let words = in_use.iter().map(|role| Object::text(role.clone(), "Words")).collect();
+        let slide = Slide { template: bible.then_some(BIBLE_TEMPLATE), ..Slide::new(words) };
+        let shown = theme.shown(&slide);
+        let kept: Vec<&Role> = shown.objects.iter().filter_map(|object| object.role.as_ref()).collect();
+        in_use.iter().filter(|role| !kept.contains(role)).cloned().collect()
+    }
+
+    #[test]
+    fn a_template_whose_main_box_was_replaced_does_not_say_the_main_words_are_left_out() {
+        crate::i18n::with_language(crate::i18n::Language::English, || {
+            let show = translated();
+            // The Bible template, its Main box replaced: the verse goes in the new box, so with
+            // one Bible or two nothing is said, as nothing is left off the screens.
+            let edit = main_replaced(2);
+            let theme = edit.theme.clone();
+            let mut state = HomeState { theme_edit: Some(edit), ..HomeState::default() };
+            for bibles in [&TWO_BIBLES[..1], &TWO_BIBLES[..]] {
+                state.bible.rows = rows(bibles);
+                assert!(of(&state, &show).is_empty(), "{bibles:?}: {:?}", names(&of(&state, &show)));
+                let in_use: Vec<Role> =
+                    bibles.iter().flat_map(|(verse, reference)| [role(verse), role(reference)]).collect();
+                assert!(screens_leave_off(&theme, &in_use, true).is_empty());
+            }
+            // A third Bible's words have no box, and the new box is the verse's: those are left
+            // out, on the screens and in what is said.
+            let three = [TWO_BIBLES[0], TWO_BIBLES[1], ("text-5", "text-6")];
+            state.bible.rows = rows(&three);
+            assert_eq!(names(&of(&state, &show)), ["Text 5", "Text 6"]);
+            let in_use: Vec<Role> =
+                three.iter().flat_map(|(verse, reference)| [role(verse), role(reference)]).collect();
+            assert_eq!(screens_leave_off(&theme, &in_use, true), [role("text-5"), role("text-6")]);
+            // Two languages, its Main box replaced, with a song in both: nothing is said.
+            let edit = main_replaced(0);
+            let song = [Role::primary(), Role::translation()];
+            assert!(screens_leave_off(&edit.theme, &song, false).is_empty());
+            let state = HomeState { theme_edit: Some(edit.clone()), ..HomeState::default() };
+            assert!(of(&state, &show).is_empty(), "{:?}", names(&of(&state, &show)));
+            // With no box of its own to go to, the main words would go over the translation:
+            // they are left out, and said to be.
+            let mut edit = edit;
+            edit.theme.templates[0].boxes.pop();
+            assert_eq!(screens_leave_off(&edit.theme, &song, false), [Role::primary()]);
+            let state = HomeState { theme_edit: Some(edit), ..HomeState::default() };
+            assert_eq!(names(&of(&state, &show)), ["Main"]);
         });
     }
 

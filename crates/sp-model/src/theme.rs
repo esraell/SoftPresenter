@@ -839,6 +839,19 @@ fn made_by_the_app(role: &Role) -> bool {
     [Role::primary(), Role::translation(), Role::reference(), Role::translation_reference()].contains(role)
 }
 
+/// A slide without the words of the roles `left_out`: only those put in a box by their role go
+/// (an object with a place of its own stays). The same slide, unchanged, when nothing goes.
+fn without<'a>(slide: &'a Slide, left_out: &[Role]) -> Cow<'a, Slide> {
+    let goes =
+        |object: &Object| object.frame.is_none() && object.role.as_ref().is_some_and(|role| left_out.contains(role));
+    if !slide.objects.iter().any(goes) {
+        return Cow::Borrowed(slide);
+    }
+    let mut shown = slide.clone();
+    shown.objects.retain(|object| !goes(object));
+    Cow::Owned(shown)
+}
+
 /// Where a box with no place of its own goes: the middle of the slide.
 const MIDDLE: SlideRect = SlideRect { x: 120.0, y: 240.0, w: 1680.0, h: 600.0 };
 
@@ -926,16 +939,7 @@ impl ThemeTemplate {
     /// prop, a message) stays, as it always was. The same slide, unchanged, on nearly every
     /// slide: when nothing goes.
     pub fn shown<'a>(&self, slide: &'a Slide) -> Cow<'a, Slide> {
-        let left_out = self.roles_left_out(slide.objects.iter().filter_map(|object| object.role.as_ref()));
-        let goes = |object: &Object| {
-            object.frame.is_none() && object.role.as_ref().is_some_and(|role| left_out.contains(role))
-        };
-        if !slide.objects.iter().any(goes) {
-            return Cow::Borrowed(slide);
-        }
-        let mut shown = slide.clone();
-        shown.objects.retain(|object| !goes(object));
-        Cow::Owned(shown)
+        without(slide, &self.roles_left_out(slide.objects.iter().filter_map(|object| object.role.as_ref())))
     }
 
     /// A role no box of this template has yet, made from a name: "Verse Text" gives
@@ -1306,10 +1310,20 @@ impl Theme {
         self.template_for(slide)?.text_style(role, own)
     }
 
+    /// The template a slide is drawn with ([`Theme::template_for`]) and the roles of its words
+    /// that template leaves off the screen ([`ThemeTemplate::roles_left_out`]). The one decision
+    /// a screen draws by ([`Theme::shown`]) and the Theme Editor says what is not shown by, so
+    /// the two never disagree: words that go in a box that took the Main box's place are shown,
+    /// and not said to be left out.
+    pub fn left_out_of(&self, slide: &Slide) -> Option<(&ThemeTemplate, Vec<Role>)> {
+        let template = self.template_for(slide)?;
+        Some((template, template.roles_left_out(slide.objects.iter().filter_map(|object| object.role.as_ref()))))
+    }
+
     /// A slide as a screen drawn with this theme shows it: without the words its template for
-    /// the slide has no box for ([`ThemeTemplate::shown`]).
+    /// the slide has no box for ([`Theme::left_out_of`], [`ThemeTemplate::shown`]).
     pub fn shown<'a>(&self, slide: &'a Slide) -> Cow<'a, Slide> {
-        self.template_for(slide).map_or(Cow::Borrowed(slide), |template| template.shown(slide))
+        self.left_out_of(slide).map_or(Cow::Borrowed(slide), |(_, left_out)| without(slide, &left_out))
     }
 
     /// Where an object on a slide sits when it has no place of its own.
