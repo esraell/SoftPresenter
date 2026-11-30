@@ -11273,6 +11273,17 @@ mod tests {
         assert_eq!(lookup_words("долиною смертной", "ru"), Some("долиною смертной"));
     }
 
+    #[test]
+    fn words_that_begin_a_spanish_book_name_are_searched_for_unless_spanish_is_preferred() {
+        // "can" begins Cantares, "san" Santiago: words to search for in any other language.
+        for words in ["can", "san"] {
+            for language in ["en", "ru", "de", ""] {
+                assert_eq!(lookup_words(words, language), Some(words), "{words} ({language})");
+            }
+            assert_eq!(lookup_words(words, "es"), None, "{words} begins a book's name in Spanish");
+        }
+    }
+
     /// A verse found by its words, opened from the page's list (the verse, or its Whole chapter)
     /// or from the find box, opens in the view chosen, Page or Slides, as a reference typed does.
     #[test]

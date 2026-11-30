@@ -740,7 +740,7 @@ fn name_starts(name: &str, joins: &[&str], typed: &str) -> bool {
 
 /// Books whose names start with what was typed, best first, each with its name in the
 /// language it matched in: an exact name or short form, then names in `language`, then names
-/// in the other languages, each in Bible order. For the suggestions under Scripture Lookup:
+/// in the other languages (Spanish only when it is `language`), each in Bible order. For the suggestions under Scripture Lookup:
 /// "jo" gives John, Joshua, Job, Joel, Jonah; "Ів" gives Від Івана.
 pub fn suggest_books(typed: &str, language: &str, limit: usize) -> Vec<(usize, &'static str)> {
     let typed = plain(typed);
@@ -783,7 +783,8 @@ pub fn suggest_books(typed: &str, language: &str, limit: usize) -> Vec<(usize, &
             }
         }
     }
-    for language in &order {
+    // Spanish names' starts only with Spanish preferred, as `find_book_typed` reads them.
+    for language in order.iter().filter(|other| **other != "es" || language == "es") {
         for (at, book) in BOOKS.iter().enumerate() {
             let (name, _, joins) = names(book, language);
             if name_starts(name, joins, &typed) {
@@ -821,10 +822,11 @@ const PREFERRED_ONLY: [(&str, &str, &str); 1] = [("es", "he", "HEB")];
 /// `uk`, `de`, `es`, in that order). More than one when a name or short form is the same in two:
 /// "Пс", "Лев" and "1 Кор" are Russian and Ukrainian alike, "Joh" English and German, "Dan"
 /// English, German and Spanish. An exact name or short form decides the languages when there is
-/// one; otherwise every language whose name starts with what was typed. German and Spanish
-/// starts are tried first only when that language is preferred, and otherwise after the other
-/// three (German before Spanish), so a start typed in English finds what it always found ("He"
-/// is still Hebrews, not Hesekiel or Hechos).
+/// one; otherwise every language whose name starts with what was typed. German starts are tried
+/// first only when German is preferred, and otherwise after the other three, so a start typed in
+/// English finds what it always found ("He" is still Hebrews, not Hesekiel). Spanish starts are
+/// tried only when Spanish is preferred: elsewhere words searched for ("can", the start of
+/// Cantares) would read as a book.
 pub fn find_book_typed(typed: &str, language: &str) -> Option<(usize, Vec<&'static str>)> {
     let typed = plain(typed);
     if typed.is_empty() {
@@ -874,8 +876,7 @@ pub fn find_book_typed(typed: &str, language: &str) -> Option<(usize, Vec<&'stat
         .then(|| starts_only_in(language))
         .flatten()
         .or_else(|| BOOKS.iter().position(|book| ["en", "ru", "uk"].iter().any(|language| starts_in(book, language))))
-        .or_else(|| starts_only_in("de"))
-        .or_else(|| starts_only_in("es"))?;
+        .or_else(|| starts_only_in("de"))?;
     Some((found, LANGUAGES.into_iter().filter(|language| starts_in(&BOOKS[found], language)).collect()))
 }
 
@@ -1323,6 +1324,30 @@ mod tests {
             }
         }
         assert!(changed.is_empty(), "{changed:#?}");
+    }
+
+    #[test]
+    fn spanish_names_starts_are_books_only_with_spanish_preferred() {
+        let code = |typed: &str, language: &str| find_book_in(typed, language).map(|book| BOOKS[book].code);
+        for language in ["", "en", "ru", "uk", "de"] {
+            assert_eq!(code("Can", language), None, "{language:?}");
+            assert!(suggest_books("Can", language, 3).is_empty(), "{language:?}");
+        }
+        assert_eq!(code("Can", "es"), Some("SOL"));
+        assert_eq!(suggest_books("Can", "es", 1)[0].1, "Cantares");
+        // Spanish names and short forms are read whatever is preferred.
+        assert_eq!(code("Cantares", "en"), Some("SOL"));
+        assert_eq!(code("Sal", "ru"), Some("PSA"));
+        // The forms left out for English typing still find their books with Spanish preferred.
+        for (typed, book) in
+            [("1S", "1SA"), ("2S", "2SA"), ("Ne", "NEH"), ("Ec", "ECC"), ("Gá", "GAL"), ("1P", "1PE"), ("2P", "2PE")]
+        {
+            assert_eq!(
+                find_book_typed(typed, "es").map(|(at, said_in)| (BOOKS[at].code, said_in.contains(&"es"))),
+                Some((book, true)),
+                "{typed}"
+            );
+        }
     }
 
     #[test]

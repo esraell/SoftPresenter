@@ -1400,7 +1400,9 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   language of the first translation first ("1 Цар" is 1 Samuel to a Russian Bible, 1 Kings to a
   Ukrainian one), a Ukrainian Bible shows its books' Ukrainian names, and a German Bible its
   books' German names with a comma between chapter and verse (`Johannes 3,16`), a Spanish Bible
-  its books' Spanish names (`Juan 3:16`). With nothing typed to go by, the page reads in the
+  its books' Spanish names (`Juan 3:16`). A Spanish name typed only in part (`Ecles 3`) is read
+  when the first translation is Spanish, so words searched for (`can`) aren't taken for a book
+  otherwise. With nothing typed to go by, the page reads in the
   language last typed, else SoftPresenter's own when it is set to German or Spanish, else the
   computer's. The Spanish and German names haven't been checked by native speakers yet.
 - **The passage is what was asked for**, however it was looked up (the reference field, the

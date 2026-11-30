@@ -9,7 +9,7 @@ Clearer words in the other languages, each screen showing only the boxes its the
 
 ### New
 
-- **Spanish Bible references.** The Bible page now reads references typed in Spanish, with the books' names and short forms as the Reina-Valera writes them ("Juan 3:16", "1 Corintios 13", "Sal 23", "Hch 2:1"), an accent typed or not ("Genesis" finds Génesis), and with a Spanish Bible in use names the books and passages in Spanish. `sp bible language es` and the Аа menu read the page in Spanish. A Spanish speaker hasn't checked the names yet; please tell us of any that read wrong.
+- **Spanish Bible references.** The Bible page now reads references typed in Spanish, with the books' names and short forms as the Reina-Valera writes them ("Juan 3:16", "1 Corintios 13", "Sal 23", "Hch 2:1"), an accent typed or not ("Genesis" finds Génesis), and with a Spanish Bible in use names the books and passages in Spanish. A Spanish name typed only in part ("Ecles 3") reads when the first Bible is Spanish, so words you search for, such as "can", aren't taken for a book. `sp bible language es` and the Аа menu read the page in Spanish. A Spanish speaker hasn't checked the names yet; please tell us of any that read wrong.
 
 ### Better
 
