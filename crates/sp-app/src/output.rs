@@ -355,6 +355,69 @@ struct NdiReadback {
     asked: Instant,
 }
 
+/// How long an NDI picture copied back from the GPU is waited for with nothing said of it,
+/// before it is given up: looked for in its buffer, and counted lost if it is not there. While
+/// one is waited for, no newer picture is drawn for NDI or DeckLink, so a copy never said to
+/// be done held both still until the app was started again.
+///
+/// One comes back in 9 ms on an M4 Pro Mac, and the slowest in a Sunday's 131 minutes took 27 ms.
+/// A computer drawing in software takes up to a second and a half over one drawing of the
+/// operator's window, and a copy handed to the GPU behind that waits for it: given up sooner,
+/// a slow computer's pictures would count as lost when they were only late. Two seconds is
+/// past that, and short enough that pictures standing still are moving again before anyone
+/// has gone looking for why. The one way an answer is known to go missing (see
+/// `readback_unanswered`) is found at once, and never waits this long.
+const READBACK_GIVEN_UP_AFTER: Duration = Duration::from_secs(2);
+
+/// How often at most the log says that a copy back from the GPU was no longer waited for.
+const UNANSWERED_SAID_EVERY: Duration = Duration::from_secs(1);
+
+/// Why an NDI picture's copy back from the GPU is no longer waited for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Unanswered {
+    /// Its answer was let go without being given, so none can come. The graphics library does
+    /// that (wgpu-core 30.0.2, `Device::configure_surface`): setting a window's surface up
+    /// waits for the GPU, which finishes the copies asked for and takes their answers to give;
+    /// if another thread handed the GPU work meanwhile the set-up fails ("Failed to wait for
+    /// GPU to come idle") and the answers it took are dropped, not given. The copy itself is
+    /// done, and in its buffer. A window resized while a video played over NDI met it.
+    Dropped,
+    /// Nothing was said of it within `READBACK_GIVEN_UP_AFTER`.
+    TooLong,
+}
+
+/// Whether to stop waiting for the answer to a copy back from the GPU that has said nothing
+/// yet, and why. `coming` is whether anything still holds the answer to give (looked at
+/// before the answer itself, so one given between the two looks is never taken for one that
+/// went unsaid); `waited` is how long ago the copy was asked for.
+fn readback_unanswered(coming: bool, waited: Duration) -> Option<Unanswered> {
+    if !coming {
+        Some(Unanswered::Dropped)
+    } else if waited >= READBACK_GIVEN_UP_AFTER {
+        Some(Unanswered::TooLong)
+    } else {
+        None
+    }
+}
+
+/// The log's line for a copy back from the GPU that was no longer waited for: why, how long
+/// after it was asked for, whether the picture was in its buffer after all (`there`), and how
+/// many more went the same way since the line was last written.
+fn unanswered_words(why: Unanswered, waited: Duration, there: bool, more: u32) -> String {
+    let ms = waited.as_millis();
+    let what = match why {
+        Unanswered::Dropped => format!("The answer to an NDI picture's copy back from the GPU was dropped, {ms} ms on"),
+        Unanswered::TooLong => format!("Nothing was said of an NDI picture's copy back from the GPU in {ms} ms"),
+    };
+    let then = if there {
+        "the picture was there, and was sent"
+    } else {
+        "the picture was not there: given up, and drawn again"
+    };
+    let again = if more > 0 { format!(" ({more} more since the last such line)") } else { String::new() };
+    format!("{what}; {then}{again}")
+}
+
 /// How soon the idle output thread looks at the GPU again while it still holds memory the
 /// painter gave back.
 const GPU_LOOK_AGAIN: Duration = Duration::from_millis(20);
@@ -821,6 +884,51 @@ impl PretendLost {
             self.left -= 1;
         }
         takes
+    }
+}
+
+/// Testing aid: SOFTPRESENTER_NDI_NEVER_BACK=N (or N:held) has nothing ever said of the next N
+/// NDI pictures copied back from the GPU for a source somebody is watching, though the copies
+/// are made. With a count alone the answer is taken and let go without being given, as the
+/// graphics library does when a surface's set-up loses its race (see `Unanswered::Dropped`);
+/// with `:held` it is kept, never given, for good, as nothing known does, to see the limit
+/// (`READBACK_GIVEN_UP_AFTER`). Pictures drawn while nobody is known to be watching do not
+/// use the count up.
+#[derive(Debug, PartialEq)]
+struct PretendNeverBack {
+    left: u32,
+    held: bool,
+}
+
+/// What becomes of the answer to one copy back from the GPU.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Answer {
+    Given,
+    /// Testing aid: SOFTPRESENTER_NDI_NEVER_BACK (see `PretendNeverBack`).
+    Dropped,
+    /// Testing aid: SOFTPRESENTER_NDI_NEVER_BACK (see `PretendNeverBack`).
+    Held,
+}
+
+impl PretendNeverBack {
+    /// What the switch asks for; `None` for anything but a count, or a count and `held`.
+    fn parse(asked: &str) -> Option<PretendNeverBack> {
+        let (count, held) = match asked.split_once(':') {
+            Some((count, how)) if how.trim() == "held" => (count, true),
+            Some(_) => return None,
+            None => (asked, false),
+        };
+        Some(PretendNeverBack { left: count.trim().parse().ok()?, held })
+    }
+
+    /// What becomes of the answer to the next copy for a source somebody is watching, which
+    /// uses one of the count up.
+    fn takes(&mut self) -> Answer {
+        if self.left == 0 {
+            return Answer::Given;
+        }
+        self.left -= 1;
+        if self.held { Answer::Held } else { Answer::Dropped }
     }
 }
 
@@ -1479,23 +1587,60 @@ pub(crate) fn configure(
     for attempt in 1..=TRIES {
         let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
         surface.configure(device, config);
-        let Some(error) = pollster::block_on(scope.pop()) else { return true };
+        let Some(error) = pollster::block_on(scope.pop()) else {
+            if attempt > 1 {
+                set_up_raced(attempt - 1, true, (config.width, config.height));
+            }
+            return true;
+        };
         let raced = error.to_string().contains("come idle");
         if raced && attempt < TRIES {
             std::thread::sleep(Duration::from_millis(2));
             continue;
         }
         if raced {
-            crate::applog::event(
-                "output",
-                "A window's surface met other work on the GPU as it was set up; trying again",
-            );
+            set_up_raced(attempt, false, (config.width, config.height));
         } else {
             set_up_problem(&error.to_string());
         }
         return false;
     }
     false
+}
+
+/// Says that tries at setting a window's surface up met other work on the GPU (see
+/// `configure`): how many, at what size, and whether a later try worked. Every try that meets
+/// it is a moment at which the graphics library drops the answers to the copies back from the
+/// GPU that finished meanwhile (see `Unanswered::Dropped`), so each is in the log, where a
+/// set-up that worked at its second try used to leave no trace. A window being dragged meets
+/// it many times a second: each kind (worked, or not) is written at most once a second, the
+/// next line saying how many tries there were since.
+fn set_up_raced(tries: u32, worked: bool, size: (u32, u32)) {
+    const EVERY: Duration = Duration::from_secs(1);
+    // What was said of the set-ups that worked and of those that did not, each with the tries
+    // not yet written.
+    static SAID: Mutex<[(crate::applog::Sparing, u32); 2]> =
+        Mutex::new([(crate::applog::Sparing::new(EVERY), 0), (crate::applog::Sparing::new(EVERY), 0)]);
+    let Ok(mut said) = SAID.lock() else { return };
+    let (said, unsaid) = &mut said[usize::from(worked)];
+    if said.told(Instant::now()).is_some() {
+        crate::applog::event("output", &set_up_raced_words(tries, worked, size, std::mem::take(unsaid)));
+    } else {
+        *unsaid = unsaid.saturating_add(tries);
+    }
+}
+
+/// The log's line for `set_up_raced`: `earlier` is how many more tries met other work since
+/// the line was last written.
+fn set_up_raced_words(tries: u32, worked: bool, size: (u32, u32), earlier: u32) -> String {
+    let times = if tries == 1 { "1 try".to_owned() } else { format!("{tries} tries") };
+    let then = if worked { "the next try worked" } else { "trying again" };
+    let more =
+        if earlier > 0 { format!(" ({earlier} more such tries since the last such line)") } else { String::new() };
+    format!(
+        "A window's surface ({}x{}) met other work on the GPU as it was set up, {times} over; {then}{more}",
+        size.0, size.1
+    )
 }
 
 /// Says that a window's surface could not be set up, and why. A set-up that keeps failing the
@@ -1599,6 +1744,11 @@ struct Output {
     ndi_lost_trouble: crate::applog::Lasting,
     /// Testing aid: SOFTPRESENTER_NDI_LOSE (see `PretendLost`).
     pretend_lost: Option<PretendLost>,
+    /// Testing aid: SOFTPRESENTER_NDI_NEVER_BACK (see `PretendNeverBack`).
+    pretend_never_back: Option<PretendNeverBack>,
+    /// What the log was told of the copies back from the GPU no longer waited for: those whose
+    /// picture was not there, and those whose picture was (see `ndi_unanswered`).
+    ndi_unanswered_said: [crate::applog::Sparing; 2],
     ndi_status: NdiStatuses,
     /// The screens played out of DeckLink cards, which are given the NDI pictures as if always
     /// watched (see `output/decklink.rs`), and what each is doing, for the window.
@@ -1777,6 +1927,11 @@ fn run(
         ndi_lost_trouble: crate::applog::Lasting::default(),
         // Testing aid: SOFTPRESENTER_NDI_LOSE (see `PretendLost`).
         pretend_lost: crate::testing_aids::var("SOFTPRESENTER_NDI_LOSE").as_deref().and_then(PretendLost::parse),
+        // Testing aid: SOFTPRESENTER_NDI_NEVER_BACK (see `PretendNeverBack`).
+        pretend_never_back: crate::testing_aids::var("SOFTPRESENTER_NDI_NEVER_BACK")
+            .as_deref()
+            .and_then(PretendNeverBack::parse),
+        ndi_unanswered_said: [UNANSWERED_SAID_EVERY; 2].map(crate::applog::Sparing::new),
         ndi_status,
         decklink: Vec::new(),
         decklink_status,
@@ -3156,10 +3311,25 @@ impl Output {
             self.queue.submit([encoder.finish()]);
             let done: Arc<Mutex<Option<bool>>> = Arc::default();
             let flag = done.clone();
-            buffer.slice(..).map_async(wgpu::MapMode::Read, move |result| {
-                if let Ok(mut flag) = flag.lock() {
-                    *flag = Some(result.is_ok());
+            // Testing aid: SOFTPRESENTER_NDI_NEVER_BACK (see `PretendNeverBack`).
+            let watched = |id: &Uuid| self.ndi.iter().any(|(have, ndi)| have == id && ndi.receivers() > Some(0));
+            let answer = match self.pretend_never_back.as_mut() {
+                Some(never) if group.fills.iter().chain(&group.keys).any(watched) => never.takes(),
+                _ => Answer::Given,
+            };
+            if answer != Answer::Given {
+                crate::applog::event("output", "Testing aid: nothing will be said of this NDI picture's copy back");
+            }
+            // The answer holds `flag` until it is given, or let go: nothing else does, which is
+            // how an answer dropped without being given is told (see `readback_unanswered`).
+            buffer.slice(..).map_async(wgpu::MapMode::Read, move |result| match answer {
+                Answer::Given => {
+                    if let Ok(mut flag) = flag.lock() {
+                        *flag = Some(result.is_ok());
+                    }
                 }
+                Answer::Dropped => {}
+                Answer::Held => std::mem::forget(flag),
             });
             let asked = self.held.since(Part::Readback, For::Ndi(group.of), reading_back);
             let ids = group.fills.into_iter().chain(group.keys.iter().copied()).collect();
@@ -3239,6 +3409,33 @@ impl Output {
         }
     }
 
+    /// An NDI picture's copy back from the GPU is no longer waited for (see
+    /// `readback_unanswered`). True when the picture is in its buffer all the same, to be
+    /// handed over as one that came back; false when it is not, and counts as lost, its buffer
+    /// not used again. Said in the log with how long it had been waited for, at most once a
+    /// second for each of the two, the next line saying how many more there were.
+    fn ndi_unanswered(&mut self, readback: &NdiReadback, why: Unanswered) -> bool {
+        let waited = readback.asked.elapsed();
+        // The buffer itself says whether the copy is in it, whatever became of the answer.
+        let there = readback.buffer.slice(..).get_mapped_range().is_ok();
+        // One still asked for is asked for no longer. (One whose answer was dropped is not
+        // being asked for: there is nothing to take back, and the graphics library would call
+        // taking it back an error.)
+        if !there && why == Unanswered::TooLong {
+            readback.buffer.unmap();
+        }
+        if let Some(more) = self.ndi_unanswered_said[usize::from(there)].told(Instant::now()) {
+            let words = unanswered_words(why, waited, there, more);
+            // Nobody saw anything of an answer dropped whose picture was sent at once.
+            if there && why == Unanswered::Dropped {
+                crate::applog::event("output", &words);
+            } else {
+                crate::applog::problem("output", &words);
+            }
+        }
+        there
+    }
+
     /// Tells the NDI sources among `ids` that somebody is watching (or whose count isn't known)
     /// what became of a picture meant for them, for their per-minute line. Never waits.
     fn ndi_note(&self, ids: &[Uuid], what: sp_ndi::Before) {
@@ -3285,8 +3482,17 @@ impl Output {
         let mut lost: Vec<Uuid> = Vec::new();
         for readback in std::mem::take(&mut self.ndi_pending) {
             let locking = Instant::now();
+            // Whether its answer can still come, looked at before the answer itself.
+            let coming = Arc::strong_count(&readback.done) > 1;
             let mut done = readback.done.lock().ok().and_then(|done| *done);
             self.held.since(Part::Locks, For::Nothing, locking);
+            // One nothing will be said of, or nothing was said of for too long, is not waited
+            // for without end: it is looked for in its buffer, and lost if it is not there.
+            if done.is_none()
+                && let Some(why) = readback_unanswered(coming, readback.asked.elapsed())
+            {
+                done = Some(self.ndi_unanswered(&readback, why));
+            }
             // Testing aid: SOFTPRESENTER_NDI_LOSE (see `PretendLost`).
             let watched = |id: &Uuid| self.ndi.iter().any(|(have, ndi)| have == id && ndi.receivers() > Some(0));
             if done == Some(true)
@@ -5722,6 +5928,106 @@ mod tests {
         // Only the first picture of each drawing, twice: the second always comes back.
         let mut first = PretendLost::parse("2@1").unwrap();
         assert_eq!([0, 1, 0, 1, 0, 1].map(|place| first.takes(place)), [true, false, true, false, false, false]);
+    }
+
+    /// As it was, a copy nothing was ever said of was waited for until the app was started
+    /// again, and no newer picture was drawn for NDI or DeckLink meanwhile.
+    #[test]
+    fn a_copy_back_nothing_is_said_of_is_not_waited_for_without_end() {
+        // Asked for a moment ago, its answer still to come: waited for, as long as a slow
+        // computer may take over it.
+        assert_eq!(readback_unanswered(true, Duration::from_millis(15)), None);
+        assert_eq!(readback_unanswered(true, Duration::from_millis(1500)), None);
+        // Its answer let go without being given: none can come, however lately it was asked for.
+        assert_eq!(readback_unanswered(false, Duration::ZERO), Some(Unanswered::Dropped));
+        assert_eq!(readback_unanswered(false, Duration::from_secs(9)), Some(Unanswered::Dropped));
+        // Nothing said for too long, though something still holds the answer.
+        assert_eq!(readback_unanswered(true, READBACK_GIVEN_UP_AFTER), Some(Unanswered::TooLong));
+        assert_eq!(readback_unanswered(true, Duration::from_secs(60)), Some(Unanswered::TooLong));
+        // Given up before the pictures would be drawn again anyway after a loss.
+        assert!(READBACK_GIVEN_UP_AFTER < GIVEN_UP_AGAIN_AFTER);
+    }
+
+    /// How `finish_ndi` tells an answer that was dropped from one still to come: the answer
+    /// alone holds the other end of the flag it sets.
+    #[test]
+    fn an_answer_let_go_without_being_given_leaves_nothing_holding_its_flag() {
+        let answer_for = |done: &Arc<Mutex<Option<bool>>>| -> Box<dyn FnOnce(bool)> {
+            let flag = done.clone();
+            Box::new(move |worked| {
+                if let Ok(mut flag) = flag.lock() {
+                    *flag = Some(worked);
+                }
+            })
+        };
+        let look = |done: &Arc<Mutex<Option<bool>>>| {
+            let coming = Arc::strong_count(done) > 1;
+            (coming, done.lock().ok().and_then(|done| *done))
+        };
+        // Still to come.
+        let done: Arc<Mutex<Option<bool>>> = Arc::default();
+        let answer = answer_for(&done);
+        assert_eq!(look(&done), (true, None));
+        // Given: said, and the flag is the read-back's alone.
+        answer(true);
+        assert_eq!(look(&done), (false, Some(true)));
+        // Dropped: nothing said, and nothing left to say it.
+        let done: Arc<Mutex<Option<bool>>> = Arc::default();
+        drop(answer_for(&done));
+        assert_eq!(look(&done), (false, None));
+        assert_eq!(readback_unanswered(false, Duration::from_millis(9)), Some(Unanswered::Dropped));
+    }
+
+    #[test]
+    fn the_log_says_how_long_a_copy_back_was_waited_for_and_what_became_of_it() {
+        let ms = Duration::from_millis;
+        assert_eq!(
+            unanswered_words(Unanswered::Dropped, ms(12), true, 0),
+            "The answer to an NDI picture's copy back from the GPU was dropped, 12 ms on; the picture was there, \
+             and was sent"
+        );
+        assert_eq!(
+            unanswered_words(Unanswered::TooLong, ms(2003), true, 0),
+            "Nothing was said of an NDI picture's copy back from the GPU in 2003 ms; the picture was there, and \
+             was sent"
+        );
+        assert_eq!(
+            unanswered_words(Unanswered::TooLong, ms(2003), false, 4),
+            "Nothing was said of an NDI picture's copy back from the GPU in 2003 ms; the picture was not there: \
+             given up, and drawn again (4 more since the last such line)"
+        );
+    }
+
+    /// A set-up that met other work on the GPU and worked at its next try left no trace in
+    /// the log, and each such try is when the graphics library drops answers.
+    #[test]
+    fn the_log_says_each_set_up_of_a_surface_that_met_other_work_on_the_gpu() {
+        assert_eq!(
+            set_up_raced_words(1, true, (2560, 1440), 0),
+            "A window's surface (2560x1440) met other work on the GPU as it was set up, 1 try over; the next try \
+             worked"
+        );
+        assert_eq!(
+            set_up_raced_words(4, false, (1920, 1080), 0),
+            "A window's surface (1920x1080) met other work on the GPU as it was set up, 4 tries over; trying again"
+        );
+        assert!(
+            set_up_raced_words(2, true, (800, 600), 57)
+                .ends_with(", 2 tries over; the next try worked (57 more such tries since the last such line)")
+        );
+    }
+
+    #[test]
+    fn the_switch_for_ndi_pictures_never_said_to_be_back_takes_a_count_and_held() {
+        assert_eq!(PretendNeverBack::parse("1"), Some(PretendNeverBack { left: 1, held: false }));
+        assert_eq!(PretendNeverBack::parse(" 2 : held "), Some(PretendNeverBack { left: 2, held: true }));
+        for bad in ["", "x", "-1", "1:", "1:kept", ":held", "held", "1:held:held"] {
+            assert_eq!(PretendNeverBack::parse(bad), None, "{bad:?}");
+        }
+        let mut dropped = PretendNeverBack::parse("2").unwrap();
+        assert_eq!([(); 3].map(|()| dropped.takes()), [Answer::Dropped, Answer::Dropped, Answer::Given]);
+        let mut held = PretendNeverBack::parse("1:held").unwrap();
+        assert_eq!([(); 2].map(|()| held.takes()), [Answer::Held, Answer::Given]);
     }
 
     #[test]

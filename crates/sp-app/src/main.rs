@@ -2083,6 +2083,32 @@ const KEEP_HIDDEN: bool = cfg!(target_os = "macos");
 const DISPLAYS_LOOK_EVERY: Duration =
     if cfg!(target_os = "macos") { Duration::from_secs(5) } else { Duration::from_secs(1) };
 
+/// Testing aid: what SOFTPRESENTER_RESIZE_AID asks for (see `App::resize_testing_aid`): the two
+/// widths in points, and, when the app is to stay running after, how many times to go there and
+/// back and how long after the start to begin.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct ResizeAid {
+    from: f64,
+    to: f64,
+    stays: Option<(u32, Duration)>,
+}
+
+/// Reads `<from>x<to>` or `<from>x<to>x<rounds>@<seconds>`; `None` for anything else.
+fn resize_aid_wanted(asked: &str) -> Option<ResizeAid> {
+    let (sizes, after) = match asked.split_once('@') {
+        Some((sizes, after)) => (sizes, Some(Duration::try_from_secs_f64(after.trim().parse().ok()?).ok()?)),
+        None => (asked, None),
+    };
+    let parts: Vec<&str> = sizes.split('x').map(str::trim).collect();
+    let (from, to) = (parts.first()?.parse::<f64>().ok()?, parts.get(1)?.parse::<f64>().ok()?);
+    let stays = match (parts.get(2), after, parts.len()) {
+        (None, None, 2) => None,
+        (Some(rounds), Some(after), 3) => Some((rounds.parse::<u32>().ok().filter(|rounds| *rounds > 0)?, after)),
+        _ => return None,
+    };
+    Some(ResizeAid { from, to, stays })
+}
+
 /// A display's place and size as a rectangle.
 fn monitor_rect(monitor: &winit::monitor::MonitorHandle) -> displays::Rect {
     displays::Rect {
@@ -2589,6 +2615,8 @@ struct Running {
     ndi_checked: Option<Instant>,
     /// The displays as last asked of the system (see `sync_screens`).
     displays_seen: Option<DisplaysSeen>,
+    /// The times the system said the displays changed, as the log was told of them.
+    displays_said: applog::Sparing,
     /// The screens whose display is away, with the notice said for each (see `window_plan`).
     away: std::collections::BTreeMap<Uuid, String>,
     /// When the displays are next looked at though nothing has said they changed (a backstop to
@@ -3360,6 +3388,7 @@ impl App {
             picture_scale: 1.0,
             ndi_checked: None,
             displays_seen: None,
+            displays_said: applog::Sparing::new(displays::CHANGES_SAID_EVERY),
             away: std::collections::BTreeMap::new(),
             displays_look_at: Instant::now() + DISPLAYS_LOOK_EVERY,
             #[cfg(target_os = "macos")]
@@ -10461,11 +10490,7 @@ impl App {
             differs = true;
             // Said in the log: a display that goes or comes back, or changes size, can hold up the
             // screens' windows on it (see `output/held.rs`).
-            let listed: Vec<String> = displays
-                .iter()
-                .map(|display| format!("{} {}x{} at {},{}", display.name, display.w, display.h, display.x, display.y))
-                .collect();
-            applog::event("screens", &format!("Displays now: {}", listed.join("; ")));
+            applog::event("screens", &format!("Displays now: {}", displays::in_words(&displays)));
             running.home_state.displays = displays.clone();
         }
         // The window shows what was found (the screens' displays, the operator's): a look the
@@ -11103,28 +11128,33 @@ impl App {
     /// first, as a drag does, and says on stderr for each step the size asked for, the size the
     /// window has, the size its surface was drawn at in the last frame and how many frames were
     /// drawn at the new size before the next step. A drag is only followed live if each frame is.
+    /// Then it quits. With `x<rounds>@<seconds>` after the widths (`900x1400x5@4`) it begins
+    /// that many seconds after the start, goes there and back that many times with a rest of
+    /// a quarter of a second between two, says in the log (`[window] Testing aid:`) when it
+    /// has done, and leaves the app running: for a test that has the screens draw meanwhile.
     fn resize_testing_aid(&mut self) {
         struct Aid {
             step: u32,
             at: Instant,
             drawn: u32,
             matching: u32,
+            rounds_done: u32,
         }
         static AID: std::sync::Mutex<Option<Aid>> = std::sync::Mutex::new(None);
         let Some(asked) = testing_aids::var("SOFTPRESENTER_RESIZE_AID") else { return };
-        let Some((from, to)) =
-            asked.split_once('x').and_then(|(a, b)| Some((a.parse::<f64>().ok()?, b.parse::<f64>().ok()?)))
-        else {
-            return;
-        };
+        let Some(wanted) = resize_aid_wanted(&asked) else { return };
+        let (from, to) = (wanted.from, wanted.to);
         let Some(running) = self.running.as_mut() else { return };
         let frames = running.frames;
         let inner = running.home_window.inner_size();
         let config = running.home_set_up.size();
         let Ok(mut guard) = AID.lock() else { return };
         // Starts after the first few frames, once the window has settled.
-        let aid = guard.get_or_insert(Aid { step: 0, at: Instant::now(), drawn: 0, matching: 0 });
-        if frames < 10 {
+        let aid = guard.get_or_insert(Aid { step: 0, at: Instant::now(), drawn: 0, matching: 0, rounds_done: 0 });
+        if wanted.stays.is_some_and(|(rounds, _)| aid.rounds_done >= rounds) {
+            return;
+        }
+        if frames < 10 || wanted.stays.is_some_and(|(_, after)| applog::since_start() < after) {
             aid.at = Instant::now();
             running.next_repaint = aid.at.checked_add(Duration::from_millis(50));
             return;
@@ -11144,6 +11174,23 @@ impl App {
                 "resize step {}: window {}x{}, surface {}x{}, {} frames drawn, {} at the window's size",
                 aid.step, inner.width, inner.height, config.0, config.1, aid.drawn, aid.matching
             );
+        }
+        if aid.step == 40
+            && let Some((rounds, _)) = wanted.stays
+        {
+            aid.rounds_done += 1;
+            aid.step = 0;
+            if aid.rounds_done >= rounds {
+                let said = format!("Testing aid: the operator's window was resized {} times", rounds * 40);
+                applog::event("window", &said);
+                return;
+            }
+            // A rest between two rounds, as between two drags: a drag whose set-ups took too
+            // long is held back until the size has settled (see `draw_home`), and the next
+            // begins followed live again.
+            aid.at = Instant::now() + Duration::from_millis(250);
+            running.next_repaint = aid.at.checked_add(Duration::from_millis(50));
+            return;
         }
         if aid.step == 40 {
             eprintln!("resize aid done");
@@ -13873,6 +13920,15 @@ impl ApplicationHandler<AppEvent> for App {
                     running.displays_look_at = Instant::now() + DISPLAYS_LOOK_EVERY;
                 }
                 self.sync_screens(el);
+                // Said in the log every time, with each display's size and place as just looked
+                // at: the system also says so when the list of displays stays as it was (which
+                // "Displays now" then says nothing of), and moves, covers and resizes the
+                // windows as it does.
+                if let Some(running) = self.running.as_mut()
+                    && let Some(unsaid) = running.displays_said.told(Instant::now())
+                {
+                    applog::event("screens", &displays::changed_words(&running.home_state.displays, unsaid));
+                }
                 return;
             }
             AppEvent::DeckLink => {
@@ -15625,6 +15681,21 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn the_resize_aid_takes_two_widths_and_may_stay_running() {
+        let secs = Duration::from_secs_f64;
+        assert_eq!(resize_aid_wanted("900x1400"), Some(ResizeAid { from: 900.0, to: 1400.0, stays: None }));
+        assert_eq!(
+            resize_aid_wanted("900x1400x5@3"),
+            Some(ResizeAid { from: 900.0, to: 1400.0, stays: Some((5, secs(3.0))) })
+        );
+        assert_eq!(resize_aid_wanted(" 800 x 960.5 x 2 @ 0.5 ").and_then(|aid| aid.stays), Some((2, secs(0.5))));
+        for bad in ["", "900", "900x", "x900", "900x1400x5", "900x1400@3", "900x1400x0@3", "900x1400x5@-1", "1x2x3x4@5"]
+        {
+            assert_eq!(resize_aid_wanted(bad), None, "{bad:?}");
+        }
+    }
 
     /// A key pressed as on a US keyboard, with nothing held (`Pressed::from`).
     fn us(key: &Key) -> Pressed {

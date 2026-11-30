@@ -2264,7 +2264,8 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   the fade. A device that stops, is taken away or has its profile
   changed in Desktop Video Setup is opened again every two seconds until it plays; the operator
   is told when one stops, the Screens window and `sp screens` say what each is doing, and the
-  log has a line each minute for each output: frames played, late and dropped. A quiet run (a
+  log has a line each minute for each output: frames played, late and dropped, and the new
+  pictures it was given. A quiet run (a
   test) never opens a card. Windows has no DeckLink outputs yet.
 - **Keying with a DeckLink card.** Where the card can key (a DeckLink Duo 2 can once Desktop
   Video Setup pairs its connectors: one sub-device, full duplex), keying is one choice, the
@@ -2385,7 +2386,8 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   as for each DeckLink output: the pictures sent (and how many a second, against the rate it
   says it sends), sent again, late, skipped, the longest gap between them while a video plays, not
   drawn, lost on the way back from the GPU (and how long they took to come back), the
-  receivers, and the longest send; or that nobody watched. When a picture comes more than two
+  receivers, and the longest send; or that nobody watched. A minute with no new picture sent
+  though some were wanted says that first. When a picture comes more than two
   pictures late while a video plays or a fade runs, which somebody watching could see as a
   stutter (the rest on a slide between two fades is not one, however soon the next fade
   comes), one line

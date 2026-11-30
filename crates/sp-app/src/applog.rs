@@ -229,6 +229,33 @@ impl Lasting {
     }
 }
 
+/// Something that may happen many times a second (a window dragged, the system saying the
+/// displays changed), said in the log each time it happens but never more often than once in
+/// `every`: a time that comes sooner after a line is counted, and the next line says how many.
+#[derive(Debug)]
+pub struct Sparing {
+    every: std::time::Duration,
+    last: Option<Instant>,
+    unsaid: u32,
+}
+
+impl Sparing {
+    pub const fn new(every: std::time::Duration) -> Sparing {
+        Sparing { every, last: None, unsaid: 0 }
+    }
+
+    /// Notes that it happened. When a line is to be written now, how many times it happened
+    /// unwritten since the last line.
+    pub fn told(&mut self, now: Instant) -> Option<u32> {
+        if self.last.is_some_and(|last| now.saturating_duration_since(last) < self.every) {
+            self.unsaid = self.unsaid.saturating_add(1);
+            return None;
+        }
+        self.last = Some(now);
+        Some(std::mem::take(&mut self.unsaid))
+    }
+}
+
 /// How much memory the app holds, in megabytes, for the log, as the system reports it
 /// ("480 MB resident"; on Windows "480 MB private"), or `None` when it can't be asked.
 pub fn memory_line() -> Option<String> {

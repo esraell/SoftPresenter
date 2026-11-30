@@ -3004,6 +3004,179 @@ fn a_window_uncovered_during_a_fade_never_cuts_the_fade_short() {
     }
 }
 
+/// An NDI picture is copied back from the GPU, and the graphics library says when the copy is
+/// done. It can lose that answer: setting a window's surface up (the operator's window being
+/// resized) takes the answers of the copies that finished meanwhile, and drops them if another
+/// thread handed the GPU work at that moment. The picture was then waited for until the app
+/// was started again, and no newer one was drawn meanwhile: NDI and the DeckLink outputs sent
+/// one picture for good, their log lines reading "0 pictures sent". Here the answer to one
+/// copy is dropped, as the library drops it, and then, in a second start, held for good: the
+/// picture is found in its buffer (at once, and after two seconds), the log says so, and the
+/// pictures after it go out.
+#[test]
+fn ndi_goes_on_when_a_read_back_never_comes_back() {
+    let name = "ndi_goes_on_when_a_read_back_never_comes_back";
+    let Some(run) = Run::new(name) else { return };
+    let words = song_text(&[
+        ("Verse 1", "Morning light on the hill"),
+        ("Verse 2", "We walk the quiet road"),
+        ("Verse 3", "Evening comes with gentle rain"),
+    ]);
+    let file = run.file("Hill Road.txt");
+    std::fs::write(&file, words).expect("the song's file");
+    const NEVER: &str = "Testing aid: nothing will be said of this NDI picture's copy back";
+    let cases = [
+        ("1", "copy back from the GPU was dropped, ", "; the picture was there, and was sent"),
+        ("1:held", "Nothing was said of an NDI picture's copy back from the GPU in 2", " ms; the picture was there"),
+    ];
+    for (start, (asked, given_up, then)) in cases.into_iter().enumerate() {
+        // A screen sent to a stand-in for NDI that somebody always watches, which says how its
+        // pictures went out every two seconds.
+        let copy = run.start(&[
+            ("SOFTPRESENTER_NDI", "Never back"),
+            ("SOFTPRESENTER_PRETEND_NDI", "2"),
+            ("SOFTPRESENTER_NDI_NEVER_BACK", asked),
+        ]);
+        if start == 0 {
+            copy.ok(&["song", "import", &file.to_string_lossy()]);
+        }
+        // (This start's part of the log: a copy started again in the same folder writes on.)
+        let this_start = || run.log().rsplit("[start] SoftPresenter").next().unwrap_or_default().to_owned();
+        copy.ok(&["go", "Hill Road"]);
+        copy.wait_for("the NDI screen to be watched", Duration::from_secs(20), |_| {
+            copy.ok(&["screens"]).data.to_string().contains("to 1 receiver")
+        });
+        // New pictures, until nothing is said of the copy of one, and that copy is given up.
+        let said = |what: &str| this_start().contains(what);
+        let began = Instant::now();
+        let mut steps = ["next", "previous"].into_iter().cycle();
+        while !(said(NEVER) && said(given_up)) && began.elapsed() < Duration::from_secs(30) {
+            copy.ok(&[steps.next().unwrap_or("next")]);
+            std::thread::sleep(Duration::from_millis(250));
+        }
+        assert!(said(NEVER), "{asked}: the switch was not taken{}", run.context());
+        let log = this_start();
+        let line = log.lines().find(|line| line.contains(given_up)).unwrap_or_default();
+        assert!(
+            line.contains(then),
+            "{asked}: the log does not say the copy was given up and its picture sent: {line:?}{}",
+            run.context()
+        );
+        // The source's line for the time up to now is let pass, then new pictures are asked
+        // for: they go out. (As it was, every line from here on said "0 pictures sent".)
+        std::thread::sleep(Duration::from_millis(2500));
+        let from = this_start().len();
+        let sent_since = || -> u32 {
+            let log = this_start();
+            ndi_lines(log.get(from..).unwrap_or_default(), "Never back").iter().map(|(sent, ..)| sent).sum()
+        };
+        let began = Instant::now();
+        while sent_since() < 3 && began.elapsed() < Duration::from_secs(30) {
+            copy.ok(&[steps.next().unwrap_or("next")]);
+            std::thread::sleep(Duration::from_millis(250));
+        }
+        let sent = sent_since();
+        say(&format!("NDI after a copy back never said to be done ({asked}): {sent} new pictures sent; {line}"));
+        assert!(sent >= 3, "{asked}: only {sent} new pictures went out after the copy given up{}", run.context());
+        let quitted = copy.quit();
+        quitted.assert_clean(&run);
+        let log = quitted.log.rsplit("[start] SoftPresenter").next().unwrap_or_default();
+        assert!(!log.contains("could not be read back"), "{asked}: a picture was lost{}", run.context());
+        // (Held, the copy is waited for two seconds, and the source says it stood still then.)
+        if asked == "1" {
+            assert!(!log.contains("no new picture went out"), "{asked}: the source stood still{}", run.context());
+        }
+    }
+}
+
+/// The same, met for real: the operator's window is resized time after time, as a drag does,
+/// while fades send thirty pictures a second to three watched NDI screens. Each resize sets the
+/// window's surface up, on the thread of the operator's window, with the screens' thread
+/// handing the GPU work meanwhile, which is when the graphics library drops the answers to
+/// copies back. The resizing goes on until it has dropped one (a minute at most: on an M4 Pro
+/// Mac it drops one in some hundreds of resizes; a computer that never meets it says so, and
+/// passes). The log says each, and the pictures asked for after it go out. As it was, the
+/// first answer dropped stopped every NDI screen and DeckLink output for good.
+#[test]
+fn resizing_the_operators_window_never_stops_ndi() {
+    let name = "resizing_the_operators_window_never_stops_ndi";
+    let Some(run) = Run::new(name) else { return };
+    let words = song_text(&[
+        ("Verse 1", "Morning light on the hill"),
+        ("Verse 2", "We walk the quiet road"),
+        ("Verse 3", "Evening comes with gentle rain"),
+    ]);
+    let file = run.file("Hill Road.txt");
+    std::fs::write(&file, words).expect("the song's file");
+    const DROPPED: &str = "copy back from the GPU was dropped";
+    // Forty resizes there and back, fifty times over, from three seconds after the start.
+    let copy = run.start(&[
+        ("SOFTPRESENTER_NDI", "Resized"),
+        ("SOFTPRESENTER_PRETEND_NDI", "2"),
+        ("SOFTPRESENTER_RESIZE_AID", "900x1400x50@3"),
+    ]);
+    // A computer that draws in software takes a second over a drawing: its window's set-ups
+    // are held back from the first, and a minute of them would show nothing.
+    let gpu = run.log().lines().find(|line| line.contains("[gpu]")).unwrap_or_default().to_owned();
+    if gpu.contains("software graphics") || gpu.contains(", Cpu,") {
+        say_skipped(name, "this computer draws in software, too slowly to meet the fault in a minute");
+        copy.quit().assert_clean(&run);
+        return;
+    }
+    copy.ok(&["song", "import", &file.to_string_lossy()]);
+    copy.ok(&["settings", "set", "transition=dissolve:2"]);
+    // Two stage screens over NDI besides, each with a picture of its own: three copies back
+    // for every drawing, as a church with a stage screen and a stream has.
+    copy.ok(&["screen", "add", "stage", "Band", "on", "ndi", "Resized band"]);
+    copy.ok(&["screen", "add", "stage", "Choir", "on", "ndi", "Resized choir"]);
+    copy.ok(&["go", "Hill Road"]);
+    // Fades one after another, each begun before the last has ended, while the window is
+    // resized, until an answer has been dropped.
+    let mut steps = ["next", "previous"].into_iter().cycle();
+    let began = Instant::now();
+    while !run.log().contains(DROPPED) && began.elapsed() < Duration::from_secs(60) {
+        copy.ok(&[steps.next().unwrap_or("next")]);
+        std::thread::sleep(Duration::from_millis(300));
+    }
+    let met_after = began.elapsed();
+    // The source's line for the time up to now is let pass, then new pictures are asked for,
+    // the window still being resized.
+    std::thread::sleep(Duration::from_millis(2500));
+    let from = run.log().len();
+    let sent_since = || -> u32 {
+        let log = run.log();
+        ndi_lines(log.get(from..).unwrap_or_default(), "Resized").iter().map(|(sent, ..)| sent).sum()
+    };
+    let began = Instant::now();
+    while sent_since() < 3 && began.elapsed() < Duration::from_secs(30) {
+        copy.ok(&[steps.next().unwrap_or("next")]);
+        std::thread::sleep(Duration::from_millis(300));
+    }
+    let sent = sent_since();
+    let quitted = copy.quit();
+    let log = &quitted.log;
+    let raced = log.matches("met other work on the GPU as it was set up").count();
+    let dropped: Vec<&str> = log.lines().filter(|line| line.contains(DROPPED)).collect();
+    let too_long = log.matches("Nothing was said of an NDI picture's copy back").count();
+    let met = match dropped.first() {
+        Some(first) => format!("the first answer was dropped after {met_after:.0?} ({first})"),
+        None => format!("no answer was dropped in {met_after:.0?}: the fault was not met on this computer"),
+    };
+    say(&format!(
+        "NDI while the operator's window was resized: {raced} lines of set-ups that met other work, {} of answers \
+         dropped, {too_long} of copies nothing was said of; {sent} new pictures sent after; {met}",
+        dropped.len()
+    ));
+    assert!(quitted.stderr.contains("resize step 40: "), "the window was not resized{}", run.context());
+    assert!(sent >= 3, "only {sent} new pictures went out after an answer was dropped{}", run.context());
+    assert!(!log.contains("no new picture went out"), "an NDI screen stood still{}", run.context());
+    assert_eq!(too_long, 0, "a copy back was waited for to the limit{}", run.context());
+    for line in &dropped {
+        assert!(line.contains("the picture was there, and was sent"), "a picture was lost: {line}{}", run.context());
+    }
+    quitted.assert_clean(&run);
+}
+
 #[test]
 fn quitting_while_an_ndi_screen_is_watched_stops_its_source_first_every_time() {
     let Some(run) = Run::new("quitting_while_an_ndi_screen_is_watched_stops_its_source_first_every_time") else {

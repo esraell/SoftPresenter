@@ -270,11 +270,75 @@ pub fn place_home_window(wanted: (u32, u32), saved: Option<(i32, i32)>, first: R
     }
 }
 
+/// The displays for the log: each one's name, size and place in pixels, and which is the main
+/// one.
+pub fn in_words(displays: &[DisplayInfo]) -> String {
+    let listed: Vec<String> = displays
+        .iter()
+        .map(|display| {
+            let main = if display.main { ", main" } else { "" };
+            format!("{} {}x{} at {},{}{main}", display.name, display.w, display.h, display.x, display.y)
+        })
+        .collect();
+    if listed.is_empty() { "none".to_owned() } else { listed.join("; ") }
+}
+
+/// How often at most the log says that the system said the displays changed. Each time is
+/// written with the displays as they are then, for the system also says so when no display
+/// came or went (one that slept and woke, a resolution, an arrangement), and the screens' and
+/// the operator's windows are moved, covered and resized by it. It may say so several times
+/// for one change.
+pub const CHANGES_SAID_EVERY: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// The log's line for the system saying the displays changed, `unsaid` times more since the
+/// line before.
+pub fn changed_words(displays: &[DisplayInfo], unsaid: u32) -> String {
+    let more = if unsaid > 0 { format!(" ({unsaid} more times since the last such line)") } else { String::new() };
+    format!("The system says the displays changed{more}. Now: {}", in_words(displays))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     const WORK_1080: Rect = Rect { x: 0, y: 0, w: 1920, h: 1040 };
+
+    /// The system said the displays changed six times in a Sunday's service with the list of
+    /// displays the same after each, so nothing was written and nobody could tell what it had
+    /// changed. Each is in the log now, with every display's size and place.
+    #[test]
+    fn the_log_says_each_time_the_displays_changed_with_every_displays_frame() {
+        let display = |name: &str, main: bool, x: i32, w: u32, h: u32| DisplayInfo {
+            name: name.to_owned(),
+            main,
+            x,
+            w,
+            h,
+            ..DisplayInfo::default()
+        };
+        let displays = [display("Desk", true, 0, 2560, 1440), display("Hall", false, 2560, 1920, 1080)];
+        assert_eq!(in_words(&displays), "Desk 2560x1440 at 0,0, main; Hall 1920x1080 at 2560,0");
+        assert_eq!(in_words(&[]), "none");
+        assert_eq!(
+            changed_words(&displays, 0),
+            "The system says the displays changed. Now: Desk 2560x1440 at 0,0, main; Hall 1920x1080 at 2560,0"
+        );
+        assert!(changed_words(&displays[..1], 2).starts_with(
+            "The system says the displays changed (2 more times since the last such line). Now: Desk 2560x1440"
+        ));
+        // The first is written, those within a second of a line are counted, and the next line
+        // says how many.
+        let start = std::time::Instant::now();
+        let at = |ms: u64| start + std::time::Duration::from_millis(ms);
+        let mut said = crate::applog::Sparing::new(CHANGES_SAID_EVERY);
+        assert_eq!(said.told(at(0)), Some(0));
+        assert_eq!(said.told(at(40)), None);
+        assert_eq!(said.told(at(900)), None);
+        assert_eq!(said.told(at(1000)), Some(2));
+        assert_eq!(said.told(at(1999)), None);
+        assert_eq!(said.told(at(60_000)), Some(1));
+        assert_eq!(said.told(at(120_000)), Some(0));
+    }
 
     #[test]
     fn a_big_window_shrinks_to_fit_the_work_area_and_is_centred() {
