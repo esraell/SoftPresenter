@@ -5,13 +5,15 @@ Versions are numbered 0.x until version 1, and until then things may still chang
 
 ## Unreleased
 
-Clearer words in Spanish, Russian, Ukrainian and German, each screen showing only the boxes its theme has, and NDI and DeckLink outputs that no longer freeze when the window is resized.
+Clearer words in Spanish, Russian, Ukrainian and German, each screen showing only the boxes its theme has, NDI and DeckLink outputs that no longer freeze when the window is resized, and words typed in Edit Words kept when SoftPresenter quits.
 
 ### Fixed
 
 - **Each screen shows only the boxes its theme has.** Words a screen's theme has no box for, such as a third Bible translation on a lower third made for two, or a song's translation on a theme with only a Main box, were drawn in the Main box, over its words; that screen now leaves them off. It works on the themes you have, with nothing to change, and boxes dragged off the screen to hide such words are no longer needed. A text box you added to a slide yourself, or moved to a place of its own, shows as before.
 - **Words that said the wrong thing.** Some lines in the other languages said something the English doesn't: in German, the note in The end of a song window said the mark is left out when there's no room (it moves down, and the words or the mark get a little smaller); in Ukrainian, Fly In said "fly out" and Margins said "text boxes"; in Russian, the Delete key's line called the media bin the Trash and a placeholder was called a draft. These, and about two hundred smaller ones (grammar, the same word for the same thing, a name that would have needed an ending), now read as they should.
 - **NDI and DeckLink freezing.** NDI screens and DeckLink outputs could freeze on one picture until SoftPresenter was started again, most likely after its window was resized while a video or a fade was on screen; the screens on HDMI went on. They keep going now.
+- **Edit Words keeps what you typed.** Words typed in Edit Words were thrown away, without a word, if SoftPresenter quit before Done was clicked, or if something else opened in its place: a song or Bible passage found with the find box, a catalog song, a prop to edit, or Edit Words for another song. They are now kept as Done keeps them. Cancel and Escape still leave them, and opening Edit Words again on the same song keeps what you typed instead of starting again from the song's words.
+- **A name typed just before quitting.** A playlist's or a library's new name, typed but not yet finished with Return, was lost when SoftPresenter quit; it is kept now.
 
 ## 0.9.0-dev.31 — 29 November 2026 (development build)
 

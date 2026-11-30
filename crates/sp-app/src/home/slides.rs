@@ -2328,7 +2328,7 @@ fn item_bar(
         };
         let words = icon_button(ui, place(), id.with("words"), Icon::Reflow, strength, false).hint(words_hint);
         if words.clicked() {
-            state.reflow = Some((at, sp_model::to_song_text(song)));
+            state.open_words(at, || sp_model::to_song_text(song));
         }
         let arranged = song.active_arrangement().is_some();
         let arrangement = icon_button(ui, place(), id.with("arrangement"), Icon::Arrangement, strength, arranged)

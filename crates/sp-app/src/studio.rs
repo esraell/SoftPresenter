@@ -4467,7 +4467,7 @@ pub fn song_menu(
         commands.push(Command::Select(index));
         state.bible_open = false;
         state.editing = None;
-        state.reflow = Some((index, sp_model::to_song_text(song)));
+        state.open_words(index, || sp_model::to_song_text(song));
         ui.close();
     }
     // In a library, Delete deletes every song picked out, when this is one of them.

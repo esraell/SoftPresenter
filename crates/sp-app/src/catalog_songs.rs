@@ -303,12 +303,12 @@ pub fn joined(
     match then {
         Then::Nothing => {}
         Then::Edit => {
-            state.reflow = None;
+            state.finish_words();
             state.editing = crate::editor::EditDraft::of(show, SlideRef { presentation: index, slide: 0 });
         }
         Then::Words => {
             state.editing = None;
-            state.reflow = Some((index, sp_model::to_song_text(filed)));
+            state.open_words(index, || sp_model::to_song_text(filed));
         }
     }
     (looked || opened || then != Then::Nothing).then(|| {

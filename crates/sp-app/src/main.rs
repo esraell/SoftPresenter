@@ -12976,7 +12976,7 @@ impl App {
                 {
                     state.editing = None;
                     state.bible_open = false;
-                    state.reflow = Some((song, sp_model::to_song_text(presentation)));
+                    state.open_words(song, || sp_model::to_song_text(presentation));
                 }
             }
             A::TimersTab => state.live_tab = 0,
@@ -13366,6 +13366,15 @@ impl App {
     /// What a quit does at once, however it came: what was changed is handed to be saved, and
     /// the screens close (their NDI sources stopped, see `NdiOutput::stop`).
     fn begin_quit(&mut self) {
+        // Words typed in Edit Words and not yet finished with Done are kept, as Done keeps them,
+        // and so is a playlist's or library's name typed and not yet confirmed; then they are
+        // saved with the rest. Not in `hand_over_all`: Windows asking the app to close runs that
+        // too, and the app stays open then, with the operator still typing.
+        if let Some(running) = self.running.as_mut() {
+            running.home_state.finish_words();
+            running.home_state.finish_renames();
+        }
+        self.handle_reflow();
         self.hand_over_all();
         self.keep_held_aside();
         // A sync under way is stopped, and the screens close first: nothing waits in front of

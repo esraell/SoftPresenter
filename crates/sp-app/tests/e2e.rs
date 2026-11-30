@@ -3481,6 +3481,37 @@ fn a_playlist_is_made_and_run_from_item_to_item() {
     assert!(saved.contains("Evening Test") && saved.contains("John 3:16-17"), "the playlist was saved: {saved}");
 }
 
+/// Words typed in Edit Words, with the app quit before Done, are the song's at the next start:
+/// the quit keeps them as Done does.
+#[test]
+fn words_typed_in_edit_words_and_never_finished_are_saved_at_quit() {
+    let Some(run) = Run::new("words_typed_in_edit_words_and_never_finished_are_saved_at_quit") else { return };
+    let file = run.file("Harbour.txt");
+    std::fs::write(&file, song_text(&[("Verse 1", "Harbour one"), ("Verse 2", "Harbour two")])).expect("the song");
+    let copy = run.start(&[]);
+    copy.ok(&["song", "import", &file.to_string_lossy()]);
+    copy.quit().assert_clean(&run);
+    // Edit Words opened on it with a verse typed after its own words (the testing aid types
+    // it), and the app quit with Done never pressed.
+    let typed = "\n\n[Verse 3]\nHarbour typed and never finished\n";
+    let copy = run.start(&[("SOFTPRESENTER_WORDS_TYPED", typed)]);
+    copy.ok(&["view", "words", "Harbour"]);
+    copy.quit().assert_clean(&run);
+    let copy = run.start(&[]);
+    copy.ok(&["go", "Harbour"]);
+    let words = |copy: &Copy| copy.status()["live"]["words"].as_str().unwrap_or_default().to_owned();
+    let mut seen = vec![words(&copy)];
+    loop {
+        if copy.ok(&["next"]).data["at_end"] == true {
+            break;
+        }
+        seen.push(words(&copy));
+        assert!(seen.len() < 10, "Next never came to the end: {seen:?}");
+    }
+    assert_eq!(seen, ["Harbour one", "Harbour two", "Harbour typed and never finished"]);
+    copy.quit().assert_clean(&run);
+}
+
 /// The slides a song shows, by their numbers, from its first as Next goes until it says it is at
 /// the end.
 fn sung_order(copy: &Copy, song: &str) -> Vec<u64> {

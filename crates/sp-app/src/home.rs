@@ -2339,6 +2339,48 @@ impl HomeState {
             || self.catalog.holds(presentation)
     }
 
+    /// Closes Edit Words, if it is open, keeping what is typed there as Done does: the app
+    /// rebuilds the song from it (`handle_reflow`), which changes nothing if nothing was
+    /// changed. For whatever takes its place (a song or passage found, a prop or a song opened
+    /// to edit) and for a quit, so words typed and not yet finished with Done are never lost.
+    /// Only Cancel and Escape leave them.
+    pub fn finish_words(&mut self) {
+        if let Some(words) = self.reflow.take() {
+            self.reflow_done = Some(words);
+        }
+    }
+
+    /// Keeps a playlist's or a library's name being retyped in the list, as Return does, for a
+    /// quit. A header's and a song's are left: what they name isn't kept with them (a header's
+    /// place is in whichever playlist is in front, a song's is the song chosen), so if that
+    /// changed without the field seeing it the name would go to the wrong one.
+    pub fn finish_renames(&mut self) {
+        if let Some((at, typed)) = self.renaming_service.take() {
+            self.services.rename_at(at, &typed);
+        }
+        if let Some((id, typed)) = self.renaming_library.take() {
+            let typed = typed.trim();
+            if let Some(library) = self.libraries.iter_mut().find(|library| library.id == id)
+                && !typed.is_empty()
+                && library.name != typed
+            {
+                typed.clone_into(&mut library.name);
+                self.libraries_changed = true;
+            }
+        }
+    }
+
+    /// Opens Edit Words on a song, with its words as `words` gives them. Words being typed there
+    /// for another song are kept first, as `finish_words` keeps them; for this same song they
+    /// stay as typed, instead of the song's saved words taking their place.
+    pub fn open_words(&mut self, song: usize, words: impl FnOnce() -> String) {
+        if self.reflow.as_ref().is_some_and(|(open, _)| *open == song) {
+            return;
+        }
+        self.finish_words();
+        self.reflow = Some((song, words()));
+    }
+
     /// Puts a song's copy (Duplicate) beside it: next in the song list, just after it in each
     /// library it is in, and, made from a playlist's item (`item`, its place in the playlist in
     /// front), as a new item just after it, which becomes the open one, so the left column stays
@@ -6666,7 +6708,7 @@ fn library_search(
         Some((Do::Catalog(song), false)) => {
             state.editing = None;
             state.bible_open = false;
-            state.reflow = None;
+            state.finish_words();
             state.catalog.look_at(show.live().map(|at| at.presentation), song);
         }
         // The song, with the view brought to the slide found, lit for a moment; nothing goes on
@@ -6676,7 +6718,7 @@ fn library_search(
             commands.push(Command::Select(index));
             state.editing = None;
             state.bible_open = false;
-            state.reflow = None;
+            state.finish_words();
             state.spotlight = Some((SlideRef { presentation: index, slide }, None));
             state.spotlight_scroll = 12;
             let first = |song: &sp_model::Presentation| {
@@ -6706,7 +6748,7 @@ fn library_search(
         // `bible::page_deck`).
         Some((Do::Passage(lookup, language, _), false)) => {
             state.view_request = Some(2);
-            state.reflow = None;
+            state.finish_words();
             if language.is_some() {
                 state.bible.language.clone_from(&language);
             }
@@ -18476,6 +18518,81 @@ mod tests {
             state.reflow.as_ref().is_some_and(|(song, words)| *song == at && words.contains("lantern line made up"))
         );
         nothing_went_live(&show, &commands);
+    }
+
+    /// Words typed in Edit Words and not finished with Done are kept, as Done keeps them, when
+    /// the editor goes for something else: the app quitting (`begin_quit` asks `finish_words`),
+    /// a song found and opened, a song of the catalog looked at, or Edit Words opened on another
+    /// song. Cancel and Escape still leave them
+    /// (`escape_puts_the_chooser_away_and_cancels_the_reflow_editor`).
+    #[test]
+    fn words_typed_in_edit_words_are_kept_when_the_app_quits() {
+        let typed = || Some((1, "[Verse 1]\nWords typed and never finished\n".to_owned()));
+        // The quit: handed to the app as Done hands them.
+        let mut state = HomeState { reflow: typed(), ..HomeState::default() };
+        state.finish_words();
+        assert!(state.reflow.is_none());
+        assert_eq!(state.reflow_done, typed());
+        // Nothing open: nothing to keep.
+        let mut state = HomeState::default();
+        state.finish_words();
+        assert!(state.reflow_done.is_none());
+        // Opened again on the same song, what is typed stays; opened on another song, the
+        // words typed for the first are kept.
+        let mut state = HomeState { reflow: typed(), ..HomeState::default() };
+        state.open_words(1, || "its saved words".to_owned());
+        assert_eq!((state.reflow.clone(), state.reflow_done.clone()), (typed(), None), "the same song");
+        state.open_words(2, || "the other song's words".to_owned());
+        assert_eq!(state.reflow_done, typed(), "another song");
+        assert_eq!(state.reflow, Some((2, "the other song's words".to_owned())));
+        // A song found by its words and opened (Gamma's "Harbour lantern"), and a song of the
+        // catalog looked at (the row under it).
+        for (name, down) in [("words-kept-found", false), ("words-kept-catalog", true)] {
+            let (mut show, mut state) = catalog_setting(name);
+            let (ctx, mut commands, mut time) = (egui::Context::default(), Vec::new(), 0.0);
+            state.reflow = typed();
+            state.library_search = Some(("lantern".to_owned(), 0));
+            let mut steps = vec![vec![]];
+            if down {
+                steps.push(pressed(Key::ArrowDown, Modifiers::NONE));
+            }
+            steps.extend([pressed(Key::Enter, Modifiers::NONE), vec![]]);
+            for events in steps {
+                found_step(&ctx, &mut show, &mut state, events, time, &mut commands);
+                time += 0.1;
+            }
+            assert!(state.library_search.is_none(), "{name}: the search ended");
+            assert!(state.reflow.is_none(), "{name}: Edit Words closed");
+            assert_eq!(state.reflow_done, typed(), "{name}: its words kept");
+            nothing_went_live(&show, &commands);
+        }
+    }
+
+    /// A playlist's or a library's name typed and not yet confirmed is kept at a quit
+    /// (`begin_quit` asks `finish_renames`), as Return keeps it; one left empty changes nothing.
+    #[test]
+    fn a_playlist_or_library_name_typed_is_kept_when_the_app_quits() {
+        let mut state = HomeState::default();
+        state.services.changed = false;
+        state.renaming_service = Some((0, "  Evening  ".to_owned()));
+        let library = crate::libraries::Library::new("Hymns".to_owned());
+        let id = library.id;
+        state.libraries.push(library);
+        state.renaming_library = Some((id, "Old Hymns".to_owned()));
+        state.finish_renames();
+        assert_eq!(state.services.list[0].name, "Evening");
+        assert!(state.services.changed, "the playlists are written");
+        assert_eq!(state.libraries[0].name, "Old Hymns");
+        assert!(state.libraries_changed, "the libraries are written");
+        assert!(state.renaming_service.is_none() && state.renaming_library.is_none());
+        // Emptied: the names stay as they were, and nothing is written.
+        state.services.changed = false;
+        state.libraries_changed = false;
+        state.renaming_service = Some((0, " ".to_owned()));
+        state.renaming_library = Some((id, String::new()));
+        state.finish_renames();
+        assert_eq!((state.services.list[0].name.as_str(), state.libraries[0].name.as_str()), ("Evening", "Old Hymns"));
+        assert!(!state.services.changed && !state.libraries_changed);
     }
 
     /// Five songs, Alpha to Epsilon, all in the playlist in front, which is listed; and the
