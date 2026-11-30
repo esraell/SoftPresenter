@@ -783,10 +783,17 @@ fn read_back(
     slice.map_async(wgpu::MapMode::Read, move |result| {
         let _ = tx.send(result);
     });
+    // The answer may be dropped without being given, the copy made all the same: the graphics
+    // library (wgpu-core 30.0.2) does that when another thread sets a window's surface up at
+    // this moment and that set-up meets work handed to the GPU meanwhile. Neither way waits for
+    // an answer that cannot come any more (the channel closes with it), and the buffer itself
+    // then says, below, whether the copy is in it.
     match gently {
         None => {
             device.poll(wgpu::PollType::wait_indefinitely()).map_err(|e| e.to_string())?;
-            rx.recv().map_err(|e| e.to_string())?.map_err(|e| e.to_string())?;
+            if let Ok(mapped) = rx.recv() {
+                mapped.map_err(|e| e.to_string())?;
+            }
         }
         Some(within) => {
             let until = std::time::Instant::now() + within;
@@ -794,7 +801,7 @@ fn read_back(
                 device.poll(wgpu::PollType::Poll).map_err(|e| e.to_string())?;
                 match rx.try_recv() {
                     Ok(mapped) => break mapped.map_err(|e| e.to_string())?,
-                    Err(std::sync::mpsc::TryRecvError::Disconnected) => return Err("The copy was lost.".to_owned()),
+                    Err(std::sync::mpsc::TryRecvError::Disconnected) => break,
                     Err(std::sync::mpsc::TryRecvError::Empty) if std::time::Instant::now() >= until => {
                         return Err("The GPU took too long to give the picture back.".to_owned());
                     }
@@ -805,7 +812,7 @@ fn read_back(
             }
         }
     }
-    let mapped = slice.get_mapped_range().map_err(|e| e.to_string())?;
+    let mapped = slice.get_mapped_range().map_err(|e| format!("The copy was lost: {e}"))?;
     let mut pixels = Vec::with_capacity(row * h as usize);
     for padded in mapped.chunks(padded_row) {
         pixels.extend_from_slice(&padded[..row]);

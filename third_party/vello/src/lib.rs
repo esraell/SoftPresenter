@@ -1053,6 +1053,12 @@ impl Renderer {
         if finished.load(std::sync::atomic::Ordering::Acquire) {
             self.learnt_wait = (*allowed * 2).min(MOST_LEARNT_WAIT);
             self.left_behind = None;
+        } else if std::sync::Arc::strong_count(finished) == 1 {
+            // The queue's word was dropped without being given (wgpu 30 drops it when another
+            // thread's set-up of a window's surface meets work handed to the GPU): it cannot
+            // come any more. Nothing is learnt, and the next frame given up leaves a new note;
+            // as it was, the note stayed for good and nothing was ever learnt again.
+            self.left_behind = None;
         }
     }
 
@@ -1112,7 +1118,11 @@ impl Renderer {
                         std::thread::sleep(GPU_LOOK);
                     }
                     Err(TryRecvError::Empty) => return Err(Error::GpuTooSlow),
-                    Err(TryRecvError::Disconnected) => return Err(wgpu::BufferAsyncError.into()),
+                    // SoftPresenter: the answer was dropped without being given, which wgpu
+                    // 30 does to a mapping that finished while another thread's set-up of a
+                    // window's surface met work handed to the GPU. The mapping itself is
+                    // made then: the buffer says, just below, whether it is.
+                    Err(TryRecvError::Disconnected) => break,
                 }
             }
             let bytes = slice
@@ -1196,7 +1206,11 @@ impl Renderer {
             return true;
         };
         let _ = device.poll(wgpu::PollType::Poll);
-        if !left.load(Ordering::Acquire) {
+        // Still to come, while the queue holds its word to give. (One wgpu 30 dropped without
+        // giving, as it does when another thread's set-up of a window's surface meets work
+        // handed to the GPU, cannot come any more: the work it stood for has left the GPU.
+        // As it was, the caller was then told to look again for good.)
+        if !left.load(Ordering::Acquire) && std::sync::Arc::strong_count(left) > 1 {
             return false;
         }
         self.giving_back = None;

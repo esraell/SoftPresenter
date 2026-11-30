@@ -75,7 +75,12 @@ Everything is marked `SoftPresenter:` in the source. Removed from the published 
     (`PollType::Poll`), again and again; the renderer never waits inside the device. A wait
     with a time limit for one submission, which an earlier version of this change made, trips
     an assertion inside wgpu 30 when another thread submits and polls the same device (tried
-    by itself, within five hundred waits). A Mac's or a discrete GPU is given 0.4 seconds
+    by itself, within five hundred waits). An answer to the counters' mapping that wgpu 30
+    drops without giving (it does when the mapping finishes while another thread sets a
+    window's surface up and that set-up meets work handed to the GPU) is not taken for a
+    mapping that failed: the buffer is asked whether it is mapped; and a word asked of the
+    queue (`Queue::on_submitted_work_done`) that it drops the same way is no longer waited
+    for (`Renderer::rest`, and the note a call that gave up leaves). A Mac's or a discrete GPU is given 0.4 seconds
     for each run of a frame (an integrated or other PC GPU four times that, one that runs on
     the processor sixteen times: an Intel UHD 770 took 0.54 seconds for a heavy 4K slide's
     first two runs and 1.4 seconds for one of four runs, with its shaders still being built),
