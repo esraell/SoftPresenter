@@ -1152,7 +1152,12 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   tick, and one click switches the screens chosen to it. A note says so when those screens are
   off. Under them the **Stage Message** for the people on stage: what is typed waits until Show
   on stage (or Return) sends it, Change it sends a change while one shows, and Clear takes it
-  off.
+  off. With no stage screen set up the tab is not empty: its heading has Add a Stage
+  Screen… at its right (where the other tabs have their +), which adds a stage screen that goes
+  nowhere yet and opens it in the Screens window to choose where it goes; under it one line
+  says there is no stage screen yet, and every layout is shown as the same picture of what a
+  stage screen would show now. Those tiles are pictures only (nothing to switch), and the stage
+  message and Edit layouts… come with the first stage screen (`live_tabs::no_stage_screen`).
 - A slide can carry the same actions as a macro, done when it goes on screen (its menu's
   Actions › Add Action offers them in the same groups as a macro's + Add a step).
 - **The window** is three round panels on a dark window: the left column, the middle, and a
