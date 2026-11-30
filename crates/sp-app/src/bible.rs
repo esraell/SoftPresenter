@@ -356,6 +356,10 @@ pub struct FoundVerse {
     pub reference: String,
     pub chapter: String,
     pub words: String,
+    /// Where the words searched for stand in `words` (byte ranges, in order, apart), by the
+    /// search's own rules (`catalog::found_in`); none where the verse quoted, read in another
+    /// language than it was found in, does not have them.
+    pub matched: Vec<std::ops::Range<usize>>,
     /// The Bible it was found in: its short name, and its language.
     pub bible: String,
     pub language: String,

@@ -300,6 +300,103 @@ fn one_line(ui: &egui::Ui, text: &str, font: FontId, ink: Color32, width: f32) -
     ui.fonts_mut(|fonts| fonts.layout_job(job))
 }
 
+/// How many words before the words searched for a line starts at, when it can't start at the
+/// verse's first word and has the room.
+const LEAD_WORDS: usize = 2;
+
+/// Where a line of `words` starts so that what was found at `found` (a byte in `words`) is on
+/// it: at the word `lead` words before the one found, which may be the verse's first (0).
+fn excerpt_start(words: &str, found: usize, lead: usize) -> usize {
+    let mut starts = Vec::new();
+    let mut gap = true;
+    for (at, c) in words.char_indices().take_while(|(at, _)| *at <= found) {
+        if gap && !c.is_whitespace() {
+            starts.push(at);
+        }
+        gap = c.is_whitespace();
+    }
+    starts.len().checked_sub(1 + lead).map_or(0, |at| starts[at])
+}
+
+/// A verse found by its words, on one line no wider than `width`: the words searched for
+/// (`matched`: where they stand in `words`, in order) in `lit`, a little lighter than the rest in
+/// `ink`, so the eye finds them. A verse longer than the line ends in an ellipsis; one whose
+/// first words searched for would be cut off that way starts instead, after an ellipsis, a word
+/// or two before them (at them, in a line too short for more). Returns the line and where in
+/// `words` it starts.
+pub(crate) fn found_line(
+    ui: &egui::Ui,
+    words: &str,
+    matched: &[std::ops::Range<usize>],
+    font: FontId,
+    (ink, lit): (Color32, Color32),
+    width: f32,
+) -> (Arc<Galley>, usize) {
+    // Only places that are whole letters of these words, in order: anything else is left unlit.
+    let mut places: Vec<std::ops::Range<usize>> = Vec::new();
+    for place in matched {
+        let whole = place.start < place.end
+            && place.end <= words.len()
+            && words.is_char_boundary(place.start)
+            && words.is_char_boundary(place.end);
+        if whole && places.last().is_none_or(|last| last.end <= place.start) {
+            places.push(place.clone());
+        }
+    }
+    let lay_out = |from: usize| {
+        let mut job = LayoutJob::default();
+        let (plain, bright) = (TextFormat::simple(font.clone(), ink), TextFormat::simple(font.clone(), lit));
+        if from > 0 {
+            job.append("\u{2026}", 0.0, plain.clone());
+        }
+        let mut at = from;
+        for place in places.iter().filter(|place| place.end > from) {
+            let start = place.start.max(at);
+            if at < start {
+                job.append(&words[at..start], 0.0, plain.clone());
+            }
+            job.append(&words[start..place.end], 0.0, bright.clone());
+            at = place.end;
+        }
+        if at < words.len() || job.sections.is_empty() {
+            job.append(&words[at..], 0.0, plain);
+        }
+        job.wrap = egui::text::TextWrapping {
+            max_width: width.max(0.0),
+            max_rows: 1,
+            break_anywhere: true,
+            overflow_character: Some('\u{2026}'),
+        };
+        ui.fonts_mut(|fonts| fonts.layout_job(job))
+    };
+    let whole = lay_out(0);
+    let Some(first) = places.first() else { return (whole, 0) };
+    // Whether a line that starts at `from` has the first words searched for whole: all of it is
+    // drawn, or as many letters before the ellipsis that ends it as there are up to their end
+    // (after the ellipsis it starts with, when it has one).
+    let has_them = |line: &Galley, from: usize| {
+        let drawn = line.rows.first().map_or(0, |row| row.glyphs.len()).saturating_sub(1);
+        !line.elided || usize::from(from > 0) + words[from..first.end].chars().count() <= drawn
+    };
+    if has_them(&whole, 0) {
+        return (whole, 0);
+    }
+    // With fewer words before them while they don't fit; at the least, from their own word.
+    let mut least = None;
+    for lead in (0..=LEAD_WORDS).rev() {
+        let from = excerpt_start(words, first.start, lead);
+        if from == 0 {
+            continue;
+        }
+        let line = lay_out(from);
+        if has_them(&line, from) {
+            return (line, from);
+        }
+        least = Some((line, from));
+    }
+    least.unwrap_or((whole, 0))
+}
+
 /// A small heading in the lists: "Old Testament", "Ch". 11 points, the smallest the design
 /// sets words in.
 fn list_heading(ui: &egui::Ui, at: egui::Pos2, anchor: Align2, text: &str) {
@@ -1245,44 +1342,50 @@ pub fn paint_title(ui: &mut egui::Ui, words: &str, pill: &str) {
     }
 }
 
+/// How tall the line over the verses found is: how many there are, and Close.
+pub(crate) const FOUND_HEAD: f32 = 30.0;
+
+/// The line over the verses found, in `head`: how many there are, then Close, as wide as its
+/// word needs and never narrower than in English. Returns whether Close was clicked.
+pub(crate) fn found_head(ui: &egui::Ui, head: Rect, count: usize) -> bool {
+    let words = tn("biblepage.found.verses", count as u64, "{n} verse", "{n} verses", &[]);
+    let font = FontId::proportional(11.5);
+    let close_words = t("biblepage.found.close", "Close");
+    let close_width = crate::studio::flat_button_width(ui, &[close_words], &font, 10.0).max(52.0);
+    let said = cap(ui, pos2(head.min.x + PAD_X, head.center().y), Align2::LEFT_CENTER, &words, TEXT_DIM);
+    let close = Rect::from_min_size(pos2(said.max.x + 12.0, head.center().y - 12.0), vec2(close_width, 24.0));
+    flat_button(ui, close, egui::Id::unique("bible found close"), close_words, font, Flat::Plain, true)
+        .hint(t("biblepage.found.close.hint", "Back to the passage"))
+        .clicked()
+}
+
+/// How a verse found is named over its words: with its Bible after it when the verses found are
+/// from more than one.
+pub(crate) fn found_name(page: &crate::home::BiblePage, found: &crate::bible::FoundVerse) -> String {
+    let mixed = page.found.iter().any(|other| other.bible != page.found[0].bible);
+    if mixed { format!("{} \u{b7} {}", found.reference, found.bible) } else { found.reference.clone() }
+}
+
 /// Verses found by words (typed in the reference field, or by `sp bible search`), in place of
 /// the page: each opens as its verse with a click (picked for Enter), or as its whole chapter
-/// with the verse picked. Nothing goes on screen.
+/// with the verse picked. The words searched for are a little lighter than the rest of their
+/// verse ([`found_line`]). Nothing goes on screen.
 pub fn found_list(ui: &mut egui::Ui, show: &Show, state: &mut HomeState) {
-    let live = show.live().map(|at| at.presentation);
     let mut picked: Option<Option<(usize, bool)>> = None;
-    let mixed = state.bible.found.iter().any(|found| found.bible != state.bible.found[0].bible);
     let count = state.bible.found.len();
-    let words = tn("biblepage.found.verses", count as u64, "{n} verse", "{n} verses", &[]);
     let width = ui.available_width();
-    // Close and Whole chapter are as wide as their words need, never narrower than in English.
+    // Whole chapter is as wide as its words need, never narrower than in English.
     let button_font = FontId::proportional(11.5);
-    let close_words = t("biblepage.found.close", "Close");
-    let close_width = crate::studio::flat_button_width(ui, &[close_words], &button_font, 10.0).max(52.0);
     let chapter_words = t("biblepage.found.chapter", "Whole chapter");
     let chapter_width = crate::studio::flat_button_width(ui, &[chapter_words], &button_font, 10.0).max(104.0);
     egui::ScrollArea::vertical().id_salt("bible found").auto_shrink([false, false]).show(ui, |ui| {
         ui.spacing_mut().item_spacing = vec2(0.0, 4.0);
-        let (head, _) = ui.allocate_exact_size(vec2(width, 30.0), Sense::hover());
-        let said = cap(ui, pos2(head.min.x + PAD_X, head.center().y), Align2::LEFT_CENTER, &words, TEXT_DIM);
-        let close = Rect::from_min_size(pos2(said.max.x + 12.0, head.center().y - 12.0), vec2(close_width, 24.0));
-        if flat_button(
-            ui,
-            close,
-            egui::Id::unique("bible found close"),
-            close_words,
-            button_font.clone(),
-            Flat::Plain,
-            true,
-        )
-        .hint(t("biblepage.found.close.hint", "Back to the passage"))
-        .clicked()
-        {
+        let (head, _) = ui.allocate_exact_size(vec2(width, FOUND_HEAD), Sense::hover());
+        if found_head(ui, head, count) {
             picked = Some(None);
         }
         for (at, found) in state.bible.found.iter().enumerate() {
-            let reference =
-                if mixed { format!("{} \u{b7} {}", found.reference, found.bible) } else { found.reference.clone() };
+            let reference = found_name(&state.bible, found);
             let (row, response) = ui.allocate_exact_size(vec2(width, 48.0), Sense::click());
             let chapter_button = Rect::from_min_size(
                 pos2(row.max.x - PAD_X - chapter_width, row.center().y - 12.0),
@@ -1300,8 +1403,11 @@ pub fn found_list(ui: &mut egui::Ui, show: &Show, state: &mut HomeState) {
                 TEXT,
             );
             let clip = Rect::from_min_max(pos2(left, row.min.y), pos2(chapter_button.min.x - 10.0, row.max.y));
-            let ink = if response.hovered() { TEXT } else { TEXT_DIM };
-            let words = one_line(ui, &found.words, crate::studio::reading(15.0), ink, clip.width());
+            // With words to pick out, they are the lighter ones, under the pointer too (the row
+            // says it is under it); a verse with none lightens whole under the pointer, as before.
+            let ink = if response.hovered() && found.matched.is_empty() { TEXT } else { TEXT_DIM };
+            let font = crate::studio::reading(15.0);
+            let (words, _) = found_line(ui, &found.words, &found.matched, font, (ink, TEXT), clip.width());
             ui.painter().galley(pos2(left, row.min.y + 34.0 - words.size().y / 2.0), words, ink);
             let chapter = flat_button(
                 ui,
@@ -1320,9 +1426,16 @@ pub fn found_list(ui: &mut egui::Ui, show: &Show, state: &mut HomeState) {
             }
         }
     });
+    found_picked(show, state, picked);
+}
+
+/// Does what was clicked among the verses found: Close (`Some(None)`) puts the list away; a
+/// verse by its place opens as the verse alone, its first verse picked for Enter, or (`true`)
+/// as its whole chapter with the verse picked in it. Nothing goes on screen.
+pub(crate) fn found_picked(show: &Show, state: &mut HomeState, picked: Option<Option<(usize, bool)>>) {
+    let live = show.live().map(|at| at.presentation);
     match picked {
         Some(None) => state.bible.found.clear(),
-        // The verse, or its chapter, with the verse picked for Enter.
         Some(Some((at, chapter))) => {
             if let Some(found) = state.bible.found.get(at).cloned() {
                 state.bible.open_found(&found, chapter, live);
@@ -1425,6 +1538,105 @@ mod tests {
             let (chosen, _, message, _) = made(code, chapter, verse, true);
             assert!(chosen.is_none() && message.is_some(), "{code} {chapter}:{verse}: {message:?}");
         }
+    }
+
+    /// Draws a found verse's line `width` wide and says what of it is lit, where in its words
+    /// the line starts, and the line as laid out.
+    fn line_of(words: &str, matched: &[std::ops::Range<usize>], width: f32) -> (Vec<String>, usize, Arc<Galley>) {
+        let ctx = egui::Context::default();
+        let (ink, lit) = (TEXT_DIM, TEXT);
+        let mut drawn = None;
+        let output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            drawn = Some(found_line(ui, words, matched, FontId::proportional(15.0), (ink, lit), width));
+        });
+        output.drop_without_applying_deltas();
+        let (galley, from) = drawn.expect("drawn");
+        let lit_pieces = galley
+            .job
+            .sections
+            .iter()
+            .filter(|section| section.format.color == lit)
+            .map(|section| galley.job.text[section.byte_range.start.0..section.byte_range.end.0].to_owned())
+            .collect();
+        (lit_pieces, from, galley)
+    }
+
+    /// Where `piece` first stands in `words`.
+    fn place_of(words: &str, piece: &str) -> std::ops::Range<usize> {
+        let at = words.find(piece).expect("there");
+        at..at + piece.len()
+    }
+
+    #[test]
+    fn the_words_searched_for_are_lit_in_a_found_verses_line() {
+        let words = "At first, the lamp was lit, and then the room";
+        // What was found is lit, the rest is not; the line is the verse from its start.
+        let (lit, from, galley) = line_of(words, &[place_of(words, "first, the"), place_of(words, "room")], 2000.0);
+        assert_eq!((lit, from), (vec!["first, the".to_owned(), "room".to_owned()], 0));
+        assert_eq!(galley.job.text, words);
+        assert!(!galley.elided);
+        // Russian with ё and a stress mark, Spanish with an accent: lit as written.
+        for (words, piece) in
+            [("Ещё светит свет", "Ещё"), ("Свет благода\u{301}ти", "благода\u{301}"), ("La canción", "canción")]
+        {
+            assert_eq!(line_of(words, &[place_of(words, piece)], 2000.0).0, [piece], "{words}");
+        }
+        // Nothing found in the words quoted: one ink, the verse from its start.
+        let (lit, from, galley) = line_of(words, &[], 2000.0);
+        assert!(lit.is_empty() && from == 0 && galley.job.sections.len() == 1);
+        // A place that is no whole letters of these words, or out of order, is left unlit, and
+        // nothing breaks.
+        let (lit, _, _) = line_of("Ещё свет", &[1..3, 0..6, 2..4, 7..400], 2000.0);
+        assert_eq!(lit, ["Ещё"]);
+    }
+
+    #[test]
+    fn a_line_too_short_for_its_verse_starts_near_the_words_searched_for() {
+        let words = "The lamp was lit at first light, and the room was bright, and nobody in the house was asleep \
+                     when the morning came over the hills";
+        let found = place_of(words, "the morning came");
+        // Wide enough: the whole verse.
+        let (lit, from, galley) = line_of(words, std::slice::from_ref(&found), 4000.0);
+        assert_eq!((lit, from, galley.elided), (vec!["the morning came".to_owned()], 0, false));
+        // Too narrow for the verse, and the words found are past its end: the line starts two
+        // words before them, after an ellipsis, with them lit and whole on it.
+        let (lit, from, galley) = line_of(words, std::slice::from_ref(&found), 320.0);
+        assert_eq!(lit, ["the morning came"]);
+        assert_eq!(&words[from..found.start], "asleep when ");
+        assert!(galley.job.text.starts_with("\u{2026}asleep when the morning came"), "{}", galley.job.text);
+        assert_eq!(galley.rows.len(), 1);
+        assert!(galley.rect.width() <= 320.5, "{}", galley.rect.width());
+        let drawn = galley.rows[0].glyphs.len();
+        assert!(drawn > "\u{2026}asleep when the morning came".chars().count(), "{drawn} letters drawn");
+        // Found near the start: the verse from its start, cut at its end.
+        let early = place_of(words, "lamp");
+        let (lit, from, galley) = line_of(words, std::slice::from_ref(&early), 320.0);
+        assert_eq!((lit, from, galley.elided), (vec!["lamp".to_owned()], 0, true));
+        // The same in Russian, whose letters are two bytes each.
+        let words = "Свет ещё не погас в доме, и никто в нём не спал, когда над холмами взошло утро нового дня";
+        let found = place_of(words, "взошло утро");
+        let (lit, from, galley) = line_of(words, std::slice::from_ref(&found), 300.0);
+        assert_eq!(lit, ["взошло утро"]);
+        assert_eq!(&words[from..found.start], "над холмами ");
+        assert!(galley.job.text.starts_with("\u{2026}над холмами взошло утро"));
+        // Where a line starts: two words before the one found, or the verse's first.
+        // In a line too short for two words before them and the words found: fewer, so that
+        // they are whole on it; at the least it starts at them.
+        let words = "The lamp was lit at first light, and nobody in the house was asleep when the morning came";
+        let found = place_of(words, "the morning came");
+        let (lit, from, galley) = line_of(words, std::slice::from_ref(&found), 150.0);
+        assert_eq!(lit, ["the morning came"]);
+        assert!(["when ", ""].contains(&&words[from..found.start]), "{}", &words[from..]);
+        assert!(!galley.elided, "{}", galley.job.text);
+        let (_, from, galley) = line_of(words, std::slice::from_ref(&found), 60.0);
+        assert_eq!((from, galley.rows.len()), (found.start, 1), "{}", galley.job.text);
+        // Where a line starts: so many words before the one found, or the verse's first.
+        assert_eq!(excerpt_start("one two three four", 8, 2), 0);
+        assert_eq!(excerpt_start("one two three four", 14, 2), 4);
+        assert_eq!(excerpt_start("one two three four", 16, 2), 4, "inside a word: that word");
+        assert_eq!(excerpt_start("one two three four", 16, 1), 8);
+        assert_eq!(excerpt_start("one two three four", 16, 0), 14);
+        assert_eq!(excerpt_start("one", 0, 2), 0);
     }
 
     #[test]

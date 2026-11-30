@@ -109,7 +109,7 @@ pub fn search_bibles(typed: &str, bibles: &[(String, Arc<Bible>)], reading: &Rea
     let order = search_order(typed, session, &languages).unwrap_or_else(|| (0..bibles.len()).collect());
     for at in order {
         let (short, bible) = &bibles[at];
-        for (place, words) in bible.search(typed, VERSES_LISTED - rows.len()) {
+        for (place, words) in verses_holding(bible, typed, VERSES_LISTED - rows.len()) {
             // Opened as the first Bible numbers it, which the slides follow.
             let there = sp_bible::convert(place, bible.info.numbering, lead.info.numbering);
             let (quoted, (short, line)) = in_chosen(reading, &languages, bibles, there, at, (short, words));
@@ -131,6 +131,33 @@ pub fn search_bibles(typed: &str, bibles: &[(String, Arc<Bible>)], reading: &Rea
         }
     }
     rows
+}
+
+/// The first verses of a Bible that hold every one of the words typed, compared as the library's
+/// search compares words (`catalog::fold_for_search`: case, ё and е, accents, stress marks and
+/// punctuation make no difference): those holding the words together as typed come first, then
+/// those holding each of them somewhere, each in Bible order.
+pub fn verses_holding<'a>(bible: &'a Bible, typed: &str, limit: usize) -> Vec<(sp_bible::VerseRef, &'a str)> {
+    let phrase = crate::catalog::fold_for_search(typed);
+    if phrase.is_empty() {
+        return Vec::new();
+    }
+    let wanted: Vec<&str> = phrase.split(' ').collect();
+    let (mut together, mut apart) = (Vec::new(), Vec::new());
+    for (place, text) in bible.all() {
+        let folded = crate::catalog::fold_for_search(text);
+        if folded.contains(&phrase) {
+            together.push((place, text));
+        } else if wanted.len() > 1 && apart.len() < limit && wanted.iter().all(|word| folded.contains(word)) {
+            apart.push((place, text));
+        }
+        if together.len() >= limit {
+            break;
+        }
+    }
+    together.extend(apart);
+    together.truncate(limit);
+    together
 }
 
 /// How many verses the Bible view's Search lists.
@@ -169,7 +196,8 @@ fn in_chosen<'a>(
 /// in use written in the words' alphabet (the session's language first), or, with none, in the
 /// first translation, up to [`PAGE_VERSES`]. Each verse is named in the language of the Bible
 /// it was found in (or in the language chosen, quoted from its Bible), with the numbers of the
-/// Bible quoted; it is opened as the first translation numbers it.
+/// Bible quoted; it is opened as the first translation numbers it. Where the words typed stand
+/// in the words quoted goes with each (`FoundVerse::matched`), for the list to draw them lighter.
 pub fn search_page(typed: &str, bibles: &[(String, Arc<Bible>)], reading: &Reading) -> PageFound {
     use crate::bible_language::{language_of, search_order};
     let session = reading.session.as_str();
@@ -189,7 +217,7 @@ pub fn search_page(typed: &str, bibles: &[(String, Arc<Bible>)], reading: &Readi
         let (_, bible) = &bibles[at];
         searched.push(bible.info.name.clone());
         let language = &languages[at];
-        for (place, words) in bible.search(typed, PAGE_VERSES - found.verses.len()) {
+        for (place, words) in verses_holding(bible, typed, PAGE_VERSES - found.verses.len()) {
             // The verse as the first translation numbers it, which the slides follow.
             let there = sp_bible::convert(place, bible.info.numbering, lead.info.numbering);
             let as_found = (bible.info.short.as_str(), words);
@@ -200,6 +228,7 @@ pub fn search_page(typed: &str, bibles: &[(String, Arc<Bible>)], reading: &Readi
             found.verses.push(crate::bible::FoundVerse {
                 reference: sp_bible::reading_label(named, at_quoted, at_quoted),
                 chapter: format!("{} {}", sp_bible::reading_book_name(at_quoted.book, named, true), at_quoted.chapter),
+                matched: crate::catalog::found_in(words, typed),
                 words: words.to_owned(),
                 bible: short.to_owned(),
                 language: language.clone(),
@@ -582,6 +611,76 @@ mod tests {
         assert_eq!(search_page("долиною смертной тени", &bibles, &Reading::auto("en")).verses[0].bible, "SYN");
     }
 
+    #[test]
+    fn a_search_wants_every_word_whatever_the_case_the_accents_or_the_punctuation() {
+        let (_, bible) = made(
+            "T",
+            "en",
+            "GEN 1:1 The lamp was lit, and the room was bright\nGEN 1:2 Bright was the lamp; lit was the room\n\
+             GEN 1:3 A room with no lamp\nGEN 1:4 Ещё светит свет\nGEN 1:5 La canción del niño",
+        );
+        let verses = |typed: &str, limit: usize| -> Vec<u16> {
+            verses_holding(&bible, typed, limit).into_iter().map(|(place, _)| place.verse).collect()
+        };
+        assert_eq!(verses("LAMP room", 10), [1, 2, 3], "every word, whatever its case");
+        assert_eq!(verses("lamp bright", 10), [1, 2]);
+        // Words together as typed come before words that are only both there; punctuation
+        // between them is no matter.
+        assert_eq!(verses("lamp lit", 10), [2, 1]);
+        assert_eq!(verses("lit and", 10), [1]);
+        assert_eq!(verses("lamp", 1), [1]);
+        assert_eq!(verses("lamp lit", 1), [2]);
+        // ё typed as е, and accents typed or not.
+        assert_eq!(verses("еще светит", 10), [4]);
+        assert_eq!(verses("ЕЩЁ", 10), [4]);
+        assert_eq!(verses("cancion del nino", 10), [5]);
+        assert_eq!(verses("Canción", 10), [5]);
+        assert!(verses("  ", 10).is_empty());
+        assert!(verses("...", 10).is_empty());
+    }
+
+    #[test]
+    fn the_pages_verses_say_where_the_words_typed_stand_in_them() {
+        let english = made(
+            "ET",
+            "en",
+            "GEN 1:1 At first, the lamp was lit\nGEN 1:2 The lamp was lit at first light\nGEN 1:3 First, at the door",
+        );
+        let russian = made("RT", "ru", "GEN 1:1 Ещё светит свет\nGEN 1:2 Свет ещё не погас\nGEN 1:3 Света еще нет");
+        let spanish = made("ST", "es", "GEN 1:1 La canción del niño\nGEN 1:2 El niño canta");
+        let bibles = vec![english, russian, spanish];
+        // What of each verse is matched, in order, with the Bible quoted.
+        let matched = |typed: &str, reading: &Reading| -> Vec<(String, Vec<String>)> {
+            search_page(typed, &bibles, reading)
+                .verses
+                .into_iter()
+                .map(|verse| {
+                    let places = verse.matched.iter().map(|place| verse.words[place.clone()].to_owned()).collect();
+                    (verse.bible, places)
+                })
+                .collect()
+        };
+        let from = |bible: &str, pieces: &[&str]| {
+            (bible.to_owned(), pieces.iter().map(|piece| (*piece).to_owned()).collect::<Vec<_>>())
+        };
+        let auto = Reading::auto("en");
+        // The phrase where a verse has it, punctuation and case no matter; else each word.
+        assert_eq!(
+            matched("at first the", &auto),
+            [from("ET", &["At first, the"]), from("ET", &["The", "at", "first"]), from("ET", &["First", "at", "the"])]
+        );
+        // Russian: ё found by е, and е by ё.
+        assert_eq!(matched("еще", &auto), [from("RT", &["Ещё"]), from("RT", &["ещё"]), from("RT", &["еще"])]);
+        assert_eq!(matched("ещё", &auto)[2], from("RT", &["еще"]));
+        // Spanish: accents typed or not.
+        assert_eq!(matched("cancion del nino", &auto), [from("ST", &["canción del niño"])]);
+        assert_eq!(matched("niño", &auto)[1], from("ST", &["niño"]));
+        // Read in another language than the words were found in, the verse quoted does not have
+        // them: nothing in it is matched.
+        let in_english = Reading { session: "ru".to_owned(), chosen: Some("en".to_owned()) };
+        assert_eq!(matched("светит свет", &in_english), [from("ET", &[])]);
+    }
+
     /// Not a check: says how long a one-word search of the Bibles that come with the app takes.
     /// `cargo test --release -p sp-app find::tests::how_long -- --ignored --nocapture`
     #[test]
@@ -594,6 +693,23 @@ mod tests {
             let started = std::time::Instant::now();
             let rows = search_bibles(typed, &bibles, &Reading::auto("en"));
             eprintln!("{typed:?}: {} rows in {:?}", rows.len(), started.elapsed());
+        }
+        // The Bible page's own list, with where the words stand in each verse; then the same in
+        // a Bible whose every verse has a letter with an accent, which the search takes apart.
+        let lines: String = bibles[0]
+            .1
+            .all()
+            .take(60_000)
+            .enumerate()
+            .map(|(n, (_, words))| format!("GEN {}:1 é {words}\n", n + 1))
+            .collect();
+        let accented = vec![made("AT", "es", &lines)];
+        for (said, bibles) in [("the page", &bibles), ("accents throughout", &accented)] {
+            for typed in ["in the beginning", "zzzqqqxxx", "в начале"] {
+                let started = std::time::Instant::now();
+                let found = search_page(typed, bibles, &Reading::auto("en"));
+                eprintln!("{said}, {typed:?}: {} verses in {:?}", found.verses.len(), started.elapsed());
+            }
         }
     }
 }

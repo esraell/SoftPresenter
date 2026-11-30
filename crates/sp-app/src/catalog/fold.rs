@@ -99,6 +99,49 @@ pub fn fold_for_search(text: &str) -> String {
     fold(&latin_unmarked(text))
 }
 
+/// Where what is typed is found in `text`, as the search compares them ([`fold_for_search`]: case,
+/// ё and е, accents, stress marks and punctuation make no difference): the places in `text`
+/// itself, as byte ranges in order, none overlapping, each on whole letters with their marks. The
+/// words typed together where `text` has them so; else each word typed wherever it stands, also
+/// inside a longer word. Empty when nothing typed is there. For drawing what was found so the
+/// eye finds it.
+pub fn found_in(text: &str, typed: &str) -> Vec<std::ops::Range<usize>> {
+    let (folded, wanted) = (fold_for_search(text), fold_for_search(typed));
+    if wanted.is_empty() {
+        return Vec::new();
+    }
+    let words: Vec<&str> = if folded.contains(&wanted) { vec![wanted.as_str()] } else { wanted.split(' ').collect() };
+    // Where they are in the folded text, joined where two touch or overlap.
+    let mut places: Vec<(usize, usize)> =
+        words.iter().flat_map(|word| folded.match_indices(word).map(|(at, found)| (at, at + found.len()))).collect();
+    places.sort_unstable();
+    let mut joined: Vec<(usize, usize)> = Vec::new();
+    for (start, end) in places {
+        match joined.last_mut() {
+            Some(last) if start <= last.1 => last.1 = last.1.max(end),
+            _ => joined.push((start, end)),
+        }
+    }
+    // Back in the text as written: a letter's place is where the text up to it folds as long as
+    // the folded text up to its letter (folding only ever adds to what it has given so far).
+    let cuts: Vec<usize> = text.char_indices().map(|(at, _)| at).chain([text.len()]).collect();
+    let length_to = |cut: &usize| fold_for_search(&text[..*cut]).len();
+    let mark = |c: char| ('\u{300}'..='\u{36f}').contains(&c);
+    let mut found: Vec<std::ops::Range<usize>> = Vec::new();
+    for (start, end) in joined {
+        let from = cuts[cuts.partition_point(|cut| length_to(cut) <= start).saturating_sub(1)];
+        let mut to = cuts[cuts.partition_point(|cut| length_to(cut) < end).min(cuts.len() - 1)];
+        // A letter's marks go with it.
+        to += text[to..].chars().take_while(|c| mark(*c)).map(char::len_utf8).sum::<usize>();
+        let from = from.max(found.last().map_or(0, |last| last.end));
+        // Only what folds to what was looked for is said to be found: in doubt, nothing.
+        if from < to && fold_for_search(&text[from..to]).contains(&folded[start..end]) {
+            found.push(from..to);
+        }
+    }
+    found
+}
+
 /// Where a title goes in A–Z order: a weight for each letter and digit, a space for each run of
 /// anything else, and to break a tie the title in lower case. Latin letters before Cyrillic;
 /// within an alphabet, its own order: Ё as Е (as Russian dictionaries put it), Ґ after Г, Є after
@@ -191,6 +234,57 @@ mod tests {
         // Plain ASCII as before.
         assert_eq!(fold_for_search("Amazing Grace!"), "amazing grace");
         assert_eq!(fold_for_search("..."), "");
+    }
+
+    #[test]
+    fn what_is_typed_is_found_where_the_text_as_written_has_it() {
+        // What of the text is found, piece by piece.
+        let found = |text: &'static str, typed: &str| -> Vec<&'static str> {
+            let places = found_in(text, typed);
+            assert!(places.windows(2).all(|pair| pair[0].end <= pair[1].start), "{places:?} in order, apart");
+            places.into_iter().map(|place| &text[place]).collect()
+        };
+        // The words together, whatever the case and the punctuation between them.
+        assert_eq!(found("At first, the lamp was lit.", "FIRST the"), ["first, the"]);
+        assert_eq!(found("\u{201c}At first,\u{201d} he said", "at first"), ["At first"]);
+        // Apart: each word wherever it stands, inside a longer word too; twice when it is there twice.
+        assert_eq!(found("The lamp was lit at first, at last", "at lamp"), ["lamp", "at", "at"]);
+        assert_eq!(found("In the morning", "in"), ["In", "in"]);
+        // Words that touch or overlap are one place.
+        assert_eq!(found("lamplight", "lamp light"), ["lamplight"]);
+        // Russian: ё and е either way round, and a stress mark stays with its letter.
+        assert_eq!(found("Ещё не вечер", "еще"), ["Ещё"]);
+        assert_eq!(found("Еще не вечер", "ещё не"), ["Еще не"]);
+        assert_eq!(found("Свет благода\u{301}ти", "благода"), ["благода\u{301}"]);
+        // й written as и and its mark is the letter typed; и alone is not й.
+        assert_eq!(found("Мои\u{306} свет", "мой"), ["Мои\u{306}"]);
+        assert!(found("Мой свет", "мои").is_empty());
+        // Ukrainian: either apostrophe.
+        assert_eq!(found("Ім\u{2019}я Твоє", "ім'я"), ["Ім\u{2019}я"]);
+        // Spanish and German: accents typed or not, written as one letter or as a letter and its mark.
+        assert_eq!(found("La canción del niño", "cancion nino"), ["canción", "niño"]);
+        assert_eq!(found("La cancio\u{301}n", "canción"), ["cancio\u{301}n"]);
+        assert_eq!(found("Großer Fluss", "grosser"), ["Großer"]);
+        assert_eq!(found("Wie schön das Licht", "schon das"), ["schön das"]);
+        // Part of ß's two letters: the whole letter.
+        assert_eq!(found("Die Straße", "stras"), ["Straß"]);
+        // Nothing typed, nothing but punctuation, or words the text lacks: nothing.
+        assert!(found("At first", "").is_empty());
+        assert!(found("At first", "...").is_empty());
+        assert!(found("At first", "lamp").is_empty());
+        // Every place folds to what was looked for, whatever the text.
+        for (text, typed) in [
+            ("«Свет, — сказал он, — ещё светит»", "он еще"),
+            ("1 Reyes 3:5 — «Pide lo que quieras»", "pide lo que"),
+            ("Ґанок і їжак", "і"),
+            ("a\u{301}\u{301}b", "ab"),
+        ] {
+            let wanted = fold_for_search(typed);
+            for place in found_in(text, typed) {
+                let here = fold_for_search(&text[place.clone()]);
+                assert!(wanted.split(' ').any(|word| here.contains(word)) || here.contains(&wanted), "{text}: {here}");
+            }
+        }
     }
 
     fn in_order(titles: &[&str]) -> Vec<String> {

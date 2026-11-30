@@ -315,31 +315,6 @@ impl Bible {
         }
     }
 
-    /// The first verses that hold every one of the given words, without regard to case: those
-    /// holding the words together as typed come first, then the rest, each in Bible order.
-    pub fn search(&self, words: &str, limit: usize) -> Vec<(VerseRef, &str)> {
-        let wanted: Vec<String> = words.split_whitespace().map(str::to_lowercase).collect();
-        if wanted.is_empty() {
-            return Vec::new();
-        }
-        let phrase = wanted.join(" ");
-        let (mut together, mut apart) = (Vec::new(), Vec::new());
-        for (place, text) in self.all() {
-            let lower = text.to_lowercase();
-            if lower.contains(&phrase) {
-                together.push((place, text));
-            } else if wanted.len() > 1 && wanted.iter().all(|word| lower.contains(word.as_str())) {
-                apart.push((place, text));
-            }
-            if together.len() >= limit {
-                break;
-            }
-        }
-        together.extend(apart);
-        together.truncate(limit);
-        together
-    }
-
     /// A book's name as this Bible's language writes it.
     pub fn book_name(&self, book: usize) -> &'static str {
         book_name(book, &self.info.language)
@@ -821,17 +796,6 @@ mod tests {
         let grown = bible.extend(parse_reference("John 3:17").unwrap(), false).unwrap();
         assert_eq!((grown.start.verse, grown.end.verse), (16, 17));
         assert!(bible.extend(grown, false).is_none());
-    }
-
-    #[test]
-    fn search_wants_every_word_and_ignores_case() {
-        let bible = small();
-        assert_eq!(bible.search("god SON", 10).len(), 1);
-        // Words together as typed come before words that are only both present.
-        let ranked = bible.search("god sent", 10);
-        assert_eq!(ranked.first().map(|(place, _)| place.verse), Some(17));
-        assert_eq!(bible.search("god", 1).len(), 1);
-        assert!(bible.search("  ", 10).is_empty());
     }
 
     #[test]
