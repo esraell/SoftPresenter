@@ -833,6 +833,12 @@ fn role_from_name(name: &str) -> Role {
     Role(if slug.is_empty() { "box".to_owned() } else { slug.to_owned() })
 }
 
+/// Whether the app puts words with this role on slides itself (a song's or a passage's words,
+/// their translation and their references), unlike a role a box added in the editor takes.
+fn made_by_the_app(role: &Role) -> bool {
+    [Role::primary(), Role::translation(), Role::reference(), Role::translation_reference()].contains(role)
+}
+
 /// Where a box with no place of its own goes: the middle of the slide.
 const MIDDLE: SlideRect = SlideRect { x: 120.0, y: 240.0, w: 1680.0, h: 600.0 };
 
@@ -855,12 +861,17 @@ impl ThemeTemplate {
     }
 
     /// The box an object with this role is drawn as: the box with that role, or the main
-    /// language's box if it has no role or one the template does not know, or the first box.
-    /// Words with a role the template has no box for are mostly not drawn at all
-    /// ([`ThemeTemplate::shown`]); those that are (with a place of their own, or under a template
-    /// that knows none of the slide's roles) take that box's look.
+    /// language's box if it has no role or one the template does not know. A template with no
+    /// Main box (one whose Main box was deleted, and another added) gives the first box made for
+    /// no words the app puts in (one a person added), so the main words go there and not over
+    /// the translation or the reference; failing that, the first box. Words with a role the
+    /// template has no box for are drawn there only when no other words on the slide have that
+    /// box ([`ThemeTemplate::shown`]); those with a place of their own take its look.
     pub fn box_for(&self, role: Option<&Role>) -> Option<&BoxStyle> {
-        role.and_then(|role| self.style_for(role)).or_else(|| self.style_for(&Role::primary())).or(self.boxes.first())
+        role.and_then(|role| self.style_for(role))
+            .or_else(|| self.style_for(&Role::primary()))
+            .or_else(|| self.boxes.iter().find(|style| !made_by_the_app(&style.role)))
+            .or(self.boxes.first())
     }
 
     /// The look a text object is drawn with: its box's look with the object's own settings
@@ -875,22 +886,37 @@ impl ThemeTemplate {
     }
 
     /// Of the roles in use (those of a slide's words, say), the ones this template leaves off
-    /// the screen, each once, in their order: those it has no box for. Words go in the box made
-    /// for them, never in another's (the main language's, or the first). A template with a box
-    /// for none of them (one with no boxes, or a plain one whose only box has a name of its
-    /// own) leaves nothing out: its words go where they always went.
+    /// the screen, each once, in their order: those it has no box for whose words would fall
+    /// into a box other words have ([`ThemeTemplate::box_for`]). Words go in the box made for
+    /// them, never over another's. Words with no box of their own whose box is free are drawn
+    /// there, the main words first: under a template whose Main box was replaced, they go in
+    /// the box that took its place. A template with a box for none of them (one with no boxes,
+    /// or a plain one whose only box has a name of its own) leaves nothing out: its words go
+    /// where they always went.
     pub fn roles_left_out<'a>(&self, in_use: impl IntoIterator<Item = &'a Role>) -> Vec<Role> {
         let in_use: Vec<&Role> = in_use.into_iter().collect();
         if !in_use.iter().any(|role| self.style_for(role).is_some()) {
             return Vec::new();
         }
-        let mut left_out: Vec<Role> = Vec::new();
+        let place = |style: &BoxStyle| self.boxes.iter().position(|have| std::ptr::eq(have, style));
+        let mut taken: Vec<usize> = in_use.iter().filter_map(|role| self.style_for(role)).filter_map(place).collect();
+        let mut homeless: Vec<&Role> = Vec::new();
         for role in in_use {
-            if self.style_for(role).is_none() && !left_out.contains(role) {
-                left_out.push(role.clone());
+            if self.style_for(role).is_none() && !homeless.contains(&role) {
+                homeless.push(role);
             }
         }
-        left_out
+        // The main words take a free box before any other words do.
+        let mut claiming = homeless.clone();
+        claiming.sort_by_key(|role| **role != Role::primary());
+        let mut left_out: Vec<&Role> = Vec::new();
+        for role in claiming {
+            match self.box_for(Some(role)).and_then(place) {
+                Some(free) if !taken.contains(&free) => taken.push(free),
+                _ => left_out.push(role),
+            }
+        }
+        homeless.into_iter().filter(|role| left_out.contains(role)).cloned().collect()
     }
 
     /// A slide as a screen drawn with this template shows it: without the words it has no box
@@ -2386,6 +2412,51 @@ mod tests {
         for slide in [&song, &alone.groups[0].slides[0]] {
             assert!(matches!(old.shown(slide), Cow::Borrowed(_)));
         }
+    }
+
+    /// The theme with its first template's Main box deleted and a box of the person's own added
+    /// after the others, as the Theme Editor leaves it.
+    fn main_replaced(mut theme: Theme) -> (Theme, SlideRect) {
+        let template = &mut theme.templates[0];
+        let mut added = template.style_for(&Role::primary()).unwrap().clone();
+        template.boxes.retain(|style| style.role != Role::primary());
+        added.role = template.unused_role("Verse Text", &[]);
+        added.rect = SlideRect { x: 200.0, y: 300.0, w: 1500.0, h: 400.0 };
+        template.boxes.push(added.clone());
+        (theme, added.rect)
+    }
+
+    #[test]
+    fn a_template_whose_main_box_was_replaced_shows_the_main_words_in_the_new_box() {
+        // A Bible template whose Reference box comes first: a verse with its reference, and a
+        // passage in two languages, show every line, the verse in the box that took Main's place.
+        let (bible, added) = main_replaced(Theme::builtin_bible());
+        assert_eq!(bible.templates[0].boxes[0].role, Role::reference());
+        let mut one = slide_with(&[Role::primary(), Role::reference()]);
+        one.template = Some(BIBLE_TEMPLATE);
+        let mut two = slide_with(&[Role::primary(), Role::translation(), Role::reference()]);
+        two.objects.push(Object::text(Role::translation_reference(), "Second 1:1"));
+        two.template = Some(BIBLE_TEMPLATE);
+        for slide in [&one, &two] {
+            assert!(bible.template_for(slide).unwrap().roles_left_out(roles_in(slide)).is_empty());
+            assert!(matches!(bible.shown(slide), Cow::Borrowed(_)), "{:?}", roles_of(slide));
+            assert_eq!(bible.place_on(slide, Some(&Role::primary())), added);
+        }
+        // A third language has no box, and the new one is taken: it is left off, not drawn over
+        // the verse.
+        let three = three_languages();
+        let shown = bible.shown(&three);
+        assert_eq!(roles_of(&shown), ["primary", "translation", "reference", "translation-reference"]);
+        // A song in two languages under the two-language template, its Main box replaced.
+        let (songs, added) = main_replaced(Theme::builtin());
+        let mut song = song_slide();
+        song.template = Some(songs.templates[0].id);
+        assert!(matches!(songs.shown(&song), Cow::Borrowed(_)));
+        assert_eq!(songs.place_on(&song, Some(&Role::primary())), added);
+        // With no box of its own to go to, the main words still never go over the translation.
+        let mut no_new = songs.clone();
+        no_new.templates[0].boxes.pop();
+        assert_eq!(roles_of(&no_new.shown(&song)), ["translation"]);
     }
 
     #[test]

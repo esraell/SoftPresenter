@@ -1888,7 +1888,9 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   text box added to a slide (one with no role) and a box moved to a place of its own show as
   ever, in the Main box's look; so does everything under a template with a box for none of the
   slide's words (a plain one whose only box has a name of its own), which goes where it always
-  went. Nothing is saved for it: it works on every theme as it is (`ThemeTemplate::shown`,
+  went. Under a template whose Main box was deleted and replaced by one of your own, words with
+  no box of their own go in that box, the main words first, if no other words have it; never
+  over the translation or the reference. Nothing is saved for it: it works on every theme as it is (`ThemeTemplate::shown`,
   drawn by `sp-render`'s `draw_objects`).
 - **SoftPresenter Sans** is the default typeface for slides: Regular, Bold, Italic and Bold Italic
   are built into the program (an open licence, [docs/licences/softpresenter-sans.md](licences/softpresenter-sans.md)),
