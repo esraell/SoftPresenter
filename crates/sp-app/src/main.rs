@@ -4850,10 +4850,8 @@ impl App {
         }
         // A screen chosen in the VoxLive tab goes on screen, in place of what was there.
         let chosen = self.running.as_mut().and_then(|running| running.home_state.voxlive_go.take());
-        if let Some(slide) = chosen
-            && self.show.presentations().get(self.voxlive_slot).is_some_and(|item| slide < item.slide_count())
-        {
-            self.apply(vec![Command::GoTo(sp_engine::SlideRef { presentation: self.voxlive_slot, slide })]);
+        if let Some((slide, by)) = chosen {
+            self.put_voxlive_on(slide, by);
         }
         // Off Screen in the VoxLive tab: the captions on screen come off, as Clear takes a slide
         // off (nothing takes their place). Pressed as they went off by other means, it does
@@ -4888,6 +4886,19 @@ impl App {
             }
         }
         at
+    }
+
+    /// Puts a VoxLive screen's captions on screen (its slide in the VoxLive item), in place of
+    /// what is there, and the log says which and what did it. False when the item has no such
+    /// slide.
+    fn put_voxlive_on(&mut self, slide: usize, by: voxlive::PutOnBy) -> bool {
+        let Some((group, _)) = self.show.presentations().get(self.voxlive_slot).and_then(|item| item.slide(slide))
+        else {
+            return false;
+        };
+        applog::event("voxlive", &format!("on screen: {}, by {}", group.name, by.words()));
+        self.apply(vec![Command::GoTo(sp_engine::SlideRef { presentation: self.voxlive_slot, slide })]);
+        true
     }
 
     /// Keeps the videos in boxes on the slide going; if the system's player can't play one,

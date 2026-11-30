@@ -3015,7 +3015,9 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   screens in place of what was there (a verse, a song); clicking the verse brings it back. The
   **VoxLive tab** beside Timers, Messages and the rest (in the right column, so on the Bible page
   too) has the same screens as cards: a click on a card, or on its Show, puts that screen's
-  captions on, and a second click on the card leaves them on (it is no switch); the card on screen
+  captions on, and a second click on the card leaves them on (it is no switch); only a click
+  does, or the card's number, never Return or Space on a card or Show that has the keyboard, and
+  the log says what put them on (`[voxlive] on screen: NAME, by a click`, `its number` or `sp`). The card on screen
   has Off Screen instead of Show, the only key there that takes them off (the slide layer
   cleared, as Clear does; a verse clicked puts the verse on in their place). Nothing is written
   under the cards. A screen's live display, which can start a paid

@@ -262,6 +262,27 @@ pub fn item(screens: &[Screen]) -> sp_model::Presentation {
     }
 }
 
+/// What put a VoxLive screen's captions on screen, for the log (`[voxlive] on screen: …, by …`):
+/// a pointer's click on its card in the VoxLive tab (never Return or Space on a card or button
+/// that has the keyboard), its card's number, or `sp voxlive show`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PutOnBy {
+    Click,
+    Number,
+    Sp,
+}
+
+impl PutOnBy {
+    /// How the log says it.
+    pub fn words(self) -> &'static str {
+        match self {
+            PutOnBy::Click => "a click",
+            PutOnBy::Number => "its number",
+            PutOnBy::Sp => "sp",
+        }
+    }
+}
+
 /// The VoxLive screen one of the item's slides shows, by the slide's group (its id is made from
 /// the screen's), among `screens`.
 pub fn screen_of<'a>(screens: &'a [Screen], group: &sp_model::Group) -> Option<&'a Screen> {

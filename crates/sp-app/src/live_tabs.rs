@@ -2942,19 +2942,25 @@ fn voxlive_tab(ui: &mut egui::Ui, show: &sp_engine::Show, state: &mut HomeState)
             let button = Rect::from_min_size(pos2(row.max.x - button_wide, y - 15.0), vec2(button_wide, 30.0));
             let id = egui::Id::unique(("voxlive show", index));
             let picked = numbered(ui, state, row, index);
+            // Only the pointer's click puts the captions on, never Return or Space on the card or
+            // its Show while it has the keyboard (Tab gives it that): a key pressed for the show
+            // must not start the captions. Its number (modifier-7, then the number) still does.
+            let clicked = |response: &egui::Response| response.clicked_by(egui::PointerButton::Primary);
             if on {
                 let hint = t("tools.voxlive.off_screen.hint", "Take these captions off the screens");
                 if flat_button(ui, button, id, off_screen, button_font.clone(), Flat::On, true).hint(hint).clicked() {
                     state.voxlive_off = true;
                 }
-            } else if flat_button(ui, button, id, show_words, button_font.clone(), Flat::Plain, true)
-                .hint(show_hint())
-                .clicked()
-            {
-                state.voxlive_go = Some(index);
+            } else {
+                let show = flat_button(ui, button, id, show_words, button_font.clone(), Flat::Plain, true);
+                if clicked(&show.hint(show_hint())) {
+                    state.voxlive_go = Some((index, crate::voxlive::PutOnBy::Click));
+                }
             }
-            if back.clicked() || picked {
-                state.voxlive_go = Some(index);
+            if clicked(&back) {
+                state.voxlive_go = Some((index, crate::voxlive::PutOnBy::Click));
+            } else if picked {
+                state.voxlive_go = Some((index, crate::voxlive::PutOnBy::Number));
             }
         });
     }
@@ -3696,7 +3702,11 @@ mod tests {
         assert!(texts.iter().any(|(text, _)| text == "Show"));
         // A click on the card's name, away from its button.
         point(&ctx, &show, &mut state, name, true);
-        assert_eq!(state.voxlive_go, Some(0), "a click on the card puts its captions on");
+        assert_eq!(
+            state.voxlive_go,
+            Some((0, crate::voxlive::PutOnBy::Click)),
+            "a click on the card puts its captions on"
+        );
         assert!(!state.voxlive_off);
         // The app puts them on.
         state.voxlive_go = None;
@@ -3719,5 +3729,46 @@ mod tests {
         let below: Vec<&String> =
             texts.iter().filter(|(_, at)| at.min.y > card_bottom + 12.0).map(|(text, _)| text).collect();
         assert!(below.is_empty(), "nothing under the cards: {below:?}");
+    }
+
+    /// Only the pointer's click on a VoxLive card, or the card's number, puts its captions on:
+    /// Return or Space on its Show button or on the card, given the keyboard (by Tab), never
+    /// does, so a key pressed for the show can't start the captions. Each says what did it.
+    #[test]
+    fn voxlive_show_goes_on_by_a_click_never_by_enter_on_its_focused_button() {
+        use crate::keys::{Numbers, NumbersOf};
+        use crate::voxlive::PutOnBy;
+        let screen = crate::voxlive::Screen {
+            id: "abc2345".to_owned(),
+            name: "Spanish".to_owned(),
+            language: "es".to_owned(),
+            mode: "captions".to_owned(),
+            url: "https://voxlive.app/listen/grace/screen/abc2345".to_owned(),
+            ..Default::default()
+        };
+        let item = crate::voxlive::item(std::slice::from_ref(&screen));
+        let show = sp_engine::Show::new(vec![Arc::new(parse_song_text("One", "Words\n")), Arc::new(item)]);
+        let ctx = egui::Context::default();
+        let mut state = HomeState { voxlive_slot: Some(1), live_tab: 6, ..HomeState::default() };
+        state.voxlive.screens = vec![screen];
+        let key =
+            |key| Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE };
+        let texts = frame(&ctx, &show, &mut state, vec![], next(&ctx));
+        for focused in [egui::Id::unique(("voxlive show", 0usize)), egui::Id::unique(("voxlive card", 0usize))] {
+            for pressed in [egui::Key::Enter, egui::Key::Space] {
+                ctx.memory_mut(|memory| memory.request_focus(focused));
+                frame(&ctx, &show, &mut state, vec![], next(&ctx));
+                assert!(ctx.memory(|memory| memory.has_focus(focused)), "the keyboard is on it");
+                frame(&ctx, &show, &mut state, vec![key(pressed)], next(&ctx));
+                assert_eq!(state.voxlive_go, None, "{pressed:?} on {focused:?} puts nothing on");
+            }
+        }
+        // The pointer's click on Show does.
+        point(&ctx, &show, &mut state, place_of(&texts, "Show"), true);
+        assert_eq!(state.voxlive_go.take(), Some((0, PutOnBy::Click)), "a click on Show");
+        // So does the card's number.
+        state.numbers = Some(Numbers { of: NumbersOf::Tab, since: ctx.input(|input| input.time), picked: Some(0) });
+        frame(&ctx, &show, &mut state, vec![], next(&ctx));
+        assert_eq!(state.voxlive_go.take(), Some((0, PutOnBy::Number)), "its number");
     }
 }

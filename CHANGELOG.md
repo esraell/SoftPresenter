@@ -22,6 +22,7 @@ Clearer words in Spanish, Russian, Ukrainian and German, each screen showing onl
 - **A name typed just before quitting.** A playlist's or a library's new name, typed but not yet finished with Return, was lost when SoftPresenter quit; it is kept now.
 - **What the room sees and VoxLive.** The Program preview showed VoxLive's captions even with the room's screen set to leave them out (while another screen, a stream, showed them); it now shows them only when the room's screen does.
 - **VoxLive's captions start fresh.** Taken off the screens and put back, VoxLive's captions still showed the earlier lines; they now start again with none of them.
+- **VoxLive came on by a key.** Return or Space could put VoxLive's captions on when a card in the VoxLive tab had the keyboard; now only a click on the card, or its number, puts them on.
 
 ## 0.9.0-dev.31 — 29 November 2026 (development build)
 

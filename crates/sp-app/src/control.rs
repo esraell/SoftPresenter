@@ -3009,7 +3009,9 @@ impl crate::App {
                 }
                 // Its slide: the screens before it that have a page.
                 let slide = screens[..at].iter().filter(|screen| !screen.url.is_empty()).count();
-                self.apply(vec![Command::GoTo(SlideRef { presentation: self.voxlive_slot, slide })]);
+                if !self.put_voxlive_on(slide, crate::voxlive::PutOnBy::Sp) {
+                    return Err(format!("{} isn't in the VoxLive item yet; try again in a moment.", names[at]));
+                }
                 Ok(Reply::done(format!("On screen: VoxLive, {}.", names[at])))
             }
             // `voxlive look N|NAME [setting=value …]`: a screen's look, or settings of it saved

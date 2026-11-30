@@ -557,8 +557,8 @@ pub struct HomeState {
     /// Where the VoxLive item is among the presentations.
     pub voxlive_slot: Option<usize>,
     /// A VoxLive screen chosen in the VoxLive tab, by its slide in the VoxLive item, to put on
-    /// screen.
-    pub voxlive_go: Option<usize>,
+    /// screen, and how it was chosen (for the log).
+    pub voxlive_go: Option<(usize, crate::voxlive::PutOnBy)>,
     /// Off Screen was pressed in the VoxLive tab: the captions on screen come off (the slide
     /// layer cleared). Only that button takes them off; a click on a card puts them on.
     pub voxlive_off: bool,
