@@ -122,6 +122,82 @@ fn say_skipped(what: &str, why: &str) {
     }
 }
 
+/// Whether a copy draws in software, the processor working out every picture: from its log's
+/// `[gpu]` line, waited for (it is written before the copy first answers, so it is there at
+/// once unless something is wrong; a copy whose log never names its graphics fails the test).
+/// Such a computer draws a picture in seconds where a graphics card takes milliseconds
+/// (GitHub's Windows runners: a fade of two seconds drew one picture in 7.6), so a test that
+/// times the screens' work skips there, and says so.
+fn draws_in_software(copy: &Copy<'_>) -> bool {
+    let began = Instant::now();
+    loop {
+        // (This start's part of the log: a copy started again in the same folder writes on.)
+        let log = copy.run.log();
+        let this_start = log.rsplit("[start] SoftPresenter").next().unwrap_or_default();
+        if let Some(line) = this_start.lines().find(|line| line.contains("[gpu] ")) {
+            return software_graphics(line);
+        }
+        assert!(
+            began.elapsed() < Duration::from_secs(20),
+            "the copy's log never named the graphics it draws with{}",
+            copy.run.context()
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+/// Whether the log's line naming the graphics (`[gpu] NAME (Backend, DeviceType, driver …)`)
+/// names graphics that draw in software: any the graphics library says are the processor
+/// (`Cpu`: Windows' WARP on DirectX 12, Mesa's llvmpipe on Vulkan and OpenGL, SwiftShader), or
+/// one known by its name however it is reported (WARP behind OpenGL, or Mesa's own software
+/// drivers), or the app's own words for drawing so.
+fn software_graphics(gpu_line: &str) -> bool {
+    const NAMES: [&str; 5] = ["microsoft basic render driver", "llvmpipe", "lavapipe", "softpipe", "swiftshader"];
+    let lower = gpu_line.to_lowercase();
+    gpu_line.contains(", Cpu, driver ")
+        || gpu_line.contains("software graphics")
+        || NAMES.iter().any(|name| lower.contains(name))
+}
+
+#[test]
+fn graphics_that_draw_in_software_are_known_on_every_system() {
+    let software = [
+        // GitHub's Windows runner, as its log said.
+        "[gpu] Microsoft Basic Render Driver (Dx12, Cpu, driver 10.0.26100.33648 ; memory Performance; software \
+         graphics: pictures are worked out on the processor)",
+        "[gpu] Microsoft Basic Render Driver (Dx12, Cpu, driver 10.0.26100.33648 ; memory Performance)",
+        // GitHub's Linux runner, as its log said.
+        "[gpu] llvmpipe (LLVM 21.1.8, 256 bits) (Vulkan, Cpu, driver llvmpipe Mesa 26.0.8-1ubuntu0.3 (LLVM 21.1.8); \
+         memory Performance)",
+        "[gpu] llvmpipe (LLVM 15.0.7, 256 bits) (Gl, Cpu, driver  ; memory Performance)",
+        "[gpu] llvmpipe (LLVM 15.0.7, 256 bits) (Gl, Other, driver  ; memory Performance)",
+        "[gpu] SwiftShader Device (Subzero) (Vulkan, Cpu, driver SwiftShader driver 5.0.0; memory Performance)",
+        "[gpu] D3D12 (Microsoft Basic Render Driver) (Gl, Other, driver  ; memory Performance)",
+        "[gpu] ANGLE (Microsoft, Microsoft Basic Render Driver Direct3D11 vs_5_0 ps_5_0, D3D11) (Gl, Other, driver  ; \
+         memory Performance)",
+        "[gpu] softpipe (Gl, Other, driver  ; memory Performance)",
+        "[gpu] Some Future Device (Vulkan, Cpu, driver 1.0 ; memory Performance)",
+    ];
+    for line in software {
+        assert!(software_graphics(line), "{line}");
+    }
+    let hardware = [
+        // GitHub's Mac runner, as its log said: a virtual machine's, drawn by the real GPU.
+        "[gpu] Apple Paravirtual device (Metal, IntegratedGpu, driver  ; memory Performance)",
+        "[gpu] Apple M4 Pro (Metal, IntegratedGpu, driver  ; memory Performance)",
+        "[gpu] AMD Radeon R9 M395 (Metal, DiscreteGpu, driver  ; memory Performance; an Intel Mac's graphics: \
+         pictures are worked out on the processor and filled in by the GPU)",
+        "[gpu] NVIDIA GeForce RTX 3060 (Dx12, DiscreteGpu, driver 32.0.15.6094 ; memory Performance)",
+        "[gpu] Intel(R) UHD Graphics 770 (Vulkan, IntegratedGpu, driver Intel open-source Mesa driver Mesa 24.0.9; \
+         memory Performance)",
+        "[gpu] AMD Radeon Graphics (RADV RAPHAEL_MENDOCINO) (Vulkan, IntegratedGpu, driver radv Mesa 24.0.9; memory \
+         Performance)",
+    ];
+    for line in hardware {
+        assert!(!software_graphics(line), "{line}");
+    }
+}
+
 /// Says something worth seeing in the output of a test that passes (timings).
 fn say(line: &str) {
     let _ = writeln!(std::io::stderr(), "e2e: {line}");
@@ -2844,8 +2920,7 @@ fn a_window_whose_pictures_come_late_never_holds_up_the_pictures_sent_over_ndi()
             ("SOFTPRESENTER_SLOW_PRESENT", "150"),
         ]);
         if attempt == 1 {
-            let gpu = run.log().lines().find(|line| line.contains("[gpu]")).unwrap_or_default().to_owned();
-            if gpu.contains("software graphics") || gpu.contains(", Cpu,") {
+            if draws_in_software(&copy) {
                 say_skipped(name, "this computer draws in software, too slowly to time pictures by");
                 copy.quit().assert_clean(&run);
                 return;
@@ -2975,6 +3050,14 @@ fn a_window_uncovered_during_a_fade_never_cuts_the_fade_short() {
         ("SOFTPRESENTER_PRETEND_NDI", "2"),
         ("SOFTPRESENTER_UNCOVER_EVERY", "250"),
     ]);
+    // A computer that draws in software takes longer over one picture than a fade's whole two
+    // seconds (GitHub's Windows runners: one picture in a fade of 7.6 s, the screens' thread held
+    // 14 s), so the next fade is begun before the last has said it ended.
+    if draws_in_software(&copy) {
+        say_skipped(name, "this computer draws in software, too slowly for a fade to end before the next");
+        copy.quit().assert_clean(&run);
+        return;
+    }
     copy.ok(&["song", "import", &file.to_string_lossy()]);
     copy.ok(&["settings", "set", "transition=dissolve:2"]);
     // Each fade's line in the log is waited for, as long as a slow computer may need for it; a
@@ -3038,6 +3121,14 @@ fn ndi_goes_on_when_a_read_back_never_comes_back() {
             ("SOFTPRESENTER_NDI_NEVER_BACK", asked),
         ]);
         if start == 0 {
+            // A computer that draws in software takes seconds over each picture (GitHub's
+            // Windows runners: the screens' thread held 14 s), so a copy held for good is looked
+            // at long after its two seconds, and only a few pictures go out in half a minute.
+            if draws_in_software(&copy) {
+                say_skipped(name, "this computer draws in software, too slowly to see the two-second limit");
+                copy.quit().assert_clean(&run);
+                return;
+            }
             copy.ok(&["song", "import", &file.to_string_lossy()]);
         }
         // (This start's part of the log: a copy started again in the same folder writes on.)
@@ -3117,8 +3208,7 @@ fn resizing_the_operators_window_never_stops_ndi() {
     ]);
     // A computer that draws in software takes a second over a drawing: its window's set-ups
     // are held back from the first, and a minute of them would show nothing.
-    let gpu = run.log().lines().find(|line| line.contains("[gpu]")).unwrap_or_default().to_owned();
-    if gpu.contains("software graphics") || gpu.contains(", Cpu,") {
+    if draws_in_software(&copy) {
         say_skipped(name, "this computer draws in software, too slowly to meet the fault in a minute");
         copy.quit().assert_clean(&run);
         return;
