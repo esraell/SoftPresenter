@@ -2957,10 +2957,14 @@ fn voxlive_tab(ui: &mut egui::Ui, show: &sp_engine::Show, state: &mut HomeState)
                     state.voxlive_go = Some((index, crate::voxlive::PutOnBy::Click));
                 }
             }
-            if clicked(&back) {
-                state.voxlive_go = Some((index, crate::voxlive::PutOnBy::Click));
-            } else if picked {
-                state.voxlive_go = Some((index, crate::voxlive::PutOnBy::Number));
+            // The card on screen already asks for nothing: putting the same captions on again
+            // would only go to their slide again.
+            if !on {
+                if clicked(&back) {
+                    state.voxlive_go = Some((index, crate::voxlive::PutOnBy::Click));
+                } else if picked {
+                    state.voxlive_go = Some((index, crate::voxlive::PutOnBy::Number));
+                }
             }
         });
     }
@@ -3682,6 +3686,7 @@ mod tests {
     /// cards.
     #[test]
     fn a_voxlive_card_puts_it_up_and_only_off_screen_takes_it_down() {
+        use crate::keys::{Numbers, NumbersOf};
         use sp_engine::{Command, SlideRef};
         let screen = crate::voxlive::Screen {
             id: "abc2345".to_owned(),
@@ -3713,8 +3718,11 @@ mod tests {
         show.apply(Command::GoTo(SlideRef { presentation: 1, slide: 0 }));
         let texts = point(&ctx, &show, &mut state, name, true);
         assert!(!state.voxlive_off, "a second click on the card leaves them on");
-        assert_ne!(state.voxlive_go, None, "it asks for them on again, which changes nothing");
-        state.voxlive_go = None;
+        assert_eq!(state.voxlive_go, None, "and asks for nothing: they are on");
+        // Nor does its number.
+        state.numbers = Some(Numbers { of: NumbersOf::Tab, since: ctx.input(|input| input.time), picked: Some(0) });
+        frame(&ctx, &show, &mut state, vec![], next(&ctx));
+        assert_eq!(state.voxlive_go, None, "its number, with them on");
         // Its button now takes them off.
         assert!(!texts.iter().any(|(text, _)| text == "Show"), "no Show while on screen");
         let off = place_of(&texts, "Off Screen");
