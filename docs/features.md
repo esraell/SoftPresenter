@@ -1391,14 +1391,18 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   translations line, the passage's title with the Bibles read, then the passage. The right
   column is the same as in every view. Hide puts the left column away (the middle takes its
   room) and Books, beside the reference field, brings it back; the choice is kept.
-- The reference field takes a reference in English, Russian, Ukrainian and German (`John 3:16-18`,
+- The reference field takes a reference in English, Russian, Ukrainian, German and Spanish (`John 3:16-18`,
   `jn 3:16`, `Psalm 23`, `Пс 22:1-3`, `Ів 3:16`, and as German writes it, `Joh 3,16-18`,
   `1. Mose 1,1`, `Joh 3,16.18` for verses listed (read from the first to the last, as `3:16,18` is),
   `Joh 3,16f` for a verse and the next and
-  `Joh 3,16ff` for the rest of the chapter) or words to find. A short form is read in the
+  `Joh 3,16ff` for the rest of the chapter, and as Spanish writes it, `Juan 3:16`, `1 Corintios 13`,
+  `Sal 23`, an accent typed or not) or words to find. A short form is read in the
   language of the first translation first ("1 Цар" is 1 Samuel to a Russian Bible, 1 Kings to a
   Ukrainian one), a Ukrainian Bible shows its books' Ukrainian names, and a German Bible its
-  books' German names with a comma between chapter and verse (`Johannes 3,16`).
+  books' German names with a comma between chapter and verse (`Johannes 3,16`), a Spanish Bible
+  its books' Spanish names (`Juan 3:16`). With nothing typed to go by, the page reads in the
+  language last typed, else SoftPresenter's own when it is set to German or Spanish, else the
+  computer's. The Spanish and German names haven't been checked by native speakers yet.
 - **The passage is what was asked for**, however it was looked up (the reference field, the
   find box, a verse key or row, History): John 3:16 is John 3:16. The title names it (a whole
   chapter by its number alone, `John 3`), + Add keeps exactly it, and only its verses are lit on
@@ -1409,8 +1413,8 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   has only its own slides.
 - **A psalm reads as one psalm.** The title, the reference field, History, the find box's Bible
   rows, the verses found and the reference on the slides name one psalm `Psalm 23` (`Psalm 23:1-6`;
-  in Russian and in Ukrainian `Псалом 22`, in German `Psalm 23`), and a run across psalms
-  `Psalms 23–24` (Ukrainian `Псалми`, German `Psalmen`; Russian keeps the book's own name,
+  in Russian and in Ukrainian `Псалом 22`, in German `Psalm 23`, in Spanish `Salmo 23`), and a run
+  across psalms `Psalms 23–24` (Ukrainian `Псалми`, German `Psalmen`, Spanish `Salmos`; Russian keeps the book's own name,
   `Псалтирь`). What a playlist keeps and each
   slide's name stay as the Bible names the book (`Psalms 23:1-6`, `Псалтирь 22:1-6`); every one
   of these names reads back as the same psalm.

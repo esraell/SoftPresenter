@@ -21,7 +21,7 @@
   "bible.bar.longer_end": "Einen Vers mehr am Ende",
   "bible.read_in.auto": "Auto",
   "bible.read_in.auto_is": "Auto · {language}",
-  "bible.read_in.auto.hint": "Die Sprache der Eingabe, sonst die zuletzt eingegebene, sonst die des Computers",
+  "bible.read_in.auto.hint": "Die Sprache der Eingabe, sonst die zuletzt eingegebene, sonst die von SoftPresenter oder des Computers",
   "bible.read_in.hint": "Die Sprache, in der du diese Seite liest: Buchnamen, Bibelstelle und Verstext. Die Folien auf den Bildschirmen ändern sich nicht; für sie gilt weiter die Zeile „Übersetzungen“.",
   "bible.read_in.title": "Sprache der Bibelseite",
   "bible.read_in.unused": "{name} · keine Bibel verwendet",

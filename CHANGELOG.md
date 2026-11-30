@@ -5,7 +5,11 @@ Versions are numbered 0.x until version 1, and until then things may still chang
 
 ## Unreleased
 
-Clearer words in Spanish, Russian, Ukrainian and German, each screen showing only the boxes its theme has, NDI and DeckLink outputs that no longer freeze when the window is resized, words typed in Edit Words kept when SoftPresenter quits, the transition you set for everything, and VoxLive's captions as the operator expects them.
+Clearer words in Spanish, Russian, Ukrainian and German, each screen showing only the boxes its theme has, NDI and DeckLink outputs that no longer freeze when the window is resized, words typed in Edit Words kept when SoftPresenter quits, the transition you set for everything, VoxLive's captions as the operator expects them, and Bible references in Spanish.
+
+### New
+
+- **Spanish Bible references.** The Bible page now reads references typed in Spanish, with the books' names and short forms as the Reina-Valera writes them ("Juan 3:16", "1 Corintios 13", "Sal 23", "Hch 2:1"), an accent typed or not ("Genesis" finds Génesis), and with a Spanish Bible in use names the books and passages in Spanish. `sp bible language es` and the Аа menu read the page in Spanish. A Spanish speaker hasn't checked the names yet; please tell us of any that read wrong.
 
 ### Better
 
@@ -13,6 +17,7 @@ Clearer words in Spanish, Russian, Ukrainian and German, each screen showing onl
 - **VoxLive's captions fade in.** Put on screen, VoxLive's captions came in at once, after an empty slide faded in; the screens now keep what they showed until the captions' page has drawn (10 seconds at most), so the fade goes to the captions themselves.
 - **VoxLive tab.** A click anywhere on a VoxLive screen's card puts its captions on the screens, and a second click leaves them there. The card on screen has an Off Screen button, the only one that takes them off. The line of capitals under the cards is gone.
 - **VoxLive's page stays out of sight.** The window VoxLive's captions are drawn in is kept off every display. Should the computer move it onto one, as when displays change, it is now put back at once, so it can't show the captions over the operator's window.
+- **The Bible page follows SoftPresenter's language.** With SoftPresenter set to German or Spanish, the Bible page reads book names and references in that language when nothing typed says otherwise, whatever the computer's language; it followed only the computer's. German Bibles' other names (Genesis, Exodus, Levitikus, Sprichwörter, Hohelied, Joël) now read too. A German speaker hasn't checked the names yet.
 
 ### Fixed
 

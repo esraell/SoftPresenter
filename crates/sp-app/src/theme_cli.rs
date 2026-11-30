@@ -59,7 +59,7 @@ impl crate::App {
     }
 
     /// `bible view [page|slides]`, `bible books [keypad|lists]`, `bible language
-    /// [auto|en|ru|uk|de]`: how the Bible page shows a passage, how it offers the books, and the
+    /// [auto|en|ru|uk|de|es]`: how the Bible page shows a passage, how it offers the books, and the
     /// language the operator reads it in, as its switches set them (kept with the preferences).
     /// Without a value, says which. None of them changes the slides on screen.
     fn bible_look(&mut self, what: &str, value: Option<&str>) -> Result<Reply, String> {
@@ -79,7 +79,8 @@ impl crate::App {
                     "ru" | "russian" | "русский" => Some("ru"),
                     "uk" | "ukrainian" | "українська" => Some("uk"),
                     "de" | "german" | "deutsch" => Some("de"),
-                    other => return Err(format!("The language is auto, en, ru, uk or de, not {other}.")),
+                    "es" | "spanish" | "español" | "espanol" => Some("es"),
+                    other => return Err(format!("The language is auto, en, ru, uk, de or es, not {other}.")),
                 };
                 if let Some(language) = chosen
                     && !page.languages_in_use().iter().any(|have| have == language)

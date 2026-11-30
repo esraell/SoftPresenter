@@ -237,6 +237,16 @@ pub fn current() -> Language {
     }
 }
 
+/// [`current`] for what follows the app's language beyond its own words (the Bible view's
+/// reading language). In a test it is the language the test runs in (`with_language`), else
+/// English: never the global setting, which one test changes while others run.
+pub fn current_settled() -> Language {
+    if cfg!(test) {
+        return OVERRIDE.with(Cell::get).unwrap_or(Language::English);
+    }
+    current()
+}
+
 /// Runs `body` with the app in `language` on this thread only (for tests and for measuring
 /// every language's wording).
 #[cfg_attr(not(test), allow(dead_code))]

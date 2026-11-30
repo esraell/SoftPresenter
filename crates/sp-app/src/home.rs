@@ -1091,6 +1091,18 @@ impl Default for BiblePage {
     }
 }
 
+/// SoftPresenter's own language as the Bible view reads it, when the Bible view follows it:
+/// German or Spanish, whose book names and references a church running the app in that
+/// language types, on a computer set to any language (see `BiblePage::session_language`). In
+/// a test, the language the test runs in (`i18n::with_language`), else English.
+fn apps_bible_language() -> Option<&'static str> {
+    match crate::i18n::current_settled() {
+        crate::i18n::Language::German => Some("de"),
+        crate::i18n::Language::Spanish => Some("es"),
+        _ => None,
+    }
+}
+
 impl BiblePage {
     /// The most translations that can be shown together.
     pub const MAX_ROWS: usize = 4;
@@ -1523,10 +1535,14 @@ impl BiblePage {
     }
 
     /// The language the operator reads in when nothing typed says: the one a reference was
-    /// last typed in this session, or else the computer's, or else English.
+    /// last typed in this session; or else SoftPresenter's own language when it is German or
+    /// Spanish (its Language setting, or the computer's when the setting is left to it), so a
+    /// church running the app in German or Spanish reads book names and references in it; or
+    /// else the computer's, or else English.
     pub fn session_language(&self) -> String {
         self.language
             .clone()
+            .or_else(|| apps_bible_language().map(str::to_owned))
             .or_else(|| self.system_language.get().map(str::to_owned))
             .unwrap_or_else(|| "en".to_owned())
     }
@@ -2905,7 +2921,7 @@ impl HomeState {
         self.bible.view = if prefs.bible_view == "slides" { BibleView::Slides } else { BibleView::Page };
         self.bible.books = if prefs.bible_books == "lists" { BookPicker::Lists } else { BookPicker::Keypad };
         self.bible.read_in = match prefs.bible_language.as_str() {
-            language @ ("en" | "ru" | "uk" | "de") => Some(language.to_owned()),
+            language @ ("en" | "ru" | "uk" | "de" | "es") => Some(language.to_owned()),
             _ => None,
         };
         self.playlist_open = prefs.playlist_in_front;
@@ -9156,12 +9172,15 @@ fn bible_read_in(ui: &mut egui::Ui, state: &mut HomeState, rect: Rect) {
                 chosen.is_none(),
                 tf("bible.read_in.auto_is", "Auto \u{b7} {language}", &[("language", &auto)]),
             ))
-            .hint(t("bible.read_in.auto.hint", "The language typed, else the last one typed, else the computer's"))
+            .hint(t(
+                "bible.read_in.auto.hint",
+                "The language typed, else the last one typed, else SoftPresenter's or the computer's",
+            ))
             .clicked()
         {
             picked = Some(None);
         }
-        for language in ["en", "ru", "uk", "de"] {
+        for language in ["en", "ru", "uk", "de", "es"] {
             let name = crate::bible::language_name(language);
             let has = in_use.iter().any(|have| have == language);
             let words = if has {
@@ -10908,6 +10927,80 @@ mod tests {
         assert_eq!(russian.typed_language("Быт 99"), "ru");
         assert_eq!(russian.typed_language("Бут 99"), "ru", "no Ukrainian Bible: the first Bible's");
         assert_eq!(russian.typed_language("gen 99"), "en");
+    }
+
+    /// The page with one Bible in use, made for a test in a language (words written for the
+    /// test, no Bible's), kept in a file of its own.
+    fn page_with_one_bible_in(language: &str) -> BiblePage {
+        let info = sp_bible::Info {
+            id: format!("test{language}"),
+            name: format!("Test Bible {language}"),
+            short: format!("T{}", language.to_uppercase()),
+            language: language.to_owned(),
+            terms: "Public domain".to_owned(),
+            credit: String::new(),
+            source: "made for a test".to_owned(),
+            numbering: sp_bible::Numbering::English,
+            loose: false,
+        };
+        let lines = "GEN 1:1 Words for a test.\nGEN 1:2 More words.\nJOH 3:16 Words for a test.\nJOH 3:17 More words.";
+        let bible = sp_bible::Bible::from_verse_lines(info.clone(), lines, str::to_owned);
+        let folder = std::env::temp_dir().join(format!("softpresenter-test-bible-{language}-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let path = folder.join(format!("test{language}.spbible"));
+        std::fs::write(&path, bible.to_bytes()).unwrap();
+        let mut page = bible_page();
+        page.shelf.add_file(path, info);
+        let at = page.shelf.position(&format!("test{language}")).unwrap();
+        page.rows = vec![BibleRow { bible: Some(at), verse: Some(sp_model::Role::primary()), reference: None }];
+        page
+    }
+
+    #[test]
+    fn with_nothing_typed_the_session_follows_the_apps_language_when_german_or_spanish() {
+        use crate::i18n::{Language, with_language};
+        let page = |tag: &str| BiblePage {
+            system_language: crate::system_language::SystemLanguage::answered(tag),
+            ..bible_page()
+        };
+        // The app in German or Spanish on a computer set to English, or to Russian.
+        assert_eq!(with_language(Language::German, || page("en-US").session_language()), "de");
+        assert_eq!(with_language(Language::Spanish, || page("en-US").session_language()), "es");
+        assert_eq!(with_language(Language::Spanish, || page("ru-RU").session_language()), "es");
+        // In English, Russian or Ukrainian the computer's, as before.
+        assert_eq!(with_language(Language::English, || page("de-DE").session_language()), "de");
+        assert_eq!(with_language(Language::Russian, || page("en-US").session_language()), "en");
+        assert_eq!(with_language(Language::Ukrainian, || page("es-ES").session_language()), "es");
+        // A reference typed still says which, whatever the app's language.
+        with_language(Language::Spanish, || {
+            let mut typed_in_english = page("en-US");
+            typed(&mut typed_in_english, "John 3:16");
+            assert_eq!(typed_in_english.session_language(), "en");
+        });
+    }
+
+    #[test]
+    fn in_spanish_or_german_the_books_are_named_and_read_as_that_language_writes_them() {
+        use crate::i18n::{Language, with_language};
+        with_language(Language::Spanish, || {
+            let mut spanish = page_with_one_bible_in("es");
+            assert_eq!(spanish.names_language(), "es", "a Spanish Bible in use, the app in Spanish");
+            spanish.open_in("John 3:16".to_owned(), None, None);
+            assert_eq!(spanish.lookup, "Juan 3:16", "a verse clicked is named in Spanish");
+            assert_eq!(typed(&mut spanish, "Juan 3:16").0, "Juan 3:16");
+            assert_eq!(typed(&mut spanish, "Jn 3:16-17").0, "Juan 3:16-17");
+            assert_eq!(typed(&mut spanish, "Génesis 1:1").0, "Génesis 1:1");
+            assert_eq!(typed(&mut spanish, "John 3:17").1, "en", "typed in English, read in English");
+            assert_eq!(spanish.typed_language("Juan 3:16"), "es");
+        });
+        with_language(Language::German, || {
+            let mut german = page_with_one_bible_in("de");
+            assert_eq!(german.names_language(), "de");
+            assert_eq!(typed(&mut german, "1. Mose 1,1").0, "1. Mose 1,1");
+            assert_eq!(typed(&mut german, "1 Mose 1,2").0, "1. Mose 1,2");
+            assert_eq!(typed(&mut german, "Joh 3,16").0, "Johannes 3,16");
+            assert_eq!(german.typed_language("Joh 3,16"), "de");
+        });
     }
 
     #[test]
@@ -16658,7 +16751,7 @@ mod tests {
 
     #[test]
     fn every_books_key_is_short_and_its_own_in_each_language() {
-        for language in ["en", "ru", "uk", "de"] {
+        for language in ["en", "ru", "uk", "de", "es"] {
             let keys: Vec<String> = (0..66).map(|book| crate::bible_page::book_key(book, language)).collect();
             for (book, key) in keys.iter().enumerate() {
                 let places = key.chars().count();
@@ -16678,6 +16771,10 @@ mod tests {
         assert_eq!(
             [key(0, "de"), key(6, "de"), key(18, "de"), key(44, "de"), key(51, "de"), key(joh, "de"), key(65, "de")],
             ["1Mo", "Ri", "Ps", "Röm", "1Th", "Joh", "Offb"]
+        );
+        assert_eq!(
+            [key(0, "es"), key(6, "es"), key(18, "es"), key(44, "es"), key(51, "es"), key(joh, "es"), key(65, "es")],
+            ["Gn", "Jue", "Sal", "Ro", "1Ts", "Jn", "Apoc"]
         );
     }
 
@@ -16806,9 +16903,15 @@ mod tests {
         let mut fresh = HomeState::default();
         fresh.apply_prefs(&prefs);
         assert_eq!(fresh.bible.read_in.as_deref(), Some("ru"));
-        for (saved, read) in
-            [("auto", None), ("", None), ("fr", None), ("uk", Some("uk")), ("en", Some("en")), ("de", Some("de"))]
-        {
+        for (saved, read) in [
+            ("auto", None),
+            ("", None),
+            ("fr", None),
+            ("uk", Some("uk")),
+            ("en", Some("en")),
+            ("de", Some("de")),
+            ("es", Some("es")),
+        ] {
             fresh.apply_prefs(&crate::service::Prefs { bible_language: saved.to_owned(), ..Default::default() });
             assert_eq!(fresh.bible.read_in.as_deref(), read, "{saved:?}");
         }

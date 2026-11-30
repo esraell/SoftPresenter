@@ -3,11 +3,12 @@
 //! The slides made from a passage follow the translations chosen (which Bible goes in which
 //! box), whatever language the reference was typed in. What the operator reads follows the
 //! language typed: a reference written with an English book name is named back in English and
-//! quoted from the first English Bible in use; one written in Russian, Ukrainian or German, in
-//! that.
+//! quoted from the first English Bible in use; one written in Russian, Ukrainian, German or
+//! Spanish, in that.
 //! With nothing typed to go by (a book clicked in the lists, the Bible view opened fresh) it is
-//! the language last typed this session, or at its start the computer's. A language with no
-//! Bible in use falls back to the first Bible in the translations, as before.
+//! the language last typed this session, or at its start the app's when its Language setting
+//! is German or Spanish, else the computer's. A language with no Bible in use falls back to the
+//! first Bible in the translations, as before.
 //!
 //! Chapter and verse numbers follow the language (the owner's rule, 2026-11-22): a reference is
 //! read in the numbering of the language it was typed in, and a name the operator reads is
@@ -21,7 +22,7 @@
 //! It never changes the slides either.
 //!
 //! Each Bible's language is the `language` its file gives (every Bible offered says one: `en`,
-//! `ru`, `uk`, `de`…). A Bible that gives none is of no language: it is never chosen for one,
+//! `ru`, `uk`, `de`, `es`…). A Bible that gives none is of no language: it is never chosen for one,
 //! and only the fallback to the first Bible reaches it.
 
 /// A Bible's language as a short code: the first part of what its file says, in lower case
@@ -33,6 +34,7 @@ pub fn language_of(given: &str) -> String {
         "rus" => "ru".to_owned(),
         "ukr" => "uk".to_owned(),
         "deu" | "ger" => "de".to_owned(),
+        "spa" => "es".to_owned(),
         _ => first,
     }
 }
@@ -186,6 +188,8 @@ mod tests {
         assert_eq!(language_of("rus"), "ru");
         assert_eq!(language_of("de-DE"), "de");
         assert_eq!(language_of("ger"), "de");
+        assert_eq!(language_of("es-ES"), "es");
+        assert_eq!(language_of("spa"), "es");
         assert_eq!(language_of(""), "");
     }
 

@@ -619,6 +619,9 @@ fn books_are_found_by_the_codes_and_names_files_use() {
         ("Песнь песней", Some("SOL")),
         ("От Иоанна", Some("JOH")),
         ("Від Івана", Some("JOH")),
+        ("1 Corintios", Some("1CO")),
+        ("Cantares", Some("SOL")),
+        ("Apocalipsis", Some("REV")),
         ("Judith", None),
         ("Jude", Some("JUD")),
     ] {

@@ -352,16 +352,17 @@ impl Bible {
     }
 }
 
-/// How a run of verses is named in a language (`en`, `ru`, `uk`, `de`; English for any other), as
-/// a Bible of that language names it: "John 3:16-18", "От Иоанна 3:16-18", and in German with a
-/// comma between chapter and verse, "Johannes 3,16-18". The numbers are used as they are given;
+/// How a run of verses is named in a language (`en`, `ru`, `uk`, `de`, `es`; English for any
+/// other), as a Bible of that language names it: "John 3:16-18", "От Иоанна 3:16-18", "Juan
+/// 3:16-18", and in German with a comma between chapter and verse, "Johannes 3,16-18". The numbers are used as they are given;
 /// nothing is converted.
 pub fn label_in(language: &str, first: VerseRef, last: VerseRef) -> String {
     label_with(book_name(first.book, language), first, last, chapter_mark(language))
 }
 
 /// What a language writes between a chapter and its verse: a comma in German ("Johannes 3,16",
-/// as German Bibles write it), a colon in the others. Either reads back.
+/// as German Bibles write it), a colon in the others (Spanish too, as the Reina-Valera writes
+/// "Juan 3:16"). Either reads back.
 fn chapter_mark(language: &str) -> char {
     if language == "de" { ',' } else { ':' }
 }
@@ -402,7 +403,7 @@ pub fn parse_reference(typed: &str) -> Result<Range, String> {
     parse_reference_in(typed, "")
 }
 
-/// The same, reading the book's name in a language first (`en`, `ru`, `uk` or `de`), as
+/// The same, reading the book's name in a language first (`en`, `ru`, `uk`, `de` or `es`), as
 /// [`books::find_book_in`] does.
 pub fn parse_reference_in(typed: &str, language: &str) -> Result<Range, String> {
     read_reference(typed, language).map(|reference| reference.range)
@@ -413,8 +414,9 @@ pub fn parse_reference_in(typed: &str, language: &str) -> Result<Range, String> 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Reference {
     pub range: Range,
-    /// `en`, `ru`, `uk` or `de`, in that order; two when the name is spelt alike in two languages
-    /// ("Пс 23" and "1 Кор 13" are Russian and Ukrainian alike, "Joh 3" English and German). See
+    /// `en`, `ru`, `uk`, `de` or `es`, in that order; more than one when the name is spelt alike
+    /// in several ("Пс 23" and "1 Кор 13" are Russian and Ukrainian alike, "Joh 3" English and
+    /// German, "Dan 3" English, German and Spanish). See
     /// [`books::find_book_typed`].
     pub languages: Vec<&'static str>,
 }
@@ -614,19 +616,58 @@ mod tests {
     }
 
     #[test]
+    fn spanish_references_are_read_as_spanish_writes_them() {
+        let read = |typed: &str| parse_reference_in(typed, "es");
+        assert_eq!(read("Juan 3:16"), Ok(range("JOH", (3, 16), (3, 16))));
+        assert_eq!(read("Jn 3:16-18"), Ok(range("JOH", (3, 16), (3, 18))));
+        assert_eq!(read("1 Corintios 13"), Ok(range("1CO", (13, 1), (13, LAST))));
+        assert_eq!(read("1 Co 13:4-7"), Ok(range("1CO", (13, 4), (13, 7))));
+        assert_eq!(read("Génesis 1:1"), Ok(range("GEN", (1, 1), (1, 1))));
+        assert_eq!(read("Salmo 23"), Ok(range("PSA", (23, 1), (23, LAST))));
+        assert_eq!(read("Sal 23:1-4"), Ok(range("PSA", (23, 1), (23, 4))));
+        assert_eq!(read("Hebreos 11:1"), Ok(range("HEB", (11, 1), (11, 1))));
+        assert_eq!(read("He 11:1"), Ok(range("HEB", (11, 1), (11, 1))));
+        assert_eq!(read("Hch 2:1"), Ok(range("ACT", (2, 1), (2, 1))));
+        assert_eq!(read("Gálatas 5:22"), Ok(range("GAL", (5, 22), (5, 22))));
+        assert_eq!(read("Apocalipsis 21:1-4"), Ok(range("REV", (21, 1), (21, 4))));
+        // A comma or a full stop between chapter and verse reads too.
+        assert_eq!(read("Juan 3,16"), Ok(range("JOH", (3, 16), (3, 16))));
+        assert_eq!(read("Juan 3.16"), Ok(range("JOH", (3, 16), (3, 16))));
+        // Whole names read with no language preferred, as German's do.
+        assert_eq!(parse_reference("Juan 3:16"), Ok(range("JOH", (3, 16), (3, 16))));
+        assert_eq!(parse_reference("1 Corintios 13"), Ok(range("1CO", (13, 1), (13, LAST))));
+        // The German ways, with the book's number written with a full stop or without.
+        let german = |typed: &str| parse_reference_in(typed, "de");
+        assert_eq!(german("1. Mose 1"), Ok(range("GEN", (1, 1), (1, LAST))));
+        assert_eq!(german("1 Mose 1"), Ok(range("GEN", (1, 1), (1, LAST))));
+        assert_eq!(german("Joh 3,16"), Ok(range("JOH", (3, 16), (3, 16))));
+    }
+
+    #[test]
     fn a_reference_says_which_language_it_was_typed_in() {
         let languages = |typed: &str, preferred: &str| read_reference(typed, preferred).map(|r| r.languages);
         // English, Russian and Ukrainian, whole names and short forms.
-        for typed in ["Genesis 1:1", "John 3:16", "jn 3:16-18", "1 Cor 13"] {
+        for typed in ["Matthew 5:3", "John 3:16", "Revelation 21"] {
             assert_eq!(languages(typed, "ru"), Ok(vec!["en"]), "{typed}");
         }
+        // Spelt alike in English and Spanish.
+        assert_eq!(languages("jn 3:16-18", "ru"), Ok(vec!["en", "es"]));
+        assert_eq!(languages("1 Cor 13", "ru"), Ok(vec!["en", "es"]));
         // German.
         for typed in ["1. Mose 1,1", "Johannes 3,16", "Offb 21", "Röm 8,28"] {
             assert_eq!(languages(typed, "en"), Ok(vec!["de"]), "{typed}");
         }
         // Spelt alike in English and German.
-        for typed in ["gen 1 1", "ps 23", "Joh 3,16", "Dan 3"] {
+        for typed in ["ps 23", "Joh 3,16"] {
             assert_eq!(languages(typed, "ru"), Ok(vec!["en", "de"]), "{typed}");
+        }
+        // Spanish.
+        for typed in ["Juan 3:16", "1 Corintios 13", "Salmo 23", "Hch 2:1"] {
+            assert_eq!(languages(typed, "en"), Ok(vec!["es"]), "{typed}");
+        }
+        // Spelt alike in English, German and Spanish.
+        for typed in ["gen 1 1", "Genesis 1:1", "Dan 3"] {
+            assert_eq!(languages(typed, "ru"), Ok(vec!["en", "de", "es"]), "{typed}");
         }
         for typed in ["Быт 1 1", "Бытие 1:1", "Ин 3:16", "От Иоанна 3:16", "Иоанна 3:16"] {
             assert_eq!(languages(typed, "en"), Ok(vec!["ru"]), "{typed}");
@@ -655,6 +696,8 @@ mod tests {
         assert_eq!(label_in("uk", at(3, 16), at(4, 2)), "Від Івана 3:16-4:2");
         assert_eq!(label_in("de", at(3, 16), at(3, 16)), "Johannes 3,16");
         assert_eq!(label_in("de", at(3, 16), at(4, 2)), "Johannes 3,16-4,2");
+        assert_eq!(label_in("es", at(3, 16), at(3, 16)), "Juan 3:16");
+        assert_eq!(label_in("es", at(3, 16), at(4, 2)), "Juan 3:16-4:2");
         assert_eq!(label_in("fr", at(3, 16), at(3, 16)), "John 3:16");
         assert_eq!(small().label(at(3, 16), at(3, 17)), label_in("en", at(3, 16), at(3, 17)));
     }
@@ -664,8 +707,8 @@ mod tests {
         // Names written in the page's language are read back with the first Bible's preferred
         // ("1 Царів" is Ukrainian 1 Kings, though "1 цар" is a Russian short form for 1 Samuel).
         for book in 0..BOOKS.len() {
-            for written in ["en", "ru", "uk", "de"] {
-                for preferred in ["en", "ru", "uk", "de"] {
+            for written in ["en", "ru", "uk", "de", "es"] {
+                for preferred in ["en", "ru", "uk", "de", "es"] {
                     let name = format!("{} 1", book_name(book, written));
                     let read = parse_reference_in(&name, preferred).map(|range| range.start.book);
                     assert_eq!(read, Ok(book), "{name} read with {preferred} preferred");
@@ -692,10 +735,13 @@ mod tests {
             ("de", at(23, 1), at(23, 6), "Psalm 23,1-6"),
             ("de", at(23, 1), at(24, 10), "Psalmen 23,1-24,10"),
             ("de", john(3, 16), john(3, 18), "Johannes 3,16-18"),
+            ("es", at(23, 1), at(23, 6), "Salmo 23:1-6"),
+            ("es", at(23, 1), at(24, 10), "Salmos 23:1-24:10"),
+            ("es", john(3, 16), john(3, 18), "Juan 3:16-18"),
         ] {
             assert_eq!(reading_label(language, first, last), read, "{language}");
             // Read back in any of the languages, it is the same verses.
-            for reader in ["en", "ru", "uk", "de", ""] {
+            for reader in ["en", "ru", "uk", "de", "es", ""] {
                 let range = parse_reference_in(read, reader).map(|range| (range.start, range.end));
                 assert_eq!(range, Ok((first, last)), "{read} read in {reader:?}");
             }
