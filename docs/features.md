@@ -1908,7 +1908,15 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   went. Under a template whose Main box was deleted and replaced by one of your own, words with
   no box of their own go in that box, the main words first, if no other words have it; never
   over the translation or the reference. Nothing is saved for it: it works on every theme as it is (`ThemeTemplate::shown`,
-  drawn by `sp-render`'s `draw_objects`).
+  drawn by `sp-render`'s `draw_objects`). The Theme Editor says what a template leaves out: with
+  nothing picked, the theme's own rows have Not shown with this template, naming each kind of
+  words in use that the template has no box for (as the main theme calls its box: "Spanish
+  verse", or Translation), each with Add a Box, which adds a box for them as the Add toolbar's
+  A Box for Words does. In use are the boxes the Bible page's translations go in, for the
+  template a Bible slide would be drawn with, and a song's two languages when a song has both,
+  for the template such a slide would be drawn with (so One language says nothing while Two
+  languages is there). A template that leaves nothing out has no such rows, and a version's
+  templates are not asked (`left_out.rs`).
 - **SoftPresenter Sans** is the default typeface for slides: Regular, Bold, Italic and Bold Italic
   are built into the program (an open licence, [docs/licences/softpresenter-sans.md](licences/softpresenter-sans.md)),
   with Latin, Cyrillic (Russian, Ukrainian) and Greek, so slides wrap the same on a Mac, Windows

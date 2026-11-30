@@ -49,6 +49,7 @@ mod keep_awake;
 mod kept;
 mod key_table;
 mod keys;
+mod left_out;
 mod libraries;
 mod library_folder;
 mod links;
@@ -12121,6 +12122,20 @@ impl App {
                     state.editing = edit.show(first, 0);
                 } else if what == "add-version" && state.theme_edit.is_some() {
                     state.version_sheet = Some(home::VersionSheet::adding(state));
+                } else if (what == "left-out" || what == "left-out-song")
+                    && let Some(edit) = state.theme_edit.as_mut()
+                {
+                    // Testing aid: =left-out opens the theme's Bible template without its second
+                    // translation's two boxes, and =left-out-song its first template without its
+                    // Translation box, for a picture of the inspector saying what a template
+                    // leaves off the screens (two kinds of words, or one).
+                    let at = if what == "left-out" { edit.theme.bible_template_index() } else { 0 };
+                    if let Some(template) = edit.theme.templates.get_mut(at) {
+                        let gone = [sp_model::Role::translation(), sp_model::Role::translation_reference()];
+                        template.boxes.retain(|style| !gone.contains(&style.role));
+                    }
+                    edit.changed = true;
+                    state.editing = edit.show(None, at);
                 } else if what == "end-look"
                     && let Some(theme) = state.theme_edit.as_ref().map(|edit| edit.index)
                 {

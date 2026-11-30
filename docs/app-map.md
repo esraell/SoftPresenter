@@ -251,7 +251,9 @@ show from here. Only the keys that clear reach the screens (`home_key_command` i
   or below all the boxes). With nothing picked on a song template, the inspector's rows are the
   theme's own, and among them Song end: the theme's mark for the end of a song, with Change…,
   which opens The end of a song over the editor for the theme open (Other windows, below; not on
-  a Bible template). The left column
+  a Bible template); and, only when the template open leaves words off its screens, Not shown
+  with this template: each kind of words in use that it has no box for, with Add a Box
+  (`left_out.rs`, `inspector::left_out_rows`). The left column
   is in the slides view's look (`studio::section_head`, `plain_row`, `picture_actions`,
   `picture_card`): THEME with + and the themes as rows (MAIN on the main one; a right-click
   for Make It the Main Theme, Use On, Rename…, Duplicate, Delete…); then TEMPLATES with a
@@ -665,7 +667,7 @@ drawn from the slides, with outlined, shadowed words and a translation line over
   test copy or a `--capture-home` run (`testing_aids.rs` lists which):
   `SOFTPRESENTER_GO_LIVE=1` (a slide on screen), `_GO_LIVE_MEDIA=1` (the first media item),
   `_CAPTURE_EDITOR` (`=selected-typing`: the song in front, its words being typed in), `_CAPTURE_BIBLE` (with `_BIBLE_LOOKUP=REFERENCE`, and `_BIBLE_GO_LIVE=1` to put the verse picked on screen), `_CAPTURE_THEMES` (`=version` shows the theme's first
-  version, `=add-version` opens the sheet that adds one), `_CAPTURE_SETTINGS`,
+  version, `=add-version` opens the sheet that adds one, `=left-out` its Bible template without its second translation's two boxes and `=left-out-song` its first template without its Translation box, for the rows saying what a template leaves out), `_CAPTURE_SETTINGS`,
   `_PLAYLIST`, `_OPEN_ITEM=N`, `_MENU=ItemId,ItemId`, `_DROP=FILES` (files dropped on the
   window, separated as in PATH), `_HOVER=FILES` (files kept over the window, for a picture of
   where they would land), `_DROP_AT=X,Y` (where the pointer is for those, in the window's

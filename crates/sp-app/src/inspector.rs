@@ -1312,6 +1312,8 @@ pub fn inspector(ui: &mut egui::Ui, state: &mut HomeState, theme: &Theme) -> boo
 /// The panel for a theme as a whole, shown in the Theme Editor when no box is selected.
 fn theme_slide_panel(ui: &mut egui::Ui, state: &mut HomeState) {
     let mut end_look_asked = None;
+    let mut box_asked = None;
+    let left_out = state.template_left_out.clone();
     let end_looks = state.theme_end_looks.clone();
     let picture_request = &mut state.theme_picture_request;
     let Some(edit) = state.theme_edit.as_mut() else { return };
@@ -1394,6 +1396,12 @@ fn theme_slide_panel(ui: &mut egui::Ui, state: &mut HomeState) {
         }
         rule(ui);
     }
+    // What this template leaves off the screens drawn with the theme: the words in use that
+    // it has no box for, each with the key that adds one. Nothing when it leaves nothing out.
+    if !left_out.is_empty() {
+        box_asked = left_out_rows(ui, &left_out);
+        rule(ui);
+    }
     let about = t(
         "inspector.theme.about",
         "A song's slide uses, of the templates marked Songs, the one that suits what is on it: with the main language and a translation, the first with a box for both; with one language, the first with no translation box. Bible slides use the template marked Bible. Right-click a template to change what it is for. Songs and Bible slides are drawn with the main theme; right-click a theme to make it the main one.",
@@ -1409,6 +1417,52 @@ fn theme_slide_panel(ui: &mut egui::Ui, state: &mut HomeState) {
     if let Some(theme) = end_look_asked {
         crate::end_look::open(state, theme, crate::end_look::Door::Editor);
     }
+    // The box is added as the Add toolbar's A Box for Words adds one: in the middle, picked.
+    if let (Some(words), Some(draft)) = (box_asked, state.editing.as_mut()) {
+        crate::add_bar::add_words_box(draft, words.role, words.box_name);
+    }
+}
+
+/// The rows saying what the open template leaves off the screens: a heading, then each kind of
+/// words by name with Add a Box at the row's right end. A name too long for its room is cut
+/// short, and said whole under the pointer. Returns the words a box was asked for.
+fn left_out_rows(ui: &mut egui::Ui, left_out: &[crate::left_out::LeftOut]) -> Option<crate::left_out::LeftOut> {
+    let mut asked = None;
+    ui.label(
+        egui::RichText::new(t("inspector.theme.left_out", "Not shown with this template"))
+            .size(13.0)
+            .strong()
+            .color(INK),
+    )
+    .hint(t(
+        "inspector.theme.left_out.hint",
+        "Words in use that this template has no box for: screens drawn with this theme leave them out",
+    ));
+    for words in left_out {
+        ui.horizontal(|ui| {
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let hint = tf(
+                    "inspector.theme.left_out.add.hint",
+                    "Add a box for {name} to this template, so screens with this theme show those words",
+                    &[("name", &crate::i18n::quoted(&words.name))],
+                );
+                if ui.button(t("inspector.theme.left_out.add", "Add a Box")).hint(hint).clicked() {
+                    asked = Some(words.clone());
+                }
+                let (place, over) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::hover());
+                let mut job =
+                    egui::text::LayoutJob::simple_singleline(words.name.clone(), FontId::proportional(12.5), INK);
+                job.wrap = egui::text::TextWrapping::truncate_at_width(place.width());
+                let name = ui.ctx().fonts_mut(|fonts| fonts.layout_job(job));
+                let cut = name.elided;
+                ui.painter().galley(pos2(place.min.x, place.center().y - name.size().y / 2.0), name, INK);
+                if cut {
+                    over.full_name(words.name.as_str());
+                }
+            });
+        });
+    }
+    asked
 }
 
 /// A bold label on the left, in a column `column` wide, and a control filling the rest of the row.
@@ -4186,6 +4240,69 @@ mod tests {
             assert!(state.editing.as_mut().is_some_and(EditDraft::undo), "Undo");
             assert_eq!(advance(&state), None);
         });
+    }
+
+    #[test]
+    fn what_a_template_leaves_out_fits_the_column_in_every_language() {
+        use crate::i18n::Language;
+        fn walk(shape: &egui::Shape, into: &mut Vec<(String, Rect)>) {
+            match shape {
+                egui::Shape::Text(text) => into.push((text.galley.text().to_owned(), text.visual_bounding_rect())),
+                egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| walk(shape, into)),
+                _ => {}
+            }
+        }
+        let theme = Theme::builtin();
+        let words = |name: &str| crate::left_out::LeftOut {
+            role: sp_model::Role(name.to_owned()),
+            name: name.to_owned(),
+            box_name: name.to_owned(),
+        };
+        let long = "The verse in the third language of the three the passage is read in";
+        for language in [Language::English, Language::Spanish, Language::Russian, Language::Ukrainian, Language::German]
+        {
+            crate::i18n::with_language(language, || {
+                let draft = EditDraft::of_template(&theme.templates[0], 0);
+                let theme_edit = Some(crate::home::ThemeEdit::of(0, theme.clone()));
+                let mut state = HomeState { editing: Some(draft), theme_edit, ..HomeState::default() };
+                state.template_left_out = vec![words("Spanish verse"), words(long)];
+                let ctx = crate::studio::tests::styled();
+                let mut texts = Vec::new();
+                for _ in 0..2 {
+                    let raw = RawInput {
+                        screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(PANEL_WIDTH, 900.0))),
+                        ..RawInput::default()
+                    };
+                    let output = ctx.run_ui(raw, |ui| {
+                        egui::CentralPanel::default()
+                            .frame(Frame::NONE)
+                            .show(ui, |ui| inspector(ui, &mut state, &theme));
+                    });
+                    texts.clear();
+                    output.shapes.iter().for_each(|clipped| walk(&clipped.shape, &mut texts));
+                    output.drop_without_applying_deltas();
+                }
+                let add = t("inspector.theme.left_out.add", "Add a Box");
+                let keys: Vec<Rect> = texts.iter().filter(|(said, _)| said == add).map(|(_, rect)| *rect).collect();
+                assert_eq!(keys.len(), 2, "{language:?}: a key for each, its words whole: {texts:?}");
+                // The keys stand one under the other at the column's right, clear of each other.
+                assert!((keys[0].max.x - keys[1].max.x).abs() < 0.5, "{language:?}: {keys:?}");
+                assert!(keys[1].min.y > keys[0].max.y + 4.0, "{language:?}: {keys:?}");
+                // The heading and a name that fits are whole; a name too long is cut short of its key.
+                let heading = t("inspector.theme.left_out", "Not shown with this template");
+                assert!(texts.iter().any(|(said, _)| said == heading), "{language:?}: {heading}");
+                assert!(texts.iter().any(|(said, _)| said == "Spanish verse"), "{language:?}");
+                let (_, cut) = texts.iter().find(|(said, _)| said == long).expect("the long name");
+                assert!(cut.max.x < keys[1].min.x, "{language:?}: {cut:?} and {:?}", keys[1]);
+                for (said, rect) in texts.iter().filter(|(said, _)| !said.is_empty()) {
+                    assert!(
+                        rect.max.x <= PANEL_WIDTH + 0.5,
+                        "{language:?}: \u{201c}{said}\u{201d} ends at {}",
+                        rect.max.x
+                    );
+                }
+            });
+        }
     }
 
     #[test]

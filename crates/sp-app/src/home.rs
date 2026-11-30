@@ -792,6 +792,9 @@ pub struct HomeState {
     /// inspector's Group row: set before the inspector is drawn (the group is the song's, not
     /// the slide's, so the draft doesn't have it).
     pub edited_slide_group: Option<(String, Rgba)>,
+    /// What the template open in the Theme Editor leaves off the screens drawn with its theme
+    /// (`left_out::of`), worked out by the Edit view for its inspector to say.
+    pub template_left_out: Vec<crate::left_out::LeftOut>,
     /// The template being renamed in the Theme Editor, and its name as typed so far.
     pub renaming_template: Option<(usize, String)>,
     /// Each theme's two layouts as boxes, for the pictures in the theme picker.
@@ -2359,6 +2362,7 @@ impl Default for HomeState {
             version_asks: Vec::new(),
             song_templates: Vec::new(),
             edited_slide_group: None,
+            template_left_out: Vec::new(),
             renaming_template: None,
             theme_layouts: Vec::new(),
             bible_layout: 0,
@@ -4185,6 +4189,8 @@ fn edit_view(
             let song = show.presentations().get(draft.at.presentation)?;
             song.slide(draft.at.slide).map(|(group, _)| (group.name.clone(), group.color))
         });
+    // And what the template open leaves off its screens.
+    state.template_left_out = crate::left_out::of(state, show);
     let mut leave = false;
     crate::studio::edit_column(ui, state, |ui, state| {
         leave = crate::inspector::inspector(ui, state, theme);
@@ -13208,6 +13214,103 @@ mod tests {
         // Resting after a drag, the search leaves it alone (it is Scripture Lookup's, if that
         // has the keyboard), and rests on.
         assert_eq!(taken(true), (false, true), "resting, the search takes no key");
+    }
+
+    #[test]
+    fn the_themes_own_rows_say_what_the_template_leaves_out_and_add_a_box_for_it() {
+        use sp_model::Role;
+        crate::i18n::with_language(crate::i18n::Language::English, || {
+            let (ctx, show) = (egui::Context::default(), three_songs());
+            // A theme whose Bible template has boxes for one translation, while the Bible page
+            // has two (as it comes): the second one's words and reference have no box.
+            let mut theme = Theme::builtin();
+            let bible = theme.bible_template_index();
+            let gone = [Role::translation(), Role::translation_reference()];
+            theme.templates[bible].boxes.retain(|style| !gone.contains(&style.role));
+            let mut edit = ThemeEdit::of(0, theme.clone());
+            let draft = edit.show(None, bible);
+            let mut state = HomeState {
+                theme_names: vec![theme.name.clone()],
+                theme_ids: vec![theme.id],
+                theme_end_looks: vec![sp_model::EndLook::default()],
+                theme_edit: Some(edit),
+                editing: draft,
+                ..HomeState::default()
+            };
+            let time = std::cell::Cell::new(0.0);
+            let frame = |state: &mut HomeState, events: Vec<Event>| {
+                time.set(time.get() + 0.1);
+                frame_texts(&ctx, &show, state, events, time.get())
+            };
+            let has = |texts: &[(String, Rect)], words: &str| texts.iter().filter(|(said, _)| said == words).count();
+            let boxes = |state: &HomeState| -> Vec<Role> {
+                let edit = state.theme_edit.as_ref().expect("the Theme Editor");
+                edit.theme.templates[bible].boxes.iter().map(|style| style.role.clone()).collect()
+            };
+            let texts = frame(&mut state, Vec::new());
+            assert_eq!(has(&texts, "Not shown with this template"), 1, "{texts:?}");
+            assert_eq!(has(&texts, "Add a Box"), 2, "a key for each");
+            // Each kind of words by name, on the row of its key, left of it.
+            let keys: Vec<Rect> = texts.iter().filter(|(said, _)| said == "Add a Box").map(|(_, rect)| *rect).collect();
+            for (name, key) in ["Translation", "Translation reference"].into_iter().zip(&keys) {
+                let said = texts.iter().rfind(|(said, _)| said == name).map(|(_, rect)| *rect).expect(name);
+                assert!((said.center().y - key.center().y).abs() < 2.0 && said.max.x < key.min.x, "{name}");
+            }
+            assert!(keys[1].min.y > keys[0].max.y + 4.0, "the keys never touch");
+            // The last key adds a box for the reference: the template has it, picked, as the Add
+            // toolbar's A Box for Words leaves it.
+            let click = |state: &mut HomeState| {
+                let texts = frame(state, Vec::new());
+                let at = drawn_at(&texts, "Add a Box").expect("a key");
+                let press = |pressed| Event::PointerButton {
+                    pos: at,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: Modifiers::NONE,
+                };
+                for events in [vec![Event::PointerMoved(at)], vec![press(true)], vec![press(false)], vec![]] {
+                    frame(state, events);
+                }
+            };
+            click(&mut state);
+            assert!(boxes(&state).contains(&Role::translation_reference()), "{:?}", boxes(&state));
+            assert!(!boxes(&state).contains(&Role::translation()));
+            let picked =
+                state.editing.as_ref().and_then(|draft| draft.selected_object()).expect("the new box is picked");
+            assert_eq!(picked.role, Some(Role::translation_reference()));
+            assert_eq!(picked.name, Role::translation_reference().label(), "named for its role, in no language");
+            // With nothing picked again, the rows say what is still left out, and its key adds it.
+            state.editing.as_mut().expect("the template").selected = None;
+            let texts = frame(&mut state, Vec::new());
+            assert_eq!((has(&texts, "Not shown with this template"), has(&texts, "Add a Box")), (1, 1));
+            click(&mut state);
+            assert!(boxes(&state).contains(&Role::translation()));
+            // Nothing is left out now: the rows are gone, and Undo brings the last one back.
+            state.editing.as_mut().expect("the template").selected = None;
+            let texts = frame(&mut state, Vec::new());
+            assert_eq!((has(&texts, "Not shown with this template"), has(&texts, "Add a Box")), (0, 0));
+            frame(&mut state, vec![command_z(false)]);
+            assert!(!boxes(&state).contains(&Role::translation()), "one Undo step takes the box away");
+            state.editing.as_mut().expect("the template").selected = None;
+            let texts = frame(&mut state, Vec::new());
+            assert_eq!(has(&texts, "Add a Box"), 1, "{:?}", boxes(&state));
+            // The theme as it comes leaves nothing out, and says nothing.
+            let theme = Theme::builtin();
+            for at in 0..theme.templates.len() {
+                let mut edit = ThemeEdit::of(0, theme.clone());
+                let draft = edit.show(None, at);
+                let mut state = HomeState {
+                    theme_names: vec![theme.name.clone()],
+                    theme_ids: vec![theme.id],
+                    theme_end_looks: vec![sp_model::EndLook::default()],
+                    theme_edit: Some(edit),
+                    editing: draft,
+                    ..HomeState::default()
+                };
+                let texts = frame_texts(&egui::Context::default(), &show, &mut state, Vec::new(), 0.0);
+                assert_eq!(has(&texts, "Not shown with this template"), 0, "template {at}");
+            }
+        });
     }
 
     #[test]

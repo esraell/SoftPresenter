@@ -512,17 +512,19 @@ fn words_box_menu(ui: &mut egui::Ui, draft: Option<&mut EditDraft>) {
         let taken = draft.slide.objects.iter().any(|object| object.role.as_ref() == Some(&role));
         let button = ui.add_enabled(!taken, egui::Button::new(crate::editor::role_label(&role)));
         if button.reason(t("editor.add.box.taken", "This template has one already")).clicked() {
-            add_words_box(draft, role);
+            let name = role.label();
+            add_words_box(draft, role, name);
             ui.close();
         }
     }
 }
 
-/// Adds a template's box for the words of `role`, named after it, selected.
-fn add_words_box(draft: &mut EditDraft, role: sp_model::Role) {
+/// Adds a template's box for the words of `role`, selected, named `name`: the role's own label
+/// (which a template takes as no name of its own), or what the main theme calls its box for them.
+pub fn add_words_box(draft: &mut EditDraft, role: sp_model::Role, name: String) {
     draft.add_text();
     if let Some(object) = draft.selected_object_mut() {
-        object.name = role.label();
+        object.name = name;
         object.role = Some(role);
     }
 }
