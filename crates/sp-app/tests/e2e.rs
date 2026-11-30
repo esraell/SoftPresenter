@@ -3481,6 +3481,46 @@ fn a_playlist_is_made_and_run_from_item_to_item() {
     assert!(saved.contains("Evening Test") && saved.contains("John 3:16-17"), "the playlist was saved: {saved}");
 }
 
+/// A playlist's items moved just before a quit come back in their new order at the next start,
+/// and the log says the same of the playlists written at the quit and read at the start.
+#[test]
+fn a_playlist_reordered_keeps_its_order_after_a_restart() {
+    let Some(run) = Run::new("a_playlist_reordered_keeps_its_order_after_a_restart") else { return };
+    let mut files = Vec::new();
+    for title in ["Alpha", "Beta", "Gamma"] {
+        let file = run.file(&format!("{title}.txt"));
+        std::fs::write(&file, song_text(&[("Verse 1", &format!("{title} one"))])).expect("a song");
+        files.push(file.to_string_lossy().into_owned());
+    }
+    let titles = |copy: &Copy| -> Vec<String> {
+        let items = copy.ok(&["playlist", "Sunday"]).data;
+        items.as_array().into_iter().flatten().filter_map(|item| item["title"].as_str().map(str::to_owned)).collect()
+    };
+    let copy = run.start(&[]);
+    let mut import = vec!["song", "import"];
+    import.extend(files.iter().map(String::as_str));
+    copy.ok(&import);
+    copy.ok(&["playlist", "new", "Sunday"]);
+    for title in ["Alpha", "Beta", "Gamma"] {
+        copy.ok(&["playlist", "add", title, "to", "Sunday"]);
+    }
+    copy.ok(&["playlist", "open", "Sunday"]);
+    copy.ok(&["playlist", "move", "3", "to", "1", "in", "Sunday"]);
+    assert_eq!(titles(&copy), ["Gamma", "Alpha", "Beta"]);
+    copy.quit().assert_clean(&run);
+    let copy = run.start(&[]);
+    assert_eq!(titles(&copy), ["Gamma", "Alpha", "Beta"], "the order after the restart");
+    // The log says the same of the playlists last written and of those read at the start.
+    let log = run.log();
+    let last =
+        |said: &str| log.lines().filter_map(|line| line.split_once(said).map(|(_, rest)| rest.to_owned())).next_back();
+    let written = last("playlists written: ").unwrap_or_else(|| panic!("no playlists written in the log:\n{log}"));
+    let read = last("playlists read at start: ").expect("the playlists read at the start");
+    assert_eq!(written, read, "{log}");
+    assert!(!written.contains("Sunday") && !written.contains("Gamma"), "names stay out of the log: {written}");
+    copy.quit().assert_clean(&run);
+}
+
 /// Words typed in Edit Words, with the app quit before Done, are the song's at the next start:
 /// the quit keeps them as Done does.
 #[test]

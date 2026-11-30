@@ -3025,6 +3025,9 @@ struct App {
     themes_unsaved: Vec<usize>,
     /// The Bible page's set-up as last written to its file, to notice when it changes.
     bible_page_saved: String,
+    /// The playlists last handed to the library's writer: the writer's number for that save,
+    /// and what the log says of them once it is written (`Services::for_log`, no names).
+    playlists_handed: Option<(u64, String)>,
     /// The small choices as last written, and how many frames have been drawn: NDI takes a
     /// moment to start, and the choices are not written until it has had that moment.
     prefs_saved: Option<service::Prefs>,
@@ -3339,6 +3342,8 @@ impl App {
         output.send(OutputMsg::PreviewTargets(live_textures.clone()));
 
         let (services, unread) = service::load();
+        // To set beside what the last run wrote (`finish_saves`).
+        applog::event("saving", &format!("playlists read at start: {}", services.for_log()));
         self.unread.extend(unread);
         Ok(Some(Running {
             file_drops: file_drop::Listening::start(&home_window, self.waker.clone()),
@@ -7389,7 +7394,13 @@ impl App {
                     if matches!(kind, writer::Kind::Settings(_)) {
                         self.paced.save(&self.writer, save, Instant::now());
                     } else {
-                        self.writer.write(save);
+                        let seq = self.writer.write(save);
+                        // Logged once written, as the first try's would have been.
+                        if matches!(kind, writer::Kind::Playlists)
+                            && let Some(running) = self.running.as_ref()
+                        {
+                            self.playlists_handed = Some((seq, running.home_state.services.for_log()));
+                        }
                     }
                 }
                 _ => {
@@ -7556,6 +7567,10 @@ impl App {
             let said = match done {
                 writer::Done::Written { path, seq, stamp } => {
                     self.stamps.written(&path, seq, Some(stamp));
+                    // The playlists as written, to set beside what the next start reads.
+                    if let Some((_, said)) = self.playlists_handed.take_if(|(handed, _)| *handed == seq) {
+                        applog::event("saving", &format!("playlists written: {said}"));
+                    }
                     // Saved at last, after saves of it failed: said, as their failure was.
                     if let Some(tries) = self.retries.done(&path) {
                         applog::event("saving", &format!("wrote {} after {tries} failed saves", file_name(&path)));
@@ -13236,7 +13251,8 @@ impl App {
             services.fresh = false;
             match service::to_save(services) {
                 Ok(save) => {
-                    self.writer.write(save);
+                    let seq = self.writer.write(save);
+                    self.playlists_handed = Some((seq, services.for_log()));
                 }
                 Err(problem) => state.notices.trouble(problem),
             }
@@ -15395,6 +15411,7 @@ fn main() -> ExitCode {
         bible_layout,
         themes_unsaved: Vec::new(),
         bible_page_saved: String::new(),
+        playlists_handed: None,
         prefs_saved: None,
         frames_since_start: 0,
         player: audio::Player::default(),

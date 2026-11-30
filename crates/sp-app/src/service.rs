@@ -443,6 +443,20 @@ impl Services {
         &self.list[self.current.min(self.list.len() - 1)]
     }
 
+    /// What the log says of the playlists as they are written and read again: how many, which
+    /// is in front, how many items it has and its `rev`, which changes when its order does. Never
+    /// a playlist's name or an item's: the log goes into problem reports.
+    pub fn for_log(&self) -> String {
+        let front = self.front();
+        format!(
+            "{} in all; number {} in front, {} items, rev {}",
+            self.list.len(),
+            self.front_at() + 1,
+            front.items.len(),
+            front.rev()
+        )
+    }
+
     fn front_mut(&mut self) -> &mut Service {
         let at = self.current.min(self.list.len() - 1);
         self.changed = true;
@@ -1423,6 +1437,57 @@ mod tests {
 
     fn song(key: &str) -> Item {
         Item::song(key.to_owned(), key.to_uppercase())
+    }
+
+    /// Every way the playlist's order changes marks the playlists changed, so the app writes
+    /// them (`hand_over_choices`), each time, from a playlist just written.
+    #[test]
+    fn moving_items_marks_the_playlists_changed() {
+        let fresh = || {
+            let mut services = Services::default();
+            for key in ["a", "b", "c", "d"] {
+                services.add(song(key));
+            }
+            services.changed = false;
+            services
+        };
+        let order = |services: &Services| -> Vec<String> {
+            services.front().items.iter().map(|item| item.title().to_owned()).collect()
+        };
+        type Change = fn(&mut Services);
+        let cases: [(&str, Change); 5] = [
+            ("move_item", |services| assert!(services.move_item(0, 3))),
+            ("move_items", |services| assert!(services.move_items(&[0, 1], 4).is_some())),
+            ("nudge", |services| assert!(services.nudge(2, true))),
+            ("nudge_many", |services| assert!(services.nudge_many(&[1, 2], false).is_some())),
+            ("put_in", |services| assert_eq!(services.put_in(0, Some(0), vec![song("e")]), [true])),
+        ];
+        for (name, change) in cases {
+            let mut services = fresh();
+            let (before, rev) = (order(&services), services.front().rev());
+            change(&mut services);
+            assert!(services.changed, "{name} marks the playlists changed");
+            assert_ne!(order(&services), before, "{name} changed the order");
+            assert_ne!(services.front().rev(), rev, "{name}: the log's rev follows the order");
+            // As written and read back at the next start, in the order it has now.
+            let again = Services::from_json(&services.to_json()).expect("read back");
+            assert_eq!(order(&again), order(&services), "{name}: the file keeps the order");
+            assert_eq!(again.for_log(), services.for_log(), "{name}: the log says the same of both");
+        }
+    }
+
+    /// What the log says of the playlists names none of them, nor any item.
+    #[test]
+    fn the_log_line_for_the_playlists_names_nothing() {
+        let mut services = Services::default();
+        services.list[0].name = "Sunday Morning".to_owned();
+        services.add(song("hymn"));
+        services.add(Item::Header { name: "Welcome".to_owned() });
+        let said = services.for_log();
+        assert!(said.starts_with("1 in all; number 1 in front, 2 items, rev "), "{said}");
+        for name in ["Sunday", "Morning", "hymn", "HYMN", "Welcome"] {
+            assert!(!said.contains(name), "{said}");
+        }
     }
 
     fn passage(lookup: &str) -> Item {
