@@ -128,7 +128,7 @@
   "inspector.text.clear_words.hint": "Усі слова знову виглядають так, як поле",
   "inspector.text.linked.hint": "Показувати те, що змінюється, як-от час чи таймер, замість цих слів",
   "inspector.text.plain": "Як у темі",
-  "inspector.text.reset": "Як у темі",
+  "inspector.text.reset": "Повернути до теми",
   "inspector.text.reset.hint": "Повернути цьому тексту вигляд теми; слова, оформлені окремо, зберігають свій",
   "inspector.font.mixed": "Різні",
   "inspector.font.search": "Шукати шрифти",

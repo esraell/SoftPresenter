@@ -12,7 +12,7 @@
   "dialogs.delete_media.note": "El archivo se queda donde está en tu Mac.",
   "dialogs.delete_media.many.note": "Los archivos se quedan donde están en tu Mac.",
   "dialogs.delete_theme": "¿Eliminar el tema “{name}”?",
-  "dialogs.delete_theme.main": "Es el tema principal: las canciones y las diapositivas de la Biblia usarán en su lugar el tema incorporado.",
+  "dialogs.delete_theme.main": "Es el tema principal: las canciones y las diapositivas de la Biblia usarán en su lugar el tema incluido.",
   "dialogs.used_for.both": "Canciones y Biblia",
   "dialogs.used_for.songs": "Canciones",
   "dialogs.used_for.bible": "Biblia",

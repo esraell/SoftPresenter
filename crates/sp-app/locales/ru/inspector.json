@@ -128,7 +128,7 @@
   "inspector.text.clear_words.hint": "Все слова снова принимают вид блока",
   "inspector.text.linked.hint": "Показывать вместо этих слов то, что меняется, например время или таймер",
   "inspector.text.plain": "Как в теме",
-  "inspector.text.reset": "Как в теме",
+  "inspector.text.reset": "Вернуть вид темы",
   "inspector.text.reset.hint": "Вернуть этому тексту вид из темы; слова, оформленные по отдельности, сохранят свой",
   "inspector.font.mixed": "Разные",
   "inspector.font.search": "Поиск шрифтов",
