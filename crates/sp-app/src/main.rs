@@ -1095,6 +1095,18 @@ fn web_boxes_wanted(
     wanted
 }
 
+/// The pages the screens wait for as they go on them (`WebBox::first`): VoxLive's live display,
+/// opened only then, where the slide on screen or the layout behind it shows it on the screens
+/// (`live`, `live_shown` as for [`web_boxes_wanted`]). Never a stage layout's: the stage
+/// screens show theirs whatever slide is up, so waiting for it would hold the room's slides.
+fn pages_waited_for(live: &[&[sp_model::Object]], live_shown: bool) -> Vec<String> {
+    web_boxes_wanted(live, live_shown, &[], &[])
+        .into_iter()
+        .filter(|(_, url, .., on_screens)| *on_screens && web_costs(url))
+        .map(|(key, ..)| key)
+        .collect()
+}
+
 /// Media bin items a pack brings in, as they come: the id each had where the pack was made, and
 /// its id in this bin (`None` when the pack didn't have it); and how many were added to the bin.
 #[derive(Default)]
@@ -2923,6 +2935,9 @@ struct App {
     /// The picture behind the words the screens were last told to show, and how it fills them:
     /// what they keep while a video's first picture is still to come.
     media_on_screens: (Option<sp_render::Picture>, sp_model::ImageFit),
+    /// The frame the screens were last sent: what they keep, as to the slide, while a page that
+    /// has just gone on them is still to draw (`Frame::held_for_page`).
+    frame_sent: Option<Frame>,
     /// The wait for the video on screen's first picture, from when it was opened: the screens
     /// keep what they showed until it comes, for at most `video_wait::LIMIT` (`None` for a video
     /// ready at once, or none).
@@ -4324,7 +4339,7 @@ impl App {
     fn sync_web_pages(&mut self) -> bool {
         let behind = self.live_layout_objects();
         let voxlive = voxlive_captions(&self.show, self.voxlive_slot, behind.as_ref());
-        let mut wanted = {
+        let (mut wanted, waited_for) = {
             let mut live: Vec<&[sp_model::Object]> = Vec::new();
             if let Some((_, slide)) = self.show.live_slide() {
                 live.push(&slide.objects);
@@ -4342,7 +4357,7 @@ impl App {
                 .map(|song| song.slides().map(|(_, slide)| slide.objects.as_slice()).collect())
                 .unwrap_or_default();
             ahead.extend(state.and_then(|state| state.editing.as_ref()).map(|draft| draft.slide.objects.as_slice()));
-            web_boxes_wanted(&live, captions_wanted, &stage, &ahead)
+            (web_boxes_wanted(&live, captions_wanted, &stage, &ahead), pages_waited_for(&live, captions_wanted))
         };
         let now = Instant::now();
         // Those on screen first, then as many loaded ahead as there is room for.
@@ -4399,12 +4414,12 @@ impl App {
             }
             sp_render::forget_picture(&gone.key);
         }
-        // VoxLive's live page just gone on the screens, not drawn yet (it is opened only then),
-        // is waited for. Other pages are loaded ahead.
+        // VoxLive's live page just gone on the screens with the slide, not drawn yet (it is
+        // opened only then), is waited for; not a stage layout's. Other pages are loaded ahead.
         for web in &mut self.web_pages {
             if !web.live {
                 web.first = None;
-            } else if !live_before.contains(&web.key) && web_costs(web.page.address()) {
+            } else if !live_before.contains(&web.key) && waited_for.contains(&web.key) {
                 web.first = video_wait::web_page_going_on(web.page.has_picture(), now, video_wait::limit());
             }
         }
@@ -5916,9 +5931,10 @@ impl App {
         self.sync_slide_video();
         self.sync_web_pages();
         // VoxLive's live page just gone on the screens and not drawn yet (it is opened anew
-        // each time it goes on them): the screens are told nothing new
-        // until it has, or until `video_wait::limit()`, keeping what they showed, so they go
-        // from it to the page itself as from one slide to another (`tick_web` tells them then).
+        // each time it goes on them): the screens keep the slide they showed until it has, or
+        // until `video_wait::limit()`, so they go from it to the page itself as from one slide
+        // to another (`tick_web` tells them then). Meanwhile they are still told the rest: the
+        // screens switched off, the words hidden, the media changed (`Frame::held_for_page`).
         self.look_at_web_pictures();
         let web_waits = self
             .web_pages
@@ -5967,7 +5983,7 @@ impl App {
         // The video that played on meanwhile is let go only once the screens have been told
         // what follows it.
         let mut let_go = None;
-        let (video, media, media_fit) = if waits || web_waits {
+        let (video, media, media_fit) = if waits {
             let leaving = self.video_leaving.as_ref().map(sp_video::Player::frames);
             (leaving, self.media_on_screens.0.clone(), self.media_on_screens.1)
         } else {
@@ -5977,7 +5993,7 @@ impl App {
         };
         let next_media = next.as_deref().and_then(home::media_of);
         // The audience comes first: tell the output before drawing anything for the operator.
-        if let Some(output) = running.output.as_ref().filter(|_| !web_waits) {
+        if let Some(output) = running.output.as_ref() {
             let frame = Frame {
                 media: media.clone(),
                 video,
@@ -5998,6 +6014,11 @@ impl App {
                 end_mark,
                 voxlive,
             };
+            let frame = match self.frame_sent.as_ref().filter(|_| web_waits) {
+                Some(held) => frame.held_for_page(held),
+                None => frame,
+            };
+            self.frame_sent = Some(frame.clone());
             if !output.send(OutputMsg::Show(frame)) {
                 running.home_state.output_has_stopped();
             }
@@ -15437,6 +15458,7 @@ fn main() -> ExitCode {
         video: None,
         video_leaving: None,
         media_on_screens: (None, sp_model::ImageFit::Fill),
+        frame_sent: None,
         video_wait: None,
         slide_videos: Vec::new(),
         slide_video_refused: std::collections::HashSet::new(),
@@ -15704,6 +15726,28 @@ mod tests {
         let wanted = super::web_boxes_wanted(&[&page.objects], true, &[], &[]);
         assert_eq!(wanted.len(), 1);
         assert!(wanted[0].4 && wanted[0].1 == "https://example.com/clock");
+    }
+
+    #[test]
+    fn the_screens_wait_only_for_voxlives_page_the_slide_on_screen_shows() {
+        let item = fake_voxlive_item();
+        let (_, captions) = item.slide(0).expect("a slide for the screen");
+        // The captions on screen, shown by a screen going out: their new page is waited for.
+        let waited = super::pages_waited_for(&[&captions.objects], true);
+        let wanted = super::web_boxes_wanted(&[&captions.objects], true, &[], &[]);
+        assert_eq!(waited, [wanted[0].0.clone()]);
+        // Shown by no screen going out, it isn't opened, and nothing is waited for.
+        assert!(super::pages_waited_for(&[&captions.objects], false).is_empty());
+        // A stage layout with VoxLive's live display has it on the screens whatever slide is up:
+        // it is never waited for, so it never holds the room's slide.
+        let stage = super::web_boxes_wanted(&[], false, &captions.objects, &[]);
+        assert!(stage.iter().any(|(_, url, .., live)| *live && super::web_costs(url)), "{stage:?}");
+        let song = sp_model::parse_song_text("Psalm", "The first verse\n");
+        let verse = &song.groups[0].slides[0];
+        assert!(super::pages_waited_for(&[&verse.objects], true).is_empty());
+        // A free page on a slide is on the screens at once, as ever.
+        let page = sp_model::Slide::new(vec![sp_model::Object::web("https://example.com/clock".to_owned())]);
+        assert!(super::pages_waited_for(&[&page.objects], true).is_empty());
     }
 
     #[test]

@@ -85,6 +85,25 @@ pub struct Frame {
 }
 
 impl Frame {
+    /// The frame the screens are sent while they wait for a page that has just gone on them to
+    /// draw (VoxLive's captions, opened anew each time): the slide they showed (`held`, the
+    /// frame last sent), with its pages, pictures and VoxLive's flag, so they go from it to the
+    /// page as from one slide to another once it has drawn; but the screens switched on or off,
+    /// the words hidden or shown, and the media, as they are now (`self`), so what the operator
+    /// does meanwhile reaches the room at once.
+    pub fn held_for_page(self, held: &Frame) -> Frame {
+        Frame {
+            media: self.media,
+            video: self.video,
+            media_fit: self.media_fit,
+            enabled: self.enabled,
+            media_transition: self.media_transition,
+            usual: self.usual,
+            words_hidden: self.words_hidden,
+            ..held.clone()
+        }
+    }
+
     /// True while a video plays, as the media or in a box on the slide.
     fn plays_video(&self) -> bool {
         self.video.is_some() || !self.slide_video.is_empty() || !self.ndi.is_empty()
@@ -5264,6 +5283,40 @@ mod tests {
             ..frame_of(show, crate::slide_transition(show, usual))
         };
         (show, frame)
+    }
+
+    #[test]
+    fn while_voxlives_page_loads_the_room_still_goes_dark_hides_the_words_and_drops_the_media() {
+        use sp_engine::{Command, SlideRef};
+        let (mut show, frame) = voxlive_show();
+        let media = Picture::from_rgba(1, 1, vec![9, 9, 9, 255]);
+        assert!(media.is_some());
+        show.apply(Command::GoTo(SlideRef { presentation: 0, slide: 0 }));
+        let verse = Frame { media: media.clone(), ..frame(&show) };
+        // VoxLive's card clicked, its new page still to draw: the screens keep the verse.
+        show.apply(Command::GoTo(SlideRef { presentation: 1, slide: 0 }));
+        let captions = Frame { media: media.clone(), ..frame(&show) };
+        assert!(captions.voxlive);
+        let held = captions.clone().held_for_page(&verse);
+        assert!(held.slide == verse.slide && !held.voxlive, "the verse, as it was");
+        let going = going_on(&verse, &held);
+        assert!(!going.new_slide && !going.words && !going.new_media, "nothing changes yet: {going:?}");
+        // The audience output switched off meanwhile: the room goes dark at once.
+        let off = Frame { enabled: false, ..captions.clone() }.held_for_page(&held);
+        assert!(!off.enabled && off.slide == verse.slide);
+        assert!(going_on(&held, &off).new_slide, "dark now, not when the page has drawn");
+        // The words hidden meanwhile: they go at once.
+        let hidden = Frame { words_hidden: true, ..captions.clone() }.held_for_page(&held);
+        let going = going_on(&held, &hidden);
+        assert!(going.words && !going.new_slide && hidden.slide == verse.slide, "{going:?}");
+        // The media cleared meanwhile: it goes at once.
+        let cleared = Frame { media: None, ..captions.clone() }.held_for_page(&held);
+        let going = going_on(&held, &cleared);
+        assert!(going.new_media && !going.new_slide, "{going:?}");
+        // The page drawn: the captions take the verse's place, as another slide.
+        let drawn = Frame { media: None, ..captions };
+        let going = going_on(&cleared, &drawn);
+        assert!(going.new_slide && drawn.voxlive, "{going:?}");
     }
 
     #[test]
