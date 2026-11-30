@@ -5,7 +5,11 @@ Versions are numbered 0.x until version 1, and until then things may still chang
 
 ## Unreleased
 
-Nothing yet.
+Clearer words in Spanish, Russian, Ukrainian and German.
+
+### Fixed
+
+- **Words that said the wrong thing.** Some lines in the other languages said something the English doesn't: in German, the note in The end of a song window said the mark is left out when there's no room (it moves down, and the words or the mark get a little smaller); in Ukrainian, Fly In said "fly out" and Margins said "text boxes"; in Russian, the Delete key's line called the media bin the Trash and a placeholder was called a draft. These, and about two hundred smaller ones (grammar, the same word for the same thing, a name that would have needed an ending), now read as they should.
 
 ## 0.9.0-dev.31 — 29 November 2026 (development build)
 
