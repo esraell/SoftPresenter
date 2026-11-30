@@ -1,6 +1,6 @@
 {
   "_note": "Ukrainian; see topbar.json and docs/translating.md. The Screens window and Settings › Screens: the list of screens, each screen's output, look, background and key, DeckLink formats and keyer, what each screen is doing, NDI download and sound, the X on a screen's window. A screen (what the app sends) is екран (для залу, для сцени); a physical display is монітор where both meet in one sentence, and the main display is основний монітор. A switcher's key and fill are ключ and заповнення, keying is кеїнг; a video switcher is відеомікшер. The menu bar and the taskbar are Apple's and Microsoft's own Ukrainian names (смуга меню, панель завдань).",
-  "screens.closed_from_display": "{screen} вимкнено з його власного монітора. Увімкніть його знову в Налаштування › Екрани.",
+  "screens.closed_from_display": "Екран {screen} вимкнено з його власного монітора. Увімкніть його знову в розділі Налаштування › Екрани.",
   "screens.list.audience": "Зал",
   "screens.list.stage": "Сцена",
   "screens.list.audience.on": "Екрани для залу увімкнено",
@@ -51,7 +51,7 @@
   "screens.look.announcements": "Оголошення",
   "screens.look.voxlive": "Субтитри VoxLive",
   "screens.look.voxlive.on": "Увімк.: цей екран показує субтитри, поки VoxLive в ефірі.",
-  "screens.look.voxlive.off": "Вимк.: поки субтитри в ефірі, цей екран замість слайда нічого не показує.",
+  "screens.look.voxlive.off": "Вимк.: поки субтитри в ефірі на інших екранах, цей екран замість слайда нічого не показує.",
   "screens.look.colour": "Колір",
   "screens.look.colour.hover": "Видно там, де нічого не намальовано: навколо слайда і коли екран чистий",
   "screens.look.edges": "Закрити краї",
@@ -156,5 +156,5 @@
   "screens.ndi.sound.hover": "Звук відео та аудіосписків іде разом із зображенням цього екрана, так само гучно, як грають колонки. Вимкніть його для екрана, який має бути без звуку.",
   "screens.ndi.sound.send": "Надсилати те, що грає",
   "screens.ndi.cant_send": "NDI не встановлено на цьому компʼютері, тому цей екран поки не можна надіслати.",
-  "screens.ndi.not_installed.get": "NDI не встановлено на цьому компʼютері. «Встановити NDI» в Налаштування › Інтеграції додасть його (безкоштовно, від NDI)."
+  "screens.ndi.not_installed.get": "NDI не встановлено на цьому компʼютері. Кнопка «Встановити NDI» в розділі Налаштування › Інтеграції встановить його (безкоштовно, від NDI)."
 }

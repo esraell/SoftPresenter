@@ -45,7 +45,7 @@
   "left.import.songs": "Імпортувати пісні",
   "left.import.words": "Слова з тексту…",
   "left.import.words.hint": "Текстові файли, RTF і файли Word: з кожного одна пісня",
-  "left.item.announce.hint": "Саме йде по колу поверх слайдів, доки його не приберуть",
+  "left.item.announce.hint": "Пункт сам іде по колу поверх слайдів, доки його не приберуть",
   "left.item.fill": "Заповнити піснею",
   "left.item.gone.media": "Цього зображення чи відео вже немає в медіатеці",
   "left.item.gone.media_playlist": "Цей медіасписок видалено",

@@ -30,7 +30,7 @@
   "mcp.file.not_safely": "SoftPresenter не зміг змінити файл налаштувань, не змінивши в ньому чогось іншого, тож залишив його як є. Додайте SoftPresenter туди самостійно.",
   "mcp.file.not_made": "Не вдалося створити {path}: {error}",
   "mcp.file.not_written": "Не вдалося змінити {path}: {error}",
-  "mcp.file.no_backup": "Не вдалося зберегти копію файлу в тому вигляді, яким він був ({path}): {error}. Нічого не змінено.",
+  "mcp.file.no_backup": "Не вдалося зберегти копію файлу до змін ({path}): {error}. Нічого не змінено.",
   "mcp.command.not_started": "Не вдалося запустити {app} ({path}): {error}",
   "mcp.command.too_long": "Від {app} не було відповіді 30 секунд, тож SoftPresenter перестав чекати.",
   "mcp.command.said": "Відповідь {app}: {words}",
@@ -70,6 +70,6 @@
   "mcp.after_prepare": "Підключитися можна буде, коли ви виберете «Підготовка».",
   "mcp.other_apps": "Інші програми",
   "mcp.what_copied": "Що копіюється",
-  "mcp.for.claude": "Для застосунку або Claude Code",
-  "mcp.for.chatgpt": "Для застосунку або Codex"
+  "mcp.for.claude": "Для програми на компʼютері або Claude Code",
+  "mcp.for.chatgpt": "Для програми на компʼютері або Codex"
 }

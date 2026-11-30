@@ -1,9 +1,9 @@
 {
   "_note": "Ukrainian; see topbar.json and docs/translating.md. The Bibles window (search, Install from File…, Done, each Bible's line), the sheet asking what a Bible file is, the Bible view's Options panel (Параметри), installing, downloading and reading Bibles, and their errors and notices. Bible names, short names, references and Bible text are content and never translated; the window names each language in itself, then in Ukrainian. The Trash is Смітник, as Apple's Ukrainian names it. Headings drawn in capitals in English (EACH SLIDE SHOWS, INSTALLED, AVAILABLE, PREVIEW) are in capitals here too.",
-  "bibles.not_read": "Не вдалося прочитати {bible}: {error}",
+  "bibles.not_read": "Не вдалося прочитати переклад {bible}: {error}",
   "bibles.no_such": "Такої Біблії немає.",
   "bibles.built_in_stays": "{bible} входить до програми і не вилучається.",
-  "bibles.not_trashed": "Не вдалося перемістити {bible} у Смітник: {error}",
+  "bibles.not_trashed": "Не вдалося перемістити переклад {bible} у Смітник: {error}",
   "bibles.choose_first": "Спершу виберіть Біблію.",
   "bibles.no_such_verses": "{bible}: таких віршів немає.",
   "bibles.details.title": "Встановити Біблію",
