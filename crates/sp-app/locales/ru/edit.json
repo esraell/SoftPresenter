@@ -108,7 +108,7 @@
   "edit.list.greyed": "{name}: {why}",
   "edit.backdrop.checkered": "Клетка",
   "edit.backdrop.screen": "Как на экране",
-  "edit.backdrop.light": "Светлый",
+  "edit.backdrop.light": "Светлая",
   "edit.backdrop.media": "Медиа на экране",
   "edit.backdrop.media.none": "На экране нет медиа",
   "edit.backdrop.hint": "Подложка: что видно за слайдом во время правки. На экраны она не попадает."

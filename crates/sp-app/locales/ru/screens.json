@@ -51,7 +51,7 @@
   "screens.look.announcements": "Объявления",
   "screens.look.voxlive": "Субтитры VoxLive",
   "screens.look.voxlive.on": "Вкл.: этот экран показывает субтитры, пока VoxLive в эфире.",
-  "screens.look.voxlive.off": "Выкл.: пока субтитры в эфире, этот экран вместо слайда ничего не показывает.",
+  "screens.look.voxlive.off": "Выкл.: пока субтитры идут на других экранах, этот экран вместо слайда ничего не показывает.",
   "screens.look.colour": "Цвет",
   "screens.look.colour.hover": "Виден там, где ничего не нарисовано: вокруг слайда и когда экран очищен",
   "screens.look.edges": "Закрыть края",
@@ -62,7 +62,7 @@
   "screens.look.edge.bottom": "Снизу",
   "screens.look.everything": "Показать всё",
   "screens.look.everything.hover": "Вернуть все слои, чёрный цвет, ничего не закрыто",
-  "screens.stage.about": "Экран для сцены показывает слова, которые сейчас на экране, под ними слова следующего слайда, и время.",
+  "screens.stage.about": "Экран для сцены показывает слова, которые сейчас на экране, под ними — слова следующего слайда, а также время.",
   "screens.background": "Фон",
   "screens.background.hint": "Сплошной: полная картинка, как обычно. Прозрачный: прозрачен везде, где ничего не нарисовано, — для титров поверх камеры: видеомикшер или программа трансляции накладывает слова на картинку своей камеры.",
   "screens.background.solid": "Сплошной",
@@ -110,7 +110,7 @@
   "screens.decklink.format.first_1080": "{mode}, первый формат этого выхода на 1080 строк: {card}",
   "screens.decklink.format.first": "{mode}, первый формат этого выхода: {card}",
   "screens.decklink.format.set": "{mode}, задан в SoftPresenter: {card}",
-  "screens.decklink.format.differs": "В Desktop Video Setup задан формат {card}. Микшеру обычно нужен каждый вход в его собственном формате.",
+  "screens.decklink.format.differs": "В Desktop Video Setup задан формат {card}. Микшеру обычно нужно, чтобы все входы были в его собственном формате.",
   "screens.decklink.format.use": "Использовать {card}",
   "screens.decklink.card.none": "В Desktop Video Setup ничего не задано",
   "screens.decklink.card.has": "В Desktop Video Setup задан формат {name}",
@@ -156,5 +156,5 @@
   "screens.ndi.sound.hover": "Звук видео и аудиосписков идёт вместе с картинкой этого экрана, с той же громкостью, что в колонках. Выключите его для экрана, который должен быть беззвучным.",
   "screens.ndi.sound.send": "Отправлять то, что звучит",
   "screens.ndi.cant_send": "NDI на этом компьютере не установлен, поэтому этот экран пока нельзя отправить.",
-  "screens.ndi.not_installed.get": "NDI на этом компьютере не установлен. «Установить NDI» в Настройки › Интеграции добавит его (бесплатно, от NDI)."
+  "screens.ndi.not_installed.get": "NDI на этом компьютере не установлен. Кнопка «Установить NDI» в разделе Настройки › Интеграции установит его (бесплатно, от NDI)."
 }

@@ -8,7 +8,7 @@
   "dialogs.delete_song.live": "Она сейчас на экранах и будет убрана.",
   "dialogs.delete_songs.live": "Одна из них сейчас на экранах и будет убрана.",
   "dialogs.delete_media": "Удалить {name} из медиатеки?",
-  "dialogs.delete_media.many": "Удалить пункты из медиатеки ({n})?",
+  "dialogs.delete_media.many": "Удалить выбранные файлы из медиатеки ({n})?",
   "dialogs.delete_media.note": "Файл останется там, где лежит на вашем Mac.",
   "dialogs.delete_media.many.note": "Файлы останутся там, где лежат на вашем Mac.",
   "dialogs.delete_theme": "Удалить тему «{name}»?",

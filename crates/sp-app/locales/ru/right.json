@@ -48,7 +48,7 @@
   "right.playing.bars": "Полосы",
   "right.playing.grid": "Сетка",
   "right.playing.white": "Белый",
-  "right.playing.off": "Выключить",
+  "right.playing.off": "Выкл.",
   "right.playing.pattern_off": "Убрать тестовую картинку с экранов для зала",
   "right.screen.off": "Экран «{screen}» выключен",
   "right.screen.gone": "Экран «{screen}» не подключён",

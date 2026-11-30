@@ -99,7 +99,7 @@
   "remote.refused.too_many": "Слишком много команд сразу; помедленнее.",
   "remote.refused.args": "Аргументы команды (args) — это список слов.",
   "remote.refused.busy": "Удалённое управление занято командами других страниц; попробуйте через минуту.",
-  "remote.refused.waiting": "Ещё заняты предыдущие команды; попробуйте снова.",
+  "remote.refused.waiting": "Ещё выполняются предыдущие команды; попробуйте снова.",
   "remote.refused.late": "SoftPresenter не ответил вовремя.",
   "remote.refused.which": "Какая команда?",
   "remote.refused.command": "Удалённая страница не может использовать команду {command}.",

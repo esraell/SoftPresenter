@@ -31,7 +31,7 @@
   "inspector.list.none": "Нет",
   "inspector.list.bullets": "Маркеры",
   "inspector.list.numbers": "Номера",
-  "inspector.build.dissolve": "Растворение",
+  "inspector.build.dissolve": "Плавно",
   "inspector.build.fly_in": "Влёт",
   "inspector.build.fly_out": "Вылет",
   "inspector.build.zoom": "Масштаб",

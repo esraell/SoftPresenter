@@ -22,7 +22,7 @@
   "dock.direction": "Направление",
   "dock.duration": "Длительность",
   "dock.reset_parameters": "Сбросить параметры",
-  "dock.category.dissolves": "Растворения",
+  "dock.category.dissolves": "Плавные",
   "dock.category.movements": "Движения",
   "dock.category.objects": "Объекты",
   "dock.category.wipes": "Шторки",

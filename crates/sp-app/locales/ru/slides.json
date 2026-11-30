@@ -35,8 +35,8 @@
   "slides.kind.picture": "Картинка",
   "slides.kind.media_playlist": "Медиасписок",
   "slides.kind.placeholder": "Пустое место",
-  "slides.kind.missing": "Нет",
-  "slides.catalog.hint": "Из {source}, не в вашей библиотеке: песня попадёт в неё, в «{library}», как только вы добавите её в список или измените. Вывод на экран ничего не добавляет.",
+  "slides.kind.missing": "Не найдено",
+  "slides.catalog.hint": "{source}: этой песни нет в вашей библиотеке. Она попадёт в неё, в «{library}», как только вы добавите её в список или измените. Вывод на экран ничего не добавляет.",
   "slides.catalog.add.hint": "Добавить в список «{list}»: песня попадёт в вашу библиотеку, в «{library}»",
   "slides.catalog.words.hint": "Изменить слова: песня попадёт в вашу библиотеку, в «{library}», чтобы её можно было менять",
   "slides.name.hint": [
