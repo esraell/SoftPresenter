@@ -5,7 +5,7 @@ Versions are numbered 0.x until version 1, and until then things may still chang
 
 ## Unreleased
 
-Clearer words in the other languages, each screen showing only the boxes its theme has, NDI and DeckLink that keep going, Edit Words that keeps what you typed, one transition for everything, VoxLive's captions as the operator expects them, and Bible references in Spanish.
+Clearer words in the other languages, each screen showing only the boxes its theme has, NDI and DeckLink that keep going, Edit Words that keeps what you typed, messages and announcements by the transition set, VoxLive's captions as the operator expects them, and Bible references in Spanish.
 
 ### New
 
@@ -13,7 +13,7 @@ Clearer words in the other languages, each screen showing only the boxes its the
 
 ### Better
 
-- **One transition for everything.** Whatever goes on screen with no transition of its own now goes on by the one chosen under the slides: Bible passages, VoxLive's captions, a clear, announcements, and a message, a prop or the copyright line put over a song. A song or slide with its own transition still uses it for its slides, and hiding and showing the words still dissolve.
+- **Messages and announcements by the transition set.** A message, a prop or the copyright line put over a song played the song's own transition again (with Push, the whole screen pushed), and announcements always dissolved; they now go on by the one chosen under the slides. A song or slide with its own transition still uses it for its slides, and hiding and showing the words still dissolve.
 - **VoxLive's captions fade in.** Put on screen, VoxLive's captions came in at once, after an empty slide faded in; the screens now keep what they showed until the captions' page has drawn (10 seconds at most), so the fade goes to the captions themselves.
 - **VoxLive tab.** A click anywhere on a VoxLive screen's card puts its captions on the screens, and a second click leaves them there. The card on screen has an Off Screen button, the only control in the tab that takes them off. The line of capitals under the cards is gone.
 - **VoxLive's page stays out of sight.** The window VoxLive's captions are drawn in is kept off every display. Should the computer move it onto one, as when displays change, it is now put back at once, so it can't show the captions over the operator's window.
