@@ -807,12 +807,17 @@ fn draw_objects(
     time: f32,
 ) -> Painted {
     let mut overflow = false;
-    // Where the words lie is kept only for a slide that gets the mark.
-    let marking = (slide.end_mark.is_some() && !slide.words_hidden) || cfg!(test);
-    let mut words = Vec::new();
     // The slide is drawn with one of the theme's templates: the one it names, or the one
     // that suits what is on it.
     let template = theme.template_for(slide);
+    // Without the words the template has no box for, on every screen: they would otherwise be
+    // drawn in another's box, over its words (`ThemeTemplate::shown`). Everything below sees
+    // the slide as it is shown.
+    let shown = template.map(|template| template.shown(slide));
+    let slide: &Slide = shown.as_deref().unwrap_or(slide);
+    // Where the words lie is kept only for a slide that gets the mark.
+    let marking = (slide.end_mark.is_some() && !slide.words_hidden) || cfg!(test);
+    let mut words = Vec::new();
     // Where the marks go. A last slide too full for one: the words it goes under are fitted to
     // a shorter box, so they move up in theirs, or come out a little smaller, and leave it room.
     let plan = match (slide.end_mark, template) {
@@ -1923,9 +1928,11 @@ fn scrolled(way: sp_model::Scroll, time: f32, room: f32, length: f32) -> f32 {
 
 /// True when a slide has text that scrolls, so it is drawn again at each refresh.
 pub fn scrolls(slide: &Slide, theme: &Theme) -> bool {
+    // Words left off the screen are not drawn, so they never scroll there.
+    let slide = theme.shown(slide);
     slide.objects.iter().filter(|object| !object.hidden).any(|object| match &object.kind {
         ObjectKind::Text { style, .. } => theme
-            .text_style_on(slide, object.role.as_ref(), style)
+            .text_style_on(&slide, object.role.as_ref(), style)
             .is_some_and(|look| look.scroll != sp_model::Scroll::None),
         _ => false,
     })
@@ -2492,6 +2499,64 @@ mod tests {
         assert!(!build_scene(&mut fonts, None, &theme, 1920, 1080).overflow);
         assert!(!build_scene(&mut fonts, Some(&Slide::new(vec![])), &theme, 1920, 1080).overflow);
         assert!(!build_scene(&mut fonts, None, &theme, 0, 0).overflow);
+    }
+
+    #[test]
+    fn a_screen_draws_no_words_its_template_has_no_box_for() {
+        // What is drawn: how many shapes, and how many runs of letters.
+        let drawn_under = |slide: &Slide, theme: &Theme| {
+            let built = build_scene(&mut Fonts::new(), Some(slide), theme, 1920, 1080);
+            (built.scene.encoding().n_paths, built.scene.encoding().resources.patches.len())
+        };
+        // A passage in three languages, and the same without the third.
+        let (words, reference) = (Role("spanish".to_owned()), Role("spanish-reference".to_owned()));
+        let objects = [
+            (Role::primary(), "Words of the first"),
+            (Role::translation(), "Words of the second"),
+            (words.clone(), "Words of the third"),
+            (Role::reference(), "First 1:1"),
+            (Role::translation_reference(), "Second 1:1"),
+            (reference.clone(), "Third 1:1"),
+        ];
+        let passage = Slide {
+            template: Some(sp_model::BIBLE_TEMPLATE),
+            ..Slide::new(objects.into_iter().map(|(role, text)| Object::text(role, text)).collect())
+        };
+        let third = |object: &Object| object.role == Some(words.clone()) || object.role == Some(reference.clone());
+        let two = Slide { objects: passage.objects.iter().filter(|o| !third(o)).cloned().collect(), ..passage.clone() };
+        // Two languages with their references: the third is drawn nowhere, not in the main box.
+        let four = Theme::builtin_bible();
+        assert_eq!(four.templates[0].boxes.len(), 4);
+        assert_eq!(drawn_under(&passage, &four), drawn_under(&two, &four), "the third language is left off");
+        // Six boxes: it is drawn, in its own.
+        let mut six = four.clone();
+        let more = [(Role::translation(), words.clone()), (Role::translation_reference(), reference.clone())]
+            .map(|(like, role)| BoxStyle { role, ..six.templates[0].style_for(&like).unwrap().clone() });
+        six.templates[0].boxes.extend(more);
+        let (all, without) = (drawn_under(&passage, &six), drawn_under(&two, &six));
+        assert!(all.1 > without.1, "drawn in boxes of its own: {all:?} {without:?}");
+        // A text box with no role is drawn as ever, in the main box.
+        let mut own = Object::text(Role::primary(), "A box of my own");
+        own.role = None;
+        let with_own = Slide { objects: passage.objects.iter().cloned().chain([own]).collect(), ..passage.clone() };
+        let (mine, theirs) = (drawn_under(&with_own, &four), drawn_under(&passage, &four));
+        assert!(mine.1 > theirs.1, "{mine:?} {theirs:?}");
+    }
+
+    #[test]
+    fn a_songs_translation_is_not_drawn_under_a_template_with_only_a_main_box() {
+        // A song with a translation, on a screen whose template has only a main box: the main
+        // language's words alone are drawn.
+        let mut main_only = Theme::builtin();
+        let main = main_only.templates[1].style_for(&Role::primary()).unwrap().clone();
+        main_only.templates = vec![sp_model::ThemeTemplate { boxes: vec![main], ..main_only.templates[1].clone() }];
+        let song = slide("Words", Some("Palabras"));
+        let drawn = |theme: &Theme| {
+            let painted = draw_objects(&mut Scene::new(), &mut Fonts::new(), Affine::IDENTITY, &song, theme, 0.0);
+            painted.words.iter().map(|(at, _, _)| song.objects[*at].role.clone()).collect::<Vec<_>>()
+        };
+        assert_eq!(drawn(&main_only), [Some(Role::primary())]);
+        assert_eq!(drawn(&Theme::builtin()), [Some(Role::primary()), Some(Role::translation())]);
     }
 
     #[test]

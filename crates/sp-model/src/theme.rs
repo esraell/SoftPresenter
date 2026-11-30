@@ -1,3 +1,5 @@
+use std::borrow::Cow;
+
 use serde::{Deserialize, Serialize};
 
 use uuid::Uuid;
@@ -854,6 +856,9 @@ impl ThemeTemplate {
 
     /// The box an object with this role is drawn as: the box with that role, or the main
     /// language's box if it has no role or one the template does not know, or the first box.
+    /// Words with a role the template has no box for are mostly not drawn at all
+    /// ([`ThemeTemplate::shown`]); those that are (with a place of their own, or under a template
+    /// that knows none of the slide's roles) take that box's look.
     pub fn box_for(&self, role: Option<&Role>) -> Option<&BoxStyle> {
         role.and_then(|role| self.style_for(role)).or_else(|| self.style_for(&Role::primary())).or(self.boxes.first())
     }
@@ -867,6 +872,44 @@ impl ThemeTemplate {
     /// Where an object with this role sits when it has no place of its own.
     pub fn place_for(&self, role: Option<&Role>) -> SlideRect {
         self.box_for(role).map_or(MIDDLE, |style| style.rect)
+    }
+
+    /// Of the roles in use (those of a slide's words, say), the ones this template leaves off
+    /// the screen, each once, in their order: those it has no box for. Words go in the box made
+    /// for them, never in another's (the main language's, or the first). A template with a box
+    /// for none of them (one with no boxes, or a plain one whose only box has a name of its
+    /// own) leaves nothing out: its words go where they always went.
+    pub fn roles_left_out<'a>(&self, in_use: impl IntoIterator<Item = &'a Role>) -> Vec<Role> {
+        let in_use: Vec<&Role> = in_use.into_iter().collect();
+        if !in_use.iter().any(|role| self.style_for(role).is_some()) {
+            return Vec::new();
+        }
+        let mut left_out: Vec<Role> = Vec::new();
+        for role in in_use {
+            if self.style_for(role).is_none() && !left_out.contains(role) {
+                left_out.push(role.clone());
+            }
+        }
+        left_out
+    }
+
+    /// A slide as a screen drawn with this template shows it: without the words it has no box
+    /// for ([`ThemeTemplate::roles_left_out`]), which would otherwise be drawn in another box,
+    /// over its words. Only an object put in a box by its role goes: one with no role (a text
+    /// box a person added to the slide) or with a place of its own (a box moved on the slide, a
+    /// prop, a message) stays, as it always was. The same slide, unchanged, on nearly every
+    /// slide: when nothing goes.
+    pub fn shown<'a>(&self, slide: &'a Slide) -> Cow<'a, Slide> {
+        let left_out = self.roles_left_out(slide.objects.iter().filter_map(|object| object.role.as_ref()));
+        let goes = |object: &Object| {
+            object.frame.is_none() && object.role.as_ref().is_some_and(|role| left_out.contains(role))
+        };
+        if !slide.objects.iter().any(goes) {
+            return Cow::Borrowed(slide);
+        }
+        let mut shown = slide.clone();
+        shown.objects.retain(|object| !goes(object));
+        Cow::Owned(shown)
     }
 
     /// A role no box of this template has yet, made from a name: "Verse Text" gives
@@ -1235,6 +1278,12 @@ impl Theme {
     /// The look a text object on a slide is drawn with.
     pub fn text_style_on(&self, slide: &Slide, role: Option<&Role>, own: &TextStyle) -> Option<BoxStyle> {
         self.template_for(slide)?.text_style(role, own)
+    }
+
+    /// A slide as a screen drawn with this theme shows it: without the words its template for
+    /// the slide has no box for ([`ThemeTemplate::shown`]).
+    pub fn shown<'a>(&self, slide: &'a Slide) -> Cow<'a, Slide> {
+        self.template_for(slide).map_or(Cow::Borrowed(slide), |template| template.shown(slide))
     }
 
     /// Where an object on a slide sits when it has no place of its own.
@@ -2191,5 +2240,235 @@ mod tests {
         let unknown = theme.text_style(Some(&Role("notes".to_owned())), &TextStyle::default()).unwrap();
         assert_eq!(none, theme.templates[0].boxes[0]);
         assert_eq!(unknown, theme.templates[0].boxes[0]);
+    }
+
+    /// The roles of a third language's words and reference on a Bible slide, as boxes named
+    /// "Spanish" and "Spanish reference" give them.
+    fn spanish() -> (Role, Role) {
+        (Role("spanish".to_owned()), Role("spanish-reference".to_owned()))
+    }
+
+    /// A passage in three languages as the Bible page makes it: every translation's words, then
+    /// the references.
+    fn three_languages() -> Slide {
+        let (words, reference) = spanish();
+        let objects = [
+            (Role::primary(), "Words of the first"),
+            (Role::translation(), "Words of the second"),
+            (words, "Words of the third"),
+            (Role::reference(), "First 1:1"),
+            (Role::translation_reference(), "Second 1:1"),
+            (reference, "Third 1:1"),
+        ];
+        let objects = objects.into_iter().map(|(role, words)| Object::text(role, words)).collect();
+        Slide { template: Some(BIBLE_TEMPLATE), ..Slide::new(objects) }
+    }
+
+    /// A lower-third theme made from the built-in Bible theme: two languages, each with its
+    /// reference (4 boxes), and with `third` a third language with its reference too (6 boxes).
+    fn lower_third(third: bool) -> Theme {
+        let mut theme = Theme::builtin_bible();
+        theme.name = "Lower third".to_owned();
+        let template = &mut theme.templates[0];
+        assert_eq!(template.boxes.len(), 4);
+        if third {
+            let (words, reference) = spanish();
+            let more = [(Role::translation(), words), (Role::translation_reference(), reference)]
+                .map(|(like, role)| BoxStyle { role, ..template.style_for(&like).unwrap().clone() });
+            template.boxes.extend(more);
+        }
+        theme
+    }
+
+    /// A theme of one template with only a main box.
+    fn main_only() -> Theme {
+        let mut theme = Theme::builtin();
+        let main = theme.templates[1].style_for(&Role::primary()).unwrap().clone();
+        theme.templates = vec![ThemeTemplate { boxes: vec![main], ..theme.templates[1].clone() }];
+        theme
+    }
+
+    /// The roles of a slide's objects, in order ("none" for an object without one).
+    fn roles_of(slide: &Slide) -> Vec<&str> {
+        slide.objects.iter().map(|object| object.role.as_ref().map_or("none", |role| role.0.as_str())).collect()
+    }
+
+    fn roles_in(slide: &Slide) -> impl Iterator<Item = &Role> {
+        slide.objects.iter().filter_map(|object| object.role.as_ref())
+    }
+
+    /// A song's first slide: its words, and their translation.
+    fn song_slide() -> Slide {
+        let song = crate::parse_song_text("S", "Words\n--\nPalabras\n");
+        let slide = song.groups[0].slides[0].clone();
+        assert_eq!(roles_of(&slide), ["primary", "translation"]);
+        slide
+    }
+
+    #[test]
+    fn a_language_a_screens_template_has_no_box_for_is_not_drawn_there() {
+        let passage = three_languages();
+        let (words, reference) = spanish();
+        // Two languages, each with its reference: the third language's words and reference are
+        // left off, not drawn in the main language's box over its words.
+        let four = lower_third(false);
+        let template = four.template_for(&passage).unwrap();
+        assert_eq!(template.boxes.len(), 4);
+        assert_eq!(template.roles_left_out(roles_in(&passage)), [words, reference]);
+        let shown = four.shown(&passage);
+        assert_eq!(roles_of(&shown), ["primary", "translation", "reference", "translation-reference"]);
+        assert!(shown.objects.iter().all(|object| passage.objects.contains(object)), "the rest as they were");
+        assert_eq!((shown.id, shown.template), (passage.id, passage.template));
+        // A screen whose template has a box for each of the six draws the slide as it is.
+        let six = lower_third(true);
+        assert_eq!(six.template_for(&passage).unwrap().boxes.len(), 6);
+        assert!(matches!(six.shown(&passage), Cow::Borrowed(_)));
+    }
+
+    #[test]
+    fn a_songs_translation_is_not_drawn_on_a_screen_whose_template_has_only_a_main_box() {
+        let song = song_slide();
+        assert_eq!(roles_of(&main_only().shown(&song)), ["primary"]);
+        // The built-in theme has a box for it: both are drawn.
+        assert!(matches!(Theme::builtin().shown(&song), Cow::Borrowed(_)));
+    }
+
+    #[test]
+    fn words_with_no_role_always_show_as_they_did() {
+        // A text box a person added to the slide, among words that are left out.
+        let mut added = Object::text(Role::primary(), "A box of my own");
+        added.role = None;
+        let mut passage = three_languages();
+        passage.objects.push(added.clone());
+        let four = lower_third(false);
+        let shown = four.shown(&passage);
+        assert_eq!(roles_of(&shown), ["primary", "translation", "reference", "translation-reference", "none"]);
+        // In the main box's place and look, as ever.
+        let template = four.template_for(&passage).unwrap();
+        assert_eq!(template.box_for(None), template.style_for(&Role::primary()));
+        // A slide of nothing but such boxes is drawn as it is under any theme.
+        let mut placed = added.clone();
+        placed.frame = Some(SlideRect { x: 10.0, y: 10.0, w: 300.0, h: 100.0 });
+        let own = Slide::new(vec![added, placed]);
+        for theme in [Theme::builtin(), Theme::builtin_bible(), four, main_only()] {
+            assert!(matches!(theme.shown(&own), Cow::Borrowed(_)), "{}", theme.name);
+        }
+    }
+
+    #[test]
+    fn a_template_with_a_box_for_none_of_the_slides_roles_draws_it_as_it_always_did() {
+        let song = song_slide();
+        let passage = three_languages();
+        // A template with no boxes at all, and a plain one whose only box has a name of its own
+        // (no Main box): their words go where they always went, nothing left out.
+        let mut empty = Theme::builtin();
+        empty.templates = vec![ThemeTemplate { boxes: Vec::new(), ..empty.templates[0].clone() }];
+        let mut plain = main_only();
+        plain.templates[0].boxes[0].role = Role("lyrics".to_owned());
+        for theme in [&empty, &plain] {
+            for slide in [&song, &passage] {
+                let template = theme.template_for(slide).unwrap();
+                assert!(template.roles_left_out(roles_in(slide)).is_empty());
+                assert!(matches!(theme.shown(slide), Cow::Borrowed(_)));
+            }
+        }
+        // The plain one's box holds the words, as before.
+        assert_eq!(plain.place_on(&song, Some(&Role::primary())), plain.templates[0].boxes[0].rect);
+        // A theme from a file written before free templates draws every song slide as before.
+        let boxes = serde_json::to_value(&Theme::builtin().templates[0].boxes).unwrap();
+        let file = serde_json::json!({
+            "format": "softpresenter-theme",
+            "version": 1,
+            "theme": { "id": "cc15f92e-1009-4005-a005-c60a8a341f8a", "name": "Old", "boxes": boxes }
+        });
+        let old = Theme::from_json(&file.to_string()).unwrap();
+        let alone = crate::parse_song_text("S", "Words alone\n");
+        for slide in [&song, &alone.groups[0].slides[0]] {
+            assert!(matches!(old.shown(slide), Cow::Borrowed(_)));
+        }
+    }
+
+    #[test]
+    fn the_theme_a_slide_is_made_under_still_shows_all_it_showed() {
+        // Songs in one language and two, one with a reference as an imported song may have, and
+        // Bible passages as the Bible page makes them, under the built-in themes on the main
+        // screen: nothing is left out.
+        let builtin = Theme::builtin();
+        let song = crate::parse_song_text("S", "Words\n--\nPalabras\n\nWords alone\n");
+        let with_reference = slide_with(&[Role::primary(), Role::translation(), Role::reference()]);
+        let mut passage = slide_with(&[Role::primary(), Role::translation(), Role::reference()]);
+        passage.objects.push(Object::text(Role::translation_reference(), "Second 1:1"));
+        passage.template = Some(BIBLE_TEMPLATE);
+        let mut one = slide_with(&[Role::primary(), Role::reference()]);
+        one.template = Some(BIBLE_TEMPLATE);
+        let slides = song.slides().map(|(_, slide)| slide).chain([&with_reference, &passage, &one]);
+        for slide in slides {
+            for theme in [&builtin, &Theme::builtin_bible()] {
+                assert!(matches!(theme.shown(slide), Cow::Borrowed(_)), "{:?} under {}", roles_of(slide), theme.name);
+            }
+        }
+        // Words with a role the template has no box for and a place of their own (a box moved on
+        // the slide, a prop, a message) were never put in another's box: they only take the main
+        // box's look. They stay, with that look.
+        let (words, reference) = spanish();
+        let mut moved = three_languages();
+        for object in &mut moved.objects {
+            if object.role == Some(words.clone()) || object.role == Some(reference.clone()) {
+                object.frame = Some(SlideRect { x: 100.0, y: 900.0, w: 800.0, h: 100.0 });
+            }
+        }
+        let four = lower_third(false);
+        assert!(matches!(four.shown(&moved), Cow::Borrowed(_)));
+        let look = four.text_style_on(&moved, Some(&words), &TextStyle::default()).unwrap();
+        assert_eq!(look, *four.templates[0].style_for(&Role::primary()).unwrap());
+    }
+
+    #[test]
+    fn boxes_dragged_off_the_screen_still_hold_their_words_and_are_no_longer_needed() {
+        let passage = three_languages();
+        let (words, reference) = spanish();
+        // The way round it until now: boxes for the third language, dragged off the screen.
+        let mut dragged = lower_third(true);
+        let off = SlideRect { x: 2400.0, y: 1200.0, w: 600.0, h: 100.0 };
+        for style in &mut dragged.templates[0].boxes {
+            if style.role == words || style.role == reference {
+                style.rect = off;
+            }
+        }
+        assert!(matches!(dragged.shown(&passage), Cow::Borrowed(_)));
+        assert_eq!(dragged.place_on(&passage, Some(&words)), off);
+        assert_eq!(dragged.place_on(&passage, Some(&reference)), off);
+        // Without them, the third language is left off all the same.
+        let shown = lower_third(false).shown(&passage);
+        assert!(!roles_of(&shown).contains(&"spanish") && !roles_of(&shown).contains(&"spanish-reference"));
+    }
+
+    #[test]
+    fn theme_and_song_files_read_as_they_are_and_are_drawn_by_the_rule_with_no_change() {
+        // The shipped Bible theme reads, and writes back, as its file is: nothing is added to it.
+        let file = include_str!("../themes/bible.sptheme");
+        let value = |text: &str| serde_json::from_str::<serde_json::Value>(text).unwrap();
+        assert_eq!(value(&Theme::from_json(file).unwrap().to_json()), value(file));
+        // A song file with words in a third box reads, and writes back, as it was; on a screen
+        // with the built-in theme they are left off, with nothing changed in either file.
+        let mut song = crate::parse_song_text("S", "Words\n--\nPalabras\n");
+        song.groups[0].slides[0].objects.push(Object::text(spanish().0, "Third words"));
+        let text = crate::format::to_json(&song);
+        let read = crate::format::from_json(&text).unwrap();
+        assert_eq!(crate::format::to_json(&read), text);
+        assert_eq!(read.groups[0].slides[0], song.groups[0].slides[0]);
+        assert_eq!(roles_of(&Theme::builtin().shown(&read.groups[0].slides[0])), ["primary", "translation"]);
+    }
+
+    #[test]
+    fn the_roles_a_template_leaves_out_are_listed_once_in_their_order() {
+        let template = &lower_third(false).templates[0];
+        let (words, reference) = spanish();
+        let in_use = [Role::primary(), words.clone(), Role::reference(), reference.clone(), words.clone()];
+        assert_eq!(template.roles_left_out(&in_use), [words.clone(), reference]);
+        assert!(template.roles_left_out(&[Role::primary(), Role::translation()]).is_empty());
+        // With a box for none of them, nothing is left out: the words go where they always went.
+        assert!(template.roles_left_out(&[words]).is_empty());
+        assert!(template.roles_left_out(std::iter::empty()).is_empty());
     }
 }

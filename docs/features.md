@@ -1871,6 +1871,16 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   main theme (or a song's own). Under the main theme, the screens that draw with it are ticked
   and greyed, "Follows the main theme", since unticking one would leave it on the main theme;
   one on another theme can be ticked, which puts it back on the main theme.
+- **A screen shows only the boxes its theme has.** Words go in the box made for them, by its
+  name (Main, Translation, Reference, or one of your own, as a Bible row chooses): words a
+  screen's template has no box for are left off that screen, on every kind of slide and every
+  screen, rather than drawn in the Main box over its words (a third Bible translation on a
+  lower third made for two; a song's translation under a template with only a Main box). A
+  text box added to a slide (one with no role) and a box moved to a place of its own show as
+  ever, in the Main box's look; so does everything under a template with a box for none of the
+  slide's words (a plain one whose only box has a name of its own), which goes where it always
+  went. Nothing is saved for it: it works on every theme as it is (`ThemeTemplate::shown`,
+  drawn by `sp-render`'s `draw_objects`).
 - **SoftPresenter Sans** is the default typeface for slides: Regular, Bold, Italic and Bold Italic
   are built into the program (an open licence, [docs/licences/softpresenter-sans.md](licences/softpresenter-sans.md)),
   with Latin, Cyrillic (Russian, Ukrainian) and Greek, so slides wrap the same on a Mac, Windows
