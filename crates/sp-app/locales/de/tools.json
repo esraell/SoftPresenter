@@ -178,7 +178,7 @@
   "tools.macro.new": "Neues Makro",
   "tools.macro.default_name": "Makro",
   "tools.macro.opening": "Beim Start von SoftPresenter",
-  "tools.macro.none": "Keine Makros. Ein Makro macht mehrere Dinge auf einmal, etwa den Bildschirm leeren und einen Timer starten.",
+  "tools.macro.none": "Keine Makros. Ein Makro macht mehrere Dinge auf einmal, etwa alles ausblenden und einen Timer starten.",
   "tools.macro.run": "Ausführen",
   "tools.macro.steps": ["{n} Schritt", "{n} Schritte"],
   "tools.macro.steps.at_start": "{steps} · beim Start von SoftPresenter",

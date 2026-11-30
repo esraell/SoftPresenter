@@ -19,7 +19,7 @@
   "import.cancel": "Abbrechen",
   "import.slides.title": "Folien importieren",
   "import.pictures_as_slides": "Bilder als Folien",
-  "import.pictures_as_slides.line": "Zusammen gewählte Bilder werden eine Präsentation, jedes eine Folie, geordnet nach den Nummern in ihren Namen",
+  "import.pictures_as_slides.line": "Zusammen gewählte Bilder werden zu einer Präsentation, jedes zu einer Folie, geordnet nach den Nummern in ihren Namen",
   "import.presentation": "Eine Präsentation",
   "import.presentation.line": "Eine .pptx-, .ppsx-, .key-, .odp-, .ppt- oder .pps-Datei oder ein PDF. Du wählst, wie sie importiert wird"
 }

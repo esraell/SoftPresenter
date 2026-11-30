@@ -131,7 +131,7 @@
   "settings.window.table": "Tabelle",
   "settings.size": "Größe der Oberfläche",
   "settings.size.about": "Wie groß Schaltflächen und Schrift in deinen Fenstern sind. Jetzt {size}",
-  "settings.size.no_room": "Jetzt {size}, so groß, wie das Hauptfenster Platz hat",
+  "settings.size.no_room": "Jetzt {size}, so groß, wie es das Hauptfenster zulässt",
   "settings.size.automatic": "Automatisch",
   "settings.size.percent": "{n}\u00a0%",
   "settings.state.screens.short": "{on}/{all} aktiv",

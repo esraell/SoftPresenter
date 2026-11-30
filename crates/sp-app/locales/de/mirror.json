@@ -9,7 +9,7 @@
   "mirror.box.connected": "{name} überträgt den Bildschirm. Das Bild erscheint hier live, solange die Folie live ist.",
   "mirror.box.waiting": "Noch überträgt niemand einen Bildschirm. Öffne auf dem iPhone oder iPad das Kontrollzentrum, tippe auf „Bildschirmsynchronisierung“ und wähle „{name}“.",
   "mirror.caption": "AIRPLAY",
-  "mirror.turn_on": "Den Bildschirm eines iPhone, iPad oder Mac zeigen",
+  "mirror.turn_on": "Bildschirm eines iPhones, iPads oder Macs zeigen",
   "mirror.unofficial": "Inoffiziell: funktioniert mit der Bildschirmsynchronisierung (AirPlay) von einem iPhone, iPad oder Mac, wird aber weder von Apple entwickelt noch von Apple unterstützt, und ein Update von Apple kann dazu führen, dass es nicht mehr funktioniert.",
   "mirror.how": "Öffne auf dem iPhone oder iPad das Kontrollzentrum, tippe auf „Bildschirmsynchronisierung“ und wähle „{name}“. Der Bildschirm erscheint dann in einem AirPlay-Feld auf der Folie, die gerade live ist, und nirgendwo sonst.",
   "mirror.name.caption": "NAME, DEN DIE GERÄTE SEHEN",
