@@ -56,10 +56,14 @@ pub struct Frame {
     pub version: Option<Uuid>,
     /// When false the output is black whatever the slide is.
     pub enabled: bool,
-    /// How the picture before gives way to this one.
+    /// How a new slide goes on: its own transition, else its song's, else [`Frame::usual`]
+    /// (`slide_transition`).
     pub transition: sp_model::Transition,
     /// How the media before gives way to this, when only the media changed.
     pub media_transition: sp_model::Transition,
+    /// The transition set for everything: how whatever has none of its own goes on (a message,
+    /// a prop or the copyright line over the same slide, an announcement).
+    pub usual: sp_model::Transition,
     /// The slide after the one on screen, for stage screens.
     pub next: Option<Arc<Slide>>,
     /// The song on screen's title and the slide's group, for stage screens.
@@ -128,17 +132,37 @@ fn going_on(was: &Frame, now: &Frame) -> GoingOn {
         (None, None) => false,
         _ => true,
     };
+    // The one place the way on is chosen: what has a transition of its own goes on by it, and
+    // everything else by the one set for everything.
     let look = if words {
-        // Only the words go, or come back: they dissolve, in the usual time, whatever the
-        // slide's own transition, so the background behind them never moves.
-        sp_model::Transition::default()
-    } else if !new_slide && new_media {
+        words_look()
+    } else if new_slide {
+        // Another slide (a clear, a Bible passage, VoxLive's captions): its own, its song's, or
+        // the one set.
+        now.transition
+    } else if new_media {
         // Only the media changed: it gives way by the media's own transition.
         now.media_transition
     } else {
-        now.transition
+        // The same slide and media: what is over them changed (a message, a prop, the copyright
+        // line), which has no transition of its own, so the slide's own isn't played again.
+        now.usual
     };
     GoingOn { new_slide, words, new_media, look }
+}
+
+/// How the words go, or come back (Hide the Words, Show Again), and the end of a song's mark
+/// comes, goes or takes another look: they dissolve, in the usual time, whatever is set, so the
+/// background behind them never moves. Kept so on purpose: whether these follow the transition
+/// set too is the design session's call.
+fn words_look() -> sp_model::Transition {
+    sp_model::Transition::default()
+}
+
+/// How a new announcement goes on over what is there: by the transition set for everything,
+/// as everything with none of its own does.
+fn announcement_look(frame: &Frame) -> sp_model::Transition {
+    frame.usual
 }
 
 /// The slide as an audience screen draws it, and the Program preview's picture of one: as far
@@ -1898,6 +1922,7 @@ fn run(
             enabled: true,
             transition: sp_model::Transition::of(sp_model::TransitionKind::Cut),
             media_transition: sp_model::Transition::of(sp_model::TransitionKind::Cut),
+            usual: sp_model::Transition::default(),
             next: None,
             about: crate::stage::About::default(),
             build_step: 0,
@@ -2310,10 +2335,11 @@ fn run(
                         _ => false,
                     };
                     output.announcement = announcement;
-                    // A new announcement dissolves in over what is there, and gets all its tries.
+                    // A new announcement goes on over what is there by the transition set, and
+                    // gets all its tries.
                     if !same {
                         output.round.new_picture();
-                        output.look = sp_model::Transition::default();
+                        output.look = announcement_look(&output.frame);
                         new_picture = true;
                     }
                 }
@@ -2329,7 +2355,7 @@ fn run(
                     output.themes = themes;
                     if mark_looks_new {
                         output.round.new_picture();
-                        output.look = sp_model::Transition::default();
+                        output.look = words_look();
                         new_picture = true;
                     }
                 }
@@ -5173,6 +5199,7 @@ mod tests {
             enabled: true,
             transition,
             media_transition: sp_model::Transition::of(sp_model::TransitionKind::Cut),
+            usual: sp_model::Transition::default(),
             next: None,
             about: crate::stage::About::default(),
             build_step: show.build_step(),
@@ -5213,20 +5240,24 @@ mod tests {
         assert_eq!(next.look, push);
     }
 
-    /// A show of a song and the VoxLive item made from a fake VoxLive screen (its address is
-    /// never opened here), and the frame the app sends for it as it stands: with VoxLive's
-    /// flag as `App::voxlive_on_screen` sets it, and the transition `refresh_output` gives.
-    fn voxlive_show() -> (sp_engine::Show, impl Fn(&sp_engine::Show) -> Frame) {
-        let fake = crate::voxlive::Screen {
+    /// A made-up VoxLive screen (its address is never opened here).
+    fn fake_voxlive_screen() -> crate::voxlive::Screen {
+        crate::voxlive::Screen {
             id: "abc2345".to_owned(),
             name: "Spanish".to_owned(),
             language: "es".to_owned(),
             mode: "captions".to_owned(),
             url: "https://voxlive.app/listen/grace/screen/abc2345".to_owned(),
             ..Default::default()
-        };
+        }
+    }
+
+    /// A show of a song and the VoxLive item made from a fake VoxLive screen (its address is
+    /// never opened here), and the frame the app sends for it as it stands: with VoxLive's
+    /// flag as `App::voxlive_on_screen` sets it, and the transition `refresh_output` gives.
+    fn voxlive_show() -> (sp_engine::Show, impl Fn(&sp_engine::Show) -> Frame) {
         let song = sp_model::parse_song_text("Psalm", "The first verse\n\nThe second verse\n");
-        let show = sp_engine::Show::new(vec![Arc::new(song), Arc::new(crate::voxlive::item(&[fake]))]);
+        let show = sp_engine::Show::new(vec![Arc::new(song), Arc::new(crate::voxlive::item(&[fake_voxlive_screen()]))]);
         let usual = sp_model::Transition::of(sp_model::TransitionKind::Dissolve);
         let frame = move |show: &sp_engine::Show| Frame {
             voxlive: crate::voxlive_captions(show, 1, None),
@@ -5274,6 +5305,62 @@ mod tests {
         // A screen that leaves the slide layer out shows neither, whatever its switch.
         let lobby = Look { slides: false, ..Look::default() };
         assert!(!slide_shown(&lobby, &verse) && !slide_shown(&lobby, &captions));
+    }
+
+    /// Whatever goes on screen with no transition of its own goes on by the one set (here a
+    /// slow Push, not the Dissolve once fixed in places): a Bible passage, VoxLive's captions, a
+    /// clear, a message over a song whose own transition is another kind, and an announcement.
+    /// A song with a transition of its own keeps it for its slides.
+    #[test]
+    fn every_kind_goes_on_by_the_transition_set() {
+        use sp_engine::{Command, Layer, SlideRef};
+        use sp_model::{Transition, TransitionKind};
+        let usual = Transition { seconds: 1.5, ..Transition::of(TransitionKind::Push) };
+        let own = Transition::of(TransitionKind::Reveal);
+        let mut song = sp_model::parse_song_text("Song", "One\n\nTwo\n");
+        song.transition = Some(own);
+        // A passage has no transition of its own, as `bible::build_passage` makes it.
+        let passage = sp_model::parse_song_text("Passage", "Words written for this test\n");
+        assert_eq!(passage.transition, None);
+        let item = crate::voxlive::item(&[fake_voxlive_screen()]);
+        let mut show = sp_engine::Show::new(vec![Arc::new(song), Arc::new(passage), Arc::new(item)]);
+        // As `App::refresh_output` sends it.
+        let sent = |show: &sp_engine::Show| Frame {
+            usual,
+            voxlive: crate::voxlive_captions(show, 2, None),
+            ..frame_of(show, crate::slide_transition(show, usual))
+        };
+        show.apply(Command::GoTo(SlideRef { presentation: 0, slide: 0 }));
+        let song = sent(&show);
+        show.apply(Command::GoTo(SlideRef { presentation: 1, slide: 0 }));
+        let passage = sent(&show);
+        let going = going_on(&song, &passage);
+        assert!(going.new_slide && going.look == usual, "a passage: {going:?}");
+        show.apply(Command::GoTo(SlideRef { presentation: 2, slide: 0 }));
+        let captions = sent(&show);
+        assert!(captions.voxlive);
+        let going = going_on(&passage, &captions);
+        assert!(going.new_slide && going.look == usual, "VoxLive's captions: {going:?}");
+        show.apply(Command::Clear(Layer::Slides));
+        let cleared = sent(&show);
+        assert!(cleared.slide.is_none());
+        let going = going_on(&captions, &cleared);
+        assert!(going.new_slide && going.look == usual, "a clear: {going:?}");
+        // The song's slides keep its own transition.
+        show.apply(Command::GoTo(SlideRef { presentation: 0, slide: 1 }));
+        let song_again = sent(&show);
+        assert_eq!(going_on(&cleared, &song_again).look, own, "the song's own");
+        // A message (or a prop) put over it: the app sends the same frame again with the
+        // overlay, and it goes on by the one set, not by the song's own Reveal.
+        let going = going_on(&song_again, &song_again.clone());
+        assert!(!going.new_slide && !going.words && !going.new_media, "{going:?}");
+        assert_eq!(going.look, usual, "a message over the song");
+        // An announcement, too.
+        assert_eq!(announcement_look(&song_again), usual);
+        // The words hidden still dissolve, as they did (the design session's call).
+        show.apply(Command::HideWords);
+        assert_eq!(going_on(&song_again, &sent(&show)).look, words_look());
+        assert_eq!(words_look(), Transition::default());
     }
 
     #[test]

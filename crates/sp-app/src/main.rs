@@ -5914,6 +5914,7 @@ impl App {
                 enabled: self.show.output_enabled(),
                 transition: slide_transition(&self.show, running.home_state.transition),
                 media_transition: running.home_state.media_transition,
+                usual: running.home_state.transition,
                 next,
                 about,
                 build_step: self.show.build_step(),

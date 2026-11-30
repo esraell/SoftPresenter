@@ -5,7 +5,11 @@ Versions are numbered 0.x until version 1, and until then things may still chang
 
 ## Unreleased
 
-Clearer words in Spanish, Russian, Ukrainian and German, each screen showing only the boxes its theme has, NDI and DeckLink outputs that no longer freeze when the window is resized, and words typed in Edit Words kept when SoftPresenter quits.
+Clearer words in Spanish, Russian, Ukrainian and German, each screen showing only the boxes its theme has, NDI and DeckLink outputs that no longer freeze when the window is resized, words typed in Edit Words kept when SoftPresenter quits, the transition you set for everything, and VoxLive's captions as the operator expects them.
+
+### Better
+
+- **One transition for everything.** Whatever goes on screen with no transition of its own now goes on by the one chosen under the slides: Bible passages, VoxLive's captions, a clear, announcements, and a message, a prop or the copyright line put over a song. A song or slide with its own transition still uses it for its slides, and hiding and showing the words still dissolve.
 
 ### Fixed
 
