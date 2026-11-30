@@ -346,6 +346,8 @@ fn play<C: Card>(
     let mut said = Counts::default();
     let mut minute = Instant::now();
     let mut in_minute = Counts::default();
+    // New pictures the screens' thread handed over in the minute.
+    let mut given = 0u64;
     loop {
         let (done, halt) = card.wait(wait);
         if !done.is_empty() {
@@ -379,7 +381,10 @@ fn play<C: Card>(
         let mut newest = None;
         loop {
             match rx.try_recv() {
-                Ok(Told::Picture(newer)) => newest = Some(newer),
+                Ok(Told::Picture(newer)) => {
+                    given += 1;
+                    newest = Some(newer);
+                }
                 Ok(Told::Change(changed)) => {
                     if changed != *wanted {
                         *wanted = changed;
@@ -406,17 +411,25 @@ fn play<C: Card>(
             return Ended::Trouble(format!("{device} stopped taking frames."));
         }
         if minute.elapsed() >= Duration::from_secs(60) {
-            log(
-                &format!(
-                    "{device} at {}: {} frames played, {} late, {} dropped in the last minute",
-                    mode.name, in_minute.played, in_minute.late, in_minute.dropped
-                ),
-                in_minute.late > 0 || in_minute.dropped > 0,
-            );
+            log(&minute_words(device, &mode.name, in_minute, given), in_minute.late > 0 || in_minute.dropped > 0);
             minute = Instant::now();
             in_minute = Counts::default();
+            given = 0;
         }
     }
+}
+
+/// An output's line for the log each minute: the frames the card played, late and dropped, and
+/// how many new pictures it was given to play. The card plays the picture it has for as long
+/// as no new one comes, so its frames alone say nothing of whether the pictures still change:
+/// an output given none while the slides were changing stood still (none are given while a
+/// slide stays as it is, either).
+fn minute_words(device: &str, mode: &str, counts: Counts, given: u64) -> String {
+    let pictures = if given == 1 { "1 new picture".to_owned() } else { format!("{given} new pictures") };
+    format!(
+        "{device} at {mode}: {} frames played, {} late, {} dropped, {pictures} given in the last minute",
+        counts.played, counts.late, counts.dropped
+    )
 }
 
 /// The real driver.
@@ -572,6 +585,21 @@ mod tests {
             std::thread::sleep(Duration::from_millis(10));
         }
         ready()
+    }
+
+    /// The card plays the picture it has for as long as no new one comes: with the screens'
+    /// pictures stuck on their way to it, a Sunday's lines read "1798 frames played, 0 late, 0
+    /// dropped" for twenty minutes, as on any good minute. The line says how many new
+    /// pictures the output was given, too.
+    #[test]
+    fn the_minutes_line_says_how_many_new_pictures_the_output_was_given() {
+        let counts = Counts { played: 1798, late: 0, dropped: 0 };
+        assert_eq!(
+            minute_words("Lyrics", "1080p29.97", counts, 0),
+            "Lyrics at 1080p29.97: 1798 frames played, 0 late, 0 dropped, 0 new pictures given in the last minute"
+        );
+        assert!(minute_words("Lyrics", "1080p29.97", counts, 1).contains(" dropped, 1 new picture given in "));
+        assert!(minute_words("Lyrics", "1080p29.97", counts, 1626).contains(", 1626 new pictures given in "));
     }
 
     #[test]

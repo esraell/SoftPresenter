@@ -578,8 +578,15 @@ impl Minute {
         } else {
             format!("in the {:.0} s watched of the last minute", self.watched.as_secs_f64())
         };
+        // Said first and plainly: whoever watched saw one picture stand still, while newer
+        // ones were meant for the source and none reached it (they were passed over, not drawn
+        // or lost). A slide that only stays as it is has none meant for it, and says nothing.
+        let none = match self.wanted_in_vain() {
+            0 => String::new(),
+            wanted => format!("no new picture went out though {wanted} were wanted: "),
+        };
         format!(
-            "NDI \"{name}\"{size}: {} pictures sent ({rate:.1}/s), {} repeated, {} late, {skipped}, {gap}, {} not \
+            "NDI \"{name}\"{size}: {none}{} pictures sent ({rate:.1}/s), {} repeated, {} late, {skipped}, {gap}, {} not \
              drawn, {} lost on the way back from the GPU (back in up to {}), {receivers}, send took up to {} {when}",
             self.sent,
             self.repeated,
@@ -589,6 +596,13 @@ impl Minute {
             ms(self.came_back),
             ms(self.longest_send),
         )
+    }
+
+    /// How many pictures were meant for the source in a minute in which it sent no new one:
+    /// those passed over before they were drawn, not drawn, or lost on the way back from the
+    /// GPU. Nought when it sent a new picture, or none was meant for it (nothing changed).
+    pub fn wanted_in_vain(&self) -> u32 {
+        if self.sent > 0 { 0 } else { self.passed_over + self.not_drawn + self.lost }
     }
 
     /// True when something went wrong that a receiver may have seen: worth a problem's line.
@@ -2706,6 +2720,45 @@ mod tests {
         let clean = Minute { late: 0, skipped: 0, hitches: 0, not_drawn: 0, passed_over: 0, lost: 0, ..minute };
         assert!(minute.trouble() && !clean.trouble());
         assert!(clean.words("Main").contains(", 0 skipped, longest gap"));
+        assert!(!minute.words("Main").contains("no new picture"), "it sent new pictures");
+    }
+
+    /// A Sunday's service: a copy back from the GPU was never said to be done, so every newer
+    /// picture was passed over, for twenty minutes. Each minute's line read like a slide that
+    /// stays as it is ("0 pictures sent … nothing moving"), with the cause in brackets far
+    /// along it. It says so first now.
+    #[test]
+    fn a_minute_with_no_new_picture_though_some_were_wanted_says_so_plainly() {
+        let stuck = Minute {
+            length: Duration::from_secs(60),
+            watched: Duration::from_secs(60),
+            size: Some((1920, 1080)),
+            rate: Rate::R29_97,
+            repeated: 1799,
+            passed_over: 1800,
+            receivers: Some((1, 1)),
+            ..Minute::default()
+        };
+        let words = stuck.words("Stage");
+        assert!(
+            words.starts_with(
+                "NDI \"Stage\" at 1920x1080 29.97fps: no new picture went out though 1800 were wanted: 0 pictures \
+                 sent (0.0/s), 1799 repeated, 0 late, 1800 skipped (1800 of them before drawing"
+            ),
+            "{words}"
+        );
+        assert!(stuck.trouble());
+        assert_eq!(stuck.wanted_in_vain(), 1800);
+        // Pictures not drawn or lost were wanted too.
+        let lost = Minute { passed_over: 0, not_drawn: 2, lost: 3, ..stuck };
+        assert!(lost.words("Stage").contains(": no new picture went out though 5 were wanted: 0 pictures sent"));
+        // A slide that stays as it is: no new picture, and none wanted.
+        let still = Minute { passed_over: 0, ..stuck };
+        assert!(!still.words("Stage").contains("no new picture"), "{}", still.words("Stage"));
+        assert_eq!(still.wanted_in_vain(), 0);
+        // One new picture sent: the rest of the line says how the others went.
+        let moving = Minute { sent: 1, ..stuck };
+        assert!(!moving.words("Stage").contains("no new picture"), "{}", moving.words("Stage"));
     }
 
     #[test]
