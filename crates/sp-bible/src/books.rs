@@ -21,8 +21,11 @@ pub struct Book {
     pub german: &'static str,
     pub german_short: &'static [&'static str],
     /// The Spanish name, as the Reina-Valera names the book ("Juan", "1 Corintios",
-    /// "Cantares"), and its usual abbreviations (`jn`, `1co`, `gá`), an accent also typed
-    /// without (`ga`). Not yet checked by a Spanish speaker.
+    /// "Cantares"), and its usual abbreviations (`jn`, `1co`, `gál`), an accent also typed
+    /// without (`gal`). Not those that start another language's name of the same book (`ec`,
+    /// `1s`, `1p`): an exact Spanish form says the reference is Spanish, which would change the
+    /// Bible and verse numbers English typing gets. With Spanish preferred, they still find
+    /// their books as names' starts. Not yet checked by a Spanish speaker.
     pub spanish: &'static str,
     pub spanish_short: &'static [&'static str],
 }
@@ -162,7 +165,7 @@ pub const BOOKS: [Book; 66] = [
         "1. Samuel",
         ["1sam"],
         "1 Samuel",
-        ["1sam", "1s"]
+        ["1sam"]
     ),
     book!(
         "2SA",
@@ -175,7 +178,7 @@ pub const BOOKS: [Book; 66] = [
         "2. Samuel",
         ["2sam"],
         "2 Samuel",
-        ["2sam", "2s"]
+        ["2sam"]
     ),
     book!(
         "1KI",
@@ -230,19 +233,7 @@ pub const BOOKS: [Book; 66] = [
         ["2cr", "2cró"]
     ),
     book!("EZR", "Ezra", ["ezr"], "Ездра", ["езд"], "Ездри", ["езд"], "Esra", ["esr"], "Esdras", ["esd"]),
-    book!(
-        "NEH",
-        "Nehemiah",
-        ["neh"],
-        "Неемия",
-        ["неем"],
-        "Неемії",
-        ["неем"],
-        "Nehemia",
-        ["neh"],
-        "Nehemías",
-        ["neh", "ne"]
-    ),
+    book!("NEH", "Nehemiah", ["neh"], "Неемия", ["неем"], "Неемії", ["неем"], "Nehemia", ["neh"], "Nehemías", ["neh"]),
     book!(
         "EST",
         "Esther",
@@ -294,7 +285,7 @@ pub const BOOKS: [Book; 66] = [
         "Prediger",
         ["pred", "koh", "kohelet"],
         "Eclesiastés",
-        ["ec", "ecl"]
+        ["ecl"]
     ),
     book!(
         "SOL",
@@ -513,7 +504,7 @@ pub const BOOKS: [Book; 66] = [
         "Galater",
         ["gal"],
         "Gálatas",
-        ["gá", "gál"]
+        ["gál"]
     ),
     book!("EPH", "Ephesians", ["eph"], "Ефесянам", ["еф"], "До ефесян", ["еф"], "Epheser", ["eph"], "Efesios", ["ef"]),
     book!(
@@ -633,7 +624,7 @@ pub const BOOKS: [Book; 66] = [
         "1. Petrus",
         ["1petr", "1pet"],
         "1 Pedro",
-        ["1pe", "1p", "1ped"]
+        ["1pe", "1ped"]
     ),
     book!(
         "2PE",
@@ -646,7 +637,7 @@ pub const BOOKS: [Book; 66] = [
         "2. Petrus",
         ["2petr", "2pet"],
         "2 Pedro",
-        ["2pe", "2p", "2ped"]
+        ["2pe", "2ped"]
     ),
     book!(
         "1JO",
@@ -1263,9 +1254,12 @@ mod tests {
 
     #[test]
     fn spanish_forms_never_change_what_a_form_typed_in_another_language_finds() {
-        // What a form found before Spanish was added: an exact name or short form in English,
-        // Russian, Ukrainian or German (the language preferred first), else the first book whose
-        // name starts with it (German starts first only when German is preferred).
+        // What a form found before Spanish was added, and the languages it was said to be in:
+        // an exact name or short form in English, Russian, Ukrainian or German (the language
+        // preferred first), with every language it is exact in, else the first book whose name
+        // starts with it (German starts first only when German is preferred), with every
+        // language whose name for it starts so. The languages choose the Bible and its
+        // numbering: a form said to be only Spanish reads the first Bible's verse numbers.
         let forms = |book: &Book, language: &str| -> (&'static str, &'static [&'static str]) {
             match language {
                 "ru" => (book.russian, book.russian_short),
@@ -1274,7 +1268,8 @@ mod tests {
                 _ => (book.english, book.english_short),
             }
         };
-        let before = |typed: &str, preferred: &str| -> Option<usize> {
+        let others = ["en", "ru", "uk", "de"];
+        let before = |typed: &str, preferred: &str| -> Option<(usize, Vec<&str>)> {
             let typed = plain(typed);
             let exact = |book: &Book, language: &str| {
                 let (name, shorts) = forms(book, language);
@@ -1288,34 +1283,46 @@ mod tests {
                 };
                 name_starts(forms(book, language).0, joins, &typed)
             };
-            let others = ["en", "ru", "uk", "de"];
-            BOOKS
-                .iter()
-                .position(|book| others.contains(&preferred) && exact(book, preferred))
-                .or_else(|| {
+            let exact_languages = |book: &Book| -> Vec<&str> {
+                let found: Vec<&str> = others.into_iter().filter(|language| exact(book, language)).collect();
+                if found.is_empty() { vec!["en"] } else { found }
+            };
+            let exact_book =
+                BOOKS.iter().position(|book| others.contains(&preferred) && exact(book, preferred)).or_else(|| {
                     BOOKS.iter().position(|book| {
                         book.code.eq_ignore_ascii_case(&typed) || others.iter().any(|language| exact(book, language))
                     })
-                })
-                .or_else(|| (preferred == "de").then(|| BOOKS.iter().position(|book| starts(book, "de"))).flatten())
+                });
+            if let Some(found) = exact_book {
+                return Some((found, exact_languages(&BOOKS[found])));
+            }
+            let found = (preferred == "de")
+                .then(|| BOOKS.iter().position(|book| starts(book, "de")))
+                .flatten()
                 .or_else(|| {
                     BOOKS.iter().position(|book| ["en", "ru", "uk"].iter().any(|language| starts(book, language)))
                 })
-                .or_else(|| BOOKS.iter().position(|book| starts(book, "de")))
+                .or_else(|| BOOKS.iter().position(|book| starts(book, "de")))?;
+            Some((found, others.into_iter().filter(|language| starts(&BOOKS[found], language)).collect()))
         };
+        let mut changed = Vec::new();
         for book in &BOOKS {
             for form in std::iter::once(book.spanish).chain(book.spanish_short.iter().copied()) {
                 for preferred in ["", "en", "ru", "uk", "de"] {
-                    if let Some(was) = before(form, preferred) {
-                        assert_eq!(
-                            find_book_in(form, preferred).map(|at| BOOKS[at].code),
-                            Some(BOOKS[was].code),
-                            "{form} with {preferred:?} preferred"
-                        );
+                    let Some((was, was_in)) = before(form, preferred) else { continue };
+                    let now = find_book_typed(form, preferred).map(|(at, said_in)| {
+                        (BOOKS[at].code, said_in.into_iter().filter(|language| *language != "es").collect::<Vec<_>>())
+                    });
+                    if now != Some((BOOKS[was].code, was_in.clone())) {
+                        changed.push(format!(
+                            "{form} with {preferred:?} preferred: {now:?}, was {:?}",
+                            (BOOKS[was].code, was_in)
+                        ));
                     }
                 }
             }
         }
+        assert!(changed.is_empty(), "{changed:#?}");
     }
 
     #[test]
