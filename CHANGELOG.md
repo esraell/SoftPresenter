@@ -5,6 +5,10 @@ Versions are numbered 0.x until version 1, and until then things may still chang
 
 ## Unreleased
 
+Nothing yet.
+
+## 0.9.0-dev.32 — 30 November 2026 (development build)
+
 Clearer words in the other languages, each screen showing only the boxes its theme has, NDI and DeckLink that keep going, Edit Words that keeps what you typed, messages and announcements by the transition set, VoxLive's captions as the operator expects them, and Bible references in Spanish.
 
 ### New
