@@ -16,7 +16,7 @@ Website: [softpresenter.com](https://softpresenter.com)
 
 - **Free.** No licence fee, no account, no subscription.
 - **Two languages on every slide.** The main language and its translation, for churches that sing in Russian or Ukrainian and English side by side.
-- **The Bible done right.** Type a reference in English, Russian or Ukrainian, and the translations line up verse by verse, even where they number verses differently.
+- **The Bible done right.** Type a reference in English, Russian, Ukrainian, German or Spanish, and the translations line up verse by verse, even where they number verses differently.
 - **Light on the computer.** Built to run well on a modest laptop; the screens never wait for the operator's window.
 - **Works with your stream.** NDI, Blackmagic DeckLink, stage screens, and a screen laid out as a lower third.
 - **Brings your songs and slides with you.** SoftProjector, text, ChordPro, Word, and PowerPoint files as editable slides or as pictures.
