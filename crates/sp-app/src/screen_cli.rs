@@ -778,19 +778,22 @@ impl crate::App {
     pub(crate) fn view_words(&mut self, typed: &str) -> Result<Reply, String> {
         let at = if typed.trim().is_empty() { self.show.selected() } else { self.find_song(typed)? };
         let song = self.show.presentations().get(at).cloned().ok_or("That song is gone.")?;
-        let mut text = sp_model::to_song_text(&song);
+        let text = sp_model::to_song_text(&song);
         // Testing aid: SOFTPRESENTER_WORDS_TYPED=<words> puts these after the song's words, as
         // if typed there, to try what keeps words typed and never finished with Done.
-        if let Some(typed) = crate::testing_aids::var("SOFTPRESENTER_WORDS_TYPED") {
-            text.push_str(&typed);
-        }
+        let typed = crate::testing_aids::var("SOFTPRESENTER_WORDS_TYPED");
         self.with_state(|state| {
-            // Words being typed for another song are kept first, as Done keeps them; the song's
-            // own words take the place of those typed for this one.
-            if state.reflow.as_ref().is_some_and(|(open, _)| *open != at) {
-                state.finish_words();
+            // Words being typed for another song are left first (`leave_words`), and words left
+            // for this one come back; the song's own words take the place of those being typed
+            // for this one.
+            if state.reflow.as_ref().is_some_and(|(open, _)| *open == at) {
+                state.reflow = None;
+                state.reflow_from = None;
             }
-            state.reflow = Some((at, text));
+            state.open_words(at, || text);
+            if let (Some(typed), Some((_, words))) = (typed, state.reflow.as_mut()) {
+                words.push_str(&typed);
+            }
         });
         Ok(Reply::done(format!("Editing the words of {}.", song.title)))
     }

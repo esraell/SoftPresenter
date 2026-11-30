@@ -303,7 +303,7 @@ pub fn joined(
     match then {
         Then::Nothing => {}
         Then::Edit => {
-            state.finish_words();
+            state.leave_words();
             state.editing = crate::editor::EditDraft::of(show, SlideRef { presentation: index, slide: 0 });
         }
         Then::Words => {

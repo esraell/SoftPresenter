@@ -194,6 +194,26 @@ pub enum EditKind {
 /// passage put in may take a frame or two to be made, and change its height when it is.
 pub const SLIDES_HOLD_PASSES: u8 = 6;
 
+/// Words typed in Edit Words for a song and left there (`HomeState::words_left`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct WordsLeft {
+    pub song: usize,
+    /// The words as typed.
+    pub typed: String,
+    /// The song's words Edit Words opened with, which they were typed over (`None` when not
+    /// known).
+    pub from: Option<String>,
+}
+
+impl WordsLeft {
+    /// Whether they may still be put in their song, whose words are now `song_now`: unless the
+    /// song's words were changed some other way since Edit Words opened on them, which these
+    /// would undo.
+    pub fn fits(&self, song_now: &str) -> bool {
+        self.from.as_deref().is_none_or(|from| from == song_now)
+    }
+}
+
 pub struct HomeState {
     /// How slides are laid out, and how many fit across the grid (2 to 7).
     pub slide_view: SlideView,
@@ -474,8 +494,14 @@ pub struct HomeState {
     pub rows: slides::RowHeights,
     /// The Reflow editor, while it is open: the song being reflowed and its words as text.
     pub reflow: Option<(usize, String)>,
+    /// The song's words Edit Words opened with, while it is open (`None` when not known).
+    pub reflow_from: Option<String>,
     /// Words finished in the Reflow editor, for the app to rebuild the song from.
     pub reflow_done: Option<(usize, String)>,
+    /// Words typed in Edit Words and left there, neither Done nor Cancel, as something else
+    /// opened in its place: not put in their songs, but shown again when a song's Edit Words
+    /// opens again, and kept at quit as Done keeps them (`HomeState::leave_words`).
+    pub words_left: Vec<WordsLeft>,
     /// The library search pop-up (Command-F), while it is open: what is typed, and the row
     /// picked out with the arrow keys.
     pub library_search: Option<(String, usize)>,
@@ -2170,7 +2196,9 @@ impl Default for HomeState {
             page_finder: crate::find::Finder::new(crate::find::search_page),
             clock: crate::clock::SystemClock::default(),
             reflow: None,
+            reflow_from: None,
             reflow_done: None,
+            words_left: Vec::new(),
             screens: crate::screens::starting(None),
             screens_changed: false,
             screen_status: Vec::new(),
@@ -2378,15 +2406,31 @@ impl HomeState {
             || self.catalog.holds(presentation)
     }
 
-    /// Closes Edit Words, if it is open, keeping what is typed there as Done does: the app
-    /// rebuilds the song from it (`handle_reflow`), which changes nothing if nothing was
-    /// changed. For whatever takes its place (a song or passage found, a prop or a song opened
-    /// to edit) and for a quit, so words typed and not yet finished with Done are never lost.
-    /// Only Cancel and Escape leave them.
-    pub fn finish_words(&mut self) {
-        if let Some(words) = self.reflow.take() {
-            self.reflow_done = Some(words);
+    /// Closes Edit Words, if it is open, for whatever takes its place (a song or passage found,
+    /// a catalog song, a prop or another song opened to edit): what is typed there is left
+    /// (`words_left`), not put in the song, which may be on screen, and comes back when the
+    /// song's Edit Words opens again; at quit it is kept as Done keeps it (`words_to_keep`).
+    /// Words left as they were opened, with nothing typed, are not kept. Only Cancel and Escape
+    /// throw words away.
+    pub fn leave_words(&mut self) {
+        let from = self.reflow_from.take();
+        let Some((song, typed)) = self.reflow.take() else { return };
+        self.words_left.retain(|left| left.song != song);
+        if from.as_deref() != Some(typed.as_str()) {
+            self.words_left.push(WordsLeft { song, typed, from });
         }
+    }
+
+    /// For a quit: the words open in Edit Words (put in the song whatever happened to it, as
+    /// Done would) and those left there for other songs (`leave_words`), all taken.
+    pub fn words_to_keep(&mut self) -> Vec<WordsLeft> {
+        let mut kept: Vec<WordsLeft> = Vec::new();
+        self.reflow_from = None;
+        if let Some((song, typed)) = self.reflow.take() {
+            kept.push(WordsLeft { song, typed, from: None });
+        }
+        kept.append(&mut self.words_left);
+        kept
     }
 
     /// Keeps a playlist's or a library's name being retyped in the list, as Return does, for a
@@ -2410,14 +2454,26 @@ impl HomeState {
     }
 
     /// Opens Edit Words on a song, with its words as `words` gives them. Words being typed there
-    /// for another song are kept first, as `finish_words` keeps them; for this same song they
-    /// stay as typed, instead of the song's saved words taking their place.
+    /// for another song are left first (`leave_words`); for this same song they stay as typed,
+    /// and words left for it before come back, instead of the song's saved words taking their
+    /// place.
     pub fn open_words(&mut self, song: usize, words: impl FnOnce() -> String) {
         if self.reflow.as_ref().is_some_and(|(open, _)| *open == song) {
             return;
         }
-        self.finish_words();
-        self.reflow = Some((song, words()));
+        self.leave_words();
+        match self.words_left.iter().position(|left| left.song == song) {
+            Some(at) => {
+                let left = self.words_left.remove(at);
+                self.reflow = Some((song, left.typed));
+                self.reflow_from = left.from;
+            }
+            None => {
+                let words = words();
+                self.reflow_from = Some(words.clone());
+                self.reflow = Some((song, words));
+            }
+        }
     }
 
     /// Puts a song's copy (Duplicate) beside it: next in the song list, just after it in each
@@ -6060,8 +6116,12 @@ fn reflow_editor(ui: &mut egui::Ui, title: &str, state: &mut HomeState) {
     match done {
         Some(true) => {
             state.reflow_done = state.reflow.take().map(|(_, text)| (index, text));
+            state.reflow_from = None;
         }
-        Some(false) => state.reflow = None,
+        Some(false) => {
+            state.reflow = None;
+            state.reflow_from = None;
+        }
         None => {}
     }
 }
@@ -6747,7 +6807,7 @@ fn library_search(
         Some((Do::Catalog(song), false)) => {
             state.editing = None;
             state.bible_open = false;
-            state.finish_words();
+            state.leave_words();
             state.catalog.look_at(show.live().map(|at| at.presentation), song);
         }
         // The song, with the view brought to the slide found, lit for a moment; nothing goes on
@@ -6757,7 +6817,7 @@ fn library_search(
             commands.push(Command::Select(index));
             state.editing = None;
             state.bible_open = false;
-            state.finish_words();
+            state.leave_words();
             state.spotlight = Some((SlideRef { presentation: index, slide }, None));
             state.spotlight_scroll = 12;
             let first = |song: &sp_model::Presentation| {
@@ -6787,7 +6847,7 @@ fn library_search(
         // `bible::page_deck`).
         Some((Do::Passage(lookup, language, _), false)) => {
             state.view_request = Some(2);
-            state.finish_words();
+            state.leave_words();
             if language.is_some() {
                 state.bible.language.clone_from(&language);
             }
@@ -18763,37 +18823,56 @@ mod tests {
         nothing_went_live(&show, &commands);
     }
 
-    /// Words typed in Edit Words and not finished with Done are kept, as Done keeps them, when
-    /// the editor goes for something else: the app quitting (`begin_quit` asks `finish_words`),
-    /// a song found and opened, a song of the catalog looked at, or Edit Words opened on another
-    /// song. Cancel and Escape still leave them
-    /// (`escape_puts_the_chooser_away_and_cancels_the_reflow_editor`).
+    /// Words typed in Edit Words and not finished with Done are never lost, nor put in the song
+    /// (which may be on screen) before Done: when the editor goes for something else (a song
+    /// found and opened, a song of the catalog looked at, or Edit Words opened on another song)
+    /// they are left with their song, come back when its Edit Words opens again, and are kept
+    /// at quit as Done keeps them (`begin_quit` takes `words_to_keep`). Cancel and Escape still
+    /// throw them away (`escape_puts_the_chooser_away_and_cancels_the_reflow_editor`).
     #[test]
     fn words_typed_in_edit_words_are_kept_when_the_app_quits() {
-        let typed = || Some((1, "[Verse 1]\nWords typed and never finished\n".to_owned()));
-        // The quit: handed to the app as Done hands them.
+        let words = "[Verse 1]\nWords typed and never finished\n";
+        let typed = || Some((1, words.to_owned()));
+        let left = |from: Option<&str>| WordsLeft { song: 1, typed: words.to_owned(), from: from.map(str::to_owned) };
+        // The quit: the words open are kept whatever became of the song.
         let mut state = HomeState { reflow: typed(), ..HomeState::default() };
-        state.finish_words();
-        assert!(state.reflow.is_none());
-        assert_eq!(state.reflow_done, typed());
+        assert_eq!(state.words_to_keep(), [left(None)]);
+        assert!(state.reflow.is_none() && state.reflow_done.is_none());
         // Nothing open: nothing to keep.
+        assert!(HomeState::default().words_to_keep().is_empty());
+        // Opened on a song and typed in, then opened on another song: the words typed for the
+        // first are left with it, not put in it.
         let mut state = HomeState::default();
-        state.finish_words();
-        assert!(state.reflow_done.is_none());
-        // Opened again on the same song, what is typed stays; opened on another song, the
-        // words typed for the first are kept.
-        let mut state = HomeState { reflow: typed(), ..HomeState::default() };
         state.open_words(1, || "its saved words".to_owned());
-        assert_eq!((state.reflow.clone(), state.reflow_done.clone()), (typed(), None), "the same song");
+        assert_eq!(state.reflow_from.as_deref(), Some("its saved words"));
+        state.reflow = typed();
+        state.open_words(1, || "its saved words again".to_owned());
+        assert_eq!(state.reflow, typed(), "the same song: what is typed stays");
         state.open_words(2, || "the other song's words".to_owned());
-        assert_eq!(state.reflow_done, typed(), "another song");
+        assert_eq!(state.reflow_done, None, "another song: nothing put in the first");
+        assert_eq!(state.words_left, [left(Some("its saved words"))]);
         assert_eq!(state.reflow, Some((2, "the other song's words".to_owned())));
+        // The first song's Edit Words again: the words typed come back, and the second song's,
+        // with nothing typed, are not kept.
+        state.open_words(1, || "its saved words".to_owned());
+        assert_eq!(state.reflow, typed());
+        assert_eq!(state.reflow_from.as_deref(), Some("its saved words"));
+        assert!(state.words_left.is_empty(), "{:?}", state.words_left);
+        // Left again and the app quits: kept, with what they were typed over.
+        state.leave_words();
+        assert_eq!(state.words_to_keep(), [left(Some("its saved words"))]);
+        assert!(state.words_left.is_empty());
+        // Put in the song at quit only while its words are still those they were typed over.
+        assert!(left(Some("its saved words")).fits("its saved words"));
+        assert!(!left(Some("its saved words")).fits("its words changed since"));
+        assert!(left(None).fits("anything"));
         // A song found by its words and opened (Gamma's "Harbour lantern"), and a song of the
         // catalog looked at (the row under it).
         for (name, down) in [("words-kept-found", false), ("words-kept-catalog", true)] {
             let (mut show, mut state) = catalog_setting(name);
             let (ctx, mut commands, mut time) = (egui::Context::default(), Vec::new(), 0.0);
             state.reflow = typed();
+            state.reflow_from = Some("its saved words".to_owned());
             state.library_search = Some(("lantern".to_owned(), 0));
             let mut steps = vec![vec![]];
             if down {
@@ -18806,7 +18885,8 @@ mod tests {
             }
             assert!(state.library_search.is_none(), "{name}: the search ended");
             assert!(state.reflow.is_none(), "{name}: Edit Words closed");
-            assert_eq!(state.reflow_done, typed(), "{name}: its words kept");
+            assert_eq!(state.reflow_done, None, "{name}: nothing put in the song");
+            assert_eq!(state.words_left, [left(Some("its saved words"))], "{name}: its words left");
             nothing_went_live(&show, &commands);
         }
     }

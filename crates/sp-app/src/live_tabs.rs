@@ -1040,7 +1040,7 @@ pub fn carry_out_prop_ask(state: &mut HomeState, index: usize, ask: PropAsk) -> 
             // The prop opens in the editor, as a slide of its own.
             state.editing = crate::studio::prop_draft(state, index);
             state.bible_open = false;
-            state.finish_words();
+            state.leave_words();
         }
         PropAsk::Rename => {
             state.prop_rename = Some((id, state.props[index].name.clone()));

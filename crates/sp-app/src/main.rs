@@ -7192,6 +7192,24 @@ impl App {
         }
     }
 
+    /// Puts words typed in Edit Words and never finished with Done in their song, as Done does,
+    /// at quit (`HomeState::words_to_keep`). Words left there for a song whose words were
+    /// changed some other way since are not, as they would undo that; the log says so.
+    fn keep_words(&mut self, words: home::WordsLeft) {
+        let now = self.show.presentations().get(words.song).map(|song| sp_model::to_song_text(song));
+        if now.as_deref().is_some_and(|now| !words.fits(now)) {
+            applog::event(
+                "words",
+                "words typed in Edit Words and left there were not put in their song: its words were changed since",
+            );
+            return;
+        }
+        if let Some(running) = self.running.as_mut() {
+            running.home_state.reflow_done = Some((words.song, words.typed));
+        }
+        self.handle_reflow();
+    }
+
     /// Carries out a change to the media bin: choosing pictures to add, or removing one.
     /// Asks for a picture to put on the slide being edited (or behind the theme being edited),
     /// and copies it into the Images folder.
@@ -13488,11 +13506,13 @@ impl App {
         // and so is a playlist's or library's name typed and not yet confirmed; then they are
         // saved with the rest. Not in `hand_over_all`: Windows asking the app to close runs that
         // too, and the app stays open then, with the operator still typing.
-        if let Some(running) = self.running.as_mut() {
-            running.home_state.finish_words();
+        let kept = self.running.as_mut().map(|running| {
             running.home_state.finish_renames();
+            running.home_state.words_to_keep()
+        });
+        for words in kept.unwrap_or_default() {
+            self.keep_words(words);
         }
-        self.handle_reflow();
         self.hand_over_all();
         self.keep_held_aside();
         // A sync under way is stopped, and the screens close first: nothing waits in front of

@@ -3528,27 +3528,38 @@ fn words_typed_in_edit_words_and_never_finished_are_saved_at_quit() {
     let Some(run) = Run::new("words_typed_in_edit_words_and_never_finished_are_saved_at_quit") else { return };
     let file = run.file("Harbour.txt");
     std::fs::write(&file, song_text(&[("Verse 1", "Harbour one"), ("Verse 2", "Harbour two")])).expect("the song");
+    let other = run.file("Lantern.txt");
+    std::fs::write(&other, song_text(&[("Verse 1", "Lantern one")])).expect("the other song");
     let copy = run.start(&[]);
     copy.ok(&["song", "import", &file.to_string_lossy()]);
+    copy.ok(&["song", "import", &other.to_string_lossy()]);
     copy.quit().assert_clean(&run);
+    // The words of a song, from its first slide as Next goes.
+    let sung = |copy: &Copy, song: &str| {
+        copy.ok(&["go", song]);
+        let words = |copy: &Copy| copy.status()["live"]["words"].as_str().unwrap_or_default().to_owned();
+        let mut seen = vec![words(copy)];
+        loop {
+            if copy.ok(&["next"]).data["at_end"] == true {
+                break;
+            }
+            seen.push(words(copy));
+            assert!(seen.len() < 10, "Next never came to the end: {seen:?}");
+        }
+        seen
+    };
     // Edit Words opened on it with a verse typed after its own words (the testing aid types
-    // it), and the app quit with Done never pressed.
+    // it), then on another song: the words typed are left with the song, not put in it, so the
+    // song on screen shows its own words. The app then quits with Done never pressed.
     let typed = "\n\n[Verse 3]\nHarbour typed and never finished\n";
     let copy = run.start(&[("SOFTPRESENTER_WORDS_TYPED", typed)]);
     copy.ok(&["view", "words", "Harbour"]);
+    copy.ok(&["view", "words", "Lantern"]);
+    assert_eq!(sung(&copy, "Harbour"), ["Harbour one", "Harbour two"], "not put in the song before the quit");
     copy.quit().assert_clean(&run);
+    // Kept at the quit, as Done keeps them.
     let copy = run.start(&[]);
-    copy.ok(&["go", "Harbour"]);
-    let words = |copy: &Copy| copy.status()["live"]["words"].as_str().unwrap_or_default().to_owned();
-    let mut seen = vec![words(&copy)];
-    loop {
-        if copy.ok(&["next"]).data["at_end"] == true {
-            break;
-        }
-        seen.push(words(&copy));
-        assert!(seen.len() < 10, "Next never came to the end: {seen:?}");
-    }
-    assert_eq!(seen, ["Harbour one", "Harbour two", "Harbour typed and never finished"]);
+    assert_eq!(sung(&copy, "Harbour"), ["Harbour one", "Harbour two", "Harbour typed and never finished"]);
     copy.quit().assert_clean(&run);
 }
 
