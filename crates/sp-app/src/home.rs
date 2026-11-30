@@ -1902,6 +1902,25 @@ impl BiblePage {
         }
         let kept = if chapter { found.kept_chapter.clone() } else { found.kept.clone() };
         self.open_in(kept, Some(found.language.clone()), live);
+        self.log_opened("the verses found on the Bible page");
+    }
+
+    /// Says in the log which view a passage just opened in and why, for a report of one opened
+    /// in the other: the Bible view's own setting (Page or Slides, kept with the preferences)
+    /// decides, unless verses found are still listed over it. Never the passage or its words.
+    pub fn log_opened(&self, from: &str) {
+        crate::applog::event("bible", &self.opened_line(from));
+    }
+
+    /// The words of [`log_opened`](Self::log_opened).
+    fn opened_line(&self, from: &str) -> String {
+        let view = match self.view {
+            BibleView::Page => "Page",
+            BibleView::Slides => "Slides",
+        };
+        let made = if self.pending.is_some() { "made" } else { "not made" };
+        let over = if self.found.is_empty() { "" } else { "; the verses found are still listed over it" };
+        format!("a passage from {from} opened in the {view} view (the view's setting), its slides {made}{over}")
     }
 
     /// Removes a translation row, always leaving one. Returns true if one was removed.
@@ -6774,6 +6793,7 @@ fn library_search(
             }
             let live = show.live().map(|at| at.presentation);
             state.bible.open_in(lookup, language, live);
+            state.bible.log_opened("the find box");
             state.pick_passage(show);
         }
         None => {}
@@ -9384,6 +9404,7 @@ fn bible_field(ui: &mut egui::Ui, show: &Show, state: &mut HomeState, rect: Rect
         }
     } else if returned {
         state.bible.look_up(live);
+        state.bible.log_opened("a reference typed");
         // Its first verse is picked and the keyboard goes back to the show, as from the find
         // box: Enter puts the verse on screen; with nothing on screen the arrows pick another (with
         // something on screen they go on with it; see `bible_pick_keys`). A reference not understood
@@ -11250,6 +11271,110 @@ mod tests {
         }
         assert_eq!(lookup_words("love one another", "ru"), Some("love one another"));
         assert_eq!(lookup_words("долиною смертной", "ru"), Some("долиною смертной"));
+    }
+
+    /// A verse found by its words, opened from the page's list (the verse, or its Whole chapter)
+    /// or from the find box, opens in the view chosen, Page or Slides, as a reference typed does.
+    #[test]
+    fn a_verse_found_by_its_words_opens_in_the_view_chosen() {
+        // Whether the page (not the slides) was drawn last: the found verse's row on it.
+        let verse_in_page =
+            |ctx: &egui::Context| ctx.read_response(egui::Id::unique(("bible page verse", 4u16))).is_some();
+        // A few frames, as the page's Bible is read off the window's thread: long enough for
+        // the page to be drawn, if it is to be.
+        let settle = |ctx: &egui::Context, show: &mut Show, state: &mut HomeState, from: f64| {
+            for step in 0..40 {
+                frame_then_app(ctx, show, state, vec![], from + 0.05 * f64::from(step));
+                if verse_in_page(ctx) {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+        };
+        for view in [BibleView::Slides, BibleView::Page] {
+            for chapter in [false, true] {
+                let ctx = egui::Context::default();
+                let mut show = service_with_bible_places();
+                let mut state = HomeState { bible_open: true, ..HomeState::default() };
+                state.bible.slots = Some([2, 3]);
+                state.bible.view = view;
+                frame_then_app(&ctx, &mut show, &mut state, vec![], 0.0);
+                state.bible.focus_lookup = true;
+                frame_then_app(&ctx, &mut show, &mut state, vec![], 0.1);
+                frame_then_app(&ctx, &mut show, &mut state, vec![Event::Text("valley of the shadow".to_owned())], 0.2);
+                frame_then_app(&ctx, &mut show, &mut state, vec![], 0.3);
+                assert!(!state.bible.found.is_empty(), "listed");
+                let button = ctx.read_response(egui::Id::unique(("bible found chapter", 0usize))).expect("drawn").rect;
+                let at = if chapter { button.center() } else { pos2(button.min.x - 120.0, button.center().y) };
+                let press = |pressed| Event::PointerButton {
+                    pos: at,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: Modifiers::NONE,
+                };
+                for (events, time) in
+                    [(vec![Event::PointerMoved(at)], 0.4), (vec![press(true)], 0.45), (vec![press(false)], 0.5)]
+                {
+                    frame_then_app(&ctx, &mut show, &mut state, events, time);
+                }
+                settle(&ctx, &mut show, &mut state, 1.0);
+                let said = format!("{view:?}, chapter {chapter}");
+                assert!(state.bible.found.is_empty(), "{said}: the list gives way to the passage");
+                assert_eq!(state.bible.view, view, "{said}");
+                // Named as the first translation numbers it: the verse, or its whole chapter.
+                let asked = if chapter { "Псалтирь 22:1-6" } else { "Псалтирь 22:4" };
+                assert_eq!(state.bible.shown, asked, "{said}");
+                let slot = state.bible.slots.unwrap()[state.bible.showing];
+                assert!(show.presentations()[slot].slide_count() > 1, "{said}: its chapter's slides");
+                assert_eq!(verse_in_page(&ctx), view == BibleView::Page, "{said}: the page drawn only under Page");
+            }
+            // From the find box (not on the Bible page): its verse row, opened with Return.
+            let ctx = egui::Context::default();
+            let mut show = service_with_bible_places();
+            let mut state =
+                HomeState { library_search: Some(("valley of the shadow".to_owned(), 0)), ..HomeState::default() };
+            state.bible.slots = Some([2, 3]);
+            state.bible.view = view;
+            let mut time = 0.0;
+            for _ in 0..40 {
+                time += 0.05;
+                frame_then_app(&ctx, &mut show, &mut state, vec![], time);
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            let enter = Event::Key {
+                key: Key::Enter,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: Modifiers::NONE,
+            };
+            frame_then_app(&ctx, &mut show, &mut state, vec![enter], time + 0.1);
+            settle(&ctx, &mut show, &mut state, time + 0.2);
+            assert!(state.bible_open, "{view:?}: the find box's verse opens the Bible view");
+            assert!(state.bible.found.is_empty());
+            assert_eq!(state.bible.view, view);
+            assert!(!state.bible.shown.is_empty());
+            assert_eq!(verse_in_page(&ctx), view == BibleView::Page, "{view:?}: from the find box");
+        }
+    }
+
+    #[test]
+    fn the_log_says_which_view_a_passage_opened_in_and_why() {
+        let mut page = bible_page();
+        page.view = BibleView::Slides;
+        page.lookup = "John 3:16".to_owned();
+        page.look_up(None);
+        assert_eq!(
+            page.opened_line("a reference typed"),
+            "a passage from a reference typed opened in the Slides view (the view's setting), its slides made"
+        );
+        page.view = BibleView::Page;
+        page.found = page.verses_with("valley of the shadow").expect("found");
+        assert_eq!(
+            page.opened_line("the find box"),
+            "a passage from the find box opened in the Page view (the view's setting), its slides made; the verses \
+             found are still listed over it"
+        );
     }
 
     #[test]
