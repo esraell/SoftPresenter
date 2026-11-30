@@ -1316,7 +1316,9 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   of the library it lists, and the song open), the open one lighter; a long list scrolls in
   its own room.
 - **Looking at one screen**: with more than two screens, a small arrow in the preview block's
-  head opens a menu of them (What the room sees, each audience screen, the stage screens). The
+  head opens a menu of them (What the room sees, each audience screen, the stage screens). What
+  the room sees shows VoxLive's captions only when the room's screen (the first audience screen
+  going out) shows them, whatever another screen, a stream, shows (`screens::room_look`). The
   preview then shows what that one screen shows, drawn as it draws it (its own theme, layers and
   colour, or a stage screen's own layout), and the readout's second line says "Looking at"
   its name; a screen switched off or whose display is not connected says so over the picture.

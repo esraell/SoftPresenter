@@ -5363,6 +5363,39 @@ mod tests {
         assert_eq!(words_look(), Transition::default());
     }
 
+    /// "What the room sees" (the Program preview, looking at no one screen) shows VoxLive's
+    /// captions only as the room's screen does (the first audience screen going out): with the
+    /// room's screen switched to leave them out, a stream that shows them (and has the live
+    /// page opened) doesn't put them in the operator's window.
+    #[test]
+    fn the_program_preview_leaves_voxlive_out_when_no_room_screen_shows_it() {
+        use crate::screens::{Look, Output, Screen, room_look, voxlive_wanted};
+        use sp_engine::{Command, SlideRef};
+        let (mut show, frame) = voxlive_show();
+        show.apply(Command::GoTo(SlideRef { presentation: 0, slide: 0 }));
+        let verse = frame(&show);
+        show.apply(Command::GoTo(SlideRef { presentation: 1, slide: 0 }));
+        let captions = frame(&show);
+        let main = Screen::new("Main".to_owned(), Output::Display("HDMI".to_owned()));
+        let stream = Screen::new("Stream".to_owned(), Output::Ndi("Stream".to_owned()));
+        let main_off = Screen { look: Look { voxlive: false, ..Look::default() }, ..main.clone() };
+        let screens = [main_off.clone(), stream.clone()];
+        assert!(voxlive_wanted(&screens, &[]), "the live page runs, for the stream");
+        assert!(!slide_shown(&room_look(&screens), &captions), "but the room's preview leaves it out");
+        assert!(slide_shown(&room_look(&screens), &verse), "and shows a verse as ever");
+        // The room's screen shows them: so does the preview, and its look is the usual one
+        // (nothing is sent for it).
+        assert!(slide_shown(&room_look(&[main.clone(), stream.clone()]), &captions));
+        assert!(room_look(&[main.clone(), stream.clone()]).is_default());
+        // No audience screen going out: none in the preview either.
+        let switched_off = Screen { on: false, ..main.clone() };
+        assert!(!slide_shown(&room_look(&[switched_off]), &captions));
+        assert!(!slide_shown(&room_look(&[]), &captions));
+        // A key shows its fill's picture: the room is the next screen going out.
+        let key = Screen { look: Look { key_of: Some(main_off.id), ..Look::default() }, ..main.clone() };
+        assert!(!slide_shown(&room_look(&[key, main_off]), &captions));
+    }
+
     #[test]
     fn switching_a_screens_voxlive_captions_while_they_are_up_takes_effect_at_once() {
         use sp_engine::{Command, SlideRef};

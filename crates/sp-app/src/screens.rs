@@ -467,6 +467,18 @@ pub fn voxlive_wanted(screens: &[Screen], pictured: &[Uuid]) -> bool {
     screens.iter().any(|screen| shows_voxlive(screen) && (!screen.is_off() || pictured.contains(&screen.id)))
 }
 
+/// How "What the room sees" (the Program preview, while it looks at no one screen) shows the
+/// show: every layer, as ever, but VoxLive's captions only as the room's screen shows them. The
+/// room's screen is the first audience screen going out that isn't a key (a key shows its
+/// fill's picture); with none going out, the preview leaves the captions out too. So a screen
+/// switched to leave them out is never shown with them in the operator's window, whatever
+/// another screen (a stream) shows.
+pub fn room_look(screens: &[Screen]) -> Look {
+    let room =
+        screens.iter().find(|screen| screen.kind == Kind::Audience && screen.look.key_of.is_none() && !screen.is_off());
+    Look { voxlive: room.is_some_and(shows_voxlive), ..Look::default() }
+}
+
 /// What a screen's background is, in a few words, for `sp screens` and the Screens window:
 /// `None` for an ordinary solid screen.
 pub fn background_words(screens: &[Screen], index: usize) -> Option<String> {

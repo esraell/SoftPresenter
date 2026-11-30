@@ -10885,11 +10885,15 @@ impl App {
             *themes_sent = themes;
         }
 
-        // Looks: the audience screens that show the show their own way.
+        // Looks: the audience screens that show the show their own way, and "What the room
+        // sees" (the Program preview, under no screen's id: `Uuid::nil()`) when it leaves
+        // VoxLive's captions out as the room's screen does.
+        let room = screens::room_look(&list);
         let looks: Vec<(Uuid, screens::Look)> = list
             .iter()
             .filter(|screen| screen.kind == screens::Kind::Audience && !screen.look.is_default())
             .map(|screen| (screen.id, screen.look))
+            .chain((!room.is_default()).then_some((Uuid::nil(), room)))
             .collect();
         if looks != *looks_sent {
             output.send(OutputMsg::Looks(looks.clone()));

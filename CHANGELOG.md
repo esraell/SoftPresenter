@@ -18,6 +18,7 @@ Clearer words in Spanish, Russian, Ukrainian and German, each screen showing onl
 - **NDI and DeckLink freezing.** NDI screens and DeckLink outputs could freeze on one picture until SoftPresenter was started again, most likely after its window was resized while a video or a fade was on screen; the screens on HDMI went on. They keep going now.
 - **Edit Words keeps what you typed.** Words typed in Edit Words were thrown away, without a word, if SoftPresenter quit before Done was clicked, or if something else opened in its place: a song or Bible passage found with the find box, a catalog song, a prop to edit, or Edit Words for another song. They are now kept as Done keeps them. Cancel and Escape still leave them, and opening Edit Words again on the same song keeps what you typed instead of starting again from the song's words.
 - **A name typed just before quitting.** A playlist's or a library's new name, typed but not yet finished with Return, was lost when SoftPresenter quit; it is kept now.
+- **What the room sees and VoxLive.** The Program preview showed VoxLive's captions even with the room's screen set to leave them out (while another screen, a stream, showed them); it now shows them only when the room's screen does.
 
 ## 0.9.0-dev.31 — 29 November 2026 (development build)
 
