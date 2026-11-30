@@ -3020,8 +3020,11 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   shows a picture of): with every screen's switch off, it isn't opened at all, and it opens at once
   when one is switched on while the captions are up. Thumbnails and the editor show its free test
   pattern. Once shown, it keeps running for 15 minutes after it leaves the screens (a screen's
-  switch turned off counts as leaving them), so going back to the captions from a verse is at
-  once, with no reload. A slide of your own with a web page box showing a VoxLive screen's live
+  switch turned off counts as leaving them), and is loaded afresh as it leaves them, so put back
+  on it starts again with none of the earlier captions, and has mostly drawn by then. Put on
+  before its page has drawn (opened only then, or put back at once), the screens keep what they
+  showed until it has, for at most the 10 seconds a video's first picture is waited for, so the
+  transition goes to the captions themselves rather than to an empty slide they then jump into. A slide of your own with a web page box showing a VoxLive screen's live
   display, or one whose theme layout has such a box, counts as VoxLive's captions too.
 
 ## Remote Control

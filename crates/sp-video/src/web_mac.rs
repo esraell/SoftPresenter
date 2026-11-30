@@ -195,7 +195,7 @@ impl Page {
             .ok_or_else(|| format!("{address} isn't a web address."))?;
         // The window: borderless, see-through, far off every screen, never in the window
         // cycle, Mission Control or the Window menu, and never taking a click.
-        let place = CGRect::new(CGPoint::new(-40000.0, -40000.0), CGSize::new(f64::from(width), f64::from(height)));
+        let place = CGRect::new(off_screen(), CGSize::new(f64::from(width), f64::from(height)));
         // SAFETY: a plain initialiser on the main thread.
         let window = unsafe {
             NSWindow::initWithContentRect_styleMask_backing_defer(
@@ -284,6 +284,24 @@ impl Page {
         self.view.setHidden(!shown);
     }
 
+    /// Loads the page afresh. It counts as loading until it has, so no picture is asked for
+    /// meanwhile (a half-drawn page is never shown); one already asked for is of the page
+    /// before, and `WebFrames::put` lets it go.
+    pub fn reload(&self) {
+        self.guard.ivars().loading.set(0);
+        // SAFETY: a plain call on a live web view, on the main thread.
+        let _ = unsafe { self.view.reload() };
+    }
+
+    /// Puts the window back where it is kept, far off every screen: true when it was found on a
+    /// display (the system has moved it: it is see-through, kept in front and 1920 × 1080, so
+    /// a page there would show over whatever is on that display).
+    pub fn keep_off_screen(&self) -> bool {
+        let found = self.window.screen().is_some();
+        self.window.setFrameOrigin(off_screen());
+        found
+    }
+
     pub fn loading(&self) -> Loading {
         match self.guard.ivars().loading.get() {
             1 => Loading::Loaded,
@@ -300,6 +318,7 @@ impl Page {
         let Some(mtm) = MainThreadMarker::new() else { return };
         self.asked.set(Some(Instant::now()));
         let (asked, frames, (width, height)) = (self.asked.clone(), self.frames.clone(), self.size);
+        let round = frames.round();
         let done = RcBlock::new(move |image: *mut NSImage, _error: *mut NSError| {
             asked.set(None);
             // SAFETY: WebKit passes a live image, or null when there is none.
@@ -307,7 +326,7 @@ impl Page {
             // SAFETY: a null rectangle and no context or hints ask for the whole image.
             let picture = unsafe { image.CGImageForProposedRect_context_hints(std::ptr::null_mut(), None, None) };
             if let Some(frame) = picture.and_then(|picture| crate::mac::draw_at(&picture, width, height)) {
-                frames.put(frame);
+                frames.put(round, frame);
             }
         });
         // SAFETY: plain calls on the main thread; the block is copied by WebKit and called
@@ -347,6 +366,11 @@ impl Drop for Page {
         self.window.setContentView(None);
         self.window.close();
     }
+}
+
+/// Where a page's window is kept: far off every screen.
+fn off_screen() -> CGPoint {
+    CGPoint::new(-40000.0, -40000.0)
 }
 
 /// Runs the main thread's run loop for a while.

@@ -4968,3 +4968,52 @@ fn voxlives_live_display_is_never_opened_while_no_screen_shows_the_captions() {
     }
     copy.quit().assert_clean(&run);
 }
+
+/// VoxLive's captions taken off the screens and put back start fresh, with none of the earlier
+/// lines: their live display, kept running a while for the service, is loaded afresh as it
+/// leaves the screens (asked for again), so it is the new page that goes back on. Web pages on
+/// slides are opened on macOS only.
+#[test]
+fn voxlive_put_back_on_screen_starts_a_fresh_page() {
+    let name = "voxlive_put_back_on_screen_starts_a_fresh_page";
+    if !cfg!(target_os = "macos") {
+        return say_skipped(name, "web pages on slides are opened on macOS only");
+    }
+    if std::env::var_os("GITHUB_ACTIONS").is_some() || std::env::var_os("CI").is_some() {
+        return say_skipped(name, "a web page isn't waited for on the computers of the automatic checks");
+    }
+    let Some(run) = Run::new(name) else { return };
+    let voxlive = VoxLiveStandIn::serve();
+    // The one screen, in a window, shows VoxLive's captions.
+    let screens = r#"{"format":"softpresenter-screens","version":1,"screens":[
+        {"id":"6f0e1c52-8d1e-4d39-9f38-1a2b3c4d5e02","name":"Main","output":"window"}]}"#;
+    std::fs::create_dir_all(&run.data).expect("the copy's data folder");
+    std::fs::write(run.data.join("screens.json"), screens).expect("the screens' file");
+    let copy = run.start(&[("SOFTPRESENTER_VOXLIVE_API", &voxlive.api())]);
+    let said = run.sp_with_input(&["voxlive", "connect"], Some("vxk_test_0123456789abcdef"));
+    assert!(said.ok, "{}{}", said.text, run.context());
+    let began = Instant::now();
+    while copy.ok(&["voxlive"]).data["screens"] != 1 {
+        assert!(began.elapsed() < Duration::from_secs(20), "VoxLive's screen wasn't found{}", run.context());
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let asked_for = |count: usize, what: &str| {
+        let began = Instant::now();
+        while voxlive.live_display_asked() < count {
+            assert!(began.elapsed() < Duration::from_secs(15), "{what}{}", run.context());
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    };
+    copy.ok(&["voxlive", "show", "1"]);
+    asked_for(1, "the live display wasn't opened");
+    std::thread::sleep(Duration::from_secs(1));
+    // Taken off: loaded afresh at once, still off the screens.
+    copy.ok(&["clear", "slide"]);
+    asked_for(2, "the live display wasn't loaded afresh as it left the screens");
+    // Put back: the same page, loaded afresh, not a third.
+    copy.ok(&["voxlive", "show", "1"]);
+    std::thread::sleep(Duration::from_secs(2));
+    assert_eq!(voxlive.live_display_asked(), 2, "put back, it is the page loaded afresh{}", run.context());
+    assert!(run.log().contains("loaded afresh for next time"), "the log says so{}", run.context());
+    copy.quit().assert_clean(&run);
+}

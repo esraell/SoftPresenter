@@ -31,22 +31,55 @@ struct Newest {
     #[cfg(any(target_os = "macos", test))]
     last: Option<(u32, u32, u64)>,
     changed_at: Option<Instant>,
+    /// How many times the page was loaded afresh ([`WebFrames::forget`]): a picture asked for
+    /// before is let go when it comes.
+    round: u64,
 }
 
 impl WebFrames {
     /// Keeps a new picture, in place of one not yet taken; one the same as the last is let go,
     /// so a page that isn't moving (most caption pages, most of the time) isn't drawn again on
     /// every screen thirty times a second.
+    /// A picture of the page asked for in `round` ([`WebFrames::round`]) is let go if the page
+    /// has been loaded afresh since: it shows the page before.
     #[cfg(any(target_os = "macos", test))]
-    pub(crate) fn put(&self, frame: Frame) {
+    pub(crate) fn put(&self, round: u64, frame: Frame) {
         let seen = (frame.width, frame.height, fingerprint(&frame.rgba));
         if let Ok(mut newest) = self.0.lock()
+            && newest.round == round
             && newest.last != Some(seen)
         {
             newest.last = Some(seen);
             newest.frame = Some(frame);
             newest.changed_at = Some(Instant::now());
         }
+    }
+
+    /// Which loading of the page a picture asked for now is of (see [`WebFrames::put`]).
+    #[cfg(any(target_os = "macos", test))]
+    pub(crate) fn round(&self) -> u64 {
+        self.0.lock().map_or(0, |newest| newest.round)
+    }
+
+    /// Forgets every picture of the page as it was, as it is loaded afresh: none is left to
+    /// take, the next is kept even if it looks the same, it has none until then
+    /// ([`WebFrames::has_picture`]), and one still on its way is let go when it comes.
+    pub(crate) fn forget(&self) {
+        if let Ok(mut newest) = self.0.lock() {
+            newest.frame = None;
+            #[cfg(any(target_os = "macos", test))]
+            {
+                newest.last = None;
+            }
+            newest.changed_at = None;
+            newest.round += 1;
+        }
+    }
+
+    /// True once the page has given a picture (since it was opened, or last loaded afresh),
+    /// whoever has taken it since.
+    pub fn has_picture(&self) -> bool {
+        self.0.lock().is_ok_and(|newest| newest.changed_at.is_some())
     }
 
     /// How long the page's picture has stayed the same (zero before the first).
@@ -209,6 +242,32 @@ impl WebPage {
         let _ = shown;
     }
 
+    /// True once the page has drawn a picture, since it was opened or last loaded afresh
+    /// ([`WebPage::reload`]).
+    pub fn has_picture(&self) -> bool {
+        self.frames.has_picture()
+    }
+
+    /// Loads the page afresh from its address, as if just opened, keeping its window, size and
+    /// whether it runs: what it showed is forgotten at once (a picture of it still on its way
+    /// is let go when it comes), so the next picture is the new page's, once it has loaded. On
+    /// the main thread only.
+    pub fn reload(&self) {
+        self.frames.forget();
+        #[cfg(target_os = "macos")]
+        self.page.reload();
+    }
+
+    /// Puts the page's window back far off every screen, where it is always kept (a change of
+    /// the displays mustn't bring it onto one): true when it was found on a display, which it
+    /// should never be. On the main thread only.
+    pub fn keep_off_screen(&self) -> bool {
+        #[cfg(target_os = "macos")]
+        return self.page.keep_off_screen();
+        #[cfg(not(target_os = "macos"))]
+        false
+    }
+
     /// How far the page has got.
     pub fn loading(&self) -> Loading {
         #[cfg(target_os = "macos")]
@@ -299,8 +358,8 @@ mod tests {
     fn a_picture_not_yet_taken_gives_way_to_a_newer_one_and_is_taken_once() {
         let frames = WebFrames::default();
         assert!(frames.next().is_none());
-        frames.put(Frame { width: 1, height: 1, rgba: vec![1, 2, 3, 4] });
-        frames.put(Frame { width: 1, height: 1, rgba: vec![5, 6, 7, 8] });
+        frames.put(0, Frame { width: 1, height: 1, rgba: vec![1, 2, 3, 4] });
+        frames.put(0, Frame { width: 1, height: 1, rgba: vec![5, 6, 7, 8] });
         assert_eq!(frames.next().map(|frame| frame.rgba), Some(vec![5, 6, 7, 8]));
         assert!(frames.next().is_none(), "taken once");
         assert!(frames.same(&frames.clone()) && !frames.same(&WebFrames::default()));
@@ -310,13 +369,38 @@ mod tests {
     fn a_picture_the_same_as_the_last_is_let_go() {
         let frames = WebFrames::default();
         let picture = |byte: u8| Frame { width: 3, height: 1, rgba: vec![byte; 12] };
-        frames.put(picture(1));
+        frames.put(0, picture(1));
         assert!(frames.next().is_some());
-        frames.put(picture(1));
+        frames.put(0, picture(1));
         assert!(frames.next().is_none(), "the same picture again isn't drawn again");
-        frames.put(picture(2));
-        frames.put(picture(1));
+        frames.put(0, picture(2));
+        frames.put(0, picture(1));
         assert_eq!(frames.next().map(|frame| frame.rgba[0]), Some(1), "a change, and a change back, each count");
         assert_ne!(fingerprint(&[0; 9]), fingerprint(&[0, 0, 0, 0, 0, 0, 0, 0, 1]));
+    }
+
+    /// A page loaded afresh (VoxLive's captions put back on a screen start with none of the
+    /// earlier ones) keeps nothing of the page before: no picture to take, none said to have
+    /// come, and one of the old page still on its way is let go when it comes; the new page's
+    /// first is kept, even if it looks the same as the last of the old.
+    #[test]
+    fn a_page_loaded_afresh_forgets_its_pictures_and_any_on_their_way() {
+        let frames = WebFrames::default();
+        let picture = |byte: u8| Frame { width: 2, height: 1, rgba: vec![byte; 8] };
+        assert!(!frames.has_picture());
+        frames.put(frames.round(), picture(1));
+        assert!(frames.has_picture());
+        let asked_before = frames.round();
+        assert!(frames.next().is_some());
+        assert!(frames.has_picture(), "still true once taken");
+        frames.put(asked_before, picture(2));
+        frames.forget();
+        assert!(!frames.has_picture(), "forgotten");
+        assert!(frames.next().is_none(), "the old page's last picture is gone");
+        frames.put(asked_before, picture(3));
+        assert!(!frames.has_picture() && frames.next().is_none(), "a picture of the old page, come late, is let go");
+        frames.put(frames.round(), picture(2));
+        assert!(frames.has_picture());
+        assert_eq!(frames.next().map(|frame| frame.rgba[0]), Some(2), "the new page's first, though it looks the same");
     }
 }

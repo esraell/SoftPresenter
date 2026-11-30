@@ -919,6 +919,9 @@ struct WebBox {
     pictures: u32,
     /// A page that costs, once off the screens, is kept running until then.
     warm_until: Option<Instant>,
+    /// It went on the screens before it had drawn: the screens keep what they showed until it
+    /// has (`video_wait::web_page_going_on`).
+    first: Option<video_wait::FirstPicture>,
 }
 
 impl WebBox {
@@ -4381,6 +4384,15 @@ impl App {
                 let mut web = kept.remove(at);
                 if web.live && !live && web_costs(web.page.address()) {
                     web.warm_until = Some(now + WEB_WARM_FOR);
+                    // Off the screens, it is loaded afresh at once, still kept running: put back
+                    // on a screen, VoxLive's captions start again with none of the earlier ones
+                    // (their page keeps every line it has shown), and the new page has drawn by
+                    // then, or the screens wait for it. Nothing of the old page is shown meanwhile.
+                    web.page.reload();
+                    sp_render::forget_picture(&web.key);
+                    web.pictures = 0;
+                    let host = web_host(web.page.address());
+                    applog::event("web", &format!("a page left the screens: loaded afresh for next time ({host})"));
                 } else if live {
                     web.warm_until = None;
                 }
@@ -4402,6 +4414,7 @@ impl App {
                         asked: None,
                         pictures: 0,
                         warm_until: None,
+                        first: None,
                     });
                 }
                 Err(problem) => {
@@ -4413,6 +4426,15 @@ impl App {
         for gone in kept {
             applog::event("web", &format!("closed a web page box ({})", web_host(gone.page.address())));
             sp_render::forget_picture(&gone.key);
+        }
+        // VoxLive's live page just gone on the screens, not drawn yet, is waited for (opened
+        // only now, or loaded afresh since it was last on them). Other pages are loaded ahead.
+        for web in &mut self.web_pages {
+            if !web.live {
+                web.first = None;
+            } else if !live_before.contains(&web.key) && web_costs(web.page.address()) {
+                web.first = video_wait::web_page_going_on(web.page.has_picture(), now, video_wait::limit());
+            }
         }
         let live_now: Vec<String> = self.web_pages.iter().filter(|web| web.live).map(|web| web.key.clone()).collect();
         live_now != live_before
@@ -4523,8 +4545,41 @@ impl App {
                 );
             }
         }
+        // A page the screens wait for has drawn, or the wait is over: they are told now.
+        if self.look_at_web_pictures() {
+            self.refresh_output();
+        }
         let web_at = self.web_pages.iter().map(|web| web.asked.unwrap_or(now) + web.every()).min();
-        [web_at, ndi_at].into_iter().flatten().min()
+        let wait_at = self.web_pages.iter().filter_map(|web| web.first.as_ref()?.due(now)).min();
+        [web_at, wait_at, ndi_at].into_iter().flatten().min()
+    }
+
+    /// Looks again at the pages the screens wait for (`WebBox::first`): true when one has drawn,
+    /// or couldn't be loaded, or the wait is over, so the screens are to be told what is on
+    /// screen now. A page given up on goes on to the screens as it draws.
+    fn look_at_web_pictures(&mut self) -> bool {
+        let now = Instant::now();
+        let mut tell = false;
+        for web in &mut self.web_pages {
+            let Some(wait) = web.first.as_mut() else { continue };
+            let failed = web.page.loading() == sp_video::web::Loading::Failed;
+            match wait.look(video_wait::web_page_ready(web.page.has_picture(), failed), now) {
+                video_wait::Change::Nothing => continue,
+                video_wait::Change::GaveUp => applog::event(
+                    "web",
+                    &format!(
+                        "no picture of a page came in {:.1} s, the most the screens wait for one: they go on \
+                         without it ({})",
+                        wait.waited(now).as_secs_f64(),
+                        web_host(web.page.address())
+                    ),
+                ),
+                video_wait::Change::Came | video_wait::Change::CameLate => {}
+            }
+            web.first = None;
+            tell = true;
+        }
+        tell
     }
 
     /// The NDI sources the audience screens show now (the slide on screen, its layout behind it,
@@ -5848,6 +5903,15 @@ impl App {
         self.look_at_first_picture();
         self.sync_slide_video();
         self.sync_web_pages();
+        // VoxLive's live page just gone on the screens and not drawn yet (it is opened only
+        // now, or was loaded afresh as it last left them): the screens are told nothing new
+        // until it has, or until `video_wait::limit()`, keeping what they showed, so they go
+        // from it to the page itself as from one slide to another (`tick_web` tells them then).
+        self.look_at_web_pictures();
+        let web_waits = self
+            .web_pages
+            .iter()
+            .any(|web| web.live && web.first.as_ref().is_some_and(video_wait::FirstPicture::keeps));
         let video = self.video.as_ref().map(|(_, player)| player.frames());
         // Videos in boxes, and the pages of web page boxes on screen: the screens take each
         // one's newest picture as it comes.
@@ -5891,7 +5955,7 @@ impl App {
         // The video that played on meanwhile is let go only once the screens have been told
         // what follows it.
         let mut let_go = None;
-        let (video, media, media_fit) = if waits {
+        let (video, media, media_fit) = if waits || web_waits {
             let leaving = self.video_leaving.as_ref().map(sp_video::Player::frames);
             (leaving, self.media_on_screens.0.clone(), self.media_on_screens.1)
         } else {
@@ -5901,7 +5965,7 @@ impl App {
         };
         let next_media = next.as_deref().and_then(home::media_of);
         // The audience comes first: tell the output before drawing anything for the operator.
-        if let Some(output) = &running.output {
+        if let Some(output) = running.output.as_ref().filter(|_| !web_waits) {
             let frame = Frame {
                 media: media.clone(),
                 video,
@@ -13948,6 +14012,22 @@ impl ApplicationHandler<AppEvent> for App {
                 if let Some(running) = self.running.as_mut() {
                     running.displays_seen = None;
                     running.displays_look_at = Instant::now() + DISPLAYS_LOOK_EVERY;
+                }
+                // A web page's window is kept far off every screen, see-through and in front: it
+                // is put back there, should the change have brought it onto a display, where it
+                // would show over whatever is there (the operator's window).
+                let pages = self.web_pages.iter().map(|web| &web.page);
+                for page in pages.chain(self.voxlive_preview.iter().map(|preview| &preview.page)) {
+                    if page.keep_off_screen() {
+                        applog::problem(
+                            "web",
+                            &format!(
+                                "a web page's window was found on a display after the displays changed, and was put \
+                                 back off every screen ({})",
+                                web_host(page.address())
+                            ),
+                        );
+                    }
                 }
                 self.sync_screens(el);
                 // Said in the log every time, with each display's size and place as just looked

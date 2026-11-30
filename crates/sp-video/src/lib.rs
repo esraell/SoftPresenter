@@ -1639,7 +1639,7 @@ mod tests {
     #[test]
     fn a_web_page_lends_its_picture_once_with_its_own_alpha() {
         let page = web::WebFrames::default();
-        page.put(Frame { width: 1, height: 2, rgba: vec![1, 2, 3, 4, 5, 6, 7, 8] });
+        page.put(0, Frame { width: 1, height: 2, rgba: vec![1, 2, 3, 4, 5, 6, 7, 8] });
         let frames = Frames::Web(page);
         let seen = frames.next_with(|lending| {
             let lent = lending.rows().expect("a web page lends rows");
