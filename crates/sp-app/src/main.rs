@@ -2347,6 +2347,27 @@ pub(crate) fn display_list(
     list
 }
 
+/// Each display's id, frame, scale and whether it is the main one, in the system's order (see
+/// `displays::DisplayFacts`). Quick: nothing asks a display its name.
+fn display_facts(
+    monitors: &[winit::monitor::MonitorHandle],
+    primary: Option<&winit::monitor::MonitorHandle>,
+) -> Vec<displays::DisplayFacts> {
+    monitors
+        .iter()
+        .map(|m| {
+            #[cfg(target_os = "macos")]
+            let id = {
+                use winit::platform::macos::MonitorHandleExtMacOS;
+                m.native_id().to_string()
+            };
+            #[cfg(not(target_os = "macos"))]
+            let id = m.name().unwrap_or_default();
+            displays::DisplayFacts { id, frame: monitor_rect(m), scale: m.scale_factor(), main: primary == Some(m) }
+        })
+        .collect()
+}
+
 /// Draws the home window's last frame again into a texture and saves it as a PNG.
 fn capture(
     gpu: &Gpu,
@@ -2649,6 +2670,9 @@ struct Running {
     displays_seen: Option<DisplaysSeen>,
     /// The times the system said the displays changed, as the log was told of them.
     displays_said: applog::Sparing,
+    /// Each display's id, frame and scale when the displays were last read, to tell whether
+    /// the system's saying they changed changed anything (see `displays::nothing_changed`).
+    display_facts: Vec<displays::DisplayFacts>,
     /// The screens whose display is away, with the notice said for each (see `window_plan`).
     away: std::collections::BTreeMap<Uuid, String>,
     /// When the displays are next looked at though nothing has said they changed (a backstop to
@@ -3431,6 +3455,7 @@ impl App {
             ndi_checked: None,
             displays_seen: None,
             displays_said: applog::Sparing::new(displays::CHANGES_SAID_EVERY),
+            display_facts: Vec::new(),
             away: std::collections::BTreeMap::new(),
             displays_look_at: Instant::now() + DISPLAYS_LOOK_EVERY,
             #[cfg(target_os = "macos")]
@@ -10656,6 +10681,7 @@ impl App {
         if !fresh {
             let displays = display_list(monitors.iter().cloned(), el.primary_monitor());
             let operator = operator_displays(&monitors, running.home_window.current_monitor(), el.primary_monitor());
+            running.display_facts = display_facts(&monitors, el.primary_monitor().as_ref());
             running.displays_seen =
                 Some(DisplaysSeen { at: Instant::now(), monitors: monitors.clone(), displays, operator });
         }
@@ -14139,23 +14165,51 @@ impl ApplicationHandler<AppEvent> for App {
             // size that changed doesn't change the list of displays), so a screen's window is
             // hidden or put back before anyone sees it where it should not be.
             AppEvent::DisplaysChanged => {
+                let started = Instant::now();
+                // A web page's window is kept far off every screen: put back at once, should the
+                // change have brought it onto a display, where it would show over whatever is
+                // there (the operator's window). Only a look, unless one moved.
+                self.keep_web_windows_off_screen();
+                // The system also says so with every display as it was (a display waking, the
+                // Dock), many times in a service: when every display's id, frame and scale, and
+                // each screen's window, are as they were, nothing is read again or redone.
                 if let Some(running) = self.running.as_mut() {
+                    let monitors: Vec<_> = el.available_monitors().collect();
+                    let now = display_facts(&monitors, el.primary_monitor().as_ref());
+                    let windows: Vec<displays::WindowSpot> = running
+                        .screen_windows
+                        .iter()
+                        .map(|have| displays::WindowSpot {
+                            shown: !have.hidden,
+                            put_on: have.put_on,
+                            on: have.window.current_monitor().map(|monitor| monitor_rect(&monitor)),
+                            settled: have.placed_at.elapsed() >= Duration::from_secs(2),
+                        })
+                        .collect();
+                    if displays::nothing_changed(&running.display_facts, &now, &windows) {
+                        if let Some(unsaid) = running.displays_said.told(Instant::now()) {
+                            applog::event("screens", &displays::unchanged_words(unsaid));
+                        }
+                        return;
+                    }
                     running.displays_seen = None;
                     running.displays_look_at = Instant::now() + DISPLAYS_LOOK_EVERY;
                 }
-                // A web page's window is kept far off every screen: put back at once, should the
-                // change have brought it onto a display, where it would show over whatever is
-                // there (the operator's window).
-                self.keep_web_windows_off_screen();
                 self.sync_screens(el);
                 // Said in the log every time, with each display's size and place as just looked
-                // at: the system also says so when the list of displays stays as it was (which
-                // "Displays now" then says nothing of), and moves, covers and resizes the
-                // windows as it does.
+                // at, and how long reading them again and bringing the screens' windows in line
+                // took (what was done to a window is said by its own line).
                 if let Some(running) = self.running.as_mut()
                     && let Some(unsaid) = running.displays_said.told(Instant::now())
                 {
-                    applog::event("screens", &displays::changed_words(&running.home_state.displays, unsaid));
+                    let words = displays::changed_words(&running.home_state.displays, unsaid);
+                    let ms = started.elapsed().as_secs_f64() * 1000.0;
+                    applog::event(
+                        "screens",
+                        &format!(
+                            "{words}. Read the displays again and brought the screens' windows in line in {ms:.1} ms"
+                        ),
+                    );
                 }
                 return;
             }

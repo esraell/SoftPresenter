@@ -297,11 +297,108 @@ pub fn changed_words(displays: &[DisplayInfo], unsaid: u32) -> String {
     format!("The system says the displays changed{more}. Now: {}", in_words(displays))
 }
 
+/// The log's line for the system saying the displays changed when nothing had (see
+/// [`nothing_changed`]), `unsaid` times more since the line before: nothing is redone for it.
+pub fn unchanged_words(unsaid: u32) -> String {
+    let more = if unsaid > 0 { format!(" ({unsaid} more times since the last such line)") } else { String::new() };
+    format!(
+        "The system says the displays changed{more}, but every display and screen window is as it was: nothing redone"
+    )
+}
+
+/// One display as the system gives it, for telling whether its saying the displays changed
+/// changed anything: its id (on a Mac the display's own number, elsewhere the window system's
+/// name for it), its frame in pixels, its scale and whether it is the main display. In the
+/// system's order, which the screens go by.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DisplayFacts {
+    pub id: String,
+    pub frame: Rect,
+    pub scale: f64,
+    pub main: bool,
+}
+
+/// A screen's window as it is when the system says the displays changed: whether it shows,
+/// the display's frame it was put to fill (`None`: an ordinary window, which goes anywhere),
+/// the frame of the display it is on now, and whether it has been there long enough to have
+/// settled (one just put may still be moving there).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct WindowSpot {
+    pub shown: bool,
+    pub put_on: Option<Rect>,
+    pub on: Option<Rect>,
+    pub settled: bool,
+}
+
+/// Whether the system saying the displays changed changed nothing the screens go by: the
+/// same displays, in the same order, each with the same id, frame, scale and main display as
+/// when they were last looked at (`before`, never empty: not known yet is a change), and each
+/// screen's window that shows still on the display it was put on, and settled there. Then
+/// nothing need be done for it; anything else is dealt with as any change is.
+pub fn nothing_changed(before: &[DisplayFacts], after: &[DisplayFacts], windows: &[WindowSpot]) -> bool {
+    let in_place =
+        |spot: &WindowSpot| !spot.shown || (spot.settled && spot.put_on.is_none_or(|put| spot.on == Some(put)));
+    !before.is_empty() && before == after && windows.iter().all(in_place)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     const WORK_1080: Rect = Rect { x: 0, y: 0, w: 1920, h: 1040 };
+
+    /// On the church's Mac the system said the displays changed 19 times in four hours with
+    /// the same two displays in the same places. Such a notice is let go; any difference in a
+    /// display, or a screen's window that the system moved, is a change.
+    #[test]
+    fn a_displays_changed_notice_with_nothing_changed_is_told_from_a_real_change() {
+        let display = |id: &str, x: i32, w: u32, h: u32, main: bool| DisplayFacts {
+            id: id.to_owned(),
+            frame: Rect { x, y: 0, w, h },
+            scale: 1.0,
+            main,
+        };
+        let desk = display("1", 0, 1920, 1080, true);
+        let hall = display("2", 1920, 1920, 1080, false);
+        let before = vec![desk.clone(), hall.clone()];
+        let on_hall = WindowSpot { shown: true, put_on: Some(hall.frame), on: Some(hall.frame), settled: true };
+        let in_a_window = WindowSpot { shown: true, put_on: None, on: Some(desk.frame), settled: true };
+        let hidden = WindowSpot { shown: false, put_on: None, on: None, settled: false };
+        assert!(nothing_changed(&before, &before.clone(), &[on_hall, in_a_window, hidden]));
+        assert!(nothing_changed(&before, &before.clone(), &[]));
+        // A display's frame, size, scale, id, the main display, the order, one more or fewer.
+        let changed = |change: &dyn Fn(&mut Vec<DisplayFacts>)| {
+            let mut after = before.clone();
+            change(&mut after);
+            after
+        };
+        let afters = [
+            changed(&|a| a[1].frame.x = 0),
+            changed(&|a| a[1].frame.w = 1280),
+            changed(&|a| a[1].scale = 2.0),
+            changed(&|a| a[1].id = "3".to_owned()),
+            changed(&|a| (a[0].main, a[1].main) = (false, true)),
+            changed(&|a| a.swap(0, 1)),
+            changed(&|a| {
+                a.pop();
+            }),
+            changed(&|a| a.push(display("3", 3840, 1920, 1080, false))),
+        ];
+        for after in &afters {
+            assert!(!nothing_changed(&before, after, &[on_hall]), "{after:?}");
+        }
+        // Nothing known before (the first notice): a change.
+        assert!(!nothing_changed(&[], &before, &[]));
+        // A screen's window the system moved off its display, or one still settling there.
+        let moved = WindowSpot { on: Some(desk.frame), ..on_hall };
+        assert!(!nothing_changed(&before, &before.clone(), &[moved]));
+        assert!(!nothing_changed(&before, &before.clone(), &[WindowSpot { on: None, ..on_hall }]));
+        assert!(!nothing_changed(&before, &before.clone(), &[WindowSpot { settled: false, ..on_hall }]));
+        assert_eq!(
+            unchanged_words(2),
+            "The system says the displays changed (2 more times since the last such line), but every display and screen window is as it was: nothing redone"
+        );
+    }
 
     /// The system said the displays changed six times in a Sunday's service with the list of
     /// displays the same after each, so nothing was written and nobody could tell what it had
