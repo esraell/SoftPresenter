@@ -10,6 +10,11 @@ Presentations and PDFs dropped on a playlist stay in it.
 ### Fixed
 
 - **A presentation dropped on a playlist.** A PowerPoint, a PDF or a folder of pictures dragged onto a playlist was made into slides in the library alone, and the left column then switched to the library, so it looked as if nothing had happened. The playlist now lights up for it as it does for a song, and the slides go into it where they were dropped, opened there, with the left column staying on the playlist.
+Screens that keep going when one of them is hidden, turned off or moved.
+
+### Fixed
+
+- **Screens that stopped for good.** The screens, NDI and DeckLink could stop for good when a screen was hidden, turned off or moved while it was owed a picture, and at quit this showed as a crash; they keep going now.
 
 ## 0.9.0-dev.32 — 30 November 2026 (development build)
 

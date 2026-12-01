@@ -60,18 +60,28 @@ pub(super) fn wait_for(waiting: bool, until: Option<Instant>, now: Instant) -> D
 }
 
 /// What came of looking for a window's next picture.
-pub(super) enum Next {
+pub(super) enum Next<P = Option<wgpu::CurrentSurfaceTexture>> {
     /// What the window system gave: a picture, or why there is none. `None` when the window's
     /// surface isn't set up (see `super::next_texture`).
-    Came(Option<wgpu::CurrentSurfaceTexture>),
+    Came(P),
     /// Asked for, and not come yet: the window's thread is still waiting for it.
     NotYet,
 }
 
-/// A window's surface, and its next picture, asked for on a thread of its own.
-pub(super) struct NextPicture {
-    surface: Arc<wgpu::Surface<'static>>,
-    asker: Asker<Option<wgpu::CurrentSurfaceTexture>>,
+/// A window's surface, and its next picture, asked for on a thread of its own. The surface
+/// and the picture are wgpu's, but for the tests.
+pub(super) struct NextPicture<S = wgpu::Surface<'static>, P = Option<wgpu::CurrentSurfaceTexture>> {
+    // The order of these two matters: fields are let go in the order they are declared, and the
+    // asker must go first. A picture that came after the screens' thread stopped waiting for it
+    // waits in the asker until taken, and wgpu panics when one is let go after its surface
+    // (it looks the surface up to give the picture back). Letting the asker go wakes the
+    // window's thread, which then lets go of its share of the surface; with `surface` still
+    // held here meanwhile, the waiting picture is let go first. The other way round, the
+    // screens' thread panicked now and then when a window went (a screen hidden or turned off,
+    // a display gone, a window made again, quitting), and it draws every screen, NDI and
+    // DeckLink. `a_picture_that_came_but_was_not_taken_is_let_go_before_its_surface` checks it.
+    asker: Asker<P>,
+    surface: Arc<S>,
 }
 
 impl NextPicture {
@@ -85,18 +95,30 @@ impl NextPicture {
         slow: Option<Duration>,
         came: impl Fn() + Send + 'static,
     ) -> NextPicture {
-        let theirs = surface.clone();
-        let ask = move || {
+        let ask = move |surface: &wgpu::Surface<'static>| {
             if let Some(slow) = slow {
                 std::thread::sleep(slow);
             }
-            super::next_screen_texture(&theirs)
+            super::next_screen_texture(surface)
         };
-        NextPicture { asker: Asker::new("window pictures", ask, came), surface }
+        NextPicture::asking(surface, ask, came)
+    }
+}
+
+impl<S: Send + Sync + 'static, P: Send + 'static> NextPicture<S, P> {
+    /// Starts the window's thread, which gets each picture asked for with `ask`; `came` as for
+    /// [`NextPicture::new`].
+    fn asking(
+        surface: Arc<S>,
+        ask: impl Fn(&S) -> P + Send + Sync + 'static,
+        came: impl Fn() + Send + 'static,
+    ) -> NextPicture<S, P> {
+        let theirs = surface.clone();
+        NextPicture { asker: Asker::new("window pictures", move || ask(&theirs), came), surface }
     }
 
     /// The surface the window is drawn on.
-    pub(super) fn surface(&self) -> &wgpu::Surface<'static> {
+    pub(super) fn surface(&self) -> &S {
         &self.surface
     }
 
@@ -108,7 +130,7 @@ impl NextPicture {
 
     /// Asks for the window's next picture, unless one is asked for already, and waits for it
     /// at most `wait`.
-    pub(super) fn take(&mut self, wait: Duration) -> Next {
+    pub(super) fn take(&mut self, wait: Duration) -> Next<P> {
         match self.asker.take(wait) {
             Some(came) => Next::Came(came),
             None => Next::NotYet,
@@ -283,5 +305,65 @@ mod tests {
         assert_eq!(asker.take(Duration::from_secs(5)), Some(7));
         assert!(began.elapsed() < Duration::from_secs(1));
         assert_eq!(asker.take(Duration::from_secs(5)), Some(7));
+    }
+
+    #[test]
+    fn a_picture_that_came_but_was_not_taken_is_let_go_before_its_surface() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        // Stand-ins for wgpu's surface and picture. A wgpu picture let go without being shown
+        // looks its surface up, and wgpu panics if the surface has gone.
+        struct Surface {
+            gone: Arc<AtomicBool>,
+        }
+        impl Drop for Surface {
+            fn drop(&mut self) {
+                self.gone.store(true, Ordering::SeqCst);
+            }
+        }
+        struct Picture {
+            gone: Arc<AtomicBool>,
+            /// Whether the surface had gone when this was let go.
+            found_gone: Arc<Mutex<Option<bool>>>,
+        }
+        impl Drop for Picture {
+            fn drop(&mut self) {
+                // Time for the window's thread, woken as the screens' thread lets go, to end and
+                // let go of the surface too, if that comes first.
+                std::thread::sleep(Duration::from_millis(200));
+                *self.found_gone.lock().unwrap() = Some(self.gone.load(Ordering::SeqCst));
+            }
+        }
+        let gone = Arc::new(AtomicBool::new(false));
+        let found_gone = Arc::new(Mutex::new(None));
+        // The picture comes only once the test lets it.
+        let (let_go, held_back) = channel::<()>();
+        let held_back = Mutex::new(held_back);
+        let found = found_gone.clone();
+        let ask = move |surface: &Surface| {
+            let _ = held_back.lock().unwrap().recv();
+            Picture { gone: surface.gone.clone(), found_gone: found.clone() }
+        };
+        let (tell, told) = channel::<()>();
+        let surface = Arc::new(Surface { gone: gone.clone() });
+        let mut next = NextPicture::asking(surface, ask, move || {
+            let _ = tell.send(());
+        });
+        // Passed over: the window is owed its picture.
+        assert!(matches!(next.take(Duration::from_millis(10)), Next::NotYet));
+        // It comes, and waits to be taken; the window goes (hidden, turned off, or at quit)
+        // before it is.
+        let_go.send(()).unwrap();
+        told.recv_timeout(Duration::from_secs(5)).expect("told that it has come");
+        drop(next);
+        assert_eq!(
+            *found_gone.lock().unwrap(),
+            Some(false),
+            "the picture was let go while its surface was still there"
+        );
+        let began = Instant::now();
+        while !gone.load(Ordering::SeqCst) {
+            assert!(began.elapsed() < Duration::from_secs(5), "the surface is let go in the end");
+            std::thread::sleep(Duration::from_millis(5));
+        }
     }
 }
