@@ -47,7 +47,8 @@ pub enum Kind {
     Pack,
     /// A picture or video.
     Media,
-    /// A presentation, PDF or folder of pictures, which becomes slides in the library shown.
+    /// A presentation, PDF or folder of pictures, which becomes slides in the library shown (and
+    /// in the playlist dropped on).
     Slides,
     /// A Bible file: the app's own, or one in another program's format it can read.
     Bible,
@@ -105,7 +106,7 @@ impl DropTarget {
     /// Whether files of this kind can land here.
     pub fn takes(&self, kind: Kind) -> bool {
         match self {
-            DropTarget::Playlist { .. } => matches!(kind, Kind::Song | Kind::Media | Kind::Passage),
+            DropTarget::Playlist { .. } => matches!(kind, Kind::Song | Kind::Media | Kind::Slides | Kind::Passage),
             DropTarget::Library(_) => matches!(kind, Kind::Song | Kind::Pack),
             DropTarget::MediaStrip => kind == Kind::Media,
         }
@@ -409,7 +410,7 @@ pub fn paint(ctx: &egui::Context, state: &HomeState) {
 }
 
 /// Where dropped files go: songs (to the playlist or library dropped on, if any), pictures and
-/// videos (and the playlist dropped on), slides, and the rest.
+/// videos (and the playlist dropped on), slides (and the playlist dropped on), and the rest.
 #[derive(Debug, Default, PartialEq)]
 pub struct Route {
     pub songs: Vec<PathBuf>,
@@ -418,6 +419,8 @@ pub struct Route {
     /// A playlist the pictures and videos go into too, and the item they go after.
     pub media_playlist: Option<(usize, Option<usize>)>,
     pub slides: Vec<PathBuf>,
+    /// The playlist the slides go into too, once made.
+    pub slides_to: Option<DropTarget>,
     /// Bibles, to install.
     pub bibles: Vec<PathBuf>,
     pub other: Vec<PathBuf>,
@@ -438,6 +441,8 @@ pub fn route(files: &[(PathBuf, Kind)], target: Option<&DropTarget>) -> Route {
     let songs: Vec<Kind> =
         files.iter().map(|(_, kind)| *kind).filter(|kind| matches!(kind, Kind::Song | Kind::Pack)).collect();
     route.songs_to = target.filter(|target| songs.iter().any(|kind| target.takes(*kind))).cloned();
+    route.slides_to =
+        target.filter(|target| matches!(target, DropTarget::Playlist { .. }) && !route.slides.is_empty()).cloned();
     if let Some(DropTarget::Playlist { index, after }) = target {
         route.media_playlist = Some((*index, *after));
     }
@@ -524,6 +529,33 @@ mod tests {
         let id = Uuid::new_v4();
         let library = route(&files, Some(&DropTarget::Library(Some(id))));
         assert_eq!((library.songs_to, library.media_playlist), (Some(DropTarget::Library(Some(id))), None));
+    }
+
+    #[test]
+    fn a_presentation_or_pdf_dropped_on_a_playlist_goes_into_it() {
+        // The playlist lights up under a presentation, a PDF or a folder of pictures, and is what
+        // they were dropped on: their slides go into it once made, and the left column stays on
+        // it, as for a song (it used to go to the library alone, and the column with it).
+        let list = Rect::from_min_size(pos2(0.0, 100.0), vec2(300.0, 600.0));
+        let playlist = DropTarget::Playlist { index: 0, after: Some(1) };
+        let places = vec![Place::onto(list, playlist.clone())];
+        for (file, kind) in [("Talk.pptx", Kind::Slides), ("Notes.pdf", Kind::Slides), ("Sky.png", Kind::Media)] {
+            let files = vec![(PathBuf::from(file), kind)];
+            assert_eq!(target_at(&places, &files, Some(pos2(100.0, 300.0))), Some(playlist.clone()), "{file}");
+        }
+        assert_eq!(kind_of(Path::new("Talk.pptx")), Kind::Slides);
+        let files = vec![(PathBuf::from("Talk.pptx"), Kind::Slides), (PathBuf::from("Lantern.txt"), Kind::Song)];
+        let into = route(&files, Some(&playlist));
+        assert_eq!((into.slides, into.slides_to), (vec![PathBuf::from("Talk.pptx")], Some(playlist.clone())));
+        assert_eq!(into.songs_to, Some(playlist.clone()));
+        // Elsewhere they go to the library shown, as before; a library doesn't light up for them.
+        let id = Uuid::new_v4();
+        assert_eq!(route(&files, Some(&DropTarget::Library(Some(id)))).slides_to, None);
+        assert_eq!(route(&files, Some(&DropTarget::MediaStrip)).slides_to, None);
+        assert_eq!(route(&files, None).slides_to, None);
+        assert!(!DropTarget::Library(None).takes(Kind::Slides) && !DropTarget::MediaStrip.takes(Kind::Slides));
+        // Without slides, nothing is said of them.
+        assert_eq!(route(&[(PathBuf::from("Lantern.txt"), Kind::Song)], Some(&playlist)).slides_to, None);
     }
 
     #[test]

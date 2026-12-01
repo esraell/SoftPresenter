@@ -18605,6 +18605,40 @@ mod tests {
     }
 
     #[test]
+    fn slides_made_from_a_file_dropped_on_the_playlist_open_in_it_and_the_column_stays() {
+        use crate::service::Item;
+        // Gamma stands for the slides made from a presentation dropped below Alpha: a new song,
+        // in the library and not in the playlist, chosen once made.
+        let made = |into_playlist: bool| {
+            let (mut show, mut state) = find_drag_setting();
+            let (ctx, mut commands) = (egui::Context::default(), Vec::new());
+            // Settled: Alpha, on screen, is the open item.
+            for time in [0.0, 0.1] {
+                found_step(&ctx, &mut show, &mut state, vec![], time, &mut commands);
+            }
+            assert_eq!((state.services.chosen, show.selected()), (Some(0), 0));
+            if into_playlist {
+                let spot = crate::PlaylistSpot { index: 0, name: state.services.list[0].name.clone(), after: Some(0) };
+                let gamma = vec![Item::song("gamma".to_owned(), "Gamma".to_owned())];
+                assert_eq!(crate::put_in_playlist(&mut state.services, &spot, gamma), Some(spot.name.clone()));
+            }
+            show.apply(Command::Select(2));
+            found_step(&ctx, &mut show, &mut state, vec![], 0.5, &mut commands);
+            state
+        };
+        // Put into the playlist first, as it is now: it opens there, below Alpha, and the left
+        // column stays on the playlist.
+        let landed = made(true);
+        assert!(landed.playlist_open, "the left column stays on the playlist");
+        let titles: Vec<&str> = landed.services.front().items.iter().map(Item::title).collect();
+        assert_eq!(titles, ["Alpha", "Gamma", "Beta"]);
+        assert_eq!(landed.services.chosen, Some(1), "the new item is the open one");
+        // Chosen without it, as the slides of a dropped presentation were: the column went to
+        // the library.
+        assert!(!made(false).playlist_open);
+    }
+
+    #[test]
     fn a_drop_above_the_item_on_screen_leaves_the_playlist_scrolled_where_it_was() {
         use crate::service::Item;
         let (mut show, mut state) = find_drag_setting();
@@ -20807,7 +20841,7 @@ mod tests {
         pictures_ok: bool,
         kept: Option<crate::deck::ImportAs>,
     ) -> AskImport {
-        AskImport { path: path.into(), later: Vec::new(), slides_ok, pictures_ok, kept }
+        AskImport { path: path.into(), playlist: None, later: Vec::new(), slides_ok, pictures_ok, kept }
     }
 
     fn click_events(at: egui::Pos2) -> (Vec<Event>, Vec<Event>) {
@@ -20938,8 +20972,10 @@ mod tests {
     #[test]
     fn with_neither_way_possible_the_sheet_is_a_paragraph_and_ok() {
         let (ctx, show) = (egui::Context::default(), three_songs());
-        let ask =
-            AskImport { later: vec!["/x/Next.key".into()], ..presentation_ask("/x/Easter.key", false, false, None) };
+        let ask = AskImport {
+            later: vec![("/x/Next.key".into(), None)],
+            ..presentation_ask("/x/Easter.key", false, false, None)
+        };
         let mut state = HomeState { ask_import: Some(ask), ..HomeState::default() };
         let mut time = 0.0;
         let mut frame = |state: &mut HomeState, events: Vec<Event>| {
@@ -20954,7 +20990,7 @@ mod tests {
         frame(&mut state, pressed(Key::Enter, Modifiers::NONE));
         let answer = state.import_answer.take().expect("OK answers");
         assert_eq!(answer.how, None);
-        assert_eq!(answer.later, vec![std::path::PathBuf::from("/x/Next.key")], "the others still get asked");
+        assert_eq!(answer.later, vec![(std::path::PathBuf::from("/x/Next.key"), None)], "the others still get asked");
     }
 
     #[test]

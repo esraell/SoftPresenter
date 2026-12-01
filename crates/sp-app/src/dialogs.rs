@@ -772,7 +772,7 @@ impl crate::App {
             For::ImportPresentations => {
                 let files = answer.paths();
                 if !files.is_empty() {
-                    self.import_slides_asking(&files);
+                    self.import_slides_asking(&files, &crate::SongsTo::default());
                 }
             }
             For::ImportSongs { setup } => {

@@ -175,7 +175,7 @@ pub enum Source {
 
 impl Source {
     /// What the deck is known by while it is being made.
-    fn key(&self) -> PathBuf {
+    pub(crate) fn key(&self) -> PathBuf {
         match self {
             Source::File(path) | Source::Presentation { path, .. } => path.clone(),
             Source::Pictures { files, .. } => files.first().cloned().unwrap_or_default(),

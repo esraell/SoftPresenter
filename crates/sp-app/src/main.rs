@@ -1173,6 +1173,24 @@ pub struct PlaylistSpot {
     pub after: Option<usize>,
 }
 
+/// Puts `items` into the playlist `spot` names, found again by its name if the list has changed
+/// since: after the item it names in the playlist in front (which becomes the open item), else
+/// at the playlist's end. Returns the playlist's name, if it is still there and any went in.
+pub(crate) fn put_in_playlist(
+    services: &mut service::Services,
+    spot: &PlaylistSpot,
+    items: Vec<service::Item>,
+) -> Option<String> {
+    let found = if services.list.get(spot.index).is_some_and(|playlist| playlist.name == spot.name) {
+        Some(spot.index)
+    } else {
+        services.list.iter().position(|playlist| playlist.name == spot.name)
+    };
+    let at = found.filter(|_| !items.is_empty())?;
+    services.put_in(at, spot.after, items);
+    Some(services.list[at].name.clone())
+}
+
 /// What was read for an import from `path`, with the library named after its folder (or
 /// songbook): a song, or a song bundle's songs (whose pictures and videos are brought in with
 /// them).
@@ -2881,6 +2899,8 @@ struct App {
     decks: deck::Decks,
     /// Whether the decks an earlier run left unfinished have been taken up (once, at the start).
     decks_resumed: bool,
+    /// The playlist each deck being made goes into too (it was dropped on it), by its file.
+    decks_to: HashMap<PathBuf, PlaylistSpot>,
     /// The media items' pictures, by item: a small copy of each for the window, and the
     /// full-size pictures of the item on screen and a few others for the screens.
     bin_pictures: bin_pictures::BinPictures,
@@ -6274,7 +6294,8 @@ impl App {
             self.add_dropped_file(path);
         }
         if !route.slides.is_empty() {
-            self.import_slides_asking(&route.slides);
+            let to = self.songs_to(route.slides_to.as_ref());
+            self.import_slides_asking(&route.slides, &to);
         }
         if !route.songs.is_empty() {
             let to = self.songs_to(route.songs_to.as_ref());
@@ -6282,7 +6303,7 @@ impl App {
         }
     }
 
-    /// Where songs dropped on a playlist or library go.
+    /// Where songs (or slides) dropped on a playlist or library go.
     fn songs_to(&self, target: Option<&file_drop::DropTarget>) -> SongsTo {
         match target {
             Some(file_drop::DropTarget::Library(library)) => SongsTo { library: Some(*library), ..SongsTo::default() },
@@ -9181,7 +9202,7 @@ impl App {
                     deck::ImportAs::Slides => {
                         let source = deck::Source::Presentation { path: path.clone(), mode: deck::ImportAs::Slides };
                         done.decks.push(source.name());
-                        self.start_deck(source);
+                        self.start_deck_to(source, to);
                     }
                     deck::ImportAs::Pictures => match convert::program_for(path) {
                         Some(_) => {
@@ -9192,7 +9213,7 @@ impl App {
                                 "{name} (as pictures)",
                                 &[("name", &source.name())],
                             ));
-                            self.start_deck(source);
+                            self.start_deck_to(source, to);
                         }
                         None => done.problems.push(convert::none_installed(path)),
                     },
@@ -9200,7 +9221,7 @@ impl App {
             } else if deck::is_pdf(path) || (path.is_dir() && deck::pictures_in(path).is_some()) {
                 let source = deck::Source::File(path.clone());
                 done.decks.push(source.name());
-                self.start_deck(source);
+                self.start_deck_to(source, to);
             } else {
                 songs.push(path.clone());
             }
@@ -9588,15 +9609,9 @@ impl App {
             .iter()
             .filter_map(|&at| Some(service::Item::song(state.song_keys.get(at)?.clone(), songs.get(at)?.title.clone())))
             .collect();
-        let services = &mut state.services;
-        let found = if services.list.get(spot.index).is_some_and(|playlist| playlist.name == spot.name) {
-            Some(spot.index)
-        } else {
-            services.list.iter().position(|playlist| playlist.name == spot.name)
-        };
-        let Some(at) = found.filter(|_| !items.is_empty()) else { return };
-        services.put_in(at, spot.after, items);
-        done.playlist = Some(services.list[at].name.clone());
+        if let Some(name) = put_in_playlist(&mut state.services, spot, items) {
+            done.playlist = Some(name);
+        }
     }
 
     /// Says in the notices what an import did (trouble when a file couldn't be read, else information:
@@ -9742,6 +9757,16 @@ impl App {
         text
     }
 
+    /// As [`App::start_deck`], with the playlist the presentation goes into too, once made, if
+    /// `to` names one (it was dropped on it).
+    fn start_deck_to(&mut self, source: deck::Source, to: &SongsTo) {
+        match &to.playlist {
+            Some(spot) => self.decks_to.insert(source.key(), spot.clone()),
+            None => self.decks_to.remove(&source.key()),
+        };
+        self.start_deck(source);
+    }
+
     /// Starts making slides from a PDF or pictures, on a thread of its own; the presentation
     /// is added when it is done (see [`App::handle_decks`]).
     fn start_deck(&mut self, source: deck::Source) {
@@ -9799,15 +9824,18 @@ impl App {
         }
         for (path, made) in self.decks.finished() {
             let name = path.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+            // The playlist it was dropped on, if it was.
+            let spot = self.decks_to.remove(&path);
             let said = match made {
                 Ok(made) => {
                     let count = made.presentation.slide_count();
                     if let Some(running) = self.running.as_mut() {
                         running.home_state.pages_waiting.extend(made.waiting.iter().copied());
                     }
-                    applog::event("slides", &format!("made {count} slides from {name}"));
-                    self.add_song(made.presentation, false);
-                    Ok(made.said.unwrap_or_else(|| {
+                    let placed = self.add_song_to(made.presentation, false, spot.as_ref());
+                    let into = placed.as_ref().map_or_else(String::new, |list| format!(", into the playlist {list}"));
+                    applog::event("slides", &format!("made {count} slides from {name}{into}"));
+                    let said = made.said.unwrap_or_else(|| {
                         crate::i18n::tn(
                             "notices.deck.made",
                             count as u64,
@@ -9815,7 +9843,18 @@ impl App {
                             "Made {n} slides from {name}.",
                             &[("name", &name)],
                         )
-                    }))
+                    });
+                    Ok(match placed {
+                        Some(list) => format!(
+                            "{said} {}",
+                            crate::i18n::tf(
+                                "notices.import.to_playlist",
+                                "Added to the playlist {name}.",
+                                &[("name", &list)]
+                            )
+                        ),
+                        None => said,
+                    })
                 }
                 Err(problem) => {
                     applog::event("slides", &format!("could not make slides: {problem}"));
@@ -9875,39 +9914,44 @@ impl App {
         })
     }
 
-    /// Imports files that make slides (from the menu or a drop). PDFs and folders of pictures
-    /// come in at once; each presentation file is asked about in turn, by the sheet that says
-    /// how it can come in: as slides, or as pictures.
-    fn import_slides_asking(&mut self, files: &[PathBuf]) {
+    /// Imports files that make slides (from the menu or a drop), into the playlist `to` names
+    /// too, if any (they were dropped on it). PDFs and folders of pictures come in at once; each
+    /// presentation file is asked about in turn, by the sheet that says how it can come in: as
+    /// slides, or as pictures.
+    fn import_slides_asking(&mut self, files: &[PathBuf], to: &SongsTo) {
         let (presentations, others): (Vec<PathBuf>, Vec<PathBuf>) =
             files.iter().cloned().partition(|path| deck::is_presentation_file(path));
         if !others.is_empty() {
-            self.import_songs(&others);
+            self.import_songs_to(&others, &SongsTo { playlist: to.playlist.clone(), ..SongsTo::default() });
         }
-        self.ask_next_import(presentations);
+        self.ask_next_import(presentations.into_iter().map(|path| (path, to.playlist.clone())).collect());
     }
 
-    /// Opens the sheet for the first of these presentation files, the rest waiting behind it
-    /// (behind the one the sheet is already asking about, if there is one).
-    fn ask_next_import(&mut self, mut waiting: Vec<PathBuf>) {
+    /// Opens the sheet for the first of these presentation files (each with the playlist it was
+    /// dropped on, if it was), the rest waiting behind it (behind the one the sheet is already
+    /// asking about, if there is one).
+    fn ask_next_import(&mut self, mut waiting: Vec<(PathBuf, Option<PlaylistSpot>)>) {
         if waiting.is_empty() {
             return;
         }
         let Some(running) = self.running.as_mut() else {
             // No window to ask in: each comes in the way it was last, or as slides.
-            self.import_songs(&waiting);
+            for (path, playlist) in waiting {
+                self.import_songs_to(&[path], &SongsTo { playlist, ..SongsTo::default() });
+            }
             return;
         };
         if let Some(open) = running.home_state.ask_import.as_mut() {
             open.later.append(&mut waiting);
             return;
         }
-        let path = waiting.remove(0);
+        let (path, playlist) = waiting.remove(0);
         running.home_state.ask_import = Some(home::AskImport {
             slides_ok: deck::reads_as_slides(&path),
             pictures_ok: convert::program_for(&path).is_some(),
             kept: running.home_state.kept_import(deck::kind_of(&path)),
             path,
+            playlist,
             later: waiting,
         });
         running.home_window.request_redraw();
@@ -9920,7 +9964,8 @@ impl App {
             return;
         };
         if let Some(how) = answer.how {
-            self.import_songs_to(&[answer.path], &SongsTo { deck_as: Some(how), ..SongsTo::default() });
+            let to = SongsTo { deck_as: Some(how), playlist: answer.playlist, ..SongsTo::default() };
+            self.import_songs_to(&[answer.path], &to);
         }
         self.ask_next_import(answer.later);
     }
@@ -10063,7 +10108,23 @@ impl App {
     /// Puts a song into the library and gives it a file in the Songs folder; `rename` leaves
     /// its title ready to type over, as for a song just made.
     fn add_song(&mut self, song: sp_model::Presentation, rename: bool) {
+        self.add_song_to(song, rename, None);
+    }
+
+    /// As [`App::add_song`], and into the playlist `playlist` names too, if any (slides made
+    /// from a file dropped on it): it goes in before it is chosen, so the left column stays on
+    /// the playlist, with the new item open in it. Returns the playlist's name if it went in.
+    fn add_song_to(
+        &mut self,
+        song: sp_model::Presentation,
+        rename: bool,
+        playlist: Option<&PlaylistSpot>,
+    ) -> Option<String> {
+        let title = song.title.clone();
         let (index, key) = self.store_song(song);
+        let placed = playlist.zip(self.running.as_mut()).and_then(|(spot, running)| {
+            put_in_playlist(&mut running.home_state.services, spot, vec![service::Item::song(key.clone(), title)])
+        });
         self.apply(vec![Command::Select(index)]);
         if let Some(running) = self.running.as_mut() {
             let state = &mut running.home_state;
@@ -10078,6 +10139,7 @@ impl App {
             state.rename_started = rename;
             running.home_window.request_redraw();
         }
+        placed
     }
 
     /// Adds a song to the show with a file of its own in the Songs folder, handed to the
@@ -15479,6 +15541,7 @@ fn main() -> ExitCode {
         version_seen: None,
         decks: deck::Decks::default(),
         decks_resumed: false,
+        decks_to: HashMap::new(),
         bin_pictures,
         bin_started: None,
         added_by_hand: std::collections::HashSet::new(),

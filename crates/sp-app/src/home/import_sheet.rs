@@ -36,8 +36,11 @@ pub fn pictures_line() -> &'static str {
 #[derive(Clone, Debug, PartialEq)]
 pub struct AskImport {
     pub path: PathBuf,
-    /// The other presentation files chosen with it, asked about one at a time after it.
-    pub later: Vec<PathBuf>,
+    /// The playlist it was dropped on, which its slides go into too.
+    pub playlist: Option<crate::PlaylistSpot>,
+    /// The other presentation files chosen with it (each with the playlist it was dropped on),
+    /// asked about one at a time after it.
+    pub later: Vec<(PathBuf, Option<crate::PlaylistSpot>)>,
     /// The file can be read straight into slides.
     pub slides_ok: bool,
     /// An app on this computer can open the file to draw it.
@@ -51,7 +54,8 @@ pub struct AskImport {
 #[derive(Clone, Debug, PartialEq)]
 pub struct ImportAnswer {
     pub path: PathBuf,
-    pub later: Vec<PathBuf>,
+    pub playlist: Option<crate::PlaylistSpot>,
+    pub later: Vec<(PathBuf, Option<crate::PlaylistSpot>)>,
     pub how: Option<ImportAs>,
 }
 
@@ -273,7 +277,7 @@ pub fn ask_import_sheet(ui: &mut egui::Ui, state: &mut HomeState) {
         if let Some(how) = how {
             state.remember_import(crate::deck::kind_of(&ask.path), how);
         }
-        state.import_answer = Some(ImportAnswer { path: ask.path, later: ask.later, how });
+        state.import_answer = Some(ImportAnswer { path: ask.path, playlist: ask.playlist, later: ask.later, how });
     } else if cancelled {
         // The rest of the files chosen with it are let go too.
         state.ask_import = None;
