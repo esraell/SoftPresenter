@@ -1177,6 +1177,7 @@ fn running_timer_hint(timers: &[Timer], now: Instant, seconds_into_day: u32, key
 }
 
 const RUNNING_TIMER_MIN_WIDTH: f32 = 48.0;
+const RUNNING_TIMER_MAX_WIDTH: f32 = 280.0;
 
 fn paint_running_timer(ui: &egui::Ui, room: Rect, timer: &Timer, time: &str) -> bool {
     let font = fixed(12.0);
@@ -1427,12 +1428,13 @@ pub fn toolbar(ui: &mut egui::Ui, show: &Show, state: &mut HomeState, commands: 
             free_from = place.max.x + 10.0;
         }
         // A running timer, just before the clock: it takes only room nobody else uses, so
-        // nothing moves when one starts or stops, and none is kept for it while none runs.
+        // nothing moves when one starts or stops, and none is kept for it while none runs. Up
+        // to RUNNING_TIMER_MAX_WIDTH, so a name such as "30 min countdown" shows whole.
         let mut running = state.timers.iter().filter(|timer| timer.running());
         if let Some(first) = running.next() {
             let several = running.next().is_some();
             let right = clock.min.x - 10.0;
-            let wide = (right - free_from).min(150.0);
+            let wide = (right - free_from).min(RUNNING_TIMER_MAX_WIDTH);
             let timer_now = Instant::now();
             let seconds_into_day = chrono::Timelike::num_seconds_from_midnight(&now);
             let into_day = Duration::new(u64::from(seconds_into_day), into_second as u32);
@@ -7992,6 +7994,22 @@ pub mod tests {
                 ["Welcome 00:04:55", "Talk time 00:00:05", "Timers tab (Ctrl+1)"]
             );
         });
+    }
+
+    #[test]
+    fn a_usual_timer_name_fits_the_top_bar_whole() {
+        // The owner's "30min countdown" was cut to "30MIN COU…" when the top bar kept only
+        // 150 points for the timer.
+        let ctx = styled();
+        let time = crate::timers::clock_text(-(59 * 60 + 59));
+        let output = drawn(&ctx, Vec::new(), |ui| {
+            for name in ["30min countdown", "Sermon countdown", "Offering timer"] {
+                let words = format!("{} {time}", name.to_uppercase());
+                let width = spaced(ui, &words, fixed(12.0), READY, 0.6).size().x;
+                assert!(width <= RUNNING_TIMER_MAX_WIDTH, "{words}: {width}");
+            }
+        });
+        output.drop_without_applying_deltas();
     }
 
     #[test]
