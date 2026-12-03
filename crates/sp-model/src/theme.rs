@@ -1198,12 +1198,14 @@ impl Theme {
         }
     }
 
-    /// Templates a slide can name, including Blank when this theme has no copy of it.
+    /// Templates a slide can name, with Blank first in the picker.
     pub fn slide_templates(&self) -> impl Iterator<Item = &ThemeTemplate> {
-        self.templates.iter().chain(
-            (!self.templates.iter().any(|template| template.id == BLANK_TEMPLATE_ID))
-                .then(|| LazyLock::force(&BLANK_TEMPLATE)),
-        )
+        let blank = self
+            .templates
+            .iter()
+            .find(|template| template.id == BLANK_TEMPLATE_ID)
+            .unwrap_or_else(|| LazyLock::force(&BLANK_TEMPLATE));
+        std::iter::once(blank).chain(self.templates.iter().filter(|template| template.id != BLANK_TEMPLATE_ID))
     }
 
     /// The template a slide is drawn with. A slide that names a template gets it. Otherwise
@@ -2094,6 +2096,8 @@ mod tests {
 
         let other = Theme::builtin_bible();
         assert_eq!(other.slide_templates().filter(|template| template.id == blank.id).count(), 1);
+        assert_eq!(other.slide_templates().next(), Some(blank));
+        assert!(other.slide_templates().skip(1).eq(&other.templates));
         assert_eq!(other.template_for(&slide), Some(blank));
     }
 

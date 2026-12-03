@@ -1662,14 +1662,14 @@ fn slide_panel(ui: &mut egui::Ui, state: &mut HomeState) {
                 .find(|(id, _)| Some(*id) == current)
                 .map_or(usual.to_owned(), |(id, name)| crate::theme_store::template_name(*id, name).into_owned());
             dropdown(ui, room, egui::ComboBox::from_id_salt("slide template").selected_text(shown), |ui| {
-                if ui.add(egui::Button::selectable(current.is_none(), usual)).clicked() {
-                    template = None;
-                }
                 for (id, name) in &templates {
                     let shown = crate::theme_store::template_name(*id, name);
                     if ui.add(egui::Button::selectable(current == Some(*id), shown.as_ref())).clicked() {
                         template = Some(*id);
                     }
+                }
+                if ui.add(egui::Button::selectable(current.is_none(), usual)).clicked() {
+                    template = None;
                 }
             })
             .hint(t("quickhelp.edit.slide_template", "Which of the theme\u{2019}s layouts this slide uses."));
@@ -4426,6 +4426,32 @@ mod tests {
             assert_eq!(depth(&state), before + 1, "one step for Undo");
             assert!(state.editing.as_mut().is_some_and(EditDraft::undo), "Undo");
             assert_eq!(advance(&state), None);
+        });
+    }
+
+    #[test]
+    fn the_song_slide_template_menu_offers_blank_first_and_applies_the_clicked_template() {
+        let theme = Theme::builtin();
+        crate::i18n::with_language(crate::i18n::Language::English, || {
+            let (ctx, mut time) = (crate::studio::tests::styled(), 0.0);
+            let mut state = editing_text(InspectorTab::Own, false, false);
+            state.editing.as_mut().unwrap().select_only(None);
+            state.song_templates = crate::template_names(&theme);
+            let usual = "Usual (the theme picks)";
+            click_in(&ctx, &mut time, &mut state, &theme, usual);
+            let rows = ["Blank", "Two languages", "One language", "Bible", usual]
+                .map(|name| placed_in_menu(&ctx, &mut time, &mut state, &theme, name));
+            assert!(rows.windows(2).all(|pair| pair[0].y < pair[1].y), "{rows:?}");
+
+            click_point(&ctx, &mut time, &mut state, &theme, rows[0]);
+            let slide = &state.editing.as_ref().unwrap().slide;
+            assert_eq!(slide.template, Some(sp_model::BUILTIN_TEMPLATES[3].0));
+            assert_eq!(theme.template_for(slide).unwrap().name, "Blank");
+
+            click_in(&ctx, &mut time, &mut state, &theme, "Blank");
+            let second = placed_in_menu(&ctx, &mut time, &mut state, &theme, "Two languages");
+            click_point(&ctx, &mut time, &mut state, &theme, second);
+            assert_eq!(state.editing.as_ref().unwrap().slide.template, Some(theme.templates[0].id));
         });
     }
 

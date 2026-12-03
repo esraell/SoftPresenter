@@ -3523,7 +3523,7 @@ impl App {
                 template_names: self.themes.iter().map(template_names).collect(),
                 versions: sp_model::all_versions(&self.themes),
                 song_templates: template_names(&self.theme),
-                bible_layout: self.bible_layout,
+                bible_layout: self.bible_layout_choice(),
                 services,
                 // A song is found again by its file, without the ending (which changes when
                 // it is first saved); one with no file, by its title.
@@ -10431,6 +10431,15 @@ impl App {
             .collect()
     }
 
+    /// The position of the current Bible template in the picker.
+    fn bible_layout_choice(&self) -> usize {
+        self.theme_for_bible
+            .templates
+            .get(self.bible_layout)
+            .and_then(|chosen| self.theme_for_bible.slide_templates().position(|template| template.id == chosen.id))
+            .unwrap_or(0)
+    }
+
     /// What Bible slides name as their template: the Bible template of whichever theme draws
     /// them.
     fn bible_template(&self) -> Option<Uuid> {
@@ -10461,6 +10470,7 @@ impl App {
         self.theme_for_bible = self.theme.clone();
         self.bible_layout = self.theme.bible_template_index();
         let (layouts, pinned) = (self.theme_layouts(), self.bible_template());
+        let bible_layout_choice = self.bible_layout_choice();
         // Remote pages' slide pictures have new addresses now; the old ones are let go.
         if let Some(shared) = self.remote.shared() {
             shared.forget_pictures();
@@ -10486,7 +10496,7 @@ impl App {
                 state.versions = versions;
             }
             state.song_templates = template_names(&self.theme);
-            state.bible_layout = self.bible_layout;
+            state.bible_layout = bible_layout_choice;
             state.bible.boxes = home::layout_boxes(&self.theme_for_bible, self.bible_layout);
             state.bible.box_labels = home::layout_labels(&self.theme_for_bible, self.bible_layout);
             state.bible.template = pinned;
@@ -10543,33 +10553,33 @@ impl App {
             }
             // A template of a theme made the one Bible slides use (from Bible Options; the Theme
             // Editor changes the theme it has open itself).
-            Some(ThemeRequest::UseForBible(index, layout))
-                if index < count && self.themes[index].slide_templates().nth(layout).is_some_and(|t| !t.bible) =>
-            {
+            Some(ThemeRequest::UseForBible(index, layout)) if index < count => {
                 let theme = &mut self.themes[index];
-                let offered =
-                    (layout == theme.templates.len()).then(|| theme.slide_templates().nth(layout).cloned()).flatten();
-                if let Some(template) = &offered {
-                    theme.templates.push(template.clone());
-                }
-                theme.set_bible_template(layout);
-                if let Some(edit) = running.home_state.theme_edit.as_mut().filter(|edit| edit.index == index) {
-                    if let Some(template) = offered {
-                        edit.theme.templates.push(template);
+                let template = theme.slide_templates().nth(layout).filter(|template| !template.bible).cloned();
+                if let Some(template) = template {
+                    let set = |theme: &mut Theme| {
+                        let at = theme.templates.iter().position(|have| have.id == template.id).unwrap_or_else(|| {
+                            theme.templates.push(template.clone());
+                            theme.templates.len() - 1
+                        });
+                        theme.set_bible_template(at);
+                    };
+                    set(theme);
+                    if let Some(edit) = running.home_state.theme_edit.as_mut().filter(|edit| edit.index == index) {
+                        set(&mut edit.theme);
                     }
-                    edit.theme.set_bible_template(layout);
-                }
-                if !self.themes_unsaved.contains(&index) {
-                    self.themes_unsaved.push(index);
-                }
-                self.save_unsaved();
-                self.themes_changed();
-                if index == self.songs_theme {
-                    if let Some(running) = self.running.as_mut() {
-                        running.home_state.bible.assign_boxes();
+                    if !self.themes_unsaved.contains(&index) {
+                        self.themes_unsaved.push(index);
                     }
-                    if !editing {
-                        self.refresh_output();
+                    self.save_unsaved();
+                    self.themes_changed();
+                    if index == self.songs_theme {
+                        if let Some(running) = self.running.as_mut() {
+                            running.home_state.bible.assign_boxes();
+                        }
+                        if !editing {
+                            self.refresh_output();
+                        }
                     }
                 }
             }

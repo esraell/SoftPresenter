@@ -1980,8 +1980,9 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   Bible slides (the Russian Synodal verse and its reference on top, the King James Version and
   its reference below, in SoftPresenter Sans on black; its settings live in
   `crates/sp-model/themes/bible.sptheme`). The **Blank** template adds no boxes or background.
-  Choose it for free-form slides. It shows the slide's own objects, including text boxes you
-  add or move to a place of their own. The built-in theme can be changed and saved, and not deleted.
+  It comes first when choosing a template for slides. Choose it for free-form slides. It shows
+  the slide's own objects, including text boxes you add or move to a place of their own. The
+  built-in theme can be changed and saved, and not deleted.
 - The built-in theme's words are white and bold for the main language and a warm light grey
   ("Stone", `#D2CEC6`) for the second, each with a thin black outline (2) and a soft black
   shadow falling straight down, so they hold on a bright or busy picture and stay quiet on a

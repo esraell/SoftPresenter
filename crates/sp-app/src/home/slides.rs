@@ -3449,11 +3449,6 @@ fn slide_menu(
         ui.menu_button(t("slides.menu.template", "Template"), |ui| {
             let current = slide.template.filter(|id| state.song_templates.iter().any(|(t, _)| t == id));
             let usual = t("slides.menu.template.usual", "Usual (the theme picks)");
-            if ui.add(egui::Button::selectable(current.is_none(), usual)).clicked() {
-                state.slide_request = edited(&|one| Slide { template: None, ..one.clone() });
-                ui.close();
-            }
-            ui.separator();
             for (id, name) in &state.song_templates {
                 let shown = crate::theme_store::template_name(*id, name);
                 if ui.add(egui::Button::selectable(current == Some(*id), shown.as_ref())).clicked() {
@@ -3461,6 +3456,11 @@ fn slide_menu(
                     state.slide_request = edited(&|one| Slide { template, ..one.clone() });
                     ui.close();
                 }
+            }
+            ui.separator();
+            if ui.add(egui::Button::selectable(current.is_none(), usual)).clicked() {
+                state.slide_request = edited(&|one| Slide { template: None, ..one.clone() });
+                ui.close();
             }
         });
     }

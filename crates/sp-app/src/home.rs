@@ -826,7 +826,7 @@ pub struct HomeState {
     pub theme_names: Vec<String>,
     /// The places in the list of the themes that can't be deleted: the two built in.
     pub themes_kept: Vec<usize>,
-    /// What each theme calls its two templates, the one for two languages first.
+    /// What each theme calls its templates, in picker order.
     pub template_names: Vec<Vec<(sp_model::Uuid, String)>>,
     /// Every version a theme has, for the menus that switch to one (see `versions`).
     pub versions: Vec<sp_model::Version>,
@@ -845,9 +845,9 @@ pub struct HomeState {
     pub template_left_out: Vec<crate::left_out::LeftOut>,
     /// The template being renamed in the Theme Editor, and its name as typed so far.
     pub renaming_template: Option<(usize, String)>,
-    /// Each theme's two layouts as boxes, for the pictures in the theme picker.
+    /// Each theme's layouts as boxes, for the pictures in the theme picker.
     pub theme_layouts: Vec<Vec<Vec<(sp_model::Role, SlideRect)>>>,
-    /// Which layout of its theme Bible slides use.
+    /// The position of the Bible template in the picker.
     pub bible_layout: usize,
     pub theme_for_songs: usize,
     pub theme_for_bible: usize,
