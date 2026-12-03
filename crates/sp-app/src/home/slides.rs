@@ -1271,6 +1271,7 @@ pub fn slide_scroll(
         if alone
             && let (Some(Deck::Slides(slides)), Some(place)) = (decks.first(), places.first())
             && !slides.made
+            && let Some(song) = slides.at
         {
             let top = sheet.y(place.bottom());
             let zone = Rect::from_min_max(pos2(left, top), pos2(left + across, (origin.y + total).max(top + 90.0)));
@@ -1287,7 +1288,7 @@ pub fn slide_scroll(
                 );
             }
             if let Some(dropped) = response.dnd_release_payload::<MediaDrag>() {
-                state.media_request = Some(MediaRequest::AddAsSlide(dropped.0));
+                append_media_slides(state, show, song, &dropped);
             }
         }
         // Under a playlist's last item: a faint line across, 1 point of the divider grey at 70%,
@@ -1490,14 +1491,28 @@ fn draw_slides(
                             SlideRequest::Move { slides: dropped.slides.clone(), to: index, after },
                         ));
                     }
-                    // A media item dragged from the bin onto a slide becomes what it shows.
-                    if response.dnd_hover_payload::<MediaDrag>().is_some() {
-                        ui.painter().rect_stroke(rect, ROUND, Stroke::new(2.0, TEXT), StrokeKind::Outside);
-                    }
-                    if let Some(dropped) = response.dnd_release_payload::<MediaDrag>()
-                        && let Some(item) = show.media().get(dropped.0)
-                    {
-                        state.pending_edit = Some((here, slide_with_media(slide, Some(item.id))));
+                    if list {
+                        // In the words and table views, dropping onto a slide sets its media.
+                        if response.dnd_hover_payload::<MediaDrag>().is_some() {
+                            ui.painter().rect_stroke(rect, ROUND, Stroke::new(2.0, TEXT), StrokeKind::Outside);
+                        }
+                        if let Some(dropped) = response.dnd_release_payload::<MediaDrag>()
+                            && let Some(item) = show.media().get(dropped.primary)
+                        {
+                            state.pending_edit = Some((here, slide_with_media(slide, Some(item.id))));
+                        }
+                    } else if egui::DragAndDrop::has_payload_of_type::<MediaDrag>(ui.ctx()) {
+                        // Include the gap between tiles so the insertion line itself is a target.
+                        let zone = rect.expand2(vec2(GAP_X / 2.0, 0.0));
+                        let target = ui.interact(zone, id.with("media insertion"), Sense::hover());
+                        let after = drop_after(ui, rect, false);
+                        if target.dnd_hover_payload::<MediaDrag>().is_some() {
+                            paint_drop_line(ui, rect, after, false, GAP_X);
+                        }
+                        if let Some(dropped) = target.dnd_release_payload::<MediaDrag>() {
+                            state.slide_request =
+                                Some((here, SlideRequest::InsertMedia { items: dropped.items.clone(), after }));
+                        }
                     }
                 }
                 // What a plain click does, by Settings › Keys' Show a slide with: puts the slide on
@@ -2063,7 +2078,7 @@ fn placeholder_tile(
     ui.painter().galley(pos2(left + 20.0, tile.center().y - words.size().y / 2.0), words, ink);
     // A picture or video dropped on it takes its place.
     if let Some(dropped) = response.dnd_release_payload::<MediaDrag>()
-        && let Some(media) = show.media().get(dropped.0)
+        && let Some(media) = show.media().get(dropped.primary)
     {
         let filled = Item::Media { id: media.id, name: media.name.clone() };
         crate::studio::fill_placeholder(state, item, filled);
@@ -2127,17 +2142,13 @@ fn item_bar(
     let response = ui
         .interact(bar, id, Sense::click())
         .hint(t("quickhelp.slides.bar", "This item\u{2019}s name and tools. Its menu is on a right-click."));
-    // A picture or video dropped on a song's bar becomes a slide of its own at the song's end
-    // (after the slide on screen, when that is in it); an ink outline shows it will.
+    // Pictures or videos dropped on a song's bar become slides at its end.
     if let Some((at, _)) = song {
         if response.dnd_hover_payload::<MediaDrag>().is_some() {
             ui.painter().rect_stroke(bar.shrink(2.0), ROUND, Stroke::new(2.0, TEXT), StrokeKind::Inside);
         }
         if let Some(dropped) = response.dnd_release_payload::<MediaDrag>() {
-            if show.selected() != at {
-                commands.push(Command::Select(at));
-            }
-            state.media_request = Some(MediaRequest::AddAsSlide(dropped.0));
+            append_media_slides(state, show, at, &dropped);
         }
     }
     let near = ui.rect_contains_pointer(bar);

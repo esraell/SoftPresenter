@@ -12859,6 +12859,27 @@ impl App {
             SlideRequest::PasteAfter(slides) | SlideRequest::AddAfter(slides) => {
                 (song.with_slides_after(at.slide, slides), Some(true))
             }
+            SlideRequest::InsertMedia { items, after } => {
+                if self.app_made(at.presentation) || items.is_empty() {
+                    return;
+                }
+                let slides: Result<Vec<_>, _> = items
+                    .iter()
+                    .filter_map(|index| self.show.media().get(*index))
+                    .map(|item| images::import_from_bin(item).map(images::media_slide))
+                    .collect();
+                match slides {
+                    Ok(slides) if !slides.is_empty() => (song.with_slides_beside(at.slide, &slides, *after), None),
+                    Ok(_) => return,
+                    Err(problem) => {
+                        if let Some(running) = self.running.as_mut() {
+                            running.home_state.notices.trouble(problem);
+                            running.home_window.request_redraw();
+                        }
+                        return;
+                    }
+                }
+            }
             SlideRequest::Group(slides, name) => (song.with_group_over(slides, name), None),
             SlideRequest::Edit(edits) => {
                 let mut changed = Some((*song).clone());
@@ -12877,7 +12898,17 @@ impl App {
         let Some(changed) = changed else { return };
         self.remember_for_undo(at.presentation);
         self.note_song_step();
-        let mut changes = self.show.replace_presentation(at.presentation, Arc::new(changed));
+        let inserted = match &request {
+            SlideRequest::InsertMedia { after, .. } => {
+                Some((at.slide + usize::from(*after), changed.slide_count() - song.slide_count()))
+            }
+            _ => None,
+        };
+        let mut changes = if inserted.is_some() {
+            self.show.replace_presentation_following(at.presentation, Arc::new(changed))
+        } else {
+            self.show.replace_presentation(at.presentation, Arc::new(changed))
+        };
         // As many places taken as slides were pasted.
         let added = match &request {
             SlideRequest::PasteAfter(slides) | SlideRequest::AddAfter(slides) => slides.len(),
@@ -12905,7 +12936,18 @@ impl App {
             self.refresh_output();
         }
         if let Some(running) = self.running.as_mut() {
-            running.home_state.selected_slide = None;
+            let state = &mut running.home_state;
+            state.selected_slide = None;
+            if let Some((first, count)) = inserted {
+                for picked in &mut state.picked_slides {
+                    if picked.presentation == at.presentation && picked.slide >= first {
+                        picked.slide += count;
+                    }
+                }
+                if state.picked.as_ref().is_some_and(|picked| picked.at.presentation == at.presentation) {
+                    state.picked = None;
+                }
+            }
             running.home_window.request_redraw();
         }
         match (&request, followed, self.running.as_mut()) {
@@ -16487,6 +16529,41 @@ mod tests {
         history.step(false, a.clone());
         history.remember(0, a);
         assert_eq!(history.peek(true), None);
+    }
+
+    #[test]
+    fn a_media_drop_inserts_full_slide_objects_and_one_undo_removes_them() {
+        let song = Arc::new(parse_song_text("Song", "One\n\nTwo\n"));
+        let original_second = song.slide(1).unwrap().1.id;
+        let files = ["picture.png", "clip.mp4"];
+        let added = files.map(|file| {
+            images::media_slide(images::Imported {
+                file: file.to_owned(),
+                name: file.to_owned(),
+                file_name: Some(file.to_owned()),
+                width: 16,
+                height: 9,
+            })
+        });
+        for count in 1..=added.len() {
+            let changed = Arc::new(song.with_slides_beside(1, &added[..count], false).unwrap());
+            assert_eq!(changed.slide_count(), count + 2);
+            assert_eq!(changed.slide(count + 1).unwrap().1.id, original_second);
+            for (at, expected) in files[..count].iter().enumerate() {
+                let slide = changed.slide(at + 1).unwrap().1;
+                let [object] = slide.objects.as_slice() else { panic!("one media object") };
+                assert_eq!(object.frame, Some(sp_model::WHOLE_SLIDE));
+                assert!(
+                    matches!(&object.kind, sp_model::ObjectKind::Image { file, fit: sp_model::ImageFit::Fill, .. } if file.as_str() == *expected)
+                );
+                assert!(slide.actions.is_empty());
+            }
+            let mut history = ShowHistory::default();
+            history.remember(0, song.clone());
+            let (_, undone) = history.step(false, changed).unwrap();
+            assert_eq!(undone, song);
+            assert_eq!(history.peek(false), None);
+        }
     }
 
     /// Writes a song that uses every moving part of the output: a build with the slide, a click

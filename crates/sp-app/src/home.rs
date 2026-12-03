@@ -577,7 +577,7 @@ pub struct HomeState {
     /// Where that edge's grip was drawn last (for tests).
     pub media_grip_place: Option<Rect>,
     /// The media bin's places changed since the last frame, so a tile being carried by the
-    /// pointer ([`MediaDrag`], which holds a place) is let go at the next one.
+    /// pointer ([`MediaDrag`], which holds bin places) is let go at the next one.
     pub media_carry_stale: bool,
     /// Where the list under the find box was drawn last, its foot line included (for tests).
     pub find_list: Option<Rect>,
@@ -5711,6 +5711,8 @@ pub enum SlideRequest {
     DeleteMany(Vec<usize>),
     /// Put these slides, in order, just after this one.
     PasteAfter(Vec<Slide>),
+    /// Make one slide per media bin item beside the target slide, in the order given.
+    InsertMedia { items: Vec<usize>, after: bool },
     /// Put these slides, in order, just after this one, and open the first of them in the Edit
     /// view: its Add and Copy.
     AddAfter(Vec<Slide>),
@@ -5825,9 +5827,21 @@ pub enum MediaRequest {
     WatchFolder(sp_model::Uuid, bool),
 }
 
-/// A media bin item being dragged, by its place in the bin.
-#[derive(Clone, Copy)]
-pub struct MediaDrag(pub usize);
+/// Media carried from the bin, by bin position. Single-item targets use the tile grabbed.
+pub struct MediaDrag {
+    pub primary: usize,
+    pub items: Vec<usize>,
+}
+
+/// Ask to add the media at the end of a song, including a song with no slides yet.
+pub fn append_media_slides(state: &mut HomeState, show: &Show, song: usize, drag: &MediaDrag) {
+    if let Some(deck) = show.presentations().get(song) {
+        let last = deck.slide_count().checked_sub(1);
+        let at = SlideRef { presentation: song, slide: last.unwrap_or(0) };
+        state.slide_request =
+            Some((at, SlideRequest::InsertMedia { items: drag.items.clone(), after: last.is_some() }));
+    }
+}
 
 /// A result of the find box being carried to the left column (see `library_search`): what a
 /// playlist keeps for it (a song, or a Bible passage or verse with the Bible view's
@@ -14061,6 +14075,53 @@ mod tests {
         }
     }
 
+    #[test]
+    fn pictures_and_videos_drag_between_song_slides_in_media_order() {
+        let mut show = show(3);
+        for name in ["picture.png", "clip.mp4"] {
+            show.add_media(sp_model::MediaItem::new(name.into(), name.into()));
+        }
+        for (from, picked, items) in [(0, vec![], vec![0]), (1, vec![], vec![1]), (1, vec![1, 0], vec![0, 1])] {
+            let mut state = HomeState { picked_media: picked, ..HomeState::default() };
+            let mut run = MediaRun::new(1280.0);
+            run.settle(&show, &mut state);
+            let first = state.slide_rects[0].1;
+            let second = state.slide_rects[1].1;
+            // Just inside the second tile's half of the gap between the slides.
+            let to = pos2((first.max.x + second.min.x) / 2.0 + 1.0, second.center().y);
+            let from = state.media_tiles[from].center();
+            run.drag(&show, &mut state, from, to, 2, true);
+            assert_eq!(
+                state.slide_request,
+                Some((SlideRef { presentation: 0, slide: 1 }, SlideRequest::InsertMedia { items, after: false }))
+            );
+            assert!(state.pending_edit.is_none());
+        }
+    }
+
+    #[test]
+    fn dropping_media_on_a_playlist_song_appends_to_that_song() {
+        use crate::service::Item;
+        let songs = ["First song", "Second song"].map(|title| Arc::new(parse_song_text(title, "One\n\nTwo\n")));
+        let mut show = Show::new(songs.to_vec());
+        show.add_media(sp_model::MediaItem::new("picture.png".into(), "picture.png".into()));
+        let mut state = HomeState { playlist_open: true, drop_hover: true, ..HomeState::default() };
+        state.services.add(Item::song("title:First song".to_owned(), "First song".to_owned()));
+        state.services.add(Item::song("title:Second song".to_owned(), "Second song".to_owned()));
+        let mut run = MediaRun::new(1280.0);
+        run.settle(&show, &mut state);
+        let target = crate::file_drop::DropTarget::Playlist { index: 0, after: Some(1) };
+        let row = state.file_drag.places.iter().find(|place| place.target == target).unwrap().hit;
+        state.drop_hover = false;
+        let from = state.media_tiles[0].center();
+        run.drag(&show, &mut state, from, row.center(), 2, true);
+        assert_eq!(
+            state.slide_request,
+            Some((SlideRef { presentation: 1, slide: 1 }, SlideRequest::InsertMedia { items: vec![0], after: true }))
+        );
+        assert_eq!(state.services.front().items.len(), 2, "no playlist item was added");
+    }
+
     /// The tiles as rows: each row's tiles, top to bottom (a row's tiles share their top).
     fn rows_of(tiles: &[Rect]) -> Vec<Vec<Rect>> {
         let mut rows: Vec<Vec<Rect>> = Vec::new();
@@ -14497,7 +14558,7 @@ mod tests {
             let mut state = HomeState { sweep: Some(sweep), ..HomeState::default() };
             frame_with(&ctx, &show, &mut state, None);
             // The third tile is being carried to a slide, by its place.
-            egui::DragAndDrop::set_payload(&ctx, MediaDrag(2));
+            egui::DragAndDrop::set_payload(&ctx, MediaDrag { primary: 2, items: vec![2] });
             match change {
                 0 => state.media_moved(&crate::media::moved_order(3, &[2], 0)),
                 _ => state.media_removed(0),
@@ -18848,7 +18909,7 @@ mod tests {
             let raw = RawInput { events, time: Some(n as f64 * 0.1), ..input(None) };
             let output = ctx.run_ui(raw, |ui| {
                 if n >= 1 {
-                    egui::DragAndDrop::set_payload(ui.ctx(), MediaDrag(0));
+                    egui::DragAndDrop::set_payload(ui.ctx(), MediaDrag { primary: 0, items: vec![0] });
                 }
                 home_ui(ui, &show, &mut state, &Theme::builtin(), &mut |_| None, Preview::default(), None);
             });

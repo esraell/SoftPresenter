@@ -97,9 +97,7 @@ pub fn natural_order(a: &str, b: &str) -> std::cmp::Ordering {
 
 /// A slide showing one picture across the whole slide.
 fn picture_slide(file: String, name: String, width: u32, height: u32) -> sp_model::Slide {
-    let mut picture = Object::image(file, name, width, height);
-    picture.frame = Some(sp_model::WHOLE_SLIDE);
-    sp_model::Slide::new(vec![picture])
+    crate::images::whole_slide(Object::image(file, name, width, height))
 }
 
 /// A presentation of slides, named.

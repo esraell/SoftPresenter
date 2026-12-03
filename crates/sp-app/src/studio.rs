@@ -2697,7 +2697,7 @@ impl Carried {
             return Some(Carried::Songs(songs.0.clone()));
         }
         if let Some(media) = DragAndDrop::payload::<crate::home::MediaDrag>(ctx) {
-            return Some(Carried::Media(media.0));
+            return Some(Carried::Media(media.primary));
         }
         DragAndDrop::payload::<crate::home::FoundDrag>(ctx).map(|found| Carried::Found((*found).clone()))
     }
@@ -2765,6 +2765,19 @@ impl Carried {
 /// Whether what is carried is let go over `area` this frame.
 fn let_go_over(ctx: &egui::Context, area: Rect) -> bool {
     ctx.input(|input| input.pointer.any_released() && input.pointer.interact_pos().is_some_and(|at| area.contains(at)))
+}
+
+fn media_on_song_row(ui: &egui::Ui, show: &Show, state: &mut HomeState, song: usize, row: Rect) {
+    if let Some(drag) = egui::DragAndDrop::payload::<crate::home::MediaDrag>(ui.ctx())
+        && !state.app_made(song)
+        && ui.rect_contains_pointer(row)
+    {
+        ui.painter().rect_stroke(row, RADIUS, Stroke::new(2.0, TEXT), StrokeKind::Inside);
+        if let_go_over(ui.ctx(), row) {
+            egui::DragAndDrop::clear_payload(ui.ctx());
+            crate::home::append_media_slides(state, show, song, &drag);
+        }
+    }
 }
 
 /// What is carried over `response` (a row it could be dropped on): `Some(true)` when it lands
@@ -4016,6 +4029,7 @@ fn library_songs(ui: &mut egui::Ui, show: &Show, state: &mut HomeState, commands
             };
             let (response, more) = list_row(ui, &look);
             rows.push((index, response.rect));
+            media_on_song_row(ui, show, state, index, response.rect);
             // A drag starting on a song picks out the songs it passes over, and carries them
             // once it leaves the list; on one of several already picked, it carries them all.
             if response.drag_started()
@@ -5422,6 +5436,10 @@ fn playlist_items(ui: &mut egui::Ui, show: &Show, state: &mut HomeState, command
                 ..ListRow::default()
             };
             let (mut response, more) = list_row(ui, &look);
+            if let Some(song) = song {
+                // Leave room between rows for inserting media as a playlist item.
+                media_on_song_row(ui, show, state, song, response.rect.shrink2(vec2(0.0, 4.0)));
+            }
             // A placeholder is renamed in place, as a header is. The words are set as the row
             // sets its title, in a line as high as the title's and on the middle of it, so they
             // stay on the same pixels whatever the face (the system's, whose own line may be
@@ -6904,9 +6922,8 @@ pub fn media_strip(
                             }
                             // A drag starting on an item moves it to another place in the strip
                             // (in a media playlist that follows a folder, whose order is the
-                            // folder's, it picks out the items it passes over); dragged out onto
-                            // a slide it becomes what the slide shows, onto the space under the
-                            // slides a slide of its own.
+                            // folder's, it picks out the items it passes over). Dragged out of
+                            // the strip, it can go into a song or playlist.
                             if response.drag_started()
                                 && let Some(start) = pointer
                             {
@@ -7108,8 +7125,8 @@ fn dashed_rect(painter: &egui::Painter, rect: Rect, stroke: Stroke) {
 
 /// Carries on a drag across the media bin (see `Sweep`): while the pointer is in the bin, a box
 /// from where it started to the pointer picks out every item it touches, and the row scrolls
-/// at its ends; once a drag that started on an item leaves the bin, that item is carried to be
-/// dropped on a slide. With `reorders` (All Media, or a media playlist put together by hand, is
+/// at its ends; once a drag that started on an item leaves the bin, the items picked with it
+/// are carried in bin order. With `reorders` (All Media, or a media playlist put together by hand, is
 /// shown), a drag that started on an item moves it instead, with the others picked out with it:
 /// they go faint, an ink line shows where they would go, no tile moves meanwhile, and letting go
 /// in the strip puts them there. What is on screen stays on screen.
@@ -7123,11 +7140,12 @@ fn sweep_media(
     reorders: bool,
 ) {
     let Some(mut sweep) = state.sweep.filter(|sweep| sweep.list == crate::home::Picking::Media) else { return };
-    let moving = sweep.from.filter(|_| reorders).map(|from| {
-        let several = state.picked_media.len() > 1 && state.picked_media.contains(&from);
+    let picked_with = |from| {
+        let several = state.picked_media.contains(&from);
         let picked = |index: &usize| if several { state.picked_media.contains(index) } else { *index == from };
         placed.iter().map(|(index, _)| *index).filter(picked).collect::<Vec<usize>>()
-    });
+    };
+    let moving = sweep.from.filter(|_| reorders).map(&picked_with);
     let tiles: Vec<Rect> = placed.iter().map(|(_, rect)| *rect).collect();
     let moved = |at: egui::Pos2| !sweep.carried && bin.contains(at) && at.distance(sweep.start) >= 3.0;
     if !down {
@@ -7146,7 +7164,10 @@ fn sweep_media(
     }
     if !bin.contains(at) {
         if let Some(from) = sweep.from {
-            egui::DragAndDrop::set_payload(ui.ctx(), crate::home::MediaDrag(from));
+            egui::DragAndDrop::set_payload(
+                ui.ctx(),
+                crate::home::MediaDrag { primary: from, items: picked_with(from) },
+            );
             sweep.carried = true;
             state.sweep = Some(sweep);
         }

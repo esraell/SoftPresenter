@@ -1362,24 +1362,45 @@ impl Presentation {
     /// A copy with a slide put just after the one at `index`, in the same group, given new ids
     /// so it is a slide of its own. `None` if there is no slide there.
     pub fn with_slide_after(&self, index: usize, slide: &Slide) -> Option<Presentation> {
-        let (group, at) = self.locate(index)?;
-        let mut copy = self.clone();
-        let mut fresh = slide.clone();
-        fresh.id = Uuid::new_v4();
-        for object in &mut fresh.objects {
-            object.id = Uuid::new_v4();
-        }
-        copy.groups[group].slides.insert(at + 1, fresh);
-        Some(copy)
+        self.with_slides_after(index, std::slice::from_ref(slide))
     }
 
     /// A copy with slides put, in order, just after the one at `index`, in the same group, each
     /// given new ids so it is a slide of its own. `None` if there is no slide there.
     pub fn with_slides_after(&self, index: usize, slides: &[Slide]) -> Option<Presentation> {
-        let mut copy = self.clone();
-        for (at, slide) in slides.iter().enumerate() {
-            copy = copy.with_slide_after(index + at, slide)?;
+        self.with_slides_beside(index, slides, true)
+    }
+
+    /// A copy with new slides beside the slide at `index`, in its group. In an empty
+    /// presentation, inserting before position zero creates the first slides.
+    pub fn with_slides_beside(&self, index: usize, slides: &[Slide], after: bool) -> Option<Presentation> {
+        if slides.is_empty() {
+            return Some(self.clone());
         }
+        let mut copy = self.clone();
+        let (group, at) = match self.locate(index) {
+            Some((group, at)) => (group, at + usize::from(after)),
+            None if index == 0 && !after && self.slide_count() == 0 => {
+                if copy.groups.is_empty() {
+                    copy.groups.push(Group {
+                        id: Uuid::new_v4(),
+                        name: String::new(),
+                        color: crate::group_color(""),
+                        slides: Vec::new(),
+                    });
+                }
+                (0, 0)
+            }
+            None => return None,
+        };
+        let fresh = slides.iter().cloned().map(|mut slide| {
+            slide.id = Uuid::new_v4();
+            for object in &mut slide.objects {
+                object.id = Uuid::new_v4();
+            }
+            slide
+        });
+        copy.groups[group].slides.splice(at..at, fresh);
         Some(copy)
     }
 

@@ -1,5 +1,5 @@
-//! Pictures placed on slides. A chosen picture is copied into the app's Images folder, so a
-//! song keeps its pictures when the original file is moved or deleted.
+//! Pictures placed on slides. Pictures are kept in the library, so a song keeps its pictures
+//! when the original file is moved or deleted.
 
 use std::path::{Path, PathBuf};
 
@@ -61,6 +61,21 @@ impl Imported {
     }
 }
 
+/// A slide made of one picture or video, with its box across the whole slide.
+pub fn whole_slide(mut picture: sp_model::Object) -> sp_model::Slide {
+    picture.frame = Some(sp_model::WHOLE_SLIDE);
+    sp_model::Slide::new(vec![picture])
+}
+
+/// A slide added from the media bin. Fill its box even when the media has another aspect ratio.
+pub fn media_slide(imported: Imported) -> sp_model::Slide {
+    let mut picture = imported.object();
+    if let sp_model::ObjectKind::Image { fit, .. } = &mut picture.kind {
+        *fit = sp_model::ImageFit::Fill;
+    }
+    whole_slide(picture)
+}
+
 /// Copies a picture into the Images folder under a name of its own. The error is a sentence for
 /// the operator.
 pub fn import(path: &Path) -> Result<Imported, String> {
@@ -70,6 +85,28 @@ pub fn import(path: &Path) -> Result<Imported, String> {
 /// Brings in a bin item under the name the operator sees in the bin.
 pub fn import_from_bin(item: &sp_model::MediaItem) -> Result<Imported, String> {
     import_into(&item.path, Some(&item.name), folder)
+}
+
+/// The name of a bin picture already kept in the library, either by path or by contents.
+fn kept_picture(path: &Path, images: &Path) -> Option<String> {
+    let media = images.parent()?.join("Media");
+    let relative = |dir| {
+        let file = path.strip_prefix(dir).ok()?;
+        file.components()
+            .all(|part| matches!(part, std::path::Component::Normal(_)))
+            .then(|| file.to_string_lossy().replace(std::path::MAIN_SEPARATOR, "/"))
+    };
+    let matching = |dir| {
+        crate::pack::same_file_in(dir, path).filter(|file| {
+            let path = Path::new(file);
+            crate::media::is_media(path) && !crate::media::is_video(path)
+        })
+    };
+    let in_media = |file| format!("{}{file}", crate::pack::MEDIA_PREFIX);
+    relative(images)
+        .or_else(|| relative(media.as_path()).map(in_media))
+        .or_else(|| matching(images))
+        .or_else(|| matching(media.as_path()).map(in_media))
 }
 
 fn import_into(
@@ -95,6 +132,11 @@ fn import_into(
     let dir = folder().ok_or_else(|| {
         t("notices.images.no_place", "Could not find where to keep pictures on this computer.").to_owned()
     })?;
+    if bin_name.is_some()
+        && let Some(file) = kept_picture(path, &dir)
+    {
+        return Ok(Imported { file, name: name("Picture"), file_name, width, height });
+    }
     std::fs::create_dir_all(&dir).map_err(|e| {
         tf("notices.images.no_folder", "Could not make the Images folder: {error}", &[("error", &e.to_string())])
     })?;
@@ -157,6 +199,25 @@ mod tests {
             assert_ne!(file, "Sunday Morning.png");
             assert!(dir.join("Images").join(file).is_file());
         }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn bin_pictures_reuse_files_already_kept_in_the_library() {
+        let dir = std::env::temp_dir().join(format!("sp-bin-picture-{}", sp_model::Uuid::new_v4()));
+        let images = dir.join("Images");
+        let media = dir.join("Media");
+        std::fs::create_dir_all(&media).unwrap();
+        let path = dir.join("picture.png");
+        image::RgbImage::from_pixel(16, 9, image::Rgb([10, 20, 30])).save(&path).unwrap();
+        let import = |path: &Path| import_into(path, Some("Picture in the bin"), || Some(images.clone())).unwrap();
+        let first = import(&path);
+        assert_eq!(import(&path), first);
+        assert_eq!(import(&images.join(&first.file)), first);
+        let managed = media.join("picture.png");
+        std::fs::copy(&path, &managed).unwrap();
+        assert_eq!(import(&managed).file, "Media/picture.png");
+        assert_eq!(std::fs::read_dir(images).unwrap().count(), 1);
         std::fs::remove_dir_all(dir).unwrap();
     }
 
