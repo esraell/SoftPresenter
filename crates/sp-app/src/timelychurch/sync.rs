@@ -133,6 +133,9 @@ pub struct Fetched {
     pub wait: Option<Duration>,
     /// When the check began.
     pub asked_at: Option<Instant>,
+    /// A song couldn't be fetched because TimelyChurch couldn't be reached or answered with a
+    /// problem of its own (5xx): the check stopped there, and the next waits on the backoff.
+    pub backed_off: bool,
 }
 
 impl Fetched {
@@ -622,7 +625,9 @@ impl Connection {
                             self.status = Status::Connected;
                         }
                         self.trouble = None;
-                        self.failures = 0;
+                        // A check stopped part way by TimelyChurch out of reach or failing counts
+                        // as a failure: the next waits on the backoff, not the list's max-age.
+                        self.failures = if fetched.backed_off { self.failures.saturating_add(1) } else { 0 };
                         // A list answered by a check that began after the API seemed off: it is
                         // on, and song uses go again.
                         if self.api_off.is_some_and(|since| fetched.asked_at.is_some_and(|asked| asked >= since)) {
@@ -634,7 +639,12 @@ impl Connection {
                             crate::applog::problem("timelychurch", problem);
                         }
                         let wait = fetched.wait;
-                        let next = check_interval(fetched.max_age, roll()).max(wait.unwrap_or_default());
+                        let next = if fetched.backed_off {
+                            backoff(self.failures)
+                        } else {
+                            check_interval(fetched.max_age, roll())
+                        }
+                        .max(wait.unwrap_or_default());
                         // Nothing new (most checks, every 30 s on a service day): nothing to
                         // apply, save or draw.
                         if fetched.nothing_new() && self.waiting.is_none() {
@@ -763,7 +773,7 @@ impl Connection {
                     }
                 }
             }
-            Problem::Unreachable(why) | Problem::Other(why) | Problem::NotFound(why) => {
+            Problem::Unreachable(why) | Problem::Other(why) | Problem::NotFound(why) | Problem::Server(why) => {
                 crate::applog::problem("timelychurch", &why);
                 self.failures = self.failures.saturating_add(1);
                 let again = Instant::now() + backoff(self.failures);
@@ -811,7 +821,7 @@ pub(super) fn problem_words(problem: &Problem) -> String {
             crate::applog::event("timelychurch", why);
             crate::notices::unreachable_try_again("TimelyChurch")
         }
-        Problem::Other(why) | Problem::NotFound(why) => why.clone(),
+        Problem::Other(why) | Problem::NotFound(why) | Problem::Server(why) => why.clone(),
     }
 }
 
@@ -926,7 +936,16 @@ fn check(input: &CheckInput) -> Result<Fetched, Problem> {
             }
             // A refused token or a refusal for now stops the check: what was fetched is let go.
             Err(problem @ (Problem::Disconnected | Problem::Refused { .. })) => return Err(problem),
-            Err(Problem::Unreachable(why) | Problem::Other(why) | Problem::NotFound(why)) => {
+            // Out of reach, or failing on its side: the check stops here (each song left would
+            // only fail too, up to the timeout each), and the next waits on the backoff.
+            Err(Problem::Unreachable(why) | Problem::Server(why)) => {
+                fetched.problems.push(why);
+                fetched.failed.push((song, arrangement));
+                fetched.failed.extend(wanted.by_ref());
+                fetched.backed_off = true;
+            }
+            // One song's answer that wasn't a song (or a 4xx): the others are still asked for.
+            Err(Problem::Other(why) | Problem::NotFound(why)) => {
                 fetched.problems.push(why);
                 fetched.failed.push((song, arrangement));
             }

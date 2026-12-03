@@ -1021,7 +1021,7 @@ mod with_the_demo_church {
             connection.tick().expect("due").saturating_duration_since(Instant::now()).as_secs_f64()
         };
         for expected in [30.0, 60.0, 120.0] {
-            connection.trouble_with(Problem::Other("TimelyChurch answered with a problem (503).".to_owned()), true);
+            connection.trouble_with(Problem::Server("TimelyChurch answered with a problem (503).".to_owned()), true);
             let due = next(&mut connection);
             assert!(due > expected - 5.0 && due <= expected, "{expected}: {due}");
         }
@@ -1291,6 +1291,42 @@ mod with_the_demo_church {
                 "not asked after the wait"
             );
         });
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_song_that_fails_on_timelychurchs_side_stops_the_check_and_the_next_backs_off() {
+        let church = MockChurch::start();
+        let (mut connection, _files, root) = paired(&church, "song-503");
+        // Fresh for five minutes, so a next check 30 s on can only be the backoff.
+        church.with(|demo| {
+            demo.max_age = Some(300);
+            demo.fail_song = Some("102".to_owned());
+        });
+        let due_in = |connection: &mut Connection| {
+            connection.tick().expect("due").saturating_duration_since(Instant::now()).as_secs_f64()
+        };
+        check_once(&mut connection);
+        let fetched = connection.waiting.clone().expect("what was fetched is kept");
+        assert!(fetched.backed_off);
+        let songs: Vec<&str> = fetched.songs.iter().map(|((song, _), _)| song.as_str()).collect();
+        assert_eq!(songs, ["101"]);
+        let failed: Vec<&str> = fetched.failed.iter().map(|(song, _)| song.as_str()).collect();
+        assert_eq!(failed, ["102", "103"], "stopped at the failing song");
+        church
+            .with(|demo| assert!(!demo.requests.iter().any(|line| line.starts_with("GET /api/v1/worship/songs/103"))));
+        let due = due_in(&mut connection);
+        assert!(due > 25.0 && due <= 30.0, "the backoff, not the list's five minutes: {due}");
+        // Failing again: longer.
+        check_once(&mut connection);
+        let due = due_in(&mut connection);
+        assert!(due > 55.0 && due <= 60.0, "{due}");
+        // Mended: the list's max-age again.
+        church.with(|demo| demo.fail_song = None);
+        check_once(&mut connection);
+        assert!(!connection.waiting.as_ref().is_some_and(|f| f.backed_off));
+        let due = due_in(&mut connection);
+        assert!(due > 295.0 && due <= 330.0, "{due}");
         let _ = std::fs::remove_dir_all(root);
     }
 

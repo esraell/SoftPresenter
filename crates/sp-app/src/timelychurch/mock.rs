@@ -59,6 +59,8 @@ pub struct Demo {
     pub slow_ms: u64,
     /// The next request for this song is asked to wait (429), once.
     pub wait_song: Option<String>,
+    /// Every request for this song fails on the server's side (503, no Retry-After).
+    pub fail_song: Option<String>,
 }
 
 /// The demo church, serving.
@@ -91,6 +93,7 @@ impl MockChurch {
             max_age: None,
             slow_ms: 0,
             wait_song: None,
+            fail_song: None,
         }));
         let at_once = Arc::new((AtomicUsize::new(0), AtomicUsize::new(0)));
         let (serving, counting) = (state.clone(), at_once.clone());
@@ -286,6 +289,9 @@ fn answer(state: &Mutex<Demo>, request: &Request) -> Vec<u8> {
     if request.method == "GET"
         && let Some(id) = request.path.strip_prefix(&format!("{api}/songs/"))
     {
+        if demo.fail_song.as_deref() == Some(id) {
+            return json("503 Service Unavailable", &serde_json::json!({"error": "unavailable"}));
+        }
         if demo.wait_song.as_deref() == Some(id) {
             demo.wait_song = None;
             return reply("429 Too Many Requests", &[("Retry-After", "1".to_owned())], r#"{"error":"rate_limited"}"#);

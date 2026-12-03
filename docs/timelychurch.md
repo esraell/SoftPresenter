@@ -181,8 +181,10 @@ nothing more is asked with the old token.
    its `song_updated_at` moves (or, without one, once a day). Each song's reply is kept as sent
    (`TimelyChurch/songs/`), so a newer version offered can be taken later with no network.
 
-A song that couldn't be fetched (no network part way, an answer that wasn't a song) leaves its
-services not taken as seen, so the next check asks for their songs again. A 429 part way keeps
+A song that couldn't be fetched (no network part way, a 5xx, an answer that wasn't a song)
+leaves its services not taken as seen, so the next check asks for their songs again. No
+network or a 5xx stops the check at that song (the songs left would only fail too), and the
+next check waits on the backoff below instead of the list's `max-age`. A 429 part way keeps
 the songs fetched so far; the rest wait for the next check, which comes no sooner than
 `Retry-After`. With nothing changed, a check is one short request (a 304), and nothing is
 applied, saved or drawn for it.
@@ -243,8 +245,8 @@ TimelyChurch will never take it as it is (400, 410, 422, said in the log). A 404
 song TimelyChurch doesn't know or the API switched off, so the use is kept (marked on disk),
 sending waits, and a check is asked for at once: only a second 404, after a check that began
 later had its list answered, lets it go. A network problem leaves it queued and it is tried
-again on the backoff above; a retry never counts twice. Sending waits while a check runs, and
-the other way round, one request at a time. The
+again on the backoff above; a retry never counts twice. A check and the song uses take turns,
+request by request. The
 use says the song and arrangement, when it was shown (RFC 3339 with the computer's offset), the
 service and its kind, and the key the service gave.
 

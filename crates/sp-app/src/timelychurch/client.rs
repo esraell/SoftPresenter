@@ -48,6 +48,9 @@ pub enum Problem {
     /// The services list isn't there (404): TimelyChurch's Worship API is switched off for the
     /// church (every request is a 404 then), or the address isn't the church's. In a sentence.
     NotFound(String),
+    /// TimelyChurch answered with a problem of its own (5xx): asked again on the backoff, as
+    /// when it can't be reached. In a sentence.
+    Server(String),
     /// Anything else, in a sentence for the log and the card.
     Other(String),
 }
@@ -264,11 +267,12 @@ fn trouble(status: u16, body: &str, wait: Option<Duration>) -> Problem {
         503 if wait.is_some() => Problem::Wait(wait.unwrap_or(Duration::from_secs(60))),
         _ => {
             let said = wire::Refusal::words(body).map(|words| format!(": {words}")).unwrap_or_default();
-            Problem::Other(crate::i18n::tf(
+            let words = crate::i18n::tf(
                 "integrations.timelychurch.problem",
                 "TimelyChurch answered with a problem ({code}{said}).",
                 &[("code", &status.to_string()), ("said", &said)],
-            ))
+            );
+            if (500..=599).contains(&status) { Problem::Server(words) } else { Problem::Other(words) }
         }
     }
 }
@@ -399,7 +403,7 @@ pub fn song_use(base: &str, token: &str, used: &SongUse, key: &str) -> Result<Se
     let Reply { status, body, wait, .. } =
         call(base, Some(token), "POST", &wire::song_uses_path(), &headers, Some(body))?;
     let words = |status: u16, body: &str| match trouble(status, body, wait) {
-        Problem::Other(words) => words,
+        Problem::Other(words) | Problem::Server(words) => words,
         _ => status.to_string(),
     };
     match status {
