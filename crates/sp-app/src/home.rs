@@ -16189,6 +16189,7 @@ mod tests {
                 language: "en".into(),
                 kept: "Genesis 1:1".into(),
                 kept_chapter: "Genesis 1".into(),
+                matched: Vec::new(),
             });
             click_id(&ctx, &mut show, &mut state, egui::Id::unique(("bible found chapter", 0usize)), 2.0);
             let first = assert_centred(&show, &mut state, 1, 2.2);
