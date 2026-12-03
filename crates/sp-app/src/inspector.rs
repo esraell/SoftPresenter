@@ -14,6 +14,7 @@ use crate::editor::MIN_SIDE;
 use crate::home::HomeState;
 use crate::i18n::{t, tf, tk};
 use crate::quick_help::Hint;
+use crate::recent_fonts::{self, FontLists};
 
 const PANEL: Color32 = crate::studio::PANEL;
 /// What is chosen: grey, as the rest of the app.
@@ -2528,6 +2529,7 @@ fn text_tab(ui: &mut egui::Ui, state: &mut HomeState, theme: &Theme) {
     let stage = state.editing.as_ref().is_some_and(crate::stage_editor::is_stage) && state.theme_edit.is_none();
     let for_theme = state.theme_edit.is_some();
     let fonts = state.fonts.clone();
+    let recent = &mut state.recent_fonts;
     let timers: Vec<(sp_model::Uuid, String)> =
         state.timers.iter().map(|timer| (timer.id, timer.name.clone())).collect();
     let inspector = &mut state.inspector;
@@ -2603,7 +2605,8 @@ fn text_tab(ui: &mut egui::Ui, state: &mut HomeState, theme: &Theme) {
         None => sp_model::look_of_range(spans, 0, text.chars().count(), &box_look),
     };
     let mut wanted = shown.clone();
-    text_look(ui, column, &mut wanted, &base, &fonts, inspector, (mix, picked.is_some()));
+    let lists = FontLists { installed: &fonts, recent };
+    text_look(ui, column, &mut wanted, &base, lists, inspector, (mix, picked.is_some()));
     if wanted != shown {
         let length = text.chars().count();
         match picked {
@@ -2901,6 +2904,88 @@ const WEIGHT: f32 = 96.0;
 /// ([`ROWS_APART`]), so the whole tab fits a window of 1100 by 700 with words selected.
 const TEXT_ROWS_APART: f32 = 8.0;
 
+/// The Font menu, the one every editor's Text tab has (a song's slides, a theme, a stage
+/// layout). Its list is every font installed on this computer (`installed`), narrowed by the
+/// field above it, with `family` marked as the one set (or Mixed). With nothing typed in the
+/// field, the fonts chosen last (`recent`, as `recent_fonts::installed_now` finds them) come
+/// first, above a line; with anything typed they are left out, and the list is as it was. Return
+/// takes the first font left. Returns the menu's key, and the font chosen, if one was, for the
+/// caller to put at the top of the fonts chosen last.
+fn font_menu(
+    ui: &mut egui::Ui,
+    (family, mixed): (&str, bool),
+    width: f32,
+    installed: &[String],
+    recent: &[String],
+    search: &mut String,
+) -> (egui::Response, Option<String>) {
+    let shown = if mixed {
+        egui::RichText::new(t("inspector.font.mixed", "Mixed")).italics().color(DIM)
+    } else {
+        egui::RichText::new(family)
+    };
+    let mut picked = None;
+    let menu = egui::ComboBox::from_id_salt("font family")
+        .selected_text(shown)
+        .width(width)
+        .height(360.0)
+        .wrap_mode(egui::TextWrapMode::Truncate)
+        .show_ui(ui, |ui| {
+            // Type to narrow the list: the field has the keyboard as soon as the menu opens,
+            // and Return takes the first font left.
+            let field = ui.add(
+                egui::TextEdit::singleline(search)
+                    .hint_text(t("inspector.font.search", "Search fonts"))
+                    .desired_width(f32::INFINITY),
+            );
+            field.request_focus();
+            let typed = search.trim().to_lowercase();
+            // Fonts that start with what was typed come before those that only contain it.
+            let mut found: Vec<&String> =
+                installed.iter().filter(|name| name.to_lowercase().starts_with(&typed)).collect();
+            found.extend(installed.iter().filter(|name| {
+                let name = name.to_lowercase();
+                !name.starts_with(&typed) && name.contains(&typed)
+            }));
+            let enter = ui.input(|input| input.key_pressed(egui::Key::Enter));
+            if enter
+                && !typed.is_empty()
+                && let Some(first) = found.first()
+            {
+                picked = Some((*first).clone());
+                search.clear();
+                ui.close();
+            }
+            ui.separator();
+            // With nothing typed, the fonts chosen last come first, above a line of their own.
+            if typed.is_empty() {
+                let chosen_last = recent_fonts::installed_now(recent, installed);
+                for name in &chosen_last {
+                    if ui.selectable_label(family == name.as_str(), name.as_str()).clicked() {
+                        picked = Some((*name).clone());
+                        search.clear();
+                        ui.close();
+                    }
+                }
+                if !chosen_last.is_empty() {
+                    ui.separator();
+                }
+            }
+            if found.is_empty() {
+                ui.label(egui::RichText::new(t("inspector.font.none", "No font has that in its name.")).color(DIM));
+            }
+            for name in found {
+                if ui.selectable_label(family == name.as_str(), name.as_str()).clicked() {
+                    picked = Some(name.clone());
+                    search.clear();
+                    ui.close();
+                }
+            }
+        })
+        .response;
+    (menu, picked)
+}
+
 /// The Text tab's rows for one look, their captions in a column `column` wide: Font with its
 /// Weight, Size, Style, Colour, Align, Effects, Spacing, Fitting and Words. What is set once
 /// opens from a key on its row as a panel over the rows ([`Panel`]), so the tab fits one screen
@@ -2911,75 +2996,38 @@ fn text_look(
     column: f32,
     wanted: &mut BoxStyle,
     base: &BoxStyle,
-    fonts: &[String],
+    fonts: FontLists<'_>,
     inspector: &mut InspectorState,
     (mix, words_picked): (sp_model::SpanMix, bool),
 ) {
     let room = control_room(column);
+    let FontLists { installed, recent } = fonts;
     row(ui, column, t("inspector.row.font", "Font"), |ui| {
         // The menu in a place of its own: its words cut short can make it a hair wider than it
         // is asked to be, and Weight beside it stays where it is.
-        let font_menu = fixed(ui, room - WEIGHT - BETWEEN, |ui| {
-            egui::ComboBox::from_id_salt("font family")
-                .selected_text(if mix.font_family {
-                    egui::RichText::new(t("inspector.font.mixed", "Mixed")).italics().color(DIM)
-                } else {
-                    egui::RichText::new(wanted.font_family.as_str())
-                })
-                .width(room - WEIGHT - BETWEEN)
-                .height(360.0)
-                .wrap_mode(egui::TextWrapMode::Truncate)
-                .show_ui(ui, |ui| {
-                    // Type to narrow the list: the field has the keyboard as soon as the menu opens,
-                    // and Return takes the first font left.
-                    let search = ui.add(
-                        egui::TextEdit::singleline(&mut inspector.font_search)
-                            .hint_text(t("inspector.font.search", "Search fonts"))
-                            .desired_width(f32::INFINITY),
-                    );
-                    search.request_focus();
-                    let typed = inspector.font_search.trim().to_lowercase();
-                    // Fonts that start with what was typed come before those that only contain it.
-                    let mut found: Vec<&String> =
-                        fonts.iter().filter(|name| name.to_lowercase().starts_with(&typed)).collect();
-                    found.extend(fonts.iter().filter(|name| {
-                        let name = name.to_lowercase();
-                        !name.starts_with(&typed) && name.contains(&typed)
-                    }));
-                    let enter = ui.input(|input| input.key_pressed(egui::Key::Enter));
-                    if enter
-                        && !typed.is_empty()
-                        && let Some(first) = found.first()
-                    {
-                        wanted.font_family = (*first).clone();
-                        inspector.font_search.clear();
-                        ui.close();
-                    }
-                    ui.separator();
-                    if found.is_empty() {
-                        ui.label(
-                            egui::RichText::new(t("inspector.font.none", "No font has that in its name.")).color(DIM),
-                        );
-                    }
-                    for family in found {
-                        if ui.selectable_label(wanted.font_family == *family, family.as_str()).clicked() {
-                            wanted.font_family = family.clone();
-                            inspector.font_search.clear();
-                            ui.close();
-                        }
-                    }
-                })
+        let (font_menu, picked) = fixed(ui, room - WEIGHT - BETWEEN, |ui| {
+            font_menu(
+                ui,
+                (wanted.font_family.as_str(), mix.font_family),
+                room - WEIGHT - BETWEEN,
+                installed,
+                recent,
+                &mut inspector.font_search,
+            )
         });
-        font_menu
-            .response
-            .clone()
-            .hint(t("quickhelp.inspector.font", "Choose the font. Type in its list to find one."));
+        // A font chosen goes to the top of the fonts chosen last.
+        if let Some(font) = picked {
+            recent_fonts::chosen(recent, &font);
+            wanted.font_family = font;
+        }
+        let key = font_menu.id;
+        font_menu.hint(t("quickhelp.inspector.font", "Choose the font. Type in its list to find one."));
         // Testing aid: SOFTPRESENTER_CAPTURE_FONT_MENU=1 opens the font list once, for a capture.
         static MENU_OPENED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
         if crate::testing_aids::capture_set("SOFTPRESENTER_CAPTURE_FONT_MENU")
             && !MENU_OPENED.swap(true, std::sync::atomic::Ordering::Relaxed)
         {
-            egui::Popup::open_id(ui.ctx(), font_menu.response.id.with("popup"));
+            egui::Popup::open_id(ui.ctx(), key.with("popup"));
         }
         // Weight, beside the font it belongs to.
         egui::ComboBox::from_id_salt("font weight")
@@ -5065,6 +5113,133 @@ mod tests {
                 frame_with((&ctx, &mut time), &mut state, &theme, vec![], "TIMERS").is_none(),
                 "no heading without timers"
             );
+        });
+    }
+
+    /// A word a frame drew: where, and in what clipped area (an open menu has one of its own).
+    struct Drawn {
+        clip: Rect,
+        at: egui::Pos2,
+        words: String,
+    }
+
+    /// The inspector drawn in a column as wide as the window's, with `events` sent at `time`:
+    /// each word it drew, in an open menu too.
+    fn words_at(
+        ctx: &egui::Context,
+        state: &mut HomeState,
+        theme: &Theme,
+        time: f64,
+        events: Vec<egui::Event>,
+    ) -> Vec<Drawn> {
+        fn walk(clip: Rect, shape: &egui::Shape, into: &mut Vec<Drawn>) {
+            match shape {
+                egui::Shape::Text(text) => {
+                    let at = text.pos + text.galley.rect.center().to_vec2();
+                    into.push(Drawn { clip, at, words: text.galley.text().to_owned() });
+                }
+                egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| walk(clip, shape, into)),
+                _ => {}
+            }
+        }
+        let raw = RawInput {
+            screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(PANEL_WIDTH, 900.0))),
+            time: Some(time),
+            events,
+            ..RawInput::default()
+        };
+        let output = ctx.run_ui(raw, |ui| {
+            egui::CentralPanel::default().frame(Frame::NONE).show(ui, |ui| inspector(ui, state, theme));
+        });
+        let mut drawn = Vec::new();
+        output.shapes.iter().for_each(|clipped| walk(clipped.clip_rect, &clipped.shape, &mut drawn));
+        output.drop_without_applying_deltas();
+        drawn
+    }
+
+    /// A click at `at`: the pointer moved there, pressed, let go, then a frame to settle.
+    fn click_at(ctx: &egui::Context, state: &mut HomeState, theme: &Theme, at: egui::Pos2, time: &mut f64) {
+        let press = |pressed| egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        for events in [vec![egui::Event::PointerMoved(at)], vec![press(true)], vec![press(false)], Vec::new()] {
+            *time += 0.1;
+            words_at(ctx, state, theme, *time, events);
+        }
+    }
+
+    /// Where a frame drew `words` first (the key over an open menu, when both have them).
+    fn place(drawn: &[Drawn], words: &str) -> egui::Pos2 {
+        drawn.iter().find(|have| have.words == words).map(|have| have.at).expect(words)
+    }
+
+    /// The font the box picked in `state` has, as the Text tab's Font menu names it.
+    fn font_of(state: &HomeState, theme: &Theme) -> String {
+        let draft = state.editing.as_ref().expect("the Edit view");
+        let object = draft.selected_object().expect("a box picked");
+        let ObjectKind::Text { style, .. } = &object.kind else { panic!("a text box") };
+        let base = theme.text_style(object.role.as_ref(), &TextStyle::default()).expect("the theme has its look");
+        style.over(&base).font_family
+    }
+
+    #[test]
+    fn the_font_menu_lists_the_fonts_chosen_last_first_and_a_choice_goes_to_the_top() {
+        let theme = Theme::builtin();
+        crate::i18n::with_language(crate::i18n::Language::English, || {
+            let mut state = editing_text(InspectorTab::Own, false, false);
+            state.fonts = Arc::new(["Arial", "Georgia", "SoftPresenter Sans", "Verdana"].map(str::to_owned).to_vec());
+            // Chosen last: Georgia, then a font that has since gone, then Arial.
+            state.recent_fonts = vec!["Georgia".to_owned(), "Gone".to_owned(), "Arial".to_owned()];
+            // The box is set in Arial, a name the menu's key has room to show whole.
+            let kind =
+                state.editing.as_mut().and_then(|draft| draft.selected_object_mut()).map(|object| &mut object.kind);
+            if let Some(ObjectKind::Text { style, .. }) = kind {
+                style.font_family = Some("Arial".to_owned());
+            }
+            assert_eq!(font_of(&state, &theme), "Arial");
+            let (ctx, mut time) = (crate::studio::tests::styled(), 0.0);
+            words_at(&ctx, &mut state, &theme, time, Vec::new());
+            time += 0.1;
+            let drawn = words_at(&ctx, &mut state, &theme, time, Vec::new());
+            // The menu's key opens the menu.
+            click_at(&ctx, &mut state, &theme, place(&drawn, "Arial"), &mut time);
+            // Open: in the menu, under its search field, the fonts chosen last at the top, the
+            // newest first and as the computer spells them; the one that has gone isn't shown;
+            // then every font, as before. (The menu is one clipped area of its own; what the
+            // inspector drew under it is in another.)
+            time += 0.1;
+            let drawn = words_at(&ctx, &mut state, &theme, time, Vec::new());
+            let search = drawn.iter().find(|have| have.words == "Search fonts").expect("the search field");
+            let in_menu = drawn.iter().find(|have| have.words == "Georgia").expect("Georgia in the menu").clip;
+            let mut listed: Vec<(f32, &str)> = drawn
+                .iter()
+                .filter(|have| have.clip == in_menu && have.at.y > search.at.y)
+                .map(|have| (have.at.y, have.words.as_str()))
+                .collect();
+            listed.sort_by(|a, b| a.0.total_cmp(&b.0));
+            let listed: Vec<&str> = listed.iter().map(|(_, have)| *have).collect();
+            assert_eq!(listed, ["Georgia", "Arial", "Arial", "Georgia", "SoftPresenter Sans", "Verdana"]);
+            // A choice in the whole list is the box's font, and goes to the top of the fonts
+            // chosen last; the font that has gone stays kept.
+            click_at(&ctx, &mut state, &theme, place(&drawn, "Verdana"), &mut time);
+            assert_eq!(font_of(&state, &theme), "Verdana", "the box's font now");
+            assert_eq!(state.recent_fonts, ["Verdana", "Georgia", "Gone", "Arial"]);
+            // With words typed in the search field, the fonts chosen last are left out and the
+            // whole list is narrowed, as before; opening the menu keeps what was kept.
+            state.inspector.font_search = "ver".to_owned();
+            time += 0.1;
+            let drawn = words_at(&ctx, &mut state, &theme, time, Vec::new());
+            click_at(&ctx, &mut state, &theme, place(&drawn, "Verdana"), &mut time);
+            time += 0.1;
+            let drawn = words_at(&ctx, &mut state, &theme, time, Vec::new());
+            let words: Vec<&str> = drawn.iter().map(|have| have.words.as_str()).collect();
+            assert!(!words.contains(&"Georgia") && !words.contains(&"Arial"), "{words:?}");
+            let verdana = words.iter().filter(|have| **have == "Verdana").count();
+            assert_eq!(verdana, 2, "the key and the one font found: {words:?}");
+            assert_eq!(state.recent_fonts, ["Verdana", "Georgia", "Gone", "Arial"], "opening it changes nothing");
         });
     }
 }

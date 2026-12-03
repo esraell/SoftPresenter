@@ -1833,6 +1833,13 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   accent colour on a dots key says something inside is not as it comes. Behind is the colour of
   the box itself (the same one value a box of any kind has), and the ramp at its end opens that
   colour's gradient (Kind, Angle, To), upward.
+- **The Font menu remembers what you chose.** The Font menu of the Text tab (the same one in every
+  editor: a song's slides, a theme, a stage layout) lists the fonts chosen last at its top, the
+  newest first, at most eight, above a line and then every font installed on this computer, as
+  before. Choosing a font again moves it to the top. The list is kept with the settings
+  (`recent_fonts`, `recent_fonts.rs`), so it is there at the next start; a font uninstalled since
+  is left out until it is back. With words typed in the menu's search field the recent fonts are
+  not shown, and the whole list is narrowed as before.
 - **The inspector follows what is picked.** Its first tab is the object's own, named for what
   it is (Text, Shape, Picture, Web Page, NDI Source, AirPlay, Screen); then Box, the same
   seven rows for every kind: Place, Align (six keys that line it up with the slide, and with

@@ -975,6 +975,11 @@ pub struct Prefs {
     /// default), or a percentage: `80`, `90`, `100`, `125`, `150` or `175`.
     #[serde(default)]
     pub interface_size: String,
+    /// The fonts chosen last in the Font menu, the newest first, at most eight
+    /// (`recent_fonts`), which the menu lists at its top. A file from before there were any
+    /// has none. One since uninstalled stays in the list, though the menu leaves it out.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub recent_fonts: Vec<String>,
 }
 
 /// When a song's copyright line is shown.
@@ -1047,6 +1052,7 @@ impl Default for Prefs {
             language: String::new(),
             import_as: std::collections::BTreeMap::new(),
             interface_size: String::new(),
+            recent_fonts: Vec::new(),
         }
     }
 }
@@ -1806,6 +1812,22 @@ mod tests {
         // A file from an older version, with fewer choices in it, still reads.
         let old: Prefs = serde_json::from_str("{\"columns\": 3}").unwrap();
         assert_eq!((old.columns, old.dissolve, old.dissolve_time), (3, true, 0.4));
+    }
+
+    #[test]
+    fn a_settings_file_from_before_recent_fonts_still_loads() {
+        // A file from before the Font menu kept the fonts chosen last: no such list in it.
+        let old: Prefs = serde_json::from_str(r#"{"columns": 3, "dissolve": false, "language": "de"}"#).unwrap();
+        assert!(old.recent_fonts.is_empty());
+        assert_eq!((old.columns, old.dissolve, old.language.as_str()), (3, false, "de"));
+        // One with the list reads it back as it was, the newest first, and writes the same.
+        let prefs: Prefs = serde_json::from_str(r#"{"recent_fonts": ["Georgia", "Arial"]}"#).unwrap();
+        assert_eq!(prefs.recent_fonts, ["Georgia", "Arial"]);
+        let again: Prefs = serde_json::from_str(&serde_json::to_string(&prefs).unwrap()).unwrap();
+        assert_eq!(again, prefs);
+        // With none, nothing is written for them.
+        let text = serde_json::to_string(&Prefs::default()).unwrap();
+        assert!(!text.contains("recent_fonts"), "{text}");
     }
 
     #[test]

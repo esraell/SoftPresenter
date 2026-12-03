@@ -204,7 +204,7 @@ show from here. Only the keys that clear reach the screens (`home_key_command` i
   inspector's Web Page tab), NDI Source (a box over the whole slide showing a live NDI source, chosen in the inspector's NDI Source tab: Source menu, Look again, a line saying what is so, Fits, Quality, Sound; `ndi_in.rs`, `inspector::ndi_source`; the picture is received on a thread of its own and put where every drawing thread finds it, `sp_render::show_ndi`, and the screens only look for news in `Output::take_video_picture`); pictures and videos can be dropped on it from the Finder. Double-click a
   text box to type in it. The letter keys add objects (T for a text box, one key per shape).
 - **Inspector** (the whole right column; `inspector.rs`): its tabs follow what is picked. The
-  object's own tab is first, named for what it is: Text (font, weight, size, B I U S, colour and
+  object's own tab is first, named for what it is: Text (font, whose menu lists the fonts chosen last at its top, kept with the settings (`recent_fonts.rs`), weight, size, B I U S, colour and
   alignment, effects, spacing, fitting, capitals, the colour behind the box, and Shows: its own
   words or linked text such as a clock or a timer; it fits one screen, and what is set once
   opens from a key on its row as a small panel over the rows (`Panel`, `panel_over`, kept as

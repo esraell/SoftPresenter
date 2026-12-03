@@ -76,6 +76,7 @@ mod pptx;
 mod private_folder;
 mod props;
 mod quick_help;
+mod recent_fonts;
 mod remote;
 mod removed;
 mod renamed;
