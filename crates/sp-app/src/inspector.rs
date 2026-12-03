@@ -223,16 +223,17 @@ fn rule(ui: &mut egui::Ui) {
 fn percent_slider(ui: &mut egui::Ui, percent: &mut f32, hint: &str) -> bool {
     let slider = egui::Slider::new(percent, 0.0..=100.0).step_by(1.0).show_value(false);
     let moved = ui.add(slider).hint(hint).changed();
-    let typed = ui
-        .add(
-            egui::DragValue::new(percent)
-                .range(0.0..=100.0)
-                .speed(1.0)
-                .custom_formatter(|n, _| percent_text(n))
-                .custom_parser(typed_percent),
-        )
-        .hint(hint)
-        .changed();
+    let typed = drag_field(
+        ui,
+        PERCENT_BOX,
+        egui::DragValue::new(percent)
+            .range(0.0..=100.0)
+            .speed(1.0)
+            .custom_formatter(|n, _| percent_text(n))
+            .custom_parser(typed_percent),
+    )
+    .hint(hint)
+    .changed();
     *percent = percent.round();
     moved || typed
 }
@@ -324,13 +325,26 @@ fn align_mark(painter: &egui::Painter, cell: Rect, which: usize, ink: Color32) {
     }
 }
 
-/// A place `width` wide and a key tall in a row, for a menu: one whose words are cut short may
-/// draw a hair wider than it is asked to be. It is drawn in a layout of its own inside the
-/// place, which the row has already counted, so what follows it in the row stays where it should.
-fn fixed<R>(ui: &mut egui::Ui, width: f32, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+/// Egui also uses the layout to align text inside a value's box.
+fn value_layout(vertical: Align) -> Layout {
+    Layout::left_to_right(vertical).with_main_align(Align::Min)
+}
+
+/// A fixed cell keeps an elided value inside the room reserved for it.
+fn value_cell(ui: &mut egui::Ui, width: f32) -> egui::Ui {
     let (place, _) = ui.allocate_exact_size(vec2(width, KEY), Sense::hover());
-    let mut inside = ui.new_child(egui::UiBuilder::new().max_rect(place).layout(Layout::left_to_right(Align::Center)));
-    add(&mut inside)
+    let mut inside = ui.new_child(egui::UiBuilder::new().max_rect(place).layout(value_layout(Align::Center)));
+    inside.spacing_mut().button_padding.x = VALUE_INSET;
+    inside
+}
+
+pub(crate) fn dropdown(
+    ui: &mut egui::Ui,
+    width: f32,
+    combo: egui::ComboBox<'_>,
+    menu: impl FnOnce(&mut egui::Ui),
+) -> egui::Response {
+    combo.width(width).truncate().show_ui(&mut value_cell(ui, width), menu).response
 }
 
 /// A tick box with a bold title, as each group of options starts with.
@@ -347,19 +361,12 @@ fn choice<T: PartialEq + Copy>(
     options: &[(T, &str)],
 ) {
     let shown = options.iter().find(|(v, _)| v == value).map_or("", |(_, name)| name);
-    fixed(ui, width, |ui| {
-        egui::ComboBox::from_id_salt(salt)
-            .selected_text(shown)
-            .width(width)
-            .wrap_mode(egui::TextWrapMode::Truncate)
-            .show_ui(ui, |ui| {
-                for (option, name) in options {
-                    ui.selectable_value(value, *option, *name);
-                }
-            })
-            .response
-            .hint(hint);
-    });
+    dropdown(ui, width, egui::ComboBox::from_id_salt(salt).selected_text(shown), |ui| {
+        for (option, name) in options {
+            ui.selectable_value(value, *option, *name);
+        }
+    })
+    .hint(hint);
 }
 
 /// The colours in the grid at the top of every colour pop-up: greys,
@@ -409,6 +416,7 @@ const SWATCHES: [[u8; 3]; 40] = [
 
 /// How tall a key, a field and a menu are in an object's tabs.
 const KEY: f32 = 30.0;
+const VALUE_INSET: f32 = 8.0;
 /// How wide a key with one letter or picture is, where its row has the room.
 const KEY_WIDE: f32 = 34.0;
 /// The room between the controls of one row.
@@ -474,11 +482,12 @@ fn row(ui: &mut egui::Ui, column: f32, caption: &str, add: impl FnOnce(&mut egui
     row_tall(ui, column, caption, KEY, add)
 }
 
-/// A [`row`] `tall` points tall, its controls standing on its foot. Returns where it is, across
-/// the whole column, for a panel to open against.
+/// A [`row`] `tall` points tall. In rows with names above number fields, the other controls
+/// line up with those fields at the foot. Returns the whole row for a panel to open against.
 fn row_tall(ui: &mut egui::Ui, column: f32, caption: &str, tall: f32, add: impl FnOnce(&mut egui::Ui)) -> Rect {
     let width = ui.available_width();
-    let drawn = ui.allocate_ui_with_layout(vec2(width, tall), Layout::left_to_right(Align::Max), |ui| {
+    let vertical = if tall > KEY { Align::Max } else { Align::Center };
+    let drawn = ui.allocate_ui_with_layout(vec2(width, tall), value_layout(vertical), |ui| {
         ui.spacing_mut().item_spacing.x = BETWEEN;
         let (cell, over) = ui.allocate_exact_size(vec2(column, tall), Sense::hover());
         // A caption longer than the widest column is cut short with "…", never drawn under the
@@ -579,7 +588,19 @@ fn number(
     (width, hint): (f32, &str),
     make: impl FnOnce(egui::DragValue) -> egui::DragValue,
 ) -> egui::Response {
-    ui.add_sized([width, KEY], make(egui::DragValue::new(value).speed(1.0).max_decimals(0))).hint(hint)
+    drag_field(ui, width, make(egui::DragValue::new(value).speed(1.0).max_decimals(0))).hint(hint)
+}
+
+/// A number uses this alignment both while dragging and while typing.
+pub(crate) fn drag_field(ui: &mut egui::Ui, width: f32, drag: egui::DragValue<'_>) -> egui::Response {
+    let size = vec2(width, KEY);
+    ui.allocate_ui_with_layout(size, value_layout(Align::Center), |ui| ui.add(drag.min_size(size))).inner
+}
+
+/// A single-line field shares the inset and height of the other values.
+pub(crate) fn text_field(ui: &mut egui::Ui, width: f32, edit: egui::TextEdit<'_>) -> egui::Response {
+    let padding = egui::Margin::symmetric(VALUE_INSET as i8, ui.spacing().button_padding.y as i8);
+    ui.add(edit.align(Align2::LEFT_CENTER).margin(padding).min_size(vec2(0.0, KEY)).desired_width(width))
 }
 
 /// A number `width` wide with its name over it in small capitals: the usual words where they
@@ -1098,7 +1119,6 @@ fn shadow_panel(ui: &mut egui::Ui, salt: &str, can: bool, look: &mut sp_model::S
     row(ui, column, captions[1], |ui| {
         ui.add_enabled_ui(can, |ui| {
             ui.spacing_mut().slider_width = room - BETWEEN - PERCENT_BOX;
-            ui.spacing_mut().interact_size.x = PERCENT_BOX;
             let shown = (look.opacity * 100.0).round();
             let mut percent = shown;
             let hint =
@@ -1328,7 +1348,7 @@ fn theme_slide_panel(ui: &mut egui::Ui, state: &mut HomeState, media: &[MediaIte
         // As the window calls it (the built-in theme in the language set); typed back as shown,
         // the built-in theme keeps the app's name for it, so no translation is saved.
         let mut shown = crate::theme_store::shown_theme_name(&edit.theme).into_owned();
-        if ui.add(egui::TextEdit::singleline(&mut shown).desired_width(f32::INFINITY)).changed() {
+        if text_field(ui, f32::INFINITY, egui::TextEdit::singleline(&mut shown)).changed() {
             edit.theme.name = crate::theme_store::typed_theme_name(edit.theme.id, &shown);
         }
     });
@@ -1505,6 +1525,7 @@ fn nothing_selected(ui: &mut egui::Ui) {
 fn tab_style(ui: &mut egui::Ui) {
     ui.spacing_mut().item_spacing = vec2(BETWEEN, ROWS_APART);
     ui.spacing_mut().interact_size.y = KEY;
+    ui.spacing_mut().button_padding.x = VALUE_INSET;
     ui.style_mut().drag_value_text_style = egui::TextStyle::Monospace;
     let visuals = ui.visuals_mut();
     visuals.extreme_bg_color = WELL;
@@ -1599,25 +1620,20 @@ fn slide_panel(ui: &mut egui::Ui, state: &mut HomeState) {
     row(ui, column, captions[0], |ui| {
         let none = t("slides.menu.label.none", "None");
         let shown = label.as_deref().map_or(none, crate::home::slide_label_words).to_owned();
-        egui::ComboBox::from_id_salt("slide label")
-            .selected_text(shown)
-            .width(room)
-            .wrap_mode(egui::TextWrapMode::Truncate)
-            .show_ui(ui, |ui| {
-                if ui.add(egui::Button::selectable(label.is_none(), none)).clicked() {
-                    label = None;
+        dropdown(ui, room, egui::ComboBox::from_id_salt("slide label").selected_text(shown), |ui| {
+            if ui.add(egui::Button::selectable(label.is_none(), none)).clicked() {
+                label = None;
+            }
+            // In the language set, and ticked whatever language the slide's label was given in.
+            for offered in crate::home::SLIDE_LABELS {
+                let name = crate::i18n::tg(offered.0, offered.1);
+                let ticked = crate::i18n::every_wording(offered).any(|said| label.as_deref() == Some(said));
+                if ui.add(egui::Button::selectable(ticked, name)).clicked() {
+                    label = Some(name.to_owned());
                 }
-                // In the language set, and ticked whatever language the slide's label was given in.
-                for offered in crate::home::SLIDE_LABELS {
-                    let name = crate::i18n::tg(offered.0, offered.1);
-                    let ticked = crate::i18n::every_wording(offered).any(|said| label.as_deref() == Some(said));
-                    if ui.add(egui::Button::selectable(ticked, name)).clicked() {
-                        label = Some(name.to_owned());
-                    }
-                }
-            })
-            .response
-            .hint(t("quickhelp.edit.slide_label", "A label for the slide, such as Blank Slide or Instrumental."));
+            }
+        })
+        .hint(t("quickhelp.edit.slide_label", "A label for the slide, such as Blank Slide or Instrumental."));
     });
     // Which of the theme's templates the slide is drawn with. Usual lets the theme pick the one
     // that suits what is on the slide.
@@ -1629,23 +1645,18 @@ fn slide_panel(ui: &mut egui::Ui, state: &mut HomeState) {
                 .iter()
                 .find(|(id, _)| Some(*id) == current)
                 .map_or(usual.to_owned(), |(id, name)| crate::theme_store::template_name(*id, name).into_owned());
-            egui::ComboBox::from_id_salt("slide template")
-                .selected_text(shown)
-                .width(room)
-                .wrap_mode(egui::TextWrapMode::Truncate)
-                .show_ui(ui, |ui| {
-                    if ui.add(egui::Button::selectable(current.is_none(), usual)).clicked() {
-                        template = None;
+            dropdown(ui, room, egui::ComboBox::from_id_salt("slide template").selected_text(shown), |ui| {
+                if ui.add(egui::Button::selectable(current.is_none(), usual)).clicked() {
+                    template = None;
+                }
+                for (id, name) in &templates {
+                    let shown = crate::theme_store::template_name(*id, name);
+                    if ui.add(egui::Button::selectable(current == Some(*id), shown.as_ref())).clicked() {
+                        template = Some(*id);
                     }
-                    for (id, name) in &templates {
-                        let shown = crate::theme_store::template_name(*id, name);
-                        if ui.add(egui::Button::selectable(current == Some(*id), shown.as_ref())).clicked() {
-                            template = Some(*id);
-                        }
-                    }
-                })
-                .response
-                .hint(t("quickhelp.edit.slide_template", "Which of the theme\u{2019}s layouts this slide uses."));
+                }
+            })
+            .hint(t("quickhelp.edit.slide_template", "Which of the theme\u{2019}s layouts this slide uses."));
         });
     }
     // Going on to the next slide by itself, after a time.
@@ -1654,21 +1665,17 @@ fn slide_panel(ui: &mut egui::Ui, state: &mut HomeState) {
             |seconds: f32| tf("slides.menu.go_next.after", "After {n} Seconds", &[("n", &format!("{seconds:.0}"))]);
         let none = t("slides.menu.go_next.none", "None");
         let shown = advance.map_or(none.to_owned(), after);
-        egui::ComboBox::from_id_salt("slide go to next")
-            .selected_text(shown)
-            .width(room)
-            .show_ui(ui, |ui| {
-                if ui.add(egui::Button::selectable(advance.is_none(), none)).clicked() {
-                    advance = None;
+        dropdown(ui, room, egui::ComboBox::from_id_salt("slide go to next").selected_text(shown), |ui| {
+            if ui.add(egui::Button::selectable(advance.is_none(), none)).clicked() {
+                advance = None;
+            }
+            for seconds in [3.0, 5.0, 8.0, 10.0, 15.0, 20.0, 30.0, 45.0, 60.0] {
+                if ui.add(egui::Button::selectable(advance == Some(seconds), after(seconds))).clicked() {
+                    advance = Some(seconds);
                 }
-                for seconds in [3.0, 5.0, 8.0, 10.0, 15.0, 20.0, 30.0, 45.0, 60.0] {
-                    if ui.add(egui::Button::selectable(advance == Some(seconds), after(seconds))).clicked() {
-                        advance = Some(seconds);
-                    }
-                }
-            })
-            .response
-            .hint(t("quickhelp.edit.slide_advance", "Go on to the next slide by itself after a time."));
+            }
+        })
+        .hint(t("quickhelp.edit.slide_advance", "Go on to the next slide by itself after a time."));
     });
     if (label.clone(), template, advance) != before {
         draft.record();
@@ -1706,16 +1713,9 @@ fn picture_tab_name(file: &str) -> &'static str {
 }
 
 fn file_button(ui: &mut egui::Ui, name: &str, width: f32) -> egui::Response {
-    let (rect, response) = ui.allocate_exact_size(vec2(width.max(0.0), KEY), Sense::click());
-    let painter = ui.painter();
-    crate::studio::paint_flat(painter, rect, 9.0, crate::studio::Flat::Plain, response.hovered());
-    let pad = 8.0;
-    let words = crate::studio::spaced_within(ui, name, word_key_font(), INK, 0.0, rect.width() - 2.0 * pad);
+    let words = crate::studio::spaced_within(ui, name, word_key_font(), INK, 0.0, width - 2.0 * VALUE_INSET);
     let cut = words.elided;
-    let at = pos2(rect.min.x + pad, rect.center().y - words.size().y / 2.0);
-    painter.with_clip_rect(rect).galley(at, words, INK);
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), name));
-    response.full_name_and_hint(
+    value_cell(ui, width).add(egui::Button::new(words).min_size(vec2(width, KEY))).full_name_and_hint(
         t("inspector.row.file.hint", "Choose a different file for this picture or video."),
         cut.then_some(name),
     )
@@ -1788,11 +1788,8 @@ fn web_address(
     let mut typed = ui.data_mut(|data| data.get_temp::<String>(id)).unwrap_or_else(|| url.clone());
     let mut field = None;
     row(ui, column, caption, |ui| {
-        let edit = egui::TextEdit::singleline(&mut typed)
-            .id(id.with("field"))
-            .hint_text("https://…")
-            .align(Align2::LEFT_CENTER);
-        field = Some(ui.add_sized([control_room(column), KEY], edit));
+        let edit = egui::TextEdit::singleline(&mut typed).id(id.with("field")).hint_text("https://…");
+        field = Some(text_field(ui, control_room(column), edit));
     });
     let Some(field) = field else { return column };
     let has_keys = |ui: &egui::Ui| ui.memory(|memory| memory.has_focus(field.id));
@@ -1884,11 +1881,11 @@ fn ndi_source(
         let (key, english) = tk("inspector.ndi.look_again", "Look again");
         let again = crate::studio::within(ui, key, english, word_key_font(), 0.0, 74.0, false);
         let again_wide = crate::studio::flat_button_width(ui, &[&again], &word_key_font(), 13.0);
-        let chooser = egui::ComboBox::from_id_salt(("ndi source", object))
-            .selected_text(shown)
-            .width(room - again_wide - BETWEEN)
-            .wrap_mode(egui::TextWrapMode::Truncate)
-            .show_ui(ui, |ui| {
+        let chooser = dropdown(
+            ui,
+            room - again_wide - BETWEEN,
+            egui::ComboBox::from_id_salt(("ndi source", object)).selected_text(shown),
+            |ui| {
                 // The one chosen stays in the list while it is away.
                 if !source.is_empty() && !view.sources.contains(source) {
                     let name = crate::ndi_in::menu_name(source);
@@ -1901,10 +1898,11 @@ fn ndi_source(
                     let none = t("inspector.ndi.none_found", "None found yet");
                     ui.label(egui::RichText::new(none).size(11.5).color(crate::studio::TEXT_DIM));
                 }
-            });
-        chooser.response.clone().hint(t("quickhelp.inspector.ndi_source", "The NDI source this box shows."));
+            },
+        );
+        chooser.clone().hint(t("quickhelp.inspector.ndi_source", "The NDI source this box shows."));
         if ui.data_mut(|data| data.remove_temp::<bool>(egui::Id::unique("ndi source focus"))).is_some() {
-            chooser.response.request_focus();
+            chooser.request_focus();
         }
         let hint = t("inspector.ndi.look_again.hint", "Look for NDI sources on the network again");
         if word_key(ui, &again, false, true).hint(hint).clicked() {
@@ -2361,7 +2359,6 @@ fn box_tab(ui: &mut egui::Ui, state: &mut HomeState, theme: &Theme) {
     row(ui, column, opacity, |ui| {
         // How solid the object is: the slider, and beside it the percentage, which can be typed.
         ui.spacing_mut().slider_width = room - BETWEEN - PERCENT_BOX;
-        ui.spacing_mut().interact_size.x = PERCENT_BOX;
         // It shows a whole percentage, and an opacity in between is kept until it is changed.
         let shown = (object.opacity * 100.0).round();
         let mut percent = shown;
@@ -2760,42 +2757,36 @@ fn text_tab(ui: &mut egui::Ui, state: &mut HomeState, theme: &Theme) {
             let under_or_over = (window.max.y - at.max.y).max(at.min.y - window.min.y);
             let height = shows_menu_height(shows_menu_lines(timers.len()), row_height, under_or_over - SHOWS_FRAME);
             let taller = crate::home::settings::keys_card::TallerLists::raise(ui.ctx(), height + 60.0);
-            egui::ComboBox::from_id_salt("linked text")
-                .selected_text(shown)
-                .width(room)
-                .height(height)
-                .wrap_mode(egui::TextWrapMode::Truncate)
-                .show_ui(ui, |ui| {
-                    if ui.add(egui::Button::selectable(link.is_none(), own)).clicked() {
-                        link = None;
+            dropdown(ui, room, egui::ComboBox::from_id_salt("linked text").selected_text(shown).height(height), |ui| {
+                if ui.add(egui::Button::selectable(link.is_none(), own)).clicked() {
+                    link = None;
+                }
+                for option in sp_model::TextLink::SIMPLE {
+                    if ui.add(egui::Button::selectable(link == Some(option), link_name(option))).clicked() {
+                        link = Some(option);
                     }
-                    for option in sp_model::TextLink::SIMPLE {
-                        if ui.add(egui::Button::selectable(link == Some(option), link_name(option))).clicked() {
-                            link = Some(option);
-                        }
+                }
+                // The timers apart, under their heading, where there are any.
+                if !timers.is_empty() {
+                    ui.separator();
+                    crate::live_tabs::menu_heading(ui, t("right.tab.timers", "Timers"));
+                }
+                let format = match link {
+                    Some(sp_model::TextLink::Timer { format, .. }) => format,
+                    _ => TimerFormat::Automatic,
+                };
+                for (id, name) in &timers {
+                    let option = sp_model::TextLink::Timer { id: *id, format };
+                    let words = timer_link_name(name);
+                    if ui.add(egui::Button::selectable(link == Some(option), words)).clicked() {
+                        link = Some(option);
                     }
-                    // The timers apart, under their heading, where there are any.
-                    if !timers.is_empty() {
-                        ui.separator();
-                        crate::live_tabs::menu_heading(ui, t("right.tab.timers", "Timers"));
-                    }
-                    let format = match link {
-                        Some(sp_model::TextLink::Timer { format, .. }) => format,
-                        _ => TimerFormat::Automatic,
-                    };
-                    for (id, name) in &timers {
-                        let option = sp_model::TextLink::Timer { id: *id, format };
-                        let words = timer_link_name(name);
-                        if ui.add(egui::Button::selectable(link == Some(option), words)).clicked() {
-                            link = Some(option);
-                        }
-                    }
-                })
-                .response
-                .hint(t(
-                    "inspector.text.linked.hint",
-                    "Show something that changes, such as the time or a timer, instead of these words",
-                ));
+                }
+            })
+            .hint(t(
+                "inspector.text.linked.hint",
+                "Show something that changes, such as the time or a timer, instead of these words",
+            ));
             drop(taller);
         });
         if link != object.link {
@@ -2847,27 +2838,18 @@ fn text_tab(ui: &mut egui::Ui, state: &mut HomeState, theme: &Theme) {
         let mut holds = object.role.clone();
         row(ui, column, t("inspector.row.holds", "Holds"), |ui| {
             let shown = holds.as_ref().map_or_else(|| object.name.clone(), crate::editor::role_label);
-            egui::ComboBox::from_id_salt("holds")
-                .selected_text(shown)
-                .width(control_room(column))
-                .wrap_mode(egui::TextWrapMode::Truncate)
-                .show_ui(ui, |ui| {
-                    for role in crate::editor::word_roles() {
-                        let on = holds.as_ref() == Some(&role);
-                        let taken = !on && taken_roles.contains(&role);
-                        let key =
-                            ui.add_enabled(!taken, egui::Button::selectable(on, crate::editor::role_label(&role)));
-                        let why = t("editor.add.box.taken", "This template has one already");
-                        if key.reason(why).clicked() {
-                            holds = Some(role);
-                        }
+            dropdown(ui, control_room(column), egui::ComboBox::from_id_salt("holds").selected_text(shown), |ui| {
+                for role in crate::editor::word_roles() {
+                    let on = holds.as_ref() == Some(&role);
+                    let taken = !on && taken_roles.contains(&role);
+                    let key = ui.add_enabled(!taken, egui::Button::selectable(on, crate::editor::role_label(&role)));
+                    let why = t("editor.add.box.taken", "This template has one already");
+                    if key.reason(why).clicked() {
+                        holds = Some(role);
                     }
-                })
-                .response
-                .hint(t(
-                    "quickhelp.inspector.holds",
-                    "Which of a slide\u{2019}s words this box of the template holds.",
-                ));
+                }
+            })
+            .hint(t("quickhelp.inspector.holds", "Which of a slide\u{2019}s words this box of the template holds."));
         });
         if holds != object.role {
             // A box still named after what it held is named after what it holds now.
@@ -2973,12 +2955,8 @@ fn font_menu(
         egui::RichText::new(family)
     };
     let mut picked = None;
-    let menu = egui::ComboBox::from_id_salt("font family")
-        .selected_text(shown)
-        .width(width)
-        .height(360.0)
-        .wrap_mode(egui::TextWrapMode::Truncate)
-        .show_ui(ui, |ui| {
+    let menu =
+        dropdown(ui, width, egui::ComboBox::from_id_salt("font family").selected_text(shown).height(360.0), |ui| {
             // Type to narrow the list: the field has the keyboard as soon as the menu opens,
             // and Return takes the first font left.
             let field = ui.add(
@@ -3029,8 +3007,7 @@ fn font_menu(
                     ui.close();
                 }
             }
-        })
-        .response;
+        });
     (menu, picked)
 }
 
@@ -3051,18 +3028,14 @@ fn text_look(
     let room = control_room(column);
     let FontLists { installed, recent } = fonts;
     row(ui, column, t("inspector.row.font", "Font"), |ui| {
-        // The menu in a place of its own: its words cut short can make it a hair wider than it
-        // is asked to be, and Weight beside it stays where it is.
-        let (font_menu, picked) = fixed(ui, room - WEIGHT - BETWEEN, |ui| {
-            font_menu(
-                ui,
-                (wanted.font_family.as_str(), mix.font_family),
-                room - WEIGHT - BETWEEN,
-                installed,
-                recent,
-                &mut inspector.font_search,
-            )
-        });
+        let (font_menu, picked) = font_menu(
+            ui,
+            (wanted.font_family.as_str(), mix.font_family),
+            room - WEIGHT - BETWEEN,
+            installed,
+            recent,
+            &mut inspector.font_search,
+        );
         // A font chosen goes to the top of the fonts chosen last.
         if let Some(font) = picked {
             recent_fonts::chosen(recent, &font);
@@ -3078,17 +3051,17 @@ fn text_look(
             egui::Popup::open_id(ui.ctx(), key.with("popup"));
         }
         // Weight, beside the font it belongs to.
-        egui::ComboBox::from_id_salt("font weight")
-            .selected_text(weight_name(wanted.weight))
-            .width(WEIGHT)
-            .wrap_mode(egui::TextWrapMode::Truncate)
-            .show_ui(ui, |ui| {
+        dropdown(
+            ui,
+            WEIGHT,
+            egui::ComboBox::from_id_salt("font weight").selected_text(weight_name(wanted.weight)),
+            |ui| {
                 for (weight, (key, english)) in WEIGHTS {
                     ui.selectable_value(&mut wanted.weight, weight, t(key, english));
                 }
-            })
-            .response
-            .hint(t("inspector.row.weight", "Weight"));
+            },
+        )
+        .hint(t("inspector.row.weight", "Weight"));
     });
     row(ui, column, t("inspector.row.size", "Size"), |ui| {
         // Room for "Mixed" whatever the sizes are, so the field keeps one width.
@@ -3506,8 +3479,7 @@ fn behind_row(
     });
 }
 
-/// A number's unit, in faint words after its box and centred on it: the row's controls stand on
-/// its foot, where a plain label would sit low against the box.
+/// A number's unit, in faint words after its box and centred on it.
 fn unit_beside(ui: &mut egui::Ui, unit: &str) {
     let font = FontId::proportional(12.0);
     let words = ui.painter().layout_no_wrap(unit.to_owned(), font, crate::studio::TEXT_FAINT);
@@ -5131,6 +5103,181 @@ mod tests {
                         widest <= edge + 0.1,
                         "{language:?} {tab:?} spans {spans} selected {select}: ends at {widest}, the edge is {edge}"
                     );
+                }
+            });
+        }
+    }
+
+    /// Pair each painted value box with the text painted into it, using the galley's layout
+    /// bounds so a letter's ascenders and descenders do not affect the measurement.
+    fn assert_value_layout(ctx: &egui::Context, width: f32, state: &mut HomeState, theme: &Theme, case: &str) -> usize {
+        fn flatten<'a>(shape: &'a egui::Shape, into: &mut Vec<&'a egui::Shape>) {
+            if let egui::Shape::Vec(shapes) = shape {
+                for shape in shapes {
+                    flatten(shape, into);
+                }
+            } else {
+                into.push(shape);
+            }
+        }
+
+        let frame = || RawInput {
+            screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(width, 1200.0))),
+            ..RawInput::default()
+        };
+        let mut controls = Vec::new();
+        let mut draw = |ui: &mut egui::Ui| {
+            crate::studio::edit_column(ui, state, |ui, state| {
+                inspector(ui, state, theme, &[]);
+            });
+            controls.clear();
+            ui.ctx().viewport(|viewport| {
+                for (_, widgets) in viewport.this_pass.widgets.layers() {
+                    controls.extend(widgets.iter().filter(|w| w.sense.senses_click()).map(|w| w.rect));
+                }
+            });
+        };
+        // A floating panel sizes itself before it paints.
+        ctx.run_ui(frame(), &mut draw).drop_without_applying_deltas();
+        let output = ctx.run_ui(frame(), draw);
+        // Name fields outside the object tabs use FIELD. The tab track shares WELL, so match
+        // the painted frame to an individual control's rectangle as well as checking the fill.
+        let value_box = |shape: &egui::Shape| match shape {
+            egui::Shape::Rect(shape)
+                if [WELL, CONTROL, FIELD].contains(&shape.fill)
+                    && shape.rect.height() >= KEY - 0.5
+                    && controls.contains(&shape.rect) =>
+            {
+                Some(shape.rect)
+            }
+            _ => None,
+        };
+        let mut shapes = Vec::new();
+        for clipped in &output.shapes {
+            flatten(&clipped.shape, &mut shapes);
+        }
+        let mut count = 0;
+        for (index, shape) in shapes.iter().enumerate() {
+            let Some(well) = value_box(shape) else { continue };
+            let values = shapes[index + 1..].iter().take_while(|shape| value_box(shape).is_none());
+            let mut left = f32::INFINITY;
+            for shape in values {
+                let egui::Shape::Text(text) = shape else { continue };
+                let bounds = text.galley.rect.translate(text.pos.to_vec2());
+                if well.contains(bounds.center()) {
+                    let offset = bounds.center().y - well.center().y;
+                    assert!(offset.abs() <= 0.5, "{case}: {:?} is {offset} points off centre", text.galley.text());
+                    left = left.min(bounds.left());
+                }
+            }
+            let inset = left - well.left();
+            assert!((inset - VALUE_INSET).abs() <= 0.5, "{case}: inset {inset} in {well:?}");
+            count += 1;
+        }
+        output.drop_without_applying_deltas();
+        count
+    }
+
+    #[test]
+    fn every_inspector_value_is_centred_and_inset_equally_in_every_language() {
+        let theme = Theme::builtin();
+        for language in LANGUAGES {
+            crate::i18n::with_language(language, || {
+                let ctx = crate::studio::tests::styled();
+                ctx.all_styles_mut(|style| {
+                    // Keep the fills recognisable in the draw list when a value is greyed or its
+                    // panel has just opened. The geometry is identical.
+                    style.visuals.disabled_alpha = 1.0;
+                    style.animation_time = 0.0;
+                });
+                for width in [1100.0, 1800.0] {
+                    let check = |case: &str, mut state: HomeState, minimum: usize| {
+                        let case = format!("{language:?}, {width} points, {case}");
+                        let count = assert_value_layout(&ctx, width, &mut state, &theme, &case);
+                        assert!(count >= minimum, "{case}: found {count} value boxes, expected at least {minimum}");
+                    };
+                    let text = || editing_text(InspectorTab::Own, false, false);
+                    let boxed = || editing_text(InspectorTab::Box, false, false);
+                    check("Text", text(), 8);
+                    check("Selected words", editing_text(InspectorTab::Own, true, true), 8);
+                    check("Box", boxed(), 6);
+                    check("Animation", with_builds(false), 2);
+                    for (panel, extra) in [
+                        (Panel::TextGradient, 2),
+                        (Panel::TextOutline, 1),
+                        (Panel::TextShadow, 4),
+                        (Panel::Spacing, 6),
+                        (Panel::Lines, 4),
+                        (Panel::BehindGradient, 2),
+                    ] {
+                        check(&format!("{panel:?}"), with_panel(text(), panel), 8 + extra);
+                    }
+                    for (panel, extra) in [(Panel::BoxOutline, 1), (Panel::BoxShadow, 4)] {
+                        check(&format!("{panel:?}"), with_panel(boxed(), panel), 6 + extra);
+                    }
+                    check("Build in", with_panel(with_builds(true), Panel::BuildIn), 6);
+                    check("Build out", with_panel(with_builds(true), Panel::BuildOut), 4);
+
+                    let mut linked = text();
+                    let timer = crate::timers::Timer::new("Countdown".to_owned());
+                    linked.editing.as_mut().unwrap().selected_object_mut().unwrap().link =
+                        Some(sp_model::TextLink::Timer { id: timer.id, format: TimerFormat::HoursMinutesSeconds });
+                    linked.timers.push(timer);
+                    check("Linked timer", linked, 9);
+
+                    check("Shape", editing_shape(InspectorTab::Own, false), 4);
+                    check("Picture", editing_picture("picture.png", None), 2);
+                    check("Video", editing_picture("clip.mp4", None), 2);
+                    let fit = sp_model::ImageFit::Fit;
+                    for (case, kind, minimum) in [
+                        ("Web Page", ObjectKind::Web { url: "https://example.org".to_owned() }, 1),
+                        (
+                            "NDI Source",
+                            ObjectKind::Ndi {
+                                source: String::new(),
+                                scaling: fit,
+                                quality: sp_model::NdiQuality::Full,
+                                sound: false,
+                            },
+                            4,
+                        ),
+                        ("AirPlay", ObjectKind::Mirror { scaling: fit }, 1),
+                        ("Screen", ObjectKind::Screen { screen: None, corner: 0.0, label: "Main".to_owned() }, 3),
+                    ] {
+                        let mut state = editing_shape(InspectorTab::Own, false);
+                        state.editing.as_mut().unwrap().selected_object_mut().unwrap().kind = kind;
+                        state.ndi_available = true;
+                        check(case, state, minimum);
+                    }
+
+                    let mut slide = text();
+                    slide.editing.as_mut().unwrap().select_only(None);
+                    slide.song_templates.push((sp_model::Uuid::new_v4(), "Two languages".to_owned()));
+                    check("Slide", slide, 3);
+
+                    let mut template = text();
+                    template.theme_edit = Some(crate::home::ThemeEdit::of(0, theme.clone()));
+                    let mut draft = EditDraft::of_template(&theme.templates[0], 0);
+                    template.editing = Some(draft.clone());
+                    check("Theme slide", template, 1);
+
+                    let main = draft.slide.objects.iter().find(|object| object.role == Some(sp_model::Role::primary()));
+                    draft.select_only(Some(main.unwrap().id));
+                    let mut template = text();
+                    template.theme_edit = Some(crate::home::ThemeEdit::of(0, theme.clone()));
+                    template.editing = Some(draft);
+                    check("Holds", template, 8);
+
+                    for (item, minimum) in [(None, 1), (Some("timer"), 8), (Some("notes"), 8), (Some("now"), 9)] {
+                        let mut stage = text();
+                        stage.stage_layouts = vec![crate::stage::new_layout("Stage".to_owned())];
+                        let mut draft = crate::stage_editor::draft(&stage, 0).unwrap();
+                        if let Some(item) = item {
+                            draft.add(sp_model::Object::text(sp_model::Role(item.to_owned()), ""));
+                        }
+                        stage.editing = Some(draft);
+                        check(&format!("Stage {item:?}"), stage, minimum);
+                    }
                 }
             });
         }
