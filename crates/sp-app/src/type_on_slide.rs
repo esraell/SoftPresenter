@@ -400,6 +400,9 @@ pub fn show(
         response.request_focus();
     }
     let focused = response.has_focus();
+    // The field is the one with the keyboard even while its window isn't in front (when the
+    // toolkit says no control has it): the caret then still shows where typing will go on.
+    let holds = ui.memory(|memory| memory.has_focus(field));
 
     // The pointer: a press places the caret (with Shift, the selection's end), a drag selects,
     // a double click takes a word and a triple click a written line.
@@ -473,7 +476,7 @@ pub fn show(
         .map(on_screen);
         painter.add(egui::Shape::convex_polygon(
             shape.to_vec(),
-            if focused { PICKED } else { PICKED_WAITING },
+            if holds { PICKED } else { PICKED_WAITING },
             Stroke::NONE,
         ));
     }
@@ -487,7 +490,7 @@ pub fn show(
             );
         }
     }
-    if focused {
+    if holds {
         let line = laid.caret(caret.focus, caret.upstream);
         let (top, bottom) = (on_screen((line.x, line.top)), on_screen((line.x, line.bottom)));
         // Shown steadily just after it moved, then blinking: on for half a second, off for
