@@ -16510,6 +16510,7 @@ mod tests {
             state.bible.slots = Some([2, 3]);
             state.bible.view = view;
             english_only(&mut state);
+            let normal_gap = std::cell::Cell::new(None::<f32>);
             let assert_centred = |show: &Show, state: &mut HomeState, verse: u16, time| {
                 let output = ctx.run_ui(
                     RawInput {
@@ -16536,14 +16537,32 @@ mod tests {
                     })
                     .expect("the pick is painted");
                 assert!(clip.contains_rect(rect), "{view:?} verse {verse}: {rect:?} outside {clip:?}");
-                assert!(
-                    (clip.center().y - rect.center().y).abs() <= 2.0,
-                    "{view:?} verse {verse}: {rect:?} in {clip:?}"
-                );
+                // The first verse's row, from the top of the view: nothing is added above it.
+                let first = match view {
+                    BibleView::Page => ctx.read_response(page_verse(1)).map(|response| response.rect),
+                    BibleView::Slides => {
+                        state.slide_rects.iter().find(|(at, _)| *at == SlideRef { slide: 0, ..picked }).map(|(_, r)| *r)
+                    }
+                };
+                let gap = first.map(|first| first.min.y - clip.min.y);
+                if (clip.center().y - rect.center().y).abs() > 2.0 {
+                    // Too near an end to sit in the middle: the view stops at that end instead.
+                    let at_top = gap.is_some_and(|gap| (gap - normal_gap.get().unwrap_or(gap)).abs() < 0.5);
+                    let at_end = rect.center().y > clip.center().y;
+                    assert!(at_top || at_end, "{view:?} verse {verse}: {rect:?} in {clip:?}, first row {gap:?}");
+                } else if let (Some(gap), Some(normal)) = (gap, normal_gap.get()) {
+                    assert!(gap <= normal + 0.5, "{view:?} verse {verse}: space above the first row ({gap})");
+                }
+                if verse == 1 {
+                    // Scrolled to the very top: the first row is right under the heading.
+                    assert!(first.is_some_and(|first| first == rect), "{view:?}: verse 1 is the first row");
+                    normal_gap.set(gap);
+                    assert!(gap.is_some_and(|gap| gap < 40.0), "{view:?}: gap {gap:?} above verse 1");
+                }
                 output.drop_without_applying_deltas();
                 rect
             };
-            for (verse, time) in [(10, 0.0), (31, 1.0)] {
+            for (verse, time) in [(1, -3.0), (3, -2.0), (10, 0.0), (31, 1.0)] {
                 state.bible.focus_lookup = true;
                 frame_then_app(&ctx, &mut show, &mut state, vec![], time);
                 let typed = Event::Text(format!("gen 1 {verse}"));

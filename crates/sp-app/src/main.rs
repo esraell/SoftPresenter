@@ -16251,7 +16251,7 @@ mod tests {
             };
             let on_screen = layer(&shown).expect("the prop is in the output frame");
             assert_eq!(on_screen.objects[0].as_text(), Some("Service starts"));
-            assert!(on_screen.objects[1].as_text().is_some_and(|text| text.starts_with("00:")));
+            assert!(on_screen.objects[1].as_text().is_some_and(|text| text == "05:00" || text == "04:59"));
             assert!(draw(Some(&on_screen)) > empty);
 
             let before_deadline = now + Duration::from_secs(1);

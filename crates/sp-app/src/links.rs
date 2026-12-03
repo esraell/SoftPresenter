@@ -99,7 +99,7 @@ mod tests {
         let filled = fill(&slide, &values);
         let words: Vec<&str> = filled.objects.iter().filter_map(|o| o.as_text()).collect();
         assert!(words[0].contains(':') && !words[0].contains('['), "{}", words[0]);
-        assert!(words[1].starts_with("00:"), "{}", words[1]);
+        assert!(words[1] == "05:00" || words[1] == "04:59", "minutes and seconds under an hour: {}", words[1]);
         assert_eq!(&words[2..], ["Amazing Grace", "Welcome"]);
         assert!(ticks(&slide));
         // A slide with no links is not copied.

@@ -958,19 +958,17 @@ pub fn slide_scroll(
     let grid = Grid::new(view, across, state.columns);
     let columns = ListColumns::new(view, room.left() + EDGE, across);
     let shapes: Vec<Shape> = decks.iter().map(|deck| shape_of(ui, state, deck, &grid, &columns)).collect();
-    let (mut places, mut total) = lay_out(&shapes, &grid);
+    let (places, total) = lay_out(&shapes, &grid);
     let mut search_jump = false;
     if state.bible_view_now()
         && let Some(centre) = state.bible.search_centre
-        && let ([Deck::Slides(deck)], [place], [shape]) = (decks, places.as_mut_slice(), shapes.as_slice())
+        && let ([Deck::Slides(deck)], [place], [shape]) = (decks, places.as_slice(), shapes.as_slice())
         && deck.bible
         && let Some(last) = deck.deck.slide_count().checked_sub(1)
     {
         let sheet = Sheet { origin: room.min, left: room.left() + EDGE, grid, columns: &columns, clip: room };
         let middle = |slide| sheet.slide(place, &shape.body, slide).center().y - room.top();
         let half = room.height() / 2.0;
-        let before = (half - middle(0)).max(0.0);
-        let after = (middle(last) + half - total).max(0.0);
         // A lookup can fill a different chapter. Wait for its slides to replace the old ones.
         let ready = state.bible.pending.as_ref().is_none_or(|(slot, passage)| {
             Some(*slot) == deck.at && passage.title == deck.deck.title && passage.slide_count() == last + 1
@@ -978,15 +976,15 @@ pub fn slide_scroll(
         if ready && centre.shown_in != Some(crate::home::BibleView::Slides) {
             let picked = state.pick(show).filter(|at| Some(at.presentation) == deck.at);
             let middle = middle(picked.map_or(centre.slide, |at| at.slide).min(last));
-            let offset = (before + middle - half).max(0.0);
+            // Only by scrolling: near the top or the end the view stops there, and no space is added.
+            let reach = (scroll_height(places.as_slice(), total, room.height(), alone) - room.height()).max(0.0);
+            let offset = (middle - half).clamp(0.0, reach);
             area = crate::studio::scroll_at(ui, ui.make_persistent_id(egui::IdSalt::new("slide grid")), area, offset);
             state.bible.search_centre =
                 Some(crate::home::BibleSearchCentre { shown_in: Some(crate::home::BibleView::Slides), ..centre });
             state.pick_scroll = 0;
             search_jump = true;
         }
-        place.top += before;
-        total += before + after;
     }
     // Where a drop's hold wants the view, before anything is laid out (`keep_top`).
     if let Some(offset) = state.slides_set_offset.take()

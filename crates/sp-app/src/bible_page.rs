@@ -1157,11 +1157,7 @@ pub fn page_view(ui: &mut egui::Ui, show: &Show, state: &mut HomeState, commands
     let lines = &state.bible.page.lines;
     let centre = state.bible.search_centre;
     let height = ui.available_height();
-    // Give the first and last verses enough room to sit in the middle too.
-    let before = centre.and_then(|_| lines.first()).map_or(0.0, |line| ((height - line.height) / 2.0).max(0.0));
-    let after =
-        centre.and_then(|_| lines.last()).map_or(0.0, |line| ((height - line.height) / 2.0 - note_height).max(0.0));
-    let total = before + state.bible.page.height + note_height + after;
+    let total = state.bible.page.height + note_height;
     let search_jump = centre.filter(|centre| centre.shown_in != Some(crate::home::BibleView::Page));
     let target_slide = picked.or(search_jump.map(|centre| centre.slide));
     let target_verse = search_jump.filter(|centre| target_slide == Some(centre.slide)).and_then(|centre| centre.verse);
@@ -1176,7 +1172,8 @@ pub fn page_view(ui: &mut egui::Ui, show: &Show, state: &mut HomeState, commands
     };
     let followed = target.is_some();
     if let Some(line) = target {
-        let offset = (before + line.top + line.height / 2.0 - height / 2.0).clamp(0.0, (total - height).max(0.0));
+        // Only by scrolling: near the top or the end the page stops there, and no space is added.
+        let offset = (line.top + line.height / 2.0 - height / 2.0).clamp(0.0, (total - height).max(0.0));
         area = crate::studio::scroll_at(ui, ui.make_persistent_id(egui::IdSalt::new("bible page")), area, offset);
         if let Some(centre) = search_jump {
             state.bible.search_centre =
@@ -1186,13 +1183,13 @@ pub fn page_view(ui: &mut egui::Ui, show: &Show, state: &mut HomeState, commands
     area.show_viewport(ui, |ui, viewport| {
         let cache = &state.bible.page;
         ui.set_height(total);
-        let origin = ui.max_rect().min + vec2(0.0, before);
+        let origin = ui.max_rect().min;
         let painter = ui.painter().clone();
         // The first verse in view, found by halving: rows differ in height.
-        let first = cache.lines.partition_point(|line| before + line.top + line.height < viewport.min.y);
+        let first = cache.lines.partition_point(|line| line.top + line.height < viewport.min.y);
         let row_rect = |line: &Line| Rect::from_min_size(origin + vec2(0.0, line.top), vec2(width, line.height));
         for line in &cache.lines[first..] {
-            if before + line.top > viewport.max.y {
+            if line.top > viewport.max.y {
                 break;
             }
             let rect = row_rect(line);
