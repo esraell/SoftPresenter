@@ -1202,7 +1202,10 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   is neither picked nor opened. Nothing goes on the screens. Dropped anywhere else,
   nothing happens and the search stays open. The find box does not search playlists or media), a
   running timer's name and time just before the clock (in room nothing else uses, so nothing
-  moves when it starts or stops), the clock (on a 12-hour or a
+  moves when timers start or stop). It gives priority to timers on screen, then to the countdown
+  with the least time left, then to the timer started first. A `+1`, `+2` and so on shows how
+  many more are running when there is room. Point at the timer to see every running timer and
+  its time. Beside it is the clock (on a 12-hour or a
   24-hour clock as the computer is set, the figures alone, with no AM or PM), the Audience and Stage
   keys, a `?` (Quick Help, lit while it is on; its own hint says how to switch it on, or, while
   it is on, off) and Settings.

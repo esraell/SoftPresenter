@@ -106,6 +106,19 @@ impl Timer {
         clock_text(self.value(now, seconds_into_day))
     }
 
+    /// Time left before a countdown reaches zero, if it is still approaching zero.
+    pub fn countdown_remaining(&self, now: Instant, into_day: Duration) -> Option<Duration> {
+        let remaining = match self.kind {
+            Kind::Countdown { seconds } => Duration::from_secs(u64::from(seconds)).checked_sub(self.counted(now)),
+            Kind::CountdownTo { hour, minute, second } => {
+                let target = u64::from(hour) * 3600 + u64::from(minute) * 60 + u64::from(second);
+                Duration::from_secs(target).checked_sub(into_day)
+            }
+            Kind::Elapsed { .. } => None,
+        };
+        remaining.filter(|time| !time.is_zero())
+    }
+
     /// What the timer counts, in words, as the tooltip on its card says it: "Counts down from
     /// 30:00", "Counts down to 11:00 AM", "Counts up".
     pub fn describe(&self) -> String {

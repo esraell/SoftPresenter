@@ -5,8 +5,9 @@
 //! lighter grey for "on" and "chosen", and one colour, orange, kept only for what is on screen
 //! right now.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use egui::{
     Align, Align2, Color32, CornerRadius, FontFamily, FontId, Frame, Layout, Rect, Sense, Stroke, StrokeKind,
@@ -19,6 +20,7 @@ use crate::home::{HomeState, SlideView, ThumbOf, matches_filter};
 use crate::i18n::{t, tf, tk, tn, ts};
 use crate::icons::{self, Icon};
 use crate::quick_help::Hint;
+use crate::timers::Timer;
 
 // A dark, quiet window built like a piece of equipment: greys in steps, each thing that sits on
 // another a step lighter than it, and one colour, orange, kept for what is on screen.
@@ -1083,6 +1085,134 @@ fn screens_key(ui: &egui::Ui, bar: Rect, right: f32, id: &str, name: &str, on: b
     (response, rect.min.x)
 }
 
+fn pick_running_timer<'a>(
+    timers: &'a [Timer],
+    on_screen: &HashSet<sp_model::Uuid>,
+    now: Instant,
+    into_day: Duration,
+) -> Option<&'a Timer> {
+    timers
+        .iter()
+        .filter_map(|timer| timer.run.started.map(|started| (timer, started)))
+        .min_by_key(|(timer, started)| {
+            let remaining = timer.countdown_remaining(now, into_day);
+            (!on_screen.contains(&timer.id), remaining.is_none(), remaining.unwrap_or_default(), *started)
+        })
+        .map(|(timer, _)| timer)
+}
+
+fn linked_timer(object: &sp_model::Object) -> Option<sp_model::Uuid> {
+    match object.link {
+        Some(sp_model::TextLink::Timer { id }) if !object.hidden && object.as_text().is_some() => Some(id),
+        _ => None,
+    }
+}
+
+/// Timer references in the current content routed to active outputs.
+fn timers_on_screen(show: &Show, state: &HomeState) -> HashSet<sp_model::Uuid> {
+    use crate::screens::Kind;
+    use crate::stage;
+
+    let mut ids = HashSet::new();
+    if state.output_stopped {
+        return ids;
+    }
+    let (mut messages, mut props, mut slides) = (false, false, false);
+    let captions = show.live().is_some_and(|at| Some(at.presentation) == state.voxlive_slot);
+    for (screen, (_, shown)) in state.screens.iter().zip(&state.screen_status) {
+        if !shown || screen.is_off() {
+            continue;
+        }
+        match screen.kind {
+            Kind::Stage if state.stage_on => {
+                let layout = stage::layout_for(&state.stage_layouts, screen.stage_layout);
+                ids.extend(stage::objects(&layout).iter().filter(|object| !object.hidden).filter_map(|object| {
+                    match stage::item_of(object) {
+                        Some(stage::TIMER) => stage::timer_for(&state.timers, object.shows.timer).map(|timer| timer.id),
+                        None => linked_timer(object),
+                        _ => None,
+                    }
+                }));
+            }
+            Kind::Audience if show.output_enabled() && state.test_pattern.is_none() && screen.look.key_of.is_none() => {
+                messages |= screen.look.messages;
+                props |= screen.look.props;
+                slides |= screen.look.slides && (screen.look.voxlive || !captions);
+            }
+            _ => {}
+        }
+    }
+    if messages
+        && let Some((id, _)) = state.message_live
+        && let Some(message) = state.messages.iter().find(|message| message.id == id)
+    {
+        ids.extend(
+            state.timers.iter().filter_map(|timer| {
+                message.text.contains(&crate::messages::timer_token(&timer.name)).then_some(timer.id)
+            }),
+        );
+    }
+    if props {
+        let objects = state.props_live.iter().filter_map(|(id, _)| state.props.iter().find(|prop| prop.id == *id));
+        ids.extend(objects.flat_map(|prop| &prop.slide.objects).filter_map(linked_timer));
+    }
+    if slides
+        && !show.words_hidden()
+        && let Some((_, slide)) = show.live_slide()
+    {
+        ids.extend(slide.objects.iter().filter_map(linked_timer));
+    }
+    ids
+}
+
+fn timer_name(timer: &Timer) -> String {
+    timer.name.replace(['\r', '\n'], " ")
+}
+
+fn running_timer_hint(timers: &[Timer], now: Instant, seconds_into_day: u32, key: &str) -> String {
+    let lines = timers
+        .iter()
+        .filter(|timer| timer.running())
+        .map(|timer| format!("{} {}", timer_name(timer), timer.text(now, seconds_into_day)))
+        .collect::<Vec<_>>()
+        .join("\n");
+    tf("topbar.timer.hint", "{timers}\nTimers tab ({key})", &[("timers", &lines), ("key", key)])
+}
+
+fn paint_running_timer(ui: &egui::Ui, room: Rect, timer: &Timer, time: &str, others: usize) -> bool {
+    let font = fixed(12.0);
+    let name = timer_name(timer).to_uppercase();
+    let lay = |line: &str| spaced(ui, line, font.clone(), READY, 0.6);
+    let words = format!("{name} {time}");
+    let mut label = lay(&words);
+    if others > 0 && label.size().x <= room.width() {
+        let count = crate::i18n::count(others as u64);
+        let with_count = lay(&format!("{words} +{count}"));
+        if with_count.size().x <= room.width() {
+            label = with_count;
+        }
+    }
+    let cut = label.size().x > room.width();
+    let painter = ui.painter().with_clip_rect(room);
+    let paint = |right, galley: Arc<egui::Galley>| {
+        let size = galley.size();
+        painter.galley(pos2(right - size.x, room.center().y - size.y / 2.0), galley, READY);
+    };
+    if cut {
+        // Keep the time readable for as long as it fits. The count has already been left out.
+        let figures = lay(time);
+        let name_right = room.max.x - figures.size().x - lay(" ").size().x;
+        if name_right > room.min.x {
+            let short = spaced_within(ui, &name, font, READY, 0.6, name_right - room.min.x);
+            paint(name_right, short);
+        }
+        paint(room.max.x, figures);
+    } else {
+        paint(room.max.x, label);
+    }
+    cut
+}
+
 /// The bar along the top, lying on the window itself: the mark and the name; the switch
 /// between the views; the find box; and at the right the clock, the Audience and Stage keys,
 /// the keys' button and Settings.
@@ -1306,25 +1436,25 @@ pub fn toolbar(ui: &mut egui::Ui, show: &Show, state: &mut HomeState, commands: 
         }
         // A running timer, just before the clock: it takes only room nobody else uses, so
         // nothing moves when one starts or stops, and none is kept for it while none runs.
-        if let Some(timer) = state.timers.iter().find(|timer| timer.running()) {
-            let words =
-                format!("{} {}", timer.name, timer.text(std::time::Instant::now(), crate::timers::seconds_into_day()));
+        let running = state.timers.iter().filter(|timer| timer.running()).count();
+        if running > 0 {
             let right = clock.min.x - 10.0;
             let wide = (right - free_from).min(150.0);
-            if wide >= 48.0 {
+            let timer_now = Instant::now();
+            let seconds_into_day = chrono::Timelike::num_seconds_from_midnight(&now);
+            let into_day = Duration::new(u64::from(seconds_into_day), into_second as u32);
+            if wide >= 48.0
+                && let Some(timer) =
+                    pick_running_timer(&state.timers, &timers_on_screen(show, state), timer_now, into_day)
+            {
                 let room = Rect::from_min_max(pos2(right - wide, bar.min.y), pos2(right, bar.max.y));
-                let galley = spaced(ui, &words.to_uppercase(), fixed(12.0), READY, 0.6);
-                // Too long for its room, its end (the time) is cut off: its whole always shows.
-                let cut = galley.size().x > wide;
-                let at = pos2((right - galley.size().x).max(room.min.x), middle - galley.size().y / 2.0);
+                let cut = paint_running_timer(ui, room, timer, &timer.text(timer_now, seconds_into_day), running - 1);
                 let shown = ui.interact(room, ui.scope_id().with("running timer"), Sense::hover());
-                ui.painter().with_clip_rect(room).galley(at, galley, READY);
-                let said = tf(
-                    "topbar.timer.hint",
-                    "{timer} (the Timers tab: {key})",
-                    &[("timer", &words), ("key", &crate::keys::with_modifier("1"))],
-                );
-                if cut {
+                let said =
+                    running_timer_hint(&state.timers, timer_now, seconds_into_day, &crate::keys::with_modifier("1"));
+                if running > 1 {
+                    shown.always(said);
+                } else if cut {
                     shown.full_name(said);
                 } else {
                     shown.status(said);
@@ -7755,6 +7885,120 @@ pub mod tests {
 
     use super::*;
     use crate::home::{Picking, Sweep};
+
+    #[test]
+    fn top_bar_prefers_a_running_timer_on_screen() {
+        let now = Instant::now();
+        let mut countdown = Timer::new("Countdown".to_owned());
+        countdown.start(now);
+        let mut elapsed =
+            Timer { kind: crate::timers::Kind::Elapsed { start: 0, end: None }, ..Timer::new("Talk".to_owned()) };
+        elapsed.start(now);
+        let stopped = Timer::new("Stopped".to_owned());
+        let on_screen = HashSet::from([stopped.id, elapsed.id]);
+        let wanted = elapsed.id;
+        let timers = [stopped, countdown, elapsed];
+        assert_eq!(pick_running_timer(&timers, &on_screen, now, Duration::ZERO).map(|timer| timer.id), Some(wanted));
+    }
+
+    #[test]
+    fn top_bar_picks_the_countdown_that_will_reach_zero_first() {
+        use crate::timers::Kind;
+
+        let start = Instant::now();
+        let now = start + Duration::from_millis(2500);
+        let mut elapsed = Timer { kind: Kind::Elapsed { start: 0, end: None }, ..Timer::new("Talk".to_owned()) };
+        let mut overrun =
+            Timer { kind: Kind::Countdown { seconds: 1 }, allow_overrun: true, ..Timer::new("Late".to_owned()) };
+        let mut countdown = Timer { kind: Kind::Countdown { seconds: 5 }, ..Timer::new("Offering".to_owned()) };
+        let mut to =
+            Timer { kind: Kind::CountdownTo { hour: 10, minute: 0, second: 0 }, ..Timer::new("Start".to_owned()) };
+        for timer in [&mut elapsed, &mut overrun, &mut countdown, &mut to] {
+            timer.start(start);
+        }
+        let wanted = to.id;
+        let timers = [elapsed, overrun, countdown, to];
+        let into_day = Duration::from_secs(10 * 3600) - Duration::from_millis(2250);
+        assert_eq!(pick_running_timer(&timers, &HashSet::new(), now, into_day).map(|timer| timer.id), Some(wanted));
+    }
+
+    #[test]
+    fn top_bar_falls_back_to_the_earliest_start() {
+        use crate::timers::Kind;
+
+        let start = Instant::now();
+        let now = start + Duration::from_secs(1);
+        let mut later = Timer { kind: Kind::Elapsed { start: 0, end: None }, ..Timer::new("Second".to_owned()) };
+        let mut earlier = Timer { kind: later.kind, ..Timer::new("First".to_owned()) };
+        let wanted = earlier.id;
+        let on_screen = HashSet::new();
+        assert!(pick_running_timer(&[], &on_screen, now, Duration::ZERO).is_none());
+        assert!(pick_running_timer(std::slice::from_ref(&later), &on_screen, now, Duration::ZERO).is_none());
+        later.start(now);
+        earlier.start(start);
+        assert_eq!(
+            pick_running_timer(&[later, earlier], &on_screen, now, Duration::ZERO).map(|timer| timer.id),
+            Some(wanted)
+        );
+    }
+
+    #[test]
+    fn top_bar_hover_lists_every_running_timer_on_its_own_line() {
+        use crate::timers::Kind;
+
+        let start = Instant::now();
+        let now = start + Duration::from_secs(5);
+        let mut countdown = Timer::new("Welcome".to_owned());
+        countdown.start(start);
+        let paused = Timer::new("Paused".to_owned());
+        let mut elapsed = Timer { kind: Kind::Elapsed { start: 0, end: None }, ..Timer::new("Talk\ntime".to_owned()) };
+        elapsed.start(start);
+        let timers = [countdown, paused, elapsed];
+        crate::i18n::with_language(crate::i18n::Language::English, || {
+            let hint = running_timer_hint(&timers, now, 0, "Ctrl+1");
+            assert_eq!(
+                hint.lines().collect::<Vec<_>>(),
+                ["Welcome 00:04:55", "Talk time 00:00:05", "Timers tab (Ctrl+1)"]
+            );
+        });
+    }
+
+    #[test]
+    fn top_bar_finds_timers_in_active_stage_layouts_and_messages() {
+        use crate::screens::{Kind, Output, Screen};
+
+        let now = Instant::now();
+        let mut first = Timer::new("First".to_owned());
+        first.start(now);
+        let other = Timer::new("Other".to_owned());
+        let (first_id, other_id) = (first.id, other.id);
+        let mut message = crate::messages::Message::new("Notice".to_owned());
+        message.text = crate::messages::timer_token(&other.name);
+        let message_id = message.id;
+        let mut stage = Screen::new("Stage".to_owned(), Output::Window);
+        stage.kind = Kind::Stage;
+        let audience = Screen::new("Audience".to_owned(), Output::Window);
+        let show = Show::new(Vec::new());
+        let mut state = HomeState {
+            screens: vec![stage, audience],
+            screen_status: vec![(String::new(), true); 2],
+            timers: vec![first, other],
+            messages: vec![message],
+            message_live: Some((message_id, now)),
+            ..HomeState::default()
+        };
+        assert_eq!(timers_on_screen(&show, &state), HashSet::from([first_id, other_id]));
+        let item = state.stage_layouts[0]
+            .objects
+            .iter_mut()
+            .find(|object| crate::stage::item_of(object) == Some(crate::stage::TIMER))
+            .expect("the first built-in stage layout has a timer box");
+        item.shows.timer = Some(other_id);
+        state.screens[1].look.messages = false;
+        assert_eq!(timers_on_screen(&show, &state), HashSet::from([other_id]));
+        state.stage_on = false;
+        assert!(timers_on_screen(&show, &state).is_empty());
+    }
 
     #[test]
     fn menus_and_dropdowns_stay_dark_when_the_computer_is_light() {

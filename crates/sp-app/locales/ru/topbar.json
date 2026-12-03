@@ -19,7 +19,7 @@
   "topbar.screens.stage.hint": "Экраны для сцены: включить или выключить",
   "topbar.screens.on": "Вкл",
   "topbar.screens.off": "Выкл",
-  "topbar.timer.hint": "{timer} (вкладка «Таймеры»: {key})",
+  "topbar.timer.hint": "{timers}\nВкладка «Таймеры» ({key})",
   "topbar.canva.hint": "{detail} (Настройки › Интеграции › Canva Sync)",
   "topbar.remote.on": "Пульт включён",
   "topbar.remote.connected": ["Пульт включён · подключено: {n}", "Пульт включён · подключено: {n}", "Пульт включён · подключено: {n}"],

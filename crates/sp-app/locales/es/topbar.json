@@ -19,7 +19,7 @@
   "topbar.screens.stage.hint": "Pantallas del escenario: encender o apagar",
   "topbar.screens.on": "Sí",
   "topbar.screens.off": "No",
-  "topbar.timer.hint": "{timer} (la pestaña Temporizadores: {key})",
+  "topbar.timer.hint": "{timers}\nPestaña Temporizadores ({key})",
   "topbar.canva.hint": "{detail} (Ajustes › Integraciones › Canva Sync)",
   "topbar.remote.on": "Control remoto activo",
   "topbar.remote.connected": ["Control remoto activo · {n} conectado", "Control remoto activo · {n} conectados"],

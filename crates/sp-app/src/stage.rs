@@ -29,7 +29,7 @@ const NOW: &str = "now";
 const NEXT_LABEL: &str = "next-label";
 const NEXT: &str = "next";
 const CLOCK: &str = "clock";
-const TIMER: &str = "timer";
+pub(crate) const TIMER: &str = "timer";
 const MESSAGE: &str = "stage-message";
 const NOTES: &str = "notes";
 const TITLE: &str = "song-title";
@@ -703,6 +703,14 @@ fn first_lines(text: &str, lines: u8) -> String {
     text.lines().take(usize::from(lines)).collect::<Vec<_>>().join("\n")
 }
 
+/// The timer a stage item shows, including a stopped timer if it was chosen by name.
+pub(crate) fn timer_for(timers: &[crate::timers::Timer], id: Option<Uuid>) -> Option<&crate::timers::Timer> {
+    match id {
+        Some(id) => timers.iter().find(|timer| timer.id == id),
+        None => timers.iter().find(|timer| timer.running()),
+    }
+}
+
 /// What an item shows now, as blocks of words drawn apart: one for every item but the words now
 /// and the next words, which have one for each language they show ([`word_blocks`]; none for a
 /// slide without words). `None` when it has nothing to show (no timer running, no next slide…):
@@ -735,10 +743,7 @@ fn item_value(
     match item {
         CLOCK => Some(clock_text(shows)),
         TIMER => {
-            let timer = match shows.timer {
-                Some(id) => overlay.timers.iter().find(|timer| timer.id == id),
-                None => overlay.timers.iter().find(|timer| timer.running()),
-            }?;
+            let timer = timer_for(&overlay.timers, shows.timer)?;
             let value = timer.text(std::time::Instant::now(), crate::timers::seconds_into_day());
             Some(format!("{}  {value}", timer.name))
         }
