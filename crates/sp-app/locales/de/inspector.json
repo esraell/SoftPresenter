@@ -271,7 +271,7 @@
   "inspector.tab.video": "Video",
   "inspector.kind.video": "Video",
   "inspector.row.file": "Datei",
-  "inspector.row.file.hint": "Eine andere Datei für dieses Bild oder Video auswählen.",
+  "inspector.row.file.hint": "Klicken, um eine andere Datei für dieses Bild oder Video auszuwählen.",
   "inspector.video.plays": "Das Video läuft von Anfang an, solange die Folie auf den Bildschirmen ist.",
   "inspector.slide.group.change": "Ändern…",
   "inspector.slide.group.title": "Teil dieser Folie",

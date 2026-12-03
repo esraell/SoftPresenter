@@ -284,7 +284,7 @@
   "inspector.tab.video": "Видео",
   "inspector.kind.video": "видео",
   "inspector.row.file": "Файл",
-  "inspector.row.file.hint": "Выбрать другой файл для этой картинки или видео.",
+  "inspector.row.file.hint": "Нажмите, чтобы выбрать другой файл для этой картинки или видео.",
   "inspector.video.plays": "Воспроизводится с начала, пока слайд на экране.",
   "inspector.slide.group.change": "Изменить…",
   "inspector.slide.group.title": "Часть этого слайда",

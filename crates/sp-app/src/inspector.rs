@@ -1731,10 +1731,13 @@ fn picture_tab_name(file: &str) -> &'static str {
 fn file_button(ui: &mut egui::Ui, name: &str, width: f32) -> egui::Response {
     let words = crate::studio::spaced_within(ui, name, word_key_font(), INK, 0.0, width - 2.0 * VALUE_INSET);
     let cut = words.elided;
-    value_cell(ui, width).add(egui::Button::new(words).min_size(vec2(width, KEY))).full_name_and_hint(
-        t("inspector.row.file.hint", "Choose a different file for this picture or video."),
-        cut.then_some(name),
-    )
+    value_cell(ui, width)
+        .add(egui::Button::new(words).min_size(vec2(width, KEY)))
+        .full_name_and_hint(
+            t("inspector.row.file.hint", "Click to choose a different file for this picture or video."),
+            cut.then_some(name),
+        )
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
 /// The name of an object's own tab: what the object is.
@@ -4643,6 +4646,65 @@ mod tests {
         click_words(&mut state, &Theme::builtin(), "Sunday Morning.png");
         assert_eq!(state.replace_picture_request, Some(target));
         assert!(!state.picture_request);
+    }
+
+    #[test]
+    fn the_file_name_is_a_framed_button_with_the_pointing_hand_and_says_it_can_be_clicked() {
+        let theme = Theme::builtin();
+        for language in LANGUAGES {
+            crate::i18n::with_language(language, || {
+                let mut state = editing_picture("Sunday Morning.png", None);
+                let ctx = crate::studio::tests::styled();
+                crate::quick_help::set_on(&ctx, true);
+                let name = "Sunday Morning.png";
+                let at = {
+                    let found = words_placed(&mut state, &theme);
+                    let (_, x, y) = found.iter().find(|(said, ..)| said == name).expect("the name is drawn");
+                    pos2(*x as f32 + 4.0, *y as f32 + 4.0)
+                };
+                // It takes clicks, and under the pointer it shows the hand and its hint.
+                let mut hand = None;
+                let mut hint = false;
+                for (step, events) in
+                    [vec![], vec![egui::Event::PointerMoved(at)], vec![], vec![], vec![]].into_iter().enumerate()
+                {
+                    let raw = RawInput {
+                        screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(PANEL_WIDTH, 900.0))),
+                        events,
+                        time: Some(1.0 + step as f64),
+                        ..RawInput::default()
+                    };
+                    let output = ctx.run_ui(raw, |ui| {
+                        egui::CentralPanel::default().frame(Frame::NONE).show(ui, |ui| {
+                            inspector(ui, &mut state, &theme, &[]);
+                        });
+                    });
+                    hand = Some(output.platform_output.cursor_icon);
+                    hint |= output
+                        .shapes
+                        .iter()
+                        .any(|clipped| shape_has_words(&clipped.shape, t("inspector.row.file.hint", "")));
+                    output.drop_without_applying_deltas();
+                }
+                assert_eq!(hand, Some(egui::CursorIcon::PointingHand), "{language:?}");
+                assert!(hint, "{language:?}: the hint shows on hover");
+                let senses_click = ctx.viewport(|viewport| {
+                    viewport.this_pass.widgets.layers().any(|(_, rects)| {
+                        rects.iter().any(|widget| widget.sense.senses_click() && widget.rect.contains(at))
+                    })
+                });
+                assert!(senses_click, "{language:?}");
+            });
+        }
+    }
+
+    /// True when the shape, or one in it, is text that holds `words`.
+    fn shape_has_words(shape: &egui::Shape, words: &str) -> bool {
+        match shape {
+            egui::Shape::Text(text) => text.galley.text().contains(words),
+            egui::Shape::Vec(shapes) => shapes.iter().any(|shape| shape_has_words(shape, words)),
+            _ => false,
+        }
     }
 
     #[test]

@@ -281,7 +281,7 @@
   "inspector.tab.video": "Vídeo",
   "inspector.kind.video": "vídeo",
   "inspector.row.file": "Archivo",
-  "inspector.row.file.hint": "Elegir otro archivo para esta imagen o vídeo.",
+  "inspector.row.file.hint": "Haz clic para elegir otro archivo para esta imagen o vídeo.",
   "inspector.video.plays": "Se reproduce desde el principio mientras la diapositiva está en pantalla.",
   "inspector.slide.group.change": "Cambiar…",
   "inspector.slide.group.title": "Grupo de esta diapositiva",
