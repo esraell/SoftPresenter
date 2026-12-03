@@ -1178,26 +1178,19 @@ fn running_timer_hint(timers: &[Timer], now: Instant, seconds_into_day: u32, key
 
 const RUNNING_TIMER_MIN_WIDTH: f32 = 48.0;
 
-fn paint_running_timer(ui: &egui::Ui, room: Rect, timer: &Timer, time: &str, others: usize) -> bool {
+fn paint_running_timer(ui: &egui::Ui, room: Rect, timer: &Timer, time: &str) -> bool {
     let font = fixed(12.0);
     let name = timer_name(timer).to_uppercase();
     let lay = |line: &str| spaced(ui, line, font.clone(), READY, 0.6);
     let words = format!("{name} {time}");
-    let mut label = lay(&words);
-    if others > 0 && label.size().x <= room.width() {
-        let count = crate::i18n::count(others as u64);
-        let with_count = lay(&format!("{words} +{count}"));
-        if with_count.size().x <= room.width() {
-            label = with_count;
-        }
-    }
+    let label = lay(&words);
     let cut = label.size().x > room.width();
     let painter = ui.painter().with_clip_rect(room);
     let paint = |left, galley: Arc<egui::Galley>| {
         painter.galley(pos2(left, room.center().y - galley.size().y / 2.0), galley, READY);
     };
     if cut {
-        // Keep the time readable for as long as it fits. The count has already been left out.
+        // Keep the time readable for as long as it fits.
         let figures = lay(time);
         let name_right = room.max.x - figures.size().x - lay(" ").size().x;
         if name_right > room.min.x {
@@ -1437,21 +1430,21 @@ pub fn toolbar(ui: &mut egui::Ui, show: &Show, state: &mut HomeState, commands: 
         // nothing moves when one starts or stops, and none is kept for it while none runs.
         let mut running = state.timers.iter().filter(|timer| timer.running());
         if let Some(first) = running.next() {
+            let several = running.next().is_some();
             let right = clock.min.x - 10.0;
             let wide = (right - free_from).min(150.0);
             let timer_now = Instant::now();
             let seconds_into_day = chrono::Timelike::num_seconds_from_midnight(&now);
             let into_day = Duration::new(u64::from(seconds_into_day), into_second as u32);
             if wide >= RUNNING_TIMER_MIN_WIDTH {
-                let others = running.count();
-                let timer = if others == 0 {
+                let timer = if !several {
                     first
                 } else {
                     pick_running_timer(&state.timers, &timers_on_screen(show, state), timer_now, into_day)
                         .unwrap_or(first)
                 };
                 let room = Rect::from_min_max(pos2(right - wide, bar.min.y), pos2(right, bar.max.y));
-                let cut = paint_running_timer(ui, room, timer, &timer.text(timer_now, seconds_into_day), others);
+                let cut = paint_running_timer(ui, room, timer, &timer.text(timer_now, seconds_into_day));
                 let shown = ui.interact(room, ui.scope_id().with("running timer"), Sense::hover());
                 let said =
                     running_timer_hint(&state.timers, timer_now, seconds_into_day, &crate::keys::with_modifier("1"));
@@ -8002,14 +7995,13 @@ pub mod tests {
     }
 
     #[test]
-    fn top_bar_drops_the_count_before_clipping_the_end_of_an_overrun() {
+    fn top_bar_shows_one_time_and_clips_the_end_of_an_overrun() {
         let ctx = styled();
         let timer = Timer::new("Talk".to_owned());
         let time = crate::timers::clock_text(-12);
         crate::i18n::with_language(crate::i18n::Language::English, || {
             let words = format!("TALK {time}");
-            let with_count = format!("{words} +1");
-            for (fits, expected) in [(true, with_count.as_str()), (true, words.as_str()), (false, time.as_str())] {
+            for (fits, expected) in [(true, words.as_str()), (false, time.as_str())] {
                 let mut room = Rect::NOTHING;
                 let output = drawn(&ctx, Vec::new(), |ui| {
                     let width = if fits {
@@ -8018,7 +8010,7 @@ pub mod tests {
                         RUNNING_TIMER_MIN_WIDTH
                     };
                     room = Rect::from_min_size(pos2(100.0, 100.0), vec2(width, TOP_BAR));
-                    assert_eq!(paint_running_timer(ui, room, &timer, &time, 1), !fits);
+                    assert_eq!(paint_running_timer(ui, room, &timer, &time), !fits);
                 });
                 let texts: Vec<_> = output
                     .shapes
