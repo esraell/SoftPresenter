@@ -1103,7 +1103,7 @@ fn pick_running_timer<'a>(
 
 fn linked_timer(object: &sp_model::Object) -> Option<sp_model::Uuid> {
     match object.link {
-        Some(sp_model::TextLink::Timer { id }) if !object.hidden && object.as_text().is_some() => Some(id),
+        Some(sp_model::TextLink::Timer { id, .. }) if !object.hidden && object.as_text().is_some() => Some(id),
         _ => None,
     }
 }

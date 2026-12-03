@@ -5103,7 +5103,10 @@ mod tests {
             // A timer chosen there links the box to it.
             click_point(&ctx, &mut time, &mut state, &theme, offering);
             let link = state.editing.as_ref().and_then(|draft| draft.selected_object()).and_then(|object| object.link);
-            assert_eq!(link, Some(sp_model::TextLink::Timer { id: offering_id }));
+            assert_eq!(
+                link,
+                Some(sp_model::TextLink::Timer { id: offering_id, format: sp_model::TimerFormat::Automatic })
+            );
             // With no timers, the menu has no line and no heading, and lists the rest as before.
             let (ctx, mut time) = (crate::studio::tests::styled(), 0.0);
             let mut state = editing_text(InspectorTab::Own, false, false);

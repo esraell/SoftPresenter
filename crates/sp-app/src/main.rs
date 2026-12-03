@@ -16189,7 +16189,7 @@ mod tests {
             readout.id = Uuid::new_v4();
             readout.frame.as_mut().unwrap().y += 120.0;
             readout.set_text("[Timer]");
-            readout.link = Some(sp_model::TextLink::Timer { id: timer.id });
+            readout.link = Some(sp_model::TextLink::Timer { id: timer.id, format: sp_model::TimerFormat::Automatic });
             prop.slide.objects.push(readout);
             let id = prop.id;
             let mut state = HomeState { props: vec![prop], timers: vec![timer], ..HomeState::default() };
