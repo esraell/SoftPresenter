@@ -14789,6 +14789,28 @@ mod tests {
     }
 
     #[test]
+    fn focused_clear_all_leaves_show_shortcuts_alone() {
+        use crate::key_table::KeyAction;
+        use winit::keyboard::{Key as WinitKey, NamedKey};
+
+        let ctx = egui::Context::default();
+        let show = three_songs();
+        let mut state = HomeState::default();
+        let clear = egui::Id::unique("clear all");
+        frame_commands(&ctx, &show, &mut state, vec![], 0.1);
+        ctx.memory_mut(|memory| memory.request_focus(clear));
+        frame_commands(&ctx, &show, &mut state, vec![], 0.2);
+        assert!(ctx.memory(|memory| memory.has_focus(clear)));
+        for (key, action) in [(NamedKey::Space, KeyAction::Next), (NamedKey::Escape, KeyAction::ClearAll)] {
+            let key = WinitKey::Named(key).into();
+            assert_eq!(
+                crate::home_key_goes(&state, &ctx, &show, &key, false, true),
+                crate::KeyGoes::Show(crate::KeyPress::Action(action)),
+            );
+        }
+    }
+
+    #[test]
     fn a_layer_key_and_clear_all_clear_in_the_show_view_and_the_keyboard_clears_in_the_edit_view() {
         use sp_engine::Layer;
         use winit::keyboard::{Key as WinitKey, NamedKey};

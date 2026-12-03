@@ -6,7 +6,10 @@
 //! their width whatever they say, so nothing moves. What a card can do beyond its buttons is in
 //! its ⋯ menu, which a right-click on the card opens too. A timer's card itself takes a click,
 //! which opens the timer's settings under it (a second click folds them away); the card's keys
-//! lie over it, so a click on one of them is that key's alone.
+//! lie over it, so a click on one of them is that key's alone. A key that changes what the
+//! screens show (a message's or a prop's Show, a macro's Run, a stage layout) is pressed by the
+//! pointer alone, or by its number: never by Return or Space while it has the keyboard, since
+//! during a service those go on to the next slide ([`crate::studio::clicked_by_pointer`]).
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -21,8 +24,8 @@ use crate::quick_help::Hint;
 use crate::screens::Kind;
 use crate::studio::{
     CARD, CARD_RUNNING, CARD_RUNNING_HOVER, CARD_SHOWN, Flat, HOVER, PANEL, RADIUS_CARD, READY, TALLY, TEXT, TEXT_DIM,
-    TEXT_FAINT, Tabs, Thumb, fixed, fixed_semibold, flat_button, flat_button_width, icon_key, own_picture,
-    paint_spaced, quiet_icon, semibold, signature, spaced, tab_switch, tab_switch_height,
+    TEXT_FAINT, Tabs, Thumb, clicked_by_pointer, fixed, fixed_semibold, flat_button, flat_button_width, icon_key,
+    own_picture, paint_spaced, quiet_icon, semibold, signature, spaced, tab_switch, tab_switch_height,
 };
 use crate::timers::{self, Timer};
 
@@ -368,10 +371,9 @@ fn timers_tab(ui: &mut egui::Ui, state: &mut HomeState) {
             };
             let time_right = key(2.0).min.x - CARD_GAP;
             paint_spaced(ui, pos2(time_right, y), Align2::RIGHT_CENTER, &time, time_font, ink, -0.5);
-            if icon_key(ui, key(2.0), egui::Id::unique(("timer reset", id)), Icon::Back, 15.0, true)
-                .hint(t("tools.timer.reset", "Reset"))
-                .clicked()
-            {
+            let reset = icon_key(ui, key(2.0), egui::Id::unique(("timer reset", id)), Icon::Back, 15.0, true)
+                .hint(t("tools.timer.reset", "Reset"));
+            if clicked_by_pointer(&reset) {
                 asked = Some((index, TimerAsk::Reset));
             }
             let (icon, hint) = if running {
@@ -379,7 +381,8 @@ fn timers_tab(ui: &mut egui::Ui, state: &mut HomeState) {
             } else {
                 (Icon::Play, t("tools.timer.start", "Start"))
             };
-            if icon_key(ui, key(1.0), egui::Id::unique(("timer start", id)), icon, 12.0, true).hint(hint).clicked() {
+            let start = icon_key(ui, key(1.0), egui::Id::unique(("timer start", id)), icon, 12.0, true).hint(hint);
+            if clicked_by_pointer(&start) {
                 asked = Some((index, TimerAsk::Toggle));
             }
             let more = more_key(ui, key(0.0), egui::Id::unique(("timer more", id)));
@@ -687,10 +690,12 @@ fn words_once(ui: &mut egui::Ui, row: Rect, state: &mut HomeState) {
             let show = Rect::from_min_size(pos2(place.max.x - 64.0, place.min.y), vec2(64.0, 28.0));
             let can = !words.trim().is_empty();
             let id = egui::Id::unique("words once show");
-            if flat_button(ui, show, id, t("tools.show", "Show"), FontId::proportional(12.5), Flat::Main, can)
-                .hint(t("quickhelp.tools.message.once.show", "Show these words over the slides now."))
-                .clicked()
-            {
+            // Only the pointer's click shows them: never Return or Space on Show while it has the
+            // keyboard.
+            let pressed =
+                flat_button(ui, show, id, t("tools.show", "Show"), FontId::proportional(12.5), Flat::Main, can)
+                    .hint(t("quickhelp.tools.message.once.show", "Show these words over the slides now."));
+            if clicked_by_pointer(&pressed) {
                 let at = crate::messages::quick_message(&mut state.messages);
                 state.messages[at].text = words.trim().to_owned();
                 state.messages_changed = true;
@@ -792,7 +797,9 @@ fn messages_tab(ui: &mut egui::Ui, state: &mut HomeState) {
                 )
             };
             let toggle = egui::Id::unique(("message show", id));
-            if flat_button(ui, button, toggle, words, button_font.clone(), look, true).hint(hint).clicked() {
+            // Only the pointer's click shows or hides it (or its number): never Return or Space on
+            // the key while it has the keyboard, as a VoxLive card's Show.
+            if clicked_by_pointer(&flat_button(ui, button, toggle, words, button_font.clone(), look, true).hint(hint)) {
                 asked = Some((index, MessageAsk::Show(!hide)));
             }
             let more = more_key(ui, more, egui::Id::unique(("message more", id)));
@@ -803,7 +810,7 @@ fn messages_tab(ui: &mut egui::Ui, state: &mut HomeState) {
             });
             if back.double_clicked() {
                 asked = Some((index, MessageAsk::Edit));
-            } else if showing && back.clicked() {
+            } else if showing && clicked_by_pointer(&back) {
                 asked = Some((index, MessageAsk::Show(true)));
             }
             back.context_menu(|ui| {
@@ -1201,7 +1208,9 @@ fn props_tab(ui: &mut egui::Ui, state: &mut HomeState, thumb: &mut Thumb) {
                 )
             };
             let toggle = egui::Id::unique(("prop show", id));
-            if flat_button(ui, button, toggle, words, button_font.clone(), look, true).hint(hint).clicked() {
+            // Only the pointer's click shows or hides it (or its number): never Return or Space on
+            // the key while it has the keyboard, as a VoxLive card's Show.
+            if clicked_by_pointer(&flat_button(ui, button, toggle, words, button_font.clone(), look, true).hint(hint)) {
                 asked = Some((index, PropAsk::Show(!hide)));
             }
             let auto_clear = prop.auto_clear;
@@ -1213,7 +1222,7 @@ fn props_tab(ui: &mut egui::Ui, state: &mut HomeState, thumb: &mut Thumb) {
             });
             if back.double_clicked() {
                 asked = Some((index, PropAsk::Edit));
-            } else if showing && back.clicked() {
+            } else if showing && clicked_by_pointer(&back) {
                 asked = Some((index, PropAsk::Show(true)));
             }
             back.hint(t("tools.prop.double_click", "Double-click to change it in the editor")).context_menu(|ui| {
@@ -1771,14 +1780,15 @@ fn macros_tab(ui: &mut egui::Ui, show: &sp_engine::Show, state: &mut HomeState) 
                 }
             }
             ui.painter().galley(pos2(row.min.x, row.min.y + 18.5), sub, TEXT_FAINT);
-            // Run: the only thing that runs the macro.
+            // Run: the only thing that runs the macro, and only by the pointer's click (or its
+            // number): never Return or Space on it while it has the keyboard.
             let run_response = ui.interact(run, egui::Id::unique(("macro run", id)), Sense::click());
             crate::studio::paint_flat(ui.painter(), run, 9.0, Flat::Plain, run_response.hovered());
             let word = ui.painter().layout_no_wrap(run_word.to_owned(), run_font.clone(), TEXT);
             let icon = Rect::from_center_size(pos2(run.min.x + 12.0 + 5.0, y), vec2(10.0, 10.0));
             crate::icons::paint(ui.painter(), Icon::Play, icon, TEXT);
             ui.painter().galley(pos2(icon.max.x + 6.0, y - word.size().y / 2.0), word, TEXT);
-            if run_response.hint(t("tools.macro.run.hint", "Run this macro now")).clicked() {
+            if clicked_by_pointer(&run_response.hint(t("tools.macro.run.hint", "Run this macro now"))) {
                 asked = Some((index, MacroAsk::Run));
             }
             let glyph = if open { Icon::ChevronUp } else { Icon::ChevronDown };
@@ -2841,7 +2851,9 @@ fn layout_tiles(
         let Some(response) = response else { continue };
         let picked = numbered_at(ui, &state.numbers, tile, place);
         let hint = tf("tools.stage.switch_to", "Switch the stage to {name}", &[("name", &layout.name)]);
-        if response.hint(hint).clicked() || picked {
+        // Only the pointer's click or its number switches: never Return or Space on a tile while
+        // it has the keyboard.
+        if clicked_by_pointer(&response.hint(hint)) || picked {
             switch_to = Some(layout.id);
         }
     }
@@ -2979,7 +2991,9 @@ fn stage_tab(ui: &mut egui::Ui, show: &sp_engine::Show, state: &mut HomeState, t
     let send_response =
         flat_button(ui, send, egui::Id::unique("stage message show"), send_words, font.clone(), send_look, can_send)
             .hint(t("tools.stage.message.show.hint", "Show these words at the top of the stage screens (Return)"));
-    if (send_response.clicked() || entered) && can_send {
+    // By the pointer's click, or Return in the field (`entered`): never Return or Space on the
+    // key itself while it has the keyboard.
+    if (clicked_by_pointer(&send_response) || entered) && can_send {
         state.stage_message = words.trim().to_owned();
         state.stage_message_live = true;
         ui.data_mut(|data| data.remove::<String>(draft_id));
@@ -2987,10 +3001,9 @@ fn stage_tab(ui: &mut egui::Ui, show: &sp_engine::Show, state: &mut HomeState, t
     let clear_words = t("tools.stage.message.clear", "Clear");
     let clear_wide = flat_button_width(ui, &[clear_words], &font, 13.0);
     let clear = Rect::from_min_size(pos2(send.max.x + 6.0, place.min.y), vec2(clear_wide, 30.0));
-    if flat_button(ui, clear, egui::Id::unique("stage message clear"), clear_words, font, Flat::Plain, live)
-        .hint(t("tools.stage.message.clear.hint", "Take the message off the stage screens"))
-        .clicked()
-    {
+    let pressed = flat_button(ui, clear, egui::Id::unique("stage message clear"), clear_words, font, Flat::Plain, live)
+        .hint(t("tools.stage.message.clear.hint", "Take the message off the stage screens"));
+    if clicked_by_pointer(&pressed) {
         state.stage_message_live = false;
     }
 }
@@ -3046,25 +3059,26 @@ fn voxlive_tab(ui: &mut egui::Ui, show: &sp_engine::Show, state: &mut HomeState)
             let button = Rect::from_min_size(pos2(row.max.x - button_wide, y - 15.0), vec2(button_wide, 30.0));
             let id = egui::Id::unique(("voxlive show", index));
             let picked = numbered(ui, state, row, index);
-            // Only the pointer's click puts the captions on, never Return or Space on the card or
-            // its Show while it has the keyboard (Tab gives it that): a key pressed for the show
-            // must not start the captions. Its number (modifier-7, then the number) still does.
-            let clicked = |response: &egui::Response| response.clicked_by(egui::PointerButton::Primary);
+            // Only the pointer's click puts the captions on or takes them off, never Return or
+            // Space on the card or its key while it has the keyboard (Tab gives it that): a key
+            // pressed for the show must not start the captions. Its number (modifier-7, then the
+            // number) still does.
             if on {
                 let hint = t("tools.voxlive.off_screen.hint", "Take these captions off the screens");
-                if flat_button(ui, button, id, off_screen, button_font.clone(), Flat::On, true).hint(hint).clicked() {
+                let key = flat_button(ui, button, id, off_screen, button_font.clone(), Flat::On, true);
+                if clicked_by_pointer(&key.hint(hint)) {
                     state.voxlive_off = true;
                 }
             } else {
                 let show = flat_button(ui, button, id, show_words, button_font.clone(), Flat::Plain, true);
-                if clicked(&show.hint(show_hint())) {
+                if clicked_by_pointer(&show.hint(show_hint())) {
                     state.voxlive_go = Some((index, crate::voxlive::PutOnBy::Click));
                 }
             }
             // The card on screen already asks for nothing: putting the same captions on again
             // would only go to their slide again.
             if !on {
-                if clicked(&back) {
+                if clicked_by_pointer(&back) {
                     state.voxlive_go = Some((index, crate::voxlive::PutOnBy::Click));
                 } else if picked {
                     state.voxlive_go = Some((index, crate::voxlive::PutOnBy::Number));
@@ -3792,8 +3806,18 @@ mod tests {
         state.props[0].slide.objects[0].set_text("Current prop");
         assert!(crate::overlay_update(&mut state, Some(&before), None, Instant::now()).is_none());
 
+        press_enter_and_space_on(&ctx, &show, &mut state, prop_card, |state, pressed| {
+            assert_eq!(state.props_live[0].0.slide.texts()[0].1, "First prop", "{pressed:?}");
+        });
         click(&ctx, &show, &mut state, prop_card, egui::Vec2::ZERO);
         state.live_tab = 1;
+        press_enter_and_space_on(&ctx, &show, &mut state, message_card, |state, pressed| {
+            assert_eq!(
+                state.message_live.as_ref().map(|(live, _)| live.text.as_str()),
+                Some("First notice"),
+                "{pressed:?}"
+            );
+        });
         click(&ctx, &show, &mut state, message_card, egui::Vec2::ZERO);
         let after = crate::overlay_update(&mut state, Some(&before), None, Instant::now()).unwrap();
         assert_eq!(after.message.as_ref().unwrap().0, "Current notice");
@@ -3811,10 +3835,24 @@ mod tests {
         let id = timer.id;
         state.timers.push(timer);
         let ctx = egui::Context::default();
-        click(&ctx, &show, &mut state, egui::Id::unique(("timer start", id)), vec2(0.0, 0.0));
+        let start = egui::Id::unique(("timer start", id));
+        let reset = egui::Id::unique(("timer reset", id));
+        press_enter_and_space_on(&ctx, &show, &mut state, start, |state, pressed| {
+            assert!(!state.timers[0].running(), "{pressed:?} does not start the timer");
+        });
+        click(&ctx, &show, &mut state, start, egui::Vec2::ZERO);
         assert!(state.timers[0].running());
-        click(&ctx, &show, &mut state, egui::Id::unique(("timer reset", id)), vec2(0.0, 0.0));
+        for button in [start, reset] {
+            press_enter_and_space_on(&ctx, &show, &mut state, button, |state, pressed| {
+                assert!(state.timers[0].running(), "{pressed:?} leaves the timer running");
+            });
+        }
+        click(&ctx, &show, &mut state, reset, egui::Vec2::ZERO);
         assert!(!state.timers[0].running());
+        click(&ctx, &show, &mut state, start, egui::Vec2::ZERO);
+        assert!(state.timers[0].running());
+        click(&ctx, &show, &mut state, start, egui::Vec2::ZERO);
+        assert!(!state.timers[0].running(), "a click stops it");
     }
 
     #[test]
@@ -4206,5 +4244,189 @@ mod tests {
         state.numbers = Some(Numbers { of: NumbersOf::Tab, since: ctx.input(|input| input.time), picked: Some(0) });
         frame(&ctx, &show, &mut state, vec![], next(&ctx));
         assert_eq!(state.voxlive_go.take(), Some((0, PutOnBy::Number)), "its number");
+    }
+
+    /// Gives `focused` the keyboard, then presses Enter and Space on it, calling `check` after
+    /// each to see that nothing changed on the screens.
+    fn press_enter_and_space_on(
+        ctx: &egui::Context,
+        show: &sp_engine::Show,
+        state: &mut HomeState,
+        focused: egui::Id,
+        mut check: impl FnMut(&HomeState, egui::Key),
+    ) {
+        let key =
+            |key| Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE };
+        frame(ctx, show, state, vec![], next(ctx));
+        for pressed in [egui::Key::Enter, egui::Key::Space] {
+            ctx.memory_mut(|memory| memory.request_focus(focused));
+            frame(ctx, show, state, vec![], next(ctx));
+            assert!(ctx.memory(|memory| memory.has_focus(focused)), "the keyboard is on {focused:?}");
+            frame(ctx, show, state, vec![key(pressed)], next(ctx));
+            check(state, pressed);
+        }
+    }
+
+    /// A message's Show and Hide, and a prop's, are pressed by the pointer's click alone (or by
+    /// the card's number): Return or Space on the key while it has the keyboard (Tab gives it
+    /// that) shows and hides nothing, as for a VoxLive card's Show.
+    #[test]
+    fn a_message_and_a_prop_show_and_hide_by_a_click_never_by_return_or_space_on_their_focused_keys() {
+        let show = show();
+        let ctx = egui::Context::default();
+        let message = Message::new("Phones".to_owned());
+        let message_id = message.id;
+        let mut state = HomeState { live_tab: 1, ..HomeState::default() };
+        state.messages.push(message);
+        let button = egui::Id::unique(("message show", message_id));
+        press_enter_and_space_on(&ctx, &show, &mut state, button, |state, pressed| {
+            assert!(state.message_live.is_none(), "{pressed:?} on the message's Show puts nothing on");
+        });
+        click(&ctx, &show, &mut state, button, egui::Vec2::ZERO);
+        assert_eq!(state.message_live.as_ref().map(|(live, _)| live.id), Some(message_id), "a click shows it");
+        press_enter_and_space_on(&ctx, &show, &mut state, button, |state, pressed| {
+            assert!(state.message_live.is_some(), "{pressed:?} on the message's Hide takes nothing off");
+        });
+        click(&ctx, &show, &mut state, button, egui::Vec2::ZERO);
+        assert!(state.message_live.is_none(), "a click hides it");
+
+        let prop = crate::props::Prop::new("Logo".to_owned());
+        let prop_id = prop.id;
+        state.live_tab = 2;
+        state.props.push(prop);
+        let button = egui::Id::unique(("prop show", prop_id));
+        press_enter_and_space_on(&ctx, &show, &mut state, button, |state, pressed| {
+            assert!(state.props_live.is_empty(), "{pressed:?} on the prop's Show puts nothing on");
+        });
+        click(&ctx, &show, &mut state, button, egui::Vec2::ZERO);
+        assert_eq!(state.props_live.len(), 1, "a click shows it");
+        press_enter_and_space_on(&ctx, &show, &mut state, button, |state, pressed| {
+            assert_eq!(state.props_live.len(), 1, "{pressed:?} on the prop's Hide takes nothing off");
+        });
+        click(&ctx, &show, &mut state, button, egui::Vec2::ZERO);
+        assert!(state.props_live.is_empty(), "a click hides it");
+    }
+
+    /// A macro's Run runs it by the pointer's click alone (or by its number): Return or Space on it
+    /// while it has the keyboard runs nothing.
+    #[test]
+    fn a_macro_runs_by_a_click_never_by_return_or_space_on_its_focused_key() {
+        use crate::keys::{Numbers, NumbersOf};
+        let show = show();
+        let (ctx, mut state, id) = opened(vec![ShowAction::Clear { what: sp_model::ClearWhat::All }]);
+        let button = egui::Id::unique(("macro run", id));
+        press_enter_and_space_on(&ctx, &show, &mut state, button, |state, pressed| {
+            assert!(state.actions_to_run.is_empty(), "{pressed:?} on Run runs nothing");
+        });
+        click(&ctx, &show, &mut state, button, egui::Vec2::ZERO);
+        assert_eq!(state.actions_to_run.len(), 1, "a click runs it");
+        // Its number still runs it.
+        state.numbers = Some(Numbers { of: NumbersOf::Tab, since: ctx.input(|input| input.time), picked: Some(0) });
+        frame(&ctx, &show, &mut state, vec![], next(&ctx));
+        assert_eq!(state.actions_to_run.len(), 2, "its number");
+    }
+
+    /// A stage layout's tile, and the stage message's Show on stage and Clear, are pressed by the
+    /// pointer's click alone (or by the tile's number): Return or Space on them while they have the
+    /// keyboard changes nothing on the stage screens. Return in the message's own field still
+    /// shows the words, as it did.
+    #[test]
+    fn a_stage_layout_and_the_stage_message_keys_by_a_click_never_by_return_or_space_when_focused() {
+        use crate::screens::{Output, Screen};
+        let show = show();
+        let key =
+            |key| Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE };
+        let layouts = crate::stage::builtin_layouts();
+        let ctx = egui::Context::default();
+        let mut state = HomeState { live_tab: 4, ..HomeState::default() };
+        state.screens = vec![Screen::stage("Band".to_owned(), Output::Window)];
+
+        // The tile: Return or Space switch nothing; a click switches the stage to the layout.
+        let tile = egui::Id::unique(("stage layout tile", layouts[1].id));
+        press_enter_and_space_on(&ctx, &show, &mut state, tile, |state, pressed| {
+            assert_eq!(state.screens[0].stage_layout, None, "{pressed:?} on a stage layout changes nothing");
+        });
+        click(&ctx, &show, &mut state, tile, egui::Vec2::ZERO);
+        assert_eq!(state.screens[0].stage_layout, Some(layouts[1].id), "a click switches the stage layout");
+
+        // The message's field, clicked as a person would, takes the words; Return in it shows them.
+        let texts = frame(&ctx, &show, &mut state, vec![], next(&ctx));
+        point(&ctx, &show, &mut state, place_of(&texts, "A note for the people on stage"), true);
+        frame(&ctx, &show, &mut state, vec![Event::Text("Check mics".to_owned())], next(&ctx));
+        assert!(ctx.text_edit_focused(), "the field has the keyboard");
+        frame(&ctx, &show, &mut state, vec![key(egui::Key::Enter)], next(&ctx));
+        assert!(state.stage_message_live, "Return in the field shows the words on stage");
+        assert_eq!(state.stage_message, "Check mics");
+
+        // Clear takes them off by a click alone.
+        let clear = egui::Id::unique("stage message clear");
+        press_enter_and_space_on(&ctx, &show, &mut state, clear, |state, pressed| {
+            assert!(state.stage_message_live, "{pressed:?} on Clear takes nothing off");
+        });
+        click(&ctx, &show, &mut state, clear, egui::Vec2::ZERO);
+        assert!(!state.stage_message_live, "a click clears the stage message");
+        // Show on stage puts them back by a click alone.
+        let show_on_stage = egui::Id::unique("stage message show");
+        press_enter_and_space_on(&ctx, &show, &mut state, show_on_stage, |state, pressed| {
+            assert!(!state.stage_message_live, "{pressed:?} on Show on stage puts nothing on");
+        });
+        click(&ctx, &show, &mut state, show_on_stage, egui::Vec2::ZERO);
+        assert!(state.stage_message_live, "a click shows the stage message again");
+    }
+
+    /// Off Screen, the key of the VoxLive card that is on screen, is the same as its Show: Return
+    /// or Space on it while it has the keyboard takes nothing off; the pointer's click does.
+    #[test]
+    fn voxlive_off_screen_takes_them_down_by_a_click_never_by_enter_on_its_focused_button() {
+        use sp_engine::{Command, SlideRef};
+        let screen = crate::voxlive::Screen {
+            id: "abc2345".to_owned(),
+            name: "Spanish".to_owned(),
+            language: "es".to_owned(),
+            mode: "captions".to_owned(),
+            url: "https://voxlive.app/listen/grace/screen/abc2345".to_owned(),
+            ..Default::default()
+        };
+        let item = crate::voxlive::item(std::slice::from_ref(&screen));
+        let mut show = sp_engine::Show::new(vec![Arc::new(parse_song_text("One", "Words\n")), Arc::new(item)]);
+        // The app has them on.
+        show.apply(Command::GoTo(SlideRef { presentation: 1, slide: 0 }));
+        let ctx = egui::Context::default();
+        let mut state = HomeState { voxlive_slot: Some(1), live_tab: 6, ..HomeState::default() };
+        state.voxlive.screens = vec![screen];
+        let key = egui::Id::unique(("voxlive show", 0usize));
+        let texts = frame(&ctx, &show, &mut state, vec![], next(&ctx));
+        assert!(texts.iter().any(|(text, _)| text == "Off Screen"), "the card on screen says Off Screen");
+        press_enter_and_space_on(&ctx, &show, &mut state, key, |state, pressed| {
+            assert!(!state.voxlive_off, "{pressed:?} on Off Screen takes nothing off");
+            assert_eq!(state.voxlive_go, None, "and asks for nothing");
+        });
+        click(&ctx, &show, &mut state, key, egui::Vec2::ZERO);
+        assert!(state.voxlive_off, "a click on Off Screen takes them off");
+    }
+
+    /// The Show of Words once…, which shows words typed there over the slides at once, is the
+    /// same: Return or Space on it while it has the keyboard shows nothing; the pointer's click
+    /// does.
+    #[test]
+    fn words_once_show_by_a_click_never_by_enter_on_its_focused_button() {
+        let show = show();
+        let ctx = egui::Context::default();
+        let mut state = HomeState { live_tab: 1, ..HomeState::default() };
+        let texts = frame(&ctx, &show, &mut state, vec![], next(&ctx));
+        // The box opens, its field has the keyboard, and words are typed in it.
+        point(&ctx, &show, &mut state, place_of(&texts, "Words once\u{2026}"), true);
+        frame(&ctx, &show, &mut state, vec![Event::Text("Welcome".to_owned())], next(&ctx));
+        assert!(ctx.text_edit_focused(), "the box's field has the keyboard");
+        let key = egui::Id::unique("words once show");
+        press_enter_and_space_on(&ctx, &show, &mut state, key, |state, pressed| {
+            assert_eq!(state.message_live, None, "{pressed:?} on Show shows nothing");
+        });
+        click(&ctx, &show, &mut state, key, egui::Vec2::ZERO);
+        assert_eq!(
+            state.message_live.as_ref().map(|(live, _)| live.text.as_str()),
+            Some("Welcome"),
+            "a click shows them"
+        );
     }
 }

@@ -1061,6 +1061,9 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   song is on screen ("One of them is on the screens now; it comes off." for several).
 - The tool tabs under Clear All in the right column, each a list of cards. A card's ⋯, or a
   right-click on it, opens what else it can do.
+- Enter and Space leave the live controls alone when those controls have keyboard focus. Click
+  to clear a layer, show or hide a message or prop, run a macro, start or stop announcements,
+  or use the live video controls. The show's own shortcuts still work.
 - **Timers** count down, count down to a time of day, or count up. Each is a card with its
   name, its time in the fixed-width face (green, on a green-tinted card, while it runs; a
   countdown to a time of day says when it ends until it is started), Reset, Start or Stop, and
@@ -1248,7 +1251,11 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   Command or Option no longer shows them. Wherever the window writes a key (hover hints, the list of keys, notices) a Mac gets its symbols in its order, such as ⌘1 or ⇧⌘1 and ⌥1, and other computers get words ("Ctrl+1", "Alt+1"); they are all made in `keys.rs`. `?` lists every key (the top bar's `?` is Quick Help). In an open menu the arrows move
   between its choices, Right opens a group of them, Left goes back, Enter chooses and Escape
   closes; Space and the arrows don't run the show while a menu is open. After a slider or a
-  menu is used, the keyboard goes back to running the show.
+  menu is used, the keyboard goes back to running the show. A button that changes what the
+  screens show (Clear All and the layer keys, the Audience and Stage keys, a message's or a
+  prop's Show, a macro's Run, Play on Announcements Layer, a stage layout) is pressed by a
+  click alone, or by its own key: Return or Space on it, if Tab has given it the keyboard, does
+  nothing, since during a service those go on to the next slide.
 - **Settings › Keys** says what each key that runs the show does, and changes it. Its page
   has three cards: On the buttons (Show keys on buttons, On or Off); Running the show; and
   Always the same, a plain line for each key that can't be changed and for each of the menus'

@@ -542,6 +542,18 @@ pub fn raised_key(ui: &egui::Ui, rect: Rect, id: egui::Id, fill: Color32, edge: 
     (response, face)
 }
 
+/// Whether a control that changes what the screens show was pressed by the pointer alone: by a
+/// click, never by Return or Space on it while it has the keyboard (Tab gives a key that), since
+/// during a service those go on to the next slide, and a press meant for the show must not clear
+/// or blank the screens, show a message or a prop, run a macro or start the announcements. The
+/// app's own keys still work as before: a number that picks the card, a key of Settings › Keys,
+/// Return in a text box. (The toolkit counts a screen reader's Click with Return and Space, so
+/// that is not taken either.) Every key that clears a layer, Clear All, the Audience and Stage
+/// keys, a card's Show, Hide and Run and the announcements' Play are read through this.
+pub fn clicked_by_pointer(response: &egui::Response) -> bool {
+    response.clicked_by(egui::PointerButton::Primary)
+}
+
 /// A small round button that is only its icon, as the keys of the video on screen are: `fill`
 /// under it, lighter under the pointer; `on` gives it the lighter grey of a choice that is on.
 pub fn round_key(ui: &egui::Ui, centre: egui::Pos2, side: f32, id: &str, fill: Color32, on: bool) -> egui::Response {
@@ -1068,7 +1080,7 @@ fn screens_key(ui: &egui::Ui, bar: Rect, right: f32, id: &str, name: &str, on: b
         .max(spaced(ui, &off_word, state_font.clone(), TEXT, 0.6).size().x);
     let wide = PAD + 7.0 + BETWEEN + name_wide + BETWEEN + state_wide + PAD;
     let rect = Rect::from_min_size(pos2(right - wide, bar.center().y - 16.0), vec2(wide, 32.0));
-    let response = ui.interact(rect, ui.scope_id().with(("screens key", id)), Sense::click());
+    let response = ui.interact(rect, egui::Id::unique(("screens key", id)), Sense::click());
     let fill = match (on, response.hovered()) {
         (true, false) => SCREENS_ON,
         (true, true) => SCREENS_ON_HOVER,
@@ -1361,10 +1373,11 @@ pub fn toolbar(ui: &mut egui::Ui, show: &Show, state: &mut HomeState, commands: 
         if crate::keys::tags_shown(state) {
             crate::keys::corner_tag(ui.painter(), response.rect, &crate::keys::stage_key());
         }
-        if response
-            .hint(crate::keys::hint(t("topbar.screens.stage.hint", "Stage screens on or off"), "2", true))
-            .clicked()
-        {
+        // Each is pressed by the pointer alone: never Return or Space on it while it has the
+        // keyboard (its key, Shift-Command-1 and -2, still switches it).
+        let pressed =
+            response.hint(crate::keys::hint(t("topbar.screens.stage.hint", "Stage screens on or off"), "2", true));
+        if clicked_by_pointer(&pressed) {
             state.stage_on = !stage_on;
         }
         let on = show.output_enabled();
@@ -1373,10 +1386,12 @@ pub fn toolbar(ui: &mut egui::Ui, show: &Show, state: &mut HomeState, commands: 
         if crate::keys::tags_shown(state) {
             crate::keys::corner_tag(ui.painter(), response.rect, &crate::keys::audience_key());
         }
-        if response
-            .hint(crate::keys::hint(t("topbar.screens.audience.hint", "Audience screens on or off"), "1", true))
-            .clicked()
-        {
+        let pressed = response.hint(crate::keys::hint(
+            t("topbar.screens.audience.hint", "Audience screens on or off"),
+            "1",
+            true,
+        ));
+        if clicked_by_pointer(&pressed) {
             commands.push(Command::SetOutputEnabled(!on));
         }
 
@@ -4915,7 +4930,9 @@ pub fn announce_button(
     };
     let can = announcing || nothing.is_none();
     let button = ui.add_enabled(can, egui::Button::new(label)).hint(hint);
-    if button.reason(nothing.unwrap_or_default()).clicked() {
+    // Only the pointer's click starts or stops them: never Return or Space on it while it has
+    // the keyboard.
+    if clicked_by_pointer(&button.reason(nothing.unwrap_or_default())) {
         state.announcement_request = Some((!announcing).then_some(what));
         ui.close();
     }
@@ -5795,7 +5812,7 @@ pub fn right_column(
             let corner = pos2(left + (each + 7.0) * (place % 3) as f32, keys_top + 54.0 * (place / 3) as f32);
             let rect = Rect::from_min_size(corner, vec2(each, 44.0));
             let (fill, edge) = if lit { (KEY_LIT, KEY_LIT_EDGE) } else { (BUTTON, KEY_EDGE) };
-            let (response, face) = raised_key(ui, rect, ui.scope_id().with(("layer key", place)), fill, edge);
+            let (response, face) = raised_key(ui, rect, egui::Id::unique(("layer key", place)), fill, edge);
             paint_light(ui.painter(), pos2(face.min.x + 12.5, face.center().y), lit.then_some(TALLY));
             let ink = if lit { TEXT } else { TEXT_FAINT };
             let at = pos2(face.min.x + 23.0, face.center().y);
@@ -5803,10 +5820,11 @@ pub fn right_column(
             // usual word is too long for the key, its short form stands in.
             let name = within(ui, name_key, name_english, fixed_semibold(11.0), 0.6, face.max.x - 8.0 - at.x, true);
             paint_spaced(ui, at, Align2::LEFT_CENTER, &name, fixed_semibold(11.0), ink, 0.6);
-            if response
-                .hint_or_greyed(hint.as_str(), (!lit).then_some(t("right.layer.idle", "Nothing showing")))
-                .clicked()
-            {
+            // Only the pointer's click clears: never Return or Space on a key that has the
+            // keyboard (its own key, Settings › Keys has it, still clears).
+            let pressed =
+                response.hint_or_greyed(hint.as_str(), (!lit).then_some(t("right.layer.idle", "Nothing showing")));
+            if clicked_by_pointer(&pressed) {
                 commands.push(Command::Clear(layer));
             }
         }
@@ -5817,12 +5835,11 @@ pub fn right_column(
         let rect = Rect::from_min_size(pos2(left, keys_top + 98.0 + 13.0), vec2(width, 50.0));
         let (fill, edge, ink) =
             if any_live { (TALLY, CLEAR_ALL_EDGE, Color32::WHITE) } else { (BUTTON, KEY_EDGE, TEXT_FAINT) };
-        let (response, face) = raised_key(ui, rect, ui.scope_id().with("clear all"), fill, edge);
+        let (response, face) = raised_key(ui, rect, egui::Id::unique("clear all"), fill, edge);
         ui.painter().text(face.center(), Align2::CENTER_CENTER, t("right.clear_all", "Clear All"), semibold(15.0), ink);
-        if response
-            .hint(hint(t("right.clear_all.hint", "Clear All: take everything off the screens"), KeyAction::ClearAll))
-            .clicked()
-        {
+        let pressed = response
+            .hint(hint(t("right.clear_all.hint", "Clear All: take everything off the screens"), KeyAction::ClearAll));
+        if clicked_by_pointer(&pressed) {
             commands.push(Command::ClearAll);
         }
 
@@ -6215,7 +6232,7 @@ fn playing_line(ui: &egui::Ui, row: Rect, what: &str, name: &str, key: &str, hin
     let font = FontId::proportional(12.0);
     let key_wide = ui.painter().layout_no_wrap(key.to_owned(), font.clone(), TEXT).size().x + 18.0;
     let button = Rect::from_min_size(pos2(row.max.x - key_wide, row.center().y - 13.0), vec2(key_wide, 26.0));
-    let response = ui.interact(button, ui.scope_id().with(("playing line", what)), Sense::click());
+    let response = ui.interact(button, egui::Id::unique(("playing line", what)), Sense::click());
     let fill = if response.hovered() { BUTTON_HOVER } else { Color32::from_rgb(0x1e, 0x1e, 0x1e) };
     ui.painter().rect_filled(button, 13.0, fill);
     ui.painter().text(button.center(), Align2::CENTER_CENTER, key, font.clone(), TEXT);
@@ -6223,7 +6240,9 @@ fn playing_line(ui: &egui::Ui, row: Rect, what: &str, name: &str, key: &str, hin
     let painter = ui.painter().with_clip_rect(words);
     let said = painter.text(words.left_center(), Align2::LEFT_CENTER, what, font, SCREEN_DIM);
     painter.text(pos2(said.max.x + 5.0, words.center().y), Align2::LEFT_CENTER, name, semibold(12.0), TEXT);
-    response.hint(hint).clicked()
+    // Only the pointer's click takes it off the screens: never Return or Space on the key while
+    // it has the keyboard.
+    clicked_by_pointer(&response.hint(hint))
 }
 
 /// How far Forward goes in the video on screen, in seconds.
@@ -6275,20 +6294,20 @@ fn video_row(ui: &mut egui::Ui, video: &crate::home::VideoLive, row: Rect) -> Op
     let nudge = if video.playing { 0.0 } else { 1.0 };
     let glyph = Rect::from_center_size(play_at + vec2(nudge, 0.0), egui::Vec2::splat(12.0));
     icons::paint(ui.painter(), play, glyph, Color32::from_gray(17));
-    if big.hint(words).clicked() {
+    if clicked_by_pointer(&big.hint(words)) {
         asked = Some(VideoRequest::TogglePause);
     }
     // Start Over, and Forward ten seconds.
     let start_at = pos2(row.min.x + 45.0, y);
     let start = round_key(ui, start_at, 26.0, "video start", dark, false);
     icons::paint(ui.painter(), Icon::ToStart, Rect::from_center_size(start_at, egui::Vec2::splat(12.0)), TEXT);
-    if start.hint(t("right.video.restart", "Start over, from the beginning")).clicked() {
+    if clicked_by_pointer(&start.hint(t("right.video.restart", "Start over, from the beginning"))) {
         asked = Some(VideoRequest::Restart);
     }
     let forward_at = pos2(row.min.x + 75.0, y);
     let forward = round_key(ui, forward_at, 26.0, "video forward", dark, false);
     icons::paint(ui.painter(), Icon::Forward, Rect::from_center_size(forward_at, egui::Vec2::splat(15.0)), TEXT);
-    if forward.hint(t("right.video.forward", "Forward 10 seconds")).clicked()
+    if clicked_by_pointer(&forward.hint(t("right.video.forward", "Forward 10 seconds")))
         && let Some(length) = length
     {
         asked = Some(VideoRequest::Seek((video.position + VIDEO_STEP).min(length)));
@@ -6303,7 +6322,7 @@ fn video_row(ui: &mut egui::Ui, video: &crate::home::VideoLive, row: Rect) -> Op
     let response = round_key(ui, sound_at, 26.0, "video sound", dark, !video.muted);
     let ink = if video.muted { TEXT_FAINT } else { TEXT };
     icons::paint(ui.painter(), sound, Rect::from_center_size(sound_at, egui::Vec2::splat(14.0)), ink);
-    if response.hint(sound_hint).clicked() {
+    if clicked_by_pointer(&response.hint(sound_hint)) {
         asked = Some(VideoRequest::Muted(!video.muted));
     }
     let loop_at = pos2(row.max.x - 43.0, y);
@@ -6315,7 +6334,7 @@ fn video_row(ui: &mut egui::Ui, video: &crate::home::VideoLive, row: Rect) -> Op
     let response = round_key(ui, loop_at, 26.0, "video loop", dark, video.looping);
     let ink = if video.looping { TEXT } else { TEXT_FAINT };
     icons::paint(ui.painter(), Icon::Loop, Rect::from_center_size(loop_at, egui::Vec2::splat(14.0)), ink);
-    if response.hint(loop_hint).clicked() {
+    if clicked_by_pointer(&response.hint(loop_hint)) {
         asked = Some(VideoRequest::Looping(!video.looping));
     }
     // The bar between them, and the time left at its right.
@@ -6913,7 +6932,7 @@ pub fn media_strip(
                                 3.0 + (place / columns) as f32 * MEDIA_ROW,
                             );
                             let rect = Rect::from_min_size(whole.min + at, MEDIA_TILE);
-                            let response = ui.interact(rect, media_tile_id(ui, item.id), Sense::click_and_drag());
+                            let response = ui.interact(rect, media_tile_id(item.id), Sense::click_and_drag());
                             placed.push((index, rect));
                             // Its number, after Shift-modifier-M: the number shows it.
                             let numbers = &state.numbers;
@@ -6944,7 +6963,7 @@ pub fn media_strip(
                             // A click shows it behind the words (or on the Announcements layer,
                             // when it is one of the announcements); with Command or Shift it is only
                             // picked out (to delete several at once).
-                            if response.clicked() {
+                            if clicked_by_pointer(&response) {
                                 state.picking = crate::home::Picking::Media;
                                 crate::home::pick(
                                     &mut state.picked_media,
@@ -7102,8 +7121,8 @@ fn media_grip(ui: &egui::Ui, state: &mut HomeState, area: Rect) {
 
 /// What a media strip tile's clicks, drags and right-click menu go by: the item itself, wherever
 /// it is in the bin.
-pub(crate) fn media_tile_id(ui: &egui::Ui, item: sp_model::Uuid) -> egui::Id {
-    ui.scope_id().with(("media tile", item))
+fn media_tile_id(item: sp_model::Uuid) -> egui::Id {
+    egui::Id::unique(("media tile", item))
 }
 
 /// A rounded-looking dashed outline: short dashes along each side of `rect`.
@@ -7444,7 +7463,7 @@ fn video_bar(ui: &mut egui::Ui, video: &crate::home::VideoLive, bar: Rect) -> (f
         Some(to) if response.drag_stopped() => Some(VideoRequest::Seek(to)),
         Some(to) => Some(VideoRequest::Scrub(to)),
         None => length
-            .zip(response.interact_pointer_pos().filter(|_| response.clicked()))
+            .zip(response.interact_pointer_pos().filter(|_| clicked_by_pointer(&response)))
             .map(|(length, at)| VideoRequest::Seek(seconds_at(at.x, length))),
     };
     (shown, asked)
@@ -7649,23 +7668,7 @@ fn media_playlist_menu(show: &Show, state: &mut HomeState, picker: &egui::Respon
                 // Played item after item on the media layer, round and round; greyed, with the
                 // reason, while it has nothing in it to play.
                 let empty = crate::media::playlist_places(&state.media_playlists[at].files, show.media()).is_empty();
-                if state.media_playing == Some(id) {
-                    if ui.button(t("media.stop_playing", "Stop Playing")).clicked() {
-                        state.media_request = Some(crate::home::MediaRequest::PlayPlaylist(None));
-                        ui.close();
-                    }
-                } else if ui
-                    .add_enabled(!empty, egui::Button::new(t("media.play_playlist", "Play This Playlist")))
-                    .hint(t(
-                        "media.play_playlist.hint",
-                        "Its pictures (8 seconds each) and videos (to their end) in turn, round and round",
-                    ))
-                    .reason(nothing_to_play())
-                    .clicked()
-                {
-                    state.media_request = Some(crate::home::MediaRequest::PlayPlaylist(Some(id)));
-                    ui.close();
-                }
+                media_playlist_play_button(ui, state, id, empty);
                 announce_button(
                     ui,
                     state,
@@ -7741,6 +7744,25 @@ fn media_playlist_menu(show: &Show, state: &mut HomeState, picker: &egui::Respon
                 }
             }
         });
+}
+
+/// Play the chosen playlist on the media layer, or stop it if it is already playing there.
+fn media_playlist_play_button(ui: &mut egui::Ui, state: &mut HomeState, id: sp_model::Uuid, empty: bool) {
+    let playing = state.media_playing == Some(id);
+    let button = if playing {
+        ui.button(t("media.stop_playing", "Stop Playing"))
+    } else {
+        ui.add_enabled(!empty, egui::Button::new(t("media.play_playlist", "Play This Playlist")))
+            .hint(t(
+                "media.play_playlist.hint",
+                "Its pictures (8 seconds each) and videos (to their end) in turn, round and round",
+            ))
+            .reason(nothing_to_play())
+    };
+    if clicked_by_pointer(&button) {
+        state.media_request = Some(crate::home::MediaRequest::PlayPlaylist((!playing).then_some(id)));
+        ui.close();
+    }
 }
 
 /// A media item's right-click menu: how it fills the screen, whether a video loops, the media
@@ -9890,5 +9912,335 @@ pub mod tests {
             assert_eq!(finder.find(key), playlist_song(&show, &state, key), "key {key:?}");
         }
         assert_eq!(finder.find("alpha.txt"), None, "the first song of the key is taken out");
+    }
+
+    /// Draws the right column, as the home window does in a window 1280 by 800, with these events
+    /// at this time, and what it asked.
+    fn right_column_frame(
+        ctx: &egui::Context,
+        show: &Show,
+        state: &mut HomeState,
+        events: Vec<Event>,
+        time: f64,
+    ) -> Vec<Command> {
+        let raw = RawInput {
+            screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1280.0, 800.0))),
+            time: Some(time),
+            events,
+            ..RawInput::default()
+        };
+        let preview = crate::home::Preview { amount: 1.0, ..Default::default() };
+        let mut commands = Vec::new();
+        let output = ctx.run_ui(raw, |ui| right_column(ui, show, state, preview, &mut commands, |_, _| {}));
+        output.drop_without_applying_deltas();
+        commands
+    }
+
+    /// Draws the top bar the same way, and what it asked.
+    fn toolbar_frame(
+        ctx: &egui::Context,
+        show: &Show,
+        state: &mut HomeState,
+        events: Vec<Event>,
+        time: f64,
+    ) -> Vec<Command> {
+        let raw = RawInput {
+            screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1280.0, 800.0))),
+            time: Some(time),
+            events,
+            ..RawInput::default()
+        };
+        let mut commands = Vec::new();
+        let output = ctx.run_ui(raw, |ui| toolbar(ui, show, state, &mut commands));
+        output.drop_without_applying_deltas();
+        commands
+    }
+
+    /// A key that changes what the screens show is never pressed by Return or Space while it has
+    /// the keyboard (Tab gives it that), only by the pointer: `id` is given the keyboard, Return
+    /// and then Space are pressed on it, and `unchanged` must hold of the state and of what was
+    /// asked after each; then it is clicked, and `changed` must hold. As a VoxLive card's Show
+    /// (`live_tabs::tests`). `frame` draws the state with these events at this time.
+    fn pressed_only_by_the_pointer<S>(
+        ctx: &egui::Context,
+        state: &mut S,
+        id: egui::Id,
+        mut frame: impl FnMut(&mut S, Vec<Event>, f64) -> Vec<Command>,
+        unchanged: impl Fn(&S, &[Command]) -> bool,
+        changed: impl FnOnce(&S, &[Command]) -> bool,
+    ) {
+        let mut time = ctx.input(|input| input.time) + 0.1;
+        let mut draw = |state: &mut S, events: Vec<Event>| {
+            time += 0.1;
+            frame(state, events, time)
+        };
+        draw(state, vec![]);
+        for pressed in [egui::Key::Enter, egui::Key::Space] {
+            ctx.memory_mut(|memory| memory.request_focus(id));
+            draw(state, vec![]);
+            assert!(ctx.memory(|memory| memory.has_focus(id)), "the keyboard is on {id:?}");
+            let asked = draw(state, vec![key(pressed)]);
+            assert!(unchanged(state, &asked), "{pressed:?} on {id:?} changes nothing: {asked:?}");
+        }
+        // The pointer's click on it does.
+        let at = ctx.read_response(id).expect("drawn").rect.center();
+        let press = |pressed| Event::PointerButton {
+            pos: at,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        let mut asked = Vec::new();
+        for events in [vec![Event::PointerMoved(at)], vec![press(true)], vec![press(false)], vec![]] {
+            asked.extend(draw(state, events));
+        }
+        assert!(changed(state, &asked), "a click on {id:?}: {asked:?}");
+    }
+
+    /// The six layer keys and Clear All clear by the pointer's click alone: Return or Space on one
+    /// while it has the keyboard (Tab gives it that) asks for nothing, since during a service those
+    /// go on to the next slide. Their own keys (Settings › Keys) are read before the column draws.
+    #[test]
+    fn the_layer_keys_and_clear_all_clear_by_a_click_never_by_return_or_space_on_a_focused_key() {
+        let show = Show::new(vec![Arc::new(sp_model::parse_song_text("Song", "One\n\nTwo\n"))]);
+        let ctx = egui::Context::default();
+        let mut state = HomeState::default();
+        let column =
+            |state: &mut HomeState, events: Vec<Event>, time: f64| right_column_frame(&ctx, &show, state, events, time);
+        for (place, layer) in [
+            (0usize, Layer::Media),
+            (1, Layer::Slides),
+            (2, Layer::Announcements),
+            (3, Layer::Props),
+            (4, Layer::Messages),
+            (5, Layer::Audio),
+        ] {
+            pressed_only_by_the_pointer(
+                &ctx,
+                &mut state,
+                egui::Id::unique(("layer key", place)),
+                column,
+                |_, asked| asked.is_empty(),
+                |_, asked| asked == [Command::Clear(layer)],
+            );
+        }
+        pressed_only_by_the_pointer(
+            &ctx,
+            &mut state,
+            egui::Id::unique("clear all"),
+            column,
+            |_, asked| asked.is_empty(),
+            |_, asked| asked == [Command::ClearAll],
+        );
+    }
+
+    /// The Audience and Stage keys of the top bar switch the screens by the pointer's click alone:
+    /// Return or Space on one while it has the keyboard blanks nothing. (Their own keys,
+    /// Shift-Command-1 and -2, are read by `keys::frame` before the bar draws.)
+    #[test]
+    fn the_audience_and_stage_keys_switch_by_a_click_never_by_return_or_space_on_a_focused_key() {
+        let show = Show::new(vec![Arc::new(sp_model::parse_song_text("Song", "One\n\nTwo\n"))]);
+        let ctx = egui::Context::default();
+        let mut state = HomeState::default();
+        let bar =
+            |state: &mut HomeState, events: Vec<Event>, time: f64| toolbar_frame(&ctx, &show, state, events, time);
+        pressed_only_by_the_pointer(
+            &ctx,
+            &mut state,
+            egui::Id::unique(("screens key", "Stage")),
+            bar,
+            |state, asked| state.stage_on && asked.is_empty(),
+            |state, _| !state.stage_on,
+        );
+        pressed_only_by_the_pointer(
+            &ctx,
+            &mut state,
+            egui::Id::unique(("screens key", "Audience")),
+            bar,
+            |_, asked| asked.is_empty(),
+            |_, asked| asked == [Command::SetOutputEnabled(false)],
+        );
+    }
+
+    /// Play on Announcements Layer, and Stop Announcements once they play, are pressed by the
+    /// pointer's click alone: Return or Space on the key while it has the keyboard asks for
+    /// nothing. Drawn as the first thing in its window, the key is the toolkit's next id.
+    #[test]
+    fn the_announcements_start_and_stop_by_a_click_never_by_return_or_space_on_the_focused_key() {
+        use crate::announcements::Announce;
+        let ctx = egui::Context::default();
+        let mut state = HomeState::default();
+        let drawn = std::cell::Cell::new(None);
+        let menu = |state: &mut HomeState, events: Vec<Event>, time: f64| {
+            let raw = RawInput {
+                screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(400.0, 300.0))),
+                time: Some(time),
+                events,
+                ..RawInput::default()
+            };
+            let output = ctx.run_ui(raw, |ui| {
+                drawn.set(Some(ui.next_auto_id()));
+                announce_button(ui, state, Announce::Song(0), "It goes round until it is cleared", None);
+            });
+            output.drop_without_applying_deltas();
+            Vec::new()
+        };
+        menu(&mut state, vec![], 0.1);
+        let id = drawn.get().expect("drawn once");
+        pressed_only_by_the_pointer(
+            &ctx,
+            &mut state,
+            id,
+            menu,
+            |state, _| state.announcement_request.is_none(),
+            |state, _| state.announcement_request == Some(Some(Announce::Song(0))),
+        );
+        // Once they play, the same key reads Stop Announcements and is just as pointer-only.
+        state.announcement_request = None;
+        state.announcement_live = Some((Announce::Song(0), "Welcome".to_owned()));
+        pressed_only_by_the_pointer(
+            &ctx,
+            &mut state,
+            id,
+            menu,
+            |state, _| state.announcement_request.is_none(),
+            |state, _| state.announcement_request == Some(None),
+        );
+    }
+
+    #[test]
+    fn media_playlist_play_and_stop_ignore_enter_and_space_when_focused() {
+        use crate::home::MediaRequest;
+        let ctx = egui::Context::default();
+        let mut state = HomeState::default();
+        let id = sp_model::Uuid::new_v4();
+        let drawn = std::cell::Cell::new(None);
+        let menu = |state: &mut HomeState, events: Vec<Event>, time: f64| {
+            let raw = RawInput {
+                screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(400.0, 300.0))),
+                time: Some(time),
+                events,
+                ..RawInput::default()
+            };
+            let output = ctx.run_ui(raw, |ui| {
+                drawn.set(Some(ui.next_auto_id()));
+                media_playlist_play_button(ui, state, id, false);
+            });
+            output.drop_without_applying_deltas();
+            Vec::new()
+        };
+        menu(&mut state, vec![], 0.1);
+        let button = drawn.get().expect("the play button was drawn");
+        for (playing, request) in [(None, Some(id)), (Some(id), None)] {
+            state.media_playing = playing;
+            state.media_request = None;
+            pressed_only_by_the_pointer(
+                &ctx,
+                &mut state,
+                button,
+                menu,
+                |state, _| state.media_request.is_none(),
+                |state, _| state.media_request == Some(MediaRequest::PlayPlaylist(request)),
+            );
+        }
+    }
+
+    #[test]
+    fn live_video_keys_ignore_enter_and_space_when_focused() {
+        use crate::home::VideoRequest;
+        let ctx = egui::Context::default();
+        let mut video = announced_video("Walk-in");
+        video.position = 5.0;
+        video.duration = Some(100.0);
+        let row = Rect::from_min_size(pos2(20.0, 20.0), vec2(316.0, 30.0));
+        let scope = std::cell::Cell::new(None);
+        let frame = |asked: &mut Vec<VideoRequest>, events: Vec<Event>, time: f64| {
+            let raw = RawInput {
+                screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(400.0, 300.0))),
+                time: Some(time),
+                events,
+                ..RawInput::default()
+            };
+            let output = ctx.run_ui(raw, |ui| {
+                scope.set(Some(ui.scope_id()));
+                asked.extend(video_row(ui, &video, row));
+            });
+            output.drop_without_applying_deltas();
+            Vec::new()
+        };
+        frame(&mut Vec::new(), vec![], 0.1);
+        let scope_id = scope.get().expect("the video keys were drawn");
+        for (name, request) in [
+            ("video play", VideoRequest::TogglePause),
+            ("video start", VideoRequest::Restart),
+            ("video forward", VideoRequest::Seek(15.0)),
+            ("video loop", VideoRequest::Looping(!video.looping)),
+            ("video sound", VideoRequest::Muted(!video.muted)),
+            ("video bar", VideoRequest::Seek(50.0)),
+        ] {
+            pressed_only_by_the_pointer(
+                &ctx,
+                &mut Vec::new(),
+                scope_id.with(name),
+                frame,
+                |asked, _| asked.is_empty(),
+                |asked, _| asked.as_slice() == [request],
+            );
+        }
+    }
+
+    #[test]
+    fn a_media_strip_tile_ignores_enter_and_space_when_focused() {
+        let (show, mut state) = strip_with_a_playlist(&["b.png"]);
+        let ctx = egui::Context::default();
+        let frame = |state: &mut HomeState, events: Vec<Event>, time: f64| {
+            let raw = RawInput {
+                screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1280.0, 800.0))),
+                time: Some(time),
+                events,
+                ..RawInput::default()
+            };
+            let mut commands = Vec::new();
+            let output = ctx.run_ui(raw, |ui| media_strip(ui, &show, state, &mut |_| None, &mut commands));
+            output.drop_without_applying_deltas();
+            commands
+        };
+        pressed_only_by_the_pointer(
+            &ctx,
+            &mut state,
+            media_tile_id(show.media()[1].id),
+            frame,
+            |state, asked| asked.is_empty() && state.picked_media.is_empty(),
+            |_, asked| asked == [Command::ShowMedia(1)],
+        );
+    }
+
+    /// The keys that take Identify and the test pattern off the screens, under the preview, are
+    /// pressed by the pointer's click alone.
+    #[test]
+    fn identify_and_the_test_pattern_are_taken_off_by_a_click_never_by_return_or_space_on_the_focused_key() {
+        use crate::props::TestPattern;
+        let show = Show::new(vec![Arc::new(sp_model::parse_song_text("Song", "One\n\nTwo\n"))]);
+        let ctx = egui::Context::default();
+        let mut state = HomeState { test_pattern: Some(TestPattern::ColorBars), ..HomeState::default() };
+        let column =
+            |state: &mut HomeState, events: Vec<Event>, time: f64| right_column_frame(&ctx, &show, state, events, time);
+        pressed_only_by_the_pointer(
+            &ctx,
+            &mut state,
+            egui::Id::unique(("playing line", t("right.playing.pattern", "Test pattern:"))),
+            column,
+            |state, asked| state.test_pattern.is_some() && asked.is_empty(),
+            |state, _| state.test_pattern.is_none(),
+        );
+        state.identify = true;
+        pressed_only_by_the_pointer(
+            &ctx,
+            &mut state,
+            egui::Id::unique(("playing line", t("right.playing.identify", "Identifying the screens:"))),
+            column,
+            |state, asked| state.identify && asked.is_empty(),
+            |state, _| !state.identify,
+        );
     }
 }
