@@ -1375,7 +1375,11 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   listed under Objects, front first. The inspector has their place, fill, outline, shadow and
   text look, and each item's own settings: which timer (the first one running, or one chosen by
   name, running or not), the clock on a 12- or 24-hour clock and with or without seconds, how
-  many lines of the notes. An item can be on a layout more than once. The layouts are listed on
+  many lines of the notes, and which words the current and next slide show: of a song, both
+  languages, the main language only or the translation only; of a Bible passage, every
+  translation or the main translation only (with its reference). Words in two languages are
+  drawn apart, the main words above the translation, each a block of its own with a gap between
+  them; words in one language are drawn as they always were. An item can be on a layout more than once. The layouts are listed on
   the left, each as a live picture of what the stage would show in it now (drawn again only
   when that changes, as in the Stage tab), under Add, Duplicate, Delete, ↑ and ↓; a right-click on
   one offers Rename, Duplicate and Delete, and a double click renames it. Delete goes at once

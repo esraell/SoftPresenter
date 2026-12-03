@@ -217,11 +217,40 @@ pub struct StageShows {
     /// How many lines of the slide's notes show, from the top; 0 shows them all.
     #[serde(default, skip_serializing_if = "is_zero_lines")]
     pub lines: u8,
+    /// Which words of a song's slide the words now and the next words show.
+    #[serde(default, skip_serializing_if = "StageWords::is_all")]
+    pub songs: StageWords,
+    /// Which words of a Bible passage's slide they show.
+    #[serde(default, skip_serializing_if = "StageWords::is_all")]
+    pub bible: StageWords,
 }
 
 impl StageShows {
     pub fn is_default(&self) -> bool {
         *self == StageShows::default()
+    }
+}
+
+/// Which of a slide's words a stage item that shows them (the words now, the next words) shows,
+/// by the words' role: the main words, which a Bible passage's reference goes with (and words
+/// with no role, which the main box takes), or the translation, with its reference. Words in a
+/// box of a theme's own (a third Bible's, say) are neither, and show only with every language.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StageWords {
+    /// Every language on the slide: a song's main words and translation, every translation of a
+    /// passage.
+    #[default]
+    All,
+    /// The main words alone.
+    Main,
+    /// The translation alone.
+    Translation,
+}
+
+impl StageWords {
+    pub fn is_all(&self) -> bool {
+        *self == StageWords::All
     }
 }
 

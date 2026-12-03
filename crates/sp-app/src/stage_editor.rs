@@ -4,7 +4,7 @@
 //! and for what a stage object shows.
 
 use egui::{FontId, vec2};
-use sp_model::{Object, ObjectKind, Role, SlideRect, TextStyle};
+use sp_model::{Object, ObjectKind, Role, SlideRect, StageWords, TextStyle};
 
 use crate::editor::EditDraft;
 use crate::home::HomeState;
@@ -435,7 +435,7 @@ pub fn layout_panel(ui: &mut egui::Ui, state: &mut HomeState) {
 }
 
 /// The settings of the item a stage object shows, at the head of the inspector's Text tab:
-/// which timer, the clock's form, how many lines of the notes.
+/// which timer, the clock's form, how many lines of the notes, which words of a slide.
 pub fn item_settings(ui: &mut egui::Ui, object: &mut Object, timers: &[(sp_model::Uuid, String)]) {
     let Some(item) = crate::stage::item_of(object) else { return };
     let role = Role(item.to_owned());
@@ -519,10 +519,17 @@ pub fn item_settings(ui: &mut egui::Ui, object: &mut Object, timers: &[(sp_model
                 ui.label(egui::RichText::new(said).size(11.5).color(TEXT_FAINT));
             });
         }
+        "now" | "next" => {
+            let said = if item == "now" {
+                t("editor.item.now", "The words of the slide on screen.")
+            } else {
+                t("editor.item.next", "The words of the slide that Next would show.")
+            };
+            ui.label(egui::RichText::new(said).size(11.5).color(TEXT_FAINT));
+            words_rows(ui, shows);
+        }
         other => {
             let said = match other {
-                "now" => t("editor.item.now", "The words of the slide on screen, every box's."),
-                "next" => t("editor.item.next", "The words of the slide that Next would show."),
                 "next-label" => t("editor.item.next_label", "NEXT, while there is a next slide."),
                 "song-title" => t("editor.item.song_title", "The title of the song on screen."),
                 "group" => t("editor.item.group", "The group of the slide on screen."),
@@ -532,6 +539,64 @@ pub fn item_settings(ui: &mut egui::Ui, object: &mut Object, timers: &[(sp_model
         }
     }
     ui.add_space(4.0);
+}
+
+/// What the words now and the next words can show of a song's slide, in the menu's order.
+const SONG_WORDS: [StageWords; 3] = [StageWords::All, StageWords::Main, StageWords::Translation];
+
+/// And of a Bible passage's.
+const BIBLE_WORDS: [StageWords; 2] = [StageWords::All, StageWords::Main];
+
+/// What a choice of words is called, for a song's slide or a Bible passage's.
+fn words_name(bible: bool, words: StageWords) -> &'static str {
+    match (bible, words) {
+        (false, StageWords::All) => t("editor.item.words.both", "Both languages"),
+        (true, StageWords::All) => t("editor.item.words.every", "Every translation"),
+        (false, StageWords::Main) => t("editor.item.words.main", "Main language only"),
+        (true, StageWords::Main) => t("editor.item.words.main_translation", "Main translation only"),
+        (_, StageWords::Translation) => t("editor.item.words.translation", "Translation only"),
+    }
+}
+
+/// The two rows of the words now and the next words: which words they show of a song's slide,
+/// and of a Bible passage's. Each is a name and a menu; the menus line up, as wide as the room.
+fn words_rows(ui: &mut egui::Ui, shows: &mut sp_model::StageShows) {
+    let (songs, bible) = (t("editor.item.songs", "Songs"), t("editor.item.bible", "Bible"));
+    let font = FontId::proportional(12.5);
+    let column = crate::studio::widest(ui, &[songs, bible], &font).ceil();
+    let rows = [
+        (
+            songs,
+            false,
+            &mut shows.songs,
+            &SONG_WORDS[..],
+            t("quickhelp.stage.songs", "Which of a song's languages this box shows."),
+        ),
+        (
+            bible,
+            true,
+            &mut shows.bible,
+            &BIBLE_WORDS[..],
+            t("quickhelp.stage.bible", "Which of a Bible passage's translations this box shows."),
+        ),
+    ];
+    for (name, is_bible, value, options, hint) in rows {
+        ui.horizontal(|ui| {
+            // The name in a cell as wide as the longer one, so the two menus start together.
+            let (cell, _) = ui.allocate_exact_size(vec2(column, ui.spacing().interact_size.y), egui::Sense::hover());
+            ui.painter().text(cell.left_center(), egui::Align2::LEFT_CENTER, name, font.clone(), TEXT_DIM);
+            egui::ComboBox::from_id_salt(("stage words", is_bible))
+                .selected_text(words_name(is_bible, *value))
+                .width(ui.available_width())
+                .show_ui(ui, |ui| {
+                    for option in options {
+                        ui.selectable_value(value, *option, words_name(is_bible, *option));
+                    }
+                })
+                .response
+                .hint(hint);
+        });
+    }
 }
 
 /// A screen picture's settings, on the inspector's Screen tab: which screen it shows

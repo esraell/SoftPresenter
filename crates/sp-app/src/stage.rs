@@ -15,7 +15,8 @@
 use std::borrow::Cow;
 
 use sp_model::{
-    Align, BoxStyle, Object, ObjectKind, Rgba, Role, Slide, SlideRect, TextStyle, Theme, ThemeTemplate, Uuid, VAlign,
+    Align, BIBLE_TEMPLATE, BoxStyle, Object, ObjectKind, Rgba, Role, Slide, SlideRect, StageShows, StageWords,
+    TextStyle, Theme, ThemeTemplate, Uuid, VAlign,
 };
 
 use crate::i18n::{t, tf};
@@ -552,15 +553,116 @@ fn base_box() -> BoxStyle {
     }
 }
 
-/// All the words on a slide, each box's on its own lines.
-fn words(slide: &Slide) -> String {
-    slide
-        .texts()
-        .into_iter()
-        .map(|(_, text)| text)
-        .filter(|text| !text.trim().is_empty())
-        .collect::<Vec<_>>()
-        .join("\n")
+/// The language words on a slide are in, by their role, for the items that show a slide's
+/// words: the main words (with a passage's reference, and words with no role, which the main box
+/// takes), the translation (with its reference), or words in a box of a theme's own (a third
+/// Bible's, say). Shown apart, they go in this order, top first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Language {
+    Main,
+    Translation,
+    Other,
+}
+
+fn language_of(role: Option<&Role>) -> Language {
+    match role.map(|role| role.0.as_str()) {
+        None | Some("primary" | "reference") => Language::Main,
+        Some("translation" | "translation-reference") => Language::Translation,
+        Some(_) => Language::Other,
+    }
+}
+
+/// Whether an item set to `words` shows words in this language.
+fn shows_language(words: StageWords, language: Language) -> bool {
+    match words {
+        StageWords::All => true,
+        StageWords::Main => language == Language::Main,
+        StageWords::Translation => language == Language::Translation,
+    }
+}
+
+/// The words of a slide an item that shows them (the words now, the next words) shows, as it is
+/// set to for the slide's kind (a Bible passage's or a song's): a block for each language, main
+/// first, each with its boxes' words on their own lines in the slide's order. Words in one
+/// language (nearly every slide) are one block, as the item always showed them; there is none
+/// when the slide has no words it shows.
+fn word_blocks(slide: &Slide, shows: &StageShows) -> Vec<String> {
+    let chosen = if slide.template == Some(BIBLE_TEMPLATE) { shows.bible } else { shows.songs };
+    let mut blocks: Vec<(Language, Vec<String>)> = Vec::new();
+    for (role, text) in slide.texts() {
+        let language = language_of(role.as_ref());
+        if text.trim().is_empty() || !shows_language(chosen, language) {
+            continue;
+        }
+        match blocks.iter_mut().find(|(have, _)| *have == language) {
+            Some((_, texts)) => texts.push(text),
+            None => blocks.push((language, vec![text])),
+        }
+    }
+    blocks.sort_by_key(|(language, _)| *language);
+    blocks.into_iter().map(|(_, texts)| texts.join("\n")).collect()
+}
+
+/// An item showing several blocks of words (two languages): a copy of its object for each, one
+/// under another in its place, each laid out as words of their own with the item's whole look
+/// (its box's fill and outline too), and a gap of half the words' size between two. Each block
+/// is as tall as its share of the lines, so the languages come out the same size where they
+/// fit; each is made smaller on its own where it doesn't. An item set in the middle keeps its
+/// blocks together about the gaps. Turned or flipped, the blocks turn about the item's middle
+/// together. The first keeps the item's id, so the layout's own copy of it is not drawn behind;
+/// the others have ids made from it, the same each time.
+fn apart(item: &Object, blocks: &[String], layout: &ThemeTemplate) -> Vec<Object> {
+    let frame = item.frame.unwrap_or_else(|| layout.place_for(item.role.as_ref()));
+    let look = item.text_style().and_then(|own| layout.text_style(item.role.as_ref(), own));
+    let (size, valign) = look.map_or((base_box().size, VAlign::Middle), |look| (look.size, look.valign));
+    let gap = (size * 0.5).min(frame.h * 0.1);
+    let lines: Vec<f32> = blocks.iter().map(|block| block.lines().count().max(1) as f32).collect();
+    let total: f32 = lines.iter().sum();
+    let room = (frame.h - gap * (blocks.len() - 1) as f32).max(0.0);
+    let last = blocks.len() - 1;
+    let mut top = frame.y;
+    let mut parts = Vec::with_capacity(blocks.len());
+    for (at, (block, lines)) in blocks.iter().zip(lines).enumerate() {
+        let band = SlideRect { y: top, h: room * lines / total, ..frame };
+        top += band.h + gap;
+        let mut part = item.clone();
+        if at > 0 {
+            part.id = item_id(item.id, &format!("block {at}"));
+        }
+        part.frame = Some(turned_with(item, frame, band));
+        part.set_text(block);
+        if valign == VAlign::Middle
+            && let ObjectKind::Text { style, .. } = &mut part.kind
+        {
+            style.valign = Some(match at {
+                0 => VAlign::Bottom,
+                _ if at == last => VAlign::Top,
+                _ => VAlign::Middle,
+            });
+        }
+        parts.push(part);
+    }
+    parts
+}
+
+/// Where a band of an object's place goes as the object is turned or flipped: each block is
+/// turned and flipped about its own middle when drawn, so its middle goes where turning and
+/// flipping the whole object about its middle takes it.
+fn turned_with(item: &Object, frame: SlideRect, band: SlideRect) -> SlideRect {
+    if item.rotation == 0.0 && !item.flip_h && !item.flip_v {
+        return band;
+    }
+    let (cx, cy) = (frame.x + frame.w / 2.0, frame.y + frame.h / 2.0);
+    let (mut dx, mut dy) = (band.x + band.w / 2.0 - cx, band.y + band.h / 2.0 - cy);
+    if item.flip_h {
+        dx = -dx;
+    }
+    if item.flip_v {
+        dy = -dy;
+    }
+    let (sin, cos) = item.rotation.to_radians().sin_cos();
+    let (x, y) = (cx + dx * cos - dy * sin, cy + dx * sin + dy * cos);
+    SlideRect { x: x - band.w / 2.0, y: y - band.h / 2.0, ..band }
 }
 
 /// The time on a clock item, in the form it asks for: on a 12-hour clock without seconds, as
@@ -601,11 +703,30 @@ fn first_lines(text: &str, lines: u8) -> String {
     text.lines().take(usize::from(lines)).collect::<Vec<_>>().join("\n")
 }
 
-/// What an item shows now, or `None` when it has nothing to show (no timer running, no next
-/// slide…): then it is left off the stage, fill and all.
+/// What an item shows now, as blocks of words drawn apart: one for every item but the words now
+/// and the next words, which have one for each language they show ([`word_blocks`]; none for a
+/// slide without words). `None` when it has nothing to show (no timer running, no next slide…):
+/// then it is left off the stage, fill and all.
+fn item_blocks(
+    item: &str,
+    shows: &StageShows,
+    now: Option<&Slide>,
+    next: Option<&Slide>,
+    overlay: &crate::output::Overlay,
+    about: &About,
+) -> Option<Vec<String>> {
+    match item {
+        NOW => now.map(|slide| word_blocks(slide, shows)),
+        NEXT => next.map(|slide| word_blocks(slide, shows)),
+        _ => item_value(item, shows, now, next, overlay, about).map(|value| vec![value]),
+    }
+}
+
+/// What an item other than the words now and the next words shows now, or `None` when it has
+/// nothing to show.
 fn item_value(
     item: &str,
-    shows: &sp_model::StageShows,
+    shows: &StageShows,
     now: Option<&Slide>,
     next: Option<&Slide>,
     overlay: &crate::output::Overlay,
@@ -621,7 +742,6 @@ fn item_value(
             let value = timer.text(std::time::Instant::now(), crate::timers::seconds_into_day());
             Some(format!("{}  {value}", timer.name))
         }
-        NOW => now.map(words),
         NOTES => now
             .and_then(|now| now.notes.as_deref())
             .filter(|notes| !notes.trim().is_empty())
@@ -629,7 +749,6 @@ fn item_value(
         TITLE => about.title.clone(),
         GROUP => about.group.clone().filter(|group| !group.trim().is_empty()),
         NEXT_LABEL => next.map(|_| t("tools.stage.next_word", "NEXT").to_owned()),
-        NEXT => next.map(words),
         MESSAGE => overlay.stage_message.clone().filter(|message| !message.trim().is_empty()),
         _ => None,
     }
@@ -639,8 +758,8 @@ fn item_value(
 /// what it shows now (the time, the words on screen now, the next slide's words, a timer, the
 /// slide's notes, the song's title and group, the stage message); an item with nothing to show
 /// is hidden, box and fill and all (it is still on the slide, so the layout's copy of it, drawn
-/// behind a slide's objects, is not drawn either). Linked words of the layout's own (the date,
-/// say) are filled in too.
+/// behind a slide's objects, is not drawn either). Words in two languages are drawn apart, a
+/// block for each ([`apart`]). Linked words of the layout's own (the date, say) are filled in too.
 pub fn slide(
     now: Option<&Slide>,
     next: Option<&Slide>,
@@ -662,9 +781,13 @@ pub fn slide(
         let mut object = object.clone();
         match item_of(&object).filter(|_| !object.hidden) {
             Some(item) => {
-                let value = item_value(item, &object.shows, now, next, overlay, about);
-                object.hidden = value.is_none();
-                object.set_text(&value.unwrap_or_default());
+                let blocks = item_blocks(item, &object.shows, now, next, overlay, about);
+                if let Some(blocks) = blocks.as_ref().filter(|blocks| blocks.len() > 1) {
+                    shown.extend(apart(&object, blocks, layout));
+                    continue;
+                }
+                object.hidden = blocks.is_none();
+                object.set_text(blocks.and_then(|blocks| blocks.into_iter().next()).as_deref().unwrap_or_default());
                 // The stage message stands out in red, unless its box has a fill of its own.
                 if item == MESSAGE && object.fill.is_none() {
                     object.fill = Some(Rgba::rgb(190, 30, 30));
@@ -697,7 +820,10 @@ mod tests {
         );
     }
 
-    /// Draws a stage screen and saves it where `STAGE_PNG` says, to look at. Run by hand:
+    /// Draws a stage screen and saves it where `STAGE_PNG` says, to look at: a song in two
+    /// languages in the first layout. With `STAGE_BIBLE_PNG` too, a passage in two translations
+    /// there, its words now and next words set to a song's main language and every translation
+    /// (GitHub #3). Run by hand:
     /// `STAGE_PNG=/tmp/stage.png cargo test -p sp-app stage_picture -- --ignored`.
     #[test]
     #[ignore = "needs a GPU, and is for looking at"]
@@ -709,26 +835,50 @@ mod tests {
             "S",
             "We lift our voices, we lift our hands\nWe sing together across the lands\n--\nМы поднимаем голоса и руки\n\nOne song, one heart\n--\nОдна песня, одно сердце\n",
         );
-        let built = slide(
-            song.slide(0).map(|(_, s)| s),
-            song.slide(1).map(|(_, s)| s),
-            &crate::output::Overlay::default(),
-            &About::default(),
-            &builtin_layouts()[0],
-        );
         let (w, h) = (1920, 1080);
         let mut cx = RenderContext::new();
         let id = pollster::block_on(cx.device(None)).expect("a GPU");
         let (device, queue) = (&cx.devices[id].device, &cx.devices[id].queue);
-        let scene = build_scene(&mut Fonts::new(), Some(&built), &theme_for(&builtin_layouts()[0]), w, h).scene;
-        let texture = target_texture(device, w, h);
-        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-        Painter::new(device).expect("painter").paint(device, queue, &scene, &view, w, h).expect("paint");
-        let pixels = read_pixels(device, queue, &texture).expect("read back");
-        let mut png = png::Encoder::new(std::fs::File::create(path).expect("file"), w, h);
-        png.set_color(png::ColorType::Rgba);
-        png.set_depth(png::BitDepth::Eight);
-        png.write_header().and_then(|mut writer| writer.write_image_data(&pixels)).expect("png");
+        let mut painter = Painter::new(device).expect("painter");
+        let mut save = |slides: &sp_model::Presentation, layout: &ThemeTemplate, path: &str| {
+            let built = slide(
+                slides.slide(0).map(|(_, s)| s),
+                slides.slide(1).map(|(_, s)| s),
+                &crate::output::Overlay::default(),
+                &About::default(),
+                layout,
+            );
+            let scene = build_scene(&mut Fonts::new(), Some(&built), &theme_for(layout), w, h).scene;
+            let texture = target_texture(device, w, h);
+            let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+            painter.paint(device, queue, &scene, &view, w, h).expect("paint");
+            let pixels = read_pixels(device, queue, &texture).expect("read back");
+            let mut png = png::Encoder::new(std::fs::File::create(path).expect("file"), w, h);
+            png.set_color(png::ColorType::Rgba);
+            png.set_depth(png::BitDepth::Eight);
+            png.write_header().and_then(|mut writer| writer.write_image_data(&pixels)).expect("png");
+        };
+        save(&song, &builtin_layouts()[0], &path);
+        if let Ok(path) = std::env::var("STAGE_BIBLE_PNG") {
+            let mut shelf = crate::bible::Shelf::shipped();
+            let mut row = |id: &str, verse: Role, reference: Role| crate::bible::RowChoice {
+                bible: shelf.get(shelf.position(id).expect("a shipped Bible")).expect("it reads"),
+                verse: Some(verse),
+                reference: Some(reference),
+            };
+            let rows = [
+                row("syn", Role::primary(), Role::reference()),
+                row("kjv", Role::translation(), Role::translation_reference()),
+            ];
+            let options = crate::bible::BibleOptions::default();
+            let passage = crate::bible::build_passage("John 3:16-17", &rows, &options, Some(BIBLE_TEMPLATE))
+                .expect("the passage");
+            let mut layout = builtin_layouts().remove(0);
+            for object in layout.objects.iter_mut().filter(|o| matches!(item_of(o), Some(NOW | NEXT))) {
+                object.shows.songs = StageWords::Main;
+            }
+            save(&passage, &layout, &path);
+        }
     }
 
     /// How long the screens' thread takes to draw a stage screen, with and without a picture of
@@ -828,7 +978,10 @@ mod tests {
                 .and_then(|o| o.as_text())
                 .map(str::to_owned)
         };
-        assert_eq!(text(NOW).as_deref(), Some("One\nОдин"));
+        // The words now in their two languages, each a block of its own, the main words first.
+        let now_words: Vec<&str> =
+            built.objects.iter().filter(|o| o.role == Some(Role(NOW.to_owned()))).filter_map(|o| o.as_text()).collect();
+        assert_eq!(now_words, ["One", "Один"]);
         assert_eq!(text(NEXT).as_deref(), Some("Two"));
         assert!(text(CLOCK).is_some_and(|time| time.contains(':')));
         // Nothing on screen and nothing next: only the time.
@@ -1004,7 +1157,14 @@ Band: clock=TIME/None | timer=Some("Sermon  TIMER")/None | stage-message=Some("W
         }
         // Read again, they are the same: the ids made for the items stay put.
         assert_eq!(read_layouts(SAVED_BEFORE).unwrap(), loaded);
-        assert_eq!(lines.join("\n"), SHOWN_BEFORE);
+        // They show what they showed then, but for the words now in two languages, which since
+        // dev.33 are a block for each language instead of one (GitHub #3).
+        let apart = r#"now=Some("One")/None | now=Some("Один")/None"#;
+        assert_eq!(lines.join("\n"), SHOWN_BEFORE.replace(r#"now=Some("One\nОдин")/None"#, apart));
+        // Every item made of the file shows every language of a song and of a passage, as then.
+        for object in loaded.iter().flat_map(|layout| &layout.objects) {
+            assert_eq!((object.shows.songs, object.shows.bible), (StageWords::All, StageWords::All));
+        }
         // The built-in layouts are those, with their items as objects, and since then set in the
         // default typeface (the file names the one they were set in, and keeps it above).
         for (made, was) in builtin_layouts().iter().zip(&saved) {
@@ -1233,5 +1393,260 @@ Band: clock=TIME/None | timer=Some("Sermon  TIMER")/None | stage-message=Some("W
         let moved = with_frame(&moved, last, place);
         assert_eq!(moved.objects[last].frame, Some(place));
         assert_eq!(moved.boxes, with_frame(&layout, 0, place).boxes);
+    }
+
+    /// The first built-in layout (the words now and the next words, with the clock, a timer and
+    /// the stage message), its words now and next words set to show these words of a song's
+    /// slide and of a Bible passage's.
+    fn words_set_to(songs: StageWords, bible: StageWords) -> ThemeTemplate {
+        let mut layout = builtin_layouts().remove(0);
+        for object in layout.objects.iter_mut().filter(|o| matches!(item_of(o), Some(NOW | NEXT))) {
+            object.shows.songs = songs;
+            object.shows.bible = bible;
+        }
+        layout
+    }
+
+    /// The words each object showing an item shows on a stage slide, in order, top first.
+    fn words_of(stage: &Slide, item: &str) -> Vec<String> {
+        stage
+            .objects
+            .iter()
+            .filter(|o| !o.hidden && item_of(o) == Some(item))
+            .filter_map(|o| o.as_text().map(str::to_owned))
+            .collect()
+    }
+
+    /// A song in two languages, as one with a two-language theme has it.
+    fn two_languages() -> sp_model::Presentation {
+        sp_model::parse_song_text(
+            "S",
+            "We lift our voices\nWe lift our hands\n--\nNous levons nos voix\nNous levons nos mains\n\nOne song\n--\nUn seul chant\n",
+        )
+    }
+
+    /// John 3:16-17 in two translations, as the Bible page makes it from the start: the first
+    /// Bible's words in the main box with its reference, the second's in the translation box
+    /// with its own.
+    fn passage() -> sp_model::Presentation {
+        let mut shelf = crate::bible::Shelf::shipped();
+        let mut row = |id: &str, verse: Role, reference: Role| crate::bible::RowChoice {
+            bible: shelf.get(shelf.position(id).expect("a shipped Bible")).expect("it reads"),
+            verse: Some(verse),
+            reference: Some(reference),
+        };
+        let rows = [
+            row("syn", Role::primary(), Role::reference()),
+            row("kjv", Role::translation(), Role::translation_reference()),
+        ];
+        let options = crate::bible::BibleOptions::default();
+        crate::bible::build_passage("John 3:16-17", &rows, &options, Some(BIBLE_TEMPLATE)).expect("the passage")
+    }
+
+    /// Words on a slide as the words now showed them before they could be shown apart: every
+    /// box's, on its own lines, in the slide's order.
+    fn joined(slide: &Slide) -> String {
+        let texts = slide.texts();
+        let words: Vec<&str> = texts.iter().map(|(_, text)| text.as_str()).filter(|t| !t.trim().is_empty()).collect();
+        words.join("\n")
+    }
+
+    #[test]
+    fn her_stage_shows_a_songs_main_words_and_every_translation_of_a_passage() {
+        // GitHub #3: the stage shows both Bible translations but only the song's main language.
+        let layout = words_set_to(StageWords::Main, StageWords::All);
+        let song = two_languages();
+        let (now, next) = (song.slide(0).unwrap().1, song.slide(1).unwrap().1);
+        let stage = slide(Some(now), Some(next), &overlay(), &about(), &layout);
+        assert_eq!(words_of(&stage, NOW), ["We lift our voices\nWe lift our hands"]);
+        assert_eq!(words_of(&stage, NEXT), ["One song"]);
+        assert!(stage.texts().iter().all(|(_, words)| !words.contains("Nous") && !words.contains("Un seul")));
+        // The same items, a passage on screen: both translations, each a block with its reference,
+        // the main one first.
+        let passage = passage();
+        let (verse, then) = (passage.slide(0).unwrap().1, passage.slide(1).unwrap().1);
+        assert_eq!(verse.template, Some(BIBLE_TEMPLATE));
+        let stage = slide(Some(verse), Some(then), &overlay(), &about(), &layout);
+        let with_reference = |slide: &Slide, words: Role, reference: Role| {
+            format!("{}\n{}", slide.text_for(&words).unwrap(), slide.text_for(&reference).unwrap())
+        };
+        let both = |slide: &Slide| {
+            vec![
+                with_reference(slide, Role::primary(), Role::reference()),
+                with_reference(slide, Role::translation(), Role::translation_reference()),
+            ]
+        };
+        let shown = words_of(&stage, NOW);
+        assert_eq!(shown, both(verse));
+        assert!(shown[0].starts_with("Ибо так возлюбил Бог мир") && shown[1].starts_with("For God so loved"));
+        assert_eq!(words_of(&stage, NEXT), both(then));
+    }
+
+    #[test]
+    fn the_words_now_and_next_show_the_words_chosen_for_songs_and_for_the_bible_apart() {
+        let song = two_languages();
+        let line = song.slide(0).unwrap().1;
+        let passage = passage();
+        let verse = passage.slide(0).unwrap().1;
+        let now =
+            |layout: &ThemeTemplate, on: &Slide| words_of(&slide(Some(on), None, &overlay(), &about(), layout), NOW);
+        let (main, translation) =
+            (line.text_for(&Role::primary()).unwrap(), line.text_for(&Role::translation()).unwrap());
+        // Every language: the main words above the translation, as two blocks.
+        let every = words_set_to(StageWords::All, StageWords::All);
+        assert_eq!(now(&every, line), [main, translation]);
+        assert_eq!(now(&every, verse).len(), 2);
+        // The translation alone; the main translation of a passage alone, with its reference.
+        let other_way = words_set_to(StageWords::Translation, StageWords::Main);
+        assert_eq!(now(&other_way, line), [translation]);
+        let first =
+            format!("{}\n{}", verse.text_for(&Role::primary()).unwrap(), verse.text_for(&Role::reference()).unwrap());
+        assert_eq!(now(&other_way, verse), std::slice::from_ref(&first));
+        // A song's choice never touches a passage, nor the Bible's a song.
+        assert_eq!(now(&words_set_to(StageWords::Main, StageWords::All), verse).len(), 2);
+        assert_eq!(now(&words_set_to(StageWords::All, StageWords::Main), line), [main, translation]);
+        // A third Bible in a box of the theme's own is a translation too: left out with the main
+        // translation alone, a block after the others with every one.
+        let mut three = verse.clone();
+        three.objects.push(Object::text(Role("spanish-verse".to_owned()), "Porque de tal manera"));
+        assert_eq!(now(&other_way, &three), [first]);
+        assert_eq!(now(&every, &three).last().map(String::as_str), Some("Porque de tal manera"));
+        // Words with no role (a text box added to a slide) go with the main words, as the main
+        // box takes them.
+        let mut added = line.clone();
+        added.objects.push(Object { role: None, ..Object::text(Role::primary(), "Key of G") });
+        let main_only = words_set_to(StageWords::Main, StageWords::All);
+        assert_eq!(now(&main_only, &added), [format!("{main}\nKey of G")]);
+        // The translation alone of a song in one language: the item shows no words, its box stays.
+        let one = sp_model::parse_song_text("S", "Only English\n");
+        let stage = slide(Some(one.slide(0).unwrap().1), None, &overlay(), &about(), &other_way);
+        let item = stage.objects.iter().find(|o| item_of(o) == Some(NOW)).unwrap();
+        assert_eq!((item.hidden, item.as_text()), (false, Some("")));
+    }
+
+    #[test]
+    fn by_default_the_words_are_those_shown_before_and_one_language_is_drawn_as_it_was() {
+        let layout = builtin_layouts().remove(0);
+        let item = object(&layout, NOW).clone();
+        let one = sp_model::parse_song_text("S", "Only English\nTwo lines\n");
+        let mut one_translation = passage().slide(0).unwrap().1.clone();
+        one_translation
+            .objects
+            .retain(|o| o.role != Some(Role::translation()) && o.role != Some(Role::translation_reference()));
+        for on in [one.slide(0).unwrap().1, &one_translation] {
+            // One object, the item's own, in its place, with the words it always had.
+            let stage = slide(Some(on), None, &overlay(), &about(), &layout);
+            let shown: Vec<&Object> = stage.objects.iter().filter(|o| item_of(o) == Some(NOW)).collect();
+            assert_eq!(shown.len(), 1);
+            let mut was = item.clone();
+            was.set_text(&joined(on));
+            assert_eq!(shown[0], &was);
+        }
+        // In two languages, the same words in the same order, only apart.
+        for on in [two_languages().slide(0).unwrap().1.clone(), passage().slide(0).unwrap().1.clone()] {
+            let stage = slide(Some(&on), None, &overlay(), &about(), &layout);
+            let blocks = words_of(&stage, NOW);
+            assert_eq!(blocks.len(), 2);
+            let mut lines: Vec<&str> = blocks.iter().flat_map(|block| block.lines()).collect();
+            let mut before: Vec<String> = joined(&on).lines().map(str::to_owned).collect();
+            lines.sort_unstable();
+            before.sort_unstable();
+            assert_eq!(lines, before);
+        }
+    }
+
+    #[test]
+    fn two_languages_are_drawn_as_blocks_one_under_the_other_in_the_items_place() {
+        let layout = builtin_layouts().remove(0);
+        let item = object(&layout, NOW).clone();
+        let frame = item.frame.unwrap();
+        let song = sp_model::parse_song_text("S", "One\nTwo\nThree\n--\nUn\n");
+        let now = song.slide(0).unwrap().1;
+        let stage = slide(Some(now), None, &overlay(), &about(), &layout);
+        let blocks: Vec<&Object> = stage.objects.iter().filter(|o| item_of(o) == Some(NOW)).collect();
+        assert_eq!(blocks.len(), 2);
+        let (top, bottom) = (blocks[0].frame.unwrap(), blocks[1].frame.unwrap());
+        // The first keeps the item's id, so the layout's own copy of it isn't drawn behind; the
+        // other's is made from it, the same each time.
+        assert_eq!(blocks[0].id, item.id);
+        assert_ne!(blocks[1].id, item.id);
+        let again = slide(Some(now), None, &overlay(), &about(), &layout);
+        assert!(again.objects.iter().filter(|o| item_of(o) == Some(NOW)).eq(blocks.iter().copied()));
+        // In the item's place, one above the other with a gap, each as tall as its share of the
+        // lines: three lines over one.
+        assert_eq!((top.x, top.w, bottom.x, bottom.w), (frame.x, frame.w, frame.x, frame.w));
+        assert_eq!(top.y, frame.y);
+        assert!(bottom.y > top.y + top.h, "a gap between them");
+        assert!((bottom.y + bottom.h - (frame.y + frame.h)).abs() < 0.01);
+        assert!((top.h - 3.0 * bottom.h).abs() < 0.01, "{top:?} {bottom:?}");
+        // The item is set in the middle: its blocks keep together about the gap.
+        let valign = |o: &Object| o.text_style().and_then(|s| s.valign);
+        assert_eq!((valign(blocks[0]), valign(blocks[1])), (Some(VAlign::Bottom), Some(VAlign::Top)));
+        // The rest of the item's look is its own: size, colour, fill.
+        for block in &blocks {
+            let mut look = block.text_style().unwrap().clone();
+            look.valign = item.text_style().unwrap().valign;
+            assert_eq!(&look, item.text_style().unwrap());
+            assert_eq!(block.fill, item.fill);
+        }
+        // The next words, set at the top, keep their blocks at the top of theirs.
+        let next = slide(None, Some(now), &overlay(), &about(), &layout);
+        let next_blocks: Vec<&Object> = next.objects.iter().filter(|o| item_of(o) == Some(NEXT)).collect();
+        assert_eq!(next_blocks.len(), 2);
+        assert!(next_blocks.iter().all(|o| valign(o) == object(&layout, NEXT).text_style().unwrap().valign));
+        // Turned a quarter, the blocks turn about the item's middle together: the first is now at
+        // its right.
+        let mut turned = layout.clone();
+        turned.objects.iter_mut().find(|o| item_of(o) == Some(NOW)).unwrap().rotation = 90.0;
+        let stage = slide(Some(now), None, &overlay(), &about(), &turned);
+        let blocks: Vec<SlideRect> =
+            stage.objects.iter().filter(|o| item_of(o) == Some(NOW)).map(|o| o.frame.unwrap()).collect();
+        let middle = |r: &SlideRect| (r.x + r.w / 2.0, r.y + r.h / 2.0);
+        let centre = middle(&frame);
+        let (first, second) = (middle(&blocks[0]), middle(&blocks[1]));
+        assert!(first.0 > centre.0 && second.0 < centre.0, "{first:?} {second:?} about {centre:?}");
+        assert!((first.1 - centre.1).abs() < 0.01 && (second.1 - centre.1).abs() < 0.01);
+    }
+
+    #[test]
+    fn layouts_saved_before_the_choice_read_as_every_language_and_the_choice_is_saved() {
+        // A layout as dev.32 saved it: an item object with settings of its own, and none of these.
+        let saved = r#"[{"id":"7374616765000000000000000000000a","name":"Band","boxes":[],
+            "objects":[{"id":"00000000-0000-0000-0000-000000000001","name":"Current Slide","role":"now",
+            "frame":{"x":60.0,"y":130.0,"w":1800.0,"h":560.0},"shows":{"lines":2},"kind":"text","text":""}]}]"#;
+        let read = read_layouts(saved).expect("it reads");
+        let item = &read[0].objects[0];
+        assert_eq!((item.shows.songs, item.shows.bible, item.shows.lines), (StageWords::All, StageWords::All, 2));
+        // Set, the choice is saved and read back; left at every language, nothing is written.
+        let set = words_set_to(StageWords::Main, StageWords::All);
+        let text = serde_json::to_string(&set).unwrap();
+        assert!(text.contains(r#""songs":"main""#) && !text.contains(r#""bible":"#), "{text}");
+        assert_eq!(serde_json::from_str::<ThemeTemplate>(&text).unwrap(), set);
+        assert!(!serde_json::to_string(&builtin_layouts()).unwrap().contains("\"shows\""));
+    }
+
+    #[test]
+    fn the_words_chosen_in_the_editor_stay_with_the_layout() {
+        let layout = builtin_layouts().remove(0);
+        let (mut draft, _) = draft_of(&layout);
+        // Chosen in the inspector, on the editor's copy of the item.
+        let item = draft.slide.objects.iter_mut().find(|o| item_of(o) == Some(NOW)).unwrap();
+        (item.shows.songs, item.shows.bible) = (StageWords::Main, StageWords::Main);
+        let kept = with_slide(&layout, &draft.slide);
+        let chosen = |o: &Object| (o.shows.songs, o.shows.bible);
+        assert_eq!(chosen(object(&kept, NOW)), (StageWords::Main, StageWords::Main));
+        assert_eq!(chosen(object(&kept, NEXT)), (StageWords::All, StageWords::All), "the next words keep theirs");
+        // Opened again, the editor has it; saved and read again, so does the layout.
+        let again = as_slide(&kept);
+        assert!(
+            again.objects.iter().any(|o| item_of(o) == Some(NOW) && chosen(o) == (StageWords::Main, StageWords::Main))
+        );
+        let read: Vec<ThemeTemplate> =
+            read_layouts(&serde_json::to_string(std::slice::from_ref(&kept)).unwrap()).unwrap();
+        assert_eq!(read[0], kept);
+        // And the stage shows the main words alone.
+        let song = two_languages();
+        let stage = slide(Some(song.slide(0).unwrap().1), None, &overlay(), &about(), &kept);
+        assert_eq!(words_of(&stage, NOW), [song.slide(0).unwrap().1.text_for(&Role::primary()).unwrap()]);
     }
 }

@@ -5,7 +5,11 @@ Versions are numbered 0.x until version 1, and until then things may still chang
 
 ## Unreleased
 
-Screens that keep going, drops that stay in the playlist, and timer cards that open.
+Stage screens that show the words you choose, screens that keep going, and more.
+
+### New
+
+- **Which words the stage shows.** Current Slide and Next Slide on a stage layout can show a song's main language or translation only, and a Bible passage's main translation only, set apart for songs and the Bible; words in two languages now show as two blocks, the main words above, instead of run together.
 
 ### Better
 
