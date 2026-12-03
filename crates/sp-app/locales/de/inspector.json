@@ -31,7 +31,7 @@
   "inspector.row.timer_format": "Format",
   "inspector.timer_format.hint": "Wähle, welche Zeiteinheiten der Timer anzeigt.",
   "inspector.timer_format.automatic": "Automatisch",
-  "inspector.timer_format.hours_minutes_seconds": "Stunden, Minuten und Sekunden",
+  "inspector.timer_format.hours_minutes_seconds": "Stunden, Min. und Sek.",
   "inspector.timer_format.minutes_seconds": "Minuten und Sekunden",
   "inspector.timer_format.minutes_only": "Nur Minuten",
   "inspector.timer_format.seconds_only": "Nur Sekunden",

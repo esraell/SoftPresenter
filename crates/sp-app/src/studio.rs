@@ -1176,6 +1176,8 @@ fn running_timer_hint(timers: &[Timer], now: Instant, seconds_into_day: u32, key
     tf("topbar.timer.hint", "{timers}\nTimers tab ({key})", &[("timers", &lines), ("key", key)])
 }
 
+const RUNNING_TIMER_MIN_WIDTH: f32 = 48.0;
+
 fn paint_running_timer(ui: &egui::Ui, room: Rect, timer: &Timer, time: &str, others: usize) -> bool {
     let font = fixed(12.0);
     let name = timer_name(timer).to_uppercase();
@@ -1191,9 +1193,8 @@ fn paint_running_timer(ui: &egui::Ui, room: Rect, timer: &Timer, time: &str, oth
     }
     let cut = label.size().x > room.width();
     let painter = ui.painter().with_clip_rect(room);
-    let paint = |right, galley: Arc<egui::Galley>| {
-        let size = galley.size();
-        painter.galley(pos2(right - size.x, room.center().y - size.y / 2.0), galley, READY);
+    let paint = |left, galley: Arc<egui::Galley>| {
+        painter.galley(pos2(left, room.center().y - galley.size().y / 2.0), galley, READY);
     };
     if cut {
         // Keep the time readable for as long as it fits. The count has already been left out.
@@ -1201,11 +1202,12 @@ fn paint_running_timer(ui: &egui::Ui, room: Rect, timer: &Timer, time: &str, oth
         let name_right = room.max.x - figures.size().x - lay(" ").size().x;
         if name_right > room.min.x {
             let short = spaced_within(ui, &name, font, READY, 0.6, name_right - room.min.x);
-            paint(name_right, short);
+            paint(name_right - short.size().x, short);
         }
-        paint(room.max.x, figures);
+        // When even the figures are too wide, clip their end so the minus sign stays visible.
+        paint((room.max.x - figures.size().x).max(room.min.x), figures);
     } else {
-        paint(room.max.x, label);
+        paint(room.max.x - label.size().x, label);
     }
     cut
 }
@@ -1433,28 +1435,30 @@ pub fn toolbar(ui: &mut egui::Ui, show: &Show, state: &mut HomeState, commands: 
         }
         // A running timer, just before the clock: it takes only room nobody else uses, so
         // nothing moves when one starts or stops, and none is kept for it while none runs.
-        let running = state.timers.iter().filter(|timer| timer.running()).count();
-        if running > 0 {
+        let mut running = state.timers.iter().filter(|timer| timer.running());
+        if let Some(first) = running.next() {
             let right = clock.min.x - 10.0;
             let wide = (right - free_from).min(150.0);
             let timer_now = Instant::now();
             let seconds_into_day = chrono::Timelike::num_seconds_from_midnight(&now);
             let into_day = Duration::new(u64::from(seconds_into_day), into_second as u32);
-            if wide >= 48.0
-                && let Some(timer) =
+            if wide >= RUNNING_TIMER_MIN_WIDTH {
+                let others = running.count();
+                let timer = if others == 0 {
+                    first
+                } else {
                     pick_running_timer(&state.timers, &timers_on_screen(show, state), timer_now, into_day)
-            {
+                        .unwrap_or(first)
+                };
                 let room = Rect::from_min_max(pos2(right - wide, bar.min.y), pos2(right, bar.max.y));
-                let cut = paint_running_timer(ui, room, timer, &timer.text(timer_now, seconds_into_day), running - 1);
+                let cut = paint_running_timer(ui, room, timer, &timer.text(timer_now, seconds_into_day), others);
                 let shown = ui.interact(room, ui.scope_id().with("running timer"), Sense::hover());
                 let said =
                     running_timer_hint(&state.timers, timer_now, seconds_into_day, &crate::keys::with_modifier("1"));
-                if running > 1 {
-                    shown.always(said);
-                } else if cut {
+                if cut {
                     shown.full_name(said);
                 } else {
-                    shown.status(said);
+                    shown.hint(said);
                 }
             }
         } else if let Some(words) = state.canva.quiet.clone() {
@@ -7994,6 +7998,50 @@ pub mod tests {
                 hint.lines().collect::<Vec<_>>(),
                 ["Welcome 00:04:55", "Talk time 00:00:05", "Timers tab (Ctrl+1)"]
             );
+        });
+    }
+
+    #[test]
+    fn top_bar_drops_the_count_before_clipping_the_end_of_an_overrun() {
+        let ctx = styled();
+        let timer = Timer::new("Talk".to_owned());
+        let time = crate::timers::clock_text(-12);
+        crate::i18n::with_language(crate::i18n::Language::English, || {
+            let words = format!("TALK {time}");
+            let with_count = format!("{words} +1");
+            for (fits, expected) in [(true, with_count.as_str()), (true, words.as_str()), (false, time.as_str())] {
+                let mut room = Rect::NOTHING;
+                let output = drawn(&ctx, Vec::new(), |ui| {
+                    let width = if fits {
+                        spaced(ui, expected, fixed(12.0), READY, 0.6).size().x.ceil()
+                    } else {
+                        RUNNING_TIMER_MIN_WIDTH
+                    };
+                    room = Rect::from_min_size(pos2(100.0, 100.0), vec2(width, TOP_BAR));
+                    assert_eq!(paint_running_timer(ui, room, &timer, &time, 1), !fits);
+                });
+                let texts: Vec<_> = output
+                    .shapes
+                    .iter()
+                    .filter_map(|clipped| match &clipped.shape {
+                        egui::Shape::Text(text) => Some((text, clipped.clip_rect)),
+                        _ => None,
+                    })
+                    .collect();
+                assert_eq!(texts.len(), 1, "one line in {room:?}");
+                let (text, clip) = texts[0];
+                assert_eq!(text.galley.text(), expected, "in {room:?}");
+                assert_eq!(clip, room);
+                if !fits {
+                    let row = &text.galley.rows[0];
+                    let sign = &row.row.glyphs[0];
+                    assert_eq!(sign.chr, '-');
+                    let sign_left = text.pos.x + row.pos.x + sign.pos.x;
+                    assert!(sign_left >= clip.min.x && sign_left + sign.advance_width <= clip.max.x);
+                    assert!(text.pos.x + text.galley.size().x > clip.max.x, "the end of the time is clipped");
+                }
+                output.drop_without_applying_deltas();
+            }
         });
     }
 

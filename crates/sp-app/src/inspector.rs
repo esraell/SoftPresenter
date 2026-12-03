@@ -2563,6 +2563,19 @@ fn shows_menu_height(lines: usize, row: f32, room: f32) -> f32 {
     (lines as f32 * row).min(room.max(SHOWS_LEAST))
 }
 
+fn timer_format_options() -> [(TimerFormat, &'static str); 5] {
+    [
+        (TimerFormat::Automatic, t("inspector.timer_format.automatic", "Automatic")),
+        (
+            TimerFormat::HoursMinutesSeconds,
+            t("inspector.timer_format.hours_minutes_seconds", "Hours, minutes and seconds"),
+        ),
+        (TimerFormat::MinutesSeconds, t("inspector.timer_format.minutes_seconds", "Minutes and seconds")),
+        (TimerFormat::MinutesOnly, t("inspector.timer_format.minutes_only", "Minutes only")),
+        (TimerFormat::SecondsOnly, t("inspector.timer_format.seconds_only", "Seconds only")),
+    ]
+}
+
 fn text_tab(ui: &mut egui::Ui, state: &mut HomeState, theme: &Theme) {
     let stage = state.editing.as_ref().is_some_and(crate::stage_editor::is_stage) && state.theme_edit.is_none();
     let for_theme = state.theme_edit.is_some();
@@ -2811,19 +2824,7 @@ fn text_tab(ui: &mut egui::Ui, state: &mut HomeState, theme: &Theme) {
                     ),
                     room,
                     format,
-                    &[
-                        (TimerFormat::Automatic, t("inspector.timer_format.automatic", "Automatic")),
-                        (
-                            TimerFormat::HoursMinutesSeconds,
-                            t("inspector.timer_format.hours_minutes_seconds", "Hours, minutes and seconds"),
-                        ),
-                        (
-                            TimerFormat::MinutesSeconds,
-                            t("inspector.timer_format.minutes_seconds", "Minutes and seconds"),
-                        ),
-                        (TimerFormat::MinutesOnly, t("inspector.timer_format.minutes_only", "Minutes only")),
-                        (TimerFormat::SecondsOnly, t("inspector.timer_format.seconds_only", "Seconds only")),
-                    ],
+                    &timer_format_options(),
                 );
             });
             inspector.new_step |= *format != before;
@@ -5226,11 +5227,48 @@ mod tests {
         });
     }
 
+    #[test]
+    fn every_timer_format_fits_the_inspector_in_every_language() {
+        let theme = Theme::builtin();
+        for language in LANGUAGES {
+            crate::i18n::with_language(language, || {
+                let (ctx, mut time) = (crate::studio::tests::styled(), 0.0);
+                let mut state = editing_text(InspectorTab::Own, false, false);
+                let timer = crate::timers::Timer::new("Countdown".to_owned());
+                let id = timer.id;
+                state.timers.push(timer);
+                let options = timer_format_options();
+                for (format, words) in options {
+                    let object = state.editing.as_mut().unwrap().selected_object_mut().unwrap();
+                    object.link = Some(sp_model::TextLink::Timer { id, format });
+                    time += 0.1;
+                    let drawn = words_at(&ctx, &mut state, &theme, time, Vec::new());
+                    let selected = drawn.iter().find(|have| have.words == words).expect(words);
+                    assert!(!selected.elided, "{language:?}: selected format {words:?} was cut");
+                }
+
+                let selected = options.last().unwrap().1;
+                time += 0.1;
+                let drawn = words_at(&ctx, &mut state, &theme, time, Vec::new());
+                click_at(&ctx, &mut state, &theme, place(&drawn, selected), &mut time);
+                time += 0.1;
+                let drawn = words_at(&ctx, &mut state, &theme, time, Vec::new());
+                for (_, words) in options {
+                    let entries: Vec<_> = drawn.iter().filter(|have| have.words == words).collect();
+                    // The selected value is also painted on the button behind the open menu.
+                    assert!(entries.len() > usize::from(words == selected), "{language:?}: {words:?} missing");
+                    assert!(entries.iter().all(|have| !have.elided), "{language:?}: menu format {words:?} was cut");
+                }
+            });
+        }
+    }
+
     /// A word a frame drew: where, and in what clipped area (an open menu has one of its own).
     struct Drawn {
         clip: Rect,
         at: egui::Pos2,
         words: String,
+        elided: bool,
     }
 
     /// The inspector drawn in a column as wide as the window's, with `events` sent at `time`:
@@ -5246,7 +5284,7 @@ mod tests {
             match shape {
                 egui::Shape::Text(text) => {
                     let at = text.pos + text.galley.rect.center().to_vec2();
-                    into.push(Drawn { clip, at, words: text.galley.text().to_owned() });
+                    into.push(Drawn { clip, at, words: text.galley.text().to_owned(), elided: text.galley.elided });
                 }
                 egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| walk(clip, shape, into)),
                 _ => {}

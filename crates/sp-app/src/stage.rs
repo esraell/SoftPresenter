@@ -341,12 +341,11 @@ pub fn theme_for(layout: &ThemeTemplate) -> Theme {
 }
 
 /// The layout a stage screen asks for, or the first one if it asks for none (or one deleted).
-pub fn layout_for(layouts: &[ThemeTemplate], wanted: Option<Uuid>) -> ThemeTemplate {
+pub fn layout_for(layouts: &[ThemeTemplate], wanted: Option<Uuid>) -> Cow<'_, ThemeTemplate> {
     wanted
         .and_then(|id| layouts.iter().find(|layout| layout.id == id))
         .or(layouts.first())
-        .cloned()
-        .unwrap_or_else(|| builtin_layouts().remove(0))
+        .map_or_else(|| Cow::Owned(builtin_layouts().remove(0)), Cow::Borrowed)
 }
 
 /// A new layout, laid out like the first built-in one, with ids of its own.

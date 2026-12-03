@@ -1210,9 +1210,10 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   running timer's name and time just before the clock (in room nothing else uses, so nothing
   moves when timers start or stop). It gives priority to timers on screen, then to the countdown
   with the least time left, then to the timer started first. A `+1`, `+2` and so on shows how
-  many more are running when there is room. Point at the timer to see every running timer and
-  its time. Beside it is the clock (on a 12-hour or a
-  24-hour clock as the computer is set, the figures alone, with no AM or PM), the Audience and Stage
+  many more are running when there is room. As space runs out, the count goes first, and the
+  minus sign stays visible on a timer that has run over. Point at the timer with Quick Help on,
+  or when the readout is cut short, to see every running timer and its time. Beside it is the
+  clock (12- or 24-hour as the computer is set, with no AM or PM), the Audience and Stage
   keys, a `?` (Quick Help, lit while it is on; its own hint says how to switch it on, or, while
   it is on, off) and Settings.
 - **Quick Help:** the top bar's `?` switches it on and off (off on a new install, and remembered
@@ -1893,7 +1894,8 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   opens as tall as the window has room for, so every choice is in view without scrolling, and
   the timers sit together at the end under a Timers heading.
   For a box linked to a timer, Format under Shows selects Automatic, hours, minutes and seconds,
-  minutes and seconds, minutes only or seconds only. Each box keeps its own choice.
+  minutes and seconds, minutes only or seconds only. Minutes only shows whole minutes, so a
+  timer less than a minute past zero still shows 0. Each box keeps its own choice.
 - **The Add toolbar** over the slide, in every editor (a song's slides, props, templates and
   stage layouts): one rounded well floating over the slide, with the caption ADD and
   a flat key for each kind of thing the editor can add, its picture beside its name: Text,

@@ -169,12 +169,12 @@ pub fn clock_text(seconds: i64) -> String {
 pub fn format_timer(seconds: i64, format: TimerFormat) -> String {
     let sign = if seconds < 0 { "-" } else { "" };
     let s = seconds.unsigned_abs();
-    let (hours, minutes, seconds) = (s / 3600, s / 60, s % 60);
+    let (hours, minutes, second) = (s / 3600, s / 60, s % 60);
     match format {
-        TimerFormat::Automatic => format!("{sign}{hours:02}:{:02}:{seconds:02}", minutes % 60),
-        TimerFormat::HoursMinutesSeconds => format!("{sign}{hours}:{:02}:{seconds:02}", minutes % 60),
-        TimerFormat::MinutesSeconds => format!("{sign}{minutes}:{seconds:02}"),
-        TimerFormat::MinutesOnly => format!("{sign}{minutes}"),
+        TimerFormat::Automatic => format!("{sign}{hours:02}:{:02}:{second:02}", minutes % 60),
+        TimerFormat::HoursMinutesSeconds => format!("{sign}{hours}:{:02}:{second:02}", minutes % 60),
+        TimerFormat::MinutesSeconds => format!("{sign}{minutes}:{second:02}"),
+        TimerFormat::MinutesOnly => (seconds / 60).to_string(),
         TimerFormat::SecondsOnly => format!("{sign}{s}"),
     }
 }
@@ -249,7 +249,11 @@ mod tests {
             (3909, ["01:05:09", "1:05:09", "65:09", "65", "3909"]),
             (90061, ["25:01:01", "25:01:01", "1501:01", "1501", "90061"]),
             (-3909, ["-01:05:09", "-1:05:09", "-65:09", "-65", "-3909"]),
-            (-12, ["-00:00:12", "-0:00:12", "-0:12", "-0", "-12"]),
+            (-12, ["-00:00:12", "-0:00:12", "-0:12", "0", "-12"]),
+            (-1, ["-00:00:01", "-0:00:01", "-0:01", "0", "-1"]),
+            (-59, ["-00:00:59", "-0:00:59", "-0:59", "0", "-59"]),
+            (-60, ["-00:01:00", "-0:01:00", "-1:00", "-1", "-60"]),
+            (-61, ["-00:01:01", "-0:01:01", "-1:01", "-1", "-61"]),
         ] {
             for (format, expected) in formats.into_iter().zip(expected) {
                 assert_eq!(format_timer(seconds, format), expected, "{seconds} seconds, {format:?}");
