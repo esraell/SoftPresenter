@@ -1074,7 +1074,8 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   Words once… in the tab's heading shows words typed there at once, kept as the message Quick
   message (as `sp message show --text` does).
 - **Props**: things that stay over the slides until taken off, made in the editor, with an
-  optional time to clear themselves. Each is a card with a small picture of it, its name, Show
+  optional time to clear themselves. A timer shown in a prop disappears with the prop and keeps
+  counting. Each prop is a card with a small picture of it, its name, Show
   or Hide (the card is tinted orange while it shows), and ⋯ with Edit in the Editor (a
   double-click does the same), Clears Itself, Rename, Duplicate and Delete. The Props key (off
   a Mac, F4 too) takes them all off. In the Edit view, under Props, they are also made (Add), copied

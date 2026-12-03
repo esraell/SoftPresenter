@@ -488,6 +488,51 @@ fn clear_overlays(state: &mut home::HomeState, command: &Command) -> bool {
     cleared
 }
 
+/// Expires timed overlays and returns a new snapshot if the output needs one.
+fn overlay_update(
+    state: &mut HomeState,
+    sent: Option<&output::Overlay>,
+    copyright: Option<String>,
+    now: Instant,
+) -> Option<output::Overlay> {
+    let props = &state.props;
+    state.props_live.retain(|(id, since)| {
+        props.iter().find(|prop| prop.id == *id).is_some_and(|prop| {
+            prop.auto_clear.is_none_or(|after| now.saturating_duration_since(*since).as_secs() < u64::from(after))
+        })
+    });
+    if let Some((id, since)) = state.message_live
+        && let Some(after) = state.messages.iter().find(|message| message.id == id).and_then(|m| m.dismiss_after)
+        && now.saturating_duration_since(since).as_secs() >= u64::from(after)
+    {
+        state.message_live = None;
+    }
+    // Compare before copying whole slides, since most wakes leave the overlay as it was.
+    let message = state
+        .message_live
+        .and_then(|(id, _)| state.messages.iter().find(|message| message.id == id))
+        .map(|message| (&message.text, message.look));
+    let stage_message = state.stage_message_live.then_some(&state.stage_message);
+    let live_props =
+        || state.props_live.iter().filter_map(|(id, _)| props.iter().find(|prop| prop.id == *id).map(|p| &p.slide));
+    let unchanged = sent.is_some_and(|sent| {
+        sent.message.as_ref().map(|(text, look)| (text, *look)) == message
+            && sent.stage_message.as_ref() == stage_message
+            && sent.timers == state.timers
+            && sent.props.iter().eq(live_props())
+            && sent.copyright == copyright
+            && sent.test_pattern == state.test_pattern
+    });
+    (!unchanged).then(|| output::Overlay {
+        message: message.map(|(text, look)| (text.clone(), look)),
+        stage_message: stage_message.cloned(),
+        timers: state.timers.clone(),
+        props: live_props().cloned().collect(),
+        copyright,
+        test_pattern: state.test_pattern,
+    })
+}
+
 /// The show commands an action stands for, or `None` for an action that changes the window's
 /// own state (a message, a prop, a timer).
 fn action_commands(show: &Show, state: &home::HomeState, action: &sp_model::ShowAction) -> Option<Vec<Command>> {
@@ -12872,49 +12917,7 @@ impl App {
             return;
         };
         let state = &mut running.home_state;
-        // Props that clear themselves, once their time is up.
-        let props = &state.props;
-        state.props_live.retain(|(id, since)| {
-            let after = props.iter().find(|prop| prop.id == *id).and_then(|prop| prop.auto_clear);
-            props.iter().any(|prop| prop.id == *id)
-                && after.is_none_or(|after| since.elapsed().as_secs() < u64::from(after))
-        });
-        // A message that leaves by itself, once its time is up.
-        if let Some((id, since)) = state.message_live
-            && let Some(after) = state.messages.iter().find(|message| message.id == id).and_then(|m| m.dismiss_after)
-            && since.elapsed().as_secs() >= u64::from(after)
-        {
-            state.message_live = None;
-        }
-        // What is to be shown over the slides, compared with what was sent last as it stands,
-        // so nothing is copied (props are whole slides) on the many wakes when it is the same.
-        let message = state
-            .message_live
-            .and_then(|(id, _)| state.messages.iter().find(|message| message.id == id))
-            .map(|message| (&message.text, message.look));
-        let stage_message = state.stage_message_live.then_some(&state.stage_message);
-        let props_live = || {
-            state
-                .props_live
-                .iter()
-                .filter_map(|(id, _)| state.props.iter().find(|prop| prop.id == *id).map(|p| &p.slide))
-        };
-        let unchanged = running.overlay_sent.as_ref().is_some_and(|sent| {
-            sent.message.as_ref().map(|(text, look)| (text, *look)) == message
-                && sent.stage_message.as_ref() == stage_message
-                && sent.timers == state.timers
-                && sent.props.iter().eq(props_live())
-                && sent.copyright == copyright_line
-                && sent.test_pattern == state.test_pattern
-        });
-        let overlay = (!unchanged).then(|| output::Overlay {
-            message: message.map(|(text, look)| (text.clone(), look)),
-            stage_message: stage_message.cloned(),
-            timers: state.timers.clone(),
-            props: props_live().cloned().collect(),
-            copyright: copyright_line,
-            test_pattern: state.test_pattern,
-        });
+        let overlay = overlay_update(state, running.overlay_sent.as_ref(), copyright_line, Instant::now());
         // While a timer runs, or a message counts down to leaving, the window shows it each second.
         let ticking = state.timers.iter().any(Timer::running)
             || state.message_live.is_some()
@@ -16165,6 +16168,59 @@ mod tests {
             }
         }
         assert_eq!(state.props_live.iter().map(|(id, _)| *id).collect::<Vec<_>>(), [logo.id]);
+    }
+
+    #[test]
+    fn a_props_timer_leaves_the_output_on_expiry_and_manual_clear() {
+        let mut fonts = sp_render::Fonts::bundled_only();
+        let theme = Theme::builtin();
+        let mut draw = |overlay: Option<&Slide>| {
+            let layers = Layers { overlay, ..Layers::default() };
+            sp_render::build_layers(&mut fonts, &layers, &theme, 320, 180).scene.encoding().draw_tags.len()
+        };
+        let empty = draw(None);
+        for manually in [false, true] {
+            let now = Instant::now();
+            let mut timer = Timer::new("Service timer".to_owned());
+            timer.start(now);
+            let mut prop = props::Prop::new("Service starts".to_owned());
+            prop.auto_clear = Some(2);
+            let mut readout = prop.slide.objects[0].clone();
+            readout.id = Uuid::new_v4();
+            readout.frame.as_mut().unwrap().y += 120.0;
+            readout.set_text("[Timer]");
+            readout.link = Some(sp_model::TextLink::Timer { id: timer.id });
+            prop.slide.objects.push(readout);
+            let id = prop.id;
+            let mut state = HomeState { props: vec![prop], timers: vec![timer], ..HomeState::default() };
+            do_state_action(&mut state, &sp_model::ShowAction::Prop { id, show: true }, now);
+            let shown = overlay_update(&mut state, None, None, now).expect("the prop goes on screen");
+            let look = screens::Look::default();
+            let layer = |overlay: &output::Overlay| {
+                let values = links::Values { timers: &overlay.timers, ..Default::default() };
+                overlay.audience_layer(&look, &values, true, false)
+            };
+            let on_screen = layer(&shown).expect("the prop is in the output frame");
+            assert_eq!(on_screen.objects[0].as_text(), Some("Service starts"));
+            assert!(on_screen.objects[1].as_text().is_some_and(|text| text.starts_with("00:")));
+            assert!(draw(Some(&on_screen)) > empty);
+
+            let before_deadline = now + Duration::from_secs(1);
+            assert!(overlay_update(&mut state, Some(&shown), None, before_deadline).is_none());
+            let clear_at = if manually {
+                assert!(clear_overlays(&mut state, &Command::Clear(sp_engine::Layer::Props)));
+                before_deadline
+            } else {
+                now + Duration::from_secs(2)
+            };
+            let cleared = overlay_update(&mut state, Some(&shown), None, clear_at).expect("a new frame on clear");
+            assert!(cleared.clears_props_from(&shown), "replace any cached picture containing the prop");
+            let cleared_layer = layer(&cleared);
+            assert!(cleared_layer.is_none(), "the output has neither the prop nor its timer");
+            assert_eq!(draw(cleared_layer.as_ref()), empty);
+            assert_eq!(cleared.timers, shown.timers, "the timer keeps running");
+            assert_eq!(cleared.timers[0].value(now + Duration::from_secs(3), 0), 297);
+        }
     }
 
     #[test]

@@ -241,8 +241,7 @@ pub(crate) fn copyright_shown(copyright: Option<&str>, slides: bool, words_hidde
     copyright.filter(|_| slides && !words_hidden).map(crate::props::copyright_slide)
 }
 
-/// What is shown over the slides: a message on the audience screens; the stage message and the
-/// timers on the stage screens.
+/// What is shown over the slides, and the timers that linked text can read.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Overlay {
     /// The message's words, tokens and all (they are filled in as it is drawn), and its look.
@@ -255,6 +254,34 @@ pub struct Overlay {
     pub copyright: Option<String>,
     /// A test pattern shown on the audience screens in place of everything else.
     pub test_pattern: Option<crate::props::TestPattern>,
+}
+
+impl Overlay {
+    pub(crate) fn clears_props_from(&self, previous: &Self) -> bool {
+        previous.props.iter().any(|prop| !self.props.iter().any(|live| live.id == prop.id))
+    }
+
+    /// The audience overlay for a frame. A linked timer is filled in only as part of the
+    /// prop that shows it.
+    pub(crate) fn audience_layer(
+        &self,
+        look: &crate::screens::Look,
+        values: &crate::links::Values,
+        slide_shown: bool,
+        words_hidden: bool,
+    ) -> Option<Slide> {
+        let message = self.message.as_ref().filter(|_| look.messages).map(|(text, look)| {
+            let words = crate::messages::fill_in(text, &self.timers, Instant::now(), crate::timers::seconds_into_day());
+            crate::messages::slide(&words, *look)
+        });
+        let mut under: Vec<Slide> = if look.props {
+            self.props.iter().map(|prop| crate::links::fill(prop, values).into_owned()).collect()
+        } else {
+            Vec::new()
+        };
+        under.extend(copyright_shown(self.copyright.as_deref(), slide_shown, words_hidden));
+        crate::props::overlay(&under, message.as_ref())
+    }
 }
 
 pub enum OutputMsg {
@@ -2231,6 +2258,7 @@ fn run(
         // Take everything that has queued up, so a burst of changes costs one draw.
         let mut next = Some(first);
         let mut new_picture = false;
+        let mut props_cleared = false;
         // Whether NDI receivers came or went, and whether that is all these messages say.
         let (mut receivers_changed, mut nothing_else) = (false, true);
         // Whether the live preview now looks at another screen, whether that or the NDI receivers
@@ -2377,7 +2405,10 @@ fn run(
                         new_picture = true;
                     }
                 }
-                OutputMsg::Overlay(overlay) => output.overlay = overlay,
+                OutputMsg::Overlay(overlay) => {
+                    props_cleared |= overlay.clears_props_from(&output.overlay);
+                    output.overlay = overlay;
+                }
                 OutputMsg::Looks(looks) => output.looks = looks,
                 OutputMsg::Themes(themes) => {
                     // A screen's own theme given another look for the end of a song's mark
@@ -2487,6 +2518,13 @@ fn run(
                 output.uncovered();
             }
         } else {
+            if props_cleared {
+                // The old scenes and fade textures include the prop's resolved timer text.
+                // Replace them in a whole drawing, even if a Show in this batch asked to fade.
+                output.look = sp_model::Transition::of(sp_model::TransitionKind::Cut);
+                output.round.new_picture();
+                new_picture = true;
+            }
             output.draw(new_picture);
         }
         // A last slide drawn without the end of a song's mark (or one of its two), in whichever
@@ -2876,13 +2914,6 @@ impl Output {
         // A screen's look can leave layers out, and its own theme lays the words out its way.
         let look = self.look_of(id);
         let theme = screen_theme(&self.themes, id, &frame.theme);
-        // A message shows over whatever is on the audience screens.
-        let message = self.overlay.message.as_ref().filter(|_| look.messages).map(|(text, look)| {
-            let words =
-                crate::messages::fill_in(text, &self.overlay.timers, Instant::now(), crate::timers::seconds_into_day());
-            crate::messages::slide(&words, *look)
-        });
-        // Props and the message share the layer over the slide.
         let values = crate::links::Values {
             timers: &self.overlay.timers,
             title: frame.about.title.as_deref(),
@@ -2891,16 +2922,10 @@ impl Output {
             stage_message: self.overlay.stage_message.as_deref(),
             copyright: self.overlay.copyright.as_deref(),
         };
-        let mut under: Vec<Slide> = if look.props {
-            self.overlay.props.iter().map(|prop| crate::links::fill(prop, &values).into_owned()).collect()
-        } else {
-            Vec::new()
-        };
         // The slide, unless the look leaves it out (its layer, or VoxLive's captions); the
         // copyright line goes with its words.
         let slide_shown = slide_shown(&look, frame);
-        under.extend(copyright_shown(self.overlay.copyright.as_deref(), slide_shown, frame.words_hidden));
-        let over = crate::props::overlay(&under, message.as_ref()).map(Arc::new);
+        let over = self.overlay.audience_layer(&look, &values, slide_shown, frame.words_hidden).map(Arc::new);
         // The slide as far as its builds have got, with its linked text filled in; in the
         // version that is on, when this screen's theme has it for the slide's kind; without its
         // words while they are hidden; with the end of a song's mark when it is due. (A stage
