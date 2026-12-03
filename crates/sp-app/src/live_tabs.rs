@@ -391,8 +391,17 @@ fn timers_tab(ui: &mut egui::Ui, state: &mut HomeState) {
             // A click opens the timer's settings, or folds them away. Only a click on its own: the
             // later clicks of a double-click (as those used to opening the settings give) or a
             // triple-click change nothing, since their first has done it.
-            if back.clicked() && !back.double_clicked() && !back.triple_clicked() {
-                asked = Some((index, TimerAsk::Edit));
+            if back.clicked() {
+                // A click on the same card within the double-click time is one of those later
+                // clicks: it changes nothing. Kept in egui's memory, by card.
+                let now = ui.input(|input| input.time);
+                let delay = ui.ctx().options(|options| options.input_options.max_double_click_delay);
+                let last_click = egui::Id::unique("timer card last click");
+                let last: Option<(usize, f64)> = ui.data(|data| data.get_temp(last_click));
+                if !last.is_some_and(|(card, at)| card == index && now - at < delay) {
+                    asked = Some((index, TimerAsk::Edit));
+                }
+                ui.data_mut(|data| data.insert_temp(last_click, (index, now)));
             }
             back.hint(t("quickhelp.tools.timer.card", "Open this timer's settings under the card, or fold them away."))
                 .status(timer.describe())
