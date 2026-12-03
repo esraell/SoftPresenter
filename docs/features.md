@@ -149,7 +149,8 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   thread (`writer.rs`), never the window's or the screens': the writer flushes a folder once
   after a run of files into it (an import's songs flush the Songs folder once), and the small
   settings files are handed to it at most every 300 ms each (`writer::Paced`): the first change
-  at once, the last always, so a slider dragged writes a few times, not at every step. A theme
+  at once, the last always, so a slider dragged writes a few times, not at every step. Playlist
+  edits are saved after a one-second pause, even when the window is minimised. A theme
   deleted goes from the disk after its last save is written, never before. Quitting hands over
   whatever waits, and waits until it is written. A theme's file that can't be read at the start
   is left out (the built-in theme takes its place for the run), said in the log, and never saved

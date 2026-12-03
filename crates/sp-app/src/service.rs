@@ -5,6 +5,7 @@
 use crate::i18n::{t, tf};
 use serde::{Deserialize, Serialize};
 use sp_model::Uuid;
+use std::time::Instant;
 
 /// One translation of a saved passage: which Bible, and the theme boxes its words and
 /// reference go in.
@@ -340,7 +341,7 @@ pub struct Services {
     /// The item last clicked in the service in front, which is shown as chosen.
     #[serde(skip)]
     pub chosen: Option<usize>,
-    /// Set by every change. The app writes the services to their file and clears this.
+    /// Set by every change. The save clock clears this when it schedules the write.
     #[serde(skip)]
     pub changed: bool,
     /// True while the playlists are the one empty playlist the app made because there was no
@@ -348,6 +349,37 @@ pub struct Services {
     /// set ([`Services::follow_language`]). Never true for playlists read from their file.
     #[serde(skip)]
     pub fresh: bool,
+}
+
+/// Waits for playlist changes to pause before handing the latest order to the writer.
+#[derive(Default)]
+pub struct PlaylistSave {
+    next: Option<Instant>,
+}
+
+impl PlaylistSave {
+    pub fn pending(&self, services: &Services) -> bool {
+        services.changed || self.next.is_some()
+    }
+
+    /// Called by the event loop even when the window is hidden. At quit, the wait is skipped.
+    pub fn tick(
+        &mut self,
+        services: &mut Services,
+        now: Instant,
+        flush: bool,
+        write: impl FnOnce(&Services),
+    ) -> Option<Instant> {
+        if std::mem::take(&mut services.changed) {
+            services.fresh = false;
+            self.next = Some(now + crate::writer::SAVE_AFTER);
+        }
+        if self.next.is_some_and(|at| flush || at <= now) {
+            self.next = None;
+            write(services);
+        }
+        self.next
+    }
 }
 
 /// The first playlist's name as the app gives it: its key, and its English.
@@ -834,7 +866,7 @@ impl Services {
             services.list = Services::default().list;
         }
         services.current = services.current.min(services.list.len() - 1);
-        // A file from before items had ids (or with ids that don't fit) is saved again at once, so
+        // A file from before items had ids (or with ids that don't fit) is marked for saving, so
         // the ids made now are the ones the next opening reads.
         for service in &services.list {
             let before = service.uids.book().uids.clone();
@@ -1212,6 +1244,77 @@ fn to_save_at(path: std::path::PathBuf, services: &Services) -> crate::writer::S
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::whole_file::tests::{TestDir, written};
+    use crate::writer::{Done, SAVE_AFTER, Writer};
+    use std::time::Duration;
+
+    #[test]
+    fn a_playlist_reorder_is_saved_without_drawing() {
+        let dir = TestDir::new("playlist-save");
+        let path = dir.0.join("services.json");
+        let mut services = Services::default();
+        for key in ["a", "b", "c"] {
+            assert!(services.add(song(key)));
+        }
+        written(to_save_at(path.clone(), &services));
+        let (mut services, unread) = load_from(&path);
+        assert!(unread.is_none());
+
+        let writer = Writer::start(|| {});
+        let mut clock = PlaylistSave::default();
+        let write = |services: &Services| {
+            writer.write(to_save_at(path.clone(), services));
+        };
+        let t0 = Instant::now();
+        assert!(services.move_item(2, 0));
+        let due = t0 + SAVE_AFTER;
+        assert_eq!(clock.tick(&mut services, t0, false, write), Some(due));
+        assert_eq!(clock.tick(&mut services, due - Duration::from_millis(1), false, write), Some(due));
+        writer.drain();
+        assert_eq!(load_from(&path).0.front().items, [song("a"), song("b"), song("c")]);
+        assert!(writer.finished().is_empty());
+
+        assert_eq!(clock.tick(&mut services, due, false, write), None);
+        writer.drain();
+        assert!(matches!(&writer.finished()[..], [Done::Written { path: saved, .. }] if *saved == path));
+        assert_eq!(load_from(&path).0.front().items, [song("c"), song("a"), song("b")]);
+    }
+
+    #[test]
+    fn quick_playlist_reorders_write_once_after_the_last_change() {
+        let dir = TestDir::new("playlist-burst");
+        let path = dir.0.join("services.json");
+        let mut services = Services::default();
+        for key in ["a", "b", "c"] {
+            assert!(services.add(song(key)));
+        }
+        let mut clock = PlaylistSave::default();
+        let writer = Writer::start(|| {});
+        let write = |services: &Services| {
+            writer.write(to_save_at(path.clone(), services));
+        };
+        let t0 = Instant::now();
+        let gap = Duration::from_millis(100);
+        let changes = 20;
+        for n in 0..changes {
+            let now = t0 + gap * n;
+            assert!(services.move_item(2, 0));
+            assert_eq!(clock.tick(&mut services, now, false, write), Some(now + SAVE_AFTER));
+            writer.drain();
+            assert!(writer.finished().is_empty(), "wrote during the burst");
+        }
+        let due = t0 + gap * (changes - 1) + SAVE_AFTER;
+        assert_eq!(clock.tick(&mut services, due - Duration::from_millis(1), false, write), Some(due));
+        writer.drain();
+        assert!(writer.finished().is_empty());
+        assert_eq!(clock.tick(&mut services, due, false, write), None);
+        writer.drain();
+        assert!(matches!(&writer.finished()[..], [Done::Written { path: saved, .. }] if *saved == path));
+        assert_eq!(load_from(&path).0.front().items, [song("b"), song("c"), song("a")]);
+        assert_eq!(clock.tick(&mut services, due + SAVE_AFTER, false, write), None);
+        writer.drain();
+        assert!(writer.finished().is_empty());
+    }
 
     #[test]
     fn a_move_is_said_by_places_and_counts() {

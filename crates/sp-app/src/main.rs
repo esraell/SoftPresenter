@@ -3131,13 +3131,13 @@ struct App {
     themes_unsaved: Vec<usize>,
     /// The Bible page's set-up as last written to its file, to notice when it changes.
     bible_page_saved: String,
+    playlist_save: service::PlaylistSave,
     /// The playlists last handed to the library's writer: the writer's number for that save,
     /// and what the log says of them once it is written (`Services::for_log`, no names).
     playlists_handed: Option<(u64, String)>,
-    /// The small choices as last written, and how many frames have been drawn: NDI takes a
-    /// moment to start, and the choices are not written until it has had that moment.
+    /// The small choices as last written, and when the start's choices have had time to settle.
     prefs_saved: Option<service::Prefs>,
-    frames_since_start: u32,
+    prefs_settle_until: Option<Instant>,
     /// Plays the Audio tab's tracks.
     player: audio::Player,
     /// The modifier keys held down now. A letter pressed with Command or Control is a
@@ -5415,9 +5415,6 @@ impl App {
             }
             None => {}
         }
-        if std::mem::take(&mut state.audio_changed) {
-            save_setting(&mut self.paced, &self.writer, &mut state.notices, audio::to_save(&state.audio));
-        }
         self.tick_audio();
     }
 
@@ -6894,6 +6891,9 @@ impl App {
 
     /// Remembers what is in the media bin, how each item is shown, and the media playlists.
     fn save_media_list(&mut self) {
+        if let Some(running) = self.running.as_mut() {
+            running.home_state.media_playlists_changed = false;
+        }
         match self.media_list_save() {
             Ok(save) => {
                 self.writer.write(save);
@@ -7347,9 +7347,6 @@ impl App {
 
     fn handle_media_request(&mut self) {
         use home::MediaRequest;
-        if self.running.as_mut().is_some_and(|r| std::mem::take(&mut r.home_state.media_playlists_changed)) {
-            self.save_media_list();
-        }
         let Some(request) = self.running.as_mut().and_then(|r| r.home_state.media_request.take()) else { return };
         match request {
             MediaRequest::PlayPlaylist(Some(id)) => self.play_media_playlist(id),
@@ -7596,6 +7593,13 @@ impl App {
     fn save_again(&mut self, due: writer::Due) {
         let writer::Due { path, kind, keep_old_in } = due;
         let path = path.as_path();
+        // A pending or in-flight playlist save already covers this retry.
+        if kind == writer::Kind::Playlists
+            && (self.playlists_handed.is_some()
+                || self.running.as_ref().is_some_and(|r| self.playlist_save.pending(&r.home_state.services)))
+        {
+            return;
+        }
         if !matches!(kind, writer::Kind::Song | writer::Kind::Theme) {
             match self.current_save(kind) {
                 Some(Ok(save)) if save.path == path => {
@@ -7816,6 +7820,9 @@ impl App {
                 }
                 writer::Done::Failed { path, seq, kind, error, keep_old_in } => {
                     self.stamps.written(&path, seq, None);
+                    if self.playlists_handed.as_ref().is_some_and(|(handed, _)| *handed == seq) {
+                        self.playlists_handed = None;
+                    }
                     if self.quitting.is_some() {
                         // Quitting: never tried again (the quit would wait for ever), but kept
                         // in the library's "Not saved" folder, so the change isn't lost.
@@ -7842,6 +7849,9 @@ impl App {
                 // time, unless the start's notice said so already.
                 writer::Done::NotRead { path, seq, kind } => {
                     self.stamps.written(&path, seq, None);
+                    if self.playlists_handed.as_ref().is_some_and(|(handed, _)| *handed == seq) {
+                        self.playlists_handed = None;
+                    }
                     match whole_file::refusal(&path) {
                         Some(why) => kind.problem(&path, &std::io::Error::other(why)),
                         None => continue,
@@ -12937,8 +12947,7 @@ impl App {
         }
     }
 
-    /// Saves the timers and messages when they change, takes a message off when its time is up,
-    /// and tells the output what to show over the slides when that changes.
+    /// Takes a message off when its time is up and tells the output what to show over the slides.
     fn sync_overlay(&mut self) {
         // The end of a song's mark goes with the slide, not with what is over it: when it is
         // no longer as the screens were told (Settings' switch, the song set to go round, its
@@ -12951,7 +12960,6 @@ impl App {
         let links_tick = self.show.live_slide().is_some_and(|(_, slide)| links::ticks(slide));
         // The copyright line of the song on screen, on the slides Settings says.
         let copyright_line = self.running.as_ref().and_then(|running| self.copyright_line_now(&running.home_state));
-        self.hand_over_lists(false);
         let Some(running) = self.running.as_mut() else {
             return;
         };
@@ -13497,49 +13505,43 @@ impl App {
         self.bin_started = Some((Instant::now(), self.show.media().len()));
     }
 
-    /// Hands the library's writer the Bible page's set-up (translations, boxes, options) and the
-    /// passages that were on screen, the small choices (transition, view, slide size) and the
-    /// playlists, each the moment it changes, so it is as it was left at the next start. The
-    /// small choices wait until the window has drawn a few times, so a start's own settling isn't
-    /// saved; `quitting`, they don't: a quit hands over whatever changed a moment before (an `sp`
-    /// command just answered, the window not drawn since). The playlists go after the songs a
-    /// playlist has just been given.
-    fn hand_over_choices(&mut self, quitting: bool) {
-        let Some(running) = self.running.as_mut() else { return };
+    /// Hands over changed Bible choices, preferences and playlists and returns the next time to
+    /// check. At shutdown all changes are handed over at once.
+    fn hand_over_choices(&mut self, now: Instant, quitting: bool) -> Option<Instant> {
+        let running = self.running.as_mut()?;
         let state = &mut running.home_state;
-        let now = state.bible.choices();
-        if now != self.bible_page_saved {
+        let bible_choices = state.bible.choices();
+        if bible_choices != self.bible_page_saved {
             let page = service::SavedPassage { lookup: String::new(), ..state.bible.settings() };
             save_setting(&mut self.paced, &self.writer, &mut state.notices, service::bible_page_to_save(&page));
-            self.bible_page_saved = now;
+            self.bible_page_saved = bible_choices;
         }
         if std::mem::take(&mut state.bible.history_changed) {
             let save = service::bible_history_to_save(&state.bible.history);
             save_setting(&mut self.paced, &self.writer, &mut state.notices, save);
         }
-        let now = state.prefs();
-        if self.prefs_saved.as_ref() != Some(&now) && (self.frames_since_start > 10 || quitting) {
-            save_setting(&mut self.paced, &self.writer, &mut state.notices, service::prefs_to_save(&now));
-            self.prefs_saved = Some(now);
+        let prefs_at = self.prefs_settle_until.filter(|&at| !quitting && now < at);
+        if prefs_at.is_none() {
+            let prefs = state.prefs();
+            if self.prefs_saved.as_ref() != Some(&prefs) {
+                save_setting(&mut self.paced, &self.writer, &mut state.notices, service::prefs_to_save(&prefs));
+                self.prefs_saved = Some(prefs);
+            }
         }
-        let services = &mut state.services;
-        if std::mem::take(&mut services.changed) {
-            services.fresh = false;
-            match service::to_save(services) {
+        let playlist_at =
+            self.playlist_save.tick(&mut state.services, now, quitting, |services| match service::to_save(services) {
                 Ok(save) => {
                     let seq = self.writer.write(save);
                     self.playlists_handed = Some((seq, services.for_log()));
                 }
                 Err(problem) => state.notices.trouble(problem),
-            }
-        }
+            });
+        prefs_at.into_iter().chain(playlist_at).min()
     }
 
-    /// Hands the library's writer the timers, messages, props, macros, stage layouts and
-    /// libraries changed since this was last done (each loop, and at quit); `quitting`, the
-    /// screens too, which the loop hands over as it places them (`sync_screens`), and never in a
-    /// test copy, which keeps the screens it was started with. The libraries go after the songs
-    /// a library has just been given.
+    /// Hands the library's writer changed lists and layouts each loop and at quit. At quit, the
+    /// screens are also saved outside test copies. The libraries go after the songs a library
+    /// has just been given.
     fn hand_over_lists(&mut self, quitting: bool) {
         let quiet = self.quiet();
         let Some(running) = self.running.as_mut() else { return };
@@ -13564,6 +13566,10 @@ impl App {
             let save = stage::layouts_to_save(&state.stage_layouts);
             save_setting(&mut self.paced, &self.writer, &mut state.notices, save);
         }
+        if std::mem::take(&mut state.audio_changed) {
+            let save = audio::to_save(&state.audio);
+            save_setting(&mut self.paced, &self.writer, &mut state.notices, save);
+        }
         if std::mem::take(&mut state.libraries_changed) {
             match libraries::to_save(&state.libraries) {
                 Ok(save) => {
@@ -13576,6 +13582,9 @@ impl App {
             let save = screens::to_save(&state.screens);
             save_setting(&mut self.paced, &self.writer, &mut state.notices, save);
         }
+        if state.media_playlists_changed {
+            self.save_media_list();
+        }
     }
 
     /// Hands the library's writer everything changed, whatever its time: songs and themes (one
@@ -13587,7 +13596,7 @@ impl App {
         for due in self.retries.due(Instant::now(), true) {
             self.save_again(due);
         }
-        self.hand_over_choices(true);
+        self.hand_over_choices(Instant::now(), true);
         self.hand_over_lists(true);
         self.paced.flush(&self.writer);
     }
@@ -13711,7 +13720,7 @@ impl App {
             self.begin_quit();
         }
         // A settings change since the quit began is handed over too.
-        self.hand_over_choices(true);
+        self.hand_over_choices(Instant::now(), true);
         self.hand_over_lists(true);
         self.paced.flush(&self.writer);
         self.finish_saves();
@@ -14030,6 +14039,7 @@ impl ApplicationHandler<AppEvent> for App {
                 });
                 running.home_window.request_redraw();
                 self.running = Some(running);
+                self.prefs_settle_until = Some(Instant::now() + Duration::from_secs(1));
                 // On Windows, FFmpeg's own folder in the user's AppData is checked to hold the
                 // app's FFmpeg, and copied there from beside the program or fetched where it
                 // doesn't, on a thread of its own, wherever the program runs from (never by a
@@ -14789,10 +14799,7 @@ impl ApplicationHandler<AppEvent> for App {
                 if self.running.as_mut().is_some_and(|running| std::mem::take(&mut running.home_state.enter_after)) {
                     self.enter_key();
                 }
-                // The Bible page, the small choices and the playlists, as they change.
-                self.hand_over_choices(false);
                 if let Some(running) = self.running.as_mut() {
-                    self.frames_since_start = self.frames_since_start.saturating_add(1);
                     // Until the playlists change, the first playlist of a first start is named in
                     // the language set.
                     if running.home_state.services.follow_language() {
@@ -14845,7 +14852,7 @@ impl ApplicationHandler<AppEvent> for App {
     /// and written, every time.
     fn exiting(&mut self, _el: &ActiveEventLoop) {
         if self.left {
-            self.hand_over_choices(true);
+            self.hand_over_choices(Instant::now(), true);
             self.hand_over_lists(true);
             self.paced.flush(&self.writer);
             self.writer.drain();
@@ -14982,16 +14989,18 @@ impl ApplicationHandler<AppEvent> for App {
         if self.running.as_ref().is_some_and(|running| running.home_state.theme_editor_is_left()) {
             self.handle_themes();
         }
-        // Songs changed in the Edit view are written once typing has paused for a second.
-        const SAVE_AFTER: Duration = Duration::from_secs(1);
-        let save_at = self.unsaved_since.map(|since| since + SAVE_AFTER);
-        if save_at.is_some_and(|at| at <= Instant::now()) {
+        // Hand over changes on the event loop's clock, including when no window is drawn.
+        let now = Instant::now();
+        let mut save_at = self.unsaved_since.map(|since| since + writer::SAVE_AFTER);
+        if save_at.is_some_and(|at| at <= now) {
             self.save_unsaved();
+            save_at = None;
         }
-        let save_at = self.unsaved_since.map(|since| since + SAVE_AFTER);
+        let save_at = save_at.into_iter().chain(self.hand_over_choices(now, false)).min();
+        self.hand_over_lists(false);
         // Settings files whose saves wait for their time (`writer::Paced`) are handed over.
         let settings_at = self.paced.tick(&self.writer, Instant::now());
-        // Songs and themes whose save failed, tried again once their wait is up.
+        // Failed saves are tried again once their wait is up.
         for due in self.retries.due(Instant::now(), false) {
             self.save_again(due);
         }
@@ -15723,9 +15732,10 @@ fn main() -> ExitCode {
         bible_layout,
         themes_unsaved: Vec::new(),
         bible_page_saved: String::new(),
+        playlist_save: service::PlaylistSave::default(),
         playlists_handed: None,
         prefs_saved: None,
-        frames_since_start: 0,
+        prefs_settle_until: None,
         player: audio::Player::default(),
         held: winit::keyboard::ModifiersState::empty(),
         media_named: media_paths,
