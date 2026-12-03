@@ -34,6 +34,7 @@
   "quickhelp.find.another": "In einem anderen Ordner nach Lieddateien suchen.",
   "quickhelp.fold": "Diesen Abschnitt auf- oder zuklappen.",
   "quickhelp.inspector.box": "Das Feld selbst: Position, Größe, Drehung, Aussehen und Reihenfolge.",
+  "quickhelp.inspector.behind_theme": "Verwendet den Feldhintergrund der Vorlage.",
   "quickhelp.inspector.build": "Wie das Feld auf die Folie kommt und sie wieder verlässt.",
   "quickhelp.inspector.build_delay": "Wie lange die Animation wartet, bevor sie beginnt, in Sekunden.",
   "quickhelp.inspector.build_effect": "Wie das Feld auf die Folie kommt oder sie verlässt.",

@@ -1,4 +1,5 @@
 use std::borrow::Cow;
+use std::sync::LazyLock;
 
 use serde::{Deserialize, Serialize};
 
@@ -382,6 +383,12 @@ pub struct BoxStyle {
     /// Text that does not fit is shrunk no further than this.
     pub min_size: f32,
     pub fill: Rgba,
+    /// A colour behind the whole box.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub background: Option<Rgba>,
+    /// The box's background running to a second colour.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub background_gradient: Option<Gradient>,
     pub align: Align,
     pub outline_width: f32,
     pub outline_color: Rgba,
@@ -456,6 +463,9 @@ pub struct ThemeTemplate {
     /// Whether Bible slides are drawn with it. One template of a theme at most.
     #[serde(default, skip_serializing_if = "is_false")]
     pub bible: bool,
+    /// Skips the theme's background and supplies a default look for a slide's own text.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub free_form: bool,
 }
 
 fn yes() -> bool {
@@ -478,11 +488,26 @@ pub const BIBLE_TEMPLATE: Uuid = Uuid::from_u128(0xb1b1_7e3d);
 /// English: the app shows it in its own language while the theme keeps this name).
 pub const BUILTIN_THEME: (Uuid, &str) = (Uuid::nil(), "Built-in");
 
-/// The ids of the three templates the built-in theme comes with, and the names it gives them
-/// (in English: the app shows them in its own language while a theme keeps these names). A theme
-/// copied from the built-in one keeps the ids.
-pub const BUILTIN_TEMPLATES: [(Uuid, &str); 3] =
-    [(Uuid::from_u128(1), "Two languages"), (Uuid::from_u128(2), "One language"), (BUILTIN_BIBLE_TEMPLATE, "Bible")];
+/// The ids and English names of the built-in theme's templates. Copies keep the ids.
+pub const BUILTIN_TEMPLATES: [(Uuid, &str); 4] = [
+    (Uuid::from_u128(1), "Two languages"),
+    (Uuid::from_u128(2), "One language"),
+    (BUILTIN_BIBLE_TEMPLATE, "Bible"),
+    (BLANK_TEMPLATE_ID, "Blank"),
+];
+
+const BLANK_TEMPLATE_ID: Uuid = Uuid::from_u128(4);
+
+static BLANK_TEMPLATE: LazyLock<ThemeTemplate> = LazyLock::new(|| ThemeTemplate {
+    id: BLANK_TEMPLATE_ID,
+    name: BUILTIN_TEMPLATES[3].1.to_owned(),
+    boxes: Vec::new(),
+    objects: Vec::new(),
+    in_front: Vec::new(),
+    songs: false,
+    bible: false,
+    free_form: true,
+});
 
 /// The id of the Bible template the built-in theme comes with.
 const BUILTIN_BIBLE_TEMPLATE: Uuid = Uuid::from_u128(3);
@@ -781,6 +806,7 @@ impl From<ThemeOnDisk> for Theme {
                     in_front: Vec::new(),
                     songs: true,
                     bible: false,
+                    free_form: false,
                 },
                 ThemeTemplate {
                     id: made(2),
@@ -790,6 +816,7 @@ impl From<ThemeOnDisk> for Theme {
                     in_front: Vec::new(),
                     songs: true,
                     bible: false,
+                    free_form: false,
                 },
             ];
         }
@@ -862,7 +889,8 @@ fn without<'a>(slide: &'a Slide, left_out: &[Role]) -> Cow<'a, Slide> {
 const MIDDLE: SlideRect = SlideRect { x: 120.0, y: 240.0, w: 1680.0, h: 600.0 };
 
 /// Of these templates, the one that suits a slide best: the first that has a box for every role
-/// on it and no language box it leaves empty.
+/// on it and no language box it leaves empty. Blank is picked by hand unless assigned a use
+/// or it is the only choice.
 fn best_fit<'a>(candidates: impl Iterator<Item = &'a ThemeTemplate>, slide: &Slide) -> Option<&'a ThemeTemplate> {
     let on_slide: Vec<&Role> = slide.objects.iter().filter_map(|o| o.role.as_ref()).collect();
     let languages = [Role::primary(), Role::translation()];
@@ -870,7 +898,7 @@ fn best_fit<'a>(candidates: impl Iterator<Item = &'a ThemeTemplate>, slide: &Sli
         let missing = on_slide.iter().filter(|role| template.style_for(role).is_none()).count();
         let unused =
             languages.iter().filter(|role| template.style_for(role).is_some() && !on_slide.contains(role)).count();
-        (missing, unused)
+        (template.free_form && !template.songs && !template.bible, missing, unused)
     })
 }
 
@@ -896,7 +924,8 @@ impl ThemeTemplate {
     /// The look a text object is drawn with: its box's look with the object's own settings
     /// put over it.
     pub fn text_style(&self, role: Option<&Role>, own: &TextStyle) -> Option<BoxStyle> {
-        Some(own.over(self.box_for(role)?))
+        let base = self.box_for(role).or_else(|| self.free_form.then(|| LazyLock::force(&FREE_FORM_TEXT)))?;
+        Some(own.over(base))
     }
 
     /// Where an object with this role sits when it has no place of its own.
@@ -910,10 +939,19 @@ impl ThemeTemplate {
     /// them, never over another's. Words with no box of their own whose box is free are drawn
     /// there, the main words first: under a template whose Main box was replaced, they go in
     /// the box that took its place. A template with a box for none of them (one with no boxes,
-    /// or a plain one whose only box has a name of its own) leaves nothing out: its words go
-    /// where they always went.
+    /// or a plain one whose only box has a name of its own) leaves nothing out as before.
+    /// Blank has no fallback box for role-based words, so it leaves all those roles out.
     pub fn roles_left_out<'a>(&self, in_use: impl IntoIterator<Item = &'a Role>) -> Vec<Role> {
         let in_use: Vec<&Role> = in_use.into_iter().collect();
+        if self.free_form && self.boxes.is_empty() {
+            let mut left_out = Vec::new();
+            for role in in_use {
+                if !left_out.contains(role) {
+                    left_out.push(role.clone());
+                }
+            }
+            return left_out;
+        }
         if !in_use.iter().any(|role| self.style_for(role).is_some()) {
             return Vec::new();
         }
@@ -979,6 +1017,8 @@ impl ThemeTemplate {
                 let mut object = Object::text(style.role.clone(), sample);
                 object.name = style.label();
                 object.frame = Some(style.rect);
+                object.fill = style.background;
+                object.gradient = style.background_gradient;
                 if let ObjectKind::Text { style: own, .. } = &mut object.kind {
                     *own = TextStyle::all(style);
                 }
@@ -1009,20 +1049,15 @@ impl ThemeTemplate {
                 continue;
             }
             // A new box starts from the look of the box its role would otherwise fall back to.
-            let Some(base) = self
-                .box_for(Some(&role))
-                .or(boxes.first())
-                .cloned()
-                .or_else(|| Theme::builtin().templates.first().and_then(|t| t.boxes.first()).cloned())
-            else {
-                continue;
-            };
-            let mut look = style.over(&base);
+            let base = self.box_for(Some(&role)).or(boxes.first()).unwrap_or(&FREE_FORM_TEXT);
+            let mut look = style.over(base);
             look.rect = object.frame.unwrap_or(base.rect);
             // A name is kept only when it says more than the role does.
             let name = object.name.trim();
             look.name = (!name.is_empty() && name != role.label()).then(|| name.to_owned());
             look.role = role;
+            look.background = object.fill;
+            look.background_gradient = object.gradient;
             boxes.push(look);
         }
         let in_front = front.iter().map(|object| object.id).collect();
@@ -1035,7 +1070,48 @@ impl ThemeTemplate {
             in_front,
             songs: self.songs,
             bible: self.bible,
+            free_form: self.free_form,
         }
+    }
+}
+
+const MAIN_BOX: SlideRect = SlideRect { x: 120.0, y: 170.0, w: 1680.0, h: 400.0 };
+static FREE_FORM_TEXT: LazyLock<BoxStyle> =
+    LazyLock::new(|| builtin_box(Role::primary(), MAIN_BOX, 96.0, 40.0, Rgba::WHITE, 2.0));
+
+fn builtin_box(role: Role, rect: SlideRect, size: f32, min_size: f32, fill: Rgba, outline: f32) -> BoxStyle {
+    BoxStyle {
+        role,
+        name: None,
+        rect,
+        font_family: DEFAULT_FONT_FAMILY.to_owned(),
+        weight: 700,
+        italic: false,
+        size,
+        min_size,
+        fill,
+        background: None,
+        background_gradient: None,
+        align: Align::Center,
+        outline_width: outline,
+        outline_color: Rgba::BLACK,
+        shadow: true,
+        shadow_look: BUILTIN_SHADOW,
+        valign: VAlign::Middle,
+        caps: Caps::None,
+        underline: false,
+        strike: false,
+        scaling: Scaling::TextDown,
+        line_transform: LineTransform::None,
+        line_height: LINE_HEIGHT,
+        letter_spacing: 0.0,
+        margins: [0.0; 4],
+        line_fill: LineFill::default(),
+        list: Default::default(),
+        scroll: Default::default(),
+        paragraph_spacing: 0.0,
+        baseline: 0.0,
+        gradient: Gradient::default(),
     }
 }
 
@@ -1052,40 +1128,8 @@ impl Theme {
     }
 
     pub fn builtin() -> Theme {
-        let base = |role: Role, rect: SlideRect, size: f32, min_size: f32, fill: Rgba, outline: f32| BoxStyle {
-            role,
-            name: None,
-            rect,
-            font_family: DEFAULT_FONT_FAMILY.to_owned(),
-            weight: 700,
-            italic: false,
-            size,
-            min_size,
-            fill,
-            align: Align::Center,
-            outline_width: outline,
-            outline_color: Rgba::BLACK,
-            shadow: true,
-            shadow_look: BUILTIN_SHADOW,
-            valign: VAlign::Middle,
-            caps: Caps::None,
-            underline: false,
-            strike: false,
-            scaling: Scaling::TextDown,
-            line_transform: LineTransform::None,
-            line_height: LINE_HEIGHT,
-            letter_spacing: 0.0,
-            margins: [0.0; 4],
-            line_fill: LineFill::default(),
-            list: Default::default(),
-            scroll: Default::default(),
-            paragraph_spacing: 0.0,
-            baseline: 0.0,
-            gradient: Gradient::default(),
-        };
-        let main =
-            base(Role::primary(), SlideRect { x: 120.0, y: 170.0, w: 1680.0, h: 400.0 }, 96.0, 40.0, Rgba::WHITE, 2.0);
-        let translation = base(
+        let main = LazyLock::force(&FREE_FORM_TEXT).clone();
+        let translation = builtin_box(
             Role::translation(),
             SlideRect { x: 120.0, y: 610.0, w: 1680.0, h: 320.0 },
             64.0,
@@ -1096,7 +1140,7 @@ impl Theme {
         // Where a Bible verse is from, small along the bottom. Songs do not use it.
         let reference = BoxStyle {
             weight: 500,
-            ..base(
+            ..builtin_box(
                 Role::reference(),
                 SlideRect { x: 120.0, y: 950.0, w: 1680.0, h: 80.0 },
                 44.0,
@@ -1108,7 +1152,7 @@ impl Theme {
         let main_alone = BoxStyle { rect: MIDDLE, ..main.clone() };
         // Bible slides: the layout of the built-in Bible theme (two translations, each with its
         // reference), which only Bible slides use.
-        let [(two_id, two), (one_id, one), (_, bible_name)] = BUILTIN_TEMPLATES;
+        let [(two_id, two), (one_id, one), (_, bible_name), _] = BUILTIN_TEMPLATES;
         let bible = Theme::builtin_bible().templates.into_iter().next().map(|template| ThemeTemplate {
             id: BUILTIN_BIBLE_TEMPLATE,
             name: bible_name.to_owned(),
@@ -1129,6 +1173,7 @@ impl Theme {
                     in_front: Vec::new(),
                     songs: true,
                     bible: false,
+                    free_form: false,
                 },
                 ThemeTemplate {
                     id: one_id,
@@ -1138,10 +1183,12 @@ impl Theme {
                     in_front: Vec::new(),
                     songs: true,
                     bible: false,
+                    free_form: false,
                 },
             ]
             .into_iter()
             .chain(bible)
+            .chain([LazyLock::force(&BLANK_TEMPLATE).clone()])
             .collect(),
             background: None,
             background_picture: None,
@@ -1149,6 +1196,14 @@ impl Theme {
             versions: Vec::new(),
             end_look: EndLook::default(),
         }
+    }
+
+    /// Templates a slide can name, including Blank when this theme has no copy of it.
+    pub fn slide_templates(&self) -> impl Iterator<Item = &ThemeTemplate> {
+        self.templates.iter().chain(
+            (!self.templates.iter().any(|template| template.id == BLANK_TEMPLATE_ID))
+                .then(|| LazyLock::force(&BLANK_TEMPLATE)),
+        )
     }
 
     /// The template a slide is drawn with. A slide that names a template gets it. Otherwise
@@ -1160,6 +1215,9 @@ impl Theme {
             // A slide shown in a version names that version's template (see `slide_in_version`).
             if let Some(named) = self.all_templates().find(|t| t.id == id) {
                 return Some(named);
+            }
+            if id == BLANK_TEMPLATE_ID {
+                return Some(&BLANK_TEMPLATE);
             }
         }
         // A Bible slide gets the theme's Bible template; a theme without one picks for it as
@@ -1192,7 +1250,10 @@ impl Theme {
         let template = self.version_template_for(slide, version)?;
         let mut shown = slide.clone();
         shown.template = Some(template.id);
-        shown.objects.retain(|object| object.role.as_ref().is_none_or(|role| template.style_for(role).is_some()));
+        shown.objects.retain(|object| {
+            (template.free_form && object.frame.is_some())
+                || object.role.as_ref().is_none_or(|role| template.style_for(role).is_some())
+        });
         Some(shown)
     }
 
@@ -1364,9 +1425,13 @@ impl Theme {
         let in_front = templates.get(index).map(|t| t.in_front.clone()).unwrap_or_default();
         // The copy is for songs if its original is; it is never also the Bible template.
         let songs = templates.get(index).is_none_or(|t| t.songs);
+        let free_form = templates.get(index).is_some_and(|t| t.free_form);
         let at = (index + 1).min(templates.len());
         let name = name.unwrap_or_default();
-        templates.insert(at, ThemeTemplate { id: Uuid::new_v4(), name, boxes, objects, in_front, songs, bible: false });
+        templates.insert(
+            at,
+            ThemeTemplate { id: Uuid::new_v4(), name, boxes, objects, in_front, songs, bible: false, free_form },
+        );
         Some(at)
     }
 
@@ -1539,6 +1604,8 @@ impl TextStyle {
             // A size chosen by hand can be smaller than the theme's floor.
             min_size: base.min_size.min(size),
             fill: self.fill.unwrap_or(base.fill),
+            background: base.background,
+            background_gradient: base.background_gradient,
             align: self.align.unwrap_or(base.align),
             outline_width: self.outline_width.unwrap_or(base.outline_width),
             outline_color: self.outline_color.unwrap_or(base.outline_color),
@@ -2014,6 +2081,39 @@ mod tests {
     }
 
     #[test]
+    fn the_blank_template_survives_a_theme_file_and_is_offered_by_other_themes() {
+        let theme = Theme::builtin();
+        let blank = theme.templates.iter().find(|template| template.id == BLANK_TEMPLATE_ID).unwrap();
+        assert_eq!(blank.name, "Blank");
+        assert!(blank.boxes.is_empty() && blank.objects.is_empty());
+        assert!(blank.free_form && !blank.songs && !blank.bible);
+
+        let saved = Theme::from_json(&theme.to_json()).unwrap();
+        let slide = blank.as_slide("Sample");
+        assert_eq!(saved.template_for(&slide), Some(blank));
+
+        let other = Theme::builtin_bible();
+        assert_eq!(other.slide_templates().filter(|template| template.id == blank.id).count(), 1);
+        assert_eq!(other.template_for(&slide), Some(blank));
+    }
+
+    #[test]
+    fn a_template_text_box_keeps_its_background_and_gradient() {
+        let mut theme = Theme::builtin();
+        let mut draft = theme.templates[0].as_slide("Words");
+        draft.objects[0].fill = Some(Rgba::rgb(20, 40, 80));
+        draft.objects[0].gradient = Some(Gradient { kind: GradientKind::Linear, ..Gradient::default() });
+        theme.templates[0] = theme.templates[0].with_slide(&draft);
+        let loaded = Theme::from_json(&theme.to_json()).unwrap();
+        let box_style = &loaded.templates[0].boxes[0];
+        assert_eq!(box_style.background, draft.objects[0].fill);
+        assert_eq!(box_style.background_gradient, draft.objects[0].gradient);
+        let opened = loaded.templates[0].as_slide("Words");
+        assert_eq!(opened.objects[0].fill, draft.objects[0].fill);
+        assert_eq!(opened.objects[0].gradient, draft.objects[0].gradient);
+    }
+
+    #[test]
     fn a_template_goes_to_the_editor_and_back_unchanged_and_edits_change_only_it() {
         let theme = Theme::builtin();
         for template in &theme.templates {
@@ -2090,15 +2190,16 @@ mod tests {
     fn templates_are_added_as_copies_and_removed_but_never_all() {
         let mut theme = Theme::builtin();
         let at = theme.add_template(0);
-        assert_eq!((at, theme.templates.len()), (1, 4));
+        assert_eq!((at, theme.templates.len()), (1, 5));
         assert_eq!(theme.templates[1].boxes, theme.templates[0].boxes);
         assert_ne!(theme.templates[1].id, theme.templates[0].id);
-        assert_eq!(theme.templates[1].name, "Template 4");
+        assert_eq!(theme.templates[1].name, "Template 5");
         // A copy of the Bible template is not a second Bible template.
         let bible = theme.bible_template_index();
         let copy = theme.add_template(bible);
         assert!(!theme.templates[copy].bible && theme.templates[bible].bible);
         assert!(theme.remove_template(copy));
+        assert!(theme.remove_template(1));
         assert!(theme.remove_template(1));
         assert!(theme.remove_template(1));
         assert!(theme.remove_template(1));

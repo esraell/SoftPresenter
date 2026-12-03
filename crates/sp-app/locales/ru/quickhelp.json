@@ -34,6 +34,7 @@
   "quickhelp.find.another": "Поискать файлы песен в другой папке.",
   "quickhelp.fold": "Развернуть или свернуть эту часть карточки.",
   "quickhelp.inspector.box": "Сам блок: его место, размер, поворот, вид и порядок.",
+  "quickhelp.inspector.behind_theme": "Использует фон блока из шаблона.",
   "quickhelp.inspector.build": "Как блок появляется на слайде и уходит с него.",
   "quickhelp.inspector.build_delay": "Сколько ждать перед началом, в секундах.",
   "quickhelp.inspector.build_effect": "Как блок появляется на слайде или уходит с него.",

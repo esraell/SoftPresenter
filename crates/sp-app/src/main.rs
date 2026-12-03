@@ -288,11 +288,6 @@ const FRAME: Duration = Duration::from_micros(16_667);
 /// The id of the sample song the app starts with.
 const SAMPLE_SONG_ID: Uuid = Uuid::from_u128(0x7361_6d70_6c65_5f73_6f6e_6700_0000_0001);
 
-/// The templates of the theme songs use, by id and name, in order.
-fn song_templates(theme: &Theme) -> Vec<(Uuid, String)> {
-    theme.templates.iter().map(|template| (template.id, template.name.clone())).collect()
-}
-
 /// Opens the Screens window: a window of its own, drawn with its own interface.
 fn open_panel_window(
     el: &ActiveEventLoop,
@@ -1377,7 +1372,7 @@ const PACK_READ_AT_ONCE: u64 = 64 * 1024 * 1024;
 
 /// What a theme calls its templates, in order.
 fn template_names(theme: &Theme) -> Vec<(Uuid, String)> {
-    theme.templates.iter().map(|template| (template.id, template.name.clone())).collect()
+    theme.slide_templates().map(|template| (template.id, template.name.clone())).collect()
 }
 
 /// Whether Escape has something in the window to close (a pop-up, the Settings window, the
@@ -3522,7 +3517,7 @@ impl App {
                 theme_layouts: self.theme_layouts(),
                 template_names: self.themes.iter().map(template_names).collect(),
                 versions: sp_model::all_versions(&self.themes),
-                song_templates: song_templates(&self.theme),
+                song_templates: template_names(&self.theme),
                 bible_layout: self.bible_layout,
                 services,
                 // A song is found again by its file, without the ending (which changes when
@@ -10326,8 +10321,15 @@ impl App {
 
     /// Each theme's templates as boxes, for the pictures in the theme picker.
     fn theme_layouts(&self) -> Vec<Vec<Vec<(sp_model::Role, sp_model::SlideRect)>>> {
-        let boxes = |theme: &Theme| (0..theme.templates.len()).map(|at| home::layout_boxes(theme, at)).collect();
-        self.themes.iter().map(boxes).collect()
+        self.themes
+            .iter()
+            .map(|theme| {
+                theme
+                    .slide_templates()
+                    .map(|template| template.boxes.iter().map(|style| (style.role.clone(), style.rect)).collect())
+                    .collect()
+            })
+            .collect()
     }
 
     /// What Bible slides name as their template: the Bible template of whichever theme draws
@@ -10384,7 +10386,7 @@ impl App {
                 versions::forget_in_playlists(&mut state.services, have);
                 state.versions = versions;
             }
-            state.song_templates = song_templates(&self.theme);
+            state.song_templates = template_names(&self.theme);
             state.bible_layout = self.bible_layout;
             state.bible.boxes = home::layout_boxes(&self.theme_for_bible, self.bible_layout);
             state.bible.box_labels = home::layout_labels(&self.theme_for_bible, self.bible_layout);
@@ -10443,10 +10445,19 @@ impl App {
             // A template of a theme made the one Bible slides use (from Bible Options; the Theme
             // Editor changes the theme it has open itself).
             Some(ThemeRequest::UseForBible(index, layout))
-                if index < count && self.themes[index].templates.get(layout).is_some_and(|t| !t.bible) =>
+                if index < count && self.themes[index].slide_templates().nth(layout).is_some_and(|t| !t.bible) =>
             {
-                self.themes[index].set_bible_template(layout);
+                let theme = &mut self.themes[index];
+                let offered =
+                    (layout == theme.templates.len()).then(|| theme.slide_templates().nth(layout).cloned()).flatten();
+                if let Some(template) = &offered {
+                    theme.templates.push(template.clone());
+                }
+                theme.set_bible_template(layout);
                 if let Some(edit) = running.home_state.theme_edit.as_mut().filter(|edit| edit.index == index) {
+                    if let Some(template) = offered {
+                        edit.theme.templates.push(template);
+                    }
                     edit.theme.set_bible_template(layout);
                 }
                 if !self.themes_unsaved.contains(&index) {
@@ -11746,7 +11757,7 @@ impl App {
         let (show, pictures) = (&self.show, &self.bin_pictures);
         let (theme_arcs, main_theme) = (&self.theme_arcs, &self.theme);
         let (songs_theme, bible_theme): (&Theme, &Theme) = (&front_theme, &self.theme_for_bible);
-        running.home_state.song_templates = song_templates(songs_theme);
+        running.home_state.song_templates = template_names(songs_theme);
         // The theme the part of the window in front works with: the one being edited, the
         // Bible's on the Bible page or when a Bible slide is being edited, otherwise the songs'.
         let state = &running.home_state;

@@ -467,7 +467,8 @@ pub struct Object {
     /// A locked object cannot be selected or moved by clicking on the slide.
     #[serde(default, skip_serializing_if = "is_false")]
     pub locked: bool,
-    /// The colour the object's box is filled with behind its content. `None` leaves it clear.
+    /// The colour the object's box is filled with behind its content. A text box with no
+    /// own fill takes its template box's background, if there is one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fill: Option<Rgba>,
     /// The fill running from its colour to another.
@@ -1508,6 +1509,17 @@ impl MediaItem {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn an_old_text_object_loads_without_its_own_fill() {
+        let object: Object = serde_json::from_str(
+            r#"{"id":"00000000-0000-0000-0000-000000000001","name":"Main","role":"primary","kind":"text","text":"Words"}"#,
+        )
+        .unwrap();
+        assert_eq!(object.as_text(), Some("Words"));
+        assert_eq!((object.fill, object.gradient), (None, None));
+        let filled = Object { fill: Some(Rgba::rgb(20, 40, 60)), ..object };
+        assert_eq!(serde_json::from_str::<Object>(&serde_json::to_string(&filled).unwrap()).unwrap(), filled);
+    }
 
     /// The owner, 26 November: a web page, an AirPlay box and an NDI source fill the slide,
     /// edge to edge, when made; a shape keeps its own size.

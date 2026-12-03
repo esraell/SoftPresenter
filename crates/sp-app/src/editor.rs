@@ -926,7 +926,8 @@ impl EditDraft {
         if self.also.is_empty() || after == *before {
             return;
         }
-        let looks = |object: &Object| theme.text_style(object.role.as_ref(), object.text_style()?);
+        let template = theme.template_for(&self.slide);
+        let looks = |object: &Object| template?.text_style(object.role.as_ref(), object.text_style()?);
         let (look_before, look_after) = (looks(before), looks(&after));
         let (was, now) = (object_frame(&self.slide, before, theme), object_frame(&self.slide, &after, theme));
         let moved_by = (now.x - was.x, now.y - was.y, now.w - was.w, now.h - was.h);
@@ -1017,7 +1018,8 @@ impl EditDraft {
             {
                 let role = object.role.clone();
                 if let ObjectKind::Text { style, .. } = &mut object.kind
-                    && let Some(base) = theme.text_style(role.as_ref(), &TextStyle::default())
+                    && let Some(base) =
+                        template.and_then(|template| template.text_style(role.as_ref(), &TextStyle::default()))
                 {
                     let mut look = style.over(&base);
                     look.follow_change(look_before, look_after);

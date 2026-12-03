@@ -651,8 +651,8 @@ struct Swatches<'a> {
     room: f32,
     /// How many of [`ROW_SWATCHES`] it offers.
     count: usize,
-    /// It starts with a swatch for no colour at all.
-    none_too: bool,
+    /// When present, the hint for the swatch that clears the colour.
+    clear_hint: Option<&'static str>,
     /// What is picked has several colours: no swatch is ringed, and the last well shows this
     /// one beside the first.
     mixed: Option<Rgba>,
@@ -660,7 +660,7 @@ struct Swatches<'a> {
 
 /// How big each swatch of a row is, and how many it has with the well for any colour.
 fn swatch_side(row: &Swatches) -> (f32, usize) {
-    let cells = row.count + 1 + usize::from(row.none_too);
+    let cells = row.count + 1 + usize::from(row.clear_hint.is_some());
     let side = ((row.room - BETWEEN * (cells as f32 - 1.0)) / cells as f32).floor().min(SWATCH);
     (side, cells)
 }
@@ -681,10 +681,10 @@ fn swatch_row(ui: &mut egui::Ui, row: &Swatches, colour: &mut Option<Rgba>) -> b
     let now = before.filter(|_| row.mixed.is_none());
     let alpha = before.map_or(255, |c| c.a);
     let mut place = 0;
-    if row.none_too {
+    if let Some(hint) = row.clear_hint {
         let cell = cell_at(place);
         place += 1;
-        let response = ui.interact(cell, id.with("none"), Sense::click()).hint(t("inspector.swatch.none", "None"));
+        let response = ui.interact(cell, id.with("none"), Sense::click()).hint(hint);
         let painter = ui.painter();
         painter.rect_filled(cell, 5.0, crate::studio::CARD);
         let inside = cell.shrink(3.0);
@@ -842,10 +842,10 @@ fn gradient_rows(ui: &mut egui::Ui, column: f32, salt: &str, filled: bool, gradi
             });
         });
     });
-    let swatches_tall = swatch_side(&Swatches { salt, room, count: 8, none_too: false, mixed: None }).0;
+    let swatches_tall = swatch_side(&Swatches { salt, room, count: 8, clear_hint: None, mixed: None }).0;
     row_tall(ui, column, t("inspector.row.to", "To"), swatches_tall, |ui| {
         ui.add_enabled_ui(filled && gradient.on(), |ui| {
-            swatches(ui, &Swatches { salt, room, count: 8, none_too: false, mixed: None }, &mut gradient.to);
+            swatches(ui, &Swatches { salt, room, count: 8, clear_hint: None, mixed: None }, &mut gradient.to);
         });
     });
 }
@@ -1053,7 +1053,7 @@ fn gradient_panel(ui: &mut egui::Ui, salt: &str, filled: bool, gradient: &mut sp
                 .hint(t("inspector.gradient.angle", "The way it runs: 0° left to right, 90° top to bottom"));
         });
     });
-    let look = Swatches { salt, room, count: 8, none_too: false, mixed: None };
+    let look = Swatches { salt, room, count: 8, clear_hint: None, mixed: None };
     swatches_row(ui, column, captions[2], &look, |ui, look| {
         ui.add_enabled_ui(filled && gradient.on(), |ui| swatches(ui, look, &mut gradient.to));
     });
@@ -1108,7 +1108,7 @@ fn shadow_panel(ui: &mut egui::Ui, salt: &str, can: bool, look: &mut sp_model::S
             }
         });
     });
-    let colours = Swatches { salt, room, count: 8, none_too: false, mixed: None };
+    let colours = Swatches { salt, room, count: 8, clear_hint: None, mixed: None };
     swatches_row(ui, column, captions[2], &colours, |ui, colours| {
         ui.add_enabled_ui(can, |ui| swatches(ui, colours, &mut look.color));
     });
@@ -1967,7 +1967,8 @@ struct FillRows {
 /// its gradient's where it has them (see [`FillRows`]).
 fn fill_rows(ui: &mut egui::Ui, column: f32, object: &mut sp_model::Object, rows: FillRows) {
     let room = control_room(column);
-    let look = Swatches { salt: "fill", room, count: 8, none_too: true, mixed: None };
+    let look =
+        Swatches { salt: "fill", room, count: 8, clear_hint: Some(t("inspector.swatch.none", "None")), mixed: None };
     // Behind a picture, the colour shows in the bars beside it and while it hasn't come:
     // "Fill" there would read as how the picture fits.
     let caption = if rows.behind { t("inspector.row.behind", "Behind") } else { t("inspector.shape.fill", "Fill") };
@@ -1997,7 +1998,7 @@ fn fill_rows(ui: &mut egui::Ui, column: f32, object: &mut sp_model::Object, rows
 /// The row for the line round a box or a shape: its width (none at 0), then its colour.
 fn outline_row(ui: &mut egui::Ui, column: f32, object: &mut sp_model::Object) {
     let room = control_room(column);
-    let look = Swatches { salt: "outline", room: room - NUMBER - BETWEEN, count: 5, none_too: false, mixed: None };
+    let look = Swatches { salt: "outline", room: room - NUMBER - BETWEEN, count: 5, clear_hint: None, mixed: None };
     row(ui, column, t("inspector.row.outline", "Outline"), |ui| {
         let mut line = object.stroke.unwrap_or(sp_model::StrokeLook { width: 0.0, color: Rgba::WHITE });
         let before = line;
@@ -2397,7 +2398,7 @@ fn box_tab(ui: &mut egui::Ui, state: &mut HomeState, theme: &Theme) {
             number(ui, &mut line.width, (NUMBER, ""), |d| d.speed(0.2).range(0.0..=100.0).max_decimals(1))
                 .hint(t("inspector.shape.stroke.hint", "Draw a line round the box or shape"));
         });
-        let colours = Swatches { salt: "box outline", room, count: 8, none_too: false, mixed: None };
+        let colours = Swatches { salt: "box outline", room, count: 8, clear_hint: None, mixed: None };
         swatches_row(ui, column, captions[1], &colours, |ui, look| swatches(ui, look, &mut line.color));
         if line != before {
             // A colour chosen while there is no line draws one, as wide as the switch makes it.
@@ -2590,6 +2591,7 @@ fn text_tab(ui: &mut egui::Ui, state: &mut HomeState, theme: &Theme) {
     let boxes = draft.selection().len();
     let taken_roles: Vec<sp_model::Role> =
         draft.slide.objects.iter().filter_map(|object| object.role.clone()).collect();
+    let template = theme.template_for(&draft.slide);
     let Some(object) = draft.selected_object_mut() else {
         return nothing_selected(ui);
     };
@@ -2602,7 +2604,9 @@ fn text_tab(ui: &mut egui::Ui, state: &mut HomeState, theme: &Theme) {
     let object_id = object.id;
     let linked = object.link.is_some();
     let ObjectKind::Text { text, style, spans } = &mut object.kind else { return };
-    let Some(base) = theme.text_style(role.as_ref(), &TextStyle::default()) else { return };
+    let Some(base) = template.and_then(|template| template.text_style(role.as_ref(), &TextStyle::default())) else {
+        return;
+    };
     let picked = words_selected.filter(|(id, ..)| *id == object_id);
     // What the rows below change: the words picked, or the whole box.
     match picked {
@@ -2714,7 +2718,12 @@ fn text_tab(ui: &mut egui::Ui, state: &mut HomeState, theme: &Theme) {
     }
 
     // Behind: the colour of the box itself, behind its words.
-    behind_row(ui, column, &mut inspector.panel, &mut object.fill, &mut object.gradient);
+    let clear_hint = if !for_theme && base.background.is_some() {
+        t("quickhelp.inspector.behind_theme", "Use the template’s box background.")
+    } else {
+        t("inspector.swatch.none", "None")
+    };
+    behind_row(ui, column, &mut inspector.panel, &mut object.fill, &mut object.gradient, clear_hint);
 
     // Shows: the box's own words, or something that changes, such as the time, in their place.
     if shows {
@@ -3141,7 +3150,7 @@ fn text_look(
         salt: "text colour",
         room: swatch_room,
         count: 8,
-        none_too: false,
+        clear_hint: None,
         mixed: mix.fill.then_some(mix.other_fill).flatten(),
     };
     let ends = wanted.gradient.on().then_some((wanted.fill, wanted.gradient.to));
@@ -3218,7 +3227,7 @@ fn text_look(
             );
             wanted.outline_width = width;
         });
-        let colours = Swatches { salt: "text outline", room, count: 8, none_too: false, mixed: None };
+        let colours = Swatches { salt: "text outline", room, count: 8, clear_hint: None, mixed: None };
         swatches_row(ui, column, captions[1], &colours, |ui, look| {
             swatches(ui, look, &mut wanted.outline_color);
         });
@@ -3414,7 +3423,13 @@ fn text_look(
         });
         // A band of colour behind each line: under its words, or across the box. (The colour of
         // the box itself is the tab's Behind row.)
-        let band = Swatches { salt: "band", room, count: 8, none_too: true, mixed: None };
+        let band = Swatches {
+            salt: "band",
+            room,
+            count: 8,
+            clear_hint: Some(t("inspector.swatch.none", "None")),
+            mixed: None,
+        };
         swatches_row(ui, column, captions[3], &band, |ui, look| {
             let mut colour = wanted.line_fill.on.then_some(wanted.line_fill.color);
             let was_on = wanted.line_fill.on;
@@ -3461,10 +3476,11 @@ fn behind_row(
     panel: &mut Option<Panel>,
     fill: &mut Option<Rgba>,
     gradient: &mut Option<sp_model::Gradient>,
+    clear_hint: &'static str,
 ) {
     let room = control_room(column);
     let (swatch_room, side) = room_before_ramp(room, 10, 18.0);
-    let look = Swatches { salt: "behind", room: swatch_room, count: 8, none_too: true, mixed: None };
+    let look = Swatches { salt: "behind", room: swatch_room, count: 8, clear_hint: Some(clear_hint), mixed: None };
     let ends = fill.zip(gradient.filter(sp_model::Gradient::on)).map(|(fill, gradient)| (fill, gradient.to));
     let behind = swatches_row(ui, column, t("inspector.row.behind", "Behind"), &look, |ui, look| {
         // A colour chosen for a box that had none starts part see-through over what is behind

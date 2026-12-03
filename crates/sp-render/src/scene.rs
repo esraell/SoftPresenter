@@ -186,14 +186,19 @@ fn paint_theme_and_media(
     let (x, y, w, _) = fit_rect(target_w, target_h);
     let to_target = Affine::translate((x, y)) * Affine::scale(w / f64::from(SLIDE_WIDTH));
 
-    // The theme's background colour fills the slide, under the media. A cleared screen stays black.
-    if let (Some(background), Some(_), true) = (theme.background, layers.slide, colour) {
+    let themed_slide = layers.slide.filter(|slide| {
+        (theme.background.is_some() || theme.background_picture.is_some())
+            && theme.template_for(slide).is_none_or(|template| !template.free_form)
+    });
+
+    // The theme's background colour fills the slide, under the media.
+    if let (Some(background), Some(_), true) = (theme.background, themed_slide, colour) {
         let slide_area = Rect::new(0.0, 0.0, f64::from(SLIDE_WIDTH), f64::from(SLIDE_HEIGHT));
         scene.fill(Fill::NonZero, to_target, color(background), None, &slide_area);
     }
 
     // The media, or while none is showing, the theme's own picture behind its slides.
-    let theme_picture = match (layers.media, layers.slide, theme.background_picture.as_deref()) {
+    let theme_picture = match (layers.media, themed_slide, theme.background_picture.as_deref()) {
         (None, Some(_), Some(file)) => crate::pictures::picture_at(file, w),
         _ => None,
     };
@@ -250,7 +255,9 @@ fn paint_over(
     }
     if let Some((announcement, own_theme)) = layers.announcement {
         // Its theme's background covers what is under it, as an announcement takes the screen.
-        if let Some(background) = own_theme.background {
+        if let Some(background) = own_theme.background
+            && own_theme.template_for(announcement).is_none_or(|template| !template.free_form)
+        {
             let slide_area = Rect::new(0.0, 0.0, f64::from(SLIDE_WIDTH), f64::from(SLIDE_HEIGHT));
             scene.fill(Fill::NonZero, to_target, color(background), None, &slide_area);
         }
@@ -830,19 +837,12 @@ fn draw_objects(
         let Some(template) = template else { continue };
         let rect = object.frame.unwrap_or_else(|| template.place_for(object.role.as_ref()));
         // A text box set to fit its text grows or shrinks about its middle to the text's height.
-        let rect = match &object.kind {
-            ObjectKind::Text { text, style, spans } => match template.text_style(object.role.as_ref(), style) {
-                Some(look) if look.scaling == Scaling::ContainerUpOrDown => {
-                    fitted_container(fonts, text, spans, &look, rect)
-                }
-                _ => rect,
-            },
-            ObjectKind::Shape { .. }
-            | ObjectKind::Image { .. }
-            | ObjectKind::Web { .. }
-            | ObjectKind::Ndi { .. }
-            | ObjectKind::Mirror { .. }
-            | ObjectKind::Screen { .. } => rect,
+        let text_look = object.text_style().and_then(|style| template.text_style(object.role.as_ref(), style));
+        let rect = match (&object.kind, &text_look) {
+            (ObjectKind::Text { text, spans, .. }, Some(look)) if look.scaling == Scaling::ContainerUpOrDown => {
+                fitted_container(fonts, text, spans, look, rect)
+            }
+            _ => rect,
         };
         // Turn the object about its own centre.
         let centre = (f64::from(rect.x + rect.w / 2.0), f64::from(rect.y + rect.h / 2.0));
@@ -890,8 +890,13 @@ fn draw_objects(
                 }
             }
         }
-        if let Some(fill) = object.fill {
-            match object.gradient.filter(sp_model::Gradient::on) {
+        // A box's own fill and gradient replace the template's together.
+        let (fill, gradient) = match (&text_look, object.fill) {
+            (Some(look), None) => (look.background, look.background_gradient),
+            _ => (object.fill, object.gradient),
+        };
+        if let Some(fill) = fill {
+            match gradient.filter(sp_model::Gradient::on) {
                 Some(gradient) => {
                     let (x, y) = (f64::from(rect.x), f64::from(rect.y));
                     let area = Rect::new(x, y, x + f64::from(rect.w), y + f64::from(rect.h));
@@ -924,11 +929,10 @@ fn draw_objects(
         // While the slide's words are hidden, the box (its place, worked out from its words when
         // it is fitted to them, and its own fill, outline and shadow) is drawn as ever, and its
         // words are not: their fill, outline and shadow, and the bands behind their lines.
-        if let ObjectKind::Text { text, style, spans } = &object.kind
+        if let ObjectKind::Text { text, spans, .. } = &object.kind
+            && let Some(style) = text_look
             && !slide.words_hidden
         {
-            // The theme's style for the object's role, with the object's own settings over it.
-            let Some(style) = template.text_style(object.role.as_ref(), style) else { continue };
             // The words that make room for the mark are fitted to a shorter box than theirs
             // (the box itself, drawn above, is as ever).
             let words_rect = match plan.as_ref().and_then(|plan| plan.cut_for(at)) {
@@ -2541,6 +2545,69 @@ mod tests {
         let with_own = Slide { objects: passage.objects.iter().cloned().chain([own]).collect(), ..passage.clone() };
         let (mine, theirs) = (drawn_under(&with_own, &four), drawn_under(&passage, &four));
         assert!(mine.1 > theirs.1, "{mine:?} {theirs:?}");
+    }
+
+    #[test]
+    fn a_slide_on_blank_draws_only_its_own_objects() {
+        let plain = Theme::builtin();
+        let blank = plain.templates.iter().find(|template| template.free_form).unwrap();
+        let mut theme = plain.clone();
+        theme.background = Some(Rgba::rgb(20, 40, 60));
+        theme.templates[0].objects.push(Object::shape(sp_model::Shape::Ellipse));
+        let mut slide = slide("Theme words", Some("More theme words"));
+        slide.template = Some(blank.id);
+        let empty = blank.as_slide("Sample");
+        assert_eq!(drawn_scene(&slide, &theme), drawn_scene(&empty, &plain));
+        assert!(theme.left_out_of(&slide).unwrap().1.contains(&Role::primary()));
+
+        let mut placed = Object::text(Role::primary(), "Placed words");
+        placed.frame = Some(SlideRect { x: 10.0, y: 20.0, w: 700.0, h: 150.0 });
+        let mut unassigned = Object::text(Role::primary(), "Added words");
+        unassigned.role = None;
+        let own =
+            Slide { objects: vec![placed, unassigned, Object::shape(sp_model::Shape::Rectangle)], ..empty.clone() };
+        slide.objects.extend(own.objects.iter().cloned());
+        assert_eq!(drawn_scene(&slide, &theme), drawn_scene(&own, &plain));
+        let without = |index| {
+            let mut objects = own.objects.clone();
+            objects.remove(index);
+            Slide { objects, ..own.clone() }
+        };
+        for index in 0..own.objects.len() {
+            assert_ne!(drawn_scene(&own, &plain), drawn_scene(&without(index), &plain));
+        }
+
+        slide.objects[0].build_in = Some(sp_model::Build::of(sp_model::BuildEffect::Zoom));
+        let clock = sp_model::BuildClock { step: 0, since_on: Some(0.1), since_step: 0.0 };
+        let (building, _) = slide.built(&theme, clock);
+        assert_eq!(drawn_scene(&building, &theme), drawn_scene(&own, &plain));
+    }
+
+    #[test]
+    fn a_text_box_draws_its_own_fill_in_place_of_the_templates_fill() {
+        let plain = Theme::builtin();
+        let mut theme = plain.clone();
+        let inherited = Rgba::rgb(20, 40, 60);
+        for template in &mut theme.templates {
+            for style in &mut template.boxes {
+                style.background = Some(inherited);
+            }
+        }
+        let original = slide("Words", None);
+        let mut filled = original.clone();
+        filled.objects[0].fill = Some(inherited);
+        assert_eq!(drawn_scene(&original, &theme), drawn_scene(&filled, &plain));
+        assert_ne!(drawn_scene(&original, &theme), drawn_scene(&original, &plain));
+
+        for template in &mut theme.templates {
+            for style in &mut template.boxes {
+                style.background_gradient =
+                    Some(sp_model::Gradient { kind: sp_model::GradientKind::Linear, ..sp_model::Gradient::default() });
+            }
+        }
+        filled.objects[0].fill = Some(Rgba::rgb(80, 100, 160));
+        assert_eq!(drawn_scene(&filled, &theme), drawn_scene(&filled, &plain));
+        assert_ne!(drawn_scene(&filled, &theme), drawn_scene(&original, &theme));
     }
 
     #[test]

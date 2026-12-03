@@ -114,6 +114,7 @@ pub fn builtin_layouts() -> Vec<ThemeTemplate> {
             in_front: Vec::new(),
             songs: true,
             bible: false,
+            free_form: false,
             id: id(2),
             name: t("tools.stage.layout.words_next", "Words and Next").to_owned(),
             boxes: vec![
@@ -133,6 +134,7 @@ pub fn builtin_layouts() -> Vec<ThemeTemplate> {
             in_front: Vec::new(),
             songs: true,
             bible: false,
+            free_form: false,
             id: id(3),
             name: t("tools.stage.layout.words_only", "Words Only").to_owned(),
             boxes: vec![
@@ -146,6 +148,7 @@ pub fn builtin_layouts() -> Vec<ThemeTemplate> {
             in_front: Vec::new(),
             songs: true,
             bible: false,
+            free_form: false,
             id: id(4),
             name: t("tools.stage.layout.words_notes", "Words and Notes").to_owned(),
             boxes: vec![
@@ -161,6 +164,7 @@ pub fn builtin_layouts() -> Vec<ThemeTemplate> {
             in_front: Vec::new(),
             songs: true,
             bible: false,
+            free_form: false,
             id: id(5),
             name: t("tools.stage.layout.clock_timer", "Clock and Timer").to_owned(),
             boxes: vec![
@@ -531,6 +535,8 @@ fn base_box() -> BoxStyle {
         size: 96.0,
         min_size: 30.0,
         fill: Rgba::WHITE,
+        background: None,
+        background_gradient: None,
         align: Align::Center,
         outline_width: 0.0,
         outline_color: Rgba::BLACK,
@@ -1031,6 +1037,7 @@ mod tests {
             in_front: Vec::new(),
             songs: true,
             bible: false,
+            free_form: false,
             boxes: ITEMS
                 .iter()
                 .map(|(role, _, _)| item_box(role, rect, 40.0, Rgba::WHITE, Align::Center, VAlign::Middle))

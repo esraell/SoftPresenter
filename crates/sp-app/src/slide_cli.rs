@@ -271,7 +271,7 @@ impl crate::App {
         }
         // The slide's own settings, so what was set can be read back.
         let template =
-            slide.template.and_then(|id| theme.templates.iter().find(|t| t.id == id)).map(|t| t.name.clone());
+            slide.template.and_then(|id| theme.slide_templates().find(|t| t.id == id)).map(|t| t.name.clone());
         let actions: Vec<String> = slide.actions.iter().map(|action| self.action_words(action)).collect();
         let mut settings = Vec::new();
         if !slide.enabled {

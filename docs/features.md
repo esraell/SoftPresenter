@@ -1847,8 +1847,9 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   Spacing's dots; Lines from Words' dots. One panel is open at a time; its key again, its ×, a
   click outside it or Escape closes it, and a change in it applies at once. A small dot in the
   accent colour on a dots key says something inside is not as it comes. Behind is the colour of
-  the box itself (the same one value a box of any kind has), and the ramp at its end opens that
-  colour's gradient (Kind, Angle, To), upward.
+  the box itself, and the ramp at its end opens that colour's gradient (Kind, Angle, To),
+  upward. A text box's own colour and gradient take precedence over its template box's
+  background. Clearing the own colour lets the template's background show again.
 - **The Font menu remembers what you chose.** The Font menu of the Text tab (the same one in every
   editor: a song's slides, a theme, a stage layout) lists the fonts chosen last at its top, the
   newest first, at most eight, above a line and then every font installed on this computer, as
@@ -1965,7 +1966,9 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
 - The built-in theme has a template for each: two languages and one for songs, and one for
   Bible slides (the Russian Synodal verse and its reference on top, the King James Version and
   its reference below, in SoftPresenter Sans on black; its settings live in
-  `crates/sp-model/themes/bible.sptheme`). It can be changed and saved, and not deleted.
+  `crates/sp-model/themes/bible.sptheme`). The **Blank** template adds no boxes or background.
+  Choose it for free-form slides. It shows the slide's own objects, including text boxes you
+  add or move to a place of their own. The built-in theme can be changed and saved, and not deleted.
 - The built-in theme's words are white and bold for the main language and a warm light grey
   ("Stone", `#D2CEC6`) for the second, each with a thin black outline (2) and a soft black
   shadow falling straight down, so they hold on a bright or busy picture and stay quiet on a
@@ -2003,8 +2006,8 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   shows the nearer of the two, and Bring Forward and Send Backward take it past all the boxes
   at once. A new one starts behind the words.
 - Templates can be added, duplicated, renamed and deleted. Changes save as you make them.
-- A theme can have a background colour and a picture behind all its slides (shown while no
-  media is on), set when no box is selected in the theme editor.
+- A theme can have a background colour and a picture behind its slides, set when no box is
+  selected in the theme editor. The picture shows while no media is on. Blank skips both.
 - **Theme versions.** A theme can keep a named version of its templates beside its usual ones,
   for a moment in the service: "Offering", say, with the words moved up and a giving picture
   where the translation was. The name is shared across themes, so one switch changes every
@@ -2686,7 +2689,7 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   is in every language, and nothing already saved is renamed. A new box is listed by its name
   until it has words of its own, in whichever language it was made. The built-in theme's name
   (Built-in, "Incluido"), its templates
-  (Two languages, One language, Bible) and the boxes' roles (Main, Translation, Reference) are
+  (Two languages, One language, Bible, Blank) and the boxes' roles (Main, Translation, Reference) are
   shown in the language set while they keep the name the app gave them, and the Theme Editor's
   boxes say the sample words in it ("Text", "Texto"); their files keep the
   English (a name retyped as the window shows it changes nothing), and the message for words

@@ -171,7 +171,12 @@ impl Slide {
                 }
             }
             let Some((amount, build)) = shown else { continue };
-            let rect = object.frame.or_else(|| template.map(|t| t.place_for(object.role.as_ref())));
+            // A build must not give a role-based object a place on a blank template.
+            let rect = object.frame.or_else(|| {
+                template
+                    .filter(|t| !t.free_form || !t.boxes.is_empty() || object.role.is_none())
+                    .map(|t| t.place_for(object.role.as_ref()))
+            });
             apply(object, build, amount, rect);
         }
         (slide, moving)

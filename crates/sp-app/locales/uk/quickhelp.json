@@ -34,6 +34,7 @@
   "quickhelp.find.another": "Пошукати файли пісень в іншій папці.",
   "quickhelp.fold": "Розгорнути чи згорнути цю частину картки.",
   "quickhelp.inspector.box": "Сама рамка: її місце, розмір, поворот, вигляд і порядок.",
+  "quickhelp.inspector.behind_theme": "Використовує тло рамки із шаблону.",
   "quickhelp.inspector.build": "Як рамка зʼявляється на слайді й зникає з нього.",
   "quickhelp.inspector.build_delay": "Скільки чекати перед початком, у секундах.",
   "quickhelp.inspector.build_effect": "Як рамка зʼявляється на слайді або зникає з нього.",

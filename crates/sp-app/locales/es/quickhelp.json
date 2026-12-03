@@ -34,6 +34,7 @@
   "quickhelp.find.another": "Buscar archivos de canciones en otra carpeta.",
   "quickhelp.fold": "Desplegar o plegar esta parte de la tarjeta.",
   "quickhelp.inspector.box": "El cuadro en sí: su lugar, tamaño, giro, aspecto y orden.",
+  "quickhelp.inspector.behind_theme": "Usa el fondo del cuadro de la plantilla.",
   "quickhelp.inspector.build": "Cómo entra el cuadro en la diapositiva y cómo sale de ella.",
   "quickhelp.inspector.build_delay": "Cuánto espera antes de empezar, en segundos.",
   "quickhelp.inspector.build_effect": "Cómo entra el cuadro en la diapositiva, o cómo sale de ella.",
