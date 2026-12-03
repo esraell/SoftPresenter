@@ -19346,7 +19346,12 @@ mod tests {
             }
             assert_eq!((state.services.chosen, show.selected()), (Some(0), 0));
             if into_playlist {
-                let spot = crate::PlaylistSpot { index: 0, name: state.services.list[0].name.clone(), after: Some(0) };
+                let spot = crate::PlaylistSpot {
+                    index: 0,
+                    name: state.services.list[0].name.clone(),
+                    after: Some(0),
+                    drop: None,
+                };
                 let gamma = vec![Item::song("gamma".to_owned(), "Gamma".to_owned())];
                 assert_eq!(crate::put_in_playlist(&mut state.services, &spot, gamma), Some(spot.name.clone()));
             }

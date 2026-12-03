@@ -29,13 +29,16 @@
 //! words are taken in elsewhere ([`Told`]). Wayland says where the pointer is all
 //! through the drag, so files land under the pointer there as they do on a Mac.
 
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use egui::{Pos2, Rect, Stroke, StrokeKind, pos2};
 use sp_model::Uuid;
 
+use crate::PlaylistSpot;
 use crate::home::HomeState;
+use crate::service::{Item, Services};
 
 /// What a file dragged onto the window is, for where it can land.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -449,6 +452,88 @@ pub fn route(files: &[(PathBuf, Kind)], target: Option<&DropTarget>) -> Route {
     route
 }
 
+/// One file's place in a drop of several presentations onto a playlist (its drop's id and its
+/// place in the drop, from 0), so they land in the order they were dropped even when asked about
+/// one at a time or laid out on threads that finish in another order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DropSlot {
+    pub batch: u64,
+    pub order: usize,
+}
+
+/// Tracks presentations dropped together onto a playlist so each lands in the order the system
+/// gave them, starting at the drop position, whatever order they finish in.
+#[derive(Debug, Default)]
+pub struct DeckDrops {
+    next: u64,
+    /// For each active drop batch, the song key of each file that has landed in the playlist so
+    /// far, indexed by its order in the drop (`None` until that file lands).
+    batches: HashMap<u64, Vec<Option<String>>>,
+}
+
+impl DeckDrops {
+    /// Starts tracking a drop of `count` presentations onto `spot`, returning each file's own
+    /// playlist spot in drop order. A single file needs no batch and gets `spot` as it is.
+    pub fn assign(&mut self, spot: &PlaylistSpot, count: usize) -> Vec<PlaylistSpot> {
+        if count <= 1 {
+            return vec![spot.clone(); count];
+        }
+        self.next += 1;
+        let batch = self.next;
+        self.batches.insert(batch, vec![None; count]);
+        (0..count).map(|order| PlaylistSpot { drop: Some(DropSlot { batch, order }), ..spot.clone() }).collect()
+    }
+
+    /// Puts a finished presentation's `item` into the playlist `spot` names, keeping the order of
+    /// its drop batch (if any): right after the nearest earlier sibling already in the playlist,
+    /// else right before the nearest later sibling already in it, else at `spot`'s own place.
+    /// Returns the playlist's name if it is still there and the item went in.
+    pub fn place(&mut self, services: &mut Services, spot: &PlaylistSpot, item: Item) -> Option<String> {
+        let playlist = if services.list.get(spot.index).is_some_and(|list| list.name == spot.name) {
+            Some(spot.index)
+        } else {
+            services.list.iter().position(|list| list.name == spot.name)
+        }?;
+        let key = match &item {
+            Item::Song { key, .. } => Some(key.clone()),
+            _ => None,
+        };
+        let sibling_slot = spot.drop.and_then(|DropSlot { batch, order }| {
+            let placed = self.batches.get(&batch)?;
+            let items = &services.list[playlist].items;
+            let find_key = |k: &str| {
+                items.iter().position(|have| matches!(have, Item::Song { key: have_key, .. } if have_key == k))
+            };
+            placed
+                .get(..order)?
+                .iter()
+                .rev()
+                .find_map(|entry| entry.as_deref().and_then(find_key))
+                .map(|at| at + 1)
+                .or_else(|| placed.get(order + 1..)?.iter().find_map(|entry| entry.as_deref().and_then(find_key)))
+        });
+        let added = match sibling_slot {
+            Some(slot) => services.put_in_at(playlist, slot, item),
+            None => matches!(services.put_in(playlist, spot.after, vec![item]).as_slice(), [true]),
+        };
+        if !added {
+            return None;
+        }
+        if let (Some(DropSlot { batch, order }), Some(key)) = (spot.drop, key)
+            && let Some(slot) = self.batches.get_mut(&batch).and_then(|placed| placed.get_mut(order))
+        {
+            *slot = Some(key);
+        }
+        Some(services.list[playlist].name.clone())
+    }
+
+    /// Keeps only the batches still referenced by a file waiting to be asked about or laid out.
+    pub fn keep(&mut self, live: impl IntoIterator<Item = u64>) {
+        let live: HashSet<u64> = live.into_iter().collect();
+        self.batches.retain(|id, _| live.contains(id));
+    }
+}
+
 /// The pointer's place in the window's points, from its place on the screen (in points from
 /// the top left of the main display, as macOS gives it), the window's inner top left corner
 /// (in pixels in that same space, as winit gives it), the window's scale factor, and egui's
@@ -738,5 +823,104 @@ mod tests {
         // Below the last item: at the end.
         let end = pos2(second.x, rows[2].hit.max.y + 20.0);
         assert_eq!(landing(&state, Some(end)), Some(DropTarget::Playlist { index: 0, after: None }));
+    }
+
+    #[test]
+    fn several_presentations_dropped_at_a_position_land_in_drop_order() {
+        let names = ["First.pptx", "Second.pdf", "Third.pptx"];
+        let files: Vec<(PathBuf, Kind)> = names.iter().map(|name| (PathBuf::from(name), Kind::Slides)).collect();
+        let target = DropTarget::Playlist { index: 0, after: Some(0) };
+        let routed = route(&files, Some(&target));
+        assert_eq!(routed.slides, names.iter().map(PathBuf::from).collect::<Vec<_>>());
+        assert_eq!(routed.slides_to, Some(target));
+
+        let titles_in = |services: &Services| -> Vec<String> {
+            services.front().items.iter().map(|item| item.title().to_owned()).collect()
+        };
+
+        // Whether they finish in drop order, reverse order, or mixed order (as PDFs and asked
+        // presentation files do), they always land in the dropped order after the drop position.
+        for arrival in [[0, 1, 2], [2, 1, 0], [1, 2, 0], [2, 0, 1]] {
+            let mut services = Services::default();
+            services.list[0].items =
+                vec![Item::Header { name: "Welcome".to_owned() }, Item::Header { name: "Sending".to_owned() }];
+            let spot = PlaylistSpot { index: 0, name: services.list[0].name.clone(), after: Some(0), drop: None };
+            let mut drops = DeckDrops::default();
+            let spots = drops.assign(&spot, routed.slides.len());
+            for order in arrival {
+                let title = routed.slides[order].file_stem().unwrap().to_string_lossy().into_owned();
+                let item = Item::song(format!("deck-{order}"), title);
+                assert_eq!(drops.place(&mut services, &spots[order], item), Some(spot.name.clone()));
+            }
+            assert_eq!(titles_in(&services), ["Welcome", "First", "Second", "Third", "Sending"], "{arrival:?}");
+            drops.keep([]);
+            assert!(drops.batches.is_empty());
+        }
+
+        // If one file in the middle fails to import, the rest still land in order.
+        let mut services = Services::default();
+        services.list[0].items =
+            vec![Item::Header { name: "Welcome".to_owned() }, Item::Header { name: "Sending".to_owned() }];
+        let spot = PlaylistSpot { index: 0, name: services.list[0].name.clone(), after: Some(0), drop: None };
+        let mut drops = DeckDrops::default();
+        let spots = drops.assign(&spot, 3);
+        drops.place(&mut services, &spots[0], Item::song("deck-0", "First"));
+        drops.place(&mut services, &spots[2], Item::song("deck-2", "Third"));
+        assert_eq!(titles_in(&services), ["Welcome", "First", "Third", "Sending"]);
+    }
+
+    #[test]
+    fn several_presentations_dropped_at_the_end_land_in_drop_order() {
+        let names = ["First.pptx", "Second.pdf", "Third.pptx"];
+        let files: Vec<(PathBuf, Kind)> = names.iter().map(|name| (PathBuf::from(name), Kind::Slides)).collect();
+        let target = DropTarget::Playlist { index: 0, after: None };
+        let routed = route(&files, Some(&target));
+        assert_eq!(routed.slides, names.iter().map(PathBuf::from).collect::<Vec<_>>());
+        assert_eq!(routed.slides_to, Some(target));
+
+        let titles_of = |services: &Services, playlist: usize| -> Vec<String> {
+            services.list[playlist].items.iter().map(|item| item.title().to_owned()).collect()
+        };
+
+        for arrival in [[0, 1, 2], [2, 1, 0], [2, 0, 1]] {
+            let mut services = Services::default();
+            services.list[0].items =
+                vec![Item::Header { name: "Welcome".to_owned() }, Item::Header { name: "Sending".to_owned() }];
+            let spot = PlaylistSpot { index: 0, name: services.list[0].name.clone(), after: None, drop: None };
+            let mut drops = DeckDrops::default();
+            let spots = drops.assign(&spot, routed.slides.len());
+            for order in arrival {
+                let title = routed.slides[order].file_stem().unwrap().to_string_lossy().into_owned();
+                let item = Item::song(format!("deck-{order}"), title);
+                assert_eq!(drops.place(&mut services, &spots[order], item), Some(spot.name.clone()));
+            }
+            assert_eq!(titles_of(&services, 0), ["Welcome", "Sending", "First", "Second", "Third"], "{arrival:?}");
+        }
+
+        // Also into an empty playlist and a playlist not currently in front.
+        let mut services = Services::default();
+        services.list.push(crate::service::Service {
+            name: "Evening".to_owned(),
+            items: vec![Item::Header { name: "Intro".to_owned() }],
+            uids: Default::default(),
+            origin: None,
+        });
+        let mut drops = DeckDrops::default();
+        let front_spot = PlaylistSpot { index: 0, name: services.list[0].name.clone(), after: None, drop: None };
+        let front_spots = drops.assign(&front_spot, 3);
+        for order in [2, 0, 1] {
+            let title = routed.slides[order].file_stem().unwrap().to_string_lossy().into_owned();
+            drops.place(&mut services, &front_spots[order], Item::song(format!("front-{order}"), title));
+        }
+        assert_eq!(titles_of(&services, 0), ["First", "Second", "Third"]);
+        let chosen_before = services.chosen;
+        let back_spot = PlaylistSpot { index: 1, name: "Evening".to_owned(), after: None, drop: None };
+        let back_spots = drops.assign(&back_spot, 3);
+        for order in [2, 0, 1] {
+            let title = routed.slides[order].file_stem().unwrap().to_string_lossy().into_owned();
+            drops.place(&mut services, &back_spots[order], Item::song(format!("back-{order}"), title));
+        }
+        assert_eq!(titles_of(&services, 1), ["Intro", "First", "Second", "Third"]);
+        assert_eq!(services.chosen, chosen_before);
     }
 }

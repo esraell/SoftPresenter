@@ -1218,6 +1218,8 @@ pub struct PlaylistSpot {
     pub index: usize,
     pub name: String,
     pub after: Option<usize>,
+    /// This file's place in a drop of several presentations onto the playlist, if it was part of one.
+    pub drop: Option<file_drop::DropSlot>,
 }
 
 /// Puts `items` into the playlist `spot` names, found again by its name if the list has changed
@@ -2969,6 +2971,8 @@ struct App {
     decks_resumed: bool,
     /// The playlist each deck being made goes into too (it was dropped on it), by its file.
     decks_to: HashMap<PathBuf, PlaylistSpot>,
+    /// Active batches of presentations dropped together onto a playlist, so they land in drop order.
+    deck_drops: file_drop::DeckDrops,
     /// The media items' pictures, by item: a small copy of each for the window, and the
     /// full-size pictures of the item on screen and a few others for the screens.
     bin_pictures: bin_pictures::BinPictures,
@@ -6372,7 +6376,7 @@ impl App {
                     .as_ref()
                     .and_then(|r| r.home_state.services.list.get(*index))
                     .map(|playlist| playlist.name.clone());
-                let playlist = name.map(|name| PlaylistSpot { index: *index, name, after: *after });
+                let playlist = name.map(|name| PlaylistSpot { index: *index, name, after: *after, drop: None });
                 SongsTo { playlist, ..SongsTo::default() }
             }
             _ => SongsTo::default(),
@@ -9262,6 +9266,24 @@ impl App {
         let mut done = Imported::default();
         // PDFs, presentation files and folders of pictures become slides, made on threads of
         // their own. A presentation file needs a program on this Mac that opens it.
+        let deck_count = paths
+            .iter()
+            .filter(|path| {
+                !pack::is_pack(path)
+                    && (deck::is_presentation_file(path)
+                        || deck::is_pdf(path)
+                        || (path.is_dir() && deck::pictures_in(path).is_some()))
+            })
+            .count();
+        let mut deck_spots = to
+            .playlist
+            .as_ref()
+            .filter(|spot| spot.drop.is_none() && deck_count > 1)
+            .map(|spot| self.deck_drops.assign(spot, deck_count).into_iter());
+        let mut next_deck_to = || match deck_spots.as_mut().and_then(Iterator::next) {
+            Some(spot) => SongsTo { playlist: Some(spot), ..to.clone() },
+            None => to.clone(),
+        };
         let mut songs = Vec::new();
         for path in paths {
             if pack::is_pack(path) {
@@ -9270,8 +9292,9 @@ impl App {
                     Err(problem) => done.problems.push(problem),
                 }
             } else if deck::is_presentation_file(path) {
+                let deck_to = next_deck_to();
                 let name = path.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
-                if to.deck_as == Some(deck::ImportAs::Slides) && !deck::reads_as_slides(path) {
+                if deck_to.deck_as == Some(deck::ImportAs::Slides) && !deck::reads_as_slides(path) {
                     done.problems.push(crate::i18n::tf(
                         "notices.import.pictures_only",
                         "{name} can only come in as pictures: it isn't a .pptx file.",
@@ -9279,11 +9302,11 @@ impl App {
                     ));
                     continue;
                 }
-                match self.deck_mode(path, to.deck_as) {
+                match self.deck_mode(path, deck_to.deck_as) {
                     deck::ImportAs::Slides => {
                         let source = deck::Source::Presentation { path: path.clone(), mode: deck::ImportAs::Slides };
                         done.decks.push(source.name());
-                        self.start_deck_to(source, to);
+                        self.start_deck_to(source, &deck_to);
                     }
                     deck::ImportAs::Pictures => match convert::program_for(path) {
                         Some(_) => {
@@ -9294,15 +9317,16 @@ impl App {
                                 "{name} (as pictures)",
                                 &[("name", &source.name())],
                             ));
-                            self.start_deck_to(source, to);
+                            self.start_deck_to(source, &deck_to);
                         }
                         None => done.problems.push(convert::none_installed(path)),
                     },
                 }
             } else if deck::is_pdf(path) || (path.is_dir() && deck::pictures_in(path).is_some()) {
+                let deck_to = next_deck_to();
                 let source = deck::Source::File(path.clone());
                 done.decks.push(source.name());
-                self.start_deck_to(source, to);
+                self.start_deck_to(source, &deck_to);
             } else {
                 songs.push(path.clone());
             }
@@ -9841,10 +9865,13 @@ impl App {
     /// As [`App::start_deck`], with the playlist the presentation goes into too, once made, if
     /// `to` names one (it was dropped on it).
     fn start_deck_to(&mut self, source: deck::Source, to: &SongsTo) {
-        match &to.playlist {
-            Some(spot) => self.decks_to.insert(source.key(), spot.clone()),
-            None => self.decks_to.remove(&source.key()),
-        };
+        let key = source.key();
+        if !self.decks.is_busy(&key) {
+            match &to.playlist {
+                Some(spot) => self.decks_to.insert(key, spot.clone()),
+                None => self.decks_to.remove(&key),
+            };
+        }
         self.start_deck(source);
     }
 
@@ -9903,7 +9930,9 @@ impl App {
                 running.home_state.pages_waiting.extend(waiting);
             }
         }
-        for (path, made) in self.decks.finished() {
+        let finished = self.decks.finished();
+        let had_finished = !finished.is_empty();
+        for (path, made) in finished {
             let name = path.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
             // The playlist it was dropped on, if it was.
             let spot = self.decks_to.remove(&path);
@@ -9946,6 +9975,9 @@ impl App {
                 running.home_state.notices.outcome(said);
                 running.home_window.request_redraw();
             }
+        }
+        if had_finished {
+            self.prune_deck_drops();
         }
         for filled in self.decks.filled() {
             match filled {
@@ -9998,14 +10030,67 @@ impl App {
     /// Imports files that make slides (from the menu or a drop), into the playlist `to` names
     /// too, if any (they were dropped on it). PDFs and folders of pictures come in at once; each
     /// presentation file is asked about in turn, by the sheet that says how it can come in: as
-    /// slides, or as pictures.
+    /// slides, or as pictures. When several are dropped together onto a playlist, they keep their
+    /// drop order across both groups.
     fn import_slides_asking(&mut self, files: &[PathBuf], to: &SongsTo) {
-        let (presentations, others): (Vec<PathBuf>, Vec<PathBuf>) =
-            files.iter().cloned().partition(|path| deck::is_presentation_file(path));
-        if !others.is_empty() {
-            self.import_songs_to(&others, &SongsTo { playlist: to.playlist.clone(), ..SongsTo::default() });
+        self.prune_deck_drops();
+        let spots: Vec<Option<PlaylistSpot>> = match &to.playlist {
+            Some(spot) => self.deck_drops.assign(spot, files.len()).into_iter().map(Some).collect(),
+            None => vec![None; files.len()],
+        };
+        let mut presentations = Vec::new();
+        let mut others = Vec::new();
+        for (path, spot) in files.iter().cloned().zip(spots) {
+            if deck::is_presentation_file(&path) {
+                presentations.push((path, spot));
+            } else {
+                others.push((path, spot));
+            }
         }
-        self.ask_next_import(presentations.into_iter().map(|path| (path, to.playlist.clone())).collect());
+        if !others.is_empty() {
+            self.start_other_slides(others);
+        }
+        self.ask_next_import(presentations);
+    }
+
+    /// Starts the PDFs and folders of pictures from a slide drop or file dialog, each with its
+    /// own playlist spot from the drop. Anything else falls back to the usual song import.
+    fn start_other_slides(&mut self, others: Vec<(PathBuf, Option<PlaylistSpot>)>) {
+        let mut done = Imported::default();
+        let mut rest = Vec::new();
+        for (path, playlist) in others {
+            if deck::is_pdf(&path) || (path.is_dir() && deck::pictures_in(&path).is_some()) {
+                let source = deck::Source::File(path);
+                done.decks.push(source.name());
+                self.start_deck_to(source, &SongsTo { playlist, ..SongsTo::default() });
+            } else {
+                rest.push((path, playlist));
+            }
+        }
+        if !done.decks.is_empty() {
+            self.say_imported(&done);
+        }
+        for (path, playlist) in rest {
+            self.import_songs_to(&[path], &SongsTo { playlist, ..SongsTo::default() });
+        }
+    }
+
+    /// Drops any presentation-drop batches that no waiting sheet or running deck belongs to.
+    fn prune_deck_drops(&mut self) {
+        let mut live: Vec<u64> = self.decks_to.values().filter_map(|spot| spot.drop.map(|slot| slot.batch)).collect();
+        if let Some(running) = self.running.as_ref() {
+            let state = &running.home_state;
+            let batch_of = |spot: Option<&PlaylistSpot>| spot.and_then(|s| s.drop).map(|d| d.batch);
+            if let Some(ask) = &state.ask_import {
+                live.extend(batch_of(ask.playlist.as_ref()));
+                live.extend(ask.later.iter().filter_map(|(_, spot)| batch_of(spot.as_ref())));
+            }
+            if let Some(answer) = &state.import_answer {
+                live.extend(batch_of(answer.playlist.as_ref()));
+                live.extend(answer.later.iter().filter_map(|(_, spot)| batch_of(spot.as_ref())));
+            }
+        }
+        self.deck_drops.keep(live);
     }
 
     /// Opens the sheet for the first of these presentation files (each with the playlist it was
@@ -10049,6 +10134,7 @@ impl App {
             self.import_songs_to(&[answer.path], &to);
         }
         self.ask_next_import(answer.later);
+        self.prune_deck_drops();
     }
 
     /// Carries out what Import › Slides… was answered with.
@@ -10203,9 +10289,11 @@ impl App {
     ) -> Option<String> {
         let title = song.title.clone();
         let (index, key) = self.store_song(song);
-        let placed = playlist.zip(self.running.as_mut()).and_then(|(spot, running)| {
-            put_in_playlist(&mut running.home_state.services, spot, vec![service::Item::song(key.clone(), title)])
-        });
+        let placed = if let (Some(spot), Some(running)) = (playlist, self.running.as_mut()) {
+            self.deck_drops.place(&mut running.home_state.services, spot, service::Item::song(key.clone(), title))
+        } else {
+            None
+        };
         self.apply(vec![Command::Select(index)]);
         if let Some(running) = self.running.as_mut() {
             let state = &mut running.home_state;
@@ -15658,6 +15746,7 @@ fn main() -> ExitCode {
         decks: deck::Decks::default(),
         decks_resumed: false,
         decks_to: HashMap::new(),
+        deck_drops: file_drop::DeckDrops::default(),
         bin_pictures,
         bin_started: None,
         added_by_hand: std::collections::HashSet::new(),

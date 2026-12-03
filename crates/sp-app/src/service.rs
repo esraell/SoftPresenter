@@ -593,6 +593,23 @@ impl Services {
         went
     }
 
+    /// Puts one item into a playlist (by its place among the playlists) at `slot` (clamped to its
+    /// length), choosing it when it is the playlist in front. A song or passage it has already
+    /// isn't added again. Returns whether it went in.
+    pub fn put_in_at(&mut self, playlist: usize, slot: usize, item: Item) -> bool {
+        if self.place_of(playlist, &item).is_some() {
+            return false;
+        }
+        let Some(list) = self.list.get_mut(playlist) else { return false };
+        let at = slot.min(list.items.len());
+        list.items.insert(at, item);
+        self.changed = true;
+        if playlist == self.front_at() {
+            self.chosen = Some(at);
+        }
+        true
+    }
+
     /// Puts an item in a placeholder's place in the service in front, and chooses it. Returns
     /// false if the item there isn't a placeholder, or the service has the item elsewhere
     /// already (see [`fill_in`](Self::fill_in)).

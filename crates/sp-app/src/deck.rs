@@ -711,6 +711,11 @@ impl Default for Decks {
 }
 
 impl Decks {
+    /// True while a deck for `path` is already being laid out or drawn.
+    pub fn is_busy(&self, path: &Path) -> bool {
+        self.busy.iter().any(|busy| busy.as_path() == path)
+    }
+
     /// Starts making a deck; `wake` is called when it is laid out and as each of its pictures is
     /// made, to redraw the window. A deck already being made isn't started twice.
     pub fn start(&mut self, source: Source, wake: impl Fn() + Send + Sync + 'static) {
