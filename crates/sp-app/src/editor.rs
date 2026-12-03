@@ -438,6 +438,9 @@ pub struct EditDraft {
     /// Set when the field being typed in should take the keyboard back, and the selection with
     /// it, as after a control in the inspector was used.
     pub typing_refocus: bool,
+    /// The caret among the words being typed, and the end the selection began at
+    /// (`typing_range` is its two ends in order, for the inspector).
+    pub typing_caret: crate::type_on_slide::Caret,
     /// The words and spans of the box when typing in it began, for Escape.
     pub typing_backup: Option<(String, Vec<sp_model::TextSpan>)>,
     pub drag: Option<Drag>,
@@ -553,6 +556,7 @@ impl EditDraft {
             typing_started: false,
             typing_range: None,
             typing_refocus: false,
+            typing_caret: crate::type_on_slide::Caret::default(),
             typing_backup: None,
             drag: None,
             undo: Vec::new(),
@@ -584,6 +588,7 @@ impl EditDraft {
             typing_started: false,
             typing_range: None,
             typing_refocus: false,
+            typing_caret: crate::type_on_slide::Caret::default(),
             typing_backup: None,
             drag: None,
             undo: Vec::new(),

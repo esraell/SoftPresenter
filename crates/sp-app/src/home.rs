@@ -3645,6 +3645,11 @@ fn edit_view(
     // delete a prop, a stage layout, a template or slides): then Delete, the arrows and the
     // other keys never reach the slide, its objects or the list behind the question.
     let keys_taken = ui.ctx().text_edit_focused() || state.alert_open();
+    // Words typed on the slide are the slide's own, so Undo and Redo while they are typed take
+    // the editor's steps (a run of typing is one), as they do with a box picked.
+    let typing_on_slide = !state.alert_open()
+        && state.editing.as_ref().is_some_and(|draft| draft.typing.is_some())
+        && ui.ctx().memory(|memory| memory.has_focus(crate::type_on_slide::field_id()));
     // A web page box just added hands its address field the keyboard, so the address can be
     // typed at once. Until something is typed there or the field is clicked, Delete, Backspace
     // and Undo are still the box's (the field has nothing to take back); every other key is
@@ -3916,7 +3921,7 @@ fn edit_view(
         // deleted), or something deleted from the list (a template, prop, layout or version).
         // `HomeState::can_undo` says the same, for the buttons that are greyed without one.
         let apps = |step: Option<&EditStep>| matches!(step, Some(EditStep::Song | EditStep::Deleted));
-        if undo && (!keys_taken || undo_new_box) {
+        if undo && (!keys_taken || undo_new_box || typing_on_slide) {
             if state.edit_steps.last() == Some(&EditStep::ThemePicture)
                 && let Some(edit) = state.theme_edit.as_mut()
             {
@@ -3933,7 +3938,7 @@ fn edit_view(
                 }
                 state.edit_redo.push(EditStep::Slide);
             }
-        } else if redo && !keys_taken {
+        } else if redo && (!keys_taken || typing_on_slide) {
             if state.edit_redo.last() == Some(&EditStep::ThemePicture)
                 && let Some(edit) = state.theme_edit.as_mut()
             {
@@ -4512,6 +4517,8 @@ fn edit_view(
         if response.drag_started() || response.clicked() || response.secondary_clicked() {
             state.picking = Picking::Nothing;
         }
+        // Where a double click that starts typing was, so the caret starts there.
+        let mut typing_pressed = None;
         if let Some(draft) = state.editing.as_mut() {
             // A press anywhere on the canvas ends typing; the field itself is in front of the
             // canvas, so presses inside it never reach here.
@@ -4544,6 +4551,7 @@ fn edit_view(
                 {
                     draft.typing = draft.selected;
                     draft.typing_started = true;
+                    typing_pressed = Some(pointer);
                 }
                 if response.dragged() {
                     let keep_shape = ui.input(|input| input.modifiers.shift);
@@ -4691,104 +4699,51 @@ fn edit_view(
             }
         }
 
-        // Typing on the slide: a field over the box being edited, in the box's own place.
+        // Typing on the slide: the words stay where they are and as the slide's picture draws
+        // them, and get a caret, a selection and a thin frame (`type_on_slide`).
         let mut shortcut: Option<EditRequest> = None;
+        let on_canvas = crate::type_on_slide::OnCanvas { corner: slide.min, scale };
+        // For the tests that press on the words: where the slide's picture is.
+        #[cfg(test)]
+        ui.data_mut(|data| data.insert_temp(crate::type_on_slide::field_id(), on_canvas));
         if let Some(draft) = state.editing.as_mut()
-            && let Some(id) = draft.typing
+            && draft.typing.is_some()
         {
             let started = std::mem::take(&mut draft.typing_started);
-            // Only a text object can be typed in.
-            let placed = draft.slide.objects.iter().find(|o| o.id == id).and_then(|object| {
-                let look = theme.text_style(object.role.as_ref(), object.text_style()?);
-                Some((to_screen(object_frame(&draft.slide, object, theme)), look))
-            });
-            let object = draft.slide.objects.iter_mut().find(|o| o.id == id);
-            match (placed, object) {
-                (Some((rect, look)), Some(object)) if object.as_text().is_some() => {
-                    let mut typed = object.as_text().unwrap_or_default().to_owned();
-                    // The box is covered while it is typed in, so only the words being typed
-                    // are read; the slide shows them in its own look as soon as typing ends.
-                    ui.painter().rect_filled(rect, 4.0, Color32::from_rgb(8, 9, 11));
-                    ui.painter().rect_stroke(rect, 4.0, Stroke::new(1.5, crate::studio::ACCENT), StrokeKind::Outside);
-                    let size = look.as_ref().map_or(20.0, |look| (look.size * scale).clamp(13.0, 34.0));
-                    let field_id = ui.scope_id().with(("typing on the slide", id));
-                    if started {
-                        draft.typing_range = None;
-                        draft.typing_backup =
-                            Some((object.as_text().unwrap_or_default().to_owned(), object.spans().to_vec()));
-                    }
-                    // After a control in the inspector took the keyboard to style words, the
-                    // field takes it back with the same words selected.
-                    let refocus =
-                        std::mem::take(&mut draft.typing_refocus) | std::mem::take(&mut state.inspector.refocus_typing);
-                    if refocus && let Some((from, to)) = draft.typing_range {
-                        let mut edit = egui::text_edit::TextEditState::load(ui.ctx(), field_id).unwrap_or_default();
-                        edit.cursor.set_char_range(Some(egui::text::CCursorRange::two(
-                            egui::text::CCursor::new(from),
-                            egui::text::CCursor::new(to),
-                        )));
-                        edit.store(ui.ctx(), field_id);
-                    }
-                    // The words show their styles as they are typed: the look a box has by
-                    // itself is not shown (the field is dark), the words styled one by one are.
-                    let styled = look.clone().map(|look| (look, object.spans().to_vec()));
-                    let picked = draft.typing_range.filter(|_| !ui.memory(|m| m.has_focus(field_id)));
-                    let mut layouter = |ui: &egui::Ui, words: &dyn egui::TextBuffer, wrap: f32| {
-                        let job = typing_job(words.as_str(), styled.as_ref(), size, wrap, picked);
-                        ui.fonts_mut(|fonts| fonts.layout_job(job))
-                    };
-                    let field = egui::TextEdit::multiline(&mut typed)
-                        .id(field_id)
-                        .layouter(&mut layouter)
-                        .frame(Frame::NONE)
-                        .font(FontId::proportional(size))
-                        .align(Align2::CENTER_TOP)
-                        .desired_width(rect.width() - 16.0);
-                    let field = ui
-                        .put(rect.shrink(8.0), field)
-                        .hint(t("quickhelp.edit.typing", "The box\u{2019}s words, typed here on the slide."));
-                    if started || refocus {
-                        field.request_focus();
-                    }
-                    if field.has_focus()
-                        && let Some(range) = egui::text_edit::TextEditState::load(ui.ctx(), field_id)
-                            .and_then(|edit| edit.cursor.char_range())
-                    {
-                        let (a, b) = (usize::from(range.primary.index), usize::from(range.secondary.index));
-                        draft.typing_range = Some((a.min(b), a.max(b)));
-                    }
-                    // What was typed goes in as an edit, so words styled one by one keep their
-                    // looks.
-                    object.set_text(&typed);
-                    // Command-B, I and U change the words typed in (no menu bar takes them).
-                    if field.has_focus() {
-                        let key = ui.input(|input| {
-                            [
-                                (egui::Key::B, EditRequest::Bold),
-                                (egui::Key::I, EditRequest::Italic),
-                                (egui::Key::U, EditRequest::Underline),
-                            ]
-                            .into_iter()
-                            .find(|(key, _)| input.modifiers.command && input.key_pressed(*key))
-                        });
-                        if let Some((_, request)) = key {
-                            shortcut = Some(request);
-                        }
-                    }
-                    if ui.input(|input| input.key_pressed(egui::Key::Escape)) {
-                        // The words and their looks go back as they were when typing began, as
-                        // Undo would put them (the one place the words are set whole).
-                        if let (Some((words, saved)), sp_model::ObjectKind::Text { text, spans, .. }) =
-                            (draft.typing_backup.take(), &mut object.kind)
-                        {
-                            *text = words;
-                            *spans = saved;
-                        }
-                        draft.typing = None;
+            // After a control in the inspector took the keyboard to style words, the field
+            // takes it back with the same words selected.
+            let refocus =
+                std::mem::take(&mut draft.typing_refocus) | std::mem::take(&mut state.inspector.refocus_typing);
+            let field = crate::type_on_slide::show(ui, draft, theme, on_canvas, (started, refocus, typing_pressed));
+            if let Some(field) = field {
+                let field = field.hint(t("quickhelp.edit.typing", "The box\u{2019}s words, typed here on the slide."));
+                // Command-B, I and U change the words typed in (no menu bar takes them).
+                if field.has_focus() {
+                    let key = ui.input(|input| {
+                        [
+                            (egui::Key::B, EditRequest::Bold),
+                            (egui::Key::I, EditRequest::Italic),
+                            (egui::Key::U, EditRequest::Underline),
+                        ]
+                        .into_iter()
+                        .find(|(key, _)| input.modifiers.command && input.key_pressed(*key))
+                    });
+                    if let Some((_, request)) = key {
+                        shortcut = Some(request);
                     }
                 }
-                // The object went away while it was being typed in.
-                _ => draft.typing = None,
+                if ui.input(|input| input.key_pressed(egui::Key::Escape)) {
+                    // The words and their looks go back as they were when typing began, as
+                    // Undo would put them (the one place the words are set whole).
+                    let object = draft.typing.and_then(|id| draft.slide.objects.iter_mut().find(|o| o.id == id));
+                    if let (Some((words, saved)), Some(sp_model::ObjectKind::Text { text, spans, .. })) =
+                        (draft.typing_backup.take(), object.map(|object| &mut object.kind))
+                    {
+                        *text = words;
+                        *spans = saved;
+                    }
+                    draft.typing = None;
+                }
             }
         }
 
@@ -5659,81 +5614,6 @@ fn output_choices(
     choices.extend(crate::screens::decklink_choices(current, decklink));
     choices.push(Output::Off);
     choices
-}
-
-/// The words of a box as the field typed in shows them: each span's look over the box's (bold,
-/// slanted, underlined, struck through, bigger or smaller in proportion, its own colour).
-/// A font of a span's own is not shown here, only on the slide. `picked` (characters) are
-/// drawn with a soft blue behind them, for when the field has lost the keyboard to a control
-/// in the inspector and the words are still the ones being styled.
-fn typing_job(
-    words: &str,
-    styled: Option<&(sp_model::BoxStyle, Vec<sp_model::TextSpan>)>,
-    size: f32,
-    wrap: f32,
-    picked: Option<(usize, usize)>,
-) -> egui::text::LayoutJob {
-    let ink = Color32::from_gray(230);
-    let plain = egui::TextFormat { font_id: FontId::proportional(size), color: ink, ..Default::default() };
-    let mut job = egui::text::LayoutJob::default();
-    job.wrap.max_width = wrap;
-    job.keep_trailing_whitespace = true;
-    let mut pieces: Vec<(std::ops::Range<usize>, egui::TextFormat)> = Vec::new();
-    match styled {
-        Some((look, spans)) if !spans.is_empty() => {
-            let format_of = |own: &sp_model::SpanStyle| {
-                let on = own.over_box(look);
-                let this = (on.size / look.size.max(1.0) * size).clamp(8.0, 80.0);
-                let font_id = if on.weight >= 600 { crate::studio::semibold(this) } else { FontId::proportional(this) };
-                let stroke = |wanted: bool| if wanted { Stroke::new(1.0, ink) } else { Stroke::NONE };
-                egui::TextFormat {
-                    font_id,
-                    color: own.fill.map_or(ink, |c| Color32::from_rgba_unmultiplied(c.r, c.g, c.b, c.a)),
-                    italics: on.italic,
-                    underline: stroke(on.underline),
-                    strikethrough: stroke(on.strike),
-                    ..Default::default()
-                }
-            };
-            let base = format_of(&sp_model::SpanStyle::default());
-            let mut at = 0;
-            for (range, own) in sp_model::byte_ranges(words, spans) {
-                if range.start < at || range.start >= range.end {
-                    continue;
-                }
-                if range.start > at {
-                    pieces.push((at..range.start, base.clone()));
-                }
-                at = range.end;
-                pieces.push((range, format_of(own)));
-            }
-            if at < words.len() {
-                pieces.push((at..words.len(), base));
-            }
-        }
-        _ => pieces.push((0..words.len(), plain)),
-    }
-    let marked = picked.filter(|(a, b)| a < b).map(|(a, b)| {
-        let byte = |c: usize| words.char_indices().nth(c).map_or(words.len(), |(i, _)| i);
-        (byte(a), byte(b))
-    });
-    let blue = Color32::from_rgba_unmultiplied(80, 140, 255, 90);
-    for (range, format) in pieces {
-        let Some((from, to)) = marked else {
-            job.append(&words[range], 0.0, format);
-            continue;
-        };
-        let cuts = [range.start, from.clamp(range.start, range.end), to.clamp(range.start, range.end), range.end];
-        for pair in cuts.windows(2) {
-            if pair[0] < pair[1] {
-                let inside = pair[0] >= from && pair[1] <= to;
-                let format =
-                    egui::TextFormat { background: if inside { blue } else { format.background }, ..format.clone() };
-                job.append(&words[pair[0]..pair[1]], 0.0, format);
-            }
-        }
-    }
-    job
 }
 
 /// A change the menu bar asks the editor to make to the selected objects. The editor makes it
@@ -18248,6 +18128,168 @@ mod tests {
             *time += 0.1;
             frame_events(ctx, show, state, events, *time);
         }
+    }
+
+    /// The point of the window where the caret of the text box `id` is drawn at `at` of its
+    /// words (the middle of the caret), as the last frame drew the Edit view's slide.
+    fn caret_point(ctx: &egui::Context, state: &HomeState, id: sp_model::Uuid, at: usize) -> egui::Pos2 {
+        let canvas: crate::type_on_slide::OnCanvas =
+            ctx.data(|data| data.get_temp(crate::type_on_slide::field_id())).expect("the editor drew its slide");
+        let draft = state.editing.as_ref().expect("a slide is open");
+        let laid = crate::type_on_slide::place(&draft.slide, &Theme::builtin(), id).expect("the words are placed");
+        let line = laid.caret(at, false);
+        canvas.corner + vec2(line.x, (line.top + line.bottom) / 2.0) * canvas.scale
+    }
+
+    /// Frames a fiftieth of a second apart, one for each run of events.
+    fn quick_frames(ctx: &egui::Context, show: &Show, state: &mut HomeState, frames: Vec<Vec<Event>>, time: &mut f64) {
+        for events in frames {
+            *time += 0.02;
+            frame_events(ctx, show, state, events, *time);
+        }
+    }
+
+    fn primary(pos: egui::Pos2, pressed: bool) -> Event {
+        Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE }
+    }
+
+    /// A press and a release at a point, or with `twice` a double click there.
+    fn clicks_at(at: egui::Pos2, twice: bool) -> Vec<Vec<Event>> {
+        let click = [vec![primary(at, true)], vec![primary(at, false)]];
+        let mut frames = vec![vec![Event::PointerMoved(at)]];
+        frames.extend(click.clone());
+        if twice {
+            frames.extend(click);
+        }
+        frames.push(Vec::new());
+        frames
+    }
+
+    /// "Verse 1 line 0" open in the Edit view, a double click in its words made (after "Verse
+    /// 1"), and a pause after it: the box's id.
+    fn typing_begun(ctx: &egui::Context, show: &Show, state: &mut HomeState, time: &mut f64) -> sp_model::Uuid {
+        let id = drafted(state)[0].id;
+        quick_frames(ctx, show, state, vec![vec![], vec![]], time);
+        let at = caret_point(ctx, state, id, 7);
+        quick_frames(ctx, show, state, clicks_at(at, true), time);
+        *time += 2.0;
+        frame_events(ctx, show, state, vec![], *time);
+        id
+    }
+
+    fn typing_words(state: &HomeState) -> String {
+        drafted(state)[0].as_text().unwrap_or_default().to_owned()
+    }
+
+    #[test]
+    fn a_double_click_types_in_the_words_where_they_are_and_the_keys_are_theirs() {
+        let (show, mut state) = song_open(&[("Verse 1", 1)], 0);
+        let (ctx, mut time) = (egui::Context::default(), 0.0);
+        assert_eq!(typing_words(&state), "Verse 1 line 0");
+        let id = typing_begun(&ctx, &show, &mut state, &mut time);
+        let caret = |state: &HomeState| state.editing.as_ref().map(|draft| draft.typing_caret.range());
+        let typing = |state: &HomeState| state.editing.as_ref().and_then(|draft| draft.typing);
+        // The box is typed in, the caret where it was pressed, and the window knows a field
+        // has the keyboard: every rule it has for typing holds.
+        assert_eq!((typing(&state), caret(&state)), (Some(id), Some((7, 7))));
+        assert!(ctx.text_edit_focused() && state.typing_or_renaming(&ctx));
+        let place = drafted(&state)[0].frame;
+        let mut keys = |state: &mut HomeState, events: Vec<Event>, after: f64| {
+            time += after;
+            frame_events(&ctx, &show, state, events, time);
+        };
+        // Letters are the words': "t" adds no text box, Backspace takes a letter and not the
+        // box, and an arrow moves the caret and not the box.
+        keys(&mut state, vec![Event::Text("X".to_owned())], 0.1);
+        keys(&mut state, vec![Event::Text("t".to_owned())], 0.1);
+        assert_eq!((typing_words(&state).as_str(), drafted(&state).len()), ("Verse 1Xt line 0", 1));
+        keys(&mut state, pressed(Key::Backspace, Modifiers::NONE), 0.1);
+        assert_eq!((typing_words(&state).as_str(), drafted(&state).len()), ("Verse 1X line 0", 1));
+        keys(&mut state, pressed(Key::ArrowLeft, Modifiers::NONE), 0.1);
+        keys(&mut state, pressed(Key::ArrowUp, Modifiers::NONE), 0.1);
+        assert_eq!((drafted(&state)[0].frame, typing(&state)), (place, Some(id)), "the box stays where it is");
+        assert!(ctx.text_edit_focused(), "and the arrows leave the keyboard with the words");
+        // Select All takes the words (not every box), and typing takes their place: a step
+        // of its own, after a pause.
+        keys(&mut state, pressed(Key::A, Modifiers::COMMAND), 2.0);
+        assert_eq!(caret(&state), Some((0, 15)));
+        assert_eq!(state.editing.as_ref().and_then(|draft| draft.typing_range), Some((0, 15)), "for the inspector");
+        keys(&mut state, vec![Event::ModifiersChanged(Modifiers::NONE), Event::Text("New".to_owned())], 0.1);
+        assert_eq!((typing_words(&state).as_str(), caret(&state)), ("New", Some((3, 3))));
+        // Enter is a new line in the words.
+        keys(&mut state, pressed(Key::Enter, Modifiers::NONE), 0.1);
+        keys(&mut state, vec![Event::Text("line".to_owned())], 0.1);
+        assert_eq!(typing_words(&state), "New\nline");
+        // Undo takes the editor's steps while the words are typed: a run of typing is one.
+        keys(&mut state, pressed(Key::Z, Modifiers::COMMAND), 2.0);
+        assert_eq!(typing_words(&state), "Verse 1X line 0");
+        keys(&mut state, pressed(Key::Z, Modifiers::COMMAND), 0.1);
+        assert_eq!(typing_words(&state), "Verse 1 line 0");
+        keys(&mut state, pressed(Key::Z, Modifiers::COMMAND | Modifiers::SHIFT), 0.1);
+        assert_eq!((typing_words(&state).as_str(), typing(&state)), ("Verse 1X line 0", Some(id)));
+        assert!(caret(&state).is_some_and(|(_, to)| to <= 15), "the caret stays inside the words");
+        // Escape puts the words back as they were when typing began, and ends it.
+        keys(&mut state, vec![Event::ModifiersChanged(Modifiers::NONE)], 0.1);
+        keys(&mut state, pressed(Key::Escape, Modifiers::NONE), 0.1);
+        assert_eq!((typing_words(&state).as_str(), typing(&state)), ("Verse 1 line 0", None));
+        keys(&mut state, vec![], 0.1);
+        assert!(!ctx.text_edit_focused(), "and the keys are the editor's again");
+    }
+
+    #[test]
+    fn the_pointer_places_the_caret_selects_by_dragging_and_takes_a_word_by_a_double_click() {
+        let (show, mut state) = song_open(&[("Verse 1", 1)], 0);
+        let (ctx, mut time) = (egui::Context::default(), 0.0);
+        let id = typing_begun(&ctx, &show, &mut state, &mut time);
+        let caret = |state: &HomeState| state.editing.as_ref().map(|draft| draft.typing_caret.range());
+        let typing = |state: &HomeState| state.editing.as_ref().and_then(|draft| draft.typing);
+        let place = drafted(&state)[0].frame;
+        // A press in the words places the caret there, and neither ends the typing nor
+        // moves the box.
+        let at = caret_point(&ctx, &state, id, 3);
+        quick_frames(&ctx, &show, &mut state, clicks_at(at, false), &mut time);
+        assert_eq!((caret(&state), typing(&state), drafted(&state)[0].frame), (Some((3, 3)), Some(id), place));
+        // A drag selects from where it began to where it is, backwards too.
+        time += 1.0;
+        let (from, to) = (caret_point(&ctx, &state, id, 9), caret_point(&ctx, &state, id, 2));
+        let middle = from + (to - from) / 2.0;
+        let drag = vec![
+            vec![Event::PointerMoved(from)],
+            vec![primary(from, true)],
+            vec![Event::PointerMoved(middle)],
+            vec![Event::PointerMoved(to)],
+            vec![primary(to, false)],
+            vec![],
+        ];
+        quick_frames(&ctx, &show, &mut state, drag, &mut time);
+        let draft = state.editing.as_ref().expect("still editing");
+        assert_eq!((draft.typing_caret.anchor, draft.typing_caret.focus), (9, 2));
+        assert_eq!((draft.typing_range, draft.typing, draft.slide.objects[0].frame), (Some((2, 9)), Some(id), place));
+        // A double click takes the word under it: "line", of "Verse 1 line 0".
+        time += 1.0;
+        let inside = caret_point(&ctx, &state, id, 10) + vec2(1.0, 0.0);
+        quick_frames(&ctx, &show, &mut state, clicks_at(inside, true), &mut time);
+        assert_eq!((caret(&state), typing(&state)), (Some((8, 12)), Some(id)));
+        // Command-B changes those words alone (the theme's words are bold, so they are made
+        // regular), and a letter typed at their end goes on in their look.
+        time += 1.0;
+        frame_events(&ctx, &show, &mut state, pressed(Key::B, Modifiers::COMMAND), time);
+        quick_frames(&ctx, &show, &mut state, vec![vec![Event::ModifiersChanged(Modifiers::NONE)], vec![]], &mut time);
+        let bold = |state: &HomeState| -> Vec<(usize, usize, Option<u16>)> {
+            drafted(state)[0].spans().iter().map(|span| (span.start, span.end, span.style.weight)).collect()
+        };
+        assert_eq!(bold(&state), [(8, 12, Some(400))]);
+        assert_eq!(caret(&state), Some((8, 12)), "the words stay selected");
+        let keys = vec![pressed(Key::ArrowRight, Modifiers::NONE), vec![Event::Text("s".to_owned())]];
+        quick_frames(&ctx, &show, &mut state, keys, &mut time);
+        assert_eq!((typing_words(&state).as_str(), bold(&state)), ("Verse 1 lines 0", vec![(8, 13, Some(400))]));
+        // A press on the slide outside the box ends the typing and keeps the words.
+        time += 1.0;
+        let canvas: crate::type_on_slide::OnCanvas =
+            ctx.data(|data| data.get_temp(crate::type_on_slide::field_id())).expect("the editor drew its slide");
+        let outside = canvas.corner + vec2(6.0, 6.0) * canvas.scale;
+        quick_frames(&ctx, &show, &mut state, clicks_at(outside, false), &mut time);
+        assert_eq!((typing(&state), typing_words(&state).as_str()), (None, "Verse 1 lines 0"));
     }
 
     #[test]

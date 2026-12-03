@@ -109,6 +109,7 @@ mod thumbs;
 mod tidy_cli;
 mod timelychurch;
 mod timers;
+mod type_on_slide;
 mod updates;
 mod versions;
 mod video_wait;
