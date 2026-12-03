@@ -3445,6 +3445,8 @@ mod tests {
         assert_eq!(state.timer_open, None, "Edit… in the menu folded them away");
         // A double-click, as those used to opening the settings give, opens them too: its first
         // click did, and its second changes nothing.
+        // One frame first: the fold just made moves the cards up, and the place must be this one's.
+        frame(&ctx, &show, &mut state, vec![], next(&ctx));
         let at = ctx.read_response(card(walk_in)).expect("drawn").rect.center() + vec2(-100.0, 0.0);
         let press = |pressed| Event::PointerButton {
             pos: at,

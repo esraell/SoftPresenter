@@ -7,14 +7,14 @@ Versions are numbered 0.x until version 1, and until then things may still chang
 
 Screens that keep going, drops that stay in the playlist, and timer cards that open.
 
+### Better
+
+- **Timers: a click on a card opens its settings.** A click on a timer's card in the Timers tab opens that timer's settings under it, as ⋯ › Edit… does; a second click folds them away, and a click on another card opens that one's. The card is lighter under the pointer, with the pointing hand. Its Start, Stop, Reset and ⋯ keys still do only their own thing, and ⋯ keeps Edit….
+
 ### Fixed
 
 - **A presentation dropped on a playlist.** A PowerPoint, a PDF or a folder of pictures dragged onto a playlist was made into slides in the library alone, and the left column then switched to the library, so it looked as if nothing had happened. The playlist now lights up for it as it does for a song, and the slides go into it where they were dropped, opened there, with the left column staying on the playlist.
 - **Screens that stopped for good.** The screens, NDI and DeckLink could stop for good when a screen was hidden, turned off or moved while it was owed a picture, and at quit this showed as a crash; they keep going now.
-
-### Better
-
-- **Timers: a click on a card opens its settings.** A click on a timer's card in the Timers tab opens that timer's settings under it, as ⋯ › Edit… does; a second click folds them away, and a click on another card opens that one's. The card is lighter under the pointer, with the pointing hand. Its Start, Stop, Reset and ⋯ keys still do only their own thing, and ⋯ keeps Edit….
 
 ## 0.9.0-dev.32 — 30 November 2026 (development build)
 
