@@ -18237,6 +18237,56 @@ mod tests {
     }
 
     #[test]
+    fn the_caret_and_the_selection_are_drawn_over_the_words_where_the_renderer_put_them() {
+        fn walk(shape: &egui::Shape, lines: &mut Vec<[egui::Pos2; 2]>, picked: &mut Vec<Rect>) {
+            match shape {
+                egui::Shape::LineSegment { points, stroke } if stroke.color == crate::type_on_slide::CARET => {
+                    lines.push(*points);
+                }
+                egui::Shape::Path(path) if path.fill == crate::type_on_slide::PICKED => {
+                    picked.push(Rect::from_points(&path.points));
+                }
+                egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| walk(shape, lines, picked)),
+                _ => {}
+            }
+        }
+        let (show, mut state) = song_open(&[("Verse 1", 1)], 0);
+        let (ctx, mut time) = (egui::Context::default(), 0.0);
+        let id = typing_begun(&ctx, &show, &mut state, &mut time);
+        let drawn = |state: &mut HomeState, events: Vec<Event>, time: f64| {
+            let raw = RawInput {
+                screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1280.0, 800.0))),
+                time: Some(time),
+                events,
+                ..RawInput::default()
+            };
+            let output = ctx.run_ui(raw, |ui| {
+                home_ui(ui, &show, state, &Theme::builtin(), &mut |_| None, Preview::default(), None);
+            });
+            let (mut lines, mut picked) = (Vec::new(), Vec::new());
+            output.shapes.iter().for_each(|clipped| walk(&clipped.shape, &mut lines, &mut picked));
+            output.drop_without_applying_deltas();
+            (lines, picked)
+        };
+        // Just after a letter is typed the caret shows, after the letter, as tall as its line.
+        let (lines, picked) = drawn(&mut state, vec![Event::Text("X".to_owned())], time + 0.1);
+        let [[top, bottom]] = lines[..] else { panic!("one caret is drawn: {lines:?}") };
+        let wanted = caret_point(&ctx, &state, id, 8);
+        assert!((top.x - wanted.x).abs() < 0.01 && (bottom.x - wanted.x).abs() < 0.01, "{top:?} {bottom:?} {wanted:?}");
+        assert!(top.y < wanted.y && wanted.y < bottom.y && bottom.y - top.y > 8.0, "{top:?} {bottom:?} {wanted:?}");
+        assert!(picked.is_empty(), "nothing is selected");
+        // It blinks: gone three quarters of a second after it last moved, back a half later.
+        assert!(drawn(&mut state, vec![], time + 0.85).0.is_empty());
+        assert_eq!(drawn(&mut state, vec![], time + 1.35).0.len(), 1);
+        // Words selected are covered from the first to the last of them.
+        let (_, picked) = drawn(&mut state, pressed(Key::A, Modifiers::COMMAND), time + 2.0);
+        let [cover] = picked[..] else { panic!("one line's words are covered: {picked:?}") };
+        let (from, to) = (caret_point(&ctx, &state, id, 0), caret_point(&ctx, &state, id, 15));
+        assert!((cover.min.x - from.x).abs() < 0.5 && (cover.max.x - to.x).abs() < 0.5, "{cover:?} {from:?} {to:?}");
+        assert!(cover.min.y < from.y && from.y < cover.max.y, "{cover:?} {from:?}");
+    }
+
+    #[test]
     fn the_pointer_places_the_caret_selects_by_dragging_and_takes_a_word_by_a_double_click() {
         let (show, mut state) = song_open(&[("Verse 1", 1)], 0);
         let (ctx, mut time) = (egui::Context::default(), 0.0);

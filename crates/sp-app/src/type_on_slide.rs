@@ -327,11 +327,11 @@ impl OnCanvas {
 
 /// The words picked, behind a caret that has the keyboard and (fainter) behind one that lost it
 /// to a control in the inspector, where they are still the words being styled.
-const PICKED: Color32 = Color32::from_rgba_premultiplied(34, 60, 110, 110);
+pub const PICKED: Color32 = Color32::from_rgba_premultiplied(34, 60, 110, 110);
 const PICKED_WAITING: Color32 = Color32::from_rgba_premultiplied(22, 38, 70, 70);
 /// The caret: a white line with a thin dark edge, so it reads on a light slide as on a dark one
 /// (as a picked box's line does).
-const CARET: Color32 = Color32::WHITE;
+pub const CARET: Color32 = Color32::WHITE;
 const CARET_EDGE: Color32 = Color32::from_rgba_premultiplied(0, 0, 0, 200);
 /// How long the caret shows, and how long it hides, as it blinks.
 const BLINK: f64 = 0.5;
@@ -491,13 +491,17 @@ pub fn show(
         let line = laid.caret(caret.focus, caret.upstream);
         let (top, bottom) = (on_screen((line.x, line.top)), on_screen((line.x, line.bottom)));
         // Shown steadily just after it moved, then blinking: on for half a second, off for
-        // half. The window is drawn again only when it next changes.
+        // half. The window is drawn again only when it next changes; one that isn't in front
+        // shows the caret steadily and is not drawn again for it.
         let since = (now - caret.moved).max(0.0);
-        if since % (2.0 * BLINK) < BLINK {
+        let in_front = ui.input(|input| input.focused);
+        if !in_front || since % (2.0 * BLINK) < BLINK {
             painter.line_segment([top, bottom], Stroke::new(3.5, CARET_EDGE));
             painter.line_segment([top, bottom], Stroke::new(1.5, CARET));
         }
-        ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(BLINK - since % BLINK));
+        if in_front {
+            ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(BLINK - since % BLINK));
+        }
         // Where an input method's own window goes: by the caret.
         let to_global = ui.ctx().layer_transform_to_global(ui.layer_id()).unwrap_or_default();
         let beside = Rect::from_two_pos(top, bottom).expand2(vec2(0.5, 0.0));
