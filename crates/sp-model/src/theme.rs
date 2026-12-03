@@ -507,6 +507,9 @@ pub struct Theme {
     /// the app's Images folder, or a whole path.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub background_picture: Option<String>,
+    /// The source filename of the background picture, when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub background_picture_name: Option<String>,
     /// Other sets of templates, each used while its version is on (the offering, say).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub versions: Vec<ThemeVersion>,
@@ -739,6 +742,8 @@ struct ThemeOnDisk {
     #[serde(default)]
     background_picture: Option<String>,
     #[serde(default)]
+    background_picture_name: Option<String>,
+    #[serde(default)]
     boxes: Vec<BoxStyle>,
     #[serde(default)]
     solo_primary: Option<SlideRect>,
@@ -793,6 +798,7 @@ impl From<ThemeOnDisk> for Theme {
             name: file.name,
             templates,
             background: file.background,
+            background_picture_name: file.background_picture.as_ref().and(file.background_picture_name),
             background_picture: file.background_picture,
             // A version left with no templates is not one the theme has.
             versions: file.versions.into_iter().filter(|version| !version.templates.is_empty()).collect(),
@@ -1139,6 +1145,7 @@ impl Theme {
             .collect(),
             background: None,
             background_picture: None,
+            background_picture_name: None,
             versions: Vec::new(),
             end_look: EndLook::default(),
         }
@@ -1786,6 +1793,7 @@ mod tests {
     fn a_themes_picture_and_new_text_settings_survive_its_file() {
         let mut theme = Theme::builtin();
         theme.background_picture = Some("abc.png".to_owned());
+        theme.background_picture_name = Some("Sunday Morning.png".to_owned());
         let first = &mut theme.templates[0].boxes[0];
         first.line_fill = LineFill { on: true, full_width: true, ..LineFill::default() };
         first.list = ListStyle::Numbers;

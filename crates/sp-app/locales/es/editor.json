@@ -102,6 +102,7 @@
   "editor.add.tip.screen": "Añadir la imagen de una pantalla: elige cuál",
   "editor.add.key.text": "Texto",
   "editor.add.key.shape": "Forma",
+  "editor.add.from_media_bin": "Desde la mediateca",
   "editor.add.key.picture": "Multimedia",
   "editor.add.key.web": "Página web",
   "editor.add.key.ndi": "Fuente NDI",

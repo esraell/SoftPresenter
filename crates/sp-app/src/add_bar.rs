@@ -332,7 +332,7 @@ pub fn well_id() -> egui::Id {
 /// edited, or asks for a picture from a file. The well takes presses, so none between its keys
 /// falls through to the slide under it. Keep it inside the Edit view's frame, so what it adds
 /// is handed on with the rest.
-pub fn show(ui: &mut egui::Ui, state: &mut HomeState, editor: Editor, bar: &Bar) {
+pub fn show(ui: &mut egui::Ui, state: &mut HomeState, editor: Editor, bar: &Bar, media: &[sp_model::MediaItem]) {
     #[cfg(test)]
     ui.data_mut(|data| {
         let keys = kinds(editor).into_iter().zip(bar.keys.iter().copied()).collect();
@@ -375,9 +375,24 @@ pub fn show(ui: &mut egui::Ui, state: &mut HomeState, editor: Editor, bar: &Bar)
                 let screens = crate::stage_editor::audience_screens(state);
                 egui::Popup::menu(&key).show(|ui| screen_menu(ui, state.editing.as_mut(), &screens));
             }
-            // Today's picker for a picture or video: the file dialog, which puts what is chosen
-            // on the slide (`picture_to_add`).
-            Kind::Picture if key.clicked() => state.picture_request = true,
+            Kind::Picture => {
+                if key.clicked() {
+                    state.picture_request = true;
+                }
+                if !media.is_empty() {
+                    key.context_menu(|ui| {
+                        ui.label(t("editor.add.from_media_bin", "From the Media Bin"));
+                        egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
+                            for item in media {
+                                if ui.button(item.name.as_str()).clicked() {
+                                    state.bin_picture_request = Some(item.id);
+                                    ui.close();
+                                }
+                            }
+                        });
+                    });
+                }
+            }
             Kind::Text | Kind::Web | Kind::Ndi | Kind::Mirror if key.clicked() => {
                 add(ui, state, kind);
             }

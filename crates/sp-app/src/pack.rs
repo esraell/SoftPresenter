@@ -185,6 +185,9 @@ impl Export {
                 }
                 if let Some(picture) = theme.background_picture.take() {
                     theme.background_picture = Some(export.name_file(&picture, &mut named)).filter(|n| !n.is_empty());
+                    if theme.background_picture.is_none() {
+                        theme.background_picture_name = None;
+                    }
                 }
                 export.themes.push(theme);
             }
@@ -865,6 +868,9 @@ pub fn bring_theme_files(theme: &mut Theme, opened: &Opened, library: &Path, bro
     }
     theme.background_picture =
         theme.background_picture.take().and_then(|picture| bring_file(&picture, opened, library, brought));
+    if theme.background_picture.is_none() {
+        theme.background_picture_name = None;
+    }
 }
 
 fn bring_objects(objects: &mut Vec<sp_model::Object>, opened: &Opened, library: &Path, brought: &mut Brought) {

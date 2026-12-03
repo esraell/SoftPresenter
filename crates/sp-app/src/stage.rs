@@ -258,6 +258,7 @@ pub fn editor_theme(layout: &ThemeTemplate) -> Theme {
         templates: vec![ThemeTemplate { boxes, objects: Vec::new(), ..layout.clone() }],
         background: None,
         background_picture: None,
+        background_picture_name: None,
         versions: Vec::new(),
         end_look: sp_model::EndLook::default(),
     }
@@ -333,6 +334,7 @@ pub fn theme_for(layout: &ThemeTemplate) -> Theme {
         templates: vec![layout],
         background: None,
         background_picture: None,
+        background_picture_name: None,
         versions: Vec::new(),
         end_look: sp_model::EndLook::default(),
     }

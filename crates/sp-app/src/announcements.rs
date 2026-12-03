@@ -208,7 +208,7 @@ fn media_theme() -> Arc<Theme> {
 pub fn media_slide(file: &str, name: &str, fit: sp_model::ImageFit) -> Slide {
     let mut object = sp_model::Object::image(file.to_owned(), name.to_owned(), 16, 9);
     object.frame = Some(sp_model::WHOLE_SLIDE);
-    object.kind = sp_model::ObjectKind::Image { file: file.to_owned(), fit };
+    object.kind = sp_model::ObjectKind::Image { file: file.to_owned(), file_name: None, fit };
     Slide::new(vec![object])
 }
 
@@ -904,7 +904,7 @@ mod tests {
         assert_eq!(object.frame, Some(sp_model::WHOLE_SLIDE));
         assert!(matches!(
             &object.kind,
-            sp_model::ObjectKind::Image { file, fit: sp_model::ImageFit::Fit } if file == "/media/notices.mp4"
+            sp_model::ObjectKind::Image { file, fit: sp_model::ImageFit::Fit, .. } if file == "/media/notices.mp4"
         ));
         assert!(object.fill.is_none() && object.stroke.is_none(), "nothing drawn around it");
         assert_eq!(media_theme().background, Some(sp_model::Rgba::BLACK), "black covers what is under the layer");

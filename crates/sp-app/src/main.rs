@@ -7295,9 +7295,7 @@ impl App {
         self.handle_reflow();
     }
 
-    /// Carries out a change to the media bin: choosing pictures to add, or removing one.
-    /// Asks for a picture to put on the slide being edited (or behind the theme being edited),
-    /// and copies it into the Images folder.
+    /// Asks for a file to add or replace in the editor, or adds the chosen media bin item.
     fn handle_picture_request(&mut self) {
         let Some(running) = self.running.as_mut() else { return };
         // What is chosen goes to the theme or slide open now, if it is still open then
@@ -7312,16 +7310,31 @@ impl App {
             self.ask(dialogs::For::ThemePicture { theme }, dialogs::Window::Files(window));
             return;
         }
-        if !std::mem::take(&mut running.home_state.picture_request) {
+        let state = &mut running.home_state;
+        if let Some(id) = state.bin_picture_request.take()
+            && state.editing.is_some()
+            && let Some(item) = self.show.media().iter().find(|item| item.id == id)
+        {
+            match images::import_from_bin(item) {
+                Ok(picture) => state.picture_to_add.push(picture),
+                Err(problem) => state.notices.trouble(problem),
+            }
+            running.home_window.request_redraw();
+        }
+        let draft = state.editing.as_ref().map(|editing| editing.serial);
+        let replace = state.replace_picture_request.take().filter(|(serial, _)| Some(*serial) == draft);
+        if !std::mem::take(&mut state.picture_request) && replace.is_none() {
             return;
         }
-        let draft = running.home_state.editing.as_ref().map(|editing| editing.serial);
         let window = dialogs::Files::new(
             dialogs::Choose::File,
             crate::i18n::t("notices.dialog.picture_or_video", "Choose a Picture or Video"),
         )
         .filter(crate::i18n::t("notices.dialog.filter.media", "Pictures and Videos"), &media::PICTURE_ENDINGS);
-        self.ask(dialogs::For::SlidePicture { draft }, dialogs::Window::Files(window));
+        self.ask(
+            dialogs::For::SlidePicture { draft, replace: replace.map(|(_, object)| object) },
+            dialogs::Window::Files(window),
+        );
     }
 
     /// A media playlist follows a folder (or none): its files come and go with the folder's.
@@ -12381,7 +12394,8 @@ impl App {
                 {
                     let mut object = sp_model::Object::shape(sp_model::Shape::Rectangle);
                     object.name = "Video".to_owned();
-                    object.kind = sp_model::ObjectKind::Image { file, fit: sp_model::ImageFit::Fit };
+                    let file_name = images::source_file_name(std::path::Path::new(&file));
+                    object.kind = sp_model::ObjectKind::Image { file, file_name, fit: sp_model::ImageFit::Fit };
                     let id = object.id;
                     draft.add(object);
                     draft.select_only(Some(id));

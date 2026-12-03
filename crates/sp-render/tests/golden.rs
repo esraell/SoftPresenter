@@ -757,7 +757,7 @@ fn a_picture_object_sits_in_its_place_as_its_fit_says() {
     let draw = |file: &str, fit: ImageFit| {
         let mut object = Object::image(file.to_owned(), "Picture".to_owned(), 200, 100);
         object.frame = Some(place);
-        object.kind = ObjectKind::Image { file: file.to_owned(), fit };
+        object.kind = ObjectKind::Image { file: file.to_owned(), file_name: None, fit };
         render_layers(None, Some(&Slide::new(vec![object])), w, h)
     };
     // The square's middle, a point near its top (above a fitted picture), and outside it.

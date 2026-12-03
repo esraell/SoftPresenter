@@ -447,7 +447,7 @@ impl crate::App {
                     return Err(format!("{} isn't a picture.", path.display()));
                 }
                 let imported = crate::images::import(path)?;
-                let object = sp_model::Object::image(imported.file, imported.name, imported.width, imported.height);
+                let object = imported.object();
                 prop.slide = sp_model::Slide::new(vec![object]);
                 "a picture".to_owned()
             }

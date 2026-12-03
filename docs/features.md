@@ -1721,7 +1721,11 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   at the bottom of its layers, such as an imported PowerPoint slide's Background; a fill counts
   when its frame reaches all four edges of the slide), under everything else, at the bottom
   when there is none, so it never covers the words and the background never hides it; several
-  dropped together keep their order.
+  dropped together keep their order. Right-click Media in the Add toolbar to place a picture
+  or video from the media bin. The Picture or Video tab’s File button shows the original
+  filename or the bin’s name. Choose another file there to keep the same box, size, fit and
+  effects. Undo restores the previous file. The theme’s background picture can also be
+  replaced and undone from its filename button.
   The Insert
   menu also adds a text box or any shape.
 - **Web pages** on slides (Web Page in the Add toolbar, or `sp slide web SONG N URL`): a box that

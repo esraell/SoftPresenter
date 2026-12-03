@@ -990,6 +990,7 @@ fn prop_theme() -> &'static sp_model::Theme {
         name: "Props".to_owned(),
         background: None,
         background_picture: None,
+        background_picture_name: None,
         ..sp_model::Theme::builtin()
     })
 }

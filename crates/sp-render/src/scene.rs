@@ -903,7 +903,7 @@ fn draw_objects(
         if let Some(line) = object.stroke.filter(|line| line.width > 0.0) {
             scene.stroke(&Stroke::new(f64::from(line.width)), placed, color(line.color), None, &outline);
         }
-        if let ObjectKind::Image { file, fit } = &object.kind {
+        if let ObjectKind::Image { file, fit, .. } = &object.kind {
             draw_picture(scene, placed, file, *fit, rect, &outline);
         }
         if let ObjectKind::Web { .. } = &object.kind {

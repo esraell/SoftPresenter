@@ -84,6 +84,9 @@ pub enum ObjectKind {
     /// folder, or a whole path.
     Image {
         file: String,
+        /// The source filename or the media bin's display name.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        file_name: Option<String>,
         #[serde(default)]
         fit: ImageFit,
     },
@@ -150,6 +153,8 @@ enum ObjectKindIn {
     Image {
         file: String,
         #[serde(default)]
+        file_name: Option<String>,
+        #[serde(default)]
         fit: ImageFit,
     },
     Web {
@@ -188,7 +193,7 @@ impl From<ObjectKindIn> for ObjectKind {
                 ObjectKind::Text { text, style, spans }
             }
             ObjectKindIn::Shape { shape } => ObjectKind::Shape { shape },
-            ObjectKindIn::Image { file, fit } => ObjectKind::Image { file, fit },
+            ObjectKindIn::Image { file, file_name, fit } => ObjectKind::Image { file, file_name, fit },
             ObjectKindIn::Web { url } => ObjectKind::Web { url },
             ObjectKindIn::Ndi { source, scaling, quality, sound } => {
                 ObjectKind::Ndi { source, scaling, quality, sound }
@@ -561,7 +566,7 @@ impl Object {
             name,
             frame: Some(SlideRect { x: (crate::SLIDE_WIDTH - w) / 2.0, y: (crate::SLIDE_HEIGHT - h) / 2.0, w, h }),
             fill: None,
-            kind: ObjectKind::Image { file, fit: ImageFit::Fit },
+            kind: ObjectKind::Image { file, file_name: None, fit: ImageFit::Fit },
             ..Object::shape(Shape::Rectangle)
         }
     }

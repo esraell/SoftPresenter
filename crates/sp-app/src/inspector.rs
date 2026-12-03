@@ -5,8 +5,8 @@
 
 use egui::{Align, Align2, Color32, FontId, Frame, Layout, Rect, Sense, Stroke, pos2, vec2};
 use sp_model::{
-    Align as TextAlign, BoxStyle, Caps, LineTransform, ObjectKind, Rgba, SLIDE_HEIGHT, SLIDE_WIDTH, Scaling, TextStyle,
-    Theme, TimerFormat, VAlign,
+    Align as TextAlign, BoxStyle, Caps, LineTransform, MediaItem, ObjectKind, Rgba, SLIDE_HEIGHT, SLIDE_WIDTH, Scaling,
+    TextStyle, Theme, TimerFormat, VAlign,
 };
 use sp_render::object_frame;
 
@@ -1117,7 +1117,7 @@ fn shadow_panel(ui: &mut egui::Ui, salt: &str, can: bool, look: &mut sp_model::S
 /// The inspector, drawn in the room it is given: under Clear All in the right column, where the
 /// tool tabs are in the other views. Returns true when the operator asks to go back to the Show
 /// view.
-pub fn inspector(ui: &mut egui::Ui, state: &mut HomeState, theme: &Theme) -> bool {
+pub fn inspector(ui: &mut egui::Ui, state: &mut HomeState, theme: &Theme, media: &[MediaItem]) -> bool {
     let mut leave = false;
     ui.scope(|ui| {
         ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
@@ -1275,7 +1275,7 @@ pub fn inspector(ui: &mut egui::Ui, state: &mut HomeState, theme: &Theme) -> boo
                     visuals.widgets.inactive.bg_fill = CONTROL;
                     visuals.selection.bg_fill = BLUE;
                     if theme_slide {
-                        theme_slide_panel(ui, state);
+                        theme_slide_panel(ui, state, media);
                     } else if layout {
                         crate::stage_editor::layout_panel(ui, state);
                     } else if nothing_picked {
@@ -1287,7 +1287,7 @@ pub fn inspector(ui: &mut egui::Ui, state: &mut HomeState, theme: &Theme) -> boo
                         let text = before.as_ref().is_some_and(|object| object.as_text().is_some());
                         match state.inspector.tab {
                             InspectorTab::Own if text => text_tab(ui, state, theme),
-                            InspectorTab::Own => kind_tab(ui, state),
+                            InspectorTab::Own => kind_tab(ui, state, media),
                             InspectorTab::Box => box_tab(ui, state, theme),
                             InspectorTab::Animation => build_tab(ui, state),
                         }
@@ -1311,14 +1311,15 @@ pub fn inspector(ui: &mut egui::Ui, state: &mut HomeState, theme: &Theme) -> boo
 }
 
 /// The panel for a theme as a whole, shown in the Theme Editor when no box is selected.
-fn theme_slide_panel(ui: &mut egui::Ui, state: &mut HomeState) {
+fn theme_slide_panel(ui: &mut egui::Ui, state: &mut HomeState, media: &[MediaItem]) {
     let mut end_look_asked = None;
     let mut box_asked = None;
     let left_out = state.template_left_out.clone();
     let end_looks = state.theme_end_looks.clone();
     let picture_request = &mut state.theme_picture_request;
+    let mut remove_picture = false;
     let Some(edit) = state.theme_edit.as_mut() else { return };
-    let before = (edit.theme.name.clone(), edit.theme.background, edit.theme.background_picture.clone());
+    let before = (edit.theme.name.clone(), edit.theme.background);
     ui.add_space(4.0);
     // The two names share a column as wide as the wider of them.
     let (name, size) = (t("inspector.theme.name", "Name"), t("inspector.theme.size", "Size"));
@@ -1356,11 +1357,13 @@ fn theme_slide_panel(ui: &mut egui::Ui, state: &mut HomeState) {
             "A picture behind every slide drawn with this theme, while no media is showing",
         ));
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if edit.theme.background_picture.is_some() {
-                if ui.button(t("inspector.theme.picture.remove", "Remove")).clicked() {
-                    edit.theme.background_picture = None;
-                }
-                if ui.button(t("inspector.theme.picture.change", "Change…")).clicked() {
+            if let Some(file) = &edit.theme.background_picture {
+                remove_picture = ui
+                    .button(t("inspector.theme.picture.remove", "Remove"))
+                    .hint(t("inspector.theme.picture.remove.hint", "Remove the theme’s background picture."))
+                    .clicked();
+                let name = shown_file_name(file, edit.theme.background_picture_name.as_deref(), media);
+                if file_button(ui, name, ui.available_width()).clicked() {
                     *picture_request = true;
                 }
             } else if ui
@@ -1408,12 +1411,15 @@ fn theme_slide_panel(ui: &mut egui::Ui, state: &mut HomeState) {
         "A song's slide uses, of the templates marked Songs, the one that suits what is on it: with the main language and a translation, the first with a box for both; with one language, the first with no translation box. Bible slides use the template marked Bible. Right-click a template to change what it is for. Songs and Bible slides are drawn with the main theme; right-click a theme to make it the main one.",
     );
     ui.label(egui::RichText::new(about).size(11.5).color(DIM));
-    if before != (edit.theme.name.clone(), edit.theme.background, edit.theme.background_picture.clone()) {
+    if before != (edit.theme.name.clone(), edit.theme.background) {
         // A theme always has a name.
         if edit.theme.name.trim().is_empty() {
             edit.theme.name = before.0;
         }
         edit.changed = true;
+    }
+    if remove_picture {
+        state.set_theme_picture(None);
     }
     if let Some(theme) = end_look_asked {
         crate::end_look::open(state, theme, crate::end_look::Door::Editor);
@@ -1679,13 +1685,48 @@ fn is_video_file(file: &str) -> bool {
     crate::media::is_video(std::path::Path::new(file))
 }
 
+fn shown_file_name<'a>(file: &str, saved: Option<&'a str>, media: &'a [MediaItem]) -> &'a str {
+    if let Some(name) = saved.filter(|name| !name.is_empty()) {
+        return name;
+    }
+    if !media.is_empty() {
+        let resolved = crate::images::resolve(file);
+        if let Some(item) = media.iter().find(|item| {
+            !item.name.is_empty()
+                && (item.path.as_path() == std::path::Path::new(file) || resolved.as_ref() == Some(&item.path))
+        }) {
+            return &item.name;
+        }
+    }
+    picture_tab_name(file)
+}
+
+fn picture_tab_name(file: &str) -> &'static str {
+    if is_video_file(file) { t("inspector.tab.video", "Video") } else { t("inspector.tab.picture", "Picture") }
+}
+
+fn file_button(ui: &mut egui::Ui, name: &str, width: f32) -> egui::Response {
+    let (rect, response) = ui.allocate_exact_size(vec2(width.max(0.0), KEY), Sense::click());
+    let painter = ui.painter();
+    crate::studio::paint_flat(painter, rect, 9.0, crate::studio::Flat::Plain, response.hovered());
+    let pad = 8.0;
+    let words = crate::studio::spaced_within(ui, name, word_key_font(), INK, 0.0, rect.width() - 2.0 * pad);
+    let cut = words.elided;
+    let at = pos2(rect.min.x + pad, rect.center().y - words.size().y / 2.0);
+    painter.with_clip_rect(rect).galley(at, words, INK);
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), name));
+    response.full_name_and_hint(
+        t("inspector.row.file.hint", "Choose a different file for this picture or video."),
+        cut.then_some(name),
+    )
+}
+
 /// The name of an object's own tab: what the object is.
 fn own_tab_name(kind: &ObjectKind) -> &'static str {
     match kind {
         ObjectKind::Text { .. } => t("inspector.tab.text", "Text"),
         ObjectKind::Shape { .. } => t("inspector.tab.shape", "Shape"),
-        ObjectKind::Image { file, .. } if is_video_file(file) => t("inspector.tab.video", "Video"),
-        ObjectKind::Image { .. } => t("inspector.tab.picture", "Picture"),
+        ObjectKind::Image { file, .. } => picture_tab_name(file),
         ObjectKind::Web { .. } => t("inspector.web", "Web Page"),
         ObjectKind::Ndi { .. } => t("inspector.ndi", "NDI Source"),
         ObjectKind::Mirror { .. } => t("inspector.tab.mirror", "AirPlay"),
@@ -2021,7 +2062,7 @@ fn behind_captions(rows: FillRows) -> Vec<&'static str> {
 /// is which shape, its fill and its outline. A box that shows a picture (a picture, a video, a
 /// web page, an NDI source, AirPlay, a screen picture) ends with Behind: the colour of the box
 /// itself, which shows in the bars beside the picture and while it hasn't come.
-fn kind_tab(ui: &mut egui::Ui, state: &mut HomeState) {
+fn kind_tab(ui: &mut egui::Ui, state: &mut HomeState, media: &[MediaItem]) {
     let stage = state.editing.as_ref().is_some_and(crate::stage_editor::is_stage) && state.theme_edit.is_none();
     let screens = if stage { state.screens.clone() } else { Vec::new() };
     let address = &mut state.inspector.address;
@@ -2038,6 +2079,7 @@ fn kind_tab(ui: &mut egui::Ui, state: &mut HomeState) {
     }
     let behind = FillRows { behind: true, gradient: *gradient_rows_for == picked };
     let also = behind_captions(behind);
+    let serial = draft.serial;
     let Some(object) = draft.selected_object_mut() else {
         return nothing_selected(ui);
     };
@@ -2088,19 +2130,15 @@ fn kind_tab(ui: &mut egui::Ui, state: &mut HomeState) {
     let column = match &mut object.kind {
         ObjectKind::Text { .. } | ObjectKind::Shape { .. } | ObjectKind::Screen { .. } => return,
         // A picture: how it sits in its place.
-        ObjectKind::Image { file, fit } => {
+        ObjectKind::Image { file, file_name, fit } => {
             let captions =
                 [&[t("inspector.row.file", "File"), t("inspector.row.fits", "Fits")][..], &also[..]].concat();
             let column = caption_column(ui, &captions);
-            // The file by its name alone, cut short where it is long and whole under the pointer.
-            let name = std::path::Path::new(file.as_str()).file_name().map(|name| name.to_string_lossy().into_owned());
-            let name = name.unwrap_or_else(|| file.clone());
+            let name = shown_file_name(file, file_name.as_deref(), media);
             row(ui, column, captions[0], |ui| {
-                let words = egui::RichText::new(name.as_str()).size(12.5).color(INK);
-                let room = vec2(control_room(column), KEY);
-                ui.allocate_ui_with_layout(room, Layout::left_to_right(Align::Center), |ui| {
-                    ui.add(egui::Label::new(words).truncate()).hint(name.as_str());
-                });
+                if file_button(ui, name, control_room(column)).clicked() {
+                    state.replace_picture_request = Some((serial, object_id));
+                }
             });
             fits_row(ui, column, "picture fit", fit);
             video = is_video_file(file);
@@ -3688,7 +3726,7 @@ mod tests {
             };
             ctx.run_ui(raw, |ui| {
                 egui::CentralPanel::default().frame(Frame::NONE).show(ui, |ui| {
-                    inspector(ui, state, theme);
+                    inspector(ui, state, theme, &[]);
                     widest = 0.0;
                     ui.ctx().viewport(|viewport| {
                         for (_, rects) in viewport.this_pass.widgets.layers() {
@@ -3757,7 +3795,7 @@ mod tests {
                 ..RawInput::default()
             };
             let output = ctx.run_ui(raw, |ui| {
-                egui::CentralPanel::default().frame(Frame::NONE).show(ui, |ui| inspector(ui, state, theme));
+                egui::CentralPanel::default().frame(Frame::NONE).show(ui, |ui| inspector(ui, state, theme, &[]));
             });
             words.clear();
             output.shapes.iter().for_each(|clipped| walk(&clipped.shape, &mut words));
@@ -3835,7 +3873,7 @@ mod tests {
                 ..RawInput::default()
             };
             let output = ctx.run_ui(raw, |ui| {
-                egui::CentralPanel::default().frame(Frame::NONE).show(ui, |ui| inspector(ui, state, theme));
+                egui::CentralPanel::default().frame(Frame::NONE).show(ui, |ui| inspector(ui, state, theme, &[]));
             });
             words.clear();
             output.shapes.iter().for_each(|clipped| walk(&clipped.shape, &mut words));
@@ -3947,7 +3985,7 @@ mod tests {
             };
             ctx.run_ui(raw, |ui| {
                 egui::CentralPanel::default().frame(Frame::NONE).show(ui, |ui| {
-                    inspector(ui, state, theme);
+                    inspector(ui, state, theme, &[]);
                     found.clear();
                     ui.ctx().viewport(|viewport| {
                         for (_, rects) in viewport.this_pass.widgets.layers() {
@@ -4020,7 +4058,7 @@ mod tests {
                 ..RawInput::default()
             };
             let output = ctx.run_ui(raw, |ui| {
-                egui::CentralPanel::default().frame(Frame::NONE).show(ui, |ui| inspector(ui, state, theme));
+                egui::CentralPanel::default().frame(Frame::NONE).show(ui, |ui| inspector(ui, state, theme, &[]));
             });
             words.clear();
             output.shapes.iter().for_each(|clipped| walk(&clipped.shape, &mut words));
@@ -4286,7 +4324,7 @@ mod tests {
             ..RawInput::default()
         };
         let output = ctx.run_ui(raw, |ui| {
-            egui::CentralPanel::default().frame(Frame::NONE).show(ui, |ui| inspector(ui, state, theme));
+            egui::CentralPanel::default().frame(Frame::NONE).show(ui, |ui| inspector(ui, state, theme, &[]));
         });
         let mut found = None;
         output.shapes.iter().for_each(|clipped| walk(&clipped.shape, words, &mut found));
@@ -4404,7 +4442,7 @@ mod tests {
                     let output = ctx.run_ui(raw, |ui| {
                         egui::CentralPanel::default()
                             .frame(Frame::NONE)
-                            .show(ui, |ui| inspector(ui, &mut state, &theme));
+                            .show(ui, |ui| inspector(ui, &mut state, &theme, &[]));
                     });
                     texts.clear();
                     output.shapes.iter().for_each(|clipped| walk(&clipped.shape, &mut texts));
@@ -4524,7 +4562,11 @@ mod tests {
         let mut state = editing_text(InspectorTab::Own, false, false);
         if let Some(draft) = state.editing.as_mut() {
             let mut object = sp_model::Object::shape(sp_model::Shape::Rectangle);
-            object.kind = ObjectKind::Image { file: file.to_owned(), fit: sp_model::ImageFit::Fit };
+            object.kind = ObjectKind::Image {
+                file: file.to_owned(),
+                file_name: crate::images::source_file_name(std::path::Path::new(file)),
+                fit: sp_model::ImageFit::Fit,
+            };
             object.gradient = gradient.flatten();
             let id = object.id;
             draft.add(object);
@@ -4554,6 +4596,71 @@ mod tests {
                 "{words:?}"
             );
         });
+    }
+
+    #[test]
+    fn an_old_picture_or_video_shows_the_bin_name_or_the_kind() {
+        use crate::i18n::{Language, with_language};
+        with_language(Language::English, || {
+            for (file, fallback) in [("ab83.png", "Picture"), ("ab83.mp4", "Video")] {
+                let object: sp_model::Object = serde_json::from_value(serde_json::json!({
+                    "id": sp_model::Uuid::nil(), "name": "Renamed object", "kind": "image", "file": file
+                }))
+                .unwrap();
+                let ObjectKind::Image { file, file_name, fit } = object.kind else { panic!("a picture or video") };
+                assert!(file_name.is_none());
+                assert_eq!(fit, sp_model::ImageFit::Fit);
+                assert_eq!(shown_file_name(&file, file_name.as_deref(), &[]), fallback);
+                let item = MediaItem::new("From the bin".to_owned(), file.clone().into());
+                assert_eq!(shown_file_name(&file, file_name.as_deref(), &[item]), "From the bin");
+            }
+        });
+    }
+
+    #[test]
+    fn clicking_the_file_name_asks_to_replace_that_object() {
+        let mut state = editing_picture("Sunday Morning.png", None);
+        let draft = state.editing.as_ref().unwrap();
+        let target = (draft.serial, draft.selected.unwrap());
+        click_words(&mut state, &Theme::builtin(), "Sunday Morning.png");
+        assert_eq!(state.replace_picture_request, Some(target));
+        assert!(!state.picture_request);
+    }
+
+    #[test]
+    fn long_file_names_are_elided_inside_the_row_in_all_languages() {
+        fn drawn_name<'a>(shape: &'a egui::Shape, name: &str) -> Option<&'a egui::epaint::TextShape> {
+            match shape {
+                egui::Shape::Text(text) if text.galley.text() == name => Some(text),
+                egui::Shape::Vec(shapes) => shapes.iter().find_map(|shape| drawn_name(shape, name)),
+                _ => None,
+            }
+        }
+        let name = format!("{}.png", "Sunday morning — Велика неділя — ".repeat(6));
+        let theme = Theme::builtin();
+        for language in crate::i18n::Language::ALL {
+            crate::i18n::with_language(language, || {
+                let mut state = editing_picture(&name, None);
+                let ctx = crate::studio::tests::styled();
+                for _ in 0..2 {
+                    let raw = RawInput {
+                        screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(PANEL_WIDTH, 900.0))),
+                        ..RawInput::default()
+                    };
+                    let output = ctx.run_ui(raw, |ui| {
+                        egui::CentralPanel::default()
+                            .frame(Frame::NONE)
+                            .show(ui, |ui| inspector(ui, &mut state, &theme, &[]));
+                    });
+                    let text = output.shapes.iter().find_map(|clipped| drawn_name(&clipped.shape, &name));
+                    let text = text.expect("the filename is drawn");
+                    assert!(text.galley.elided, "{language:?}");
+                    assert_eq!(text.galley.rows.len(), 1, "{language:?}");
+                    assert!(text.pos.x + text.galley.size().x <= PANEL_WIDTH, "{language:?}");
+                    output.drop_without_applying_deltas();
+                }
+            });
+        }
     }
 
     #[test]
@@ -4625,7 +4732,7 @@ mod tests {
             };
             ctx.run_ui(raw, |ui| {
                 egui::CentralPanel::default().frame(Frame::NONE).show(ui, |ui| {
-                    inspector(ui, state, theme);
+                    inspector(ui, state, theme, &[]);
                     keys.clear();
                     ui.ctx().viewport(|viewport| {
                         for (_, rects) in viewport.this_pass.widgets.layers() {
@@ -5152,7 +5259,7 @@ mod tests {
             ..RawInput::default()
         };
         let output = ctx.run_ui(raw, |ui| {
-            egui::CentralPanel::default().frame(Frame::NONE).show(ui, |ui| inspector(ui, state, theme));
+            egui::CentralPanel::default().frame(Frame::NONE).show(ui, |ui| inspector(ui, state, theme, &[]));
         });
         let mut drawn = Vec::new();
         output.shapes.iter().for_each(|clipped| walk(clipped.clip_rect, &clipped.shape, &mut drawn));

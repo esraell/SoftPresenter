@@ -120,7 +120,9 @@ mod tests {
     fn editing(at: usize, gone: &[Role]) -> ThemeEdit {
         let mut theme = Theme::builtin();
         theme.templates[at].boxes.retain(|style| !gone.contains(&style.role));
-        ThemeEdit { template: at, ..ThemeEdit::of(0, theme) }
+        let mut edit = ThemeEdit::of(0, theme);
+        edit.template = at;
+        edit
     }
 
     /// Rows for Bibles whose words and references go in these boxes.

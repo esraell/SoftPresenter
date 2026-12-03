@@ -608,9 +608,10 @@ pub enum For {
     ThemePicture {
         theme: Uuid,
     },
-    /// A picture or video for the slide (or layout) open in the editor (its draft's number).
+    /// A file for the open slide or layout (by draft number), optionally replacing a given box.
     SlidePicture {
         draft: Option<u64>,
+        replace: Option<Uuid>,
     },
     /// A folder for this media playlist to follow.
     FollowFolder {
@@ -718,7 +719,7 @@ impl crate::App {
                 }
             }
             For::ThemePicture { theme } => self.theme_picture_chosen(theme, answer.paths()),
-            For::SlidePicture { draft } => self.slide_picture_chosen(draft, answer.paths()),
+            For::SlidePicture { draft, replace } => self.slide_picture_chosen(draft, replace, answer.paths()),
             For::FollowFolder { playlist } => {
                 if let Some(folder) = answer.paths().into_iter().next() {
                     self.follow_folder(playlist, Some(folder));
@@ -841,27 +842,36 @@ impl crate::App {
             return;
         }
         match crate::images::import(path) {
-            Ok(picture) => {
-                if let Some(edit) = state.theme_edit.as_mut() {
-                    edit.theme.background_picture = Some(picture.file);
-                    edit.changed = true;
-                }
-            }
+            Ok(picture) => state.set_theme_picture(Some(picture)),
             Err(problem) => state.notices.trouble(problem),
         }
     }
 
-    /// A picture or video chosen for a slide goes on it, copied into the Images folder, if that
-    /// slide is still the one open in the editor.
-    fn slide_picture_chosen(&mut self, draft: Option<u64>, chosen: Vec<PathBuf>) {
+    /// A file chosen for a slide goes on it or into the chosen box, if the target is still open.
+    fn slide_picture_chosen(&mut self, draft: Option<u64>, replace: Option<Uuid>, chosen: Vec<PathBuf>) {
         let Some(path) = chosen.first() else { return };
         let Some(running) = self.running.as_mut() else { return };
         let state = &mut running.home_state;
         if state.editing.as_ref().map(|editing| editing.serial) != draft {
             return;
         }
+        let replacement = draft.zip(replace);
+        if let Some((_, id)) = replacement
+            && !state.editing.as_ref().is_some_and(|editing| {
+                editing
+                    .slide
+                    .objects
+                    .iter()
+                    .any(|object| object.id == id && matches!(object.kind, sp_model::ObjectKind::Image { .. }))
+            })
+        {
+            return;
+        }
         match crate::images::import(path) {
-            Ok(picture) => state.picture_to_add.push(picture),
+            Ok(picture) => match replacement {
+                Some((serial, object)) => state.picture_to_replace = Some((serial, object, picture)),
+                None => state.picture_to_add.push(picture),
+            },
             Err(problem) => state.notices.trouble(problem),
         }
     }
@@ -1079,14 +1089,7 @@ mod tests {
     #[test]
     fn a_themes_picture_goes_to_that_theme_wherever_it_is_in_the_list() {
         use crate::home::ThemeEdit;
-        let edit = |index, theme: &sp_model::Theme| ThemeEdit {
-            index,
-            theme: theme.clone(),
-            version: None,
-            template: 0,
-            changed: false,
-            leave: false,
-        };
+        let edit = |index, theme: &sp_model::Theme| ThemeEdit::of(index, theme.clone());
         let (mut one, mut two) = (sp_model::Theme::builtin(), sp_model::Theme::builtin());
         one.id = Uuid::from_u128(1);
         two.id = Uuid::from_u128(2);

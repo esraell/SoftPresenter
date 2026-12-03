@@ -268,7 +268,10 @@ pub fn lay_out(source: &Source) -> Result<Laid, String> {
             picture.extension().map_or_else(String::new, |e| format!(".{}", e.to_string_lossy().to_lowercase()));
         let file = format!("{}{ending}", Uuid::new_v4());
         let name = picture.file_stem().map_or_else(|| "Picture".to_owned(), |stem| stem.to_string_lossy().into_owned());
-        let slide = picture_slide(file.clone(), name, width, height);
+        let mut slide = picture_slide(file.clone(), name, width, height);
+        if let sp_model::ObjectKind::Image { file_name, .. } = &mut slide.objects[0].kind {
+            *file_name = crate::images::source_file_name(picture);
+        }
         files.push((picture.clone(), slide.id, file));
         slides.push(slide);
     }

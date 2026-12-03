@@ -563,6 +563,12 @@ pub struct HomeState {
     /// True when a picture is to be chosen for the slide being edited; the picture chosen, copied
     /// into the Images folder, waiting to be put on the slide.
     pub picture_request: bool,
+    /// The picture or video box for which the inspector is asking for another file.
+    pub replace_picture_request: Option<(u64, sp_model::Uuid)>,
+    /// The media bin item asked for from the Add toolbar.
+    pub bin_picture_request: Option<sp_model::Uuid>,
+    /// The draft, box and replacement returned by the chooser.
+    pub picture_to_replace: Option<(u64, sp_model::Uuid, crate::images::Imported)>,
     /// True when a picture is to be chosen for the theme being edited.
     pub theme_picture_request: bool,
     pub picture_to_add: Vec<crate::images::Imported>,
@@ -2005,6 +2011,8 @@ impl BiblePage {
     }
 }
 
+type ThemePicture = (Option<String>, Option<String>);
+
 /// The Theme Editor's working copy of a theme.
 #[derive(Clone, Debug)]
 pub struct ThemeEdit {
@@ -2019,11 +2027,38 @@ pub struct ThemeEdit {
     pub changed: bool,
     /// Set when the operator asks to go back to the Service view.
     pub leave: bool,
+    picture_undo: Vec<ThemePicture>,
+    picture_redo: Vec<ThemePicture>,
 }
 
 impl ThemeEdit {
     pub fn of(index: usize, theme: Theme) -> ThemeEdit {
-        ThemeEdit { index, theme, version: None, template: 0, changed: false, leave: false }
+        ThemeEdit {
+            index,
+            theme,
+            version: None,
+            template: 0,
+            changed: false,
+            leave: false,
+            picture_undo: Vec::new(),
+            picture_redo: Vec::new(),
+        }
+    }
+
+    fn swap_picture(&mut self, (file, name): ThemePicture) -> ThemePicture {
+        self.changed = true;
+        (
+            std::mem::replace(&mut self.theme.background_picture, file),
+            std::mem::replace(&mut self.theme.background_picture_name, name),
+        )
+    }
+
+    fn step_picture(&mut self, redo: bool) {
+        let picture = if redo { self.picture_redo.pop() } else { self.picture_undo.pop() };
+        if let Some(picture) = picture {
+            let previous = self.swap_picture(picture);
+            if redo { self.picture_undo.push(previous) } else { self.picture_redo.push(previous) }
+        }
     }
 
     /// The templates shown: the usual ones, or the version's.
@@ -2177,6 +2212,9 @@ impl Default for HomeState {
             edit_request: None,
             menu_asked: None,
             picture_request: false,
+            replace_picture_request: None,
+            bin_picture_request: None,
+            picture_to_replace: None,
             theme_picture_request: false,
             picture_to_add: Vec::new(),
             slide_clip: Vec::new(),
@@ -2441,8 +2479,24 @@ impl HomeState {
         }
         let Some(draft) = self.editing.as_ref() else { return false };
         let steps = if redo { &self.edit_redo } else { &self.edit_steps };
-        matches!(steps.last(), Some(EditStep::Song | EditStep::Deleted))
+        matches!(steps.last(), Some(EditStep::Song | EditStep::Deleted | EditStep::ThemePicture))
             || if redo { draft.can_redo() } else { draft.can_undo() }
+    }
+
+    /// Changes the theme's background picture as one step in the editor's undo order.
+    pub fn set_theme_picture(&mut self, picture: Option<crate::images::Imported>) {
+        let Some(edit) = self.theme_edit.as_mut() else { return };
+        let picture = picture.map_or((None, None), |picture| (Some(picture.file), picture.file_name));
+        let previous = edit.swap_picture(picture);
+        edit.picture_undo.push(previous);
+        edit.picture_redo.clear();
+        if let Some(draft) = self.editing.as_mut() {
+            draft.clear_redo();
+            draft.break_run();
+        }
+        self.edit_steps.push(EditStep::ThemePicture);
+        self.edit_redo.clear();
+        self.clear_song_redo = true;
     }
 
     /// True for a presentation the app makes itself (a Bible passage, the VoxLive item, a song
@@ -2794,6 +2848,8 @@ impl HomeState {
     pub fn leave_theme_editor(&mut self) -> Option<EditorLeft> {
         let asked = self.theme_edit.as_ref().filter(|_| self.theme_editor_is_left())?.leave;
         self.theme_edit = None;
+        self.edit_steps.retain(|step| *step != EditStep::ThemePicture);
+        self.edit_redo.retain(|step| *step != EditStep::ThemePicture);
         self.editing = None;
         crate::end_look::editor_left(self);
         Some(if asked { EditorLeft::Asked } else { EditorLeft::DraftGone })
@@ -3539,6 +3595,10 @@ fn edit_view(
         }
         state.edit_redo.clear();
         state.edit_steps_draft = draft.serial;
+        if let Some(edit) = state.theme_edit.as_mut() {
+            edit.picture_undo.clear();
+            edit.picture_redo.clear();
+        }
     }
     let depth_before = state.editing.as_ref().map(EditDraft::undo_depth);
     let before = state.editing.as_ref().map(|draft| draft.slide.clone());
@@ -3691,8 +3751,14 @@ fn edit_view(
     // A picture or video chosen for the slide (or the theme's layout), put on it now so the
     // change is saved like any other.
     let pictures = std::mem::take(&mut state.picture_to_add);
+    let replacement = state.picture_to_replace.take();
     if let Some(draft) = state.editing.as_mut() {
         draft.add_images(&pictures);
+        if let Some((serial, object, picture)) = replacement
+            && serial == draft.serial
+        {
+            draft.replace_image(object, picture);
+        }
     }
     // Command-B, I and U change the selected objects' text (the typing field has its own, above).
     if !keys_taken && state.editing.is_some() && state.edit_request.is_none() {
@@ -3821,7 +3887,13 @@ fn edit_view(
         // `HomeState::can_undo` says the same, for the buttons that are greyed without one.
         let apps = |step: Option<&EditStep>| matches!(step, Some(EditStep::Song | EditStep::Deleted));
         if undo && (!keys_taken || undo_new_box) {
-            if apps(state.edit_steps.last()) {
+            if state.edit_steps.last() == Some(&EditStep::ThemePicture)
+                && let Some(edit) = state.theme_edit.as_mut()
+            {
+                edit.step_picture(false);
+                state.edit_steps.pop();
+                state.edit_redo.push(EditStep::ThemePicture);
+            } else if apps(state.edit_steps.last()) {
                 let step = state.edit_steps.pop().unwrap_or(EditStep::Song);
                 state.edit_redo.push(step);
                 state.song_undo = Some(false);
@@ -3832,7 +3904,13 @@ fn edit_view(
                 state.edit_redo.push(EditStep::Slide);
             }
         } else if redo && !keys_taken {
-            if apps(state.edit_redo.last()) {
+            if state.edit_redo.last() == Some(&EditStep::ThemePicture)
+                && let Some(edit) = state.theme_edit.as_mut()
+            {
+                edit.step_picture(true);
+                state.edit_redo.pop();
+                state.edit_steps.push(EditStep::ThemePicture);
+            } else if apps(state.edit_redo.last()) {
                 let step = state.edit_redo.pop().unwrap_or(EditStep::Song);
                 state.edit_steps.push(step);
                 state.song_undo = Some(true);
@@ -4216,7 +4294,7 @@ fn edit_view(
     state.template_left_out = crate::left_out::of(state, show);
     let mut leave = false;
     crate::studio::edit_column(ui, state, |ui, state| {
-        leave = crate::inspector::inspector(ui, state, theme);
+        leave = crate::inspector::inspector(ui, state, theme, show.media());
     });
 
     // Middle: the canvas.
@@ -4705,7 +4783,7 @@ fn edit_view(
         } else {
             fitted_bar
         });
-        crate::add_bar::show(ui, state, editor, &bar);
+        crate::add_bar::show(ui, state, editor, &bar, show.media());
     });
     crate::studio::round_corners(ui, middle);
 
@@ -4777,6 +4855,9 @@ fn edit_view(
             state.edit_steps.push(EditStep::Slide);
         }
         state.edit_redo.clear();
+        if let Some(edit) = state.theme_edit.as_mut() {
+            edit.picture_redo.clear();
+        }
         state.clear_song_redo = true;
     }
     if let Some(draft) = state.editing.as_mut() {
@@ -5680,6 +5761,8 @@ fn capitalize(text: &str) -> String {
 pub enum EditStep {
     /// A change to the slide being edited, which its draft undoes.
     Slide,
+    /// The background picture behind all of a theme's templates.
+    ThemePicture,
     /// A change to the song's slides (moved, pasted, deleted), which the app undoes.
     Song,
     /// Something deleted from one of the Edit view's lists (a template, a prop, a stage layout,
@@ -5700,7 +5783,7 @@ pub fn drop_slide_steps(steps: &mut Vec<EditStep>) -> bool {
     if changed_after {
         steps.retain(|step| *step == EditStep::Deleted);
     } else {
-        steps.retain(|step| *step != EditStep::Slide);
+        steps.retain(|step| !matches!(step, EditStep::Slide | EditStep::ThemePicture));
     }
     changed_after
 }
@@ -12041,6 +12124,72 @@ mod tests {
     }
 
     #[test]
+    fn replacing_a_file_keeps_the_object_and_takes_one_undo() {
+        use sp_model::{ImageFit, ObjectKind};
+        let show = three_songs();
+        let ctx = crate::studio::tests::styled();
+        let mut state = add_bar_state(&show, crate::add_bar::Editor::Slide);
+        let draft = state.editing.as_mut().unwrap();
+        let mut picture = sp_model::Object::image("old.png".into(), "Welcome".into(), 1600, 900);
+        picture.kind =
+            ObjectKind::Image { file: "old.png".into(), file_name: Some("Morning.png".into()), fit: ImageFit::Fill };
+        picture.frame = Some(sp_model::WHOLE_SLIDE);
+        picture.rotation = 12.0;
+        picture.opacity = 0.6;
+        picture.flip_h = true;
+        draft.slide.objects.insert(0, picture.clone());
+        draft.select_only(Some(picture.id));
+        let serial = draft.serial;
+        frame_texts(&ctx, &show, &mut state, vec![], 0.1);
+        let before = state.editing.as_ref().unwrap().slide.clone();
+        state.picture_to_replace = Some((
+            serial,
+            picture.id,
+            crate::images::Imported {
+                file: "new.mp4".into(),
+                name: "Evening".into(),
+                file_name: Some("Evening.mp4".into()),
+                width: 640,
+                height: 480,
+            },
+        ));
+        frame_texts(&ctx, &show, &mut state, vec![], 0.2);
+        let mut after = before.clone();
+        after.objects[0].kind =
+            ObjectKind::Image { file: "new.mp4".into(), file_name: Some("Evening.mp4".into()), fit: ImageFit::Fill };
+        assert_eq!(state.editing.as_ref().unwrap().slide, after, "including the frame and cropping fit");
+        assert_eq!(state.edit_steps, [EditStep::Slide]);
+        frame_texts(&ctx, &show, &mut state, vec![command_z(false)], 0.3);
+        assert_eq!(state.editing.as_ref().unwrap().slide, before);
+        assert!(!state.can_undo(false));
+    }
+
+    #[test]
+    fn a_theme_background_file_and_name_are_undone_together() {
+        let show = three_songs();
+        let ctx = crate::studio::tests::styled();
+        let mut state = add_bar_state(&show, crate::add_bar::Editor::Template);
+        let theme = &mut state.theme_edit.as_mut().unwrap().theme;
+        theme.background_picture = Some("old.png".into());
+        theme.background_picture_name = Some("Morning.png".into());
+        let before = theme.clone();
+        frame_texts(&ctx, &show, &mut state, vec![], 0.1);
+        state.set_theme_picture(Some(crate::images::Imported {
+            file: "new.png".into(),
+            name: "Evening".into(),
+            file_name: Some("Evening.png".into()),
+            width: 640,
+            height: 480,
+        }));
+        let after = state.theme_edit.as_ref().unwrap().theme.clone();
+        assert_eq!(after.background_picture_name.as_deref(), Some("Evening.png"));
+        frame_texts(&ctx, &show, &mut state, vec![command_z(false)], 0.2);
+        assert_eq!(state.theme_edit.as_ref().unwrap().theme, before);
+        frame_texts(&ctx, &show, &mut state, vec![command_z(true)], 0.3);
+        assert_eq!(state.theme_edit.as_ref().unwrap().theme, after);
+    }
+
+    #[test]
     fn a_number_starting_a_books_name_is_not_its_chapter() {
         assert!(!has_chapter("1 ко"));
         assert!(!has_chapter("1 John"));
@@ -12472,6 +12621,36 @@ mod tests {
     /// The objects of what is open in the editor.
     fn drafted(state: &HomeState) -> Vec<sp_model::Object> {
         state.editing.as_ref().map(|draft| draft.slide.objects.clone()).unwrap_or_default()
+    }
+
+    #[test]
+    fn the_media_add_menu_asks_for_the_chosen_bin_item() {
+        use crate::add_bar::{Editor, Kind};
+        let (ctx, mut show) = (crate::studio::tests::styled(), three_songs());
+        let item = sp_model::MediaItem::new("Sunday welcome".into(), "ab83.png".into());
+        let id = item.id;
+        show.add_media(item);
+        let mut state = add_bar_state(&show, Editor::Slide);
+        let window = vec2(1440.0, 900.0);
+        let mut time = 0.1;
+        let frame = add_bar_frame(&ctx, &show, &mut state, window, vec![], time);
+        let pos = frame.key(Kind::Picture).center();
+        let press = |pressed| Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Secondary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        for events in [vec![Event::PointerMoved(pos)], vec![press(true)], vec![press(false)]] {
+            time += 0.1;
+            add_bar_frame(&ctx, &show, &mut state, window, events, time);
+        }
+        time += 0.1;
+        let open = add_bar_frame(&ctx, &show, &mut state, window, vec![], time);
+        let choice = open.place("Sunday welcome").expect("the bin item is offered by name");
+        add_bar_click(&ctx, &show, &mut state, window, choice.center(), &mut time);
+        assert_eq!(state.bin_picture_request, Some(id));
+        assert!(!state.picture_request);
     }
 
     /// The Add toolbar over each editor shows its kinds by name, left to right, after its

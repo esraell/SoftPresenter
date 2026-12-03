@@ -102,6 +102,7 @@
   "editor.add.tip.screen": "Додати зображення екрана: виберіть, якого",
   "editor.add.key.text": "Текст",
   "editor.add.key.shape": "Фігура",
+  "editor.add.from_media_bin": "З медіатеки",
   "editor.add.key.picture": "Медіа",
   "editor.add.key.web": "Вебсторінка",
   "editor.add.key.ndi": "Джерело NDI",

@@ -648,6 +648,10 @@ impl EditDraft {
         !self.redo.is_empty()
     }
 
+    pub fn clear_redo(&mut self) {
+        self.redo.clear();
+    }
+
     /// Goes back one step. Returns true if anything changed.
     pub fn undo(&mut self) -> bool {
         let Some(earlier) = self.undo.pop() else { return false };
@@ -734,7 +738,7 @@ impl EditDraft {
     /// ([`Slide::over_the_background`]).
     pub fn add_image(&mut self, picture: &crate::images::Imported) {
         self.record();
-        let object = Object::image(picture.file.clone(), picture.name.clone(), picture.width, picture.height);
+        let object = picture.object();
         self.selected = Some(object.id);
         self.also.clear();
         let at = self.slide.over_the_background();
@@ -746,6 +750,21 @@ impl EditDraft {
     pub fn add_images(&mut self, pictures: &[crate::images::Imported]) {
         for picture in pictures {
             self.add_image(picture);
+        }
+    }
+
+    /// Changes the media in one box, leaving its frame and look as they were.
+    pub fn replace_image(&mut self, id: Uuid, picture: crate::images::Imported) {
+        let Some(at) = self.slide.objects.iter().position(|object| object.id == id) else { return };
+        let ObjectKind::Image { file, file_name, .. } = &self.slide.objects[at].kind else { return };
+        if *file == picture.file && *file_name == picture.file_name {
+            return;
+        }
+        self.record();
+        self.break_run();
+        if let ObjectKind::Image { file, file_name, .. } = &mut self.slide.objects[at].kind {
+            *file = picture.file;
+            *file_name = picture.file_name;
         }
     }
 
@@ -1703,6 +1722,7 @@ mod tests {
         let imported = |file: &str, name: &str| crate::images::Imported {
             file: file.to_owned(),
             name: name.to_owned(),
+            file_name: crate::images::source_file_name(std::path::Path::new(file)),
             width: 1920,
             height: 1080,
         };
@@ -1779,6 +1799,7 @@ mod tests {
             .map(|name| crate::images::Imported {
                 file: format!("{name}.png"),
                 name: (*name).to_owned(),
+                file_name: Some(format!("{name}.png")),
                 width: 800,
                 height: 600,
             })
@@ -1786,6 +1807,9 @@ mod tests {
         d.add_images(&dropped);
         let names: Vec<&str> = d.slide.objects.iter().map(|o| o.name.as_str()).collect();
         assert_eq!(&names[..3], ["one", "two", "three"]);
+        for (object, picture) in d.slide.objects.iter().zip(&dropped) {
+            assert!(matches!(&object.kind, ObjectKind::Image { file_name, .. } if *file_name == picture.file_name));
+        }
         assert_eq!(d.slide.objects[3..].iter().map(|o| o.id).collect::<Vec<_>>(), words, "under the words");
         assert_eq!(d.selected, Some(d.slide.objects[2].id), "the last one dropped is picked");
         assert!(d.also.is_empty());

@@ -102,6 +102,7 @@
   "editor.add.tip.screen": "Bildschirminhalt hinzufügen: wähle den Bildschirm",
   "editor.add.key.text": "Text",
   "editor.add.key.shape": "Form",
+  "editor.add.from_media_bin": "Aus der Mediathek",
   "editor.add.key.picture": "Medien",
   "editor.add.key.web": "Webseite",
   "editor.add.key.ndi": "NDI-Quelle",

@@ -814,7 +814,7 @@ impl<'a, 'p> SlideCx<'a, 'p> {
     fn picture_object(&mut self, name: &str, frame: SlideRect, path: &str, crop: Option<[f32; 4]>) -> Option<Object> {
         let (file, _, _) = self.picture(path, crop)?;
         let mut object = base_object(name, frame);
-        object.kind = ObjectKind::Image { file, fit: ImageFit::Stretch };
+        object.kind = ObjectKind::Image { file, file_name: None, fit: ImageFit::Stretch };
         Some(object)
     }
 
@@ -1784,7 +1784,7 @@ mod tests {
             })
             .collect();
         assert_eq!(kinds, ["image", "text", "shape"]);
-        let ObjectKind::Image { file, fit } = &second.objects[0].kind else { unreachable!() };
+        let ObjectKind::Image { file, fit, .. } = &second.objects[0].kind else { unreachable!() };
         assert_eq!((file.as_str(), *fit), ("picture-1.png", ImageFit::Stretch));
         assert_eq!(second.objects[0].frame, Some(SlideRect { x: 0.0, y: 0.0, w: 1920.0, h: 1080.0 }));
         let (words, style) = text_of(&second.objects[1]);
