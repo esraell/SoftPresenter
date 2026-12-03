@@ -1913,6 +1913,11 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   only on the window's size and the language, never on a click. Zoomed in, the well stays at
   the top left of the canvas while the slide moves under it. Undo takes back anything it
   added.
+- Copy and Paste work with pictures, videos, shapes, text boxes and mixed selections across
+  song slides, templates, props and stage layouts. A box that shows an audience screen can
+  only be pasted onto a stage layout. Objects keep their position when pasted into a
+  different slide or layout. Another paste on the same canvas moves the copies a little
+  down and right, and Undo removes one whole paste.
 - In the Edit view: rulers numbered in the slide's pixels, showing the selected object's
   extent; Zoom (Fit, 25% to 200%, or pinch) with two-finger scrolling around a zoomed slide; and
   Grid, which shows a grid that boxes snap to.

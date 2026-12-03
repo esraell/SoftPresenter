@@ -87,6 +87,7 @@
   "edit.words.syntax": "[Часть] начинает часть  ·  пустая строка начинает новый слайд  ·  -- ставится перед переводом",
   "edit.cant_undo": "Это нельзя отменить.",
   "edit.cant_undo.after": "{note} Это нельзя отменить.",
+  "edit.clip.objects": "Объекты слайда",
   "edit.clip.slide": "Слайд",
   "edit.clip.slides": "Слайды: {n}",
   "edit.why.copy_a_style": "Сначала скопируйте стиль",

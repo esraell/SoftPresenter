@@ -11,6 +11,8 @@ use crate::i18n::{t, tg, tgf, tk};
 pub const MIN_SIDE: f32 = 20.0;
 /// How many changes can be undone.
 const UNDO_LIMIT: usize = 200;
+/// How far a duplicate or a repeated paste moves in each direction, in slide units.
+pub const PASTE_OFFSET: f32 = 40.0;
 
 /// One of the eight places an object can be resized from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -890,17 +892,23 @@ impl EditDraft {
             .collect()
     }
 
-    /// Puts copies of objects on the slide, on top, a little down and right of where they
-    /// were copied from, and selects them.
+    /// Duplicates objects a little down and right of where they were copied from.
     pub fn paste(&mut self, objects: &[Object]) {
-        if objects.is_empty() {
-            return;
+        self.paste_at_offset(objects, PASTE_OFFSET);
+    }
+
+    /// Puts copies of the supported objects on the slide and selects them in one undo step.
+    pub fn paste_at_offset(&mut self, objects: &[Object], offset: f32) -> bool {
+        // A screen picture belongs on a stage layout: anywhere else it would show nothing.
+        let keeps_roles = self.keeps_roles;
+        let mut allowed =
+            objects.iter().filter(|object| keeps_roles || !matches!(object.kind, ObjectKind::Screen { .. })).peekable();
+        if allowed.peek().is_none() {
+            return false;
         }
         self.record();
         let mut ids = Vec::new();
-        // A screen picture belongs on a stage layout: anywhere else it would show nothing.
-        let fits = |object: &&Object| self.keeps_roles || !matches!(object.kind, ObjectKind::Screen { .. });
-        for object in objects.iter().filter(fits) {
+        for object in allowed {
             let mut copy = object.clone();
             copy.id = Uuid::new_v4();
             // A copy belongs to no theme box: two boxes with one role would fight over it.
@@ -908,14 +916,15 @@ impl EditDraft {
                 copy.role = None;
             }
             if let Some(frame) = copy.frame.as_mut() {
-                frame.x += 40.0;
-                frame.y += 40.0;
+                frame.x += offset;
+                frame.y += offset;
             }
             ids.push(copy.id);
             self.slide.objects.push(copy);
         }
         self.selected = ids.first().copied();
         self.also = ids.into_iter().skip(1).collect();
+        true
     }
 
     /// Makes the change just made to the first selected object to every other selected one:

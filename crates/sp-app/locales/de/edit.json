@@ -83,6 +83,7 @@
   "edit.words.syntax": "[Teil] beginnt einen Teil  ·  eine Leerzeile beginnt eine neue Folie  ·  -- steht vor der Übersetzung",
   "edit.cant_undo": "Das lässt sich nicht widerrufen.",
   "edit.cant_undo.after": "{note} Das lässt sich nicht widerrufen.",
+  "edit.clip.objects": "Folienobjekte",
   "edit.clip.slide": "Folie",
   "edit.clip.slides": "{n} Folien",
   "edit.why.copy_a_style": "Kopiere zuerst einen Stil",

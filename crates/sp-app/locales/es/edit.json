@@ -86,6 +86,7 @@
   "edit.words.syntax": "[Grupo] empieza un grupo  ·  una línea en blanco empieza una diapositiva nueva  ·  -- va antes de la traducción",
   "edit.cant_undo": "No se puede deshacer.",
   "edit.cant_undo.after": "{note} No se puede deshacer.",
+  "edit.clip.objects": "Objetos de la diapositiva",
   "edit.clip.slide": "Diapositiva",
   "edit.clip.slides": "{n} diapositivas",
   "edit.why.copy_a_style": "Primero copia un estilo",

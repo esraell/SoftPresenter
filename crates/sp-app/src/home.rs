@@ -214,6 +214,47 @@ impl WordsLeft {
     }
 }
 
+/// The full selection stays in the app. The system clipboard carries its words, or a label
+/// when there are no words, so it can deliver a Paste event for a picture or shape too.
+pub(crate) struct ObjectClipboard {
+    objects: Vec<sp_model::Object>,
+    text: String,
+    last_draft: u64,
+    offset: f32,
+}
+
+impl ObjectClipboard {
+    fn copy(ctx: &egui::Context, draft: &EditDraft, theme: &Theme) -> Option<Self> {
+        let mut objects = draft.copied(theme);
+        if objects.is_empty() {
+            return None;
+        }
+        // A copied text box keeps its look when it loses its role or goes to another theme.
+        // Media references already resolve in the same library for every draft.
+        for object in &mut objects {
+            if let Some(look) =
+                object.text_style().and_then(|own| theme.text_style_on(&draft.slide, object.role.as_ref(), own))
+                && let Some(style) = object.text_style_mut()
+            {
+                *style = sp_model::TextStyle::all(&look);
+            }
+        }
+        let words: Vec<&str> = objects.iter().filter_map(sp_model::Object::as_text).collect();
+        let words = words.join("\n").replace("\r\n", "\n");
+        let text = if words.trim().is_empty() { t("edit.clip.objects", "Slide objects").to_owned() } else { words };
+        ctx.copy_text(text.clone());
+        Some(Self { objects, text, last_draft: draft.serial, offset: 0.0 })
+    }
+
+    fn paste(&mut self, draft: &mut EditDraft) {
+        let offset = if self.last_draft == draft.serial { self.offset + crate::editor::PASTE_OFFSET } else { 0.0 };
+        if draft.paste_at_offset(&self.objects, offset) {
+            self.last_draft = draft.serial;
+            self.offset = offset;
+        }
+    }
+}
+
 pub struct HomeState {
     /// How slides are laid out, and how many fit across the grid (2 to 7).
     pub slide_view: SlideView,
@@ -249,9 +290,7 @@ pub struct HomeState {
 
     /// The song a new slide has just been asked for, at its end. The app adds it.
     pub add_slide: Option<usize>,
-    /// Objects copied in the editor, and the words that went to the system clipboard with them.
-    pub object_clip: Vec<sp_model::Object>,
-    pub object_clip_text: String,
+    pub(crate) object_clip: Option<ObjectClipboard>,
     /// The running orders, and the one in front.
     pub services: crate::service::Services,
     /// For each presentation, the name its song is found by again in a service.
@@ -2172,8 +2211,7 @@ impl Default for HomeState {
             renaming_theme: None,
 
             add_slide: None,
-            object_clip: Vec::new(),
-            object_clip_text: String::new(),
+            object_clip: None,
             services: crate::service::Services::default(),
             song_keys: Vec::new(),
             renaming_service: None,
@@ -3676,27 +3714,19 @@ fn edit_view(
         });
         if let Some(draft) = state.editing.as_mut() {
             if (copy || cut || duplicate) && draft.selected.is_some() {
-                let copies = draft.copied(theme);
                 if duplicate {
-                    draft.paste(&copies);
-                } else {
-                    // The words also go to the system clipboard, so they can be pasted
-                    // elsewhere, and so a paste here can tell these are the objects meant.
-                    let words: Vec<&str> = copies.iter().filter_map(sp_model::Object::as_text).collect();
-                    state.object_clip_text = words.join("\n");
-                    ui.ctx().copy_text(state.object_clip_text.clone());
-                    state.object_clip = copies;
+                    draft.paste(&draft.copied(theme));
+                } else if let Some(clip) = ObjectClipboard::copy(ui.ctx(), draft, theme) {
+                    state.object_clip = Some(clip);
+                    state.slide_clip_text.clear();
                     if cut {
                         draft.delete_selected();
                     }
                 }
             } else if let Some(text) = pasted.as_ref()
-                && !state.object_clip.is_empty()
-                && *text == state.object_clip_text
+                && let Some(clip) = state.object_clip.as_mut().filter(|clip| clip.text == *text)
             {
-                draft.paste(&state.object_clip);
-                // Pasting again lands further on, not on top of the last copy.
-                state.object_clip = draft.copied(theme);
+                clip.paste(draft);
             } else if copy && draft.selected.is_none() && !theme_mode && !prop_mode && !stage_mode {
                 // With no object selected, Copy takes the slides picked out in the list, or the
                 // slide itself, as it now is.
@@ -10380,6 +10410,7 @@ fn copy_these_slides(ctx: &egui::Context, state: &mut HomeState, slides: Vec<Sli
     }
     state.slide_clip = slides;
     state.slide_clip_text = text.clone();
+    state.object_clip = None;
     ctx.copy_text(text);
 }
 
@@ -12096,6 +12127,168 @@ mod tests {
         // Something else copied since: Paste is not of the slides.
         run(&mut state, vec![Event::Paste("other words".to_owned())]);
         assert!(state.slide_request.is_none());
+    }
+
+    fn object_clipboard_frame(ctx: &egui::Context, show: &Show, state: &mut HomeState, event: Event) -> Option<String> {
+        let raw = RawInput { focused: true, events: vec![event], ..input(None) };
+        let output = ctx.run_ui(raw, |ui| {
+            home_ui(ui, show, state, &Theme::builtin(), &mut |_| None, Preview::default(), None);
+        });
+        let copied = output.platform_output.commands.iter().find_map(|command| match command {
+            egui::OutputCommand::CopyText(text) => Some(text.clone()),
+            _ => None,
+        });
+        output.drop_without_applying_deltas();
+        copied
+    }
+
+    #[test]
+    fn a_picture_pastes_between_songs_and_templates_with_its_file_and_look() {
+        use sp_model::{Build, BuildEffect, ImageFit, Object, ObjectKind, Uuid};
+
+        let path = std::env::temp_dir().join(format!("sp-clipboard-{}.png", Uuid::new_v4()));
+        image::RgbImage::from_pixel(16, 9, image::Rgb([30, 60, 90])).save(&path).unwrap();
+        let mut picture = Object::image(path.to_string_lossy().into_owned(), "Welcome".to_owned(), 16, 9);
+        if let ObjectKind::Image { file_name, fit, .. } = &mut picture.kind {
+            *file_name = Some("Welcome.png".to_owned());
+            *fit = ImageFit::Fill;
+        }
+        picture.frame = Some(SlideRect { x: 100.0, y: 120.0, w: 600.0, h: 150.0 });
+        picture.rotation = 12.0;
+        picture.opacity = 0.7;
+        picture.flip_h = true;
+        picture.build_in = Some(Build::of(BuildEffect::Dissolve));
+        let show = three_songs();
+        let ctx = crate::studio::tests::styled();
+        let mut state = add_bar_state(&show, crate::add_bar::Editor::Slide);
+        let draft = state.editing.as_mut().unwrap();
+        draft.add(picture.clone());
+        let text = object_clipboard_frame(&ctx, &show, &mut state, Event::Copy).expect("clipboard text");
+        assert!(!text.trim().is_empty(), "the system can deliver a paste for a picture");
+
+        let check = |pasted: &Object| {
+            assert_ne!(pasted.id, picture.id);
+            assert_eq!(pasted, &Object { id: pasted.id, ..picture.clone() });
+            let ObjectKind::Image { file, .. } = &pasted.kind else { panic!("a picture") };
+            assert_eq!(crate::images::resolve(file).as_deref(), Some(path.as_path()));
+            let loaded = crate::images::load(file).expect("the same picture loads in its new place");
+            assert_eq!((loaded.width(), loaded.height()), (16, 9));
+        };
+
+        state.editing = EditDraft::of(&show, SlideRef { presentation: 1, slide: 0 });
+        object_clipboard_frame(&ctx, &show, &mut state, Event::Paste(text.clone()));
+        let (at, changed) = state.pending_edit.take().expect("the other song's slide will be saved");
+        assert_eq!(at.presentation, 1);
+        check(changed.objects.last().unwrap());
+
+        let mut theme_edit = ThemeEdit::of(0, Theme::builtin());
+        state.editing = theme_edit.show(None, 0);
+        state.theme_edit = Some(theme_edit);
+        object_clipboard_frame(&ctx, &show, &mut state, Event::Paste(text));
+        let edit = state.theme_edit.as_mut().unwrap();
+        let saved = edit.open_template().unwrap().objects.last().expect("picture saved in the template");
+        check(saved);
+        let id = saved.id;
+
+        // Reopen the saved template before copying from it.
+        state.editing = edit.show(None, 0);
+        state.editing.as_mut().unwrap().select_only(Some(id));
+        let text = object_clipboard_frame(&ctx, &show, &mut state, Event::Copy).expect("clipboard text");
+        state.theme_edit.as_mut().unwrap().leave = true;
+        assert!(state.leave_theme_editor().is_some());
+        state.editing = EditDraft::of(&show, SlideRef { presentation: 2, slide: 0 });
+        object_clipboard_frame(&ctx, &show, &mut state, Event::Paste(text));
+        let (at, changed) = state.pending_edit.take().expect("the third song's slide will be saved");
+        assert_eq!(at.presentation, 2);
+        let pasted = changed.objects.last().unwrap();
+        assert_ne!(pasted.id, id);
+        check(pasted);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn a_mixed_object_paste_offsets_the_repeat_and_undo_removes_it_in_one_step() {
+        use sp_model::{Object, Role};
+
+        let show = three_songs();
+        let ctx = crate::studio::tests::styled();
+        let mut state = add_bar_state(&show, crate::add_bar::Editor::Slide);
+        let draft = state.editing.as_mut().unwrap();
+        let words = Object::text(Role::primary(), "Welcome\r\nFriends");
+        let picture = Object::image("welcome.png".to_owned(), "Welcome picture".to_owned(), 16, 9);
+        draft.add(words.clone());
+        draft.add(picture.clone());
+        draft.toggle_selected(words.id);
+        let text = object_clipboard_frame(&ctx, &show, &mut state, Event::Copy).expect("clipboard text");
+        assert_eq!(text, "Welcome\nFriends", "the words can also be pasted into a text field");
+
+        state.editing = EditDraft::of(&show, SlideRef { presentation: 1, slide: 0 });
+        let before = state.editing.as_ref().unwrap().slide.clone();
+        object_clipboard_frame(&ctx, &show, &mut state, Event::Paste("Something else".to_owned()));
+        assert_eq!(state.editing.as_ref().unwrap().slide, before);
+        object_clipboard_frame(&ctx, &show, &mut state, Event::Paste(text.clone()));
+        let first = state.editing.as_ref().unwrap().slide.clone();
+        let added = &first.objects[before.objects.len()..];
+        assert_eq!(added.len(), 2);
+        assert_eq!(added[0].as_text(), words.as_text());
+        assert_eq!(added[1].kind, picture.kind);
+        assert_eq!(added[1].frame, picture.frame);
+        object_clipboard_frame(&ctx, &show, &mut state, Event::Paste(text));
+        let second = &state.editing.as_ref().unwrap().slide;
+        assert_eq!(second.objects.len(), first.objects.len() + 2);
+        for (original, repeat) in added.iter().zip(&second.objects[first.objects.len()..]) {
+            let frame = original.frame.unwrap();
+            assert_eq!(repeat.frame, Some(SlideRect { x: frame.x + 40.0, y: frame.y + 40.0, ..frame }));
+        }
+
+        let undo = || Event::Key {
+            key: Key::Z,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::COMMAND,
+        };
+        object_clipboard_frame(&ctx, &show, &mut state, undo());
+        assert_eq!(state.editing.as_ref().unwrap().slide, first);
+        object_clipboard_frame(&ctx, &show, &mut state, undo());
+        assert_eq!(state.editing.as_ref().unwrap().slide, before);
+    }
+
+    #[test]
+    fn pasting_into_a_prop_keeps_media_and_leaves_screen_objects_for_stage_layouts() {
+        use sp_model::{Object, Shape};
+
+        let show = three_songs();
+        let ctx = crate::studio::tests::styled();
+        let mut state = props_open(&["Welcome"], 0);
+        state.stage_layouts = crate::stage::builtin_layouts();
+        state.editing = crate::stage_editor::draft(&state, 0);
+        let draft = state.editing.as_mut().unwrap();
+        let screen = Object::screen(None);
+        let video = Object::image("Media/welcome.mp4".to_owned(), "Welcome video".to_owned(), 16, 9);
+        let shape = Object::shape(Shape::Rectangle);
+        for object in [&screen, &video, &shape] {
+            draft.add(object.clone());
+        }
+        draft.toggle_selected(video.id);
+        draft.toggle_selected(screen.id);
+        let text = object_clipboard_frame(&ctx, &show, &mut state, Event::Copy).expect("clipboard text");
+
+        state.editing = crate::studio::prop_draft(&state, 0);
+        object_clipboard_frame(&ctx, &show, &mut state, Event::Paste(text.clone()));
+        let added = &state.props[0].slide.objects[1..];
+        assert_eq!(added.len(), 2);
+        assert_eq!(added[0].kind, video.kind);
+        assert_eq!(added[1].kind, shape.kind);
+
+        state.editing = crate::stage_editor::draft(&state, 1);
+        let count = state.editing.as_ref().unwrap().slide.objects.len();
+        object_clipboard_frame(&ctx, &show, &mut state, Event::Paste(text));
+        let added = &state.stage_layouts[1].objects[count..];
+        assert_eq!(added.len(), 3);
+        assert_eq!(added[0].kind, screen.kind);
+        assert_eq!(added[1].kind, video.kind);
+        assert_eq!(added[2].kind, shape.kind);
     }
 
     #[test]
