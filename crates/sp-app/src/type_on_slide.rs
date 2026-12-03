@@ -399,9 +399,9 @@ pub fn show(
     if started || refocus || press {
         response.request_focus();
     }
-    let focused = response.has_focus();
-    // The field is the one with the keyboard even while its window isn't in front (when the
-    // toolkit says no control has it): the caret then still shows where typing will go on.
+    // The field is the one with the keyboard even while the toolkit says its window isn't in
+    // front: on a Mac it can say so while the window is (winit #4371), so the keys that reach
+    // the window are the words', as in the toolkit's own text fields, and the caret shows.
     let holds = ui.memory(|memory| memory.has_focus(field));
 
     // The pointer: a press places the caret (with Shift, the selection's end), a drag selects,
@@ -437,7 +437,7 @@ pub fn show(
     }
 
     // The keys, while the field has the keyboard.
-    if focused {
+    if holds {
         let events = ui.input(|input| input.filtered_events(&keys));
         let typed = type_events(&mut draft.slide, theme, id, &mut caret, &events);
         if let Some(words) = typed.copy {

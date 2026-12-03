@@ -18295,6 +18295,35 @@ mod tests {
     }
 
     #[test]
+    fn the_words_take_the_keys_when_the_toolkit_says_the_window_is_not_in_front() {
+        // On a Mac the toolkit can say the window isn't in front while it is (winit #4371): the
+        // keys that reach the window are still the words', as in the toolkit's own text fields.
+        let (show, mut state) = song_open(&[("Verse 1", 1)], 0);
+        let (ctx, mut time) = (egui::Context::default(), 0.0);
+        let id = typing_begun(&ctx, &show, &mut state, &mut time);
+        let mut keys = |state: &mut HomeState, events: Vec<Event>| {
+            time += 0.1;
+            let raw = RawInput {
+                screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1280.0, 800.0))),
+                time: Some(time),
+                focused: false,
+                events,
+                ..RawInput::default()
+            };
+            let output = ctx.run_ui(raw, |ui| {
+                home_ui(ui, &show, state, &Theme::builtin(), &mut |_| None, Preview::default(), None);
+            });
+            output.drop_without_applying_deltas();
+        };
+        keys(&mut state, vec![Event::Text("X".to_owned())]);
+        assert_eq!(typing_words(&state), "Verse 1X line 0");
+        keys(&mut state, pressed(Key::Backspace, Modifiers::NONE));
+        keys(&mut state, pressed(Key::Backspace, Modifiers::NONE));
+        assert_eq!(typing_words(&state), "Verse  line 0");
+        assert_eq!(state.editing.as_ref().and_then(|draft| draft.typing), Some(id), "still typing in the box");
+    }
+
+    #[test]
     fn the_caret_and_the_selection_are_drawn_over_the_words_where_the_renderer_put_them() {
         fn walk(shape: &egui::Shape, lines: &mut Vec<[egui::Pos2; 2]>, picked: &mut Vec<Rect>) {
             match shape {
