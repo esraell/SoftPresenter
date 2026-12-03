@@ -1144,22 +1144,55 @@ pub fn page_view(ui: &mut egui::Ui, show: &Show, state: &mut HomeState, commands
     let mut clicked: Option<(VerseRef, Option<usize>, bool, egui::Id)> = None;
     let shift = ui.input(|input| input.modifiers.shift);
     let follow_pick = state.pick_scroll > 0;
-    let mut followed = false;
     let live_seen = show.live();
     let follow_live = live_seen != state.bible.page_live_seen;
     state.bible.page_live_seen = live_seen;
     let note_height = 72.0;
     let double_mode = state.slide_click() == crate::key_table::SlideClick::Double;
-    egui::ScrollArea::vertical().id_salt("bible page").auto_shrink([false, false]).show_viewport(ui, |ui, viewport| {
+    let mut area = egui::ScrollArea::vertical()
+        .id_salt("bible page")
+        .min_scrolled_height(0.0)
+        .animated(false)
+        .auto_shrink([false, false]);
+    let lines = &state.bible.page.lines;
+    let centre = state.bible.search_centre;
+    let height = ui.available_height();
+    // Give the first and last verses enough room to sit in the middle too.
+    let before = centre.and_then(|_| lines.first()).map_or(0.0, |line| ((height - line.height) / 2.0).max(0.0));
+    let after =
+        centre.and_then(|_| lines.last()).map_or(0.0, |line| ((height - line.height) / 2.0 - note_height).max(0.0));
+    let total = before + state.bible.page.height + note_height + after;
+    let search_jump = centre.filter(|centre| centre.shown_in != Some(crate::home::BibleView::Page));
+    let target_slide = picked.or(search_jump.map(|centre| centre.slide));
+    let target_verse = search_jump.filter(|centre| target_slide == Some(centre.slide)).and_then(|centre| centre.verse);
+    let target = if search_jump.is_some() || (follow_pick && (centre.is_none() || picked.is_some())) {
+        lines
+            .iter()
+            .find(|line| target_verse == Some(line.lead))
+            .or_else(|| lines.iter().find(|line| target_slide.is_some() && line.slide == target_slide))
+            .or_else(|| lines.iter().find(|line| line.asked))
+    } else {
+        None
+    };
+    let followed = target.is_some();
+    if let Some(line) = target {
+        let offset = (before + line.top + line.height / 2.0 - height / 2.0).clamp(0.0, (total - height).max(0.0));
+        area = crate::studio::scroll_at(ui, ui.make_persistent_id(egui::IdSalt::new("bible page")), area, offset);
+        if let Some(centre) = search_jump {
+            state.bible.search_centre =
+                Some(crate::home::BibleSearchCentre { shown_in: Some(crate::home::BibleView::Page), ..centre });
+        }
+    }
+    area.show_viewport(ui, |ui, viewport| {
         let cache = &state.bible.page;
-        ui.set_height(cache.height + note_height);
-        let origin = ui.max_rect().min;
+        ui.set_height(total);
+        let origin = ui.max_rect().min + vec2(0.0, before);
         let painter = ui.painter().clone();
         // The first verse in view, found by halving: rows differ in height.
-        let first = cache.lines.partition_point(|line| line.top + line.height < viewport.min.y);
+        let first = cache.lines.partition_point(|line| before + line.top + line.height < viewport.min.y);
         let row_rect = |line: &Line| Rect::from_min_size(origin + vec2(0.0, line.top), vec2(width, line.height));
         for line in &cache.lines[first..] {
-            if line.top > viewport.max.y {
+            if before + line.top > viewport.max.y {
                 break;
             }
             let rect = row_rect(line);
@@ -1205,18 +1238,13 @@ pub fn page_view(ui: &mut egui::Ui, show: &Show, state: &mut HomeState, commands
                 clicked = Some((line.verse, line.slide, response.double_clicked(), response.id));
             }
         }
-        // The verse picked (after a lookup, ↑ or ↓) or the verse on screen kept in sight.
-        let target = |want: &dyn Fn(&Line) -> bool| cache.lines.iter().find(|line| want(line)).map(row_rect);
-        if follow_pick
-            && let Some(rect) =
-                target(&|line| picked.is_some() && line.slide == picked).or_else(|| target(&|line| line.asked))
-        {
-            ui.scroll_to_rect_animation(rect, Some(Align::Center), egui::style::ScrollAnimation::none());
-            followed = true;
-        } else if follow_live
+        // A verse just put on screen is also kept in sight.
+        if !followed
+            && follow_live
             && let Some(range) = on_screen
-            && let Some(rect) = target(&|line| range.start <= line.lead && line.lead <= range.end)
-            && !viewport.translate(origin.to_vec2()).contains_rect(rect)
+            && let Some(rect) =
+                cache.lines.iter().find(|line| range.start <= line.lead && line.lead <= range.end).map(row_rect)
+            && !ui.clip_rect().contains_rect(rect)
         {
             ui.scroll_to_rect_animation(rect, None, egui::style::ScrollAnimation::none());
         }
@@ -1443,20 +1471,19 @@ pub(crate) fn found_picked(show: &Show, state: &mut HomeState, picked: Option<Op
             if let Some(found) = state.bible.found.get(at).cloned() {
                 state.bible.open_found(&found, chapter, live);
                 let lead = state.bible.lead().and_then(|lead| state.bible.shelf.get(lead).ok());
-                let place = lead.as_ref().and_then(|lead| {
-                    let verse = sp_bible::parse_reference_in(&found.kept, &lead.info.language).ok()?.start;
-                    Some(crate::bible::in_its_chapter(lead, verse).1)
-                });
+                let verse = lead
+                    .as_ref()
+                    .and_then(|lead| Some(sp_bible::parse_reference_in(&found.kept, &lead.info.language).ok()?.start));
                 // The verse alone is the passage, its first verse picked; its whole chapter, the
                 // verse picked in it.
-                match place.filter(|_| chapter) {
-                    Some(place) => {
-                        let slide = if state.bible.options.break_on_new_verse { place } else { 0 };
-                        state.pick_made_verse(show, slide);
+                let slide = match (chapter, &lead, verse) {
+                    (true, Some(lead), Some(verse)) if state.bible.options.break_on_new_verse => {
+                        crate::bible::in_its_chapter(lead, verse).1
                     }
-                    None => {
-                        state.pick_passage(show);
-                    }
+                    _ => state.bible.passage_slides().start,
+                };
+                if state.pick_made_verse(show, slide) {
+                    state.bible.centre_search(slide, verse);
                 }
             }
         }

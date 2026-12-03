@@ -1455,7 +1455,8 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   at the Service view's size: with a slide a verse, the same chapter as the page, the passage's
   slides in a fine faint ring (the verse picked in its ink ring, the verse
   on screen in orange), so any verse can be clicked there too; made into one slide, that slide.
-  Which of the two is kept between starts.
+  The reference field and the verses found by their words bring the chosen verse straight to the
+  middle in either view. Which view is open is kept between starts.
 - **What the operator reads follows the language typed; what the screens show does not.** A
   reference typed with an English book name (`gen 1 1`) is named back in English in the
   reference field (`Genesis 1:1`), and in the find box quoted from the first English Bible in
@@ -1648,7 +1649,8 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   that song). When that song can't be edited (it has no slides, or it is a Bible passage or the
   VoxLive item, which the app makes), Edit opens the song on screen, then the first song of the
   playlist in front, then the first song there is; with no song at all a brief cue says how to make
-  one. On a Mac, Command-3 had stopped reaching the menu bar's Edit; it does again.
+  one. The song and slide lists open with the chosen song and slide already in view.
+  On a Mac, Command-3 had stopped reaching the menu bar's Edit; it does again.
 - **Moving slides.** Drag a slide to another place in its song, in the Service view's grid or the
   Edit view's list; an ink line shows where it will go (before or after the slide it is dropped
   on, by which half of it the pointer is over, in that slide's group), the slides being moved go

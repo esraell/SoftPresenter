@@ -225,8 +225,8 @@ pub fn list(
     let open = open_layout(state);
     let mut asked = None;
     let list = egui::Id::unique("stage layout pictures");
-    egui::ScrollArea::vertical().id_salt("stage layouts").auto_shrink([false, false]).show(ui, |ui| {
-        let side = egui::Margin { left: 20, right: 20, top: crate::studio::LIST_TOP as i8, bottom: 12 };
+    let side = egui::Margin { left: 20, right: 20, top: crate::studio::LIST_TOP as i8, bottom: 12 };
+    crate::studio::picture_list(ui, "stage layouts", side, state.stage_layouts.len(), open).show(ui, |ui| {
         egui::Frame::new().inner_margin(side).show(ui, |ui| {
             ui.spacing_mut().item_spacing = vec2(0.0, crate::studio::LIST_BETWEEN);
             let only_one = state.stage_layouts.len() <= 1;

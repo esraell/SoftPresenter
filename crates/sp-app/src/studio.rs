@@ -1927,6 +1927,50 @@ const LIST_STRIP: f32 = 24.0;
 /// Between one picture of the list and the next.
 pub const LIST_BETWEEN: f32 = 6.0;
 
+fn list_picture_height(width: f32) -> f32 {
+    LIST_PICTURE_INSET + (width - 2.0 * LIST_PICTURE_INSET) * 9.0 / 16.0 + LIST_STRIP
+}
+
+/// Starts drawing at the requested offset, clearing any motion left from the previous content.
+pub fn scroll_at(ui: &egui::Ui, id: egui::Id, area: egui::ScrollArea, offset: f32) -> egui::ScrollArea {
+    egui::scroll_area::State::default().store(ui.ctx(), id);
+    area.vertical_scroll_offset(offset)
+}
+
+/// The Edit picture lists have fixed-height rows, so the open row can be placed before drawing.
+pub fn picture_list(
+    ui: &egui::Ui,
+    salt: impl egui::AsIdSalt + Copy,
+    side: egui::Margin,
+    count: usize,
+    open: Option<usize>,
+) -> egui::ScrollArea {
+    let area = egui::ScrollArea::vertical()
+        .id_salt(salt)
+        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+        .min_scrolled_height(0.0)
+        .auto_shrink([false, false]);
+    let id = ui.make_persistent_id(egui::IdSalt::new(salt));
+    let last = id.with("open picture");
+    if ui.data(|data| data.get_temp::<usize>(last)) == open {
+        return area;
+    }
+    let Some(open) = open.filter(|open| *open < count) else {
+        ui.data_mut(|data| data.remove::<usize>(last));
+        return area;
+    };
+    ui.data_mut(|data| data.insert_temp(last, open));
+    let height = ui.available_height();
+    let row = list_picture_height(ui.available_width() - f32::from(side.left) - f32::from(side.right));
+    let step = row + LIST_BETWEEN;
+    let total = f32::from(side.top) + count as f32 * step - LIST_BETWEEN + f32::from(side.bottom);
+    let offset = egui::scroll_area::State::load(ui.ctx(), id).map_or(0.0, |state| state.clamped_offset().y);
+    let top = f32::from(side.top) + open as f32 * step;
+    let bottom = top + row;
+    let to = offset.max(bottom - height).min(top).clamp(0.0, (total - height).max(0.0));
+    scroll_at(ui, id, area, to)
+}
+
 /// How a list picture's name is set: the fixed-width face, heavier, in capitals, with half a
 /// point between the letters, as a slide tile's strip is set.
 pub fn list_name_look(ink: Color32) -> Lettering {
@@ -1947,9 +1991,8 @@ fn list_caption(name: &str, kind: Option<&str>, fits: impl Fn(&str) -> bool) -> 
 /// One picture of a list in the Edit view's left column, as wide as the room there is, 16 to 9
 /// with a strip under it: its number, its dot if it has one, its name and its kind
 /// ([`list_caption`]: a name too long ends in "…", and the picture's hover text has it whole).
-/// `list` names the list, and the picture is the `index`th of it. When another picture becomes
-/// the open one, the list scrolls it into sight. Returns what the pointer did on it, and where
-/// its parts are; the response's rect is the whole tile.
+/// `list` names the list, and the picture is the `index`th of it. Returns what the pointer did
+/// on it, and where its parts are; the response's rect is the whole tile.
 ///
 /// It takes clicks and drags. A list whose pictures can be dragged to another place moves them
 /// as the playlist's items are moved, with [`drag_let_go`], [`drop_slot`], [`paint_rows_moving`]
@@ -1964,7 +2007,7 @@ pub fn list_picture(
     let width = ui.available_width();
     let inner = width - 2.0 * LIST_PICTURE_INSET;
     let size = vec2(inner, inner * 9.0 / 16.0);
-    let (tile, _) = ui.allocate_exact_size(vec2(width, LIST_PICTURE_INSET + size.y + LIST_STRIP), Sense::hover());
+    let (tile, _) = ui.allocate_exact_size(vec2(width, list_picture_height(width)), Sense::hover());
     let mut response = ui.interact(tile, list.with(("picture", index)), Sense::click_and_drag());
     if look.open {
         ui.painter().rect_filled(tile, 9.0, CARD);
@@ -2006,12 +2049,6 @@ pub fn list_picture(
         }
     }
     response = response.full_name_and_hint(look.hint, whole.as_deref());
-    // The open one is brought into sight when it changes (added, copied, moved, opened).
-    let shown = list.with("open");
-    if look.open && ui.data(|data| data.get_temp::<usize>(shown)) != Some(index) {
-        ui.data_mut(|data| data.insert_temp(shown, index));
-        response.scroll_to_me(None);
-    }
     (response, ListPlaces { picture, name: pos2(start, middle), name_right: right })
 }
 

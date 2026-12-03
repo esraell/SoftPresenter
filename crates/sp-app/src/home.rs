@@ -898,6 +898,14 @@ pub enum BibleView {
     Slides,
 }
 
+/// What the Bible page's own search opened, with room to centre it in either view.
+#[derive(Clone, Copy, Debug)]
+pub struct BibleSearchCentre {
+    pub slide: usize,
+    pub verse: Option<sp_bible::VerseRef>,
+    pub shown_in: Option<BibleView>,
+}
+
 /// What one of the Bible page's two places was given: the title of the slides made (what they
 /// were made from: the passage, or the whole chapter round it), the passage asked for (as the
 /// first translation names it: what a playlist keeps and the history notes), and the place of
@@ -1046,6 +1054,7 @@ pub struct BiblePage {
     /// the verse on screen in sight as it changes).
     pub page: crate::bible_page::PageCache,
     pub page_live_seen: Option<SlideRef>,
+    pub search_centre: Option<BibleSearchCentre>,
     /// The Bibles in use as a thread of their own reads them when the app starts (see
     /// `read_ahead`), each with its id, for the shelf to keep as it comes.
     pub read_ahead: Option<std::sync::mpsc::Receiver<(String, std::sync::Arc<sp_bible::Bible>)>>,
@@ -1121,6 +1130,7 @@ impl Default for BiblePage {
             open_read_in: false,
             page: crate::bible_page::PageCache::default(),
             page_live_seen: None,
+            search_centre: None,
             read_ahead: None,
             set_up_before: false,
         }
@@ -1418,6 +1428,10 @@ impl BiblePage {
     /// typed and a reference not yet finished says nothing.
     pub fn preview(&mut self, live: Option<usize>) {
         self.make(live, true, true, true, Keep::Lead);
+    }
+
+    pub fn centre_search(&mut self, slide: usize, verse: Option<sp_bible::VerseRef>) {
+        self.search_centre = Some(BibleSearchCentre { slide, verse, shown_in: None });
     }
 
     /// Looks up a passage the operator did not type, named as the first translation names and
@@ -1832,6 +1846,7 @@ impl BiblePage {
                 };
                 self.keep = keep;
                 self.pending = Some((slots[self.showing], passage));
+                self.search_centre = None;
                 self.shown = passage_name.clone();
                 self.made_with = self.choices();
                 self.message = None;
@@ -3866,7 +3881,7 @@ fn edit_view(
         } else {
             None
         };
-        // The list brings the slide opened into sight by itself (see `list_picture`).
+        // The list brings the slide opened into sight by itself (see `picture_list`).
         if let Some(slide) = to {
             chosen = Some(SlideRef { slide, ..at });
             state.picked_slides.clear();
@@ -4945,14 +4960,24 @@ fn slide_list_head(
     Frame::new().inner_margin(egui::Margin::symmetric(10, 0)).show(ui, |ui| {
         crate::studio::list_heading(ui, t("edit.list.song", "Song"));
         // A long list scrolls; it is scrolled to the song open when that changes.
-        let mut area =
-            egui::ScrollArea::vertical().id_salt("edit songs").max_height(EDIT_SONGS_TALL).auto_shrink([false, true]);
-        let scrolled = egui::Id::unique("edit songs scrolled to");
-        if ui.data(|data| data.get_temp::<usize>(scrolled)) != Some(at.presentation) {
-            ui.data_mut(|data| data.insert_temp(scrolled, at.presentation));
-            if let Some(place) = songs.iter().position(|song| *song == at.presentation) {
-                area = area.vertical_scroll_offset((place as f32 - 1.0).max(0.0) * PLAIN_ROW);
-            }
+        let mut area = egui::ScrollArea::vertical()
+            .id_salt("edit songs")
+            .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+            .max_height(EDIT_SONGS_TALL)
+            .min_scrolled_height(0.0)
+            .auto_shrink([false, true]);
+        let id = ui.make_persistent_id(egui::IdSalt::new("edit songs"));
+        let scrolled = id.with("open song");
+        if let Some(place) = songs.iter().position(|song| *song == at.presentation)
+            && ui.data(|data| data.get_temp::<(usize, usize)>(scrolled)) != Some((at.presentation, place))
+        {
+            ui.data_mut(|data| data.insert_temp(scrolled, (at.presentation, place)));
+            let spacing = ui.spacing().item_spacing.y;
+            let step = PLAIN_ROW + spacing;
+            let total = songs.len() as f32 * step - spacing;
+            let height = ui.available_height().min(EDIT_SONGS_TALL);
+            let offset = (place.saturating_sub(1) as f32 * step).min((total - height).max(0.0));
+            area = crate::studio::scroll_at(ui, id, area, offset);
         }
         area.show_rows(ui, PLAIN_ROW, songs.len(), |ui, shown| {
             for song in &songs[shown] {
@@ -5113,10 +5138,9 @@ fn slide_list(
     });
     let list = egui::Id::unique(("edit slide pictures", song.id));
     let mut open = None;
-    egui::ScrollArea::vertical().id_salt(("edit slide list", song.id)).auto_shrink([false, false]).show(ui, |ui| {
-        // 10 in from the column's sides, as the design's slides view has it, and 4 further
-        // under the keys than the props' pictures are.
-        let side = egui::Margin { left: 10, right: 10, top: (crate::studio::LIST_TOP + 4.0) as i8, bottom: 12 };
+    // 10 in from the column's sides, and 4 further under the keys than the props' pictures.
+    let side = egui::Margin { left: 10, right: 10, top: (crate::studio::LIST_TOP + 4.0) as i8, bottom: 12 };
+    crate::studio::picture_list(ui, ("edit slide list", song.id), side, count, Some(at.slide)).show(ui, |ui| {
         Frame::new().inner_margin(side).show(ui, |ui| {
             ui.spacing_mut().item_spacing = vec2(0.0, crate::studio::LIST_BETWEEN);
             let mut rows: Vec<Rect> = Vec::with_capacity(count);
@@ -5344,8 +5368,8 @@ fn prop_list(ui: &mut egui::Ui, state: &mut HomeState, thumb: &mut crate::studio
     let open = state.editing.as_ref().map(|draft| draft.at.slide);
     let mut asked = None;
     let list = egui::Id::unique("prop pictures");
-    egui::ScrollArea::vertical().id_salt("edit props").auto_shrink([false, false]).show(ui, |ui| {
-        let side = egui::Margin { left: 20, right: 20, top: crate::studio::LIST_TOP as i8, bottom: 12 };
+    let side = egui::Margin { left: 20, right: 20, top: crate::studio::LIST_TOP as i8, bottom: 12 };
+    crate::studio::picture_list(ui, "edit props", side, state.props.len(), open).show(ui, |ui| {
         Frame::new().inner_margin(side).show(ui, |ui| {
             ui.spacing_mut().item_spacing = vec2(0.0, crate::studio::LIST_BETWEEN);
             let mut renamed: Option<Option<(sp_model::Uuid, String)>> = None;
@@ -8417,8 +8441,8 @@ fn template_pictures(
     let mut rename_started = std::mem::take(&mut state.rename_started);
     let mut moved = None;
     let list = egui::Id::unique(("theme template pictures", version));
-    egui::ScrollArea::vertical().id_salt("theme layout list").auto_shrink([false, false]).show(ui, |ui| {
-        let side = egui::Margin { left: 20, right: 20, top: crate::studio::LIST_TOP as i8, bottom: 12 };
+    let side = egui::Margin { left: 20, right: 20, top: crate::studio::LIST_TOP as i8, bottom: 12 };
+    crate::studio::picture_list(ui, ("theme layout list", version), side, shown.len(), Some(current)).show(ui, |ui| {
         Frame::new().inner_margin(side).show(ui, |ui| {
             ui.spacing_mut().item_spacing = vec2(0.0, crate::studio::LIST_BETWEEN);
             let (mut rows, mut dragging, mut dropped) = (Vec::with_capacity(shown.len()), None, None);
@@ -9519,14 +9543,17 @@ fn bible_field(ui: &mut egui::Ui, show: &Show, state: &mut HomeState, rect: Rect
             if asked == Some(KeyAction::AddToPlaylist) {
                 state.notices.refuse(nothing_to_add());
             }
-        } else if let Some(action) = asked {
-            // An F key, unlike Return, leaves the field the keyboard: it is given back here.
-            lookup.surrender_focus();
-            if action == KeyAction::ShowSelected {
-                state.enter_after = true;
-            } else if let Some(saved) = state.bible.saved() {
-                let front = state.services.front_at();
-                add_passage(state, Some(front), saved);
+        } else {
+            state.bible.centre_search(state.bible.passage_slides().start, None);
+            if let Some(action) = asked {
+                // An F key, unlike Return, leaves the field the keyboard: it is given back here.
+                lookup.surrender_focus();
+                if action == KeyAction::ShowSelected {
+                    state.enter_after = true;
+                } else if let Some(saved) = state.bible.saved() {
+                    let front = state.services.front_at();
+                    add_passage(state, Some(front), saved);
+                }
             }
         }
     } else if let Some(at) = state.bible.typed_at {
@@ -9536,6 +9563,9 @@ fn bible_field(ui: &mut egui::Ui, show: &Show, state: &mut HomeState, rect: Rect
             state.bible.typed_at = None;
             if has_chapter(&state.bible.lookup) {
                 state.bible.preview(live);
+                if state.bible.pending.is_some() {
+                    state.bible.centre_search(state.bible.passage_slides().start, None);
+                }
             }
         } else {
             ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(wait));
@@ -12118,6 +12148,53 @@ mod tests {
         let mut state = HomeState { editing, ..HomeState::default() };
         let (slides, _) = count_thumbs(&egui::Context::default(), &show, &mut state);
         assert!((1..=4).contains(&slides), "{slides} of 40 pictures asked for");
+    }
+
+    #[test]
+    fn edit_opens_with_the_selected_song_and_slide_in_view_on_the_first_frame() {
+        let words = (1..=40).map(|n| format!("Words for slide {n}")).collect::<Vec<_>>().join("\n\n");
+        let show = Show::new((0..12).map(|n| Arc::new(parse_song_text(&format!("Song {n:02}"), &words))).collect());
+        let at = SlideRef { presentation: 11, slide: 39 };
+        let song = &show.presentations()[at.presentation];
+        let picture = egui::Id::unique(("edit slide pictures", song.id)).with(("picture", at.slide));
+        for playlist_open in [false, true] {
+            let ctx = crate::studio::tests::styled();
+            let mut state = HomeState { editing: EditDraft::of(&show, at), playlist_open, ..HomeState::default() };
+            if playlist_open {
+                let current = state.services.current;
+                state.services.list[current].items = show
+                    .presentations()
+                    .iter()
+                    .map(|song| crate::service::Item::Song {
+                        key: song.id.to_string(),
+                        title: song.title.clone(),
+                        show_with: None,
+                    })
+                    .collect();
+            }
+            let mut draw = || {
+                let output = ctx.run_ui(input(None), |ui| {
+                    home_ui(ui, &show, &mut state, &Theme::builtin(), &mut |_| None, Preview::default(), None);
+                });
+                let name = crate::studio::tests::place_of(&output, &song.title).expect("the selected song is drawn");
+                assert!(
+                    output.shapes.iter().any(|clipped| {
+                        matches!(&clipped.shape, egui::Shape::Rect(row)
+                        if row.fill == crate::studio::CARD && row.rect.contains(name)
+                        && clipped.clip_rect.expand(0.5).contains_rect(row.rect))
+                    }),
+                    "the selected song's row is in view"
+                );
+                let slide = ctx.read_response(picture).expect("the selected slide is drawn");
+                assert!(slide.interact_rect.contains(slide.rect.center()), "the selected slide's row is in view");
+                output.drop_without_applying_deltas();
+                (name, slide.rect)
+            };
+            let first = draw();
+            for _ in 0..3 {
+                assert_eq!(draw(), first, "the first position holds with no scroll animation");
+            }
+        }
     }
 
     /// Runs one frame of the home view with `state`, pressing `key` if given.
@@ -16048,6 +16125,75 @@ mod tests {
         let kjv = state.bible.shelf.position("kjv");
         state.bible.rows.truncate(1);
         state.bible.rows[0].bible = kjv;
+    }
+
+    #[test]
+    fn bible_search_centres_each_reference_and_found_verse_in_both_views() {
+        for view in [BibleView::Page, BibleView::Slides] {
+            let ctx = crate::studio::tests::styled();
+            let mut show = service_with_bible_places();
+            let mut state = HomeState { bible_open: true, media_hidden: true, ..HomeState::default() };
+            state.bible.slots = Some([2, 3]);
+            state.bible.view = view;
+            english_only(&mut state);
+            let assert_centred = |show: &Show, state: &mut HomeState, verse: u16, time| {
+                let output = ctx.run_ui(
+                    RawInput {
+                        screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1280.0, 800.0))),
+                        time: Some(time),
+                        ..RawInput::default()
+                    },
+                    |ui| {
+                        home_ui(ui, show, state, &Theme::builtin(), &mut |_| None, Preview::default(), None);
+                    },
+                );
+                let picked = state.pick(show).expect("a verse was picked");
+                assert_eq!(picked.slide, usize::from(verse - 1));
+                let rect = match view {
+                    BibleView::Page => ctx.read_response(page_verse(verse)).expect("the verse is drawn").rect,
+                    BibleView::Slides => state.slide_rects.iter().find(|(at, _)| *at == picked).unwrap().1,
+                };
+                let clip = output
+                    .shapes
+                    .iter()
+                    .find_map(|clipped| match &clipped.shape {
+                        egui::Shape::Rect(painted) if painted.rect.min == rect.min => Some(clipped.clip_rect),
+                        _ => None,
+                    })
+                    .expect("the pick is painted");
+                assert!(clip.contains_rect(rect), "{view:?} verse {verse}: {rect:?} outside {clip:?}");
+                assert!(
+                    (clip.center().y - rect.center().y).abs() <= 2.0,
+                    "{view:?} verse {verse}: {rect:?} in {clip:?}"
+                );
+                output.drop_without_applying_deltas();
+                rect
+            };
+            for (verse, time) in [(10, 0.0), (31, 1.0)] {
+                state.bible.focus_lookup = true;
+                frame_then_app(&ctx, &mut show, &mut state, vec![], time);
+                let typed = Event::Text(format!("gen 1 {verse}"));
+                frame_then_app(&ctx, &mut show, &mut state, vec![typed], time + 0.05);
+                frame_then_app(&ctx, &mut show, &mut state, vec![], time + 0.4);
+                frame_then_app(&ctx, &mut show, &mut state, vec![], time + 0.42);
+                assert_eq!(state.bible.search_centre.and_then(|centre| centre.shown_in), Some(view));
+                frame_then_app(&ctx, &mut show, &mut state, pressed(Key::Enter, Modifiers::NONE), time + 0.5);
+                let first = assert_centred(&show, &mut state, verse, time + 0.52);
+                assert_eq!(assert_centred(&show, &mut state, verse, time + 0.75), first);
+            }
+            state.bible.found.push(crate::bible::FoundVerse {
+                reference: "Genesis 1:1".into(),
+                chapter: "Genesis 1".into(),
+                words: "Words found in the first verse".into(),
+                bible: "KJV".into(),
+                language: "en".into(),
+                kept: "Genesis 1:1".into(),
+                kept_chapter: "Genesis 1".into(),
+            });
+            click_id(&ctx, &mut show, &mut state, egui::Id::unique(("bible found chapter", 0usize)), 2.0);
+            let first = assert_centred(&show, &mut state, 1, 2.2);
+            assert_eq!(assert_centred(&show, &mut state, 1, 2.5), first);
+        }
     }
 
     /// The name of the slide on screen (a Bible slide is named by its verse).

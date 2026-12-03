@@ -820,18 +820,18 @@ fn keep_in_step(show: &Show, state: &mut HomeState, songs: &[Option<usize>], com
 }
 
 /// What the scroll's parts need to know about the frame they are drawn in.
-struct Sheet {
+struct Sheet<'a> {
     /// The top left corner of the scroll's contents, on screen.
     origin: egui::Pos2,
     /// The left edge of the items.
     left: f32,
     grid: Grid,
-    columns: ListColumns,
+    columns: &'a ListColumns,
     /// What of the scroll is in view, on screen.
     clip: Rect,
 }
 
-impl Sheet {
+impl Sheet<'_> {
     /// Where a height in the scroll's contents is on screen.
     fn y(&self, content: f32) -> f32 {
         self.origin.y + content
@@ -948,19 +948,55 @@ pub fn slide_scroll(
     let mut ask: Option<ItemAsk> = None;
     let mut asks = SongAsks::default();
     let alone = matches!(decks, [Deck::Slides(SlideDeck { item: None, .. })]);
-    let mut area = egui::ScrollArea::vertical().id_salt("slide grid").auto_shrink([false, false]);
+    let mut area = egui::ScrollArea::vertical()
+        .id_salt("slide grid")
+        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+        .min_scrolled_height(0.0)
+        .auto_shrink([false, false]);
+    let room = ui.available_rect_before_wrap();
+    let across = (room.width() - 2.0 * EDGE).max(60.0);
+    let grid = Grid::new(view, across, state.columns);
+    let columns = ListColumns::new(view, room.left() + EDGE, across);
+    let shapes: Vec<Shape> = decks.iter().map(|deck| shape_of(ui, state, deck, &grid, &columns)).collect();
+    let (mut places, mut total) = lay_out(&shapes, &grid);
+    let mut search_jump = false;
+    if state.bible_view_now()
+        && let Some(centre) = state.bible.search_centre
+        && let ([Deck::Slides(deck)], [place], [shape]) = (decks, places.as_mut_slice(), shapes.as_slice())
+        && deck.bible
+        && let Some(last) = deck.deck.slide_count().checked_sub(1)
+    {
+        let sheet = Sheet { origin: room.min, left: room.left() + EDGE, grid, columns: &columns, clip: room };
+        let middle = |slide| sheet.slide(place, &shape.body, slide).center().y - room.top();
+        let half = room.height() / 2.0;
+        let before = (half - middle(0)).max(0.0);
+        let after = (middle(last) + half - total).max(0.0);
+        // A lookup can fill a different chapter. Wait for its slides to replace the old ones.
+        let ready = state.bible.pending.as_ref().is_none_or(|(slot, passage)| {
+            Some(*slot) == deck.at && passage.title == deck.deck.title && passage.slide_count() == last + 1
+        });
+        if ready && centre.shown_in != Some(crate::home::BibleView::Slides) {
+            let picked = state.pick(show).filter(|at| Some(at.presentation) == deck.at);
+            let middle = middle(picked.map_or(centre.slide, |at| at.slide).min(last));
+            let offset = (before + middle - half).max(0.0);
+            area = crate::studio::scroll_at(ui, ui.make_persistent_id(egui::IdSalt::new("slide grid")), area, offset);
+            state.bible.search_centre =
+                Some(crate::home::BibleSearchCentre { shown_in: Some(crate::home::BibleView::Slides), ..centre });
+            state.pick_scroll = 0;
+            search_jump = true;
+        }
+        place.top += before;
+        total += before + after;
+    }
     // Where a drop's hold wants the view, before anything is laid out (`keep_top`).
-    if let Some(offset) = state.slides_set_offset.take() {
+    if let Some(offset) = state.slides_set_offset.take()
+        && !search_jump
+    {
         area = area.vertical_scroll_offset(offset);
     }
     area.show_viewport(ui, |ui, viewport| {
         let origin = ui.max_rect().min;
-        let across = (ui.available_width() - 2.0 * EDGE).max(60.0);
-        let grid = Grid::new(view, across, state.columns);
         let left = origin.x + EDGE;
-        let columns = ListColumns::new(view, left, across);
-        let shapes: Vec<Shape> = decks.iter().map(|deck| shape_of(ui, state, deck, &grid, &columns)).collect();
-        let (places, total) = lay_out(&shapes, &grid);
         let total = scroll_height(&places, total, viewport.height(), alone);
         // Anything that takes the view elsewhere this frame goes before keeping its top item.
         let live_now = show.live().map(|live| (live, show.position().map(|(step, _)| step)));
@@ -978,7 +1014,8 @@ pub fn slide_scroll(
         // Only the scroll's own width: a scroll area that scrolls up and down leaves the
         // width of its clip to whatever holds it, which can be wider.
         let clip = ui.clip_rect().intersect(Rect::from_x_y_ranges(ui.max_rect().x_range(), ui.clip_rect().y_range()));
-        let sheet = Sheet { origin, left, grid, columns, clip };
+        let columns = ListColumns::new(view, left, across);
+        let sheet = Sheet { origin, left, grid, columns: &columns, clip };
         // Between the slides: a click picks nothing; a drag draws a box that picks out every
         // slide it touches.
         let background = ui.interact(clip, ui.scope_id().with("slide background"), Sense::click_and_drag()).no_hint();
@@ -1109,7 +1146,7 @@ pub fn slide_scroll(
                 };
                 let rect = sheet.slide(&places[at], &shapes[at].body, index);
                 let range = egui::Rangef::new(rect.min.y - origin.y, rect.max.y - origin.y);
-                if let Some(to) = follow_offset(viewport.min.y, viewport.height(), range) {
+                if !search_jump && let Some(to) = follow_offset(viewport.min.y, viewport.height(), range) {
                     ui.scroll_with_delta_animation(vec2(0.0, viewport.min.y - to), ScrollAnimation::none());
                 }
             }
@@ -1723,7 +1760,7 @@ fn draw_slides(
                 } else if ringed {
                     ui.painter().rect_stroke(rect, ROUND, Stroke::new(1.5, TEXT_FAINT), StrokeKind::Inside);
                 }
-                let columns = &sheet.columns;
+                let columns = sheet.columns;
                 let middle = rect.center().y;
                 let ink = if is_live { TALLY } else { TEXT_DIM };
                 ui.painter().text(pos2(columns.number, middle), Align2::LEFT_CENTER, &number, fixed(13.0), ink);
