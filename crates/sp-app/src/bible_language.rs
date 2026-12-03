@@ -7,8 +7,8 @@
 //! Spanish, in that.
 //! With nothing typed to go by (a book clicked in the lists, the Bible view opened fresh) it is
 //! the language last typed this session, or at its start the app's when its Language setting
-//! is German or Spanish, else the computer's. A language with no Bible in use falls back to the
-//! first Bible in the translations, as before.
+//! is German, Spanish, Russian or Ukrainian, else the computer's. A language with no Bible in use
+//! falls back to the first Bible in the translations, as before.
 //!
 //! Chapter and verse numbers follow the language (the owner's rule, 2026-11-22): a reference is
 //! read in the numbering of the language it was typed in, and a name the operator reads is

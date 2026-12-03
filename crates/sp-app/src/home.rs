@@ -1183,14 +1183,17 @@ impl Default for BiblePage {
 }
 
 /// SoftPresenter's own language as the Bible view reads it, when the Bible view follows it:
-/// German or Spanish, whose book names and references a church running the app in that
-/// language types, on a computer set to any language (see `BiblePage::session_language`). In
-/// a test, the language the test runs in (`i18n::with_language`), else English.
+/// German, Spanish, Russian or Ukrainian, whose book names and references a church running the
+/// app in that language types, on a computer set to any language (see
+/// `BiblePage::session_language`). In a test, the language the test runs in
+/// (`i18n::with_language`), else English.
 fn apps_bible_language() -> Option<&'static str> {
     match crate::i18n::current_settled() {
         crate::i18n::Language::German => Some("de"),
         crate::i18n::Language::Spanish => Some("es"),
-        _ => None,
+        crate::i18n::Language::Russian => Some("ru"),
+        crate::i18n::Language::Ukrainian => Some("uk"),
+        crate::i18n::Language::English => None,
     }
 }
 
@@ -1630,10 +1633,10 @@ impl BiblePage {
     }
 
     /// The language the operator reads in when nothing typed says: the one a reference was
-    /// last typed in this session; or else SoftPresenter's own language when it is German or
-    /// Spanish (its Language setting, or the computer's when the setting is left to it), so a
-    /// church running the app in German or Spanish reads book names and references in it; or
-    /// else the computer's, or else English.
+    /// last typed in this session; or else SoftPresenter's own language when it is German,
+    /// Spanish, Russian or Ukrainian (its Language setting, or the computer's when the setting is
+    /// left to it), so a church running the app in that language reads book names and references
+    /// in it; or else the computer's, or else English.
     pub fn session_language(&self) -> String {
         self.language
             .clone()
@@ -11108,22 +11111,27 @@ mod tests {
     }
 
     #[test]
-    fn with_nothing_typed_the_session_follows_the_apps_language_when_german_or_spanish() {
+    fn with_nothing_typed_the_session_follows_the_apps_language() {
         use crate::i18n::{Language, with_language};
         let page = |tag: &str| BiblePage {
             system_language: crate::system_language::SystemLanguage::answered(tag),
             ..bible_page()
         };
-        // The app in German or Spanish on a computer set to English, or to Russian.
+        // The app in German, Spanish, Russian or Ukrainian on a computer set to another language.
         assert_eq!(with_language(Language::German, || page("en-US").session_language()), "de");
         assert_eq!(with_language(Language::Spanish, || page("en-US").session_language()), "es");
         assert_eq!(with_language(Language::Spanish, || page("ru-RU").session_language()), "es");
-        // In English, Russian or Ukrainian the computer's, as before.
+        assert_eq!(with_language(Language::Russian, || page("en-US").session_language()), "ru");
+        assert_eq!(with_language(Language::Ukrainian, || page("es-ES").session_language()), "uk");
+        // In English the computer's, as before.
         assert_eq!(with_language(Language::English, || page("de-DE").session_language()), "de");
-        assert_eq!(with_language(Language::Russian, || page("en-US").session_language()), "en");
-        assert_eq!(with_language(Language::Ukrainian, || page("es-ES").session_language()), "es");
         // A reference typed still says which, whatever the app's language.
         with_language(Language::Spanish, || {
+            let mut typed_in_english = page("en-US");
+            typed(&mut typed_in_english, "John 3:16");
+            assert_eq!(typed_in_english.session_language(), "en");
+        });
+        with_language(Language::Russian, || {
             let mut typed_in_english = page("en-US");
             typed(&mut typed_in_english, "John 3:16");
             assert_eq!(typed_in_english.session_language(), "en");
@@ -11151,6 +11159,56 @@ mod tests {
             assert_eq!(typed(&mut german, "1 Mose 1,2").0, "1. Mose 1,2");
             assert_eq!(typed(&mut german, "Joh 3,16").0, "Johannes 3,16");
             assert_eq!(german.typed_language("Joh 3,16"), "de");
+        });
+    }
+
+    #[test]
+    fn in_russian_or_ukrainian_the_books_follow_the_apps_language() {
+        use crate::i18n::{Language, with_language};
+        let genesis_ru = sp_bible::BOOKS[0].russian;
+        let genesis_uk = sp_bible::BOOKS[0].ukrainian;
+        // An English Bible first, with a Russian Bible in use, on an English computer.
+        with_language(Language::Russian, || {
+            let mut page = BiblePage {
+                system_language: crate::system_language::SystemLanguage::answered("en-US"),
+                ..bible_page()
+            };
+            let kjv = page.shelf.position("kjv").expect("shipped");
+            let syn = page.shelf.position("syn").expect("shipped");
+            page.rows = vec![
+                BibleRow { bible: Some(kjv), verse: Some(sp_model::Role::primary()), reference: None },
+                BibleRow { bible: Some(syn), verse: Some(sp_model::Role::translation()), reference: None },
+            ];
+            assert_eq!(page.session_language(), "ru");
+            assert_eq!(page.names_language(), "ru");
+            page.open_in("Genesis 1:1".to_owned(), None, None);
+            assert_eq!(page.lookup, format!("{genesis_ru} 1:1"));
+        });
+        // An English Bible first, with a Ukrainian Bible in use, on an English computer.
+        with_language(Language::Ukrainian, || {
+            let mut page = page_with_one_bible_in("uk");
+            page.system_language = crate::system_language::SystemLanguage::answered("en-US");
+            page.rows[0].verse = Some(sp_model::Role::translation());
+            let kjv = page.shelf.position("kjv").expect("shipped");
+            page.rows.insert(0, BibleRow { bible: Some(kjv), verse: Some(sp_model::Role::primary()), reference: None });
+            assert_eq!(page.session_language(), "uk");
+            assert_eq!(page.names_language(), "uk");
+            page.open_in("Genesis 1:1".to_owned(), None, None);
+            assert_eq!(page.lookup, format!("{genesis_uk} 1:1"));
+        });
+        // A Russian or Ukrainian Bible alone keeps its own names with the app in English.
+        with_language(Language::English, || {
+            let mut russian = bible_page();
+            let syn = russian.shelf.position("syn").expect("shipped");
+            russian.rows = vec![BibleRow { bible: Some(syn), verse: Some(sp_model::Role::primary()), reference: None }];
+            assert_eq!(russian.names_language(), "ru");
+            russian.open_in("Genesis 1:1".to_owned(), None, None);
+            assert_eq!(russian.lookup, format!("{genesis_ru} 1:1"));
+
+            let mut ukrainian = page_with_one_bible_in("uk");
+            assert_eq!(ukrainian.names_language(), "uk");
+            ukrainian.open_in("Genesis 1:1".to_owned(), None, None);
+            assert_eq!(ukrainian.lookup, format!("{genesis_uk} 1:1"));
         });
     }
 

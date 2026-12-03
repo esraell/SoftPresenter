@@ -298,7 +298,7 @@ pub const BOOKS: [Book; 66] = [
         "Hoheslied",
         ["hld", "hohelied"],
         "Cantares",
-        ["cnt", "cant"]
+        ["cnt", "cant", "cantardeloscantares"]
     ),
     book!("ISA", "Isaiah", ["isa", "is"], "Исаия", ["ис"], "Ісаї", ["іс"], "Jesaja", ["jes"], "Isaías", ["is"]),
     book!("JER", "Jeremiah", ["jer"], "Иеремия", ["иер"], "Єремії", ["єр"], "Jeremia", ["jer"], "Jeremías", ["jer"]),
@@ -738,6 +738,20 @@ fn name_starts(name: &str, joins: &[&str], typed: &str) -> bool {
     joins.iter().any(|join| rest.strip_prefix(join).is_some_and(|after| format!("{digits}{after}").starts_with(typed)))
 }
 
+/// Whether a book's name in `language` starts with what was typed (already plain).
+fn starts_in(book: &Book, language: &str, typed: &str) -> bool {
+    match language {
+        "ru" => name_starts(book.russian, &["от", "к"], typed),
+        "uk" => name_starts(book.ukrainian, &["від", "до"], typed),
+        "de" => name_starts(book.german, &[], typed),
+        "es" => {
+            name_starts(book.spanish, &[], typed)
+                || (book.code == "SOL" && name_starts("Cantar de los Cantares", &[], typed))
+        }
+        _ => name_starts(book.english, &[], typed),
+    }
+}
+
 /// Books whose names start with what was typed, best first, each with its name in the
 /// language it matched in: an exact name or short form, then names in `language`, then names
 /// in the other languages (Spanish only when it is `language`), each in Bible order. For the suggestions under Scripture Lookup:
@@ -747,16 +761,15 @@ pub fn suggest_books(typed: &str, language: &str, limit: usize) -> Vec<(usize, &
     if typed.is_empty() {
         return Vec::new();
     }
-    let names =
-        |book: &'static Book, language: &str| -> (&'static str, &'static [&'static str], &'static [&'static str]) {
-            match language {
-                "ru" => (book.russian, book.russian_short, &["от", "к"]),
-                "uk" => (book.ukrainian, book.ukrainian_short, &["від", "до"]),
-                "de" => (book.german, book.german_short, &[]),
-                "es" => (book.spanish, book.spanish_short, &[]),
-                _ => (book.english, book.english_short, &[]),
-            }
-        };
+    let names = |book: &'static Book, language: &str| -> (&'static str, &'static [&'static str]) {
+        match language {
+            "ru" => (book.russian, book.russian_short),
+            "uk" => (book.ukrainian, book.ukrainian_short),
+            "de" => (book.german, book.german_short),
+            "es" => (book.spanish, book.spanish_short),
+            _ => (book.english, book.english_short),
+        }
+    };
     let mut order: Vec<&str> = vec![language];
     order.extend(LANGUAGES.into_iter().filter(|other| *other != language));
     let mut found: Vec<(usize, &'static str)> = Vec::new();
@@ -775,20 +788,19 @@ pub fn suggest_books(typed: &str, language: &str, limit: usize) -> Vec<(usize, &
         }
     }
     // Exact names and short forms first ("jn" is John before anything starting with "jn").
-    for language in &order {
+    for other in &order {
         for (at, book) in BOOKS.iter().enumerate() {
-            let (name, shorts, _) = names(book, language);
+            let (name, shorts) = names(book, other);
             if plain(name) == typed || is_short(shorts, &typed) {
                 add(at, name);
             }
         }
     }
     // Spanish names' starts only with Spanish preferred, as `find_book_typed` reads them.
-    for language in order.iter().filter(|other| **other != "es" || language == "es") {
+    for other in order.iter().copied().filter(|other| *other != "es" || language == "es") {
         for (at, book) in BOOKS.iter().enumerate() {
-            let (name, _, joins) = names(book, language);
-            if name_starts(name, joins, &typed) {
-                add(at, name);
+            if starts_in(book, other, &typed) {
+                add(at, names(book, other).0);
             }
         }
     }
@@ -840,14 +852,6 @@ pub fn find_book_typed(typed: &str, language: &str) -> Option<(usize, Vec<&'stat
         "es" => plain(book.spanish) == typed || is_short(book.spanish_short, &typed),
         _ => false,
     };
-    let starts_in = |book: &Book, language: &str| match language {
-        "en" => name_starts(book.english, &[], &typed),
-        "ru" => name_starts(book.russian, &["от", "к"], &typed),
-        "uk" => name_starts(book.ukrainian, &["від", "до"], &typed),
-        "de" => name_starts(book.german, &[], &typed),
-        "es" => name_starts(book.spanish, &[], &typed),
-        _ => false,
-    };
     if let Some(&(said_in, _, code)) =
         PREFERRED_ONLY.iter().find(|(only_in, short, _)| *only_in == language && *short == typed)
     {
@@ -870,14 +874,16 @@ pub fn find_book_typed(typed: &str, language: &str) -> Option<(usize, Vec<&'stat
     if let Some(found) = exact {
         return Some((found, exact_languages(&BOOKS[found])));
     }
-    let starts_only_in = |language: &str| BOOKS.iter().position(|book| starts_in(book, language));
+    let starts_only_in = |language: &str| BOOKS.iter().position(|book| starts_in(book, language, &typed));
     let found = ["de", "es"]
         .contains(&language)
         .then(|| starts_only_in(language))
         .flatten()
-        .or_else(|| BOOKS.iter().position(|book| ["en", "ru", "uk"].iter().any(|language| starts_in(book, language))))
+        .or_else(|| {
+            BOOKS.iter().position(|book| ["en", "ru", "uk"].iter().any(|language| starts_in(book, language, &typed)))
+        })
         .or_else(|| starts_only_in("de"))?;
-    Some((found, LANGUAGES.into_iter().filter(|language| starts_in(&BOOKS[found], language)).collect()))
+    Some((found, LANGUAGES.into_iter().filter(|language| starts_in(&BOOKS[found], language, &typed)).collect()))
 }
 
 /// A book's name as a language writes it (`ru`, `uk`, `de`, `es`; English for any other).
@@ -1200,6 +1206,7 @@ mod tests {
             ("Proverbios", "PRO"),
             ("Eclesiastés", "ECC"),
             ("Cantares", "SOL"),
+            ("Cantar de los Cantares", "SOL"),
             ("Isaías", "ISA"),
             ("Isaias", "ISA"),
             ("Ezequiel", "EZE"),
@@ -1251,6 +1258,13 @@ mod tests {
         assert_eq!(code("Juan", "en"), Some("JOH"));
         assert_eq!(suggest_books("Jua", "es", 1)[0].1, "Juan", "named in the language preferred");
         assert_eq!(suggest_books("He", "es", 1)[0].1, "Hebreos");
+        // "Cantar de los Cantares" and its starts find Song of Songs while keeping "Cantares" shown.
+        for start in ["Cantar", "Cantar de", "Cantar de los", "Cantar de los Cant"] {
+            assert_eq!(code(start, "es"), Some("SOL"), "{start}");
+        }
+        assert_eq!(suggest_books("Cantar de", "es", 1)[0].1, "Cantares", "the shown name stays Cantares");
+        assert_eq!(book_name(book_by_standard_code("SNG").unwrap(), "es"), "Cantares");
+        assert_eq!(book_by_written_name("Cantar de los Cantares"), book_by_standard_code("SNG"));
     }
 
     #[test]
@@ -1332,11 +1346,14 @@ mod tests {
         for language in ["", "en", "ru", "uk", "de"] {
             assert_eq!(code("Can", language), None, "{language:?}");
             assert!(suggest_books("Can", language, 3).is_empty(), "{language:?}");
+            assert_eq!(code("Cantar de los", language), None, "{language:?}");
+            assert!(suggest_books("Cantar de los", language, 3).is_empty(), "{language:?}");
         }
         assert_eq!(code("Can", "es"), Some("SOL"));
         assert_eq!(suggest_books("Can", "es", 1)[0].1, "Cantares");
         // Spanish names and short forms are read whatever is preferred.
         assert_eq!(code("Cantares", "en"), Some("SOL"));
+        assert_eq!(code("Cantar de los Cantares", "en"), Some("SOL"));
         assert_eq!(code("Sal", "ru"), Some("PSA"));
         // The forms left out for English typing still find their books with Spanish preferred.
         for (typed, book) in

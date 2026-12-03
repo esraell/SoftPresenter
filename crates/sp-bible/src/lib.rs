@@ -605,12 +605,16 @@ mod tests {
         assert_eq!(read("Hch 2:1"), Ok(range("ACT", (2, 1), (2, 1))));
         assert_eq!(read("Gálatas 5:22"), Ok(range("GAL", (5, 22), (5, 22))));
         assert_eq!(read("Apocalipsis 21:1-4"), Ok(range("REV", (21, 1), (21, 4))));
+        assert_eq!(read("cantar de los cantares 2:1"), Ok(range("SOL", (2, 1), (2, 1))));
+        assert_eq!(read("cantar de los 2:1"), Ok(range("SOL", (2, 1), (2, 1))));
+        assert_eq!(book_by_standard_code("SNG"), book_by_code("SOL"));
         // A comma or a full stop between chapter and verse reads too.
         assert_eq!(read("Juan 3,16"), Ok(range("JOH", (3, 16), (3, 16))));
         assert_eq!(read("Juan 3.16"), Ok(range("JOH", (3, 16), (3, 16))));
         // Whole names read with no language preferred, as German's do.
         assert_eq!(parse_reference("Juan 3:16"), Ok(range("JOH", (3, 16), (3, 16))));
         assert_eq!(parse_reference("1 Corintios 13"), Ok(range("1CO", (13, 1), (13, LAST))));
+        assert_eq!(parse_reference("cantar de los cantares 2:1"), Ok(range("SOL", (2, 1), (2, 1))));
         // The German ways, with the book's number written with a full stop or without.
         let german = |typed: &str| parse_reference_in(typed, "de");
         assert_eq!(german("1. Mose 1"), Ok(range("GEN", (1, 1), (1, LAST))));
@@ -637,7 +641,7 @@ mod tests {
             assert_eq!(languages(typed, "ru"), Ok(vec!["en", "de"]), "{typed}");
         }
         // Spanish.
-        for typed in ["Juan 3:16", "1 Corintios 13", "Salmo 23", "Hch 2:1"] {
+        for typed in ["Juan 3:16", "1 Corintios 13", "Salmo 23", "Hch 2:1", "Cantar de los Cantares 2:1"] {
             assert_eq!(languages(typed, "en"), Ok(vec!["es"]), "{typed}");
         }
         // Spelt alike in English, German and Spanish.

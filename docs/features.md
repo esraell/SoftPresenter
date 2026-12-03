@@ -1431,8 +1431,9 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   its books' Spanish names (`Juan 3:16`). A Spanish name typed only in part (`Ecles 3`) is read
   when the first translation is Spanish, so words searched for (`can`) aren't taken for a book
   otherwise. With nothing typed to go by, the page reads in the
-  language last typed, else SoftPresenter's own when it is set to German or Spanish, else the
-  computer's. The Spanish and German names haven't been checked by native speakers yet.
+  language last typed, else SoftPresenter's own when it is set to German, Spanish, Russian or
+  Ukrainian, else the computer's. The Spanish and German names haven't been checked by native
+  speakers yet.
 - **The passage is what was asked for**, however it was looked up (the reference field, the
   find box, a verse key or row, History): John 3:16 is John 3:16. The title names it (a whole
   chapter by its number alone, `John 3`), + Add keeps exactly it, and only its verses are lit on
@@ -1493,9 +1494,10 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   what + Add, Command-Return and History keep, are as before.
 - With nothing typed to go by (the Bible page opened fresh, a book or verse clicked, a passage
   from History or a playlist), the operator reads in the language last typed this session; at
-  the start of a session, in the computer's: Russian if its first language is Russian,
-  Ukrainian if Ukrainian, German if German, otherwise English (falling back to the first
-  translation when that language has no Bible in use).
+  the start of a session, in SoftPresenter's own language when it is set to German, Spanish,
+  Russian or Ukrainian, else the computer's: Russian if its first language is Russian,
+  Ukrainian if Ukrainian, German if German, Spanish if Spanish, otherwise English (falling back
+  to the first translation when that language has no Bible in use).
 - **Аа**, between Page | Slides and Options (76 wide, saying Auto, EN, RU, UK or DE, so nothing
   moves), chooses the language the operator reads the Bible page in: Auto (the rule above, as it
   was), English, Русский, Українська or Deutsch; a language with no Bible in use is greyed in its menu
