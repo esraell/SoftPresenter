@@ -1698,7 +1698,12 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   file is read (sorted, apart, inside the words, at most 512; anything wrong is dropped), follow
   the characters through caps, bullets and line changes, and shrink and grow with the box. Every
   change to a box's words goes through one function that moves, cuts and joins them.
-  In the Edit view, select words while typing in a box and the Text tab's Font, Size, B I U S and
+  In the Edit view, a double click on a text box types in its words where they are, drawn as
+  the screens draw them (the same font, size, colour, outline, shadow, alignment and line
+  breaks), with a caret, a selection and a thin frame added. The arrows, Home, End, Shift to
+  select, a drag, a double click for a word, Select All, Copy, Cut, Paste and Undo work on the
+  words, and Enter starts a new line.
+  Select words while typing in a box and the Text tab's Font, Size, B I U S and
   Colour (and Command-B, I, U, or Control where there is no menu bar) change only those words;
   with only a caret they change the whole box and every word takes the new value. The tab's head
   says "The whole box" or "Selected words" and quotes them; where the words differ a key is

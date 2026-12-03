@@ -202,7 +202,8 @@ show from here. Only the keys that clear reach the screens (`home_key_command` i
   it. Kinds: Text, Shape (the shapes with their keys), Media (a picture or a video from a file, which plays in its box when the
   slide is on screen), Web Page (a box showing a live web page; its address is typed in the
   inspector's Web Page tab), NDI Source (a box over the whole slide showing a live NDI source, chosen in the inspector's NDI Source tab: Source menu, Look again, a line saying what is so, Fits, Quality, Sound; `ndi_in.rs`, `inspector::ndi_source`; the picture is received on a thread of its own and put where every drawing thread finds it, `sp_render::show_ndi`, and the screens only look for news in `Output::take_video_picture`); pictures and videos can be dropped on it from the Finder. Double-click a
-  text box to type in it. The letter keys add objects (T for a text box, one key per shape).
+  text box to type in it, on the slide itself (`type_on_slide.rs`; the caret and the selection
+  are placed by the renderer's layout of the words, `sp_render::text_place`). The letter keys add objects (T for a text box, one key per shape).
 - **Inspector** (the whole right column; `inspector.rs`): its tabs follow what is picked. The
   object's own tab is first, named for what it is: Text (font, whose menu lists the fonts chosen last at its top, kept with the settings (`recent_fonts.rs`), weight, size, B I U S, colour and
   alignment, effects, spacing, fitting, capitals, the colour behind the box, and Shows: its own
