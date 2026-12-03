@@ -690,6 +690,14 @@ fn swatch_side(row: &Swatches) -> (f32, usize) {
 /// a well for any other colour, which opens the grid of swatches and the full picker. The one
 /// in use is ringed. Returns true when the colour was changed.
 fn swatch_row(ui: &mut egui::Ui, row: &Swatches, colour: &mut Option<Rgba>) -> bool {
+    swatch_row_picked(ui, row, colour).0
+}
+
+/// [`swatch_row`], that also says whether a colour was picked (a swatch clicked, or a colour
+/// chosen in the pop-up), even one the colour already was. Where what is picked has several
+/// colours, that is a change: the colour shown is only the first one's.
+fn swatch_row_picked(ui: &mut egui::Ui, row: &Swatches, colour: &mut Option<Rgba>) -> (bool, bool) {
+    let mut picked_one = false;
     let (side, cells) = swatch_side(row);
     let (strip, _) =
         ui.allocate_exact_size(vec2(side * cells as f32 + BETWEEN * (cells as f32 - 1.0), side), Sense::hover());
@@ -716,6 +724,7 @@ fn swatch_row(ui: &mut egui::Ui, row: &Swatches, colour: &mut Option<Rgba>) -> b
         }
         if response.clicked() {
             *colour = None;
+            picked_one = true;
         }
     }
     let offered = &ROW_SWATCHES[..row.count.min(ROW_SWATCHES.len())];
@@ -732,6 +741,7 @@ fn swatch_row(ui: &mut egui::Ui, row: &Swatches, colour: &mut Option<Rgba>) -> b
         }
         if response.clicked() {
             *colour = Some(Rgba { r: *r, g: *g, b: *b, a: alpha });
+            picked_one = true;
         }
     }
     // Any other colour: the well shows it once one is chosen, and the two when they are mixed.
@@ -764,8 +774,9 @@ fn swatch_row(ui: &mut egui::Ui, row: &Swatches, colour: &mut Option<Rgba>) -> b
     colour_popup(&response, &mut picked);
     if picked != start {
         *colour = Some(picked);
+        picked_one = true;
     }
-    *colour != before
+    (*colour != before, picked_one)
 }
 
 /// The face of the well for any colour while none of its own is chosen: the hues side by side.
@@ -783,12 +794,17 @@ fn paint_any_colour(painter: &egui::Painter, cell: Rect) {
 
 /// [`swatch_row`] for something that always has a colour.
 fn swatches(ui: &mut egui::Ui, row: &Swatches, colour: &mut Rgba) {
+    swatches_picked(ui, row, colour);
+}
+
+/// [`swatches`], that returns true when a colour was picked, even the one it already was.
+fn swatches_picked(ui: &mut egui::Ui, row: &Swatches, colour: &mut Rgba) -> bool {
     let mut chosen = Some(*colour);
-    if swatch_row(ui, row, &mut chosen)
-        && let Some(chosen) = chosen
-    {
+    let (changed, picked) = swatch_row_picked(ui, row, &mut chosen);
+    if changed && let Some(chosen) = chosen {
         *colour = chosen;
     }
+    picked
 }
 
 /// What a colour well or a row's last swatch opens: the grid of swatches to pick from, and the
@@ -2658,12 +2674,17 @@ fn text_tab(ui: &mut egui::Ui, state: &mut HomeState, theme: &Theme) {
     };
     let mut wanted = shown.clone();
     let lists = FontLists { installed: &fonts, recent };
-    text_look(ui, column, &mut wanted, &base, lists, inspector, (mix, picked.is_some()));
-    if wanted != shown {
+    let recoloured = text_look(ui, column, &mut wanted, &base, lists, inspector, (mix, picked.is_some()));
+    if wanted != shown || recoloured {
         let length = text.chars().count();
         match picked {
             Some((_, from, to)) => {
-                sp_model::restyle_range(spans, from, to, length, &box_look, |look| look.follow_change(&shown, &wanted));
+                sp_model::restyle_range(spans, from, to, length, &box_look, |look| {
+                    look.follow_change(&shown, &wanted);
+                    if recoloured {
+                        look.fill = wanted.fill;
+                    }
+                });
                 // What a word cannot have (alignment, shadow) goes to the box.
                 let mut whole = wanted.clone();
                 for_each_span_setting(&mut whole, &box_look);
@@ -2677,6 +2698,10 @@ fn text_tab(ui: &mut egui::Ui, state: &mut HomeState, theme: &Theme) {
                 let mut whole = wanted.clone();
                 for_each_span_setting(&mut whole, &box_look);
                 crate::editor::apply_to_whole_box(spans, length, &shown, &wanted, &mut whole);
+                if recoloured {
+                    whole.fill = wanted.fill;
+                    sp_model::clear_in_spans(spans, length, |span| span.fill = None);
+                }
                 *style = TextStyle::between(&base, &whole);
             }
         }
@@ -3024,7 +3049,7 @@ fn text_look(
     fonts: FontLists<'_>,
     inspector: &mut InspectorState,
     (mix, words_picked): (sp_model::SpanMix, bool),
-) {
+) -> bool {
     let room = control_room(column);
     let FontLists { installed, recent } = fonts;
     row(ui, column, t("inspector.row.font", "Font"), |ui| {
@@ -3127,8 +3152,11 @@ fn text_look(
         mixed: mix.fill.then_some(mix.other_fill).flatten(),
     };
     let ends = wanted.gradient.on().then_some((wanted.fill, wanted.gradient.to));
+    let mut recoloured = false;
     let colour = swatches_row(ui, column, t("inspector.row.colour", "Colour"), &colours, |ui, look| {
-        swatches(ui, look, &mut wanted.fill);
+        // Picked while the words have several colours, a colour is the words' even when it is
+        // the first one's: the controls show that one, so nothing else says it changed.
+        recoloured = swatches_picked(ui, look, &mut wanted.fill) && mix.fill;
         ramp_swatch(ui, side, &mut inspector.panel, Panel::TextGradient, ends);
     });
     let title = t("inspector.row.gradient", "Gradient");
@@ -3437,6 +3465,7 @@ fn text_look(
             });
         });
     });
+    recoloured
 }
 
 /// The Text tab's Behind row: the colour the box is filled with behind its words (none, the
@@ -4924,6 +4953,55 @@ mod tests {
             assert_eq!(ramped.gradient.map(|gradient| gradient.kind), Some(sp_model::GradientKind::Linear));
             assert_eq!(ramped.fill, filled.fill);
             assert_eq!(state.inspector.panel, Some(Panel::BehindGradient), "the panel stays open");
+        });
+    }
+
+    /// The colour of the words the inspector's colour row is about, as it shows them: the picked
+    /// words' (their first character's), or the whole box's.
+    fn text_colour(state: &HomeState, theme: &Theme) -> Rgba {
+        let draft = state.editing.as_ref().expect("editing");
+        let object = draft.selected_object().expect("a box picked");
+        let ObjectKind::Text { text, style, spans } = &object.kind else { panic!("text") };
+        let base =
+            theme.template_for(&draft.slide).and_then(|t| t.text_style(object.role.as_ref(), &TextStyle::default()));
+        let box_look = style.over(&base.expect("a theme look"));
+        let (from, to) = match draft.selected_words() {
+            Some((_, from, to)) => (from, to),
+            None => (0, text.chars().count()),
+        };
+        let (look, mix) = sp_model::look_of_range(spans, from, to, &box_look);
+        assert!(!mix.fill, "every one of the words has that colour");
+        look.fill
+    }
+
+    #[test]
+    fn choosing_white_black_or_any_swatch_sets_exactly_that_text_colour() {
+        let theme = Theme::builtin();
+        crate::i18n::with_language(crate::i18n::Language::English, || {
+            for template_colour in [None, Some(Rgba { r: 200, g: 30, b: 30, a: 255 })] {
+                for (with_spans, select) in [(false, false), (true, false), (false, true), (true, true)] {
+                    let mut theme = theme.clone();
+                    if let Some(colour) = template_colour {
+                        for template in &mut theme.templates {
+                            for style in &mut template.boxes {
+                                style.fill = colour;
+                            }
+                        }
+                    }
+                    let (ctx, mut time) = (crate::studio::tests::styled(), 0.0);
+                    let mut state = editing_text(InspectorTab::Own, with_spans, select);
+                    // Several swatches in a row, white and black among them, and white again.
+                    for place in [0, 3, 0, 1, 4, 0, 5, 1, 0] {
+                        let keys = row_keys(&mut state, &theme, "COLOUR");
+                        click_point(&ctx, &mut time, &mut state, &theme, keys[place].center());
+                        let [r, g, b] = ROW_SWATCHES[place];
+                        let drawn = text_colour(&state, &theme);
+                        let what =
+                            format!("swatch {place}, template {template_colour:?}, spans {with_spans}, words {select}");
+                        assert_eq!([drawn.r, drawn.g, drawn.b], [r, g, b], "{what}");
+                    }
+                }
+            }
         });
     }
 
