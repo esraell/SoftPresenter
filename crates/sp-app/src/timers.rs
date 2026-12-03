@@ -162,7 +162,9 @@ impl Timer {
 
 /// Seconds as `HH:MM:SS`, with a minus sign before a negative value.
 pub fn clock_text(seconds: i64) -> String {
-    format_timer(seconds, TimerFormat::Automatic)
+    let sign = if seconds < 0 { "-" } else { "" };
+    let s = seconds.unsigned_abs();
+    format!("{sign}{:02}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60)
 }
 
 /// Formats a timer's signed value. Minutes alone show whole minutes.
@@ -171,6 +173,8 @@ pub fn format_timer(seconds: i64, format: TimerFormat) -> String {
     let s = seconds.unsigned_abs();
     let (hours, minutes, second) = (s / 3600, s / 60, s % 60);
     match format {
+        // Hours only while the time shown is an hour or more: `30:00`, `01:05:09`.
+        TimerFormat::Automatic if hours == 0 => format!("{sign}{:02}:{second:02}", minutes % 60),
         TimerFormat::Automatic => format!("{sign}{hours:02}:{:02}:{second:02}", minutes % 60),
         TimerFormat::HoursMinutesSeconds => format!("{sign}{hours}:{:02}:{second:02}", minutes % 60),
         TimerFormat::MinutesSeconds => format!("{sign}{minutes}:{second:02}"),
@@ -241,24 +245,47 @@ mod tests {
             TimerFormat::SecondsOnly,
         ];
         for (seconds, expected) in [
-            (0, ["00:00:00", "0:00:00", "0:00", "0", "0"]),
-            (59, ["00:00:59", "0:00:59", "0:59", "0", "59"]),
-            (60, ["00:01:00", "0:01:00", "1:00", "1", "60"]),
-            (3599, ["00:59:59", "0:59:59", "59:59", "59", "3599"]),
+            (0, ["00:00", "0:00:00", "0:00", "0", "0"]),
+            (59, ["00:59", "0:00:59", "0:59", "0", "59"]),
+            (60, ["01:00", "0:01:00", "1:00", "1", "60"]),
+            (1800, ["30:00", "0:30:00", "30:00", "30", "1800"]),
+            (3599, ["59:59", "0:59:59", "59:59", "59", "3599"]),
             (3600, ["01:00:00", "1:00:00", "60:00", "60", "3600"]),
             (3909, ["01:05:09", "1:05:09", "65:09", "65", "3909"]),
             (90061, ["25:01:01", "25:01:01", "1501:01", "1501", "90061"]),
             (-3909, ["-01:05:09", "-1:05:09", "-65:09", "-65", "-3909"]),
-            (-12, ["-00:00:12", "-0:00:12", "-0:12", "0", "-12"]),
-            (-1, ["-00:00:01", "-0:00:01", "-0:01", "0", "-1"]),
-            (-59, ["-00:00:59", "-0:00:59", "-0:59", "0", "-59"]),
-            (-60, ["-00:01:00", "-0:01:00", "-1:00", "-1", "-60"]),
-            (-61, ["-00:01:01", "-0:01:01", "-1:01", "-1", "-61"]),
+            (-12, ["-00:12", "-0:00:12", "-0:12", "0", "-12"]),
+            (-1, ["-00:01", "-0:00:01", "-0:01", "0", "-1"]),
+            (-59, ["-00:59", "-0:00:59", "-0:59", "0", "-59"]),
+            (-60, ["-01:00", "-0:01:00", "-1:00", "-1", "-60"]),
+            (-61, ["-01:01", "-0:01:01", "-1:01", "-1", "-61"]),
         ] {
             for (format, expected) in formats.into_iter().zip(expected) {
                 assert_eq!(format_timer(seconds, format), expected, "{seconds} seconds, {format:?}");
             }
         }
+    }
+
+    #[test]
+    fn automatic_shows_hours_only_when_the_time_shown_has_hours() {
+        // A countdown's own length does not matter, only what is left (or run over).
+        let t0 = Instant::now();
+        for total in [1800_u32, 7200] {
+            let mut timer = Timer { kind: Kind::Countdown { seconds: total }, ..Timer::new("T".to_owned()) };
+            timer.start(t0);
+            for (elapsed, expected) in [(0, total), (1, total - 1), (total - 1800, 1800), (total - 1, 1)] {
+                let left = timer.value(t0 + Duration::from_secs(u64::from(elapsed)), 0);
+                assert_eq!(left, i64::from(expected));
+                let shown = format_timer(left, TimerFormat::Automatic);
+                assert_eq!(shown.matches(':').count(), if expected >= 3600 { 2 } else { 1 }, "{total}: {shown}");
+            }
+        }
+        assert_eq!(format_timer(1800, TimerFormat::Automatic), "30:00");
+        assert_eq!(format_timer(3599, TimerFormat::Automatic), "59:59");
+        assert_eq!(format_timer(3600, TimerFormat::Automatic), "01:00:00");
+        assert_eq!(format_timer(3909, TimerFormat::Automatic), "01:05:09");
+        assert_eq!(format_timer(-12, TimerFormat::Automatic), "-00:12", "an overrun under an hour");
+        assert_eq!(format_timer(-3909, TimerFormat::Automatic), "-01:05:09");
     }
 
     #[test]
