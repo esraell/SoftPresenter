@@ -558,6 +558,9 @@ pub fn round_key(ui: &egui::Ui, centre: egui::Pos2, side: f32, id: &str, fill: C
 /// A card whose thing is running or playing (a timer, a track): the green mixed 13% into a
 /// card's grey. A timer is not on screen, so it is never orange.
 pub const CARD_RUNNING: Color32 = Color32::from_rgb(0x25, 0x3a, 0x2c);
+/// The same under the pointer: the green mixed 13% into the hover grey, as a plain card lightens
+/// from [`CARD`] to [`HOVER`].
+pub const CARD_RUNNING_HOVER: Color32 = Color32::from_rgb(0x2c, 0x41, 0x33);
 
 /// A card whose thing is on screen (a message, a prop): the on-screen orange mixed 16% into a
 /// card's grey. Its button stays the grey of a choice that is on.

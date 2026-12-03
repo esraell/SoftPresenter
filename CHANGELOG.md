@@ -15,6 +15,11 @@ Screens that keep going when one of them is hidden, turned off or moved.
 ### Fixed
 
 - **Screens that stopped for good.** The screens, NDI and DeckLink could stop for good when a screen was hidden, turned off or moved while it was owed a picture, and at quit this showed as a crash; they keep going now.
+A timer's settings open with a click on its card in the Timers tab.
+
+### Better
+
+- **Timers: a click on a card opens its settings.** A click on a timer's card in the Timers tab opens that timer's settings under it, as ⋯ › Edit… does; a second click folds them away, and a click on another card opens that one's. The card is lighter under the pointer, with the pointing hand. Its Start, Stop, Reset and ⋯ keys still do only their own thing, and ⋯ keeps Edit….
 
 ## 0.9.0-dev.32 — 30 November 2026 (development build)
 

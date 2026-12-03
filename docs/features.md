@@ -1059,7 +1059,10 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
 - **Timers** count down, count down to a time of day, or count up. Each is a card with its
   name, its time in the fixed-width face (green, on a green-tinted card, while it runs; a
   countdown to a time of day says when it ends until it is started), Reset, Start or Stop, and
-  ⋯ with Edit… (its name, what it counts, whether it runs over) and Delete. A new name is kept
+  ⋯ with Edit… (its name, what it counts, whether it runs over) and Delete. A click on the card
+  itself opens its settings under it, as Edit… does (the card is lighter under the pointer, with
+  the pointing hand); a second click folds them away, and a click on another card opens that
+  one's. A click on one of the card's keys does only that key's thing. A new name is kept
   on Return or leaving the field (Escape puts the old one back; a name another timer has is
   refused, with a cue saying why), and every message that shows the timer takes the new name with it,
   so a message on the screens goes on showing its time; `sp timer rename OLD to NEW` and

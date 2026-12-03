@@ -201,6 +201,7 @@
   "quickhelp.tools.stage.add_screen": "Añadir una pantalla del escenario y abrirla en la ventana Pantallas para elegir adónde va.",
   "quickhelp.tools.stage.message": "Texto solo para las pantallas del escenario, como una nota para los músicos.",
   "quickhelp.tools.stage.screen": "Para qué pantallas del escenario son los diseños de abajo.",
+  "quickhelp.tools.timer.card": "Abrir los ajustes de este temporizador bajo la tarjeta, o plegarlos.",
   "quickhelp.tools.timer.kind": "Cómo cuenta este temporizador: atrás desde un tiempo, atrás hasta una hora del día o hacia arriba.",
   "quickhelp.tools.timer.name": "El nombre de este temporizador, tal como lo usan los mensajes y el escenario.",
   "quickhelp.tools.timer.overrun": "Seguir contando después del final, para que se vea cuánto se ha pasado del tiempo.",

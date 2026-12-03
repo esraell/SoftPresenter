@@ -4,7 +4,9 @@
 //! Each tab is a heading in small capitals and a list of cards. A card whose thing is on screen
 //! is tinted orange, one whose thing runs (a timer) green; its buttons keep their grey, and keep
 //! their width whatever they say, so nothing moves. What a card can do beyond its buttons is in
-//! its ⋯ menu, which a right-click on the card opens too.
+//! its ⋯ menu, which a right-click on the card opens too. A timer's card itself takes a click,
+//! which opens the timer's settings under it (a second click folds them away); the card's keys
+//! lie over it, so a click on one of them is that key's alone.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -18,9 +20,9 @@ use crate::messages::Message;
 use crate::quick_help::Hint;
 use crate::screens::Kind;
 use crate::studio::{
-    CARD, CARD_RUNNING, CARD_SHOWN, Flat, PANEL, RADIUS_CARD, READY, TALLY, TEXT, TEXT_DIM, TEXT_FAINT, Tabs, Thumb,
-    fixed, fixed_semibold, flat_button, flat_button_width, icon_key, own_picture, paint_spaced, quiet_icon, semibold,
-    signature, spaced, tab_switch, tab_switch_height,
+    CARD, CARD_RUNNING, CARD_RUNNING_HOVER, CARD_SHOWN, Flat, HOVER, PANEL, RADIUS_CARD, READY, TALLY, TEXT, TEXT_DIM,
+    TEXT_FAINT, Tabs, Thumb, fixed, fixed_semibold, flat_button, flat_button_width, icon_key, own_picture, paint_spaced,
+    quiet_icon, semibold, signature, spaced, tab_switch, tab_switch_height,
 };
 use crate::timers::{self, Timer};
 
@@ -155,17 +157,23 @@ fn empty_note(ui: &mut egui::Ui, words: &str) {
     ui.label(egui::RichText::new(words).size(12.0).color(TEXT_FAINT));
 }
 
-/// A card: the card grey (or a tint of it), round corners, and room round what it holds.
-fn card<R>(ui: &mut egui::Ui, fill: Color32, contents: impl FnOnce(&mut egui::Ui) -> R) -> R {
-    egui::Frame::new()
+/// A card: the card grey (or a tint of it), round corners, and room round what it holds. The
+/// frame's fill is drawn behind what the card holds, once they are laid out, so `contents` may
+/// change it through the `fill` it is given: a card whose face takes a click is drawn lighter
+/// while the pointer rests on it (see the timer's card).
+fn card<R>(ui: &mut egui::Ui, fill: Color32, contents: impl FnOnce(&mut egui::Ui, &mut Color32) -> R) -> R {
+    let mut prepared = egui::Frame::new()
         .fill(fill)
         .corner_radius(RADIUS_CARD as u8)
         .inner_margin(CARD_MARGIN)
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            contents(ui)
-        })
-        .inner
+        .begin(ui);
+    let mut fill = fill;
+    let inside = &mut prepared.content_ui;
+    inside.set_width(inside.available_width());
+    let inner = contents(inside, &mut fill);
+    prepared.frame.fill = fill;
+    prepared.end(ui);
+    inner
 }
 
 /// While the numbers show on the open tab (after modifier-1 to 7), the card's number at its
@@ -314,7 +322,7 @@ fn timers_tab(ui: &mut egui::Ui, state: &mut HomeState) {
         let id = state.timers[index].id;
         let open = state.timer_open == Some(id);
         let running = state.timers[index].running();
-        card(ui, if running { CARD_RUNNING } else { CARD }, |ui| {
+        card(ui, if running { CARD_RUNNING } else { CARD }, |ui, fill| {
             let timer = &state.timers[index];
             let width = ui.available_width();
             // The time, in the fixed-width face: room is kept for its longest (with a minus sign
@@ -342,7 +350,14 @@ fn timers_tab(ui: &mut egui::Ui, state: &mut HomeState) {
             let name_wide = width - 3.0 * CARD_KEY - 4.0 * CARD_GAP - time_wide;
             let name = fitted(ui, &timer.name, name_font(), TEXT, name_wide, 2);
             let (row, _) = ui.allocate_exact_size(vec2(width, name.size().y.max(CARD_KEY)), Sense::hover());
-            let back = card_back(ui, row, egui::Id::unique(("timer card", id)));
+            // The card itself takes a click, which opens the timer's settings under it (or folds
+            // them away): it is lighter under the pointer, with the pointing hand. Its keys lie
+            // over it, so a click on one of them is that key's alone, and the card stays as it was.
+            let back = card_back(ui, row, egui::Id::unique(("timer card", id)))
+                .on_hover_cursor(egui::CursorIcon::PointingHand);
+            if back.hovered() {
+                *fill = if running { CARD_RUNNING_HOVER } else { HOVER };
+            }
             if numbered(ui, state, row, index) {
                 asked = Some((index, TimerAsk::Toggle));
             }
@@ -376,10 +391,18 @@ fn timers_tab(ui: &mut egui::Ui, state: &mut HomeState) {
                     asked = Some((index, ask));
                 }
             });
-            if back.double_clicked() {
+            // A click opens the timer's settings, or folds them away. Only a click on its own: the
+            // later clicks of a double-click (as those used to opening the settings give) or a
+            // triple-click change nothing, since their first has done it.
+            if back.clicked() && !back.double_clicked() && !back.triple_clicked() {
                 asked = Some((index, TimerAsk::Edit));
             }
-            back.status(timer.describe()).context_menu(|ui| {
+            back.hint(t(
+                "quickhelp.tools.timer.card",
+                "Open this timer's settings under the card, or fold them away.",
+            ))
+            .status(timer.describe())
+            .context_menu(|ui| {
                 if let Some(ask) = timer_menu(ui, open) {
                     asked = Some((index, ask));
                 }
@@ -706,7 +729,7 @@ fn messages_tab(ui: &mut egui::Ui, state: &mut HomeState) {
         let id = state.messages[index].id;
         let showing = live == Some(id);
         let open = state.message_selected == Some(id);
-        card(ui, if showing { CARD_SHOWN } else { CARD }, |ui| {
+        card(ui, if showing { CARD_SHOWN } else { CARD }, |ui, _| {
             let message = &state.messages[index];
             let width = ui.available_width();
             let text_wide = width - CARD_KEY - button_wide - 2.0 * CARD_GAP;
@@ -1099,7 +1122,7 @@ fn props_tab(ui: &mut egui::Ui, state: &mut HomeState, thumb: &mut Thumb) {
     for index in 0..state.props.len() {
         let id = state.props[index].id;
         let showing = state.props_live.iter().any(|(live, _)| *live == id);
-        card(ui, if showing { CARD_SHOWN } else { CARD }, |ui| {
+        card(ui, if showing { CARD_SHOWN } else { CARD }, |ui, _| {
             let prop = &state.props[index];
             let width = ui.available_width();
             let text_wide = width - picture.x - CARD_KEY - button_wide - 3.0 * CARD_GAP;
@@ -2981,7 +3004,7 @@ fn voxlive_tab(ui: &mut egui::Ui, show: &sp_engine::Show, state: &mut HomeState)
     let show_hint = || t("tools.voxlive.show.hint", "Put these captions on the screens, in place of what is there");
     for (index, (group, _)) in item.slides().enumerate() {
         let on = live == Some(index);
-        card(ui, if on { CARD_SHOWN } else { CARD }, |ui| {
+        card(ui, if on { CARD_SHOWN } else { CARD }, |ui, _| {
             let width = ui.available_width();
             let text_wide = width - button_wide - CARD_GAP;
             let name = fitted(ui, &group.name, name_font(), TEXT, text_wide, 2);
@@ -3059,18 +3082,20 @@ mod tests {
     }
 
     /// Runs one frame of the tabs in a column as wide as the window's, with these events.
-    /// Returns each piece of text it drew, with where, in the order drawn (menus last).
-    fn frame(
+    /// Returns each piece of text it drew, with where, in the order drawn (menus last), and each
+    /// filled block, with its colour.
+    fn drawn(
         ctx: &egui::Context,
         show: &sp_engine::Show,
         state: &mut HomeState,
         events: Vec<Event>,
         time: f64,
-    ) -> Vec<(String, Rect)> {
-        fn walk(shape: &egui::Shape, into: &mut Vec<(String, Rect)>) {
+    ) -> (Vec<(String, Rect)>, Vec<(Rect, egui::Color32)>) {
+        fn walk(shape: &egui::Shape, texts: &mut Vec<(String, Rect)>, blocks: &mut Vec<(Rect, egui::Color32)>) {
             match shape {
-                egui::Shape::Text(text) => into.push((text.galley.text().to_owned(), text.visual_bounding_rect())),
-                egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| walk(shape, into)),
+                egui::Shape::Text(text) => texts.push((text.galley.text().to_owned(), text.visual_bounding_rect())),
+                egui::Shape::Rect(rect) if rect.fill.a() > 0 => blocks.push((rect.rect, rect.fill)),
+                egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| walk(shape, texts, blocks)),
                 _ => {}
             }
         }
@@ -3082,9 +3107,21 @@ mod tests {
         };
         let output = ctx.run_ui(raw, |ui| live_tabs(ui, show, state, &mut |_| None));
         let mut texts = Vec::new();
-        output.shapes.iter().for_each(|clipped| walk(&clipped.shape, &mut texts));
+        let mut blocks = Vec::new();
+        output.shapes.iter().for_each(|clipped| walk(&clipped.shape, &mut texts, &mut blocks));
         output.drop_without_applying_deltas();
-        texts
+        (texts, blocks)
+    }
+
+    /// As `drawn`, giving only the text.
+    fn frame(
+        ctx: &egui::Context,
+        show: &sp_engine::Show,
+        state: &mut HomeState,
+        events: Vec<Event>,
+        time: f64,
+    ) -> Vec<(String, Rect)> {
+        drawn(ctx, show, state, events, time).0
     }
 
     /// A moment after the last frame.
@@ -3356,6 +3393,92 @@ mod tests {
         assert!(state.actions_to_run.is_empty(), "the name alone does nothing");
         click(&ctx, &show, &mut state, egui::Id::unique(("macro run", id)), vec2(0.0, 0.0));
         assert_eq!(state.actions_to_run.len(), 1);
+    }
+
+    #[test]
+    fn a_click_on_a_timer_card_opens_its_settings_and_a_click_on_one_of_its_keys_does_only_that() {
+        let show = show();
+        let mut state = HomeState { live_tab: 0, ..HomeState::default() };
+        state.timers.push(Timer::new("Sermon".to_owned()));
+        state.timers.push(Timer::new("Walk-in".to_owned()));
+        let (sermon, walk_in) = (state.timers[0].id, state.timers[1].id);
+        let ctx = egui::Context::default();
+        frame(&ctx, &show, &mut state, vec![], 0.0);
+        let card = |id| egui::Id::unique(("timer card", id));
+        // A click on the card itself, on its name at its left.
+        let on_card = |ctx: &egui::Context, state: &mut HomeState, id| {
+            click(ctx, &show, state, card(id), vec2(-100.0, 0.0))
+        };
+        // A key does only its own thing: Start starts the timer, Reset puts it back, and no
+        // settings open.
+        click(&ctx, &show, &mut state, egui::Id::unique(("timer start", sermon)), vec2(0.0, 0.0));
+        assert!(state.timers[0].running(), "Start started it");
+        assert_eq!(state.timer_open, None, "and opened nothing");
+        click(&ctx, &show, &mut state, egui::Id::unique(("timer reset", sermon)), vec2(0.0, 0.0));
+        assert!(!state.timers[0].running(), "Reset reset it");
+        assert_eq!(state.timer_open, None, "and opened nothing");
+        // A click on the card opens its settings; another folds them away; a click on another
+        // card opens that one's instead.
+        on_card(&ctx, &mut state, sermon);
+        assert_eq!(state.timer_open, Some(sermon), "a click on the card opens its settings");
+        on_card(&ctx, &mut state, sermon);
+        assert_eq!(state.timer_open, None, "a second click on it folds them away");
+        on_card(&ctx, &mut state, walk_in);
+        assert_eq!(state.timer_open, Some(walk_in));
+        on_card(&ctx, &mut state, sermon);
+        assert_eq!(state.timer_open, Some(sermon), "a click on another card opens that one's");
+        // While its settings are open, its keys go on doing only their own thing.
+        click(&ctx, &show, &mut state, egui::Id::unique(("timer start", sermon)), vec2(0.0, 0.0));
+        assert!(state.timers[0].running(), "Start started it");
+        assert_eq!(state.timer_open, Some(sermon), "and didn't fold the settings away");
+        // So does ⋯: it opens its menu, where Edit… still folds them away.
+        click(&ctx, &show, &mut state, egui::Id::unique(("timer more", sermon)), vec2(0.0, 0.0));
+        let texts = frame(&ctx, &show, &mut state, vec![], next(&ctx));
+        let edit = place_of(&texts, "Edit…");
+        assert_eq!(state.timer_open, Some(sermon), "⋯ opened its menu only");
+        point(&ctx, &show, &mut state, edit, true);
+        assert_eq!(state.timer_open, None, "Edit… in the menu folded them away");
+        // A double-click, as those used to opening the settings give, opens them too: its first
+        // click did, and its second changes nothing.
+        let at = ctx.read_response(card(walk_in)).expect("drawn").rect.center() + vec2(-100.0, 0.0);
+        let press = |pressed| Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        let time = next(&ctx);
+        let frames = [
+            vec![Event::PointerMoved(at)],
+            vec![press(true)],
+            vec![press(false)],
+            vec![press(true)],
+            vec![press(false)],
+            vec![],
+        ];
+        for (n, events) in frames.into_iter().enumerate() {
+            frame(&ctx, &show, &mut state, events, time + 0.05 * n as f64);
+        }
+        assert_eq!(state.timer_open, Some(walk_in), "a double-click opens them, and they stay open");
+        on_card(&ctx, &mut state, walk_in);
+        assert_eq!(state.timer_open, None);
+        // The card shows it can be clicked: under the pointer it is lighter (the hover grey; the
+        // running card's own green, lighter), and over one of its keys it is not.
+        let center = ctx.read_response(card(walk_in)).expect("drawn").rect.center();
+        let (name, key) = (
+            center + vec2(-100.0, 0.0),
+            ctx.read_response(egui::Id::unique(("timer start", walk_in))).expect("drawn").rect.center(),
+        );
+        let lighter = |state: &mut HomeState, at: egui::Pos2, fill: egui::Color32| {
+            let (_, blocks) = drawn(&ctx, &show, state, vec![Event::PointerMoved(at)], next(&ctx));
+            blocks.iter().any(|(rect, colour)| *colour == fill && rect.contains(at) && rect.contains(center))
+        };
+        assert!(lighter(&mut state, name, HOVER), "the card is lighter under the pointer");
+        assert!(!lighter(&mut state, key, HOVER), "not over one of its keys");
+        click(&ctx, &show, &mut state, egui::Id::unique(("timer start", walk_in)), vec2(0.0, 0.0));
+        assert!(state.timers[1].running());
+        assert!(lighter(&mut state, name, CARD_RUNNING_HOVER), "a running card keeps its green, lighter");
+        assert!(!lighter(&mut state, key, CARD_RUNNING_HOVER));
     }
 
     #[test]
