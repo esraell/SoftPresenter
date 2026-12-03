@@ -471,7 +471,11 @@ fn linked_menu(ui: &mut egui::Ui, draft: Option<&mut EditDraft>, timers: &[(sp_m
     for (id, name) in timers {
         let words = crate::inspector::timer_link_name(name);
         if ui.button(words.as_str()).clicked() {
-            chosen = Some((sp_model::TextLink::Timer { id: *id }, words, Some(name.as_str())));
+            chosen = Some((
+                sp_model::TextLink::Timer { id: *id, format: sp_model::TimerFormat::Automatic },
+                words,
+                Some(name.as_str()),
+            ));
         }
     }
     if let Some((link, name, timer)) = chosen {

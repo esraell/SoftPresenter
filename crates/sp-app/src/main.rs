@@ -11301,7 +11301,7 @@ impl App {
         }
     }
 
-    /// Redraws the Edit view's picture of the slide when the slide being edited changes.
+    /// Redraws the Edit view's picture when the slide or the timers it shows change.
     fn update_canvas(&mut self) {
         // The theme of the song being edited, worked out before the window's state is borrowed.
         let editing_song = self.running.as_ref().and_then(|r| r.home_state.editing.as_ref()).map(|d| d.at.presentation);
@@ -11310,7 +11310,17 @@ impl App {
         let Some(running) = self.running.as_mut() else {
             return;
         };
-        let editing = running.home_state.editing.as_ref().map(|draft| (draft.at, draft.slide.clone()));
+        let editing = running.home_state.editing.as_ref().map(|draft| {
+            let mut slide = draft.slide.clone();
+            for object in &mut slide.objects {
+                if let Some(sp_model::TextLink::Timer { id, format }) = object.link
+                    && let Some(words) = links::timer_value(id, format, &running.home_state.timers)
+                {
+                    object.set_text(&words);
+                }
+            }
+            (draft.at, slide)
+        });
         // What shows behind the slide: the editor's backdrop, and for The Media on Screen the
         // picture on the media layer now (a video's still, when it has one).
         running.home_state.media_on_screen = on_screens.is_some();

@@ -29,7 +29,7 @@ pub use format::{FORMAT_VERSION, from_json, to_json};
 pub use import::{
     MOST_LINES, decode_text, import_song_text, section_name, share_out, without_chords, year_and_publisher,
 };
-pub use link::TextLink;
+pub use link::{TextLink, TimerFormat};
 pub use names::{repair_garbled, zip_entry_name};
 #[cfg(any(test, feature = "test-documents"))]
 #[doc(hidden)]

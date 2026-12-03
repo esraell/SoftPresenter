@@ -1870,6 +1870,8 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   Add toolbar adds a box already linked to what is chosen. The box's Shows menu in the inspector
   opens as tall as the window has room for, so every choice is in view without scrolling, and
   the timers sit together at the end under a Timers heading.
+  For a box linked to a timer, Format under Shows selects Automatic, hours, minutes and seconds,
+  minutes and seconds, minutes only or seconds only. Each box keeps its own choice.
 - **The Add toolbar** over the slide, in every editor (a song's slides, props, templates and
   stage layouts): one rounded well floating over the slide, with the caption ADD and
   a flat key for each kind of thing the editor can add, its picture beside its name: Text,

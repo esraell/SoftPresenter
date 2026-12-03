@@ -4,9 +4,9 @@
 use std::borrow::Cow;
 use std::time::Instant;
 
-use sp_model::{Slide, TextLink};
+use sp_model::{Slide, TextLink, TimerFormat};
 
-use crate::timers::Timer;
+use crate::timers::{self, Timer};
 
 /// What linked text can show, as it is now.
 #[derive(Clone, Copy, Debug, Default)]
@@ -19,17 +19,19 @@ pub struct Values<'a> {
     pub copyright: Option<&'a str>,
 }
 
+/// What a linked timer shows, if it exists.
+pub fn timer_value(id: sp_model::Uuid, format: TimerFormat, timers: &[Timer]) -> Option<String> {
+    let timer = timers.iter().find(|timer| timer.id == id)?;
+    Some(timers::format_timer(timer.value(Instant::now(), timers::seconds_into_day()), format))
+}
+
 /// What a link shows now, on a slide.
 pub fn value(link: TextLink, slide: &Slide, values: &Values) -> String {
     let owned = |text: Option<&str>| text.unwrap_or("").to_owned();
     match link {
         TextLink::Clock => chrono::Local::now().format("%-I:%M").to_string(),
         TextLink::Date => chrono::Local::now().format("%A, %-d %B %Y").to_string(),
-        TextLink::Timer { id } => values
-            .timers
-            .iter()
-            .find(|timer| timer.id == id)
-            .map_or_else(String::new, |timer| timer.text(Instant::now(), crate::timers::seconds_into_day())),
+        TextLink::Timer { id, format } => timer_value(id, format, values.timers).unwrap_or_default(),
         TextLink::SongTitle => owned(values.title),
         TextLink::Group => owned(values.group),
         TextLink::SlideLabel => owned(slide.label.as_deref()),
@@ -67,7 +69,7 @@ pub fn ticks(slide: &Slide) -> bool {
     slide.objects.iter().any(|object| object.link.is_some_and(TextLink::ticks))
 }
 
-/// The words a linked box is given in the editor, so its picture says what it shows.
+/// The words stored in a linked box before it is filled in.
 pub fn placeholder(link: TextLink, timer_name: Option<&str>) -> String {
     match (link, timer_name) {
         (TextLink::Timer { .. }, Some(name)) => format!("[Timer: {name}]"),
@@ -87,7 +89,7 @@ mod tests {
         let mut clock = Object::text(Role::primary(), "[Clock]");
         clock.link = Some(TextLink::Clock);
         let mut countdown = Object::text(Role::translation(), "[Timer]");
-        countdown.link = Some(TextLink::Timer { id: timer.id });
+        countdown.link = Some(TextLink::Timer { id: timer.id, format: TimerFormat::Automatic });
         let mut title = Object::text(Role("title".to_owned()), "[Song Title]");
         title.link = Some(TextLink::SongTitle);
         let plain = Object::text(Role("words".to_owned()), "Welcome");
@@ -104,6 +106,25 @@ mod tests {
         let unlinked = Slide::new(vec![Object::text(Role::primary(), "Hi")]);
         assert!(matches!(fill(&unlinked, &values), Cow::Borrowed(_)));
         assert!(!ticks(&unlinked));
-        assert_eq!(placeholder(TextLink::Timer { id: sp_model::Uuid::nil() }, Some("Sermon")), "[Timer: Sermon]");
+        assert_eq!(
+            placeholder(TextLink::Timer { id: sp_model::Uuid::nil(), format: TimerFormat::Automatic }, Some("Sermon")),
+            "[Timer: Sermon]"
+        );
+    }
+
+    #[test]
+    fn two_boxes_can_show_the_same_timer_in_different_formats() {
+        let mut timer = Timer::new("Service".to_owned());
+        timer.kind = timers::Kind::Countdown { seconds: 3909 };
+        let timers = [timer];
+        let boxes = [TimerFormat::MinutesSeconds, TimerFormat::SecondsOnly].map(|format| {
+            let mut object = Object::text(Role::primary(), "[Timer]");
+            object.link = Some(TextLink::Timer { id: timers[0].id, format });
+            object
+        });
+        let slide = Slide::new(boxes.to_vec());
+        let filled = fill(&slide, &Values { timers: &timers, ..Values::default() });
+        assert_eq!(filled.objects[0].as_text(), Some("65:09"));
+        assert_eq!(filled.objects[1].as_text(), Some("3909"));
     }
 }

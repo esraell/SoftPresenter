@@ -4,6 +4,18 @@
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+/// Which parts of a timer's value a linked text box shows.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TimerFormat {
+    #[default]
+    Automatic,
+    HoursMinutesSeconds,
+    MinutesSeconds,
+    MinutesOnly,
+    SecondsOnly,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "to", rename_all = "snake_case")]
 pub enum TextLink {
@@ -12,7 +24,11 @@ pub enum TextLink {
     /// Today's date.
     Date,
     /// A timer's time, by the timer's id.
-    Timer { id: Uuid },
+    Timer {
+        id: Uuid,
+        #[serde(default)]
+        format: TimerFormat,
+    },
     /// The title of the song on screen.
     SongTitle,
     /// The group of the slide on screen.
@@ -61,5 +77,29 @@ impl TextLink {
     /// True when what it shows changes as time passes, so the screens redraw it each second.
     pub fn ticks(self) -> bool {
         matches!(self, TextLink::Clock | TextLink::Timer { .. })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Object;
+
+    #[test]
+    fn a_saved_timer_text_box_without_a_format_loads_as_automatic() {
+        let saved = r#"{
+            "id": "00000000-0000-0000-0000-000000000001",
+            "name": "Countdown",
+            "kind": "text",
+            "text": "[Timer: Countdown]",
+            "link": { "to": "timer", "id": "00000000-0000-0000-0000-000000000002" }
+        }"#;
+        let mut object: Object = serde_json::from_str(saved).unwrap();
+        let id = Uuid::from_u128(2);
+        assert_eq!(object.link, Some(TextLink::Timer { id, format: TimerFormat::Automatic }));
+
+        object.link = Some(TextLink::Timer { id, format: TimerFormat::SecondsOnly });
+        let saved = serde_json::to_string(&object).unwrap();
+        assert_eq!(serde_json::from_str::<Object>(&saved).unwrap(), object);
     }
 }

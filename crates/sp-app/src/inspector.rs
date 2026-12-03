@@ -6,7 +6,7 @@
 use egui::{Align, Align2, Color32, FontId, Frame, Layout, Rect, Sense, Stroke, pos2, vec2};
 use sp_model::{
     Align as TextAlign, BoxStyle, Caps, LineTransform, ObjectKind, Rgba, SLIDE_HEIGHT, SLIDE_WIDTH, Scaling, TextStyle,
-    Theme, VAlign,
+    Theme, TimerFormat, VAlign,
 };
 use sp_render::object_frame;
 
@@ -2672,7 +2672,7 @@ fn text_tab(ui: &mut egui::Ui, state: &mut HomeState, theme: &Theme) {
             let own = t("inspector.shows.own", "Its own words");
             let shown = match link {
                 None => own.to_owned(),
-                Some(sp_model::TextLink::Timer { id }) => {
+                Some(sp_model::TextLink::Timer { id, .. }) => {
                     let name = timer_name(id).unwrap_or(t("inspector.link.gone", "(gone)"));
                     let full = tf("inspector.link.timer", "Timer: {name}", &[("name", name)]);
                     // Where those words would run past the menu (less its padding and arrow),
@@ -2716,8 +2716,12 @@ fn text_tab(ui: &mut egui::Ui, state: &mut HomeState, theme: &Theme) {
                         ui.separator();
                         crate::live_tabs::menu_heading(ui, t("right.tab.timers", "Timers"));
                     }
+                    let format = match link {
+                        Some(sp_model::TextLink::Timer { format, .. }) => format,
+                        _ => TimerFormat::Automatic,
+                    };
                     for (id, name) in &timers {
-                        let option = sp_model::TextLink::Timer { id: *id };
+                        let option = sp_model::TextLink::Timer { id: *id, format };
                         let words = timer_link_name(name);
                         if ui.add(egui::Button::selectable(link == Some(option), words)).clicked() {
                             link = Some(option);
@@ -2732,14 +2736,14 @@ fn text_tab(ui: &mut egui::Ui, state: &mut HomeState, theme: &Theme) {
             drop(taller);
         });
         if link != object.link {
-            // The box's own words say what it is linked to, so its picture in the editor does too.
+            // The box's own words say what it is linked to before the value is filled in.
             let placeholder = text.is_empty()
                 || crate::editor::is_sample_words(text)
                 || (text.starts_with('[') && text.ends_with(']'));
             match link {
                 Some(chosen) if placeholder => {
                     let name = match chosen {
-                        sp_model::TextLink::Timer { id } => timer_name(id),
+                        sp_model::TextLink::Timer { id, .. } => timer_name(id),
                         _ => None,
                     };
                     sp_model::edit_text(text, spans, 0, usize::MAX, &crate::links::placeholder(chosen, name));
@@ -2754,6 +2758,34 @@ fn text_tab(ui: &mut egui::Ui, state: &mut HomeState, theme: &Theme) {
                 spans.clear();
             }
             object.link = link;
+        }
+        if let Some(sp_model::TextLink::Timer { format, .. }) = &mut object.link {
+            let before = *format;
+            row(ui, column, t("inspector.row.timer_format", "Format"), |ui| {
+                choice(
+                    ui,
+                    (
+                        "linked timer format",
+                        t("inspector.timer_format.hint", "Choose which parts of the timer to show."),
+                    ),
+                    room,
+                    format,
+                    &[
+                        (TimerFormat::Automatic, t("inspector.timer_format.automatic", "Automatic")),
+                        (
+                            TimerFormat::HoursMinutesSeconds,
+                            t("inspector.timer_format.hours_minutes_seconds", "Hours, minutes and seconds"),
+                        ),
+                        (
+                            TimerFormat::MinutesSeconds,
+                            t("inspector.timer_format.minutes_seconds", "Minutes and seconds"),
+                        ),
+                        (TimerFormat::MinutesOnly, t("inspector.timer_format.minutes_only", "Minutes only")),
+                        (TimerFormat::SecondsOnly, t("inspector.timer_format.seconds_only", "Seconds only")),
+                    ],
+                );
+            });
+            inspector.new_step |= *format != before;
         }
     }
 
@@ -3956,6 +3988,15 @@ mod tests {
             crate::i18n::with_language(language, || {
                 for (what, mut state) in [
                     ("text", editing_text(InspectorTab::Own, true, false)),
+                    ("linked timer", {
+                        let mut state = editing_text(InspectorTab::Own, false, false);
+                        let timer = crate::timers::Timer::new("Countdown".to_owned());
+                        let object = state.editing.as_mut().unwrap().selected_object_mut().unwrap();
+                        object.link =
+                            Some(sp_model::TextLink::Timer { id: timer.id, format: TimerFormat::HoursMinutesSeconds });
+                        state.timers.push(timer);
+                        state
+                    }),
                     ("text box", editing_text(InspectorTab::Box, false, false)),
                     ("animation", editing_text(InspectorTab::Animation, false, false)),
                     ("shape", editing_shape(InspectorTab::Own, false)),

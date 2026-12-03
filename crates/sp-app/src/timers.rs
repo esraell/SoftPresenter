@@ -4,7 +4,7 @@
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
-use sp_model::Uuid;
+use sp_model::{TimerFormat, Uuid};
 
 use crate::i18n::{t, tf};
 
@@ -149,9 +149,21 @@ impl Timer {
 
 /// Seconds as `HH:MM:SS`, with a minus sign before a negative value.
 pub fn clock_text(seconds: i64) -> String {
+    format_timer(seconds, TimerFormat::Automatic)
+}
+
+/// Formats a timer's signed value. Minutes alone show whole minutes.
+pub fn format_timer(seconds: i64, format: TimerFormat) -> String {
     let sign = if seconds < 0 { "-" } else { "" };
     let s = seconds.unsigned_abs();
-    format!("{sign}{:02}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60)
+    let (hours, minutes, seconds) = (s / 3600, s / 60, s % 60);
+    match format {
+        TimerFormat::Automatic => format!("{sign}{hours:02}:{:02}:{seconds:02}", minutes % 60),
+        TimerFormat::HoursMinutesSeconds => format!("{sign}{hours}:{:02}:{seconds:02}", minutes % 60),
+        TimerFormat::MinutesSeconds => format!("{sign}{minutes}:{seconds:02}"),
+        TimerFormat::MinutesOnly => format!("{sign}{minutes}"),
+        TimerFormat::SecondsOnly => format!("{sign}{s}"),
+    }
 }
 
 /// Reads `HH:MM:SS`, `MM:SS` or a number of seconds.
@@ -205,6 +217,32 @@ fn to_save_at(path: std::path::PathBuf, timers: &[Timer]) -> crate::writer::Save
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn timer_formats_show_the_chosen_parts_at_each_boundary() {
+        let formats = [
+            TimerFormat::Automatic,
+            TimerFormat::HoursMinutesSeconds,
+            TimerFormat::MinutesSeconds,
+            TimerFormat::MinutesOnly,
+            TimerFormat::SecondsOnly,
+        ];
+        for (seconds, expected) in [
+            (0, ["00:00:00", "0:00:00", "0:00", "0", "0"]),
+            (59, ["00:00:59", "0:00:59", "0:59", "0", "59"]),
+            (60, ["00:01:00", "0:01:00", "1:00", "1", "60"]),
+            (3599, ["00:59:59", "0:59:59", "59:59", "59", "3599"]),
+            (3600, ["01:00:00", "1:00:00", "60:00", "60", "3600"]),
+            (3909, ["01:05:09", "1:05:09", "65:09", "65", "3909"]),
+            (90061, ["25:01:01", "25:01:01", "1501:01", "1501", "90061"]),
+            (-3909, ["-01:05:09", "-1:05:09", "-65:09", "-65", "-3909"]),
+            (-12, ["-00:00:12", "-0:00:12", "-0:12", "-0", "-12"]),
+        ] {
+            for (format, expected) in formats.into_iter().zip(expected) {
+                assert_eq!(format_timer(seconds, format), expected, "{seconds} seconds, {format:?}");
+            }
+        }
+    }
 
     #[test]
     fn a_timers_file_that_cant_be_read_is_kept_aside_and_never_saved_over() {
