@@ -59,7 +59,7 @@ digit strings.
 | Answer | Meaning | SoftPresenter |
 |---|---|---|
 | 401 `device_revoked` | The computer was disconnected in TimelyChurch. The only answer that means pair again. | Forgets the token, says "This computer was disconnected from TimelyChurch", asks nothing more until paired again. |
-| 403 `subscription_inactive`, 403 `plan_feature_missing` | Paused: the church's subscription or plan. The same token works again once it is back. | Keeps the token; the card says Paused (see [Keeping in step](#keeping-in-step)). |
+| 403 `subscription_inactive`, 403 `plan_feature_missing` | Paused: the church's subscription or plan. The same token works again once it is back. | Keeps the token; the card says Paused; asks again after the 403's `Retry-After` or `max-age`, else every 15 minutes, and resumes on the first answer (see [Keeping in step](#keeping-in-step)). |
 | 404 | An id that is missing, or another church's; also every request while the API is switched off for the church. | A song: noted as gone. The services list: shown, asked again with the backoff below, and song uses wait. A song use: kept until a 404 comes again after a list was answered. |
 | 413 | A request body over 8 KB. | Never sent: the pairing request and a song use are a few hundred bytes. |
 | 422 `invalid_pairing_code` | The pairing code was wrong, used or expired. | "TimelyChurch didn't take that pairing code. Make a new one in TimelyChurch (Worship › Setlists › Devices) and type it here." |
@@ -204,10 +204,15 @@ no code at all) is a refusal for now (`Status::Refused`): the token, the connect
 kept all stay; the card says Paused, with TimelyChurch's message ("TimelyChurch says: …") or,
 when it gives none, a sentence of ours for its code; the notices and the log say it once, and
 answers still to come from before are let go, so a check and a send refused together say it
-once. Nothing more is asked, not even on a clock, until Check Now (which asks once; refused in
-the same words, nothing new is said) or the next start (which asks once, ten seconds in). Songs
-shown meanwhile are still counted and kept on disk, and sent once TimelyChurch answers again. A
-403 to a pairing code shows TimelyChurch's message the same way, not "that pairing code".
+once. TimelyChurch is asked again by itself on a slow clock (`sync::paused_interval`): after
+the 403's `Retry-After` when it gives one, else its `max-age` (30 s at the least), else 15
+minutes, at most a day, with up to a tenth more; and on Check Now and at the next start (ten
+seconds in). Refused again in the same words, nothing new is said; a paused check that can't
+reach TimelyChurch keeps the pause's words and waits for the next on the same clock. The first
+answer ends the pause: the card's Paused goes, and asking and sending go on as before, with the
+same token. Songs shown meanwhile are still counted and kept on disk, and sent once
+TimelyChurch answers again. A 403 to a pairing code shows TimelyChurch's message the same way,
+not "that pairing code".
 
 TimelyChurch's message is shown as plain text: one line, control characters and the characters
 that change how text around them reads (right-to-left overrides and isolates, zero-width and tag
@@ -275,8 +280,9 @@ with their songs"), shown only while it is offered. Its page:
   connect form, after a restart too, until it is connected again.
 - **Refused for now (403):** the connected page as it is, its light saying Paused, and in the
   Connection card TimelyChurch's message (or ours for its code) in amber and "The connection is
-  kept: nothing more is asked of TimelyChurch until you press Check Now or SoftPresenter starts
-  again." Check Now tries again. `sp timelychurch` says "refused for now" with the same words.
+  kept. SoftPresenter asks TimelyChurch again by itself, about every 15 minutes, and carries on
+  as soon as it answers. Check Now asks at once." `sp timelychurch` says "refused for now" with
+  the same words.
 - The logo comes later (TimelyChurch will send its files); until then a "T" mark.
 
 The token goes into the app's store for secrets (`secrets.rs`: the Mac's Keychain, Windows'

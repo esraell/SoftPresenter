@@ -61,6 +61,8 @@ pub struct Demo {
     pub wait_song: Option<String>,
     /// Every request for this song fails on the server's side (503, no Retry-After).
     pub fail_song: Option<String>,
+    /// A refusal for now (`refuse`) says when to ask again (`Retry-After`, seconds).
+    pub refuse_retry_after: Option<u64>,
 }
 
 /// The demo church, serving.
@@ -94,6 +96,7 @@ impl MockChurch {
             slow_ms: 0,
             wait_song: None,
             fail_song: None,
+            refuse_retry_after: None,
         }));
         let at_once = Arc::new((AtomicUsize::new(0), AtomicUsize::new(0)));
         let (serving, counting) = (state.clone(), at_once.clone());
@@ -245,7 +248,9 @@ fn answer(state: &Mutex<Demo>, request: &Request) -> Vec<u8> {
     if demo.off && request.path.starts_with(api) {
         return json("404 Not Found", &serde_json::json!({"error": "not_found"}));
     }
-    let refused = |body: &str| reply("403 Forbidden", &[], body);
+    let retry_after: Vec<(&str, String)> =
+        demo.refuse_retry_after.map(|seconds| ("Retry-After", seconds.to_string())).into_iter().collect();
+    let refused = |body: &str| reply("403 Forbidden", &retry_after, body);
     if request.method == "POST" && request.path == format!("{api}/devices/pair") {
         if let Some(body) = &demo.refuse {
             return refused(body);

@@ -18,9 +18,11 @@
 //! - **Problems:** a refused token (401, or a 403 that says `device_revoked` anywhere) means the computer
 //!   was disconnected in TimelyChurch: the token is forgotten, and nothing more is asked until it
 //!   is connected again. Any other 403 (the church's subscription isn't active, its plan doesn't
-//!   include this) is a refusal for now: the token is kept, TimelyChurch's words are shown, said
-//!   once in the notices and the log, and nothing more is asked until the operator presses Try
-//!   Again or the app starts again; songs shown are still counted, and sent once it answers.
+//!   include this) is a pause: the token is kept, TimelyChurch's words are shown, said once in
+//!   the notices and the log, and TimelyChurch is asked again on a slow clock (its `Retry-After`
+//!   or `max-age` when the 403 gives one, else every 15 minutes, up to a tenth more), on Try Again
+//!   and at the next start; the first answer ends the pause. Songs shown are still counted, and
+//!   sent once it answers.
 //!   "Wait" (429) is waited out; met while fetching songs, the songs fetched so far are kept. No
 //!   network, or an answer that is a problem (5xx): the playlists and songs already made work as
 //!   they are, and it asks again after 30 s, then 60, 120… up to 10 minutes (one clock for
@@ -72,6 +74,20 @@ pub fn check_interval(max_age: Option<Duration>, roll: u64) -> Duration {
     base + base * u32::try_from(roll % 101).unwrap_or(0) / 1000
 }
 
+/// How often a paused connection (a 403 for the church's subscription or plan) asks again when
+/// the 403 says nothing of when, and the longest it waits whatever it says.
+const PAUSED_EVERY: Duration = Duration::from_secs(15 * 60);
+const LONGEST_PAUSE: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// How long a paused connection waits before it asks again: the 403's `Retry-After` when it gave
+/// one, else its `max-age` (no sooner than [`SOONEST_CHECK`]: many servers send `max-age=0` on
+/// every answer), else [`PAUSED_EVERY`]; at most [`LONGEST_PAUSE`]; and up to a tenth more, by
+/// `roll`, never less.
+pub fn paused_interval(retry_after: Option<Duration>, max_age: Option<Duration>, roll: u64) -> Duration {
+    let base = retry_after.or(max_age.map(|age| age.max(SOONEST_CHECK))).unwrap_or(PAUSED_EVERY).min(LONGEST_PAUSE);
+    base + base * u32::try_from(roll % 101).unwrap_or(0) / 1000
+}
+
 /// How long to wait after this many failures in a row: 30 s, 60, 120, 240, 480, then 10 minutes.
 pub fn backoff(failures: u32) -> Duration {
     let doublings = failures.saturating_sub(1).min(5);
@@ -100,8 +116,9 @@ pub enum Status {
     /// TimelyChurch refused the token: the computer was disconnected there.
     Disconnected,
     /// TimelyChurch turned the requests down for now (403: the church's subscription or plan),
-    /// in the words `trouble` holds. The token is kept; nothing is asked until Try Again (Check
-    /// Now) or the next start, which asks once.
+    /// in the words `trouble` holds: paused. The token is kept; the services are asked for again
+    /// on a slow clock ([`paused_interval`]), on Try Again (Check Now) and at the next start, and
+    /// the first answer ends it.
     Refused,
 }
 
@@ -423,8 +440,8 @@ impl Connection {
 
     /// True when a check is due and may start: none under way, and nothing waiting to be
     /// applied (unless Check Now asked), so a long time on screen doesn't fetch the same songs
-    /// again and again. Refused for now, a check is due only when Try Again asks for one: a
-    /// refusal leaves none due, and so does a Try Again that went wrong (see `trouble_with`).
+    /// again and again. Refused for now, a check is due on the paused clock or when Try Again
+    /// asks for one (see `trouble_with`).
     pub fn check_due(&self) -> bool {
         matches!(self.status, Status::Connected | Status::Refused)
             && self.token.is_some()
@@ -732,7 +749,7 @@ impl Connection {
                 self.trouble = Some(disconnected_words());
                 self.said.push(Said::Disconnected);
             }
-            Problem::Refused { code, words } => {
+            Problem::Refused { code, words, retry_after, max_age } => {
                 // Said once: answers still to come from before are let go (a check and a send
                 // both refused), and Try Again refused in the same words says nothing new.
                 let first = self.status != Status::Refused;
@@ -741,7 +758,7 @@ impl Connection {
                     crate::applog::problem(
                         "timelychurch",
                         &format!(
-                            "refused for now ({code}): {words} (the connection is kept; nothing more is asked until Try Again or the next start)"
+                            "refused for now ({code}): {words} (paused: the connection is kept, and TimelyChurch is asked again in a while, on Try Again or at the next start)"
                         ),
                     );
                 }
@@ -749,14 +766,23 @@ impl Connection {
                 self.next_send = None;
                 self.status = Status::Refused;
                 self.trouble = Some(words.clone());
+                // Paused: asked again by itself, slowly, so it resumes once the church's
+                // subscription or plan is back (TimelyChurch, December 2026).
+                self.next_check = Some(Instant::now() + paused_interval(retry_after, max_age, roll()));
                 if first {
                     self.said.push(Said::Refused(words));
                 }
             }
             Problem::Wait(wait) => {
-                // Refused for now, a Try Again asked to wait isn't asked again by itself.
-                let at = (self.status != Status::Refused).then(|| Instant::now() + wait);
-                if checking { self.next_check = at } else { self.next_send = at }
+                // Paused, nothing is sent, and a check asked to wait waits at least as long as
+                // asked, on the paused clock.
+                let paused = self.status == Status::Refused;
+                if checking {
+                    let after = if paused { paused_interval(Some(wait), None, roll()) } else { wait };
+                    self.next_check = Some(Instant::now() + after);
+                } else {
+                    self.next_send = (!paused).then(|| Instant::now() + wait);
+                }
             }
             // A song use answered with a 404: kept, sending waits, and a check now says whether
             // the Worship API is on (see `tick`).
@@ -773,6 +799,14 @@ impl Connection {
                     }
                 }
             }
+            // Paused, a check that went wrong leaves the pause as it is (its words stay in the
+            // card) and the next comes on the paused clock.
+            Problem::Unreachable(why) | Problem::Other(why) | Problem::NotFound(why) | Problem::Server(why)
+                if checking && self.status == Status::Refused =>
+            {
+                crate::applog::problem("timelychurch", &why);
+                self.next_check = Some(Instant::now() + paused_interval(None, None, roll()));
+            }
             Problem::Unreachable(why) | Problem::Other(why) | Problem::NotFound(why) | Problem::Server(why) => {
                 crate::applog::problem("timelychurch", &why);
                 self.failures = self.failures.saturating_add(1);
@@ -784,11 +818,10 @@ impl Connection {
                     }
                     // In the card at once; in the notices once an outage, after a while
                     // (`tell_outage`). Why it couldn't be reached (a lookup that failed, a
-                    // timeout) is the log's only. Refused for now, a Try Again that went wrong
-                    // isn't asked again by itself: the next is the operator's, or the next start's.
+                    // timeout) is the log's only.
                     self.trouble = Some(if unreachable { crate::notices::unreachable("TimelyChurch") } else { why });
                     self.failed_at = Some(Instant::now());
-                    self.next_check = (self.status != Status::Refused).then_some(again);
+                    self.next_check = Some(again);
                 } else {
                     self.next_send = Some(again);
                 }

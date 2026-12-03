@@ -357,7 +357,7 @@
   "integrations.timelychurch.refused.plan": "El plan de TimelyChurch de tu iglesia no incluye conectar SoftPresenter.",
   "integrations.timelychurch.refused.other": "TimelyChurch ha rechazado por ahora las peticiones de este ordenador.",
   "integrations.timelychurch.state.refused": "En pausa",
-  "integrations.timelychurch.refused.kept": "La conexión se conserva: no se le pide nada más a TimelyChurch hasta que pulses Comprobar ahora o SoftPresenter se vuelva a abrir.",
+  "integrations.timelychurch.refused.kept": "La conexión se conserva. SoftPresenter vuelve a preguntar a TimelyChurch por sí solo, más o menos cada 15 minutos, y sigue en cuanto responde. Comprobar ahora pregunta al momento.",
   "integrations.connect": "Conectar",
   "integrations.open": "Abrir",
   "integrations.soon": "Pronto",

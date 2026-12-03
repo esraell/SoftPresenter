@@ -336,7 +336,7 @@
   "integrations.timelychurch.refused.plan": "Тариф TimelyChurch вашої церкви не включає підключення SoftPresenter.",
   "integrations.timelychurch.refused.other": "TimelyChurch поки відхиляє запити цього компʼютера.",
   "integrations.timelychurch.state.refused": "Призупинено",
-  "integrations.timelychurch.refused.kept": "Підключення збережено: у TimelyChurch більше нічого не запитують, доки ви не натиснете «Перевірити зараз» або SoftPresenter не запуститься знову.",
+  "integrations.timelychurch.refused.kept": "Підключення збережено. SoftPresenter сам знову запитує TimelyChurch приблизно кожні 15 хвилин і продовжує, щойно той відповість. «Перевірити зараз» запитує одразу.",
   "integrations.connect": "Підключити",
   "integrations.open": "Відкрити",
   "integrations.soon": "Скоро",

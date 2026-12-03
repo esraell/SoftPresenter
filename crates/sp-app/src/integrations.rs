@@ -1016,7 +1016,7 @@ fn timelychurch_connected(
                 ui,
                 t(
                     "integrations.timelychurch.refused.kept",
-                    "The connection is kept: nothing more is asked of TimelyChurch until you press Check Now or SoftPresenter starts again.",
+                    "The connection is kept. SoftPresenter asks TimelyChurch again by itself, about every 15 minutes, and carries on as soon as it answers. Check Now asks at once.",
                 ),
             );
         }
@@ -2286,7 +2286,7 @@ mod tests {
                 "Sunday Morning",
                 "PAUSED",
                 "TimelyChurch says: Subscription inactive.",
-                "The connection is kept: nothing more is asked of TimelyChurch until you press Check Now or SoftPresenter starts again.",
+                "The connection is kept. SoftPresenter asks TimelyChurch again by itself, about every 15 minutes, and carries on as soon as it answers. Check Now asks at once.",
                 "Check Now",
                 "Disconnect",
             ] {

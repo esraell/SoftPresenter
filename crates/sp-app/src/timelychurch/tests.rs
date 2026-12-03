@@ -779,7 +779,12 @@ mod with_the_demo_church {
             })
         };
         let words = |code: Option<&str>, words: &str| {
-            Err(Problem::Refused { code: code.map(str::to_owned), words: words.to_owned() })
+            Err(Problem::Refused {
+                code: code.map(str::to_owned),
+                words: words.to_owned(),
+                retry_after: None,
+                max_age: None,
+            })
         };
         assert_eq!(
             refused_with(serde_json::json!({"error": "subscription_inactive", "message": "Your subscription ended."})),
@@ -857,7 +862,7 @@ mod with_the_demo_church {
         let refused = crate::i18n::with_language(crate::i18n::Language::English, || {
             client::services(&church.address, &token, &from, &to, None)
         });
-        let Err(Problem::Refused { code, words }) = refused else { panic!("refused for now: {refused:?}") };
+        let Err(Problem::Refused { code, words, .. }) = refused else { panic!("refused for now: {refused:?}") };
         assert_eq!(code, None, "a code with a line break and an override in it is no code");
         let said = words.strip_prefix("TimelyChurch says: ").expect("said as TimelyChurch's");
         assert!(said.starts_with("Renew [2J now at https://example.org/payxxx"), "{said}");
@@ -1330,6 +1335,61 @@ mod with_the_demo_church {
         let _ = std::fs::remove_dir_all(root);
     }
 
+    #[test]
+    fn a_pause_resumes_by_itself_once_timelychurch_answers() {
+        use super::super::sync::paused_interval;
+        let secs = Duration::from_secs;
+        assert_eq!(paused_interval(None, None, 0), secs(15 * 60), "nothing said: 15 minutes");
+        assert_eq!(paused_interval(None, None, 100), secs(990), "up to a tenth more");
+        assert_eq!(paused_interval(Some(secs(2)), Some(secs(600)), 0), secs(2), "Retry-After first");
+        assert_eq!(paused_interval(None, Some(secs(600)), 0), secs(600), "then max-age");
+        assert_eq!(paused_interval(None, Some(secs(0)), 0), secs(30), "max-age=0 isn't a loop");
+        assert_eq!(paused_interval(Some(secs(3 * 86_400)), None, 0), secs(86_400), "a day at most");
+        // Paused with "ask again in 2 s"; the church renews at once. With no Check Now, as the app
+        // runs: nothing is asked for 2 s, then one check, which ends the pause.
+        let church = MockChurch::start();
+        let (mut connection, _files, root) = paired(&church, "pause-resumes");
+        check_once(&mut connection);
+        let fetched = connection.waiting.clone().expect("found");
+        connection.applied(&fetched);
+        connection.said.clear();
+        church.with(|demo| {
+            demo.refuse = Some(r#"{"error": "subscription_inactive"}"#.to_owned());
+            demo.refuse_retry_after = Some(2);
+        });
+        // Taken before the refusal comes, so the clock it sets starts after this.
+        let refused_at = Instant::now();
+        check_once(&mut connection);
+        assert_eq!(connection.status, Status::Refused);
+        let asked = church.with(|demo| {
+            demo.refuse = None;
+            demo.requests.len()
+        });
+        let today = chrono::Local::now().date_naive();
+        let mut timed = None;
+        while connection.status == Status::Refused || connection.checking() {
+            assert!(refused_at.elapsed() < Duration::from_secs(10), "it never asked again");
+            connection.tick();
+            if connection.check_due() {
+                assert!(timed.is_none(), "one timed check");
+                assert_eq!(church.with(|demo| demo.requests.len()), asked, "nothing asked before the clock");
+                timed = Some(refused_at.elapsed());
+                connection.start_check(HashSet::new(), today, chrono::Utc::now().timestamp());
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let timed = timed.expect("a timed check");
+        assert!(timed >= Duration::from_secs(2), "no sooner than Retry-After: {timed:?}");
+        assert_eq!(connection.status, Status::Connected, "the pause ended by itself");
+        assert_eq!(connection.trouble, None, "Paused is gone from the card");
+        assert_eq!(connection.said.len(), 1, "the pause said once: {:?}", connection.said);
+        assert!(matches!(connection.said[0], Said::Refused(_)));
+        church.with(|demo| {
+            assert!(demo.requests[asked].starts_with("GET /api/v1/worship/services"), "{:?}", demo.requests)
+        });
+        let _ = std::fs::remove_dir_all(root);
+    }
+
     /// The token kept for the church at this address, once the threads that forget it are done.
     fn token_after_a_moment(address: &str) -> Option<String> {
         let started = Instant::now();
@@ -1343,7 +1403,7 @@ mod with_the_demo_church {
     }
 
     #[test]
-    fn a_refusal_keeps_the_token_says_so_once_and_asks_nothing_until_try_again() {
+    fn a_refusal_keeps_the_token_says_so_once_and_asks_again_only_on_a_slow_clock() {
         let church = MockChurch::start();
         let root = folder("refused");
         let files = Files::at(root.clone());
@@ -1377,13 +1437,19 @@ mod with_the_demo_church {
         let kept = files.settings();
         assert!(kept.connected && !kept.disconnected_there, "{kept:?}");
         assert!(files.cached().is_some(), "the list kept stays");
-        // Nothing more is asked, however long it runs and whatever is counted meanwhile; the
-        // song shown waits on disk.
+        // Paused: the next check is 15 minutes on (up to a tenth more: the 403 said nothing of
+        // when), nothing is asked before it, whatever is counted meanwhile, and the song shown
+        // waits on disk.
+        let due_in = |connection: &mut Connection| {
+            connection.tick().expect("a check is due later").saturating_duration_since(Instant::now()).as_secs_f64()
+        };
+        let paused_clock = |due: f64| due > 14.0 * 60.0 && due <= 16.5 * 60.0;
         let asked = church.with(|demo| demo.requests.len());
         assert!(connection.count_use("s|101", SongUse { song_id: Id::new("101"), ..SongUse::default() }));
         let started = Instant::now();
         while started.elapsed() < Duration::from_millis(300) {
-            assert_eq!(connection.tick(), None, "no reason to wake");
+            let due = due_in(&mut connection);
+            assert!(paused_clock(due), "the paused clock, and nothing sooner: {due}");
             std::thread::sleep(Duration::from_millis(10));
         }
         assert!(!connection.check_due());
@@ -1397,14 +1463,20 @@ mod with_the_demo_church {
         assert_eq!(connection.status, Status::Refused);
         assert_eq!(church.with(|demo| demo.requests.len()), asked + 1, "the services, once");
         assert_eq!(connection.said.len(), 1, "{:?}", connection.said);
-        assert_eq!(connection.tick(), None);
-        // A Try Again that can't reach it, or is asked to wait, leaves nothing due either: the
-        // next is the operator's.
+        let due = due_in(&mut connection);
+        assert!(paused_clock(due), "{due}");
+        // A paused check that can't reach it stays paused, in its words, on the paused clock; one
+        // asked to wait waits as asked (up to a tenth more).
         connection.trouble_with(Problem::Unreachable("TimelyChurch couldn't be reached (timeout).".to_owned()), true);
-        connection.trouble_with(Problem::Wait(Duration::from_secs(1)), true);
+        assert_eq!(connection.status, Status::Refused);
+        assert_eq!(connection.trouble.as_deref(), Some(trouble.as_str()), "the pause's words stay");
+        let due = due_in(&mut connection);
+        assert!(paused_clock(due), "{due}");
+        connection.trouble_with(Problem::Wait(Duration::from_secs(90)), true);
         assert_eq!(connection.status, Status::Refused);
         assert!(!connection.check_due());
-        assert_eq!(connection.tick(), None);
+        let due = due_in(&mut connection);
+        assert!(due > 85.0 && due <= 99.0, "{due}");
         // Renewed: Try Again brings it back, and the song shown is sent.
         church.with(|demo| demo.refuse = None);
         connection.check_now().expect("asked");

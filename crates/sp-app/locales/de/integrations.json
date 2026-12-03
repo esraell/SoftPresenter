@@ -336,7 +336,7 @@
   "integrations.timelychurch.refused.plan": "Der TimelyChurch-Tarif deiner Gemeinde enthält keine Verbindung mit SoftPresenter.",
   "integrations.timelychurch.refused.other": "TimelyChurch lehnt die Anfragen dieses Computers vorerst ab.",
   "integrations.timelychurch.state.refused": "Pausiert",
-  "integrations.timelychurch.refused.kept": "Die Verbindung bleibt erhalten: TimelyChurch wird nichts mehr gefragt, bis du auf „Jetzt prüfen“ drückst oder SoftPresenter neu startet.",
+  "integrations.timelychurch.refused.kept": "Die Verbindung bleibt erhalten. SoftPresenter fragt TimelyChurch von selbst etwa alle 15 Minuten erneut und macht weiter, sobald es antwortet. „Jetzt prüfen“ fragt sofort.",
   "integrations.connect": "Verbinden",
   "integrations.open": "Öffnen",
   "integrations.soon": "Bald",

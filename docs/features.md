@@ -3067,9 +3067,10 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   doesn't include this) keeps the token: the card says Paused with TimelyChurch's own message
   ("TimelyChurch says: …", plain text on one line, at most 200 letters, control and
   right-to-left characters taken out, no link made live) or, without one, a sentence of ours for
-  its code, and that the connection is kept; the notices and the log say it once, and nothing
-  more is asked (songs shown are still counted, to send later) until Check Now or the next
-  start. A song use sends `song_id` and `arrangement_id` as JSON numbers when they are whole
+  its code, and that the connection is kept; the notices and the log say it once. It asks again
+  by itself, after the 403's `Retry-After` or `max-age` if it gives one, else about every 15
+  minutes, and on Check Now and at the next start; the first answer ends the pause (songs
+  shown meanwhile are still counted, to send later). A song use sends `song_id` and `arrangement_id` as JSON numbers when they are whole
   numbers up to 2^53 − 1 (the largest a server reading JSON as JavaScript does keeps exactly),
   as strings otherwise. The church's name from pairing is shown cleaned the same way, 100
   letters at most. A check that can't reach it is said in the

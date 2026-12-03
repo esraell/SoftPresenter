@@ -36,10 +36,13 @@ pub enum Problem {
     /// token is forgotten, and nothing more is asked until it is paired again.
     Disconnected,
     /// TimelyChurch turned the request down for now (any other 403: `subscription_inactive`,
-    /// `plan_feature_missing`…): the token is kept, and nothing more is asked until the
-    /// operator tries again or the app starts again. Its code, if it gave one that is a code,
-    /// and what to say: its own words, cleaned, or a sentence of ours for the code.
-    Refused { code: Option<String>, words: String },
+    /// `plan_feature_missing`…): paused. The token is kept, and TimelyChurch is asked again on a
+    /// slow clock (`sync::paused_interval`: its `Retry-After` or `max-age` when the 403 gave one,
+    /// else every 15 minutes), on Check Now and at the next start; the same token works again
+    /// once the church's subscription or plan is back. Its code, if it gave one that is a code,
+    /// what to say (its own words, cleaned, or a sentence of ours for the code), and the 403's
+    /// `Retry-After` and `max-age`.
+    Refused { code: Option<String>, words: String, retry_after: Option<Duration>, max_age: Option<Duration> },
     /// TimelyChurch asked to wait this long (429, or 503 with a Retry-After).
     Wait(Duration),
     /// TimelyChurch couldn't be reached: the network is down, or it is. The services already
@@ -251,7 +254,7 @@ fn unreachable_words(error: &ureq::Error) -> String {
 /// What an answer that isn't the one hoped for means. Only a 401, or a 403 that says the device
 /// was revoked, disconnects (TimelyChurch, November 2026); any other 403 is the church's
 /// subscription or plan, and the token stays.
-fn trouble(status: u16, body: &str, wait: Option<Duration>) -> Problem {
+fn trouble(status: u16, body: &str, wait: Option<Duration>, max_age: Option<Duration>) -> Problem {
     match status {
         401 => Problem::Disconnected,
         403 => {
@@ -261,7 +264,7 @@ fn trouble(status: u16, body: &str, wait: Option<Duration>) -> Problem {
             }
             let code = refusal.code();
             let words = refused_words(code.as_deref(), refusal.message());
-            Problem::Refused { code, words }
+            Problem::Refused { code, words, retry_after: wait, max_age }
         }
         429 => Problem::Wait(wait.unwrap_or(Duration::from_secs(60))),
         503 if wait.is_some() => Problem::Wait(wait.unwrap_or(Duration::from_secs(60))),
@@ -302,7 +305,7 @@ fn refused_words(code: Option<&str>, message: Option<String>) -> String {
 /// device's token and the church's name.
 pub fn pair(base: &str, request: &PairRequest) -> Result<Paired, Problem> {
     let body = serde_json::to_string(request).unwrap_or_default();
-    let Reply { status, body, wait, .. } = call(base, None, "POST", &wire::pair_path(), &[], Some(body))?;
+    let Reply { status, body, wait, max_age, .. } = call(base, None, "POST", &wire::pair_path(), &[], Some(body))?;
     match status {
         200 | 201 => {
             let reply: PairReply = serde_json::from_str(&body).unwrap_or_default();
@@ -316,14 +319,14 @@ pub fn pair(base: &str, request: &PairRequest) -> Result<Paired, Problem> {
             }
             Ok(Paired { token, church: reply.church_name(), church_id: reply.church.id.filter(Id::is_safe) })
         }
-        429 => Err(trouble(status, &body, wait)),
+        429 => Err(trouble(status, &body, wait, max_age)),
         // The church's subscription or plan, not the code: said as TimelyChurch says it.
-        403 => match trouble(status, &body, wait) {
+        403 => match trouble(status, &body, wait, max_age) {
             refused @ Problem::Refused { .. } => Err(refused),
             _ => Err(code_refused()),
         },
         400..=499 => Err(code_refused()),
-        _ => Err(trouble(status, &body, wait)),
+        _ => Err(trouble(status, &body, wait, max_age)),
     }
 }
 
@@ -354,11 +357,11 @@ pub fn services(base: &str, token: &str, from: &str, to: &str, etag: Option<&str
             )),
         },
         // Switched off for the church, every request is a 404 (TimelyChurch, December 2026).
-        404 => Err(match trouble(status, &body, wait) {
+        404 => Err(match trouble(status, &body, wait, max_age) {
             Problem::Other(words) => Problem::NotFound(words),
             other => other,
         }),
-        _ => Err(trouble(status, &body, wait)),
+        _ => Err(trouble(status, &body, wait, max_age)),
     }
 }
 
@@ -368,7 +371,7 @@ pub fn song(base: &str, token: &str, id: &Id, arrangement: Option<&Id>) -> Resul
     if !id.is_safe() || arrangement.is_some_and(|a| !a.is_safe()) {
         return Ok(None);
     }
-    let Reply { status, body, wait, .. } =
+    let Reply { status, body, wait, max_age, .. } =
         call(base, Some(token), "GET", &wire::song_path(id, arrangement), &[], None)?;
     match status {
         200 => match serde_json::from_str::<Song>(&body) {
@@ -378,7 +381,7 @@ pub fn song(base: &str, token: &str, id: &Id, arrangement: Option<&Id>) -> Resul
             )),
         },
         404 | 410 => Ok(None),
-        _ => Err(trouble(status, &body, wait)),
+        _ => Err(trouble(status, &body, wait, max_age)),
     }
 }
 
@@ -400,9 +403,9 @@ pub enum Sent {
 pub fn song_use(base: &str, token: &str, used: &SongUse, key: &str) -> Result<Sent, Problem> {
     let body = serde_json::to_string(used).unwrap_or_default();
     let headers = [("Idempotency-Key", key)];
-    let Reply { status, body, wait, .. } =
+    let Reply { status, body, wait, max_age, .. } =
         call(base, Some(token), "POST", &wire::song_uses_path(), &headers, Some(body))?;
-    let words = |status: u16, body: &str| match trouble(status, body, wait) {
+    let words = |status: u16, body: &str| match trouble(status, body, wait, max_age) {
         Problem::Other(words) | Problem::Server(words) => words,
         _ => status.to_string(),
     };
@@ -412,6 +415,6 @@ pub fn song_use(base: &str, token: &str, used: &SongUse, key: &str) -> Result<Se
         409 => Ok(Sent::Recorded),
         404 => Ok(Sent::NotFound(words(status, &body))),
         400 | 410 | 422 => Ok(Sent::Refused(words(status, &body))),
-        _ => Err(trouble(status, &body, wait)),
+        _ => Err(trouble(status, &body, wait, max_age)),
     }
 }
