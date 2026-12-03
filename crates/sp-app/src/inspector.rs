@@ -2504,6 +2504,26 @@ fn object_keys_named(ui: &egui::Ui, room: f32) -> bool {
 /// How far apart the keys at the foot of a tab are, side by side and where they wrap.
 const FOOT_APART: f32 = 6.0;
 
+/// What the Shows menu takes round its list: the toolkit's margin above and below it, and as
+/// much again to the window's edge, so it never opens hard against the edge.
+const SHOWS_FRAME: f32 = 24.0;
+/// The least the Shows menu is tall where the window has hardly any room: four lines.
+const SHOWS_LEAST: f32 = 128.0;
+
+/// How many lines the Shows menu lists: its own words, the simple links, and then the timers
+/// under a separator and their heading, where there are any.
+fn shows_menu_lines(timers: usize) -> usize {
+    1 + sp_model::TextLink::SIMPLE.len() + timers + if timers == 0 { 0 } else { 2 }
+}
+
+/// How tall the Shows menu opens: `lines` lines, each a row of the menu `row` tall (a control's
+/// height and the room under it), as far as the window has `room` for the list, and never less
+/// than [`SHOWS_LEAST`]. Every line is in view without scrolling until the list is taller than
+/// the window has room for; past that the list scrolls.
+fn shows_menu_height(lines: usize, row: f32, room: f32) -> f32 {
+    (lines as f32 * row).min(room.max(SHOWS_LEAST))
+}
+
 fn text_tab(ui: &mut egui::Ui, state: &mut HomeState, theme: &Theme) {
     let stage = state.editing.as_ref().is_some_and(crate::stage_editor::is_stage) && state.theme_edit.is_none();
     let for_theme = state.theme_edit.is_some();
@@ -2665,9 +2685,22 @@ fn text_tab(ui: &mut egui::Ui, state: &mut HomeState, theme: &Theme) {
                 }
                 Some(other) => link_name(other).to_owned(),
             };
+            // The menu opens as tall as its lines where the window has that much room under this
+            // row or over it (less its frame), so no choice hides below a scroll until the list
+            // is taller than the window: a row is a control's height and the room under it. The
+            // toolkit gives a new menu's area 400 points whatever the menu asks for, so that is
+            // raised while the menu is made, and put back, as the Keys page's choosers are.
+            let app_style = ui.ctx().global_style();
+            let row_height = app_style.spacing.interact_size.y + app_style.spacing.item_spacing.y;
+            let window = ui.ctx().content_rect();
+            let at = ui.max_rect();
+            let under_or_over = (window.max.y - at.max.y).max(at.min.y - window.min.y);
+            let height = shows_menu_height(shows_menu_lines(timers.len()), row_height, under_or_over - SHOWS_FRAME);
+            let taller = crate::home::settings::keys_card::TallerLists::raise(ui.ctx(), height + 60.0);
             egui::ComboBox::from_id_salt("linked text")
                 .selected_text(shown)
                 .width(room)
+                .height(height)
                 .wrap_mode(egui::TextWrapMode::Truncate)
                 .show_ui(ui, |ui| {
                     if ui.add(egui::Button::selectable(link.is_none(), own)).clicked() {
@@ -2677,6 +2710,11 @@ fn text_tab(ui: &mut egui::Ui, state: &mut HomeState, theme: &Theme) {
                         if ui.add(egui::Button::selectable(link == Some(option), link_name(option))).clicked() {
                             link = Some(option);
                         }
+                    }
+                    // The timers apart, under their heading, where there are any.
+                    if !timers.is_empty() {
+                        ui.separator();
+                        crate::live_tabs::menu_heading(ui, t("right.tab.timers", "Timers"));
                     }
                     for (id, name) in &timers {
                         let option = sp_model::TextLink::Timer { id: *id };
@@ -2691,6 +2729,7 @@ fn text_tab(ui: &mut egui::Ui, state: &mut HomeState, theme: &Theme) {
                     "inspector.text.linked.hint",
                     "Show something that changes, such as the time or a timer, instead of these words",
                 ));
+            drop(taller);
         });
         if link != object.link {
             // The box's own words say what it is linked to, so its picture in the editor does too.
@@ -4917,6 +4956,74 @@ mod tests {
             });
             assert!(clicked, "the key is drawn");
             assert_eq!(download.shown_in(), Some(crate::ndi_download::Place::Home));
+        });
+    }
+
+    #[test]
+    fn the_shows_menu_is_as_tall_as_its_lines_and_no_taller_than_the_window_has_room() {
+        // Its own words and the nine simple links; with timers, a separator and their heading too.
+        assert_eq!(shows_menu_lines(0), 10);
+        assert_eq!(shows_menu_lines(3), 15);
+        // A row of the menu: a control's height and the room under it, as the app's style has them.
+        let app_style = crate::studio::tests::styled().global_style();
+        let row = app_style.spacing.interact_size.y + app_style.spacing.item_spacing.y;
+        assert_eq!(row, 32.0, "the app's row");
+        // Fifteen lines in a window with the room: all in view, nothing to scroll.
+        assert_eq!(shows_menu_height(shows_menu_lines(3), row, 600.0), 15.0 * row);
+        // More lines than the window has room for: as tall as the room, and the list scrolls.
+        assert_eq!(shows_menu_height(shows_menu_lines(20), row, 600.0), 600.0);
+        // A window with hardly any room still shows four lines.
+        assert_eq!(shows_menu_height(shows_menu_lines(3), row, 10.0), SHOWS_LEAST);
+        assert_eq!(SHOWS_LEAST, 4.0 * row);
+    }
+
+    /// Where `words` is drawn in the inspector's open menu, in the frame after the last.
+    fn placed_in_menu(
+        ctx: &egui::Context,
+        time: &mut f64,
+        state: &mut HomeState,
+        theme: &Theme,
+        words: &str,
+    ) -> egui::Pos2 {
+        frame_with((ctx, time), state, theme, vec![], words).unwrap_or_else(|| panic!("{words} is in the open menu"))
+    }
+
+    #[test]
+    fn the_shows_menu_lists_every_timer_under_its_heading_without_scrolling() {
+        let theme = Theme::builtin();
+        crate::i18n::with_language(crate::i18n::Language::English, || {
+            let (ctx, mut time) = (crate::studio::tests::styled(), 0.0);
+            let mut state = editing_text(InspectorTab::Own, false, false);
+            for name in ["Offering", "Sermon"] {
+                state.timers.push(crate::timers::Timer::new(name.into()));
+            }
+            let offering_id = state.timers[0].id;
+            click_in(&ctx, &mut time, &mut state, &theme, "Its own words");
+            // Nothing is scrolled: the last simple link, then the heading, then each timer are
+            // in view, each under the last.
+            let copyright = placed_in_menu(&ctx, &mut time, &mut state, &theme, "Copyright");
+            let heading = placed_in_menu(&ctx, &mut time, &mut state, &theme, "TIMERS");
+            let offering = placed_in_menu(&ctx, &mut time, &mut state, &theme, "Timer: Offering");
+            let sermon = placed_in_menu(&ctx, &mut time, &mut state, &theme, "Timer: Sermon");
+            assert!(
+                copyright.y < heading.y && heading.y < offering.y && offering.y < sermon.y,
+                "{copyright:?} {heading:?} {offering:?} {sermon:?}"
+            );
+            // The toolkit's own room for a new menu is put back.
+            assert_eq!(ctx.global_style().spacing.default_area_size, egui::Style::default().spacing.default_area_size);
+            // A timer chosen there links the box to it.
+            click_point(&ctx, &mut time, &mut state, &theme, offering);
+            let link = state.editing.as_ref().and_then(|draft| draft.selected_object()).and_then(|object| object.link);
+            assert_eq!(link, Some(sp_model::TextLink::Timer { id: offering_id }));
+            // With no timers, the menu has no line and no heading, and lists the rest as before.
+            let (ctx, mut time) = (crate::studio::tests::styled(), 0.0);
+            let mut state = editing_text(InspectorTab::Own, false, false);
+            click_in(&ctx, &mut time, &mut state, &theme, "Its own words");
+            placed_in_menu(&ctx, &mut time, &mut state, &theme, "Copyright");
+            assert!(
+                frame_with((&ctx, &mut time), &mut state, &theme, vec![], "TIMERS").is_none(),
+                "no heading without timers"
+            );
         });
     }
 }

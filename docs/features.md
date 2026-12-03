@@ -1867,7 +1867,9 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
 - **Linked Text**: a text box can show the clock, the date, a timer, the song's title, the
   slide's group, label or notes, the next slide's words, the stage message or the copyright line
   instead of its own words; the screens keep the time and timers up to date. Linked Text in the
-  Add toolbar adds a box already linked to what is chosen.
+  Add toolbar adds a box already linked to what is chosen. The box's Shows menu in the inspector
+  opens as tall as the window has room for, so every choice is in view without scrolling, and
+  the timers sit together at the end under a Timers heading.
 - **The Add toolbar** over the slide, in every editor (a song's slides, props, templates and
   stage layouts): one rounded well floating over the slide, with the caption ADD and
   a flat key for each kind of thing the editor can add, its picture beside its name: Text,
