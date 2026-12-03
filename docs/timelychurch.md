@@ -2,7 +2,8 @@
 
 [TimelyChurch](https://timelychurch.com) is a church-management app. Its worship side holds a
 church's songs, its setlists (the songs a team sings at a service, in order) and its service
-plans (the whole running order). It pairs devices with a code, under the name Song Sync.
+plans (the whole running order). A church administrator pairs a presentation app with a code,
+in Worship › Setlists › Devices.
 
 SoftPresenter connects to a church's TimelyChurch as a device. The church's upcoming services
 become playlists, and their songs become library songs, in named groups, in the order sung,
@@ -11,31 +12,66 @@ during the week, never overwrites a change the church made in SoftPresenter, and
 TimelyChurch which songs were shown in each service, for the church's song use report (which
 feeds its CCLI report).
 
-**Where it stands (24 November 2026):** TimelyChurch agreed to build a read-only **Worship API,
-version 1**, for presentation apps, planned for one of its December releases, and will send an
-OpenAPI file and example JSON for every request first. SoftPresenter's side is built against
-the API as TimelyChurch described it in its answer, and tested against a stand-in of our own
-(`crates/sp-app/src/timelychurch/mock.rs`). It is **hidden until the API ships**: the card and
-`sp timelychurch` are offered only when `SOFTPRESENTER_TIMELYCHURCH_URL` is set, and without it
-nothing is ever asked of the network or the secure store. When the OpenAPI file comes, the
-field names marked `assumed:` in `wire.rs` are checked against it ([the list](#names-assumed)).
+**Where it stands (3 December 2026):** TimelyChurch built a read-only **Worship API, version 1**,
+for presentation apps. It is on TimelyChurch's servers, switched off for churches until its
+end-to-end test with SoftPresenter and its security review pass; its final behaviour is in
+[issue #6](https://github.com/esraell/SoftPresenter/issues/6) (2 December 2026), and this page
+follows it. SoftPresenter's side is built against the API as TimelyChurch described it, and
+tested against a stand-in of our own (`crates/sp-app/src/timelychurch/mock.rs`). It is **hidden
+until the API is on for churches**: the card and `sp timelychurch` are offered only in a test
+copy (`SOFTPRESENTER_DATA` set, since 0.9.0-dev.32) with `SOFTPRESENTER_TIMELYCHURCH_URL` set,
+and without them nothing is ever asked of the network or the secure store. TimelyChurch will
+send its OpenAPI file; the field names marked `assumed:` in `wire.rs` are then checked against
+it ([the list](#names-assumed)).
+
+## Pairing, in TimelyChurch
+
+A church administrator opens **Worship › Setlists › Devices** (the Devices button at the top
+right of Setlists). The **Presentation apps** card, below the Stand Link and Song Sync tabs,
+makes the pairing code:
+
+- 8 characters, works once, and expires after 15 minutes; a new code retires the older unused one;
+- up to 5 paired apps per church at once;
+- each paired computer is listed with its name, its app and version, when it was last used, and
+  "Disconnects on", 90 days after it was last used, with **Disconnect** and **Disconnect all**.
+
+SoftPresenter pairs with the computer's name, `SoftPresenter` and the package's version
+(`0.9.0`; a development build's own number isn't sent).
 
 ## The Worship API, as described
 
 | Request | What it does |
 | --- | --- |
-| `POST /api/v1/worship/devices/pair` | The pairing code an administrator made in TimelyChurch (Setlists › Song Sync), the computer's name, and the app's name and version. Gives back the device token and the church's name. |
-| `GET /api/v1/worship/services?from=…&to=…` | The setlists and service plans between two dates, each with its items in order (a song, a reading, the sermon or another placeholder; song and arrangement ids; key; notes) and when it last changed. ETag and `If-None-Match`: a short 304 when nothing changed. A removed service is gone from the list. |
+| `POST /api/v1/worship/devices/pair` | The pairing code an administrator made in TimelyChurch (Worship › Setlists › Devices), the computer's name, and the app's name and version. Gives back the device token and the church's name. |
+| `GET /api/v1/worship/services?from=…&to=…` | The setlists and service plans between two dates (92 days and 200 services at most), each with its items in order (a song, a reading, the sermon or another placeholder; song and arrangement ids; key; notes; when the song last changed, `song_updated_at`) and when it last changed. ETag and `If-None-Match`: a short 304 with no body when nothing changed. `Cache-Control: private, max-age=N, must-revalidate`. A removed service is gone from the list. |
 | `GET /api/v1/worship/songs/{id}?arrangement=…` | A song: title, authors, CCLI number, copyright, key, its sections (a name and lines, each section once), the order they are sung in as a list of section names (a repeat is the name again), each **published** translation by language code, lined up with the sections line for line (`null` for a line nobody translated), and when it last changed. A deleted song is a 404. |
 | `POST /api/v1/worship/song-uses` | One song shown in a service (song, arrangement, date and time, service, key), with an `Idempotency-Key` header so a retry never counts twice. |
 
-The token goes only in the `Authorization: Bearer` header, never in an address. A computer
-disconnected in TimelyChurch gets a 401 (`device_revoked`), which SoftPresenter shows as "This
-computer was disconnected from TimelyChurch": only then is it paired again. A church whose
-subscription isn't active, or whose plan doesn't include this, gets a 403
-(`subscription_inactive`, `plan_feature_missing`) with a message to show, and the device keeps
-its token (TimelyChurch's developer, November 2026, after trying 0.9.0-dev.29). Song and
-arrangement ids may be sent as numbers or strings.
+TimelyChurch also has a read for one service, with the same `Cache-Control`. SoftPresenter
+doesn't use it: it reads each service's items from the list.
+
+The token goes only in the `Authorization: Bearer` header, never in an address (a token in an
+address or a query is refused with 400). Song and arrangement ids may be sent as numbers or
+digit strings.
+
+**What TimelyChurch's answers mean** (issue #6):
+
+| Answer | Meaning | SoftPresenter |
+|---|---|---|
+| 401 `device_revoked` | The computer was disconnected in TimelyChurch. The only answer that means pair again. | Forgets the token, says "This computer was disconnected from TimelyChurch", asks nothing more until paired again. |
+| 403 `subscription_inactive`, 403 `plan_feature_missing` | Paused: the church's subscription or plan. The same token works again once it is back. | Keeps the token; the card says Paused (see [Keeping in step](#keeping-in-step)). |
+| 404 | An id that is missing, or another church's; also every request while the API is switched off for the church. | A song: noted as gone. The services list: shown, asked again with the backoff below, and song uses wait. A song use: kept until a 404 comes again after a list was answered. |
+| 413 | A request body over 8 KB. | Never sent: the pairing request and a song use are a few hundred bytes. |
+| 422 `invalid_pairing_code` | The pairing code was wrong, used or expired. | "TimelyChurch didn't take that pairing code. Make a new one in TimelyChurch (Worship › Setlists › Devices) and type it here." |
+| 422 `range_too_large` | More than 92 days or 200 services asked for. | Never asked: SoftPresenter asks for 28 days. |
+| 429 | Too many requests: wait `Retry-After`. | Waited out (in seconds; 60 s when it gives none). |
+| 5xx, no network | | Asked again after 30 s, then 60, 120, 240, 480, then every 10 minutes, back to the usual once TimelyChurch answers. |
+
+**The live limits** (issue #6): 60 requests a minute per computer, every answer counted (304s
+too); 300 a minute per network address; 500 song uses a day per computer; pairing, 10 tries a
+minute and 5 wrong codes an hour per address. SoftPresenter makes one request at a time and
+begins no more than 50 in any minute (`client::Pace`), waiting on its own thread when it has
+more to ask.
 
 TimelyChurch asked that songs be kept for that church's use only (never shared between
 churches or sent anywhere else), the token be kept in the system's secure store (never in a
@@ -119,9 +155,16 @@ removed it). Older builds drop the mark when they save. At each check:
 
 ## Keeping in step
 
-**When:** while connected, ten seconds after the start and then every five minutes (and on
-Check Now), for the next 28 days. Requests run on threads of their own, never on the window's
-or the screens'.
+**When:** while connected, ten seconds after the start, then each time the last answer is
+stale, and on Check Now, for the next 28 days. TimelyChurch's services list says how long its
+answer stays fresh (`Cache-Control: private, max-age=N, must-revalidate`: N is 30 s when a
+service in the answer is today or tomorrow in the church's time, else 300 s). The next check
+comes after N and up to a tenth more (`sync::check_interval`), so computers don't ask together;
+N is taken between 30 s and an hour whatever it says, and five minutes when it says none.
+Requests run on threads of their own, never on the window's or the screens', one at a time for
+the computer (a check and the song uses take turns, request by request), and no more than 50
+begin in any minute. A disconnection, another pairing or a refusal stops a check part way:
+nothing more is asked with the old token.
 
 **What is asked:**
 
@@ -130,15 +173,19 @@ or the screens'.
    the list it belongs to, and only once what the list made has been applied; it is dropped on
    Disconnect, on pairing again and when the token is refused.
 2. Each song that may have changed, once per check however many services it is in: one never
-   fetched or not in the library any more; one whose last-changed time in the list differs
-   from when it was fetched (if the list says when songs last changed); every song of a
-   service whose last-changed time changed; and otherwise each song about once a day (a song
-   TimelyChurch deleted too, in case it comes back). Each song's reply is kept as sent
+   fetched or not in the library any more, and one whose `song_updated_at` in the list moved
+   from what the list said when it was last fetched (that value is kept with the song, not the
+   song's own `updated_at`, so the two never have to be written alike). Only for an item that
+   doesn't say when its song changed: every song of a service whose last-changed time changed,
+   and each song about once a day. A song TimelyChurch deleted (404) is asked for again when
+   its `song_updated_at` moves (or, without one, once a day). Each song's reply is kept as sent
    (`TimelyChurch/songs/`), so a newer version offered can be taken later with no network.
 
 A song that couldn't be fetched (no network part way, an answer that wasn't a song) leaves its
-services not taken as seen, so the next check asks for their songs again. With nothing
-changed, a check is one short request.
+services not taken as seen, so the next check asks for their songs again. A 429 part way keeps
+the songs fetched so far; the rest wait for the next check, which comes no sooner than
+`Retry-After`. With nothing changed, a check is one short request (a 304), and nothing is
+applied, saved or drawn for it.
 
 **Applying** happens on the window's thread. New songs and new playlists come at once. Changes
 to songs and playlists wait while anything is on screen (as the catalog's updates do), a song
@@ -167,12 +214,16 @@ assistants' card), at most 200 letters with "…" at a cut, and never made a lin
 4,000 letters are looked at. Its code is used only when it is letters, figures, `_`, `-` and `.`
 (64 at most), in lower case. The church's name from pairing is cleaned the same way (100
 letters at most). A 429 (or 503 with Retry-After) is waited
-out. No network: the playlists and songs already made work as they are (they are ordinary
-songs and playlists, saved as every other is), the card says TimelyChurch can't be reached, and
-it asks again five minutes later. The notices say so only if that check can't reach it either,
-once until a check reaches it or the computer is disconnected (here or there; a pairing code
-given meanwhile goes on with the same outage), and the entry then goes by itself; why goes in
-the log only.
+out. No network, or a 5xx: the playlists and songs already made work as they are (they are ordinary
+songs and playlists, saved as every other is), the card says TimelyChurch can't be reached (or
+the problem it answered), and it asks again after 30 seconds, then 60, 120, 240, 480 and every
+ten minutes after that (one count for checks and song uses, back to the start once TimelyChurch
+answers). The notices say so only if a check two minutes or more after the first can't reach it
+either, once until a check reaches it or the computer is disconnected (here or there; a pairing
+code given meanwhile goes on with the same outage), and the entry then goes by itself; why goes
+in the log only. A 404 to the services list is the Worship API switched off for the church (or
+an address that isn't the church's): said in the card the same way, asked again on the same
+clock, and song uses wait until a list is answered.
 
 ## Song use
 
@@ -188,8 +239,12 @@ own.
 Each use is queued on disk with its own idempotency key, made once when it is queued from what
 it is (the service and the song: the same use always has the same key), and sent while
 connected; it leaves the queue only when TimelyChurch has it (a 2xx, or a 409), or when
-TimelyChurch will never take it as it is (400, 404, 410, 422, said in the log). A network
-problem leaves it queued and it is tried again a minute later; a retry never counts twice. The
+TimelyChurch will never take it as it is (400, 410, 422, said in the log). A 404 is either a
+song TimelyChurch doesn't know or the API switched off, so the use is kept (marked on disk),
+sending waits, and a check is asked for at once: only a second 404, after a check that began
+later had its list answered, lets it go. A network problem leaves it queued and it is tried
+again on the backoff above; a retry never counts twice. Sending waits while a check runs, and
+the other way round, one request at a time. The
 use says the song and arrangement, when it was shown (RFC 3339 with the computer's offset), the
 service and its kind, and the key the service gave.
 
@@ -199,8 +254,8 @@ TimelyChurch has a row beside VoxLive and Canva Sync ("Your upcoming services as
 with their songs"), shown only while it is offered. Its page:
 
 - **Not connected:** CONNECT TO TIMELYCHURCH, with "In TimelyChurch, an administrator opens
-  Setlists › Song Sync and makes a pairing code. Type your church's TimelyChurch address and the
-  code here. The connection is kept in this computer's secure store and used only with your
+  Worship › Setlists › Devices and makes a pairing code in the Presentation apps card. Type your
+  church's TimelyChurch address and the code here. The connection is kept in this computer's secure store and used only with your
   church's TimelyChurch.", the fields Address and Pairing code, and **Connect**. If the OpenAPI
   file shows one address for every church, `client::ONE_ADDRESS` is set and the Address field
   goes. The address is taken as typed in a browser (`https://` added); plain http only for this
@@ -238,20 +293,25 @@ SONG|PLAYLIST`, `keep-mine SONG`, `disconnect --yes`. A remote page can't use it
 `timelychurch/mock.rs` is a small HTTP server (std::net only) serving a demo church in the
 described shapes: a setlist today and a plan in a week, a two-language song whose chorus is
 sung three times, a one-language song, and a deleted song (404); it answers 304 to its ETag,
-records each song use once by its idempotency key, and can be changed while it runs
+sends `Cache-Control` as TimelyChurch does (30 s with a service today or tomorrow, else 300 s),
+answers a wrong pairing code with 422 `invalid_pairing_code` and a song use for a song it
+doesn't have with 404, records each song use once by its idempotency key, counts the most
+requests it was answering at once, and can be changed while it runs
 (`POST /_mock/next`: a song's words changed, the plan removed, a new setlist; and again: the
 two-language song's bridge changed; `/_mock/disconnect`, every token refused with a 401
 `device_revoked`; `/_mock/refuse`, every request refused for now with a 403, the token still
 taken, its body the request's own or `subscription_inactive` with a message, until
-`/_mock/allow`; `/_mock/wait`; `GET /_mock/uses`). The tests run against it; to try the app by hand,
+`/_mock/allow`; `/_mock/wait`; `GET /_mock/uses`; and, for the tests, the API switched off
+(every request a 404), one song asked to wait, and every answer slowed). The tests run against it; to try the app by hand,
 `cargo test -p sp-app timelychurch::mock::serve -- --ignored --nocapture` serves it at
 `http://127.0.0.1:4320` (pairing code `DEMO-2026`), and a test copy is started with
 `SOFTPRESENTER_TIMELYCHURCH_URL=http://127.0.0.1:4320`.
 
 ## Names assumed
 
-TimelyChurch's answer gave the paths and what each request carries, not the field names. Each
-name below is marked `assumed:` in `wire.rs`; the likeliest other spellings are read too.
+TimelyChurch's answer gave the paths and what each request carries, not the field names; its
+OpenAPI file for version 1 will. Each name below is marked `assumed:` in `wire.rs`; the
+likeliest other spellings are read too.
 
 | Where | Assumed | Also read |
 |---|---|---|
@@ -265,17 +325,17 @@ name below is marked `assumed:` in `wire.rs`; the likeliest other spellings are 
 | Song | `id`, `title`, `authors` (a list), `ccli_number`, `copyright`, `key`, `arrangement` (`id`, `name`, `key`, `is_default`), `sections` (`name`, `lines`), `order` (strings), `translations`, `updated_at` | `name`; `author`, or one line with commas; `ccli`, `ccli_song_number`; `copyright_info`, `copyright_line`; `default`; `label`; `sequence`, `section_order`, `order_sung`, objects with a `name`; `last_changed`… |
 | Translation | `language`, `title`, `sections` (`name`, `lines` with `null`) | `language_code`, `lang` |
 | Song use | `song_id`, `arrangement_id` (JSON numbers when whole numbers up to 2^53 − 1, as TimelyChurch prefers; strings otherwise, which it takes too), `used_at`, `service_id`, `service_type`, `key`; header `Idempotency-Key` | — |
-| Errors | a code in `error` (`subscription_inactive`, `plan_feature_missing`, `device_revoked`), words for a person in `message` | `error` as an object with `code` and `message`; `code` |
+| Errors | a code in `error` (`subscription_inactive`, `plan_feature_missing`, `device_revoked`, `invalid_pairing_code`, `range_too_large`), words for a person in `message` | `error` as an object with `code` and `message`; `code` |
 | Ids | integers | strings (letters, figures, `-`, `_`, `.` only go into an address) |
 
 ## What waits on TimelyChurch
 
-- **The OpenAPI file and examples:** the names above; the per-device rate limit (five minutes
-  between checks is assumed to be well inside it); whether there is one address for every
-  church.
-- **How the services list says a song changed:** a last-changed time per item, a service's
-  last-changed time moving when its songs change, or neither. All three are handled; with
-  neither, a changed song's words arrive within a day, or at once when its service changes.
+- **The OpenAPI file and examples:** the names above; whether there is one address for every
+  church; that the services list carries each service's items (SoftPresenter doesn't use the
+  read for one service).
+- **How the services list says a song changed:** `song_updated_at` on each item (issue #6).
+  An item without it is still handled the old way: its song is fetched when its service
+  changes, and about once a day.
 - **Worship spots and events:** whether items carry a worship-spot label and services an event,
   and so whether a setlist and a plan still need joining.
 - **Lines:** whether section lines can carry chords (they are taken out if they do).

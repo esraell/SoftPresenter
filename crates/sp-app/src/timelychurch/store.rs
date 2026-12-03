@@ -100,6 +100,10 @@ pub struct Queued {
     pub key: String,
     #[serde(rename = "use")]
     pub used: SongUse,
+    /// TimelyChurch answered it with a 404 once. Let go only if it does again after TimelyChurch
+    /// has answered a services list since (so the Worship API is on, and it doesn't know the song).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub not_found: bool,
 }
 
 /// The songs shown in services: those waiting to be sent, and which (service and song) have
@@ -127,8 +131,15 @@ impl UseBook {
             let extra = self.counted.len() - MOST_COUNTED;
             self.counted.drain(..extra);
         }
-        self.queued.push(Queued { key: idempotency_key(counted_as), used });
+        self.queued.push(Queued { key: idempotency_key(counted_as), used, not_found: false });
         true
+    }
+
+    /// Notes the uses TimelyChurch answered with a 404, by their keys.
+    pub fn not_found(&mut self, keys: &[String]) {
+        for queued in self.queued.iter_mut().filter(|queued| keys.contains(&queued.key)) {
+            queued.not_found = true;
+        }
     }
 
     /// Takes away the uses TimelyChurch has (or will never take), by their keys.

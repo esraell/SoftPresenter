@@ -5,12 +5,17 @@
 //!   computer was paired with, with redirects off (so it never follows one elsewhere), and over
 //!   HTTPS (plain http only to this computer, for the test stand-in).
 //! - Each request gives up after a while, and a reply may be only so big.
+//! - One request at a time for the device, and no more than [`MOST_A_MINUTE`] begun in any minute
+//!   ([`Pace`]): TimelyChurch counts 60 a minute for each computer, every answer (304s too).
 //! - What went wrong is one of a few [`Problem`]s the caller acts on: disconnected (401, or a
 //!   403 that says `device_revoked` anywhere), refused for now (any other 403: the church's subscription
 //!   or plan; the token is kept), asked to wait (429), not reached (the network is down: keep
-//!   working offline), or another.
+//!   working offline), the services list not there (404: the Worship API is switched off for the
+//!   church), or another.
 
-use std::time::Duration;
+use std::collections::VecDeque;
+use std::sync::{Mutex, MutexGuard};
+use std::time::{Duration, Instant};
 
 use super::wire::{self, Id, PairReply, PairRequest, ServicesReply, Song, SongUse};
 
@@ -40,6 +45,9 @@ pub enum Problem {
     /// TimelyChurch couldn't be reached: the network is down, or it is. The services already
     /// made work offline; it is asked again later.
     Unreachable(String),
+    /// The services list isn't there (404): TimelyChurch's Worship API is switched off for the
+    /// church (every request is a 404 then), or the address isn't the church's. In a sentence.
+    NotFound(String),
     /// Anything else, in a sentence for the log and the card.
     Other(String),
 }
@@ -59,13 +67,90 @@ impl std::fmt::Debug for Paired {
     }
 }
 
-/// What the services list said.
+/// What the services list said, and how long the answer stays fresh (`Cache-Control: max-age`),
+/// when it says.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Services {
     /// Nothing changed since the list with this ETag (304).
-    Unchanged,
+    Unchanged { max_age: Option<Duration> },
     /// The list, its body as sent (kept for the next start), and its ETag if it gave one.
-    Fresh { list: ServicesReply, body: String, etag: Option<String> },
+    Fresh { list: ServicesReply, body: String, etag: Option<String>, max_age: Option<Duration> },
+}
+
+impl Services {
+    /// How long the answer stays fresh, as TimelyChurch said (30 s on a day with a service today
+    /// or tomorrow, else 300 s, in December 2026).
+    pub fn max_age(&self) -> Option<Duration> {
+        match self {
+            Services::Unchanged { max_age } | Services::Fresh { max_age, .. } => *max_age,
+        }
+    }
+}
+
+/// The most requests begun in any minute, for one device: TimelyChurch takes 60 a minute from
+/// each computer, every answer counted (304s too), so this leaves room.
+pub const MOST_A_MINUTE: usize = 50;
+/// The minute it counts over.
+const PACE_WINDOW: Duration = Duration::from_secs(60);
+
+/// The device's turn to ask TimelyChurch: one request at a time (a check and the song uses' sending
+/// take turns, request by request), and no more than [`MOST_A_MINUTE`] begun in any minute. Shared
+/// by the connection's threads; the window's thread never waits for it.
+#[derive(Debug, Default)]
+pub struct Pace {
+    /// When the requests of the last minute began, oldest first.
+    begun: Mutex<VecDeque<Instant>>,
+}
+
+impl Pace {
+    /// Waits for the device's turn (another request to end, or the minute to have room), and holds
+    /// it until the guard is dropped: hold it for exactly one request.
+    pub fn turn(&self) -> MutexGuard<'_, VecDeque<Instant>> {
+        let mut begun = self.begun.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(wait) = wait_for_room(&begun, Instant::now(), MOST_A_MINUTE, PACE_WINDOW) {
+            std::thread::sleep(wait);
+        }
+        let now = Instant::now();
+        while begun.front().is_some_and(|at| now.saturating_duration_since(*at) >= PACE_WINDOW) {
+            begun.pop_front();
+        }
+        begun.push_back(now);
+        begun
+    }
+}
+
+/// How long to wait before another request may begin, when `most` began in the `window` before
+/// `now` (`begun` oldest first); `None`: at once.
+pub fn wait_for_room(begun: &VecDeque<Instant>, now: Instant, most: usize, window: Duration) -> Option<Duration> {
+    let recent: Vec<Instant> = begun.iter().copied().filter(|at| now.saturating_duration_since(*at) < window).collect();
+    if most == 0 || recent.len() < most {
+        return None;
+    }
+    // Room comes when the oldest of the last `most` is a whole window old.
+    let oldest = recent[recent.len() - most];
+    Some((oldest + window).saturating_duration_since(now)).filter(|wait| !wait.is_zero())
+}
+
+/// The `max-age` of a `Cache-Control` header, in seconds (`private, max-age=30, must-revalidate`);
+/// `None` when it gives none that reads.
+pub fn max_age(cache_control: &str) -> Option<Duration> {
+    cache_control.split(',').find_map(|part| {
+        let (name, value) = part.split_once('=')?;
+        if !name.trim().eq_ignore_ascii_case("max-age") {
+            return None;
+        }
+        value.trim().trim_matches('"').parse::<u64>().ok().map(Duration::from_secs)
+    })
+}
+
+/// A request's answer: its status, its body, how long it asked to wait, its ETag and how long it
+/// stays fresh.
+struct Reply {
+    status: u16,
+    body: String,
+    wait: Option<Duration>,
+    etag: Option<String>,
+    max_age: Option<Duration>,
 }
 
 /// The church's address as the app keeps it, from what was typed: `https://` added when no
@@ -100,7 +185,7 @@ pub fn address(typed: &str) -> Result<String, String> {
     }
 }
 
-/// A request to TimelyChurch: its status, its body, and how long it asked to wait.
+/// A request to TimelyChurch, and its answer.
 fn call(
     base: &str,
     token: Option<&str>,
@@ -108,7 +193,7 @@ fn call(
     path: &str,
     headers: &[(&str, &str)],
     body: Option<String>,
-) -> Result<(u16, String, Option<Duration>, Option<String>), Problem> {
+) -> Result<Reply, Problem> {
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .http_status_as_error(false)
         .max_redirects(0)
@@ -146,8 +231,9 @@ fn call(
         .and_then(|value| value.trim().parse::<u64>().ok())
         .map(|seconds| Duration::from_secs(seconds.clamp(1, 3600)));
     let etag = header("etag").filter(|etag| etag.len() <= 200 && !etag.chars().any(char::is_control));
+    let max_age = header("cache-control").as_deref().and_then(max_age);
     let body = response.body_mut().with_config().limit(LARGEST_REPLY).read_to_string().unwrap_or_default();
-    Ok((status, body, wait, etag))
+    Ok(Reply { status, body, wait, etag, max_age })
 }
 
 /// Why a request didn't get an answer, in a sentence.
@@ -212,7 +298,7 @@ fn refused_words(code: Option<&str>, message: Option<String>) -> String {
 /// device's token and the church's name.
 pub fn pair(base: &str, request: &PairRequest) -> Result<Paired, Problem> {
     let body = serde_json::to_string(request).unwrap_or_default();
-    let (status, body, wait, _) = call(base, None, "POST", &wire::pair_path(), &[], Some(body))?;
+    let Reply { status, body, wait, .. } = call(base, None, "POST", &wire::pair_path(), &[], Some(body))?;
     match status {
         200 | 201 => {
             let reply: PairReply = serde_json::from_str(&body).unwrap_or_default();
@@ -242,7 +328,7 @@ fn code_refused() -> Problem {
     Problem::Other(
         crate::i18n::t(
             "integrations.timelychurch.code_refused",
-            "TimelyChurch didn't take that pairing code. Make a new one in TimelyChurch (Setlists › Song Sync) and type it here.",
+            "TimelyChurch didn't take that pairing code. Make a new one in TimelyChurch (Worship › Setlists › Devices) and type it here.",
         )
         .to_owned(),
     )
@@ -252,16 +338,22 @@ fn code_refused() -> Problem {
 /// unchanged list is only a short answer.
 pub fn services(base: &str, token: &str, from: &str, to: &str, etag: Option<&str>) -> Result<Services, Problem> {
     let headers: Vec<(&str, &str)> = etag.map(|etag| ("If-None-Match", etag)).into_iter().collect();
-    let (status, body, wait, given) = call(base, Some(token), "GET", &wire::services_path(from, to), &headers, None)?;
+    let Reply { status, body, wait, etag: given, max_age } =
+        call(base, Some(token), "GET", &wire::services_path(from, to), &headers, None)?;
     match status {
-        304 => Ok(Services::Unchanged),
+        304 => Ok(Services::Unchanged { max_age }),
         200 => match ServicesReply::read(&body) {
-            Some(list) => Ok(Services::Fresh { list, body, etag: given }),
+            Some(list) => Ok(Services::Fresh { list, body, etag: given, max_age }),
             None => Err(Problem::Other(
                 crate::i18n::t("integrations.timelychurch.no_services", "TimelyChurch's answer didn't list services.")
                     .to_owned(),
             )),
         },
+        // Switched off for the church, every request is a 404 (TimelyChurch, December 2026).
+        404 => Err(match trouble(status, &body, wait) {
+            Problem::Other(words) => Problem::NotFound(words),
+            other => other,
+        }),
         _ => Err(trouble(status, &body, wait)),
     }
 }
@@ -272,7 +364,8 @@ pub fn song(base: &str, token: &str, id: &Id, arrangement: Option<&Id>) -> Resul
     if !id.is_safe() || arrangement.is_some_and(|a| !a.is_safe()) {
         return Ok(None);
     }
-    let (status, body, wait, _) = call(base, Some(token), "GET", &wire::song_path(id, arrangement), &[], None)?;
+    let Reply { status, body, wait, .. } =
+        call(base, Some(token), "GET", &wire::song_path(id, arrangement), &[], None)?;
     match status {
         200 => match serde_json::from_str::<Song>(&body) {
             Ok(song) if !song.id.is_empty() => Ok(Some((song, body))),
@@ -290,9 +383,12 @@ pub fn song(base: &str, token: &str, id: &Id, arrangement: Option<&Id>) -> Resul
 pub enum Sent {
     /// TimelyChurch has it (now, or from an earlier try with the same key).
     Recorded,
-    /// TimelyChurch won't ever take it as it is (it doesn't know the song, say): it is let go,
-    /// so it isn't sent again and again.
+    /// TimelyChurch won't ever take it as it is (400, 410, 422): it is let go, so it isn't sent
+    /// again and again.
     Refused(String),
+    /// A 404: TimelyChurch doesn't know the song, or its Worship API is switched off for the
+    /// church (every request is a 404 then). The caller tells them apart (see `sync`).
+    NotFound(String),
 }
 
 /// Tells TimelyChurch a song was shown, once: `key` is the use's own idempotency key, the same
@@ -300,15 +396,18 @@ pub enum Sent {
 pub fn song_use(base: &str, token: &str, used: &SongUse, key: &str) -> Result<Sent, Problem> {
     let body = serde_json::to_string(used).unwrap_or_default();
     let headers = [("Idempotency-Key", key)];
-    let (status, body, wait, _) = call(base, Some(token), "POST", &wire::song_uses_path(), &headers, Some(body))?;
+    let Reply { status, body, wait, .. } =
+        call(base, Some(token), "POST", &wire::song_uses_path(), &headers, Some(body))?;
+    let words = |status: u16, body: &str| match trouble(status, body, wait) {
+        Problem::Other(words) => words,
+        _ => status.to_string(),
+    };
     match status {
         200..=299 => Ok(Sent::Recorded),
         // The same key already taken (some servers answer a replay so).
         409 => Ok(Sent::Recorded),
-        400 | 404 | 410 | 422 => Ok(Sent::Refused(match trouble(status, &body, wait) {
-            Problem::Other(words) => words,
-            _ => status.to_string(),
-        })),
+        404 => Ok(Sent::NotFound(words(status, &body))),
+        400 | 410 | 422 => Ok(Sent::Refused(words(status, &body))),
         _ => Err(trouble(status, &body, wait)),
     }
 }

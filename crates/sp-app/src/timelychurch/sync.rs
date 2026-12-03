@@ -2,13 +2,17 @@
 //! checks and sends it starts on threads of their own.
 //!
 //! - **Asking:** while connected, the services list is asked for soon after the app starts and
-//!   then every few minutes, for the next four weeks, with the ETag of the list last seen: an
-//!   unchanged list is a short "nothing new" (304), and the list kept from before stands.
+//!   then again once its answer is stale (its `Cache-Control: max-age`, 30 s on a day with a
+//!   service today or tomorrow and 300 s otherwise, plus up to a tenth more so computers don't
+//!   ask together; five minutes when it says none), for the next four weeks, with the ETag of the
+//!   list last seen: an unchanged list is a short "nothing new" (304), and the list kept from
+//!   before stands. One request at a time, at most [`client::MOST_A_MINUTE`] a minute
+//!   ([`client::Pace`]).
 //! - **Which songs are fetched:** a song is fetched when it isn't in the library yet (or was
-//!   never fetched), when the list says it changed since it was fetched (if the list says when
-//!   songs last changed), when a service it is in changed, and otherwise about once a day. Each
-//!   at most once a check, however many services it is in. A song TimelyChurch no longer has
-//!   (404) is noted as gone.
+//!   never fetched), and when its `song_updated_at` in the list moves from what the list said
+//!   when it was last fetched. For an item that doesn't say when its song changed: also when a
+//!   service it is in changed, and otherwise about once a day. Each at most once a check,
+//!   however many services it is in. A song TimelyChurch no longer has (404) is noted as gone.
 //! - **Applying** is the app's (`apply`), on the window's thread: new songs and new playlists at
 //!   once; changes to songs and playlists only while nothing is on screen.
 //! - **Problems:** a refused token (401, or a 403 that says `device_revoked` anywhere) means the computer
@@ -17,30 +21,69 @@
 //!   include this) is a refusal for now: the token is kept, TimelyChurch's words are shown, said
 //!   once in the notices and the log, and nothing more is asked until the operator presses Try
 //!   Again or the app starts again; songs shown are still counted, and sent once it answers.
-//!   "Wait" (429) is waited out. No network: the playlists and songs already made work as they
-//!   are, and it asks again later.
+//!   "Wait" (429) is waited out; met while fetching songs, the songs fetched so far are kept. No
+//!   network, or an answer that is a problem (5xx): the playlists and songs already made work as
+//!   they are, and it asks again after 30 s, then 60, 120… up to 10 minutes (one clock for
+//!   checks and sends, back to 30 s once TimelyChurch answers). A services list that isn't there
+//!   (404) is the Worship API switched off for the church: song uses wait until a list is
+//!   answered again.
 //! - **Song uses** queued on disk are sent while connected, each with its own idempotency key;
-//!   one is taken off the queue only when TimelyChurch has it.
+//!   one is taken off the queue only when TimelyChurch has it. A 404 to a song use is either the
+//!   API switched off or a song TimelyChurch doesn't know: it is kept, a check is asked for, and
+//!   only a second 404, after TimelyChurch has answered that check's list, lets it go.
 
 use std::collections::HashSet;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 
-use super::client::{self, Paired, Problem, Sent};
+use super::client::{self, Pace, Paired, Problem, Sent};
 use super::store::{Cached, Files, Settings, UseBook};
 use super::wire::{Id, PairRequest, ServicesReply, Song};
 use crate::notices::{Heard, Notices, Outage};
 
 /// How long after the app starts the first check is made.
 const FIRST_CHECK_AFTER: Duration = Duration::from_secs(10);
-/// How often the services are asked for while connected.
+/// How often the services are asked for while connected, when the list doesn't say how long it
+/// stays fresh.
 const CHECK_EVERY: Duration = Duration::from_secs(5 * 60);
-/// How often a song that seems unchanged is fetched anyway.
+/// The soonest and the latest a list's `max-age` sets the next check at: whatever TimelyChurch
+/// (or anything at its address) says, it is never asked more often, nor followed less often.
+const SOONEST_CHECK: Duration = Duration::from_secs(30);
+const LATEST_CHECK: Duration = Duration::from_secs(60 * 60);
+/// How often a song whose item doesn't say when it changed, and seems unchanged, is fetched anyway.
 const SONG_EVERY: i64 = 24 * 60 * 60;
-/// How many days ahead services are asked for.
+/// How many days ahead services are asked for (TimelyChurch takes up to 92 days and 200 services).
 pub const DAYS_AHEAD: i64 = 28;
-/// How soon queued song uses are tried again after they couldn't be sent.
-const SEND_AGAIN: Duration = Duration::from_secs(60);
+/// How long the first wait is after TimelyChurch couldn't be reached or answered with a problem;
+/// it doubles with each failure in a row, up to the most (TimelyChurch: 30, 60, 120 s, up to 10
+/// minutes).
+const FIRST_BACKOFF: Duration = Duration::from_secs(30);
+const MOST_BACKOFF: Duration = Duration::from_secs(10 * 60);
+
+/// How long after a check the next is due: the list's `max-age` (kept between [`SOONEST_CHECK`]
+/// and [`LATEST_CHECK`]; [`CHECK_EVERY`] when it gave none) and up to a tenth more, by `roll`
+/// (any number), so many computers don't ask at the same moment. Never less: an answer is not
+/// asked for again while it is fresh.
+pub fn check_interval(max_age: Option<Duration>, roll: u64) -> Duration {
+    let base = max_age.map_or(CHECK_EVERY, |age| age.clamp(SOONEST_CHECK, LATEST_CHECK));
+    // 0 to 100 thousandths of it: 0 to 10%.
+    base + base * u32::try_from(roll % 101).unwrap_or(0) / 1000
+}
+
+/// How long to wait after this many failures in a row: 30 s, 60, 120, 240, 480, then 10 minutes.
+pub fn backoff(failures: u32) -> Duration {
+    let doublings = failures.saturating_sub(1).min(5);
+    (FIRST_BACKOFF * 2_u32.pow(doublings)).min(MOST_BACKOFF)
+}
+
+/// A number that differs from one call to the next, for the checks' jitter (no randomness crate:
+/// the standard library's hash keys are random).
+fn roll() -> u64 {
+    use std::hash::BuildHasher;
+    std::collections::hash_map::RandomState::new().hash_one(Instant::now())
+}
 
 /// How the connection stands.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -83,6 +126,21 @@ pub struct Fetched {
     pub failed: Vec<(Id, Option<Id>)>,
     /// Problems with single songs, for the log.
     pub problems: Vec<String>,
+    /// How long the list's answer stays fresh, as it said.
+    pub max_age: Option<Duration>,
+    /// TimelyChurch asked to wait (429) while songs were fetched: the songs not fetched yet are
+    /// in `failed`, and the next check waits this long at least.
+    pub wait: Option<Duration>,
+    /// When the check began.
+    pub asked_at: Option<Instant>,
+}
+
+impl Fetched {
+    /// Nothing to apply: the list kept stands (304), and no song was fetched, found gone or
+    /// missed.
+    pub fn nothing_new(&self) -> bool {
+        !self.fresh && self.songs.is_empty() && self.gone.is_empty() && self.failed.is_empty()
+    }
 }
 
 /// What a finished thread found.
@@ -91,9 +149,11 @@ enum Answer {
     TokenRead(u64, Option<String>),
     /// Pairing: the address it was made with and the token kept, or why not.
     Paired(u64, String, Result<Paired, String>),
-    Checked(u64, Result<Fetched, Problem>),
-    /// Song uses sent (their keys), and the problem that stopped the rest, if one did.
-    Sent(u64, Vec<String>, Option<Problem>),
+    /// A check's findings (boxed: they are large beside the others).
+    Checked(u64, Box<Result<Fetched, Problem>>),
+    /// Song uses sent or let go (their keys), those answered with a 404 and kept, and the
+    /// problem that stopped the rest, if one did.
+    Sent(u64, Vec<String>, Vec<String>, Option<Problem>),
 }
 
 /// The connection to TimelyChurch, kept on the window's thread.
@@ -133,6 +193,15 @@ pub struct Connection {
     /// Counts connections (each pairing or disconnection), so an answer that comes back for an
     /// earlier one is let go.
     generation: u64,
+    /// The generation now, for the threads: one of an earlier connection stops asking.
+    alive: Arc<AtomicU64>,
+    /// The device's turn to ask: one request at a time, so many a minute.
+    pace: Arc<Pace>,
+    /// Checks and sends that failed in a row (no network, a problem answered), for the backoff.
+    failures: u32,
+    /// Since when the Worship API seems switched off (the services list, or a song use, was a
+    /// 404): song uses wait until a check that began after it is answered.
+    api_off: Option<Instant>,
     /// What the window should say, once each (taken by the app).
     pub said: Vec<Said>,
     tx: Sender<Answer>,
@@ -163,7 +232,7 @@ impl Connection {
             status: Status::Off,
             trouble: None,
             failed_at: None,
-            outage: Outage::asked_every(CHECK_EVERY),
+            outage: Outage::asked_every(MOST_BACKOFF),
             next_check: None,
             checking: false,
             check_again: false,
@@ -176,12 +245,20 @@ impl Connection {
             sending: false,
             next_send: None,
             generation: 0,
+            alive: Arc::new(AtomicU64::new(0)),
+            pace: Arc::new(Pace::default()),
+            failures: 0,
+            api_off: None,
             said: Vec::new(),
             tx,
             rx,
         };
         if connection.gate.is_none() {
             return connection;
+        }
+        // A song use answered with a 404 last time waits until a list is answered this time.
+        if connection.uses.queued.iter().any(|queued| queued.not_found) {
+            connection.api_off = Some(Instant::now());
         }
         // Disconnected in TimelyChurch before the app was last closed: still said.
         connection.status =
@@ -261,7 +338,7 @@ impl Connection {
         if code.is_empty() || code.len() > 200 || code.chars().any(char::is_control) {
             return Err(crate::i18n::t(
                 "integrations.timelychurch.no_code",
-                "Type the pairing code from TimelyChurch (Setlists › Song Sync).",
+                "Type the pairing code from TimelyChurch (Worship › Setlists › Devices).",
             )
             .to_owned());
         }
@@ -334,6 +411,7 @@ impl Connection {
     /// Starts afresh: answers still to come for the connection before are let go.
     fn new_connection(&mut self) {
         self.generation += 1;
+        self.alive.store(self.generation, Ordering::Relaxed);
         self.checking = false;
         self.check_again = false;
         self.sending = false;
@@ -373,10 +451,13 @@ impl Connection {
             in_library,
             now,
             files: self.files.clone(),
+            pace: self.pace.clone(),
+            alive: self.alive.clone(),
+            generation: self.generation,
         };
         let (tx, generation) = (self.tx.clone(), self.generation);
         std::thread::spawn(move || {
-            let _ = tx.send(Answer::Checked(generation, check(&input)));
+            let _ = tx.send(Answer::Checked(generation, Box::new(check(&input))));
         });
     }
 
@@ -418,6 +499,7 @@ impl Connection {
         }
         if self.status == Status::Connected
             && !self.sending
+            && self.api_off.is_none()
             && !self.uses.queued.is_empty()
             && self.next_send.is_none_or(|at| at <= Instant::now())
             && let Some(token) = self.token.clone()
@@ -426,15 +508,36 @@ impl Connection {
             self.next_send = None;
             let (tx, generation, base, queued) =
                 (self.tx.clone(), self.generation, self.settings.address.clone(), self.uses.queued.clone());
+            let (pace, alive) = (self.pace.clone(), self.alive.clone());
             std::thread::spawn(move || {
                 let mut sent = Vec::new();
+                let mut not_found = Vec::new();
                 let mut stopped = None;
                 for one in &queued {
-                    match client::song_use(&base, &token, &one.used, &one.key) {
+                    if alive.load(Ordering::Relaxed) != generation {
+                        break;
+                    }
+                    let answer = {
+                        let _turn = pace.turn();
+                        client::song_use(&base, &token, &one.used, &one.key)
+                    };
+                    match answer {
                         Ok(Sent::Recorded) => sent.push(one.key.clone()),
                         Ok(Sent::Refused(why)) => {
                             crate::applog::problem("timelychurch", &format!("a song use was refused: {why}"));
                             sent.push(one.key.clone());
+                        }
+                        // A second 404, with the Worship API on (sending waits while it seems
+                        // off, and a 404 before made it seem so until a list was answered):
+                        // TimelyChurch doesn't know the song.
+                        Ok(Sent::NotFound(why)) if one.not_found => {
+                            crate::applog::problem("timelychurch", &format!("a song use was refused: {why}"));
+                            sent.push(one.key.clone());
+                        }
+                        Ok(Sent::NotFound(why)) => {
+                            not_found.push(one.key.clone());
+                            stopped = Some(Problem::NotFound(why));
+                            break;
                         }
                         Err(problem) => {
                             stopped = Some(problem);
@@ -442,13 +545,13 @@ impl Connection {
                         }
                     }
                 }
-                let _ = tx.send(Answer::Sent(generation, sent, stopped));
+                let _ = tx.send(Answer::Sent(generation, sent, not_found, stopped));
             });
         }
         let busy = self.checking || self.sending || matches!(self.status, Status::Pairing | Status::Reading);
         // Refused for now, only a check Try Again asked for is waited for, and nothing is sent.
         let asking = matches!(self.status, Status::Connected | Status::Refused);
-        let sending = self.status == Status::Connected && !self.uses.queued.is_empty();
+        let sending = self.status == Status::Connected && self.api_off.is_none() && !self.uses.queued.is_empty();
         let due = [self.next_check.filter(|_| asking), self.next_send.filter(|_| sending)];
         let due = due.into_iter().flatten().min();
         if busy { Some(Instant::now() + Duration::from_millis(250)) } else { due }
@@ -497,6 +600,9 @@ impl Connection {
                 self.token = Some(paired.token);
                 self.status = Status::Connected;
                 self.trouble = None;
+                self.failures = 0;
+                // A song use answered with a 404 waits until this connection's first list.
+                self.api_off = self.uses.queued.iter().any(|queued| queued.not_found).then(Instant::now);
                 self.next_check = Some(Instant::now());
                 crate::applog::event("timelychurch", &format!("connected to {}", paired.church));
                 self.said.push(Said::Connected(paired.church));
@@ -508,7 +614,7 @@ impl Connection {
             }
             Answer::Checked(_, outcome) => {
                 self.checking = false;
-                match outcome {
+                match *outcome {
                     Ok(fetched) => {
                         if self.status == Status::Refused {
                             // Try Again, and TimelyChurch answered: asking and sending go on.
@@ -516,9 +622,27 @@ impl Connection {
                             self.status = Status::Connected;
                         }
                         self.trouble = None;
+                        self.failures = 0;
+                        // A list answered by a check that began after the API seemed off: it is
+                        // on, and song uses go again.
+                        if self.api_off.is_some_and(|since| fetched.asked_at.is_some_and(|asked| asked >= since)) {
+                            self.api_off = None;
+                            self.next_send = None;
+                        }
                         self.settings.last_checked = Some(chrono::Utc::now().timestamp());
                         for problem in &fetched.problems {
                             crate::applog::problem("timelychurch", problem);
+                        }
+                        let wait = fetched.wait;
+                        let next = check_interval(fetched.max_age, roll()).max(wait.unwrap_or_default());
+                        // Nothing new (most checks, every 30 s on a service day): nothing to
+                        // apply, save or draw.
+                        if fetched.nothing_new() && self.waiting.is_none() {
+                            self.next_check = Some(Instant::now() + next);
+                            if std::mem::take(&mut self.check_again) && self.status == Status::Connected {
+                                self.next_check = Some(Instant::now());
+                            }
+                            return;
                         }
                         // What a check before found and isn't applied yet: its songs not
                         // fetched again this time are kept with this check's.
@@ -542,7 +666,11 @@ impl Connection {
                         self.waiting = Some(fetched);
                         self.apply_at = None;
                         self.save_settings();
-                        self.next_check = Some(Instant::now() + CHECK_EVERY);
+                        self.next_check = Some(Instant::now() + next);
+                        if wait.is_some() {
+                            // Asked to wait part way: Check Now meanwhile doesn't ask sooner.
+                            self.check_again = false;
+                        }
                     }
                     Err(problem) => self.trouble_with(problem, true),
                 }
@@ -550,18 +678,24 @@ impl Connection {
                     self.next_check = Some(Instant::now());
                 }
             }
-            Answer::Sent(_, keys, stopped) => {
+            Answer::Sent(_, keys, not_found, stopped) => {
                 self.sending = false;
-                if !keys.is_empty() {
+                if !keys.is_empty() || !not_found.is_empty() {
                     self.uses.sent(&keys);
+                    self.uses.not_found(&not_found);
                     if let Some(files) = &self.files {
                         let _ = files.save_uses(&self.uses);
                     }
+                }
+                if !keys.is_empty() {
                     crate::applog::event("timelychurch", &format!("told TimelyChurch of {} song use(s)", keys.len()));
                 }
                 match stopped {
                     Some(problem) => self.trouble_with(problem, false),
-                    None => self.next_send = None,
+                    None => {
+                        self.next_send = None;
+                        self.failures = 0;
+                    }
                 }
             }
         }
@@ -570,6 +704,7 @@ impl Connection {
     /// What a problem means for the connection.
     pub(super) fn trouble_with(&mut self, problem: Problem, checking: bool) {
         let unreachable = matches!(problem, Problem::Unreachable(_));
+        let not_found = matches!(problem, Problem::NotFound(_));
         match problem {
             Problem::Disconnected => {
                 crate::applog::problem("timelychurch", "the token was refused: disconnected in TimelyChurch");
@@ -613,18 +748,39 @@ impl Connection {
                 let at = (self.status != Status::Refused).then(|| Instant::now() + wait);
                 if checking { self.next_check = at } else { self.next_send = at }
             }
-            Problem::Unreachable(why) | Problem::Other(why) => {
+            // A song use answered with a 404: kept, sending waits, and a check now says whether
+            // the Worship API is on (see `tick`).
+            Problem::NotFound(why) if !checking => {
+                crate::applog::problem("timelychurch", &format!("a song use was answered 404, kept for now: {why}"));
+                self.api_off.get_or_insert_with(Instant::now);
+                self.next_send = None;
+                if self.status == Status::Connected {
+                    if self.checking {
+                        self.check_again = true;
+                    } else {
+                        self.next_check = Some(Instant::now());
+                        self.forced = true;
+                    }
+                }
+            }
+            Problem::Unreachable(why) | Problem::Other(why) | Problem::NotFound(why) => {
                 crate::applog::problem("timelychurch", &why);
+                self.failures = self.failures.saturating_add(1);
+                let again = Instant::now() + backoff(self.failures);
                 if checking {
+                    if not_found {
+                        // The services list isn't there: the Worship API is switched off.
+                        self.api_off.get_or_insert_with(Instant::now);
+                    }
                     // In the card at once; in the notices once an outage, after a while
                     // (`tell_outage`). Why it couldn't be reached (a lookup that failed, a
                     // timeout) is the log's only. Refused for now, a Try Again that went wrong
                     // isn't asked again by itself: the next is the operator's, or the next start's.
                     self.trouble = Some(if unreachable { crate::notices::unreachable("TimelyChurch") } else { why });
                     self.failed_at = Some(Instant::now());
-                    self.next_check = (self.status != Status::Refused).then(|| Instant::now() + CHECK_EVERY);
+                    self.next_check = (self.status != Status::Refused).then_some(again);
                 } else {
-                    self.next_send = Some(Instant::now() + SEND_AGAIN);
+                    self.next_send = Some(again);
                 }
             }
         }
@@ -655,7 +811,7 @@ pub(super) fn problem_words(problem: &Problem) -> String {
             crate::applog::event("timelychurch", why);
             crate::notices::unreachable_try_again("TimelyChurch")
         }
-        Problem::Other(why) => why.clone(),
+        Problem::Other(why) | Problem::NotFound(why) => why.clone(),
     }
 }
 
@@ -687,33 +843,70 @@ struct CheckInput {
     in_library: HashSet<String>,
     now: i64,
     files: Option<Files>,
+    /// The device's turn to ask.
+    pace: Arc<Pace>,
+    /// The connection's generation now, and the one this check is for: once they differ (a
+    /// disconnection, another pairing, a refusal), nothing more is asked.
+    alive: Arc<AtomicU64>,
+    generation: u64,
+}
+
+impl CheckInput {
+    fn current(&self) -> bool {
+        self.alive.load(Ordering::Relaxed) == self.generation
+    }
 }
 
 /// One check: the services list, then each song that needs fetching. Runs on a thread of its
 /// own.
 fn check(input: &CheckInput) -> Result<Fetched, Problem> {
+    let asked_at = Instant::now();
+    let services = |etag: Option<&str>| {
+        let _turn = input.pace.turn();
+        client::services(&input.base, &input.token, &input.from, &input.to, etag)
+    };
     let etag = input.cached.as_ref().and_then(|cached| cached.etag.as_deref());
-    let (list, keep, fresh) = match client::services(&input.base, &input.token, &input.from, &input.to, etag)? {
-        client::Services::Unchanged => match input.cached.as_ref().and_then(|c| ServicesReply::read(&c.body)) {
+    let answer = services(etag)?;
+    let mut max_age = answer.max_age();
+    let (list, keep, fresh) = match answer {
+        client::Services::Unchanged { .. } => match input.cached.as_ref().and_then(|c| ServicesReply::read(&c.body)) {
             Some(list) => (list, None, false),
             // "Nothing changed" with nothing kept to stand for it: ask for the whole list.
-            None => match client::services(&input.base, &input.token, &input.from, &input.to, None)? {
-                client::Services::Fresh { list, body, etag } => {
+            None => match services(None)? {
+                client::Services::Fresh { list, body, etag, max_age: again } => {
+                    max_age = again;
                     let keep = Cached { etag, from: input.from.clone(), to: input.to.clone(), body };
                     (list, Some(keep), true)
                 }
-                client::Services::Unchanged => (ServicesReply::default(), None, false),
+                client::Services::Unchanged { .. } => (ServicesReply::default(), None, false),
             },
         },
-        client::Services::Fresh { list, body, etag } => {
+        client::Services::Fresh { list, body, etag, .. } => {
             let keep = Cached { etag, from: input.from.clone(), to: input.to.clone(), body };
             (list, Some(keep), true)
         }
     };
     let wanted = songs_to_fetch(&list, &input.settings, &input.in_library, input.now);
-    let mut fetched = Fetched { list, keep, fresh, from: input.from.clone(), ..Fetched::default() };
-    for (song, arrangement) in wanted {
-        match client::song(&input.base, &input.token, &song, arrangement.as_ref()) {
+    let mut fetched = Fetched {
+        list,
+        keep,
+        fresh,
+        from: input.from.clone(),
+        max_age,
+        asked_at: Some(asked_at),
+        ..Fetched::default()
+    };
+    let mut wanted = wanted.into_iter();
+    while let Some((song, arrangement)) = wanted.next() {
+        // Disconnected, paired again or refused meanwhile: nothing more is asked with this token.
+        if !input.current() {
+            break;
+        }
+        let answer = {
+            let _turn = input.pace.turn();
+            client::song(&input.base, &input.token, &song, arrangement.as_ref())
+        };
+        match answer {
             Ok(Some((made, body))) => {
                 if let Some(files) = &input.files {
                     files.save_song(&song, arrangement.as_ref(), &body);
@@ -721,10 +914,19 @@ fn check(input: &CheckInput) -> Result<Fetched, Problem> {
                 fetched.songs.push(((song, arrangement), made));
             }
             Ok(None) => fetched.gone.push((song, arrangement)),
-            // A refused token, a refusal for now or a "wait" stops the check: what was fetched
-            // is let go.
-            Err(problem @ (Problem::Disconnected | Problem::Refused { .. } | Problem::Wait(_))) => return Err(problem),
-            Err(Problem::Unreachable(why) | Problem::Other(why)) => {
+            // Asked to wait: the songs fetched so far are kept, the rest are asked for at the
+            // next check, which waits as long as it was asked to.
+            Err(Problem::Wait(wait)) => {
+                fetched
+                    .problems
+                    .push(format!("TimelyChurch asked to wait {} s while songs were fetched", wait.as_secs()));
+                fetched.failed.push((song, arrangement));
+                fetched.failed.extend(wanted.by_ref());
+                fetched.wait = Some(wait);
+            }
+            // A refused token or a refusal for now stops the check: what was fetched is let go.
+            Err(problem @ (Problem::Disconnected | Problem::Refused { .. })) => return Err(problem),
+            Err(Problem::Unreachable(why) | Problem::Other(why) | Problem::NotFound(why)) => {
                 fetched.problems.push(why);
                 fetched.failed.push((song, arrangement));
             }
@@ -766,10 +968,17 @@ pub fn songs_to_fetch(
             let fetch = match settings.seen_song(&asked.0, asked.1.as_ref()) {
                 None => true,
                 Some(seen) => {
-                    let stale = now - seen.fetched_at >= SONG_EVERY;
-                    let changed = item.song_updated_at.is_some() && item.song_updated_at != seen.updated_at;
                     let missing = !seen.gone && !in_library.contains(&seen.key);
-                    stale || changed || missing || (service_changed && !seen.gone)
+                    match &item.song_updated_at {
+                        // The list says when the song last changed: fetched again only when that
+                        // moves from what it said at the last fetch (TimelyChurch, December 2026).
+                        Some(stamp) => missing || seen.updated_at.as_ref() != Some(stamp),
+                        // It doesn't: when a service it is in changed, and about once a day.
+                        None => {
+                            let stale = now - seen.fetched_at >= SONG_EVERY;
+                            stale || missing || (service_changed && !seen.gone)
+                        }
+                    }
                 }
             };
             if fetch {
@@ -778,4 +987,15 @@ pub fn songs_to_fetch(
         }
     }
     wanted
+}
+
+/// When the services list says a song (in an arrangement, or its default) last changed: the
+/// first item that names it and says. Kept with the song when it is fetched, so the next lists
+/// are compared with what the list said, not with the song's own answer.
+pub fn listed_stamp(list: &ServicesReply, song: &Id, arrangement: Option<&Id>) -> Option<String> {
+    list.services.iter().flat_map(|service| &service.items).filter(|item| item.is_song()).find_map(|item| {
+        let same = item.song_id.as_ref().filter(|id| id.is_safe()) == Some(song)
+            && item.arrangement_id.as_ref().filter(|id| id.is_safe()) == arrangement;
+        if same { item.song_updated_at.clone() } else { None }
+    })
 }

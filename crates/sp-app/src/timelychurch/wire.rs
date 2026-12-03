@@ -154,8 +154,9 @@ fn lines<'de, D: Deserializer<'de>>(from: D) -> Result<Vec<Option<String>>, D::E
         .collect())
 }
 
-/// What a device sends to pair: the code an administrator made in TimelyChurch (Setlists ›
-/// Song Sync), the computer's name and the app's name and version.
+/// What a device sends to pair: the code an administrator made in TimelyChurch (Worship ›
+/// Setlists › Devices, the Presentation apps card: 8 characters, once, within 15 minutes), the
+/// computer's name and the app's name and version.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct PairRequest {
     /// assumed: "pairing_code".

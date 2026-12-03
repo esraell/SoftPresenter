@@ -4,8 +4,10 @@
 //!
 //! The demo church has two services (a setlist today and a plan in a week), a two-language
 //! song whose chorus is sung three times, a song in one language, and a song it has deleted
-//! (404). It answers "nothing changed" (304) to the ETag it gave, records each song use once
-//! by its idempotency key, and can be changed while it runs:
+//! (404). It answers "nothing changed" (304) to the ETag it gave, says how long the list stays
+//! fresh as TimelyChurch does (`Cache-Control: private, max-age=N, must-revalidate`, N 30 s with
+//! a service today or tomorrow, else 300 s), records each song use once by its idempotency key,
+//! counts how many requests it was answering at once, and can be changed while it runs:
 //!
 //! - `POST /_mock/next`: the next version of the church (first: a song's words changed, the
 //!   plan removed, a new setlist; then: the two-language song's bridge changed);
@@ -15,6 +17,7 @@
 //!   the 403's body (`{"error": "plan_feature_missing", "message": "…"}`), else
 //!   `subscription_inactive` with a message; `POST /_mock/allow` ends it;
 //! - `POST /_mock/wait`: the next request is asked to wait (429);
+//! - `Demo::off` (tests only): the Worship API switched off for the church, every request a 404;
 //! - `GET /_mock/uses`: the song uses recorded, and how many were sent in all.
 //!
 //! To try the app against it: `cargo test -p sp-app timelychurch::mock::serve -- --ignored
@@ -23,6 +26,7 @@
 //! Every word in it was written for it.
 
 use std::io::{Read, Write};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 /// The pairing code the demo church takes.
@@ -47,12 +51,22 @@ pub struct Demo {
     pub refuse: Option<String>,
     /// The day the services are dated from.
     pub today: chrono::NaiveDate,
+    /// The Worship API switched off for the church: every request under it is a 404.
+    pub off: bool,
+    /// The list's `max-age`, when a test sets it; else as TimelyChurch's (30 s or 300 s).
+    pub max_age: Option<u64>,
+    /// Each request takes this long to answer (milliseconds), so requests at once would overlap.
+    pub slow_ms: u64,
+    /// The next request for this song is asked to wait (429), once.
+    pub wait_song: Option<String>,
 }
 
 /// The demo church, serving.
 pub struct MockChurch {
     pub address: String,
     state: Arc<Mutex<Demo>>,
+    /// Requests being answered now, and the most there ever were at once.
+    at_once: Arc<(AtomicUsize, AtomicUsize)>,
 }
 
 impl MockChurch {
@@ -73,21 +87,38 @@ impl MockChurch {
             wait_next: 0,
             refuse: None,
             today: chrono::Local::now().date_naive(),
+            off: false,
+            max_age: None,
+            slow_ms: 0,
+            wait_song: None,
         }));
-        let serving = state.clone();
+        let at_once = Arc::new((AtomicUsize::new(0), AtomicUsize::new(0)));
+        let (serving, counting) = (state.clone(), at_once.clone());
         std::thread::spawn(move || {
             for stream in listener.incoming() {
                 let Ok(mut stream) = stream else { break };
-                let state = serving.clone();
+                let (state, at_once) = (serving.clone(), counting.clone());
                 std::thread::spawn(move || {
                     if let Some(request) = read_request(&mut stream) {
+                        // Counted from the request read to just before its answer is written: a
+                        // client that waits for each answer never has two here.
+                        let now = at_once.0.fetch_add(1, Ordering::SeqCst) + 1;
+                        at_once.1.fetch_max(now, Ordering::SeqCst);
+                        let slow = state.lock().map_or(0, |demo| demo.slow_ms);
+                        std::thread::sleep(std::time::Duration::from_millis(slow));
                         let reply = answer(&state, &request);
+                        at_once.0.fetch_sub(1, Ordering::SeqCst);
                         let _ = stream.write_all(&reply);
                     }
                 });
             }
         });
-        Ok(MockChurch { address, state })
+        Ok(MockChurch { address, state, at_once })
+    }
+
+    /// The most requests it was answering at once.
+    pub fn most_at_once(&self) -> usize {
+        self.at_once.1.load(Ordering::SeqCst)
     }
 
     /// Looks at or changes the church.
@@ -208,6 +239,9 @@ fn answer(state: &Mutex<Demo>, request: &Request) -> Vec<u8> {
         demo.wait_next -= 1;
         return reply("429 Too Many Requests", &[("Retry-After", "1".to_owned())], r#"{"error":"rate_limited"}"#);
     }
+    if demo.off && request.path.starts_with(api) {
+        return json("404 Not Found", &serde_json::json!({"error": "not_found"}));
+    }
     let refused = |body: &str| reply("403 Forbidden", &[], body);
     if request.method == "POST" && request.path == format!("{api}/devices/pair") {
         if let Some(body) = &demo.refuse {
@@ -217,7 +251,7 @@ fn answer(state: &Mutex<Demo>, request: &Request) -> Vec<u8> {
         if sent.get("pairing_code").and_then(serde_json::Value::as_str) != Some(CODE) {
             return json(
                 "422 Unprocessable Entity",
-                &serde_json::json!({"error": "invalid_code", "message": "That pairing code isn't valid."}),
+                &serde_json::json!({"error": "invalid_pairing_code", "message": "That pairing code isn't valid."}),
             );
         }
         let token = format!("demo-token-{}", demo.tokens.len() + 1);
@@ -236,15 +270,26 @@ fn answer(state: &Mutex<Demo>, request: &Request) -> Vec<u8> {
     }
     if request.method == "GET" && request.path == format!("{api}/services") {
         let etag = format!("\"demo-v{}\"", demo.version);
+        let list = services(demo.version, demo.today);
+        // As TimelyChurch: 30 s while a service in the answer is today or tomorrow, else 300 s.
+        let soon = [day(demo.today, 0), day(demo.today, 1)];
+        let near = list["services"]
+            .as_array()
+            .is_some_and(|all| all.iter().any(|s| s["date"].as_str().is_some_and(|d| soon.iter().any(|n| n == d))));
+        let max_age = demo.max_age.unwrap_or(if near { 30 } else { 300 });
+        let fresh = ("Cache-Control", format!("private, max-age={max_age}, must-revalidate"));
         if request.header("if-none-match") == Some(etag.as_str()) {
-            return reply("304 Not Modified", &[("ETag", etag)], "");
+            return reply("304 Not Modified", &[("ETag", etag), fresh], "");
         }
-        let body = services(demo.version, demo.today).to_string();
-        return reply("200 OK", &[("ETag", etag)], &body);
+        return reply("200 OK", &[("ETag", etag), fresh], &list.to_string());
     }
     if request.method == "GET"
         && let Some(id) = request.path.strip_prefix(&format!("{api}/songs/"))
     {
+        if demo.wait_song.as_deref() == Some(id) {
+            demo.wait_song = None;
+            return reply("429 Too Many Requests", &[("Retry-After", "1".to_owned())], r#"{"error":"rate_limited"}"#);
+        }
         return match song(id, demo.version) {
             Some(song) => json("200 OK", &song),
             None => json("404 Not Found", &serde_json::json!({"error": "not_found"})),
@@ -259,6 +304,14 @@ fn answer(state: &Mutex<Demo>, request: &Request) -> Vec<u8> {
             return json("200 OK", &serde_json::json!({"status": "already_recorded"}));
         }
         let used: serde_json::Value = serde_json::from_str(&request.body).unwrap_or_default();
+        // A song it doesn't have (or has deleted): a 404, as for any id it doesn't know.
+        let song_id = match &used["song_id"] {
+            serde_json::Value::Number(number) => number.to_string(),
+            other => other.as_str().unwrap_or_default().to_owned(),
+        };
+        if song(&song_id, demo.version).is_none() {
+            return json("404 Not Found", &serde_json::json!({"error": "not_found"}));
+        }
         demo.uses.push((key, used));
         return json("201 Created", &serde_json::json!({"id": demo.uses.len()}));
     }

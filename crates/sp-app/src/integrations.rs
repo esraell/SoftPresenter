@@ -911,7 +911,7 @@ fn timelychurch_connect(
             ui,
             t(
                 "integrations.timelychurch.connect.about",
-                "In TimelyChurch, an administrator opens Setlists › Song Sync and makes a pairing code. Type your church's TimelyChurch address and the code here. The connection is kept in this computer's secure store and used only with your church's TimelyChurch.",
+                "In TimelyChurch, an administrator opens Worship › Setlists › Devices and makes a pairing code in the Presentation apps card. Type your church's TimelyChurch address and the code here. The connection is kept in this computer's secure store and used only with your church's TimelyChurch.",
             ),
         );
         let pairing = view.status == crate::timelychurch::Status::Pairing;
@@ -927,7 +927,7 @@ fn timelychurch_connect(
             parts::field_row(ui, "timelychurch code", code, "", &mut view.typed_code, (false, ""), 240.0, None);
         let field = field.hint(t(
             "quickhelp.timelychurch.code",
-            "The pairing code an administrator made in TimelyChurch, under Setlists \u{203a} Song Sync.",
+            "The pairing code an administrator made in TimelyChurch, under Worship \u{203a} Setlists \u{203a} Devices. It works once, within 15 minutes.",
         ));
         let mut connect = field.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
         let filled =

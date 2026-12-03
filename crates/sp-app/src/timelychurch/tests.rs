@@ -724,11 +724,12 @@ mod with_the_demo_church {
         let token = client::pair(&church.address, &pairing(CODE)).expect("paired").token;
         let (from, to) = dates();
         let first = client::services(&church.address, &token, &from, &to, None).expect("listed");
-        let Services::Fresh { list, etag, .. } = first else { panic!("a list") };
+        let Services::Fresh { list, etag, max_age, .. } = first else { panic!("a list") };
         assert_eq!(list.services.len(), 2);
         assert_eq!(etag.as_deref(), Some("\"demo-v0\""));
+        assert_eq!(max_age, Some(Duration::from_secs(30)), "a service today: fresh for 30 s");
         let again = client::services(&church.address, &token, &from, &to, etag.as_deref()).expect("asked");
-        assert_eq!(again, Services::Unchanged);
+        assert_eq!(again, Services::Unchanged { max_age: Some(Duration::from_secs(30)) }, "a 304 says it too");
         church.with(|demo| demo.version += 1);
         let changed = client::services(&church.address, &token, &from, &to, etag.as_deref()).expect("asked");
         assert!(matches!(changed, Services::Fresh { etag: Some(ref e), .. } if e == "\"demo-v1\""), "{changed:?}");
@@ -948,6 +949,106 @@ mod with_the_demo_church {
         let mut told = list.clone();
         told.services[0].items[1].song_updated_at = Some("2026-11-23T00:00:00Z".to_owned());
         assert_eq!(ids(songs_to_fetch(&told, &unchanged, &library, now)), ["101"]);
+        // Every item says (TimelyChurch, December 2026): a song is fetched again only when what
+        // the list says moves from what it said at the last fetch.
+        let mut stamped = list.clone();
+        for item in &mut stamped.services[0].items {
+            item.song_updated_at = Some("2026-11-23T00:00:00Z".to_owned());
+        }
+        let stamp = |song: &str| super::super::sync::listed_stamp(&stamped, &Id::new(song), None);
+        assert_eq!(stamp("101").as_deref(), Some("2026-11-23T00:00:00Z"));
+        assert_eq!(stamp("999"), None);
+        let seen_as_listed =
+            |song: &str, gone: bool| SongSeen { updated_at: stamp(song), ..seen(song, now - 3600, gone) };
+        let as_listed = vec![seen_as_listed("101", false), seen_as_listed("102", false), seen_as_listed("103", true)];
+        let as_listed_then = |updated: Option<&str>| settings(as_listed.clone(), updated);
+        assert!(songs_to_fetch(&stamped, &as_listed_then(Some("2026-11-20T10:00:00Z")), &library, now).is_empty());
+        assert!(
+            songs_to_fetch(&stamped, &as_listed_then(Some("2026-11-01T00:00:00Z")), &library, now).is_empty(),
+            "the setlist changed, its songs didn't: none"
+        );
+        assert!(
+            songs_to_fetch(&stamped, &as_listed_then(Some("2026-11-20T10:00:00Z")), &library, now + 86_400).is_empty(),
+            "a day later: none"
+        );
+        let mut moved = stamped.clone();
+        moved.services[0].items[2].song_updated_at = Some("2026-12-01T09:00:00Z".to_owned());
+        assert_eq!(ids(songs_to_fetch(&moved, &as_listed_then(Some("2026-11-20T10:00:00Z")), &library, now)), ["102"]);
+        moved.services[0].items[0].song_updated_at = Some("2026-12-01T09:00:00Z".to_owned());
+        assert_eq!(
+            ids(songs_to_fetch(&moved, &as_listed_then(Some("2026-11-20T10:00:00Z")), &library, now)),
+            ["102", "103"],
+            "the deleted one too, once its time moves"
+        );
+        assert_eq!(
+            ids(songs_to_fetch(&stamped, &as_listed_then(Some("2026-11-20T10:00:00Z")), &without, now)),
+            ["102"],
+            "gone from the library: fetched again"
+        );
+    }
+
+    #[test]
+    fn the_next_check_follows_max_age_with_up_to_a_tenth_more() {
+        use super::super::sync::check_interval;
+        let secs = Duration::from_secs;
+        assert_eq!(check_interval(Some(secs(30)), 0), secs(30), "never sooner than it is fresh");
+        assert_eq!(check_interval(Some(secs(30)), 100), secs(33));
+        assert_eq!(check_interval(Some(secs(300)), 50), secs(315));
+        for roll in [0, 1, 7, 99, 100, 101, 12_345, u64::MAX] {
+            let next = check_interval(Some(secs(30)), roll);
+            assert!(next >= secs(30) && next <= secs(33), "{roll}: {next:?}");
+        }
+        assert_eq!(check_interval(None, 0), secs(300), "no max-age: five minutes");
+        assert_eq!(check_interval(Some(secs(0)), 0), secs(30), "never more often than every 30 s");
+        assert_eq!(check_interval(Some(secs(86_400)), 0), secs(3600), "never less often than hourly");
+        assert_eq!(client::max_age("private, max-age=30, must-revalidate"), Some(secs(30)));
+        assert_eq!(client::max_age("Max-Age=300"), Some(secs(300)));
+        assert_eq!(client::max_age("no-store"), None);
+        assert_eq!(client::max_age("max-age=soon"), None);
+    }
+
+    #[test]
+    fn failures_back_off_from_30_seconds_to_10_minutes() {
+        use super::super::sync::backoff;
+        let waits: Vec<u64> = (1..=8).map(|failures| backoff(failures).as_secs()).collect();
+        assert_eq!(waits, [30, 60, 120, 240, 480, 600, 600, 600]);
+        assert_eq!(backoff(u32::MAX).as_secs(), 600);
+        // On the connection: checks that fail in a row wait longer each time, back to 30 s once
+        // TimelyChurch answers (no token and no files: nothing here asks the network).
+        let mut connection = Connection::new(Some("http://127.0.0.1:9".to_owned()), None);
+        connection.status = Status::Connected;
+        let next = |connection: &mut Connection| {
+            connection.tick().expect("due").saturating_duration_since(Instant::now()).as_secs_f64()
+        };
+        for expected in [30.0, 60.0, 120.0] {
+            connection.trouble_with(Problem::Other("TimelyChurch answered with a problem (503).".to_owned()), true);
+            let due = next(&mut connection);
+            assert!(due > expected - 5.0 && due <= expected, "{expected}: {due}");
+        }
+        // A send that fails counts on the same clock: the next check that fails waits 480 s.
+        connection.trouble_with(Problem::Unreachable("timeout".to_owned()), false);
+        connection.trouble_with(Problem::Unreachable("timeout".to_owned()), true);
+        let due = next(&mut connection);
+        assert!(due > 475.0 && due <= 480.0, "checks and sends share the clock: {due}");
+    }
+
+    #[test]
+    fn no_more_than_so_many_requests_begin_in_a_minute() {
+        use super::super::client::wait_for_room;
+        let start = Instant::now();
+        let minute = Duration::from_secs(60);
+        let at = |secs: u64| start + Duration::from_secs(secs);
+        let begun: std::collections::VecDeque<Instant> = (0..3).map(at).collect();
+        assert_eq!(wait_for_room(&begun, at(10), 4, minute), None, "room for a fourth");
+        assert_eq!(
+            wait_for_room(&begun, at(10), 3, minute),
+            Some(Duration::from_secs(50)),
+            "until the first is a minute old"
+        );
+        assert_eq!(wait_for_room(&begun, at(60), 3, minute), None, "the first is a minute old");
+        assert_eq!(wait_for_room(&begun, at(61), 2, minute), None);
+        assert_eq!(wait_for_room(&begun, at(30), 2, minute), Some(Duration::from_secs(31)));
+        const { assert!(client::MOST_A_MINUTE < 60, "room under TimelyChurch's 60 a minute") };
     }
 
     #[test]
@@ -985,13 +1086,24 @@ mod with_the_demo_church {
         assert!(!connection.check_due(), "no check while what was found waits");
         connection.applied(&fetched);
         assert_eq!(files.cached().and_then(|c| c.etag).as_deref(), Some("\"demo-v0\""), "kept once applied");
-        // The next check: nothing changed, a short answer, and the list kept stands for it.
+        // The next check: nothing changed, a short answer, and the list kept stands for it:
+        // nothing to apply, and the next is due once the answer is stale (30 s with a service
+        // today), up to a tenth later.
+        let in_library = seen_as_applied(&mut connection, &fetched);
+        let settings_before = std::fs::read_to_string(root.join("settings.json")).unwrap_or_default();
         connection.check_now().expect("asked");
-        connection.start_check(HashSet::new(), today, chrono::Utc::now().timestamp());
-        until(&mut connection, |c| c.waiting.is_some());
-        assert!(!connection.waiting.as_ref().is_some_and(|f| f.fresh));
-        assert_eq!(connection.waiting.as_ref().map(|f| f.list.services.len()), Some(2));
+        connection.start_check(in_library, today, chrono::Utc::now().timestamp());
+        until(&mut connection, |c| !c.checking());
+        assert!(connection.waiting.is_none(), "nothing new: nothing waits to be applied");
+        assert_eq!(connection.trouble, None);
         church.with(|demo| assert!(demo.requests.iter().any(|line| line.contains("if-none-match: \"demo-v0\""))));
+        let due = connection.tick().expect("the next check is due later").saturating_duration_since(Instant::now());
+        assert!(due > Duration::from_secs(25) && due <= Duration::from_secs(33), "{due:?}");
+        assert_eq!(
+            std::fs::read_to_string(root.join("settings.json")).unwrap_or_default(),
+            settings_before,
+            "nothing written for a check that found nothing new"
+        );
         // A song shown: counted once, sent once.
         let used = SongUse { song_id: Id::new("101"), ..SongUse::default() };
         assert!(connection.count_use("s|101", used.clone()));
@@ -1018,6 +1130,167 @@ mod with_the_demo_church {
         assert_eq!(connection.status, Status::Connected);
         assert!(connection.uses.counted.is_empty() && files.uses().counted.is_empty());
         assert!(connection.settings.songs.is_empty(), "nothing seen of the last church counts");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// Records what the app's applying records of a check (the songs fetched or gone, as the
+    /// list said them, and the services as seen), and saves it: the library keys of the songs.
+    fn seen_as_applied(connection: &mut Connection, fetched: &super::super::sync::Fetched) -> HashSet<String> {
+        let church = connection.settings.address.clone();
+        let now = chrono::Utc::now().timestamp();
+        let listed =
+            |song: &Id, arrangement: Option<&Id>| super::super::sync::listed_stamp(&fetched.list, song, arrangement);
+        let mut keys = HashSet::new();
+        for ((song, arrangement), _) in &fetched.songs {
+            let key = crate::timelychurch::song_key(&church, song, arrangement.as_ref());
+            keys.insert(key.clone());
+            let updated_at = listed(song, arrangement.as_ref());
+            let seen = SongSeen {
+                song: song.clone(),
+                arrangement: arrangement.clone(),
+                key,
+                updated_at,
+                fetched_at: now,
+                gone: false,
+            };
+            connection.settings.saw_song(seen);
+        }
+        for (song, arrangement) in &fetched.gone {
+            let key = crate::timelychurch::song_key(&church, song, arrangement.as_ref());
+            let updated_at = listed(song, arrangement.as_ref());
+            let seen = SongSeen {
+                song: song.clone(),
+                arrangement: arrangement.clone(),
+                key,
+                updated_at,
+                fetched_at: now,
+                gone: true,
+            };
+            connection.settings.saw_song(seen);
+        }
+        connection.settings.services = crate::timelychurch::to_follow(&fetched.list.services)
+            .iter()
+            .map(|(service, _)| ServiceSeen {
+                key: crate::timelychurch::service_key(&church, &crate::timelychurch::Made::of(service)),
+                updated_at: service.updated_at.clone(),
+                date: service.date.clone(),
+            })
+            .collect();
+        connection.save_settings();
+        keys
+    }
+
+    /// Pairs a new connection with the demo church, with files of its own.
+    fn paired(church: &MockChurch, name: &str) -> (Connection, Files, std::path::PathBuf) {
+        let root = folder(name);
+        let files = Files::at(root.clone());
+        let mut connection = Connection::new(Some(church.address.clone()), Some(files.clone()));
+        connection.pair(&church.address, CODE).expect("started");
+        until(&mut connection, |c| c.status != Status::Pairing);
+        assert_eq!(connection.status, Status::Connected);
+        (connection, files, root)
+    }
+
+    /// Runs one check now and takes in its answer.
+    fn check_once(connection: &mut Connection) {
+        connection.check_now().expect("asked");
+        assert!(connection.check_due());
+        let today = chrono::Local::now().date_naive();
+        connection.start_check(HashSet::new(), today, chrono::Utc::now().timestamp());
+        until(connection, |c| !c.checking());
+    }
+
+    #[test]
+    fn a_switched_off_api_is_a_404_and_song_uses_wait_for_it() {
+        let church = MockChurch::start();
+        let (mut connection, files, root) = paired(&church, "switched-off");
+        check_once(&mut connection);
+        let fetched = connection.waiting.clone().expect("found");
+        connection.applied(&fetched);
+        // Switched off: the list is a 404, said in the card, and asked again later.
+        church.with(|demo| demo.off = true);
+        let token = super::super::token::load(&church.address).expect("kept");
+        let (from, to) = dates();
+        assert!(matches!(client::services(&church.address, &token, &from, &to, None), Err(Problem::NotFound(_))));
+        let used = SongUse { song_id: Id::new("101"), ..SongUse::default() };
+        let sent = client::song_use(&church.address, &token, &used, &idempotency_key("direct"));
+        assert!(matches!(sent, Ok(Sent::NotFound(_))), "{sent:?}");
+        // A song shown meanwhile: its use answered 404 is kept, not let go, and a check asked for.
+        assert!(connection.count_use("s|101", used));
+        until(&mut connection, |c| c.uses.queued.first().is_some_and(|q| q.not_found));
+        assert!(connection.check_due(), "a check, to see whether the API is on");
+        check_once(&mut connection);
+        assert_eq!(connection.status, Status::Connected, "the connection stays");
+        assert!(connection.trouble.as_deref().is_some_and(|t| t.contains("404")), "{:?}", connection.trouble);
+        let posts = church.with(|demo| demo.use_posts);
+        let started = Instant::now();
+        while started.elapsed() < Duration::from_millis(200) {
+            connection.tick();
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(church.with(|demo| demo.use_posts), posts, "nothing sent while the API is off");
+        assert_eq!(files.uses().queued.len(), 1, "kept on disk");
+        // Switched on: the next list is answered, and the use goes.
+        church.with(|demo| demo.off = false);
+        check_once(&mut connection);
+        assert_eq!(connection.trouble, None);
+        until(&mut connection, |c| c.uses.queued.is_empty());
+        church.with(|demo| assert_eq!(demo.uses.iter().filter(|(_, u)| u["song_id"] == 101).count(), 1));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_song_use_timelychurch_doesnt_know_goes_after_a_second_404_with_the_api_on() {
+        let church = MockChurch::start();
+        let (mut connection, files, root) = paired(&church, "unknown-song");
+        // 103 is a song the demo church deleted.
+        assert!(connection.count_use("s|103", SongUse { song_id: Id::new("103"), ..SongUse::default() }));
+        until(&mut connection, |c| c.uses.queued.first().is_some_and(|q| q.not_found));
+        assert_eq!(church.with(|demo| demo.use_posts), 1);
+        // The list is answered (the API is on): the second 404 lets it go.
+        check_once(&mut connection);
+        until(&mut connection, |c| c.uses.queued.is_empty());
+        assert_eq!(church.with(|demo| (demo.use_posts, demo.uses.len())), (2, 0));
+        assert!(files.uses().queued.is_empty());
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn one_request_at_a_time_for_a_check_and_song_uses_together() {
+        let church = MockChurch::start();
+        let (mut connection, _files, root) = paired(&church, "one-at-a-time");
+        church.with(|demo| demo.slow_ms = 15);
+        for song in ["101", "102", "101"] {
+            let service = format!("svc{}|{song}", connection.uses.queued.len());
+            assert!(connection.count_use(&service, SongUse { song_id: Id::new(song), ..SongUse::default() }));
+        }
+        // The song uses start sending at the next tick, and a check starts with them.
+        connection.tick();
+        check_once(&mut connection);
+        until(&mut connection, |c| c.uses.queued.is_empty() && !c.checking());
+        church.with(|demo| assert_eq!(demo.uses.len(), 3));
+        assert_eq!(church.most_at_once(), 1, "never two requests at once");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_wait_met_while_fetching_songs_keeps_what_was_fetched() {
+        let church = MockChurch::start();
+        let (mut connection, _files, root) = paired(&church, "wait-part-way");
+        church.with(|demo| demo.wait_song = Some("102".to_owned()));
+        check_once(&mut connection);
+        let fetched = connection.waiting.clone().expect("what was fetched is kept");
+        let songs: Vec<&str> = fetched.songs.iter().map(|((song, _), _)| song.as_str()).collect();
+        assert_eq!(songs, ["101"]);
+        let failed: Vec<&str> = fetched.failed.iter().map(|(song, _)| song.as_str()).collect();
+        assert_eq!(failed, ["102", "103"], "the rest are asked for at the next check");
+        assert_eq!(fetched.wait, Some(Duration::from_secs(1)));
+        church.with(|demo| {
+            assert!(
+                !demo.requests.iter().any(|line| line.starts_with("GET /api/v1/worship/songs/103")),
+                "not asked after the wait"
+            );
+        });
         let _ = std::fs::remove_dir_all(root);
     }
 

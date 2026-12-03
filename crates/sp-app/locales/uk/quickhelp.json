@@ -190,7 +190,7 @@
   "quickhelp.themes.row": "Редагувати цю тему. Клацніть правою кнопкою, щоб відкрити меню.",
   "quickhelp.themes.version_name": "Назва версії, як-от «Пожертва».",
   "quickhelp.timelychurch.address": "Адреса TimelyChurch вашої церкви.",
-  "quickhelp.timelychurch.code": "Код підключення, який адміністратор створив у TimelyChurch, у Setlists › Song Sync.",
+  "quickhelp.timelychurch.code": "Код підключення, який адміністратор створив у TimelyChurch, у Worship › Setlists › Devices. Він діє один раз, протягом 15 хвилин.",
   "quickhelp.timelychurch.connect": "Підключитися до TimelyChurch вашої церкви за цим кодом.",
   "quickhelp.tools.done": "Згорнути налаштування цієї картки.",
   "quickhelp.tools.macro.card": "Макрос: кроки виконуються один за одним — кнопкою «Виконати» або клавішею.",

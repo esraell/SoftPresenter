@@ -201,11 +201,14 @@ impl crate::App {
                     }
                 }
             }
+            // When the list said the song last changed, as it said it (the next lists are
+            // compared with that); the song's own time when the list doesn't say.
+            let listed = super::sync::listed_stamp(&fetched.list, song, arrangement.as_ref());
             self.timelychurch.settings.saw_song(SongSeen {
                 song: song.clone(),
                 arrangement: arrangement.clone(),
                 key,
-                updated_at: sent.updated_at.clone(),
+                updated_at: listed.or_else(|| sent.updated_at.clone()),
                 fetched_at: when,
                 gone: false,
             });
@@ -233,7 +236,7 @@ impl crate::App {
                 song: song.clone(),
                 arrangement: arrangement.clone(),
                 key,
-                updated_at: None,
+                updated_at: super::sync::listed_stamp(&fetched.list, song, arrangement.as_ref()),
                 fetched_at: when,
                 gone: true,
             });

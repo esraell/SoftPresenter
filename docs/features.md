@@ -3040,16 +3040,20 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   runs while the app is closed; a macro with Sync from Canva and Run When SoftPresenter Opens
   fetches a fresh video at each start.
 - **TimelyChurch** (Settings › Integrations, **hidden until TimelyChurch's Worship API ships**:
-  offered only when `SOFTPRESENTER_TIMELYCHURCH_URL` is set, and nothing is asked of the
-  network without it). Connect to TimelyChurch takes the church's TimelyChurch address and a
-  pairing code an administrator makes there (Setlists › Song Sync), or `sp timelychurch
+  offered only in a test copy (`SOFTPRESENTER_DATA` set) with `SOFTPRESENTER_TIMELYCHURCH_URL`
+  set, and nothing is asked of the network without them). Connect to TimelyChurch takes the
+  church's TimelyChurch address and a pairing code an administrator makes there (Worship ›
+  Setlists › Devices, the Presentation apps card; 8 characters, once, within 15 minutes), or `sp timelychurch
   connect` with the code on its standard input; the device token goes into the system's store for
   secrets (the Keychain, Credential Manager or the Secret Service; a test copy keeps its own in
   its own folder), only ever in the `Authorization` header, only to that address, over HTTPS. Connected, the page lists the upcoming services (a row each,
   its day and songs, and how it stands at the right: Up to date in green, Changed here, or newer
   in TimelyChurch and removed in amber), then Connection: "Connected to <church> · last checked
   …", its address, Check Now and Disconnect (which keeps the songs and playlists made). The services of the next four weeks are asked for soon
-  after the start and every five minutes, with the last list's ETag; each becomes a playlist
+  after the start and then whenever TimelyChurch's answer is stale (its `max-age`: 30 seconds on
+  a day with a service today or tomorrow, else five minutes, plus up to a tenth), with the last
+  list's ETag, one request at a time and no more than 50 a minute; a song is fetched again when
+  the list's `song_updated_at` for it moves; each service becomes a playlist
   (headings, placeholders for readings and other items) and its songs library songs (in a
   library named TimelyChurch), in groups in the order sung, with the published translation
   under each slide. A song or playlist nobody touched is brought up to date; one the church
@@ -3069,9 +3073,9 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   numbers up to 2^53 − 1 (the largest a server reading JSON as JavaScript does keeps exactly),
   as strings otherwise. The church's name from pairing is shown cleaned the same way, 100
   letters at most. A check that can't reach it is said in the
-  card at once ("TimelyChurch can't be reached. …", why in the log only), and in the notices,
-  as VoxLive's is, only when a check two minutes or more after the first still can't (so the
-  next check, five minutes later), once until a check reaches it or the computer is
+  card at once ("TimelyChurch can't be reached. …", why in the log only), asked again after 30
+  seconds, then 60, 120… up to ten minutes, and in the notices, as VoxLive's is, only when a
+  check two minutes or more after the first still can't, once until a check reaches it or the computer is
   disconnected (here or there), when the entry goes. Connecting when TimelyChurch can't be reached says
   so plainly too ("… Check this computer's internet connection and try again."). [timelychurch.md](timelychurch.md) has the
   design.
