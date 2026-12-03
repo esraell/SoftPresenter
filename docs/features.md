@@ -77,7 +77,9 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   group's dot and name (heavier on the group's first slide), small tags for a hot key, a time
   after which it goes on, actions, a transition of its own or being switched off, then a pencil
   (the editor) and ⋯ (its menu, as a right-click). The slide on screen has an orange ring and
-  orange words; slides picked out have a blue ring.
+  orange words; slides picked out have a blue ring. Click the slide again, or put it on with
+  Enter, to show its latest edits. If it is already showing that version, there is no new
+  transition.
 - In the Service view, ↑ and ↓ open the song above or below in the song list (with Shift, picking
   out the songs on the way), or the item above or below in a playlist (passing over headers);
   ← → and Space go on moving the slides.
@@ -1071,6 +1073,8 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   leave by themselves, and a look of their own such as a band, a box in the middle or a lower
   third. Each is a card with its name, its words on one line, Show or Hide (the card is tinted
   orange while it shows), and ⋯ with Edit…, Rename, Duplicate, Cut, Copy, Paste and Delete.
+  Editing a message on screen leaves the words there as they were until you click its card
+  or Show again.
   Words once… in the tab's heading shows words typed there at once, kept as the message Quick
   message (as `sp message show --text` does).
 - **Props**: things that stay over the slides until taken off, made in the editor, with an
@@ -1084,6 +1088,7 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   the strip under the picture of one that shows is orange. With no props, Edit › Props shows
   the list empty, with Add to make the first; with the last prop deleted there, the list stays,
   empty.
+  Editing a prop on screen leaves it as it was until you click its card or Show again.
 - **Macros**: steps done in turn, which clear layers (all, or the slide, the media, the props,
   the message, the audio or the announcements alone), show or hide messages and props, start,
   stop or reset timers, switch the audience screens, go to songs, show a picture from the
@@ -2021,8 +2026,10 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
     orange while the item is on screen in it), or the **Version** section of its ⋯ and
     right-click menus (in the playlist and on its title bar): the usual look or a version, picked
     with one click, and Keep It After This Item. When it goes on screen it brings
-    the version, and its tiles are drawn in it. Its row in the playlist has the version's name
-    in a small pill under its title, lit orange while it is on screen in it. This is the
+    the version, and its tiles are drawn in it. If you change the setting while the item is on
+    screen, the next slide you show from that item takes the new look. Its row in the playlist
+    has the version's name in a small pill under its title, lit orange while it is on screen
+    in it. This is the
     playlist's; the song itself doesn't change.
   - **By hand**, the button beside Continuous (the theme icon and ▾, lit while a version is on,
     its tooltip naming it) switches the screens to the usual look or a version, keeps it until

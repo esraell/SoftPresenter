@@ -254,6 +254,26 @@ fn next_on_screen_names_the_same_slide_at_another_place_only_while_its_words_are
 }
 
 #[test]
+fn next_through_a_repeated_slide_keeps_edits_waiting_for_a_click() {
+    let mut s = arranged();
+    let mut song = (*s.presentations()[0]).clone();
+    song.groups[2].slides[0].enabled = false;
+    s.replace_presentation(0, Arc::new(song));
+    s.apply(Command::GoToStep { presentation: 0, step: 1 });
+    let before = s.live_slide().unwrap().1.clone();
+    let changed = s.presentations()[0].with_slide_text(1, "Edited chorus", "").unwrap();
+    assert_eq!(s.edit_presentation(0, Arc::new(changed), false), Changes::default());
+
+    assert_eq!(s.apply(Command::Next), Changes::default());
+    assert_eq!(s.position(), Some((3, 4)));
+    assert_eq!(s.live_slide().unwrap().1, &before);
+
+    let changes = s.apply(Command::GoToStep { presentation: 0, step: 3 });
+    assert!(changes.slides && changes.reselected);
+    assert_eq!(s.live_slide().unwrap().1.texts()[0].1, "Edited chorus");
+}
+
+#[test]
 fn show_again_brings_back_hidden_words_or_the_slide_a_clear_took() {
     let mut s = show();
     assert_eq!(s.apply(Command::ShowAgain), Changes::default(), "nothing has been shown");

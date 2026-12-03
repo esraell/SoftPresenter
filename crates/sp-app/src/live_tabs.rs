@@ -589,7 +589,7 @@ fn timer_settings(ui: &mut egui::Ui, timer: &mut Timer) -> (bool, Option<String>
 
 /// Something asked of a message from its card.
 enum MessageAsk {
-    Toggle,
+    Show(bool),
     Edit,
     Rename,
     Duplicate,
@@ -694,7 +694,7 @@ fn words_once(ui: &mut egui::Ui, row: Rect, state: &mut HomeState) {
                 let at = crate::messages::quick_message(&mut state.messages);
                 state.messages[at].text = words.trim().to_owned();
                 state.messages_changed = true;
-                state.message_live = Some((state.messages[at].id, Instant::now()));
+                state.message_live = Some((state.messages[at].clone(), Instant::now()));
                 ui.data_mut(|data| data.remove::<String>(draft));
                 ui.close();
             }
@@ -720,7 +720,7 @@ fn messages_tab(ui: &mut egui::Ui, state: &mut HomeState) {
         );
         return;
     }
-    let live = state.message_live.map(|(id, _)| id);
+    let live = state.message_live.as_ref().map(|(message, _)| message.id);
     let has_clip = state.message_clip.is_some();
     let mut asked: Option<(usize, MessageAsk)> = None;
     let mut renamed: Option<Option<(sp_model::Uuid, String)>> = None;
@@ -734,6 +734,7 @@ fn messages_tab(ui: &mut egui::Ui, state: &mut HomeState) {
         let open = state.message_selected == Some(id);
         card(ui, if showing { CARD_SHOWN } else { CARD }, |ui, _| {
             let message = &state.messages[index];
+            let hide = state.message_live.as_ref().is_some_and(|(live, _)| live == message);
             let width = ui.available_width();
             let text_wide = width - CARD_KEY - button_wide - 2.0 * CARD_GAP;
             let name = fitted(ui, &message.name, name_font(), TEXT, text_wide, 2);
@@ -742,7 +743,7 @@ fn messages_tab(ui: &mut egui::Ui, state: &mut HomeState) {
             let (row, _) = ui.allocate_exact_size(vec2(width, block.max(CARD_KEY)), Sense::hover());
             let back = card_back(ui, row, egui::Id::unique(("message card", id)));
             if numbered(ui, state, row, index) {
-                asked = Some((index, MessageAsk::Toggle));
+                asked = Some((index, MessageAsk::Show(!hide)));
             }
             let top = row.center().y - block / 2.0;
             let (name_tall, first_line) = (name.size().y, name.rows.first().map_or(15.0, |row| row.height()));
@@ -772,7 +773,7 @@ fn messages_tab(ui: &mut egui::Ui, state: &mut HomeState) {
             let more = Rect::from_min_size(pos2(row.max.x - CARD_KEY, y - CARD_KEY / 2.0), vec2(CARD_KEY, CARD_KEY));
             let button =
                 Rect::from_min_size(pos2(more.min.x - CARD_GAP - button_wide, y - 15.0), vec2(button_wide, 30.0));
-            let (words, look, hint) = if showing {
+            let (words, look, hint) = if hide {
                 (
                     t("tools.hide", "Hide"),
                     Flat::On,
@@ -792,7 +793,7 @@ fn messages_tab(ui: &mut egui::Ui, state: &mut HomeState) {
             };
             let toggle = egui::Id::unique(("message show", id));
             if flat_button(ui, button, toggle, words, button_font.clone(), look, true).hint(hint).clicked() {
-                asked = Some((index, MessageAsk::Toggle));
+                asked = Some((index, MessageAsk::Show(!hide)));
             }
             let more = more_key(ui, more, egui::Id::unique(("message more", id)));
             egui::Popup::menu(&more).show(|ui| {
@@ -802,6 +803,8 @@ fn messages_tab(ui: &mut egui::Ui, state: &mut HomeState) {
             });
             if back.double_clicked() {
                 asked = Some((index, MessageAsk::Edit));
+            } else if showing && back.clicked() {
+                asked = Some((index, MessageAsk::Show(true)));
             }
             back.context_menu(|ui| {
                 if let Some(ask) = message_menu(ui, open, has_clip) {
@@ -847,9 +850,9 @@ fn messages_tab(ui: &mut egui::Ui, state: &mut HomeState) {
     }
     let Some((index, ask)) = asked else { return };
     match ask {
-        MessageAsk::Toggle => {
+        MessageAsk::Show(show) => {
             let id = state.messages[index].id;
-            state.message_live = if live == Some(id) { None } else { Some((id, Instant::now())) };
+            crate::do_state_action(state, &sp_model::ShowAction::Message { id, show }, Instant::now());
         }
         MessageAsk::Edit => {
             let id = state.messages[index].id;
@@ -995,7 +998,7 @@ fn prop_theme() -> &'static sp_model::Theme {
 /// Edit view.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum PropAsk {
-    Toggle,
+    Show(bool),
     Edit,
     Rename,
     Duplicate,
@@ -1055,12 +1058,8 @@ pub fn carry_out_prop_ask(state: &mut HomeState, index: usize, ask: PropAsk) -> 
     }
     let id = state.props.get(index)?.id;
     match ask {
-        PropAsk::Toggle => {
-            if state.props_live.iter().any(|(live, _)| *live == id) {
-                state.props_live.retain(|(live, _)| *live != id);
-            } else {
-                state.props_live.push((id, Instant::now()));
-            }
+        PropAsk::Show(show) => {
+            crate::do_state_action(state, &sp_model::ShowAction::Prop { id, show }, Instant::now());
         }
         PropAsk::Edit => {
             // The prop opens in the editor, as a slide of its own.
@@ -1124,7 +1123,9 @@ fn props_tab(ui: &mut egui::Ui, state: &mut HomeState, thumb: &mut Thumb) {
     let picture = vec2(62.0, 62.0 * 9.0 / 16.0);
     for index in 0..state.props.len() {
         let id = state.props[index].id;
-        let showing = state.props_live.iter().any(|(live, _)| *live == id);
+        let live = state.props_live.iter().find(|(live, _)| live.id == id).map(|(live, _)| live);
+        let showing = live.is_some();
+        let hide = live == Some(&state.props[index]);
         card(ui, if showing { CARD_SHOWN } else { CARD }, |ui, _| {
             let prop = &state.props[index];
             let width = ui.available_width();
@@ -1157,7 +1158,7 @@ fn props_tab(ui: &mut egui::Ui, state: &mut HomeState, thumb: &mut Thumb) {
             let (row, _) = ui.allocate_exact_size(vec2(width, block.max(CARD_KEY).max(picture.y)), Sense::hover());
             let back = card_back(ui, row, egui::Id::unique(("prop card", id)));
             if numbered(ui, state, row, index) {
-                asked = Some((index, PropAsk::Toggle));
+                asked = Some((index, PropAsk::Show(!hide)));
             }
             let y = row.center().y;
             let place = Rect::from_min_size(pos2(row.min.x, y - picture.y / 2.0), picture);
@@ -1189,7 +1190,7 @@ fn props_tab(ui: &mut egui::Ui, state: &mut HomeState, thumb: &mut Thumb) {
             let more = Rect::from_min_size(pos2(row.max.x - CARD_KEY, y - CARD_KEY / 2.0), vec2(CARD_KEY, CARD_KEY));
             let button =
                 Rect::from_min_size(pos2(more.min.x - CARD_GAP - button_wide, y - 15.0), vec2(button_wide, 30.0));
-            let (words, look, hint) = if showing {
+            let (words, look, hint) = if hide {
                 (t("tools.hide", "Hide"), Flat::On, t("tools.prop.hide.hint", "Take this prop off the screens"))
             } else {
                 (
@@ -1200,7 +1201,7 @@ fn props_tab(ui: &mut egui::Ui, state: &mut HomeState, thumb: &mut Thumb) {
             };
             let toggle = egui::Id::unique(("prop show", id));
             if flat_button(ui, button, toggle, words, button_font.clone(), look, true).hint(hint).clicked() {
-                asked = Some((index, PropAsk::Toggle));
+                asked = Some((index, PropAsk::Show(!hide)));
             }
             let auto_clear = prop.auto_clear;
             let more = more_key(ui, more, egui::Id::unique(("prop more", id)));
@@ -1211,6 +1212,8 @@ fn props_tab(ui: &mut egui::Ui, state: &mut HomeState, thumb: &mut Thumb) {
             });
             if back.double_clicked() {
                 asked = Some((index, PropAsk::Edit));
+            } else if showing && back.clicked() {
+                asked = Some((index, PropAsk::Show(true)));
             }
             back.hint(t("tools.prop.double_click", "Double-click to change it in the editor")).context_menu(|ui| {
                 if let Some(ask) = prop_menu(ui, auto_clear, false) {
@@ -3755,11 +3758,48 @@ mod tests {
         let ctx = egui::Context::default();
         let key = egui::Id::unique(("message show", id));
         click(&ctx, &show, &mut state, key, vec2(0.0, 0.0));
-        assert_eq!(state.message_live.map(|(live, _)| live), Some(id));
+        assert_eq!(state.message_live.as_ref().map(|(live, _)| live.id), Some(id));
         let wide = ctx.read_response(key).expect("drawn").rect.width();
         click(&ctx, &show, &mut state, key, vec2(0.0, 0.0));
         assert_eq!(state.message_live, None);
         assert_eq!(ctx.read_response(key).expect("drawn").rect.width(), wide, "Show and Hide are as wide");
+    }
+
+    #[test]
+    fn clicking_live_overlay_cards_takes_edits_and_leaves_unchanged_overlays_alone() {
+        let show = show();
+        let ctx = egui::Context::default();
+        let mut state = HomeState { live_tab: 1, ..HomeState::default() };
+        let mut message = Message::new("Notice".to_owned());
+        message.text = "First notice".to_owned();
+        let message_id = message.id;
+        let prop = crate::props::Prop::new("First prop".to_owned());
+        let prop_id = prop.id;
+        state.messages.push(message);
+        state.props.push(prop);
+
+        let message_key = egui::Id::unique(("message show", message_id));
+        let message_card = egui::Id::unique(("message card", message_id));
+        let prop_key = egui::Id::unique(("prop show", prop_id));
+        let prop_card = egui::Id::unique(("prop card", prop_id));
+        click(&ctx, &show, &mut state, message_key, egui::Vec2::ZERO);
+        state.live_tab = 2;
+        click(&ctx, &show, &mut state, prop_key, egui::Vec2::ZERO);
+        let before = crate::overlay_update(&mut state, None, None, Instant::now()).unwrap();
+
+        state.messages[0].text = "Current notice".to_owned();
+        state.props[0].slide.objects[0].set_text("Current prop");
+        assert!(crate::overlay_update(&mut state, Some(&before), None, Instant::now()).is_none());
+
+        click(&ctx, &show, &mut state, prop_card, egui::Vec2::ZERO);
+        state.live_tab = 1;
+        click(&ctx, &show, &mut state, message_card, egui::Vec2::ZERO);
+        let after = crate::overlay_update(&mut state, Some(&before), None, Instant::now()).unwrap();
+        assert_eq!(after.message.as_ref().unwrap().0, "Current notice");
+        assert_eq!(after.props[0].texts()[0].1, "Current prop");
+
+        click(&ctx, &show, &mut state, message_card, egui::Vec2::ZERO);
+        assert!(crate::overlay_update(&mut state, Some(&after), None, Instant::now()).is_none());
     }
 
     #[test]

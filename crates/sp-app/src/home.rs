@@ -647,7 +647,7 @@ pub struct HomeState {
     pub props: Vec<crate::props::Prop>,
     pub props_changed: bool,
     /// The props on screen, in the order they were put on, and since when.
-    pub props_live: Vec<(sp_model::Uuid, std::time::Instant)>,
+    pub props_live: Vec<(crate::props::Prop, std::time::Instant)>,
     /// A prop being renamed, and its name as typed so far.
     pub prop_rename: Option<(sp_model::Uuid, String)>,
     /// The macros, and true when they have changed and are to be saved.
@@ -724,7 +724,7 @@ pub struct HomeState {
     pub message_clip: Option<crate::messages::Message>,
     pub message_rename: Option<(sp_model::Uuid, String)>,
     /// The message showing over the slides, and since when.
-    pub message_live: Option<(sp_model::Uuid, std::time::Instant)>,
+    pub message_live: Option<(crate::messages::Message, std::time::Instant)>,
     /// The note for the people on stage, and whether it is showing on the stage screens.
     pub stage_message: String,
     pub stage_message_live: bool,
@@ -2054,8 +2054,7 @@ impl ThemeEdit {
 /// How the Theme Editor was left ([`HomeState::leave_theme_editor`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EditorLeft {
-    /// By its own way out, or by another view asked for: the theme is finished with, so the
-    /// audience is shown it at once.
+    /// By its own way out, or by another view asked for.
     Asked,
     /// Its draft was put away to show something else: the theme is saved, and reaches the
     /// screens with the next slide, never by drawing the slide that is up again with a theme
@@ -2748,6 +2747,9 @@ impl HomeState {
         let shows_it = self.timers.iter().position(|timer| timer.name == was) == Some(index);
         if shows_it && crate::messages::rename_timer(&mut self.messages, &was, name) {
             self.messages_changed = true;
+        }
+        if shows_it && let Some((message, _)) = self.message_live.as_mut() {
+            crate::messages::rename_timer(std::slice::from_mut(message), &was, name);
         }
         self.timers[index].name = name.to_owned();
         self.timers_changed = true;
@@ -5383,7 +5385,7 @@ fn prop_list(ui: &mut egui::Ui, state: &mut HomeState, thumb: &mut crate::studio
                     kind: None,
                     dot: None,
                     open: open == Some(index),
-                    live: state.props_live.iter().any(|(live, _)| *live == prop.id),
+                    live: state.props_live.iter().any(|(live, _)| live.id == prop.id),
                     renaming,
                     hint: t("quickhelp.edit.prop", "Edit this prop. Its menu is on a right-click."),
                 };
@@ -15205,7 +15207,7 @@ mod tests {
         // Delete goes at once, asking nothing: the prop goes, off the screens, and the one
         // before it (it was the last) opens.
         let copy = state.props[3].clone();
-        state.props_live.push((copy.id, std::time::Instant::now()));
+        state.props_live.push((copy.clone(), std::time::Instant::now()));
         let asked = click_prop_words(&ctx, &mut state, "Delete", Primary).expect("asked");
         apply_prop_ask(&mut state, asked);
         assert!(!state.alert_open());

@@ -5270,6 +5270,104 @@ mod tests {
     }
 
     #[test]
+    fn showing_the_live_slide_takes_its_edits_once() {
+        use sp_engine::{Command, SlideRef};
+        let song = sp_model::parse_song_text("Song", "First words\n\nNext words\n");
+        let mut show = sp_engine::Show::new(vec![Arc::new(song)]);
+        let click = Command::GoTo(SlideRef { presentation: 0, slide: 0 });
+        let enter = Command::GoToStep { presentation: 0, step: 0 };
+        let frame = |show: &sp_engine::Show| frame_of(show, sp_model::Transition::default());
+        show.apply(click);
+        let shown = frame(&show);
+
+        let mut edited = show.presentations()[0].with_slide_text(0, "Current words", "").unwrap();
+        let link = sp_model::TextLink::Timer { id: Uuid::from_u128(1), format: sp_model::TimerFormat::Automatic };
+        edited.groups[0].slides[0].objects[0].link = Some(link);
+        assert!(!show.edit_presentation(0, Arc::new(edited), false).slides);
+        assert_eq!(frame(&show).slide, shown.slide, "editing leaves the live frame alone");
+
+        assert!(show.apply(click).slides);
+        let current = frame(&show);
+        let slide = current.slide.as_deref().unwrap();
+        assert_eq!(slide.texts()[0].1, "Current words");
+        assert_eq!(slide.objects[0].link.as_ref(), Some(&link));
+        assert!(going_on(&shown, &current).new_slide);
+        for command in [click, enter] {
+            let changes = show.apply(command);
+            assert!(changes.reselected && !changes.slides, "nothing new to send");
+            let going = going_on(&current, &frame(&show));
+            assert!(!going.new_slide && !going.words && !going.new_media, "{going:?}");
+        }
+        let edited = show.presentations()[0].with_slide_text(0, "Words for Enter", "").unwrap();
+        assert!(!show.edit_presentation(0, Arc::new(edited), false).slides);
+        assert!(show.apply(enter).slides);
+        assert_eq!(frame(&show).slide.unwrap().texts()[0].1, "Words for Enter");
+    }
+
+    #[test]
+    fn showing_a_song_again_resolves_its_current_theme_version_even_after_clear() {
+        use crate::{service, versions};
+        use sp_engine::{Command, Layer, SlideRef};
+        let mut theme = Theme::builtin();
+        let version = sp_model::Version { id: Uuid::from_u128(2), name: "Evening".to_owned() };
+        assert!(theme.add_version(&version, &[0, 1]));
+        let theme = Arc::new(theme);
+        let known = [version.clone()];
+        let song = sp_model::parse_song_text("Song", "First words\n\nNext words\n");
+        let mut show = sp_engine::Show::new(vec![Arc::new(song)]);
+        let mut services = service::Services::default();
+        services.list[0].items.push(service::Item::song("song", "Song"));
+        let mut switch = versions::Switch::default();
+        let click = Command::GoTo(SlideRef { presentation: 0, slide: 0 });
+        let here = versions::Showing { song: 0, item: Some(0) };
+        let frame = |show: &sp_engine::Show, switch: &versions::Switch| Frame {
+            theme: theme.clone(),
+            version: switch.version(),
+            ..frame_of(show, sp_model::Transition::default())
+        };
+        let template = |frame: &Frame| {
+            drawn_slide(
+                frame.slide.as_deref().unwrap(),
+                &frame.theme,
+                frame.version,
+                sp_model::BuildClock::settled(frame.build_step),
+                &no_values(),
+                frame.words_hidden,
+                frame.end_mark,
+            )
+            .template
+        };
+        show.apply(click);
+        assert!(!switch.follow(here, &services, &known));
+        let usual = frame(&show, &switch);
+        let asked = Some(service::ShowWith { version: version.id, keep: false });
+        assert!(services.set_show_with(0, asked));
+        assert_eq!(template(&frame(&show, &switch)), template(&usual));
+        assert!(show.apply(click).reselected);
+        assert!(switch.follow(here, &services, &known));
+        let changed = frame(&show, &switch);
+        assert_ne!(template(&usual), template(&changed));
+        assert_eq!(template(&changed), Some(theme.versions[0].templates[1].id));
+        assert!(going_on(&usual, &changed).new_slide);
+        let other = Command::GoTo(SlideRef { presentation: 0, slide: 1 });
+        assert!(show.apply(other).slides);
+        assert!(!switch.follow(here, &services, &known));
+        assert_eq!(template(&frame(&show, &switch)), template(&changed));
+
+        // Change the setting again, clear, and show the same slide without opening another item.
+        assert!(services.set_show_with(0, None));
+        assert!(show.apply(Command::Clear(Layer::Slides)).slides);
+        assert!(show.apply(click).slides);
+        assert!(switch.follow(here, &services, &known));
+        assert_eq!(template(&frame(&show, &switch)), template(&usual));
+        assert!(show.apply(Command::Clear(Layer::Slides)).slides);
+        assert!(services.set_show_with(0, asked));
+        assert!(show.apply(click).slides);
+        assert!(switch.follow(here, &services, &known));
+        assert_eq!(template(&frame(&show, &switch)), template(&changed));
+    }
+
+    #[test]
     fn hide_the_words_and_show_again_dissolve_whatever_the_slides_own_transition() {
         use sp_engine::{Command, SlideRef};
         use sp_model::{Transition, TransitionKind};

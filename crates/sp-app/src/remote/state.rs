@@ -1034,7 +1034,18 @@ mod tests {
         }
         // Whatever changes what the screens show (a message that leaves by itself, a prop that
         // clears itself), and a video's time found on a pass nothing else woke.
-        stirs("fn refresh_output(", "self.follow_version()");
+        stirs("fn refresh_output(", "output.send(OutputMsg::Show(frame))");
+        // Showing a slide resolves its version before refreshing the output. An unrelated
+        // output refresh can still stir the pages without putting a pending look on screen.
+        let apply = body_of(main, "fn apply(");
+        assert!(
+            apply.contains("output_changed |= self.follow_version()"),
+            "a changed version no longer marks the output for refresh"
+        );
+        assert!(
+            apply.contains("if output_changed {\n            self.refresh_output();"),
+            "a show command that changes the output no longer refreshes it"
+        );
         stirs("fn tick_video(", "Pages show a video's time");
         // The NDI notice shows at once.
         let ndi = body_of(main, "fn sync_ndi(");

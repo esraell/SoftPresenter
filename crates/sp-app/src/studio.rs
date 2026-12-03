@@ -1142,10 +1142,7 @@ fn timers_on_screen(show: &Show, state: &HomeState) -> HashSet<sp_model::Uuid> {
             _ => {}
         }
     }
-    if messages
-        && let Some((id, _)) = state.message_live
-        && let Some(message) = state.messages.iter().find(|message| message.id == id)
-    {
+    if messages && let Some((message, _)) = state.message_live.as_ref() {
         ids.extend(
             state.timers.iter().filter_map(|timer| {
                 message.text.contains(&crate::messages::timer_token(&timer.name)).then_some(timer.id)
@@ -1153,7 +1150,7 @@ fn timers_on_screen(show: &Show, state: &HomeState) -> HashSet<sp_model::Uuid> {
         );
     }
     if props {
-        let objects = state.props_live.iter().filter_map(|(id, _)| state.props.iter().find(|prop| prop.id == *id));
+        let objects = state.props_live.iter().map(|(prop, _)| prop);
         ids.extend(objects.flat_map(|prop| &prop.slide.objects).filter_map(linked_timer));
     }
     if slides
@@ -8011,7 +8008,6 @@ pub mod tests {
         let (first_id, other_id) = (first.id, other.id);
         let mut message = crate::messages::Message::new("Notice".to_owned());
         message.text = crate::messages::timer_token(&other.name);
-        let message_id = message.id;
         let mut stage = Screen::new("Stage".to_owned(), Output::Window);
         stage.kind = Kind::Stage;
         let audience = Screen::new("Audience".to_owned(), Output::Window);
@@ -8020,8 +8016,8 @@ pub mod tests {
             screens: vec![stage, audience],
             screen_status: vec![(String::new(), true); 2],
             timers: vec![first, other],
-            messages: vec![message],
-            message_live: Some((message_id, now)),
+            messages: vec![message.clone()],
+            message_live: Some((message, now)),
             ..HomeState::default()
         };
         assert_eq!(timers_on_screen(&show, &state), HashSet::from([first_id, other_id]));

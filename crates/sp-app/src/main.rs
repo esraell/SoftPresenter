@@ -462,14 +462,14 @@ fn copyright_line(
     if app_made(at.presentation) {
         return None;
     }
-    let song = show.presentations().get(at.presentation)?;
+    let (song, slide) = show.live_presentation()?;
     if song.copyright.is_empty() {
         return None;
     }
-    let sung_last = || last(at.presentation).map(|last| show.step().is_some_and(|step| last == (step, at.slide)));
+    let sung_last = || last(at.presentation).map(|last| show.step().is_some_and(|step| last == (step, slide)));
     let shown = match when {
-        service::CopyrightShow::LastSlide => sung_last().unwrap_or_else(|| when.shows_on(at.slide, song.slide_count())),
-        _ => when.shows_on(at.slide, song.slide_count()),
+        service::CopyrightShow::LastSlide => sung_last().unwrap_or_else(|| when.shows_on(slide, song.slide_count())),
+        _ => when.shows_on(slide, song.slide_count()),
     };
     shown.then(|| song.copyright.line(&song.title, licence))
 }
@@ -495,26 +495,19 @@ fn overlay_update(
     copyright: Option<String>,
     now: Instant,
 ) -> Option<output::Overlay> {
-    let props = &state.props;
-    state.props_live.retain(|(id, since)| {
-        props.iter().find(|prop| prop.id == *id).is_some_and(|prop| {
-            prop.auto_clear.is_none_or(|after| now.saturating_duration_since(*since).as_secs() < u64::from(after))
-        })
+    state.props_live.retain(|(prop, since)| {
+        prop.auto_clear.is_none_or(|after| now.saturating_duration_since(*since).as_secs() < u64::from(after))
     });
-    if let Some((id, since)) = state.message_live
-        && let Some(after) = state.messages.iter().find(|message| message.id == id).and_then(|m| m.dismiss_after)
-        && now.saturating_duration_since(since).as_secs() >= u64::from(after)
+    if let Some((message, since)) = state.message_live.as_ref()
+        && let Some(after) = message.dismiss_after
+        && now.saturating_duration_since(*since).as_secs() >= u64::from(after)
     {
         state.message_live = None;
     }
     // Compare before copying whole slides, since most wakes leave the overlay as it was.
-    let message = state
-        .message_live
-        .and_then(|(id, _)| state.messages.iter().find(|message| message.id == id))
-        .map(|message| (&message.text, message.look));
+    let message = state.message_live.as_ref().map(|(message, _)| (&message.text, message.look));
     let stage_message = state.stage_message_live.then_some(&state.stage_message);
-    let live_props =
-        || state.props_live.iter().filter_map(|(id, _)| props.iter().find(|prop| prop.id == *id).map(|p| &p.slide));
+    let live_props = || state.props_live.iter().map(|(prop, _)| &prop.slide);
     let unchanged = sent.is_some_and(|sent| {
         sent.message.as_ref().map(|(text, look)| (text, *look)) == message
             && sent.stage_message.as_ref() == stage_message
@@ -657,16 +650,28 @@ fn do_state_action(state: &mut home::HomeState, action: &sp_model::ShowAction, n
     use sp_model::{Announced, ShowAction, TimerDo};
     match action {
         ShowAction::Message { id, show } => {
-            if *show && state.messages.iter().any(|m| m.id == *id) {
-                state.message_live = Some((*id, now));
-            } else if !*show && state.message_live.is_some_and(|(live, _)| live == *id) {
+            if *show {
+                if let Some(message) = state.messages.iter().find(|message| message.id == *id)
+                    && state.message_live.as_ref().is_none_or(|(live, _)| live != message)
+                {
+                    state.message_live = Some((message.clone(), now));
+                }
+            } else if state.message_live.as_ref().is_some_and(|(live, _)| live.id == *id) {
                 state.message_live = None;
             }
         }
         ShowAction::Prop { id, show } => {
-            state.props_live.retain(|(live, _)| live != id);
-            if *show && state.props.iter().any(|p| p.id == *id) {
-                state.props_live.push((*id, now));
+            if !*show {
+                state.props_live.retain(|(live, _)| live.id != *id);
+            } else if let Some(prop) = state.props.iter().find(|prop| prop.id == *id) {
+                match state.props_live.iter_mut().find(|(live, _)| live.id == *id) {
+                    Some((live, since)) if *live != *prop => {
+                        *live = prop.clone();
+                        *since = now;
+                    }
+                    Some(_) => {}
+                    None => state.props_live.push((prop.clone(), now)),
+                }
             }
         }
         ShowAction::Timer { id, act } => {
@@ -2962,9 +2967,6 @@ struct App {
     catalog_slots: [usize; 2],
     /// The VoxLive screens the item in its place was last made from, and that item.
     voxlive_item_from: Option<(Vec<voxlive::Screen>, Arc<sp_model::Presentation>)>,
-    /// The slide on screen, the item it was put on screen from and the open item when the
-    /// theme version last followed them (see `follow_version`).
-    version_seen: Option<(sp_engine::SlideRef, Option<usize>, Option<usize>)>,
     /// PDFs and folders of pictures being made into slides, each on a thread of its own.
     decks: deck::Decks,
     /// Whether the decks an earlier run left unfinished have been taken up (once, at the start).
@@ -3124,6 +3126,8 @@ struct App {
     themes: Vec<Theme>,
     /// The themes again, shared, for a song that names its own theme.
     theme_arcs: Vec<Arc<Theme>>,
+    /// Themes being edited, as last shown. The next slide the operator shows takes the edits.
+    themes_on_screen: HashMap<Uuid, Arc<Theme>>,
     songs_theme: usize,
     bible_theme: usize,
     /// Which template of the main theme Bible slides use, by its place among them.
@@ -3583,6 +3587,7 @@ impl App {
         };
         let mut any = false;
         let mut output_changed = false;
+        let mut reselected = false;
         if !commands.is_empty() {
             applog::event("command", &format!("{commands:?}"));
         }
@@ -3607,6 +3612,7 @@ impl App {
                 any = true;
             }
             let changes = self.show.apply(command);
+            reselected |= changes.reselected;
             output_changed |= changes.slides || changes.media || changes.output_enabled || changes.builds;
 
             any |= changes.slides || changes.media || changes.output_enabled || changes.selection || changes.builds;
@@ -3617,9 +3623,21 @@ impl App {
         if self.show.live().is_some() && self.show.live() != live_before {
             self.announcements_off_for_slide();
         }
+        if reselected || self.show.live() != live_before {
+            if !self.themes_on_screen.is_empty() {
+                let was = self.live_theme().clone();
+                self.themes_on_screen.clear();
+                let theme = self.live_theme();
+                output_changed |= !Arc::ptr_eq(&was, theme) && was.as_ref() != theme.as_ref();
+                any = true;
+            }
+            output_changed |= self.follow_version();
+            self.last_sung.set(None);
+        }
         if output_changed {
             self.refresh_output();
         }
+        any |= output_changed;
         // A slide that has just gone on screen does what it says. One reached by another slide's
         // actions counts one step further along a chain, which stops after a few steps.
         let depth = self.action_depth.map_or(0, |depth| depth + 1);
@@ -4343,8 +4361,8 @@ impl App {
     /// those behind its words and those in front of them: its theme's template, or the version's
     /// while a version its theme has is on.
     fn live_layout_objects(&self) -> Option<Slide> {
-        let (at, (_, slide)) = (self.show.live()?, self.show.live_slide()?);
-        let theme = self.theme_of(at.presentation);
+        let (_, slide) = self.show.live_slide()?;
+        let theme = self.live_theme();
         let version = self.running.as_ref().and_then(|running| running.home_state.version_switch.version());
         layout_behind(slide, theme, version)
     }
@@ -5985,30 +6003,23 @@ impl App {
     }
 
     /// Brings the theme version in step with the slide on screen: another item going on screen
-    /// ends it unless it was kept, and an item set to a version brings it. Nothing is worked out
-    /// while no theme has a version, nor while the same slide stays on screen.
-    fn follow_version(&mut self) {
-        let Some(running) = self.running.as_ref() else { return };
-        let state = &running.home_state;
-        let Some(live) = self.show.live().filter(|_| !state.versions.is_empty()) else { return };
-        let seen = (live, state.live_item, state.services.chosen);
-        if self.version_seen == Some(seen) {
-            return;
+    /// ends it unless it was kept, and an item set to a version brings it. Resolve the playlist's
+    /// current setting whenever one of its slides is shown.
+    fn follow_version(&mut self) -> bool {
+        if self.running.as_ref().is_none_or(|running| {
+            running.home_state.versions.is_empty() && running.home_state.version_switch.version().is_none()
+        }) {
+            return false;
         }
-        self.version_seen = Some(seen);
-        let Some(here) = self.showing() else { return };
-        let Some(running) = self.running.as_mut() else { return };
+        let Some(here) = self.showing() else { return false };
+        let Some(running) = self.running.as_mut() else { return false };
         let state = &mut running.home_state;
-        let versions = &state.versions;
-        let asked = here
-            .item
-            .and_then(|at| state.services.front().items.get(at))
-            .and_then(service::Item::show_with)
-            .filter(|asked| versions.iter().any(|version| version.id == asked.version));
-        if state.version_switch.slide_on(here, asked) {
-            let now = state.version_switch.version().and_then(|id| versions.iter().find(|v| v.id == id));
+        if state.version_switch.follow(here, &state.services, &state.versions) {
+            let now = state.version_switch.version().and_then(|id| state.versions.iter().find(|v| v.id == id));
             applog::event("version", now.map_or("the usual look", |version| version.name.as_str()));
+            return true;
         }
+        false
     }
 
     /// Tells the output what is on each layer now, then redraws the operator's preview.
@@ -6016,7 +6027,6 @@ impl App {
         // Whatever changes what the screens show changes what pages are sent: a message or prop
         // that leaves by itself is taken off on a pass nothing else stirred.
         self.remote.stir();
-        self.follow_version();
         self.sync_video();
         // Whether the screens still keep what they showed for the video's first picture.
         self.look_at_first_picture();
@@ -6048,7 +6058,7 @@ impl App {
             ndi.push(sp_render::MIRROR_SOURCE.to_owned());
         }
         let media_fit = self.live_media_fit();
-        let theme = frame_theme(&self.show, &self.theme, |at| self.theme_of(at)).clone();
+        let theme = self.live_theme().clone();
         let about = self.stage_about();
         let end_mark = self.end_mark_now();
         let voxlive = self.voxlive_on_screen();
@@ -6058,10 +6068,7 @@ impl App {
         running.end_mark_sent = end_mark;
         let slide = frame_slide(&self.show);
         // The slide Next would show, in the song's play order, for the stage screens.
-        let next = self.show.live().and(self.show.upcoming()).and_then(|at| {
-            let song = self.show.presentations().get(at.presentation)?;
-            song.slide(at.slide).map(|(_, slide)| Arc::new(slide.clone()))
-        });
+        let next = self.show.upcoming_slide().cloned().map(Arc::new);
         // The screens get the item's full-size picture; until it is read, its small copy.
         let live_item = self.show.live_media().and_then(|index| self.show.media().get(index));
         let media = self.bin_pictures.for_screens(live_item.map(|item| (item.id, item.path.as_path())));
@@ -6127,9 +6134,9 @@ impl App {
 
     /// The song on screen's title and its slide's group, for the stage screens.
     fn stage_about(&self) -> stage::About {
-        match self.show.live_slide() {
-            Some((song, _)) => {
-                let group = self.show.live().and_then(|at| song.slide(at.slide)).map(|(group, _)| group.name.clone());
+        match self.show.live_presentation() {
+            Some((song, slide)) => {
+                let group = song.slide(slide).map(|(group, _)| group.name.clone());
                 stage::About { title: Some(song.title.clone()), group }
             }
             None => stage::About::default(),
@@ -6143,7 +6150,7 @@ impl App {
         let end_mark = self.end_mark_now();
         // The preview shows a screen that shows slides: without announcements a slide took off.
         let announcement = self.announcing.as_ref().filter(|a| a.shown.on_slide_screens).map(|a| a.shown.clone());
-        let theme = frame_theme(&self.show, &self.theme, |at| self.theme_of(at)).clone();
+        let theme = self.live_theme().clone();
         let about = self.stage_about();
         let Some(running) = self.running.as_mut() else {
             return;
@@ -6158,16 +6165,13 @@ impl App {
         let state = &running.home_state;
         // The slide as far as its builds have got, with nothing moving, and its linked text filled in.
         let step = self.show.build_step();
-        let next_slide = self.show.live().and(self.show.upcoming()).and_then(|at| {
-            let song = self.show.presentations().get(at.presentation)?;
-            song.slide(at.slide).map(|(_, slide)| slide.clone())
-        });
+        let next_slide = self.show.upcoming_slide();
         let copyright = running.overlay_sent.as_ref().and_then(|sent| sent.copyright.clone());
         let values = links::Values {
             timers: &state.timers,
             title: about.title.as_deref(),
             group: about.group.as_deref(),
-            next: next_slide.as_ref(),
+            next: next_slide,
             stage_message: state.stage_message_live.then_some(state.stage_message.as_str()),
             copyright: copyright.as_deref(),
         };
@@ -6183,16 +6187,11 @@ impl App {
         let audience_slide = slide_in(state.version_switch.version(), self.show.words_hidden(), end_mark);
         // The operator's preview shows the props and a message over the slide, as the audience
         // sees them.
-        let message = state.message_live.and_then(|(id, _)| {
-            let message = state.messages.iter().find(|message| message.id == id)?;
+        let message = state.message_live.as_ref().map(|(message, _)| {
             let words = messages::fill_in(&message.text, &state.timers, Instant::now(), timers::seconds_into_day());
-            Some(messages::slide(&words, message.look))
+            messages::slide(&words, message.look)
         });
-        let mut live_props: Vec<Slide> = state
-            .props_live
-            .iter()
-            .filter_map(|(id, _)| state.props.iter().find(|prop| prop.id == *id).map(|prop| prop.slide.clone()))
-            .collect();
+        let mut live_props: Vec<Slide> = state.props_live.iter().map(|(prop, _)| prop.slide.clone()).collect();
         // The copyright line as last worked out (a change to it redraws the preview again),
         // gone with the words while they are hidden, as on the audience screens.
         let copyright = running.overlay_sent.as_ref().and_then(|sent| sent.copyright.as_deref());
@@ -6213,10 +6212,6 @@ impl App {
         if state.preview_stage {
             // The stage screens' picture: the time, this slide, the next, a timer, the stage message.
             let slide = slide_in(None, false, None);
-            let next = self.show.live().and(self.show.upcoming()).and_then(|at| {
-                let song = self.show.presentations().get(at.presentation)?;
-                song.slide(at.slide).map(|(_, slide)| slide.clone())
-            });
             let overlay = running.overlay_sent.clone().unwrap_or_default();
             // The layout of the stage screen looked at, or of the first, as the people on stage
             // see it, each picture of an audience screen in it naming the screen it shows.
@@ -6226,7 +6221,7 @@ impl App {
                 .or_else(|| stage_screens().next())
                 .and_then(|s| s.stage_layout);
             let template = stage::with_sources(&stage::layout_for(&state.stage_layouts, wanted), &state.screens);
-            let picture = stage::slide(slide.as_deref(), next.as_ref(), &overlay, &about, &template);
+            let picture = stage::slide(slide.as_deref(), next_slide, &overlay, &about, &template);
             let layers = Layers {
                 media_fit: sp_model::ImageFit::Fill,
                 media: None,
@@ -7230,7 +7225,7 @@ impl App {
         }
         let changed = sp_model::Presentation { theme: id, ..(*song).clone() };
         self.remember_for_undo(index);
-        self.show.replace_presentation(index, Arc::new(changed));
+        self.show.edit_presentation(index, Arc::new(changed), false);
         if !self.unsaved.contains(&index) {
             self.unsaved.push(index);
         }
@@ -7239,9 +7234,6 @@ impl App {
             running.thumbs.clear_except(&mut running.egui_renderer, |_| false);
             running.canvas_for = None;
             running.home_window.request_redraw();
-        }
-        if self.show.live().is_some_and(|live| live.presentation == index) {
-            self.refresh_output();
         }
     }
 
@@ -7271,7 +7263,7 @@ impl App {
             return;
         }
         self.history.remember(index, song.clone());
-        let changes = self.show.replace_presentation(index, Arc::new(rebuilt));
+        let changes = self.show.edit_presentation(index, Arc::new(rebuilt), false);
         if !self.unsaved.contains(&index) {
             self.unsaved.push(index);
         }
@@ -7465,18 +7457,17 @@ impl App {
         } else {
             self.history.forget_before(at.presentation, self.edit_mark);
         }
-        let changes = self.show.replace_presentation(at.presentation, Arc::new(edited));
+        let live_edit = self.running.as_ref().is_some_and(|running| running.home_state.live_edit);
+        let changes = self.show.edit_presentation(at.presentation, Arc::new(edited), live_edit);
         if !self.unsaved.contains(&at.presentation) {
             self.unsaved.push(at.presentation);
         }
         self.unsaved_since = Some(Instant::now());
-        let mut live_edit = false;
         if let Some(running) = self.running.as_mut() {
             running.thumbs.forget(slide_id, &mut running.egui_renderer);
-            live_edit = running.home_state.live_edit;
             running.home_window.request_redraw();
         }
-        if changes.slides && live_edit {
+        if changes.slides {
             self.refresh_output();
         }
         // The song is written once the changes pause for a second (not on every letter typed
@@ -10257,13 +10248,13 @@ impl App {
             return None;
         }
         let at = self.show.live()?;
-        let song = self.show.presentations().get(at.presentation)?;
+        let (song, slide) = self.show.live_presentation()?;
         let (app_made, hidden) = (self.app_made(at.presentation), self.show.words_hidden());
         if app_made || hidden || song.loops {
             return None;
         }
         let last = self.last_sung(at.presentation);
-        let due = end_mark::due(true, app_made, hidden, song, last, at.slide, self.show.step());
+        let due = end_mark::due(true, app_made, hidden, song, last, slide, self.show.step());
         let copyright = || self.copyright_line_now(state);
         due.then(|| end_mark::floor(copyright().is_some()))
     }
@@ -10283,7 +10274,7 @@ impl App {
         {
             return last;
         }
-        let last = self.show.presentations().get(presentation).and_then(|song| end_mark::last_sung(song));
+        let last = self.show.live_presentation().and_then(|(song, _)| end_mark::last_sung(song));
         self.last_sung.set(Some((songs, presentation, last)));
         last
     }
@@ -10294,8 +10285,30 @@ impl App {
         if self.bible_slots.contains(&presentation) {
             return &self.theme_for_bible;
         }
-        let own = self.show.presentations().get(presentation).and_then(|song| song.theme);
+        self.theme_for_song(self.show.presentations().get(presentation).and_then(|song| song.theme))
+    }
+
+    fn live_theme(&self) -> &Arc<Theme> {
+        let theme = frame_theme(&self.show, &self.theme, |at| {
+            if self.bible_slots.contains(&at) {
+                &self.theme_for_bible
+            } else {
+                self.theme_for_song(self.show.live_slide().and_then(|(song, _)| song.theme))
+            }
+        });
+        self.themes_on_screen.get(&theme.id).unwrap_or(theme)
+    }
+
+    fn theme_for_song(&self, own: Option<Uuid>) -> &Arc<Theme> {
         own.and_then(|id| self.theme_arcs.iter().find(|theme| theme.id == id)).unwrap_or(&self.theme)
+    }
+
+    fn hold_theme_for_output(&mut self, index: usize) {
+        if self.show.live().is_some()
+            && let Some(theme) = self.theme_arcs.get(index)
+        {
+            self.themes_on_screen.entry(theme.id).or_insert_with(|| theme.clone());
+        }
     }
 
     /// Each theme's templates as boxes, for the pictures in the theme picker.
@@ -10352,7 +10365,7 @@ impl App {
             let versions = sp_model::all_versions(&self.themes);
             if versions != state.versions {
                 let have = |id: Uuid| versions.iter().any(|version| version.id == id);
-                if state.version_switch.forget_unless(have) {
+                if self.themes_on_screen.is_empty() && state.version_switch.forget_unless(have) {
                     applog::event("version", "the usual look: the version on is in no theme now");
                 }
                 versions::forget_in_playlists(&mut state.services, have);
@@ -10396,6 +10409,9 @@ impl App {
             Some(ThemeRequest::EndLook(id, look)) => {
                 let edit = running.home_state.theme_edit.as_mut();
                 if let Some(index) = end_look::give(&mut self.themes, edit, id, look) {
+                    if editing {
+                        self.hold_theme_for_output(index);
+                    }
                     if !self.themes_unsaved.contains(&index) {
                         self.themes_unsaved.push(index);
                     }
@@ -10404,9 +10420,8 @@ impl App {
                     // on the window's thread, with every song that waits to be saved.
                     self.unsaved_since = Some(Instant::now());
                     self.themes_changed();
-                    // A last slide on screen takes the look at once (not while the Theme Editor
-                    // is open: what is changed there reaches the screens with the next slide,
-                    // or when the editor is left).
+                    // Settings changes the live mark at once. Changes in the Theme Editor
+                    // take effect with the next slide shown.
                     if !editing {
                         self.refresh_output();
                     }
@@ -10522,6 +10537,7 @@ impl App {
         let (changed, index) = (std::mem::take(&mut edit.changed), edit.index);
         if changed {
             let theme = edit.theme.clone();
+            self.hold_theme_for_output(index);
             // In the main theme, another template for Bible slides (one marked, or the one
             // marked removed) points the translations at its boxes, as when one is chosen.
             let bible_id = |theme: &Theme| theme.templates.get(theme.bible_template_index()).map(|t| t.id);
@@ -10544,16 +10560,10 @@ impl App {
             // and on quitting.
         }
         if leave {
-            let left = self.running.as_mut().and_then(|running| running.home_state.leave_theme_editor());
-            // The theme is written either way. Left by its own way out or for another view, it
-            // is finished with, and the audience sees it. With its draft put away to show
-            // something else (Go to the Slide on Screen, a passage from `sp`), the slide that
-            // is up is not drawn again with it, which would play its transition again in front
-            // of the room: the theme reaches the screens with the next slide.
-            self.save_unsaved();
-            if left == Some(home::EditorLeft::Asked) {
-                self.refresh_output();
+            if let Some(running) = self.running.as_mut() {
+                running.home_state.leave_theme_editor();
             }
+            self.save_unsaved();
         }
     }
 
@@ -11124,16 +11134,20 @@ impl App {
             .filter(|screen| screen.kind == screens::Kind::Audience)
             .filter_map(|screen| {
                 let theme = self.theme_arcs.iter().find(|theme| Some(theme.id) == screen.theme)?;
-                Some((screen.id, theme.clone()))
+                let shown = self.themes_on_screen.get(&theme.id).unwrap_or(theme);
+                Some((screen.id, shown.clone()))
             })
             .collect();
         let same = themes.len() == themes_sent.len()
-            && themes.iter().zip(themes_sent.iter()).all(|(a, b)| a.0 == b.0 && Arc::ptr_eq(&a.1, &b.1));
+            && themes
+                .iter()
+                .zip(themes_sent.iter())
+                .all(|(a, b)| a.0 == b.0 && (Arc::ptr_eq(&a.1, &b.1) || a.1.as_ref() == b.1.as_ref()));
         if !same {
             output.send(OutputMsg::Themes(themes.clone()));
             output.send(OutputMsg::Redraw);
-            *themes_sent = themes;
         }
+        *themes_sent = themes;
 
         // Looks: the audience screens that show the show their own way, and "What the room
         // sees" (the Program preview, under no screen's id: `Uuid::nil()`) when it leaves
@@ -12152,10 +12166,10 @@ impl App {
                 };
                 if let Some(first) = state.messages.first() {
                     state.message_selected = Some(first.id);
-                    state.message_live = Some((first.id, Instant::now()));
+                    state.message_live = Some((first.clone(), Instant::now()));
                 }
                 if let Some(first) = state.props.first() {
-                    state.props_live.push((first.id, Instant::now()));
+                    state.props_live.push((first.clone(), Instant::now()));
                 }
                 if let Some(first) = state.timers.first_mut() {
                     state.timer_open = Some(first.id);
@@ -12921,7 +12935,7 @@ impl App {
         // While a timer runs, or a message counts down to leaving, the window shows it each second.
         let ticking = state.timers.iter().any(Timer::running)
             || state.message_live.is_some()
-            || state.props_live.iter().any(|(id, _)| state.props.iter().any(|p| p.id == *id && p.auto_clear.is_some()));
+            || state.props_live.iter().any(|(prop, _)| prop.auto_clear.is_some());
         if ticking {
             let soon = Instant::now() + Duration::from_millis(500);
             running.next_repaint = Some(running.next_repaint.map_or(soon, |at| at.min(soon)));
@@ -15606,7 +15620,6 @@ fn main() -> ExitCode {
         voxlive_slot,
         catalog_slots,
         voxlive_item_from: None,
-        version_seen: None,
         decks: deck::Decks::default(),
         decks_resumed: false,
         decks_to: HashMap::new(),
@@ -15678,6 +15691,7 @@ fn main() -> ExitCode {
         theme: Arc::new(themes[songs_theme].clone()),
         theme_for_bible: Arc::new(themes[bible_theme].clone()),
         theme_arcs: themes.iter().cloned().map(Arc::new).collect(),
+        themes_on_screen: HashMap::new(),
         themes,
         songs_theme,
         bible_theme,
@@ -16153,7 +16167,7 @@ mod tests {
         let old = props::Prop::new("Old".to_owned());
         let now = Instant::now();
         state.props = vec![logo.clone(), old.clone()];
-        state.props_live = vec![(old.id, now)];
+        state.props_live = vec![(old, now)];
         let song = sp_model::parse_song_text("Song", "One\n\nTwo\n");
         let show = Show::new(vec![Arc::new(song)]);
         // Clear All, then Show Prop: the old prop goes, the logo stays.
@@ -16167,7 +16181,7 @@ mod tests {
                 None => do_state_action(&mut state, &action, now),
             }
         }
-        assert_eq!(state.props_live.iter().map(|(id, _)| *id).collect::<Vec<_>>(), [logo.id]);
+        assert_eq!(state.props_live.iter().map(|(prop, _)| prop.id).collect::<Vec<_>>(), [logo.id]);
     }
 
     #[test]

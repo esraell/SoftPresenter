@@ -276,7 +276,7 @@ impl Removed {
                     true
                 } else {
                     let gone = take_again(&mut state.messages, |have| have.id == message.id).is_some();
-                    if state.message_live.is_some_and(|(live, _)| live == message.id) {
+                    if state.message_live.as_ref().is_some_and(|(live, _)| live.id == message.id) {
                         state.message_live = None;
                     }
                     gone
@@ -485,7 +485,7 @@ impl HomeState {
     pub fn delete_message(&mut self, at: usize) -> Option<crate::messages::Message> {
         (at < self.messages.len()).then(|| {
             let message = self.messages.remove(at);
-            if self.message_live.is_some_and(|(live, _)| live == message.id) {
+            if self.message_live.as_ref().is_some_and(|(live, _)| live.id == message.id) {
                 self.message_live = None;
             }
             self.messages_changed = true;
@@ -517,7 +517,7 @@ impl HomeState {
         let open = self.editing.as_ref().filter(|_| editing_props).map(|draft| draft.at.slide);
         let open_id = open.and_then(|open| self.props.get(open)).map(|prop| prop.id);
         let prop = self.props.remove(at);
-        self.props_live.retain(|(live, _)| *live != prop.id);
+        self.props_live.retain(|(live, _)| live.id != prop.id);
         self.props_changed = true;
         if editing_props {
             if self.props.is_empty() {
@@ -684,8 +684,8 @@ mod tests {
     fn a_message_or_prop_deleted_comes_off_the_screens_and_stays_off_when_put_back() {
         let mut state = three_of_each();
         let now = std::time::Instant::now();
-        state.message_live = Some((state.messages[0].id, now));
-        state.props_live = vec![(state.props[0].id, now)];
+        state.message_live = Some((state.messages[0].clone(), now));
+        state.props_live = vec![(state.props[0].clone(), now)];
         state.delete_message(0);
         state.delete_prop(0);
         assert!(state.message_live.is_none() && state.props_live.is_empty());

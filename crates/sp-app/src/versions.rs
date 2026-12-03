@@ -59,6 +59,7 @@ pub struct On {
 pub struct Switch {
     pub on: Option<On>,
     last: Option<Showing>,
+    last_asked: Option<ShowWith>,
 }
 
 impl Switch {
@@ -94,14 +95,43 @@ impl Switch {
         }
     }
 
+    /// Resolves the current playlist setting for a slide being shown. Returns true when
+    /// the screens have a different version to draw.
+    pub fn follow(
+        &mut self,
+        here: Showing,
+        services: &crate::service::Services,
+        versions: &[sp_model::Version],
+    ) -> bool {
+        let before = self.version();
+        let have = |id| versions.iter().any(|version| version.id == id);
+        self.forget_unless(have);
+        let asked = here
+            .item
+            .and_then(|at| services.front().items.get(at))
+            .and_then(crate::service::Item::show_with)
+            .filter(|asked| have(asked.version));
+        self.slide_on(here, asked);
+        self.version() != before
+    }
+
     /// A slide is on screen from `here`, whose playlist item asks to be shown in `asked`.
     /// Another item than the one the version is on for ends it, unless it is kept; a version
     /// waiting for the next item takes this one; an item set to a version brings it when it goes
-    /// up. Returns true when the version changed.
+    /// up or when it is shown again after its setting changed. Returns true when the switch changed.
     pub fn slide_on(&mut self, here: Showing, asked: Option<ShowWith>) -> bool {
         let before = self.on;
         let new_item = self.last.is_none_or(|last| !last.same(here));
         self.last = Some(here);
+        let previous_ask = std::mem::replace(&mut self.last_asked, asked);
+        if !new_item && previous_ask != asked {
+            if let Some(asked) = asked {
+                self.on = Some(On { version: asked.version, from: Some(here), keep: asked.keep });
+            } else if self.version() == previous_ask.map(|asked| asked.version) {
+                self.on = None;
+            }
+            return self.on != before;
+        }
         // Whether the version on is this item's: switched on with it, or waiting for it.
         let mut on_for_it = false;
         if let Some(on) = self.on.as_mut() {
@@ -378,6 +408,7 @@ impl crate::App {
     /// given), and everything drawn with them drawn again.
     fn versions_saved(&mut self, changed: &[usize], show: Option<(Option<Uuid>, usize)>) {
         for at in changed {
+            self.hold_theme_for_output(*at);
             if !self.themes_unsaved.contains(at) {
                 self.themes_unsaved.push(*at);
             }
@@ -395,7 +426,9 @@ impl crate::App {
             running.home_state.renaming_template = None;
             running.canvas_for = None;
         }
-        self.refresh_output();
+        if self.show.live().is_none() {
+            self.refresh_output();
+        }
         self.save_unsaved();
     }
 

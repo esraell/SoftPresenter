@@ -1907,21 +1907,21 @@ impl crate::App {
     pub(crate) fn status_reply(&self, token: bool) -> Reply {
         let live = self.show.live();
         let song = live.and_then(|at| self.show.presentations().get(at.presentation));
-        let words = live.and_then(|at| song?.slide(at.slide)).map(|(_, slide)| {
+        let words = self.show.live_slide().map(|(_, slide)| {
             slide.texts().into_iter().map(|(_, text)| text.replace('\n', " / ")).collect::<Vec<_>>().join(" / ")
         });
         let next = live.and(self.show.upcoming()).map(|at| at.slide + 1);
         let media = self.show.live_media().and_then(|at| self.show.media().get(at)).map(|item| item.name.clone());
         let state = self.running.as_ref().map(|r| &r.home_state);
         let message = state.and_then(|s| {
-            let (id, _) = s.message_live?;
-            s.messages.iter().find(|m| m.id == id).map(|m| m.name.clone())
+            let (live, _) = s.message_live.as_ref()?;
+            s.messages.iter().find(|m| m.id == live.id).map(|m| m.name.clone())
         });
         let props: Vec<String> = state
             .map(|s| {
                 s.props_live
                     .iter()
-                    .filter_map(|(id, _)| s.props.iter().find(|p| p.id == *id))
+                    .filter_map(|(live, _)| s.props.iter().find(|p| p.id == live.id))
                     .map(|p| p.name.clone())
                     .collect()
             })
@@ -2211,7 +2211,7 @@ impl crate::App {
     /// showing.
     pub(crate) fn ctl_messages(&self) -> Reply {
         let Some(state) = self.running.as_ref().map(|r| &r.home_state) else { return Reply::done("(none)") };
-        let live = state.message_live.map(|(id, _)| id);
+        let live = state.message_live.as_ref().map(|(message, _)| message.id);
         let lines: Vec<String> = state
             .messages
             .iter()
@@ -2235,7 +2235,7 @@ impl crate::App {
     /// `props`: each, and whether it is on screen.
     pub(crate) fn ctl_props(&self) -> Reply {
         let Some(state) = self.running.as_ref().map(|r| &r.home_state) else { return Reply::done("(none)") };
-        let on = |id: sp_model::Uuid| state.props_live.iter().any(|(have, _)| *have == id);
+        let on = |id: sp_model::Uuid| state.props_live.iter().any(|(have, _)| have.id == id);
         let lines: Vec<String> =
             state.props.iter().map(|p| format!("{}{}", p.name, if on(p.id) { " (on screen)" } else { "" })).collect();
         let data: Vec<serde_json::Value> = state
