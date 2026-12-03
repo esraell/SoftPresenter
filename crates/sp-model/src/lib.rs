@@ -57,8 +57,8 @@ pub use song_text::{
     same_part, to_song_text,
 };
 pub use spans::{
-    Drawn, MOST_SPANS, SpanMix, SpanStyle, TextSpan, byte_ranges, clear_in_spans, edit_text, look_of_range, restyle,
-    restyle_range, smallest_edit, style_at,
+    Drawn, DrawnMap, MOST_SPANS, SpanMix, SpanStyle, TextSpan, byte_ranges, clear_in_spans, edit_text, look_of_range,
+    restyle, restyle_range, smallest_edit, style_at,
 };
 pub use theme::{
     Align, BIBLE_TEMPLATE, BIBLE_THEME_ID, BUILTIN_TEMPLATES, BUILTIN_THEME, BoxStyle, Caps, DEFAULT_FONT_FAMILY,

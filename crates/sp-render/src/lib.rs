@@ -3,6 +3,7 @@
 //! windows.
 
 mod close_mark;
+mod edit;
 mod fade_blend;
 mod fonts;
 mod gpu;
@@ -13,6 +14,7 @@ mod see_through;
 mod yuv;
 
 pub use close_mark::{CloseMark, MarkLook, Square};
+pub use edit::{CaretLine, TextLine, TextPlace, text_place};
 pub use fade_blend::{FadeBlend, Weights, blend_weights};
 pub use fonts::{Fonts, bundled_regular, copy_large_fonts_into_caches};
 pub use gpu::{

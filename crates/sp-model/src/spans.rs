@@ -346,6 +346,31 @@ impl BoxStyle {
     }
 }
 
+/// The words of a box as they are drawn, and where each character drawn came from in the words
+/// as they are kept: for a caret, which is counted in the kept words and shown among the drawn
+/// ones.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DrawnMap {
+    pub text: String,
+    /// For each character of `text`, the place in the kept words of the character it was made
+    /// from; `None` for one put in (a bullet, a number, the spaces between joined lines).
+    pub origins: Vec<Option<u32>>,
+}
+
+impl BoxStyle {
+    /// The text as [`BoxStyle::drawn`] makes it, with each drawn character's place in `text`.
+    pub fn drawn_map(&self, text: &str, joined: bool) -> DrawnMap {
+        let mut chars = crate::text_map::tag(text);
+        chars = crate::text_map::line_transform(self.line_transform, chars);
+        chars = crate::text_map::list(self.list, chars);
+        chars = crate::text_map::caps(self.caps, chars);
+        if joined {
+            chars = crate::text_map::join_tagged(chars);
+        }
+        DrawnMap { text: chars.iter().map(|(c, _)| *c).collect(), origins: chars.into_iter().map(|(_, o)| o).collect() }
+    }
+}
+
 impl SpanStyle {
     /// What a span must set to make `look` out of `base`: only the settings that differ.
     pub fn between(base: &BoxStyle, look: &BoxStyle) -> SpanStyle {

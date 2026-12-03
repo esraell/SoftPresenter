@@ -2093,18 +2093,42 @@ fn measure_text_box(
     text_box(None, fonts, Affine::IDENTITY, words, style, rect, time, paragraphs)
 }
 
-/// [`draw_text_box`], or with no scene only its fitting and placing ([`measure_text_box`]).
-#[allow(clippy::too_many_arguments)]
-fn text_box(
-    scene: Option<&mut Scene>,
+/// A box's words fitted to their box and placed in it: what [`text_box`] draws, and what a caret
+/// typed among them is placed by ([`crate::edit`]), so the two can never differ.
+pub(crate) struct Placed {
+    /// The words as they are drawn (lines changed, list marks put in, caps).
+    pub text: String,
+    pub layout: Layout<Ink>,
+    pub overflow: bool,
+    /// The size the words came to.
+    pub size: f32,
+    /// The box inside its margins.
+    pub rect: SlideRect,
+    /// Where the layout's own corner lies on the slide.
+    pub left: f64,
+    pub top: f64,
+    /// The paragraph spacing at that size: each line lies lower by one for each line break
+    /// above it.
+    pub spacing: f64,
+    /// The height of the words, their paragraph spacing with them.
+    pub block_height: f32,
+}
+
+impl Placed {
+    /// How much lower than the layout says a line starting at `line_start` lies.
+    pub fn gap_before(&self, line_start: usize) -> f64 {
+        self.spacing * paragraph_of(&self.text, line_start) as f64
+    }
+}
+
+/// Fits a box's words to `rect` and places them in it, `time` seconds after they were put on.
+pub(crate) fn place_text(
     fonts: &mut Fonts,
-    to_target: Affine,
     words: (&str, &[TextSpan]),
     style: &BoxStyle,
     rect: SlideRect,
     time: f32,
-    paragraphs: Option<usize>,
-) -> (bool, Option<Laid>) {
+) -> Placed {
     // Text moving sideways runs on one long line.
     let drawn = style.drawn(words.0, words.1, style.scroll.sideways());
     let (text, spans) = (&*drawn.text, &*drawn.spans);
@@ -2126,9 +2150,6 @@ fn text_box(
     // Paragraph spacing moves each line down by a gap for each line break above it.
     let spacing = f64::from(spacing_at(style, size));
     let block_height = layout.height() + gaps_total(text, style, size);
-    let gap_before = |line_start: usize| spacing * paragraph_of(text, line_start) as f64;
-    // A build delivered bullet by bullet shows only the paragraphs it has reached.
-    let shows = |line_start: usize| paragraphs.is_none_or(|shown| paragraph_of(text, line_start) < shown);
     // Place the text block in its box (in the middle it may spill both ways when it overflows).
     let spare = f64::from(rect.h) - f64::from(block_height);
     let mut left = f64::from(rect.x);
@@ -2145,6 +2166,63 @@ fn text_box(
     }
     // The baseline raises (or lowers) the whole block, in proportion to the size it is drawn at.
     top -= f64::from(style.baseline * size / style.size.max(1.0));
+    Placed { text: drawn.text.into_owned(), layout, overflow, size, rect, left, top, spacing, block_height }
+}
+
+/// The words of one text object of a slide, fitted and placed as [`draw_objects`] draws them:
+/// in the slide's template, without the words the template has no box for, in the box fitted to
+/// its text when it is set so, and in the shorter box that makes room for the end of a song's
+/// mark. With them, the look they are drawn in, the box, and the object as it is shown. `None`
+/// for an object that isn't there, isn't text, or has no look in the template.
+pub(crate) fn place_object_words(
+    fonts: &mut Fonts,
+    slide: &Slide,
+    theme: &Theme,
+    id: sp_model::Uuid,
+    time: f32,
+) -> Option<(Placed, BoxStyle, SlideRect, Object)> {
+    let template = theme.template_for(slide)?;
+    let shown = template.shown(slide);
+    let slide: &Slide = &shown;
+    let (at, object) = slide.objects.iter().enumerate().find(|(_, object)| object.id == id)?;
+    let ObjectKind::Text { text, style, spans } = &object.kind else { return None };
+    let look = template.text_style(object.role.as_ref(), style)?;
+    let rect = object.frame.unwrap_or_else(|| template.place_for(object.role.as_ref()));
+    let rect = if look.scaling == Scaling::ContainerUpOrDown {
+        fitted_container(fonts, text, spans, &look, rect)
+    } else {
+        rect
+    };
+    let plan = match slide.end_mark {
+        Some(floor) if !slide.words_hidden => Some(end_mark_plan(fonts, slide, template, &theme.end_look, floor, time)),
+        _ => None,
+    };
+    let words_rect = match plan.as_ref().and_then(|plan| plan.cut_for(at)) {
+        Some(cut) => SlideRect { h: (rect.h - cut).max(1.0), ..rect },
+        None => rect,
+    };
+    let placed = place_text(fonts, (text, spans), &look, words_rect, time);
+    Some((placed, look, rect, object.clone()))
+}
+
+/// [`draw_text_box`], or with no scene only its fitting and placing ([`measure_text_box`]).
+#[allow(clippy::too_many_arguments)]
+fn text_box(
+    scene: Option<&mut Scene>,
+    fonts: &mut Fonts,
+    to_target: Affine,
+    words: (&str, &[TextSpan]),
+    style: &BoxStyle,
+    rect: SlideRect,
+    time: f32,
+    paragraphs: Option<usize>,
+) -> (bool, Option<Laid>) {
+    let Placed { text, layout, overflow, size, rect, left, top, spacing, block_height } =
+        place_text(fonts, words, style, rect, time);
+    let (text, layout, scroll) = (text.as_str(), &layout, style.scroll);
+    let gap_before = |line_start: usize| spacing * paragraph_of(text, line_start) as f64;
+    // A build delivered bullet by bullet shows only the paragraphs it has reached.
+    let shows = |line_start: usize| paragraphs.is_none_or(|shown| paragraph_of(text, line_start) < shown);
     // Where the words lie: from the first line shown to the last, each with the gaps above it.
     let mut laid: Option<Laid> = None;
     if scroll == sp_model::Scroll::None && !text.trim().is_empty() {
@@ -2842,6 +2920,60 @@ mod tests {
         assert!(grown.h > 300.0, "{grown:?}");
         assert!((grown.y + grown.h / 2.0 - 450.0).abs() < 0.5, "about its middle");
         assert_eq!((grown.x, grown.w), (place.x, place.w));
+    }
+
+    /// Words typed on the slide get their caret from [`crate::edit::text_place`]: it must say the
+    /// words lie where a drawing of the slide laid them, at the size it fitted them to.
+    #[test]
+    fn words_typed_on_the_slide_lie_where_the_slide_draws_them() {
+        let paragraph = "and every valley sings ".repeat(14);
+        let spaced = {
+            let mut theme = tall(Scaling::TextDown);
+            for look in theme.templates.iter_mut().flat_map(|template| &mut template.boxes) {
+                look.paragraph_spacing = 30.0;
+                look.caps = sp_model::Caps::AllCaps;
+                look.list = sp_model::ListStyle::Bullets;
+            }
+            theme
+        };
+        let marked = |words: &str| Slide { end_mark: Some(FLOOR), ..slide(words, None) };
+        let cases: Vec<(&str, Slide, Theme)> = vec![
+            ("one line", slide("Light rises over the hills", None), Theme::builtin()),
+            (
+                "two languages",
+                slide("Light rises\nover the hills", Some("Other words\nfor the same")),
+                Theme::builtin(),
+            ),
+            ("a paragraph that wraps", slide(paragraph.trim(), None), tall(Scaling::None)),
+            ("a paragraph made smaller", slide(&paragraph.repeat(3), None), tall(Scaling::TextDown)),
+            ("words made bigger", slide("Light", None), tall(Scaling::TextUp)),
+            ("a full last slide with its mark", marked(&lines(10)), tall(Scaling::TextDown)),
+            ("a last slide with room for its mark", marked(&lines(3)), tall(Scaling::TextDown)),
+            ("a box fitted to its text", slide("One\nTwo\nThree", None), tall(Scaling::ContainerUpOrDown)),
+            ("spaced, in capitals, with bullets", slide("One\nTwo and more\nThree", None), spaced),
+        ];
+        for (said, song, theme) in cases {
+            let drawn = draw_objects(&mut Scene::new(), &mut Fonts::new(), Affine::IDENTITY, &song, &theme, 0.0);
+            assert!(!drawn.words.is_empty(), "{said}: words were drawn");
+            for (at, laid, _) in &drawn.words {
+                let shown = theme.shown(&song);
+                let id = shown.objects[*at].id;
+                let place = crate::edit::text_place(&mut Fonts::new(), &song, &theme, id)
+                    .unwrap_or_else(|| panic!("{said}: the words are placed"));
+                let rows = place.lines();
+                let left = rows.iter().map(|row| row.left).fold(f32::INFINITY, f32::min);
+                let right = rows.iter().map(|row| row.right).fold(f32::NEG_INFINITY, f32::max);
+                assert!((place.size() - laid.size).abs() < 0.001, "{said}: sized {} for {laid:?}", place.size());
+                for (edge, typed, drawn) in [
+                    ("top", rows[0].top, laid.top),
+                    ("bottom", rows[rows.len() - 1].bottom, laid.bottom),
+                    ("left", left, laid.left),
+                    ("right", right, laid.right),
+                ] {
+                    assert!((typed - drawn).abs() < 0.01, "{said}: the {edge} is {typed}, drawn at {drawn}");
+                }
+            }
+        }
     }
 
     /// A song's last slide as an audience screen draws it with the end of a song marked, the
