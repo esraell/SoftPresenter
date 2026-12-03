@@ -3075,6 +3075,9 @@ mod tests {
         sp_engine::Show::new(vec![Arc::new(parse_song_text("One", "Words\n"))])
     }
 
+    /// What a drawing left on screen: each text with its place, and each filled block with its colour.
+    type Drawn = (Vec<(String, Rect)>, Vec<(Rect, egui::Color32)>);
+
     /// Runs one frame of the tabs in a column as wide as the window's, with these events.
     /// Returns each piece of text it drew, with where, in the order drawn (menus last), and each
     /// filled block, with its colour.
@@ -3084,7 +3087,7 @@ mod tests {
         state: &mut HomeState,
         events: Vec<Event>,
         time: f64,
-    ) -> (Vec<(String, Rect)>, Vec<(Rect, egui::Color32)>) {
+    ) -> Drawn {
         fn walk(shape: &egui::Shape, texts: &mut Vec<(String, Rect)>, blocks: &mut Vec<(Rect, egui::Color32)>) {
             match shape {
                 egui::Shape::Text(text) => texts.push((text.galley.text().to_owned(), text.visual_bounding_rect())),
