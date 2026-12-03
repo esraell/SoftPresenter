@@ -21,8 +21,8 @@ use crate::quick_help::Hint;
 use crate::screens::Kind;
 use crate::studio::{
     CARD, CARD_RUNNING, CARD_RUNNING_HOVER, CARD_SHOWN, Flat, HOVER, PANEL, RADIUS_CARD, READY, TALLY, TEXT, TEXT_DIM,
-    TEXT_FAINT, Tabs, Thumb, fixed, fixed_semibold, flat_button, flat_button_width, icon_key, own_picture, paint_spaced,
-    quiet_icon, semibold, signature, spaced, tab_switch, tab_switch_height,
+    TEXT_FAINT, Tabs, Thumb, fixed, fixed_semibold, flat_button, flat_button_width, icon_key, own_picture,
+    paint_spaced, quiet_icon, semibold, signature, spaced, tab_switch, tab_switch_height,
 };
 use crate::timers::{self, Timer};
 
@@ -162,11 +162,8 @@ fn empty_note(ui: &mut egui::Ui, words: &str) {
 /// change it through the `fill` it is given: a card whose face takes a click is drawn lighter
 /// while the pointer rests on it (see the timer's card).
 fn card<R>(ui: &mut egui::Ui, fill: Color32, contents: impl FnOnce(&mut egui::Ui, &mut Color32) -> R) -> R {
-    let mut prepared = egui::Frame::new()
-        .fill(fill)
-        .corner_radius(RADIUS_CARD as u8)
-        .inner_margin(CARD_MARGIN)
-        .begin(ui);
+    let mut prepared =
+        egui::Frame::new().fill(fill).corner_radius(RADIUS_CARD as u8).inner_margin(CARD_MARGIN).begin(ui);
     let mut fill = fill;
     let inside = &mut prepared.content_ui;
     inside.set_width(inside.available_width());
@@ -397,16 +394,13 @@ fn timers_tab(ui: &mut egui::Ui, state: &mut HomeState) {
             if back.clicked() && !back.double_clicked() && !back.triple_clicked() {
                 asked = Some((index, TimerAsk::Edit));
             }
-            back.hint(t(
-                "quickhelp.tools.timer.card",
-                "Open this timer's settings under the card, or fold them away.",
-            ))
-            .status(timer.describe())
-            .context_menu(|ui| {
-                if let Some(ask) = timer_menu(ui, open) {
-                    asked = Some((index, ask));
-                }
-            });
+            back.hint(t("quickhelp.tools.timer.card", "Open this timer's settings under the card, or fold them away."))
+                .status(timer.describe())
+                .context_menu(|ui| {
+                    if let Some(ask) = timer_menu(ui, open) {
+                        asked = Some((index, ask));
+                    }
+                });
             if open {
                 let (changed, renamed) = timer_settings(ui, &mut state.timers[index]);
                 state.timers_changed |= changed;
@@ -3406,9 +3400,8 @@ mod tests {
         frame(&ctx, &show, &mut state, vec![], 0.0);
         let card = |id| egui::Id::unique(("timer card", id));
         // A click on the card itself, on its name at its left.
-        let on_card = |ctx: &egui::Context, state: &mut HomeState, id| {
-            click(ctx, &show, state, card(id), vec2(-100.0, 0.0))
-        };
+        let on_card =
+            |ctx: &egui::Context, state: &mut HomeState, id| click(ctx, &show, state, card(id), vec2(-100.0, 0.0));
         // A key does only its own thing: Start starts the timer, Reset puts it back, and no
         // settings open.
         click(&ctx, &show, &mut state, egui::Id::unique(("timer start", sermon)), vec2(0.0, 0.0));
