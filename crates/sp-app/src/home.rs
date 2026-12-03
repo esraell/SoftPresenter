@@ -16191,9 +16191,27 @@ mod tests {
                 kept_chapter: "Genesis 1".into(),
                 matched: Vec::new(),
             });
-            click_id(&ctx, &mut show, &mut state, egui::Id::unique(("bible found chapter", 0usize)), 2.0);
-            let first = assert_centred(&show, &mut state, 1, 2.2);
-            assert_eq!(assert_centred(&show, &mut state, 1, 2.5), first);
+            // The tile in Slides opens the verse among its chapter's slides. In Page,
+            // Whole chapter opens the chapter with the found verse picked.
+            let control = match view {
+                BibleView::Page => "bible found chapter",
+                BibleView::Slides => "bible found tile",
+            };
+            frame_then_app(&ctx, &mut show, &mut state, vec![], 1.98);
+            frame_then_app(&ctx, &mut show, &mut state, vec![], 1.99);
+            let id = egui::Id::unique((control, 0usize));
+            let at = ctx.read_response(id).expect("the search result control is drawn").interact_rect.center();
+            let press = |pressed| Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            };
+            for (event, time) in [(Event::PointerMoved(at), 2.0), (press(true), 2.05), (press(false), 2.1)] {
+                frame_then_app(&ctx, &mut show, &mut state, vec![event], time);
+            }
+            let first = assert_centred(&show, &mut state, 1, 2.12);
+            assert_eq!(assert_centred(&show, &mut state, 1, 2.14), first);
         }
     }
 
