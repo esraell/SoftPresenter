@@ -6,12 +6,11 @@ use super::sync::Status;
 use super::view::RowState;
 use crate::control::Reply;
 
-const USAGE: &str = "timelychurch | timelychurch connect [ADDRESS] (pairing code on the standard input) | timelychurch check | timelychurch services | timelychurch newer | timelychurch use-newer SONG|PLAYLIST | timelychurch keep-mine SONG | timelychurch disconnect --yes";
+const USAGE: &str = "timelychurch | timelychurch connect (pairing code on the standard input) | timelychurch check | timelychurch services | timelychurch newer | timelychurch use-newer SONG|PLAYLIST | timelychurch keep-mine SONG | timelychurch disconnect --yes";
 
 /// How the connection stands, in English (for `sp`).
 fn status_words(status: &Status) -> &'static str {
     match status {
-        Status::Off => "not offered in this build",
         Status::Reading => "reading the connection kept on this computer",
         Status::NotConnected => "not connected",
         Status::Pairing => "connecting",
@@ -32,20 +31,13 @@ fn row_words(state: RowState) -> &'static str {
 
 impl crate::App {
     pub(crate) fn ctl_timelychurch(&mut self, args: &[String]) -> Result<Reply, String> {
-        if !self.timelychurch.offered() {
-            return Err("TimelyChurch isn't offered in this build yet.".to_owned());
-        }
         let word = args.get(1).map(|word| word.to_lowercase());
         let rest = &args[args.len().min(2)..];
         match word.as_deref() {
             None => Ok(self.timelychurch_status()),
             Some("connect") => {
-                let (address, code) = match rest {
-                    [code] => (self.timelychurch.suggested_address(), code.clone()),
-                    [address, code] => (address.clone(), code.clone()),
-                    _ => return Err("echo \"$CODE\" | sp timelychurch connect [ADDRESS]".to_owned()),
-                };
-                self.timelychurch.pair(&address, &code)?;
+                let [code] = rest else { return Err("echo \"$CODE\" | sp timelychurch connect".to_owned()) };
+                self.timelychurch.pair(code)?;
                 crate::applog::event("timelychurch", "a pairing code was given; connecting");
                 Ok(Reply::done("Connecting to TimelyChurch; sp timelychurch says how it went."))
             }
@@ -100,14 +92,18 @@ impl crate::App {
         let mut text = format!("TimelyChurch: {}", status_words(&connection.status));
         if !settings.church.is_empty() {
             match connection.status {
-                Status::Connected => text.push_str(&format!(" to {} ({})", settings.church, settings.address)),
+                Status::Connected => text.push_str(&format!(" to {}", settings.church)),
                 Status::Refused => text.push_str(&format!(
-                    " ({}, {}); the connection is kept, and timelychurch check tries again",
-                    settings.church, settings.address
+                    " ({}); the connection is kept, and timelychurch check tries again",
+                    settings.church
                 )),
-                Status::Disconnected => text.push_str(&format!(" ({}, {})", settings.church, settings.address)),
+                Status::Disconnected => text.push_str(&format!(" ({})", settings.church)),
                 _ => {}
             }
+        }
+        // Asked somewhere other than TimelyChurch's own address (the testing aid): said.
+        if let Some(address) = connection.testing_address() {
+            text.push_str(&format!(", asking {address}"));
         }
         let checked = settings.last_checked.and_then(|at| chrono::DateTime::from_timestamp(at, 0));
         if let Some(at) = checked {
@@ -134,7 +130,7 @@ impl crate::App {
                 "status": status_words(&connection.status),
                 "connected": connection.connected(),
                 "church": settings.church,
-                "address": settings.address,
+                "address": connection.testing_address().unwrap_or(super::BUILT_IN),
                 "last_checked": settings.last_checked,
                 "checking": connection.checking(),
                 "services": rows.len(),

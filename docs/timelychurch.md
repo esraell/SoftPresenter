@@ -12,17 +12,16 @@ during the week, never overwrites a change the church made in SoftPresenter, and
 TimelyChurch which songs were shown in each service, for the church's song use report (which
 feeds its CCLI report).
 
-**Where it stands (3 December 2026):** TimelyChurch built a read-only **Worship API, version 1**,
-for presentation apps. It is on TimelyChurch's servers, switched off for churches until its
-end-to-end test with SoftPresenter and its security review pass; its final behaviour is in
-[issue #6](https://github.com/esraell/SoftPresenter/issues/6) (2 December 2026), and this page
-follows it. SoftPresenter's side is built against the API as TimelyChurch described it, and
-tested against a stand-in of our own (`crates/sp-app/src/timelychurch/mock.rs`). It is **hidden
-until the API is on for churches**: the card and `sp timelychurch` are offered only in a test
-copy (`SOFTPRESENTER_DATA` set, since 0.9.0-dev.32) with `SOFTPRESENTER_TIMELYCHURCH_URL` set,
-and without them nothing is ever asked of the network or the secure store. TimelyChurch will
-send its OpenAPI file; the field names marked `assumed:` in `wire.rs` are then checked against
-it ([the list](#names-assumed)).
+**Where it stands (4 December 2026):** TimelyChurch built a read-only **Worship API, version 1**,
+for presentation apps, at `https://app.timelychurch.com/api/v1/worship`, switched on for churches
+on its plans that include it (Growth and Pro, 3 December 2026). Its behaviour is in
+[issue #6](https://github.com/esraell/SoftPresenter/issues/6), with its OpenAPI 3.1 file (3
+December), and this page follows them. SoftPresenter's side is checked against that file
+([the names](#the-names-in-timelychurchs-file)) and tested against a stand-in of our own
+(`crates/sp-app/src/timelychurch/mock.rs`), not against TimelyChurch's servers. Since 0.9.0-dev.33
+it is **open to every church**: the address is built in, Settings › Integrations › TimelyChurch
+is always there and asks only for a pairing code, and `sp timelychurch connect` takes only the
+code. Until a church pairs, nothing is asked of the network or the secure store.
 
 ## Pairing, in TimelyChurch
 
@@ -112,9 +111,10 @@ songs are in the library.
 
 - **A setlist** becomes a playlist with its name and its songs in order, with a heading wherever
   the songs' worship-spot label changes ("Opening", "Communion"), if the list carries labels.
-- **A plan** becomes a playlist with its items in order: a `heading` (or `section`) item is a
-  heading; a `song` item is that song; a `reading` is a placeholder named with its passage
-  ("Reading: Psalm 23"); any other item a placeholder with its title (Sermon, Offering…).
+- **A plan** becomes a playlist with its items in order: a `section` item is a heading (so is
+  one typed `heading`); a `song` item is that song; a `scripture` item (or `reading`) is a
+  placeholder named with its passage ("Reading: Psalm 23"); any other item (`prayer`, `sermon`,
+  `offering`, `announcement`, or a type of the church's own) a placeholder with its title.
 - **A setlist and a plan for the same calendar event**, if the list says which event each is for,
   make one playlist: the plan's order, the setlist's songs in its `worship` places (by label) or
   its empty song places; the setlist is then no playlist of its own.
@@ -129,8 +129,12 @@ songs are in the library.
 **Songs** carry the song catalog's mark (`CatalogOrigin` in `sp-model`) with the source
 `timelychurch`, so the catalog's update pass never touches them:
 
-- **key:** `church.example.org/song/1201/arrangement/1305` (the address the church was
-  connected with, then TimelyChurch's ids), so two churches on one computer never collide;
+- **key:** `church-7/song/1201/arrangement/1305`: the church, by the id TimelyChurch gave it at
+  pairing (every church's computers ask at one address, so the address can't tell churches
+  apart), then TimelyChurch's song and arrangement ids, so two churches on one computer never
+  collide. Asked at another address (the testing aid), that address's host comes first
+  (`127.0.0.1:4320/church-7/song/…`), so a stand-in's church never shares a key with a real one
+  (`timelychurch::church_part`). A pairing reply that names no church id doesn't connect ("TimelyChurch's answer didn't say which church this is.");
 - **second:** the language of the translation under the words;
 - **made_hash:** the fingerprint of the song as made; any change the church makes (words,
   title, details, theme, arrangements, a slide's look) gives another;
@@ -146,7 +150,7 @@ be undone, and `keep-mine SONG`); deleted (404), noted as gone and kept. New son
 library named TimelyChurch.
 
 **Playlists** carry a mark in the services file (`ServiceOrigin`: the key
-`church.example.org/setlist/42` or `…/plan/57`, the fingerprint of the playlist's name and
+`church-7/setlist/setlist-42` or `…/plan/plan-57`, the fingerprint of the playlist's name and
 items as made, the service's date, a newer version's fingerprint, and whether TimelyChurch
 removed it). Older builds drop the mark when they save. At each check:
 
@@ -235,9 +239,9 @@ ten minutes after that (one count for checks and song uses, back to the start on
 answers). The notices say so only if a check two minutes or more after the first can't reach it
 either, once until a check reaches it or the computer is disconnected (here or there; a pairing
 code given meanwhile goes on with the same outage), and the entry then goes by itself; why goes
-in the log only. A 404 to the services list is the Worship API switched off for the church (or
-an address that isn't the church's): said in the card the same way, asked again on the same
-clock, and song uses wait until a list is answered.
+in the log only. A 404 to the services list (not in TimelyChurch's file; earlier, the Worship API
+switched off for the church): said in the card the same way, asked again on the same clock, and
+song uses wait until a list is answered.
 
 ## Song use
 
@@ -267,44 +271,58 @@ is longer than the 8 letters TimelyChurch takes).
 
 ## Connecting: Settings › Integrations › TimelyChurch
 
-TimelyChurch has a row beside VoxLive and Canva Sync ("Your upcoming services as playlists,
-with their songs"), shown only while it is offered. Its page:
+TimelyChurch has a card beside VoxLive and Canva Sync ("Service plans and set lists from your
+church planner"), always there, with its logo. Its page:
 
 - **Not connected:** CONNECT TO TIMELYCHURCH, with "In TimelyChurch, an administrator opens
-  Worship › Setlists › Devices and makes a pairing code in the Presentation apps card. Type your
-  church's TimelyChurch address and the code here. The connection is kept in this computer's secure store and used only with your
-  church's TimelyChurch.", the fields Address and Pairing code, and **Connect**. If the OpenAPI
-  file shows one address for every church, `client::ONE_ADDRESS` is set and the Address field
-  goes. The address is taken as typed in a browser (`https://` added); plain http only for this
-  computer, for the stand-in. SoftPresenter pairs as a device named after the computer (its
-  name in Sharing on a Mac), as "SoftPresenter" with its version.
+  Worship › Setlists › Devices and makes a pairing code in the Presentation apps card. Type the
+  code here. The connection is kept in this computer's secure store and used only with
+  TimelyChurch.", the field Pairing code, and **Connect** (Return in the field connects too).
+  There is no address to type: TimelyChurch's is built in (`timelychurch::BUILT_IN`).
+  SoftPresenter pairs as a device named after the computer (its name in Sharing on a Mac), as
+  "SoftPresenter" with its version.
 - **Connected:** "Connected to <church> · last checked <time>" (or "checking now", "not
-  checked yet"), the address, **Check Now** and **Disconnect**, how many songs shown are waiting
-  to be told to TimelyChurch, and UPCOMING SERVICES: each playlist made, with its date, its
-  songs, and Up to date, Changed here, Changed here; newer in TimelyChurch, or Removed in
-  TimelyChurch.
+  checked yet"), **Check Now** and **Disconnect**, how many songs shown are waiting to be told
+  to TimelyChurch, and UPCOMING SERVICES: each playlist made, with its date, its songs, and Up
+  to date, Changed here, Changed here; newer in TimelyChurch, or Removed in TimelyChurch. A test
+  copy asking at a testing address shows that address in the Connection row; TimelyChurch's own
+  isn't shown.
 - **Disconnect** asks first ("Disconnect TimelyChurch? This computer stops following
   TimelyChurch and forgets its connection. The songs and playlists it made stay as they are.")
   and forgets the token on this computer.
 - **Disconnected in TimelyChurch:** "This computer was disconnected from TimelyChurch." over the
   connect form, after a restart too, until it is connected again.
+- **Paired at another address:** a connection is taken up again only at the address it was
+  made at, with the church's id kept. A test copy paired with the stand-in before the address
+  was built in (or before the church's id was kept), or started since without the testing aid,
+  lets that connection go as another church's would be (its token is never sent anywhere) and
+  says over the connect form "This computer's earlier connection to TimelyChurch can't be used
+  any more. Connect again with a new pairing code."
 - **Refused for now (403):** the connected page as it is, its light saying Paused, and in the
   Connection card TimelyChurch's message (or ours for its code) in amber and "The connection is
   kept. SoftPresenter asks TimelyChurch again by itself, about every 15 minutes, and carries on
   as soon as it answers. Check Now asks at once." `sp timelychurch` says "refused for now" with
   the same words.
-- The logo comes later (TimelyChurch will send its files); until then a "T" mark.
 
 The token goes into the app's store for secrets (`secrets.rs`: the Mac's Keychain, Windows'
 Credential Manager, or the Secret Service on Linux, where connecting is refused if there is
-none rather than keeping the token in a plain file), under the church's address; a test copy
+none rather than keeping the token in a plain file), under the address it was paired at (one
+connection per address: pairing with another church takes the last one's place); a test copy
 started with `SOFTPRESENTER_DATA` keeps its own in its own folder, and the unit tests keep
 theirs in memory. The token is never written to a settings file, the log, a notice, a
-command's reply or a song pack.
+command's reply or a song pack. Nothing reads the store before a church pairs: the token is
+read at the start only when the settings say one was kept at this address.
 
 `sp timelychurch` does the same from the command line: `sp timelychurch` (how it stands),
-`echo "$CODE" | sp timelychurch connect [ADDRESS]`, `check`, `services`, `newer`, `use-newer
-SONG|PLAYLIST`, `keep-mine SONG`, `disconnect --yes`. A remote page can't use it.
+`echo "$CODE" | sp timelychurch connect` (the code only on the standard input, never as an
+argument), `check`, `services`, `newer`, `use-newer SONG|PLAYLIST`, `keep-mine SONG`,
+`disconnect --yes` ([cli.md](cli.md#timelychurch)). A remote page can't use it.
+
+**Testing aid:** `SOFTPRESENTER_TIMELYCHURCH_URL=<base address>` makes a test copy (only one
+started with `SOFTPRESENTER_DATA`) ask there in place of TimelyChurch's address: the whole base,
+as the built-in one is, https with a certificate the computer trusts, or plain http to 127.0.0.1
+or localhost only (`client::base`; anything else is refused when Connect is pressed, in a
+sentence naming the switch). It is for the stand-in and for TimelyChurch's own test servers.
 
 ## The stand-in
 
@@ -327,8 +345,8 @@ still taken, its body the request's own or `subscription_inactive` with a messag
 (every request a 404), one song asked to wait, the scopes and the church pairing gives, and
 every answer slowed). The tests run against it; to try the app by hand,
 `cargo test -p sp-app timelychurch::mock::serve -- --ignored --nocapture` serves it at
-`http://127.0.0.1:4320` (pairing code `DEMO-2026`), and a test copy is started with
-`SOFTPRESENTER_TIMELYCHURCH_URL=http://127.0.0.1:4320`.
+`http://127.0.0.1:4320/api/v1/worship` (pairing code `DEMO-2026`), and a test copy is started
+with `SOFTPRESENTER_TIMELYCHURCH_URL=http://127.0.0.1:4320/api/v1/worship`.
 
 ## The names in TimelyChurch's file
 
@@ -357,31 +375,25 @@ and a reading `scripture` (`heading`, `reading`), and a service's id is a string
 
 ## What waits on TimelyChurch
 
-- **The OpenAPI file and examples:** the names above; whether there is one address for every
-  church; that the services list carries each service's items (SoftPresenter doesn't use the
-  read for one service).
-- **How the services list says a song changed:** `song_updated_at` on each item (issue #6).
-  An item without it is still handled the old way: its song is fetched when its service
-  changes, and about once a day.
-- **Worship spots and events:** whether items carry a worship-spot label and services an event,
-  and so whether a setlist and a plan still need joining.
+- **Questions on issue #6:** whether a 401 `unauthenticated` to a token TimelyChurch gave
+  should also mean pair again (SoftPresenter takes every 401 so; the file says only
+  `device_revoked` does, and also that `unauthenticated` asks to pair again); whether a 404 to
+  the services list can still come (the Worship API switched off for a church) now that the
+  file gives a 403 `plan_feature_missing`; and whether pairing's `church.id` is always sent
+  (the file's schema doesn't mark it required; SoftPresenter refuses a pairing without it).
+- **A test with TimelyChurch's demo church** and a development build, before churches use it.
 - **Lines:** whether section lines can carry chords (they are taken out if they do).
 - **A choice of translation**, if churches publish more than one.
-- **The logo files**, and a development build for TimelyChurch's own demo church before any
-  church sees it.
 - **Later:** stands following the screens (which song and section is on screen).
 
 ## Build plan
 
 | Step | What | Where it stands |
 |---|---|---|
-| 1 | The mapping: songs (sections, order sung, translation lined up, details, mark) and playlists | Done, for the described API |
+| 1 | The mapping: songs (sections, order sung, translation lined up, details, mark) and playlists | Done, checked against TimelyChurch's file |
 | 2 | The client: pairing, the token in the system's store, the reads, errors, the stand-in | Done |
 | 3 | Keeping in step: the background check, fetching only what changed, the update rules, the TimelyChurch library, the playlists' mark, notices | Done |
-| 4 | Settings › Integrations › TimelyChurch and `sp timelychurch` | Done, hidden behind `SOFTPRESENTER_TIMELYCHURCH_URL`; the logo when it comes |
+| 4 | Settings › Integrations › TimelyChurch and `sp timelychurch` | Done, open to every church since 0.9.0-dev.33 |
 | 5 | Song use, queued offline | Done |
 | 6 | Readings as Bible passages | Waits on how a passage is written |
 | 7 | Stands following the screens | After version 1 is in use |
-
-Once the OpenAPI file is in: check the names, try it against TimelyChurch's demo church with a
-development build, then take away the switch.

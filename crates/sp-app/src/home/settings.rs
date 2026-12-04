@@ -247,11 +247,10 @@ fn connected_services(state: &HomeState) -> usize {
     let voxlive = matches!(state.voxlive.status, crate::voxlive::Status::Connected);
     let canva = matches!(state.canva.status, crate::canva::Status::Connected);
     // Refused for now, the connection is kept: still connected.
-    let timelychurch = state.timelychurch.offered
-        && matches!(
-            state.timelychurch.status,
-            crate::timelychurch::Status::Connected | crate::timelychurch::Status::Refused
-        );
+    let timelychurch = matches!(
+        state.timelychurch.status,
+        crate::timelychurch::Status::Connected | crate::timelychurch::Status::Refused
+    );
     let songbooks = crate::catalog::offered() && crate::songbooks::state_words(&state.songbooks).0;
     [voxlive, canva, timelychurch, songbooks].into_iter().filter(|on| *on).count()
 }
@@ -1623,15 +1622,16 @@ mod tests {
         let ctx = crate::studio::tests::styled();
         let show = Show::new(Vec::new());
         let mut state = HomeState { preferences_pane: Pane::Integrations, ..HomeState::default() };
-        state.timelychurch.offered = false;
         let drawn = crate::studio::tests::drawn(&ctx, vec![], |ui| settings_ui(ui, &mut state, &show));
-        for name in ["VoxLive", "Canva Sync", "TimelyChurch", "Don\u{2019}t see what your church uses?", "COMING SOON"]
-        {
+        for name in ["VoxLive", "Canva Sync", "TimelyChurch", "Don\u{2019}t see what your church uses?"] {
             assert!(crate::studio::tests::place_of(&drawn, name).is_some(), "{name}");
         }
+        assert!(crate::studio::tests::place_of(&drawn, "COMING SOON").is_none(), "every service works");
         drawn.drop_without_applying_deltas();
-        // TimelyChurch, not offered yet, is greyed and takes no clicks.
+        // TimelyChurch, with no testing switch, opens its page as every card does.
         assert!(click(&ctx, &mut state, &show, "TimelyChurch"));
+        assert!(state.timelychurch.open);
+        assert!(click_last(&ctx, &mut state, &show, "Integrations"));
         assert!(!state.timelychurch.open);
         assert!(click(&ctx, &mut state, &show, "Canva Sync"));
         assert!(state.canva.open, "a card opens its service's page");

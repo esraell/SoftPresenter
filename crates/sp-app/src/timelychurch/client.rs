@@ -2,8 +2,9 @@
 //! they run only on threads of their own (see `sync`), never on the window's.
 //!
 //! - The device token goes only in the `Authorization: Bearer` header, only to the address the
-//!   computer was paired with, with redirects off (so it never follows one elsewhere), and over
-//!   HTTPS (plain http only to this computer, for the test stand-in).
+//!   computer was paired at (TimelyChurch's own, `super::BUILT_IN`, or the testing aid's), with
+//!   redirects off (so it never follows one elsewhere), and over HTTPS (plain http only to this
+//!   computer, for the test stand-in).
 //! - Each request gives up after a while, and a reply may be only so big.
 //! - One request at a time for the device, and no more than [`MOST_A_MINUTE`] begun in any minute
 //!   ([`Pace`]): TimelyChurch counts 60 a minute for each computer, every answer (304s too).
@@ -18,11 +19,6 @@ use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use super::wire::{self, Id, PairReply, PairRequest, ServicesReply, Song, SongUse};
-
-/// TimelyChurch's own address, if its API turns out to have one address for every church (its
-/// OpenAPI file will say): then the card asks only for the pairing code. `None` while each
-/// church is reached at its own address, which the card asks for.
-pub const ONE_ADDRESS: Option<&str> = None;
 
 /// How long a request may take, all told.
 const TIMEOUT: Duration = Duration::from_secs(20);
@@ -63,7 +59,8 @@ pub enum Problem {
 pub struct Paired {
     pub token: String,
     pub church: String,
-    pub church_id: Option<Id>,
+    /// TimelyChurch's id for the church: its part of the keys (`super::church_part`).
+    pub church_id: Id,
     /// What the token may do, when the reply said (see [`wire::SONG_USE_SCOPE`]).
     pub scopes: Option<Vec<String>>,
 }
@@ -165,36 +162,43 @@ struct Reply {
     max_age: Option<Duration>,
 }
 
-/// The church's address as the app keeps it, from what was typed: `https://` added when no
-/// scheme is given, and nothing after the host. Plain http is taken only for this computer
-/// (`127.0.0.1`, `localhost`), where the test stand-in runs. The error is a sentence.
-pub fn address(typed: &str) -> Result<String, String> {
-    let typed = typed.trim().trim_end_matches('/');
-    let (scheme, rest) = match typed.split_once("://") {
+/// The address TimelyChurch is asked at, as the app keeps it: [`super::BUILT_IN`], or the
+/// testing aid's in its place, which must be https (its certificate trusted as any site's is) or
+/// plain http to this computer (`127.0.0.1`, `localhost`), where the stand-in runs; `https://`
+/// is added when it gives no scheme. A path may follow the host (`/api/v1/worship`); a query, a
+/// fragment, or a name or password before the host may not. The error is a sentence.
+pub fn base(given: &str) -> Result<String, String> {
+    let given = given.trim().trim_end_matches('/');
+    let (scheme, rest) = match given.split_once("://") {
         Some((scheme, rest)) => (scheme.to_lowercase(), rest),
-        None => ("https".to_owned(), typed),
+        None => ("https".to_owned(), given),
     };
-    let host_and_port = rest.split(['/', '?', '#']).next().unwrap_or("").to_lowercase();
+    let (host_and_port, path) = rest.find('/').map_or((rest, ""), |at| rest.split_at(at));
+    let host_and_port = host_and_port.to_lowercase();
     let host = host_and_port.rsplit_once(':').map_or(host_and_port.as_str(), |(host, port)| {
-        if port.chars().all(|c| c.is_ascii_digit()) { host } else { host_and_port.as_str() }
+        if !port.is_empty() && port.chars().all(|c| c.is_ascii_digit()) { host } else { host_and_port.as_str() }
     });
     let local = matches!(host, "127.0.0.1" | "localhost");
-    let fit = !host.is_empty()
+    let fit_host = !host.is_empty()
         && host.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-'))
-        && (host.contains('.') || local)
-        && !host_and_port.contains('@');
-    let refused = || {
-        crate::i18n::t(
-            "integrations.timelychurch.not_an_address",
-            "That isn't a TimelyChurch address: type it as your browser shows it, such as yourchurch.timelychurch.com.",
-        )
-        .to_owned()
-    };
+        && (host.contains('.') || local);
+    let fit_path = path.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '/' | '-' | '_' | '.' | '~'))
+        && !path.split('/').skip(1).any(|part| matches!(part, "" | "." | ".."));
+    let fit = fit_host && fit_path;
     match scheme.as_str() {
-        "https" if fit => Ok(format!("https://{host_and_port}")),
-        "http" if fit && local => Ok(format!("http://{host_and_port}")),
-        _ => Err(refused()),
+        "https" if fit => Ok(format!("https://{host_and_port}{path}")),
+        "http" if fit && local => Ok(format!("http://{host_and_port}{path}")),
+        _ => Err(crate::i18n::t(
+            "integrations.timelychurch.testing_address",
+            "SOFTPRESENTER_TIMELYCHURCH_URL can't be used: it must be an https:// address, or http:// to this computer (127.0.0.1 or localhost).",
+        )
+        .to_owned()),
     }
+}
+
+/// A request's whole address: the path after the address TimelyChurch is asked at.
+pub fn url(base: &str, path: &str) -> String {
+    format!("{base}{path}")
 }
 
 /// A request to TimelyChurch, and its answer.
@@ -214,7 +218,7 @@ fn call(
         .user_agent(format!("SoftPresenter/{}", env!("CARGO_PKG_VERSION")))
         .build()
         .into();
-    let url = format!("{base}{path}");
+    let url = url(base, path);
     let auth = token.map(|token| format!("Bearer {token}"));
     let sent = if method == "POST" {
         let mut request =
@@ -323,7 +327,16 @@ pub fn pair(base: &str, request: &PairRequest) -> Result<Paired, Problem> {
                         .to_owned(),
                 ));
             }
-            let church_id = reply.church.id.clone().filter(Id::is_safe);
+            // Every church's computers ask at one address: the church's id tells churches apart.
+            let Some(church_id) = reply.church.id.clone().filter(Id::is_safe) else {
+                return Err(Problem::Other(
+                    crate::i18n::t(
+                        "integrations.timelychurch.no_church",
+                        "TimelyChurch's answer didn't say which church this is.",
+                    )
+                    .to_owned(),
+                ));
+            };
             Ok(Paired { token, church: reply.church_name(), church_id, scopes: reply.scopes })
         }
         // The code is unknown, malformed, used or expired: one answer for all.

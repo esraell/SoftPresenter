@@ -7,17 +7,13 @@ use super::sync::Status;
 /// The card's state and what it asks.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct View {
-    /// Offered in this build (the testing switch is set); otherwise there is no card.
-    pub offered: bool,
     /// TimelyChurch's page is open (otherwise the list of services).
     pub open: bool,
-    /// The card asks for the church's address (TimelyChurch may turn out to have one address
-    /// for every church: then only the pairing code).
-    pub asks_address: bool,
-    pub typed_address: String,
     pub typed_code: String,
     pub status: Status,
     pub church: String,
+    /// The address TimelyChurch is asked at, when it isn't TimelyChurch's own (the testing
+    /// aid's); empty otherwise.
     pub address: String,
     /// When TimelyChurch last answered a check (seconds since 1970).
     pub last_checked: Option<i64>,
@@ -25,7 +21,7 @@ pub struct View {
     pub checking: bool,
     /// The last problem, in a sentence.
     pub trouble: Option<String>,
-    /// Why the last Connect wasn't started (an address that isn't one, no code).
+    /// Why the last Connect wasn't started (no code, a testing address that can't be used).
     pub problem: Option<String>,
     /// The playlists made from TimelyChurch's services, soonest first.
     pub services: Vec<ServiceRow>,
@@ -59,9 +55,8 @@ pub enum RowState {
 /// What the card asks of the app.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Request {
-    /// Pair with the church at this address, with this pairing code.
+    /// Pair with this pairing code.
     Connect {
-        address: String,
         code: String,
     },
     CheckNow,

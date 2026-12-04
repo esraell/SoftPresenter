@@ -154,7 +154,8 @@ output sent to a file), or pipe it: `softpresenter.exe COMMAND | more`.
   `playlist [NAME]`,
   `libraries`, `themes`, `screens`, `timers`, `messages`, `props`, `macros`, `groups`,
   `displays`, `bibles`, `bible text`, `bible search`, `search`, `job`, `help`, and `media`, `media-playlist`, `audio`,
-  `audio playlists`, `settings`, `menu`, `voxlive` and `voxlive screens` with nothing after them.
+  `audio playlists`, `settings`, `menu`, `voxlive` and `voxlive screens`, and `timelychurch`,
+  `timelychurch services` and `timelychurch newer`, with nothing after them.
 
 ## Trying it safely
 
@@ -1375,6 +1376,40 @@ folder, reads the old script's from `old-canva-sync` there, and never touches th
 stand-in for Canva on this computer (plain http to 127.0.0.1 and a port, nothing else), and with
 it `SOFTPRESENTER_CANVA_BROWSER=fetch` has the app follow the stand-in's sign-in page itself
 instead of opening the browser.
+
+## TimelyChurch
+
+[TimelyChurch](https://timelychurch.com) is a church-management app. Connected to it, SoftPresenter
+turns the church's upcoming setlists and service plans into playlists, brings their songs into the
+library (in a library named TimelyChurch) with their translations, keeps them up to date during
+the week, and tells TimelyChurch which songs were shown in each service. TimelyChurch's address is
+built in: a church needs only a pairing code, which an administrator makes in TimelyChurch under
+Worship › Setlists › Devices (the Presentation apps card). A code works once, within 15 minutes.
+
+| Command | Does |
+|---|---|
+| `timelychurch` | Whether TimelyChurch is connected, to which church, when it last checked, how many services are followed and how many songs shown are waiting to be sent, and the last problem (JSON: `status`, `connected`, `church`, `address`, `last_checked`, `checking`, `services`, `uses_waiting`, `uses_counted`, `trouble`) |
+| `timelychurch connect` | Connects with a pairing code read from the standard input, never from an argument: pipe it in, or type it at the prompt. The code is exchanged in the background; `timelychurch` then says how it went |
+| `timelychurch check` | Asks TimelyChurch for changes now (it is asked every few minutes anyway); while paused, tries again |
+| `timelychurch services` | The playlists made from TimelyChurch's services: date, name, songs, and whether each is as TimelyChurch has it, changed here, changed here with a newer version in TimelyChurch, or removed there |
+| `timelychurch newer` | The songs and playlists you changed that have a newer version in TimelyChurch, and the songs TimelyChurch no longer has |
+| `timelychurch use-newer SONG\|PLAYLIST` | Takes TimelyChurch's newer version of that song or playlist (Undo brings yours back) |
+| `timelychurch keep-mine SONG` | Keeps your version; the same newer version isn't offered again |
+| `timelychurch disconnect --yes` | Forgets the connection on this computer. The songs and playlists it made stay |
+
+    $ echo "K7QM-2WXD" | sp timelychurch connect
+    Connecting to TimelyChurch; sp timelychurch says how it went.
+    $ sp timelychurch
+    TimelyChurch: connected to Grace Fellowship, last checked 2026-12-06 09:41:12; 2 services followed; 0 song uses waiting to be sent.
+
+The connection's token is kept in the computer's store for secrets (the Keychain on a Mac,
+Credential Manager on Windows, the keyring on Linux), never in a file, the log or a reply, and is
+sent only to TimelyChurch. Nothing is asked of TimelyChurch, or of the store, until a code is
+given. A remote page can't use these commands. A test copy keeps its token in its own folder, and
+`SOFTPRESENTER_TIMELYCHURCH_URL` points it (only a test copy: the owner's app ignores it) at a
+stand-in in place of TimelyChurch's address, such as the one the tests run
+(`http://127.0.0.1:4320/api/v1/worship`, pairing code `DEMO-2026`); a copy paired at one address
+asks for a new code at another.
 
 ## Notices
 

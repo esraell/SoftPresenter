@@ -12,7 +12,8 @@ use super::*;
 use crate::catalog::{self, Verdict};
 use crate::service::Item as PlaylistItem;
 
-const CHURCH: &str = "https://Test-Church.example.org/";
+/// A church's part of the keys, as TimelyChurch's church 7 has it.
+const CHURCH: &str = "church-7";
 
 fn song(value: serde_json::Value) -> Song {
     serde_json::from_value(value).expect("a song reads")
@@ -236,11 +237,8 @@ fn the_songs_details_title_and_mark() {
     assert_eq!(made.copyright.ccli_song, "0001234");
     let mark = made.catalog.as_ref().expect("marked");
     assert_eq!(mark.source, "timelychurch");
-    assert_eq!(mark.key, "test-church.example.org/song/101/arrangement/1011");
-    assert_eq!(
-        parse_song_key(&mark.key),
-        Some(("test-church.example.org".to_owned(), Id::new("101"), Some(Id::new("1011"))))
-    );
+    assert_eq!(mark.key, "church-7/song/101/arrangement/1011");
+    assert_eq!(parse_song_key(&mark.key), Some(("church-7".to_owned(), Id::new("101"), Some(Id::new("1011")))));
     assert_eq!(mark.added, "1971-01-01");
     assert_eq!(mark.made_hash, catalog::fingerprint(&made));
     assert_eq!(mark.text_hash, mark.made_hash);
@@ -255,7 +253,7 @@ fn the_songs_details_title_and_mark() {
     // No arrangement named at all: the song's own key.
     let mut plain_song = two_languages();
     plain_song.arrangement = None;
-    assert_eq!(make(&plain_song).song.catalog.map(|m| m.key).as_deref(), Some("test-church.example.org/song/101"));
+    assert_eq!(make(&plain_song).song.catalog.map(|m| m.key).as_deref(), Some("church-7/song/101"));
 }
 
 #[test]
@@ -467,9 +465,28 @@ fn services_with_the_same_name_are_told_apart_by_their_dates() {
 }
 
 #[test]
-fn keys_name_the_church_and_titles_lose_their_escapes() {
-    assert_eq!(service_key(CHURCH, &Made::Setlist(Id::new("5"))), "test-church.example.org/setlist/5");
-    assert_eq!(service_key("test-church.example.org", &Made::Plan(Id::new("6"))), "test-church.example.org/plan/6");
+fn keys_name_the_church_by_timelychurchs_id_and_titles_lose_their_escapes() {
+    // Every church's computers ask at one address: the church's id tells them apart.
+    let seven = Id::new("7");
+    assert_eq!(church_part(BUILT_IN, Some(&seven)), "church-7");
+    assert_ne!(church_part(BUILT_IN, Some(&Id::new("8"))), church_part(BUILT_IN, Some(&seven)), "two churches");
+    // Asked somewhere else (the testing aid), its host comes first: a stand-in's church 7 isn't
+    // TimelyChurch's.
+    let stand_in = "http://127.0.0.1:4320/api/v1/worship";
+    assert_eq!(church_part(stand_in, Some(&seven)), "127.0.0.1:4320/church-7");
+    assert_eq!(church_part("https://Staging.Example.org/api/v1/worship", Some(&seven)), "staging.example.org/church-7");
+    // No id fit for a key: no church part at all.
+    assert_eq!(church_part(BUILT_IN, None), "");
+    assert_eq!(church_part(BUILT_IN, Some(&Id::new("../8"))), "");
+    assert_eq!(service_key(CHURCH, &Made::Setlist(Id::new("setlist-5"))), "church-7/setlist/setlist-5");
+    assert_eq!(
+        service_key("127.0.0.1:4320/church-7", &Made::Plan(Id::new("plan-6"))),
+        "127.0.0.1:4320/church-7/plan/plan-6"
+    );
+    assert_eq!(
+        parse_song_key("127.0.0.1:4320/church-7/song/5/arrangement/21"),
+        Some(("127.0.0.1:4320/church-7".to_owned(), Id::new("5"), Some(Id::new("21"))))
+    );
     assert_eq!(parse_song_key("x/song/1/arrangement/two words"), None);
     assert_eq!(parse_song_key("x/song/1"), Some(("x".to_owned(), Id::new("1"), None)));
     assert_eq!(plain(" Faith &amp; Hope &#39;test&#x27; &lt;b&gt; "), "Faith & Hope 'test' <b>");
@@ -797,39 +814,84 @@ mod with_the_demo_church {
     }
 
     #[test]
-    fn an_address_is_https_unless_it_is_this_computer() {
-        assert_eq!(client::address("Grace.TimelyChurch.com/").as_deref(), Ok("https://grace.timelychurch.com"));
+    fn timelychurchs_own_address_is_built_in_and_used_without_the_testing_aid() {
+        assert_eq!(base_from(None), BUILT_IN);
+        assert_eq!(base_from(Some("  ")), BUILT_IN, "an empty testing aid is none");
+        assert_eq!(client::base(BUILT_IN).as_deref(), Ok(BUILT_IN));
+        // The addresses the client builds from it (nothing is asked here).
+        let base = base_from(None);
+        assert_eq!(client::url(&base, &wire::pair_path()), "https://app.timelychurch.com/api/v1/worship/devices/pair");
         assert_eq!(
-            client::address(" https://grace.example.org/setlists?x=1 ").as_deref(),
-            Ok("https://grace.example.org")
+            client::url(&base, &wire::services_path("2026-12-06", "2027-01-03")),
+            "https://app.timelychurch.com/api/v1/worship/services?from=2026-12-06&to=2027-01-03&per_page=200"
         );
-        assert_eq!(client::address("http://127.0.0.1:4320").as_deref(), Ok("http://127.0.0.1:4320"));
-        assert_eq!(client::address("http://localhost:8080/").as_deref(), Ok("http://localhost:8080"));
+        assert_eq!(
+            client::url(&base, &wire::song_path(&Id::new("5"), Some(&Id::new("21")))),
+            "https://app.timelychurch.com/api/v1/worship/songs/5?arrangement=21"
+        );
+        assert_eq!(
+            client::url(&base, &wire::song_uses_path()),
+            "https://app.timelychurch.com/api/v1/worship/song-uses"
+        );
+        // A connection made with it says no testing address, and asks nothing until a church pairs.
+        let connection = Connection::new(base, None);
+        assert_eq!(connection.testing_address(), None);
+        assert_eq!(connection.status, Status::NotConnected);
+        assert_eq!(connection.church(), "");
+    }
+
+    #[test]
+    fn a_testing_address_is_https_unless_it_is_this_computer() {
+        assert_eq!(base_from(Some(" http://127.0.0.1:4320/api/v1/worship/ ")), "http://127.0.0.1:4320/api/v1/worship");
+        assert_eq!(
+            client::base("Staging.Example.org/api/v1/worship/").as_deref(),
+            Ok("https://staging.example.org/api/v1/worship")
+        );
+        assert_eq!(client::base("http://127.0.0.1:4320").as_deref(), Ok("http://127.0.0.1:4320"));
+        assert_eq!(
+            client::base("http://localhost:8080/api/v1/worship").as_deref(),
+            Ok("http://localhost:8080/api/v1/worship")
+        );
         for refused in [
-            "http://grace.example.org",
+            "http://grace.example.org/api/v1/worship",
             "ftp://grace.example.org",
             "",
             "grace",
             "user@grace.example.org",
+            "https://user:secret@grace.example.org/api",
             "https://grace example.org",
+            "https://grace.example.org/api?token=x",
+            "https://grace.example.org/api#x",
+            "https://grace.example.org/api/../admin",
+            "https://grace.example.org//api",
+            "https://grace.example.org:/api",
         ] {
-            assert!(client::address(refused).is_err(), "{refused}");
+            let said = crate::i18n::with_language(crate::i18n::Language::English, || client::base(refused));
+            assert!(
+                said.as_deref().is_err_and(|why| why.contains("SOFTPRESENTER_TIMELYCHURCH_URL")),
+                "{refused}: {said:?}"
+            );
         }
+        // A connection told to ask at an address that can't be used refuses to pair, asking nothing.
+        let mut connection = Connection::new("http://grace.example.org/api/v1/worship".to_owned(), None);
+        assert!(connection.pair(CODE).is_err());
+        assert_eq!(connection.status, Status::NotConnected);
+        assert_eq!(connection.testing_address(), Some("http://grace.example.org/api/v1/worship"));
     }
 
     #[test]
     fn pairing_takes_only_the_right_code_and_the_token_goes_only_in_its_header() {
         let church = MockChurch::start();
         let wrong = crate::i18n::with_language(crate::i18n::Language::English, || {
-            client::pair(&church.address, &pairing("WRONG")).expect_err("refused")
+            client::pair(&church.base, &pairing("WRONG")).expect_err("refused")
         });
         assert!(matches!(&wrong, Problem::Other(why) if why.contains("pairing code")), "{wrong:?}");
-        let paired = client::pair(&church.address, &pairing(CODE)).expect("paired");
+        let paired = client::pair(&church.base, &pairing(CODE)).expect("paired");
         assert_eq!(paired.church, "Demo Church");
-        assert_eq!(paired.church_id, Some(Id::new("7")));
+        assert_eq!(paired.church_id, Id::new("7"));
         assert!(!format!("{paired:?}").contains(&paired.token), "the token never shows");
         let (from, to) = dates();
-        client::services(&church.address, &paired.token, &from, &to, None).expect("listed");
+        client::services(&church.base, &paired.token, &from, &to, None).expect("listed");
         let asked = format!("GET /api/v1/worship/services?from={from}&to={to}");
         church.with(|demo| {
             assert!(demo.requests.iter().all(|line| !line.contains(&paired.token)), "{:?}", demo.requests);
@@ -840,45 +902,44 @@ mod with_the_demo_church {
     #[test]
     fn the_services_list_answers_nothing_new_to_its_etag() {
         let church = MockChurch::start();
-        let token = client::pair(&church.address, &pairing(CODE)).expect("paired").token;
+        let token = client::pair(&church.base, &pairing(CODE)).expect("paired").token;
         let (from, to) = dates();
-        let first = client::services(&church.address, &token, &from, &to, None).expect("listed");
+        let first = client::services(&church.base, &token, &from, &to, None).expect("listed");
         let Services::Fresh { list, etag, max_age, .. } = first else { panic!("a list") };
         assert_eq!(list.services.len(), 2);
         assert_eq!(etag.as_deref(), Some("\"demo-v0\""));
         assert_eq!(max_age, Some(Duration::from_secs(30)), "a service today: fresh for 30 s");
-        let again = client::services(&church.address, &token, &from, &to, etag.as_deref()).expect("asked");
+        let again = client::services(&church.base, &token, &from, &to, etag.as_deref()).expect("asked");
         assert_eq!(again, Services::Unchanged { max_age: Some(Duration::from_secs(30)) }, "a 304 says it too");
         church.with(|demo| demo.version += 1);
-        let changed = client::services(&church.address, &token, &from, &to, etag.as_deref()).expect("asked");
+        let changed = client::services(&church.base, &token, &from, &to, etag.as_deref()).expect("asked");
         assert!(matches!(changed, Services::Fresh { etag: Some(ref e), .. } if e == "\"demo-v1\""), "{changed:?}");
     }
 
     #[test]
     fn a_song_reads_with_its_translation_and_a_deleted_one_is_none() {
         let church = MockChurch::start();
-        let token = client::pair(&church.address, &pairing(CODE)).expect("paired").token;
-        let (song, body) =
-            client::song(&church.address, &token, &Id::new("101"), None).expect("asked").expect("a song");
+        let token = client::pair(&church.base, &pairing(CODE)).expect("paired").token;
+        let (song, body) = client::song(&church.base, &token, &Id::new("101"), None).expect("asked").expect("a song");
         assert!(body.contains("Morning light"));
-        let made = make_song(&church.address, &song, sp_model::MOST_LINES, 0);
+        let made = make_song(CHURCH, &song, sp_model::MOST_LINES, 0);
         assert_eq!(made.second.as_deref(), Some("es"));
         assert_eq!(made.song.active_arrangement().map(|a| a.groups.len()), Some(6), "the chorus three times");
-        assert_eq!(client::song(&church.address, &token, &Id::new("103"), None), Ok(None), "deleted: 404");
-        assert_eq!(client::song(&church.address, &token, &Id::new("../x"), None), Ok(None), "never asked for");
+        assert_eq!(client::song(&church.base, &token, &Id::new("103"), None), Ok(None), "deleted: 404");
+        assert_eq!(client::song(&church.base, &token, &Id::new("../x"), None), Ok(None), "never asked for");
     }
 
     #[test]
     fn a_refused_token_a_wait_and_no_network_are_told_apart() {
         let church = MockChurch::start();
-        let token = client::pair(&church.address, &pairing(CODE)).expect("paired").token;
+        let token = client::pair(&church.base, &pairing(CODE)).expect("paired").token;
         let (from, to) = dates();
         church.with(|demo| demo.wait_next = 1);
-        let waited = client::services(&church.address, &token, &from, &to, None);
+        let waited = client::services(&church.base, &token, &from, &to, None);
         assert_eq!(waited, Err(Problem::Wait(Duration::from_secs(1))));
         church.with(|demo| demo.tokens.clear());
-        assert_eq!(client::services(&church.address, &token, &from, &to, None), Err(Problem::Disconnected));
-        assert_eq!(client::song(&church.address, &token, &Id::new("101"), None), Err(Problem::Disconnected));
+        assert_eq!(client::services(&church.base, &token, &from, &to, None), Err(Problem::Disconnected));
+        assert_eq!(client::song(&church.base, &token, &Id::new("101"), None), Err(Problem::Disconnected));
         // Nothing listening there: the network is down, as far as the app can tell.
         let closed = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
         let address = format!("http://{}", closed.local_addr().expect("address"));
@@ -889,12 +950,12 @@ mod with_the_demo_church {
     #[test]
     fn a_403_is_refused_for_now_in_timelychurchs_words_and_only_a_401_disconnects() {
         let church = MockChurch::start();
-        let token = client::pair(&church.address, &pairing(CODE)).expect("paired").token;
+        let token = client::pair(&church.base, &pairing(CODE)).expect("paired").token;
         let (from, to) = dates();
         let refused_with = |body: serde_json::Value| {
             church.with(|demo| demo.refuse = Some(body.to_string()));
             crate::i18n::with_language(crate::i18n::Language::English, || {
-                client::services(&church.address, &token, &from, &to, None)
+                client::services(&church.base, &token, &from, &to, None)
             })
         };
         let words = |code: Option<&str>, words: &str| {
@@ -928,7 +989,7 @@ mod with_the_demo_church {
         assert_eq!(refused_with(serde_json::json!({"error": "something_new"})), words(Some("something_new"), other));
         church.with(|demo| demo.refuse = Some("<html>Forbidden</html>".to_owned()));
         let not_json = crate::i18n::with_language(crate::i18n::Language::English, || {
-            client::services(&church.address, &token, &from, &to, None)
+            client::services(&church.base, &token, &from, &to, None)
         });
         assert_eq!(not_json, words(None, other), "any other 403 is the same");
         // Refused for now, every request says so: a song, a song use (kept, not let go), and
@@ -937,13 +998,12 @@ mod with_the_demo_church {
             refused_with(serde_json::json!({"error": "subscription_inactive", "message": "Ended."})),
             Err(Problem::Refused { .. })
         ));
-        assert!(matches!(client::song(&church.address, &token, &Id::new("101"), None), Err(Problem::Refused { .. })));
+        assert!(matches!(client::song(&church.base, &token, &Id::new("101"), None), Err(Problem::Refused { .. })));
         let used = shown("101");
-        let sent = client::song_use(&church.address, &token, &used, &idempotency_key("x"));
+        let sent = client::song_use(&church.base, &token, &used, &idempotency_key("x"));
         assert!(matches!(sent, Err(Problem::Refused { .. })), "{sent:?}");
-        let paired = crate::i18n::with_language(crate::i18n::Language::English, || {
-            client::pair(&church.address, &pairing(CODE))
-        });
+        let paired =
+            crate::i18n::with_language(crate::i18n::Language::English, || client::pair(&church.base, &pairing(CODE)));
         assert!(
             matches!(&paired, Err(Problem::Refused { words, .. }) if words == "TimelyChurch says: Ended."),
             "{paired:?}"
@@ -963,13 +1023,13 @@ mod with_the_demo_church {
             demo.refuse = None;
             demo.tokens.clear();
         });
-        assert_eq!(client::services(&church.address, &token, &from, &to, None), Err(Problem::Disconnected));
+        assert_eq!(client::services(&church.base, &token, &from, &to, None), Err(Problem::Disconnected));
     }
 
     #[test]
     fn a_hostile_403_is_shown_cleaned_and_short() {
         let church = MockChurch::start();
-        let token = client::pair(&church.address, &pairing(CODE)).expect("paired").token;
+        let token = client::pair(&church.base, &pairing(CODE)).expect("paired").token;
         let (from, to) = dates();
         let message = format!(
             "\u{202e}Renew\u{0}\u{1b}[2J now\r\nat https://example.org/pay\u{2066}{}\u{200b}",
@@ -979,7 +1039,7 @@ mod with_the_demo_church {
         assert!(body.len() > 10_000);
         church.with(|demo| demo.refuse = Some(body));
         let refused = crate::i18n::with_language(crate::i18n::Language::English, || {
-            client::services(&church.address, &token, &from, &to, None)
+            client::services(&church.base, &token, &from, &to, None)
         });
         let Err(Problem::Refused { code, words, .. }) = refused else { panic!("refused for now: {refused:?}") };
         assert_eq!(code, None, "a code with a line break and an override in it is no code");
@@ -993,7 +1053,7 @@ mod with_the_demo_church {
     #[test]
     fn a_song_use_counts_once_however_often_it_is_sent() {
         let church = MockChurch::start();
-        let token = client::pair(&church.address, &pairing(CODE)).expect("paired").token;
+        let token = client::pair(&church.base, &pairing(CODE)).expect("paired").token;
         let used = SongUse {
             song_id: Id::new("101"),
             arrangement_id: Some(Id::new("1011")),
@@ -1003,8 +1063,8 @@ mod with_the_demo_church {
             key: Some("G".to_owned()),
         };
         let key = idempotency_key("church/setlist/setlist-501|church/song/101/arrangement/1011");
-        assert_eq!(client::song_use(&church.address, &token, &used, &key), Ok(Sent::Recorded));
-        assert_eq!(client::song_use(&church.address, &token, &used, &key), Ok(Sent::Recorded), "a retry");
+        assert_eq!(client::song_use(&church.base, &token, &used, &key), Ok(Sent::Recorded));
+        assert_eq!(client::song_use(&church.base, &token, &used, &key), Ok(Sent::Recorded), "a retry");
         church.with(|demo| {
             assert_eq!((demo.uses.len(), demo.use_posts), (1, 2), "sent twice, counted once");
             assert_eq!(demo.uses[0].1["song_id"], serde_json::json!(101), "a whole number goes as a number");
@@ -1016,14 +1076,14 @@ mod with_the_demo_church {
     #[test]
     fn pairing_gives_the_church_and_its_scopes_and_only_a_422_is_the_code() {
         let church = MockChurch::start();
-        let paired = client::pair(&church.address, &pairing(CODE)).expect("paired");
+        let paired = client::pair(&church.base, &pairing(CODE)).expect("paired");
         assert_eq!(paired.token.len(), 44);
-        assert_eq!(paired.church_id, Some(Id::new("7")));
+        assert_eq!(paired.church_id, Id::new("7"));
         assert_eq!(paired.scopes, Some(vec!["worship:read".to_owned(), "song-use:write".to_owned()]));
         // A 404 (no Worship API there) is said as TimelyChurch's answer, not as the code.
         church.with(|demo| demo.off = true);
         let lost = crate::i18n::with_language(crate::i18n::Language::English, || {
-            client::pair(&church.address, &pairing(CODE)).expect_err("not paired")
+            client::pair(&church.base, &pairing(CODE)).expect_err("not paired")
         });
         assert!(
             matches!(&lost, Problem::Other(why) if why.contains("404") && !why.contains("pairing code")),
@@ -1034,11 +1094,11 @@ mod with_the_demo_church {
     #[test]
     fn a_song_use_with_a_key_longer_than_timelychurch_takes_goes_without_it() {
         let church = MockChurch::start();
-        let token = client::pair(&church.address, &pairing(CODE)).expect("paired").token;
+        let token = client::pair(&church.base, &pairing(CODE)).expect("paired").token;
         let long = SongUse { key: Some("Ebm/Bb, then C".to_owned()), ..shown("101") };
-        assert_eq!(client::song_use(&church.address, &token, &long, &idempotency_key("long key")), Ok(Sent::Recorded));
+        assert_eq!(client::song_use(&church.base, &token, &long, &idempotency_key("long key")), Ok(Sent::Recorded));
         let fits = SongUse { key: Some("C#m".to_owned()), ..shown("102") };
-        assert_eq!(client::song_use(&church.address, &token, &fits, &idempotency_key("short key")), Ok(Sent::Recorded));
+        assert_eq!(client::song_use(&church.base, &token, &fits, &idempotency_key("short key")), Ok(Sent::Recorded));
         church.with(|demo| {
             assert_eq!(demo.uses.len(), 2, "both taken");
             assert_eq!(demo.uses[0].1["key"], serde_json::Value::Null, "the key left out, not the use");
@@ -1051,11 +1111,11 @@ mod with_the_demo_church {
         // TimelyChurch answers 409: a use's key is made from its service and its song, so it has
         // that song in that service already.
         let church = MockChurch::start();
-        let token = client::pair(&church.address, &pairing(CODE)).expect("paired").token;
+        let token = client::pair(&church.base, &pairing(CODE)).expect("paired").token;
         let key = idempotency_key("svc|101");
-        assert_eq!(client::song_use(&church.address, &token, &shown("101"), &key), Ok(Sent::Recorded));
+        assert_eq!(client::song_use(&church.base, &token, &shown("101"), &key), Ok(Sent::Recorded));
         let later = SongUse { used_at: "2026-12-06T11:00:00+00:00".to_owned(), ..shown("101") };
-        assert_eq!(client::song_use(&church.address, &token, &later, &key), Ok(Sent::Recorded));
+        assert_eq!(client::song_use(&church.base, &token, &later, &key), Ok(Sent::Recorded));
         church.with(|demo| assert_eq!((demo.uses.len(), demo.use_posts), (1, 2), "counted once"));
     }
 
@@ -1101,9 +1161,11 @@ mod with_the_demo_church {
     fn only_songs_that_may_have_changed_are_fetched() {
         let reply = serde_json::json!({"services": [super::sunday_setlist()], "next_cursor": null});
         let list = ServicesReply::read(&reply.to_string()).expect("reads");
-        let church = "test.example.org";
+        let base = "https://test.example.org/api/v1/worship";
+        let church = church_part(base, Some(&Id::new("7")));
         let settings = |seen: Vec<SongSeen>, updated: Option<&str>| Settings {
-            address: church.to_owned(),
+            address: base.to_owned(),
+            church_id: Some(Id::new("7")),
             songs: seen,
             services: vec![ServiceSeen {
                 key: format!("{church}/setlist/setlist-501"),
@@ -1207,7 +1269,7 @@ mod with_the_demo_church {
         assert_eq!(backoff(u32::MAX).as_secs(), 600);
         // On the connection: checks that fail in a row wait longer each time, back to 30 s once
         // TimelyChurch answers (no token and no files: nothing here asks the network).
-        let mut connection = Connection::new(Some("http://127.0.0.1:9".to_owned()), None);
+        let mut connection = Connection::new("http://127.0.0.1:9".to_owned(), None);
         connection.status = Status::Connected;
         let next = |connection: &mut Connection| {
             connection.tick().expect("due").saturating_duration_since(Instant::now()).as_secs_f64()
@@ -1248,17 +1310,20 @@ mod with_the_demo_church {
         let church = MockChurch::start();
         let root = folder("connection");
         let files = Files::at(root.clone());
-        let mut connection = Connection::new(Some(church.address.clone()), Some(files.clone()));
+        let mut connection = Connection::new(church.base.clone(), Some(files.clone()));
         assert_eq!(connection.status, Status::NotConnected);
-        assert!(connection.pair("not an address", CODE).is_err());
-        connection.pair(&church.address, "WRONG").expect("started");
+        assert!(connection.pair("  ").is_err(), "no code");
+        connection.pair("WRONG").expect("started");
         until(&mut connection, |c| c.status != Status::Pairing);
         assert_eq!(connection.status, Status::NotConnected);
         assert!(connection.trouble.is_some(), "why, in a sentence (in the language set)");
-        connection.pair(&church.address, CODE).expect("started");
+        connection.pair(CODE).expect("started");
         until(&mut connection, |c| c.status != Status::Pairing);
         assert_eq!(connection.status, Status::Connected);
         assert_eq!(connection.settings.church, "Demo Church");
+        assert_eq!(connection.settings.church_id, Some(Id::new("7")));
+        let first_church = connection.church();
+        assert!(first_church.ends_with("/church-7"), "{first_church}");
         assert!(connection.said.contains(&Said::Connected("Demo Church".to_owned())));
         assert_eq!(files.settings().church, "Demo Church");
         let kept = std::fs::read_to_string(root.join("settings.json")).unwrap_or_default();
@@ -1315,11 +1380,14 @@ mod with_the_demo_church {
         assert!(!files.settings().connected && files.settings().disconnected_there);
         assert!(files.cached().is_none(), "the list's ETag goes with the connection");
         assert!(connection.check_now().is_err());
-        // Another church: the last one's songs shown are never told to it.
-        let other = MockChurch::start();
-        connection.pair(&other.address, CODE).expect("started");
+        // Another church, at the same address (every church's computers ask at one): told apart by
+        // its id, and the last one's songs shown are never told to it.
+        church.with(|demo| demo.church = serde_json::json!({"id": 8, "name": "Second Church"}));
+        connection.pair(CODE).expect("started");
         until(&mut connection, |c| c.status != Status::Pairing);
         assert_eq!(connection.status, Status::Connected);
+        assert_eq!(connection.settings.church, "Second Church");
+        assert!(connection.church().ends_with("/church-8") && connection.church() != first_church);
         assert!(connection.uses.counted.is_empty() && files.uses().counted.is_empty());
         assert!(connection.settings.songs.is_empty(), "nothing seen of the last church counts");
         let _ = std::fs::remove_dir_all(root);
@@ -1328,7 +1396,7 @@ mod with_the_demo_church {
     /// Records what the app's applying records of a check (the songs fetched or gone, as the
     /// list said them, and the services as seen), and saves it: the library keys of the songs.
     fn seen_as_applied(connection: &mut Connection, fetched: &super::super::sync::Fetched) -> HashSet<String> {
-        let church = connection.settings.address.clone();
+        let church = connection.church();
         let now = chrono::Utc::now().timestamp();
         let listed =
             |song: &Id, arrangement: Option<&Id>| super::super::sync::listed_stamp(&fetched.list, song, arrangement);
@@ -1376,8 +1444,8 @@ mod with_the_demo_church {
     fn paired(church: &MockChurch, name: &str) -> (Connection, Files, std::path::PathBuf) {
         let root = folder(name);
         let files = Files::at(root.clone());
-        let mut connection = Connection::new(Some(church.address.clone()), Some(files.clone()));
-        connection.pair(&church.address, CODE).expect("started");
+        let mut connection = Connection::new(church.base.clone(), Some(files.clone()));
+        connection.pair(CODE).expect("started");
         until(&mut connection, |c| c.status != Status::Pairing);
         assert_eq!(connection.status, Status::Connected);
         (connection, files, root)
@@ -1401,11 +1469,11 @@ mod with_the_demo_church {
         connection.applied(&fetched);
         // Switched off: the list is a 404, said in the card, and asked again later.
         church.with(|demo| demo.off = true);
-        let token = super::super::token::load(&church.address).expect("kept");
+        let token = super::super::token::load(&church.base).expect("kept");
         let (from, to) = dates();
-        assert!(matches!(client::services(&church.address, &token, &from, &to, None), Err(Problem::NotFound(_))));
+        assert!(matches!(client::services(&church.base, &token, &from, &to, None), Err(Problem::NotFound(_))));
         let used = shown("101");
-        let sent = client::song_use(&church.address, &token, &used, &idempotency_key("direct"));
+        let sent = client::song_use(&church.base, &token, &used, &idempotency_key("direct"));
         assert!(matches!(sent, Ok(Sent::NotFound(_))), "{sent:?}");
         // A song shown meanwhile: its use answered 404 is kept, not let go, and a check asked for.
         assert!(connection.count_use("s|101", used));
@@ -1594,8 +1662,8 @@ mod with_the_demo_church {
         let church = MockChurch::start();
         let root = folder("refused");
         let files = Files::at(root.clone());
-        let mut connection = Connection::new(Some(church.address.clone()), Some(files.clone()));
-        connection.pair(&church.address, CODE).expect("started");
+        let mut connection = Connection::new(church.base.clone(), Some(files.clone()));
+        connection.pair(CODE).expect("started");
         until(&mut connection, |c| c.status != Status::Pairing);
         assert_eq!(connection.status, Status::Connected);
         let today = chrono::Local::now().date_naive();
@@ -1620,7 +1688,7 @@ mod with_the_demo_church {
         assert!(trouble.contains("Subscription inactive since Monday."), "{trouble}");
         assert_eq!(connection.said, [super::super::sync::Said::Refused(trouble.clone())], "once, for the notices");
         // The token, the connection and the list kept all stay.
-        assert!(token_after_a_moment(&church.address).is_some(), "the token is kept");
+        assert!(token_after_a_moment(&church.base).is_some(), "the token is kept");
         let kept = files.settings();
         assert!(kept.connected && !kept.disconnected_there, "{kept:?}");
         assert!(files.cached().is_some(), "the list kept stays");
@@ -1678,7 +1746,7 @@ mod with_the_demo_church {
         until(&mut connection, |c| c.status == Status::Refused);
         assert_eq!(connection.said.len(), 1);
         assert_eq!(connection.uses.queued.len(), 1, "kept to send later, not let go");
-        assert!(token_after_a_moment(&church.address).is_some());
+        assert!(token_after_a_moment(&church.base).is_some());
         let _ = std::fs::remove_dir_all(root);
     }
 
@@ -1687,7 +1755,7 @@ mod with_the_demo_church {
         let church = MockChurch::start();
         let root = folder("revoked");
         let files = Files::at(root.clone());
-        let mut connection = Connection::new(Some(church.address.clone()), Some(files.clone()));
+        let mut connection = Connection::new(church.base.clone(), Some(files.clone()));
         let today = chrono::Local::now().date_naive();
         for revoke in [
             "unknown token",
@@ -1695,10 +1763,10 @@ mod with_the_demo_church {
             r#"{"error": "device_revoked", "message": "Disconnected by an administrator."}"#,
             r#"{"error": "forbidden", "code": "device_revoked"}"#,
         ] {
-            connection.pair(&church.address, CODE).expect("started");
+            connection.pair(CODE).expect("started");
             until(&mut connection, |c| c.status != Status::Pairing);
             assert_eq!(connection.status, Status::Connected);
-            assert!(token_after_a_moment(&church.address).is_some());
+            assert!(token_after_a_moment(&church.base).is_some());
             church.with(|demo| match revoke {
                 // 401 unauthenticated: a token TimelyChurch doesn't know.
                 "unknown token" => demo.tokens.clear(),
@@ -1716,7 +1784,7 @@ mod with_the_demo_church {
             assert_eq!(connection.status, Status::Disconnected, "{revoke:?}");
             assert_eq!(connection.trouble, Some(super::super::sync::disconnected_words()));
             assert!(files.settings().disconnected_there && !files.settings().connected);
-            assert_eq!(token_after_a_moment(&church.address), None, "the token is forgotten: {revoke:?}");
+            assert_eq!(token_after_a_moment(&church.base), None, "the token is forgotten: {revoke:?}");
             church.with(|demo| demo.refuse = None);
         }
         let _ = std::fs::remove_dir_all(root);
@@ -1726,31 +1794,131 @@ mod with_the_demo_church {
     fn a_computer_disconnected_in_timelychurch_still_says_so_after_a_restart() {
         let root = folder("restart");
         let files = Files::at(root.clone());
-        let left =
-            Settings { address: "https://x.example.org".to_owned(), disconnected_there: true, ..Settings::default() };
+        let left = Settings {
+            address: "https://x.example.org/api/v1/worship".to_owned(),
+            church_id: Some(Id::new("7")),
+            disconnected_there: true,
+            ..Settings::default()
+        };
         files.save_settings(&left).expect("saved");
-        let mut connection = Connection::new(Some("https://x.example.org".to_owned()), Some(files));
+        let mut connection = Connection::new("https://x.example.org/api/v1/worship".to_owned(), Some(files));
         assert_eq!(connection.status, Status::Disconnected);
         assert!(connection.check_now().is_err(), "nothing is asked until it is connected again");
         let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]
-    fn nothing_is_offered_or_asked_without_the_switch() {
-        let mut connection = Connection::new(None, None);
-        assert_eq!(connection.status, Status::Off);
-        assert!(!connection.offered());
-        assert!(connection.pair("http://127.0.0.1:9", CODE).is_err());
+    fn a_connection_is_taken_up_again_at_the_same_address_after_a_restart() {
+        let church = MockChurch::start();
+        let root = folder("restart-connected");
+        let files = Files::at(root.clone());
+        // The testing aid as someone might type it: taken as pairing keeps it.
+        let given = church.base.replacen("http://", "HTTP://", 1);
+        let mut connection = Connection::new(given.clone(), Some(files.clone()));
+        connection.pair(CODE).expect("started");
+        until(&mut connection, |c| c.status != Status::Pairing);
+        assert_eq!(connection.status, Status::Connected);
+        assert_eq!(files.settings().address, church.base);
+        let church_part = connection.church();
+        drop(connection);
+        let mut again = Connection::new(given, Some(files.clone()));
+        assert_eq!(again.status, Status::Reading, "its token is read, on a thread of its own");
+        until(&mut again, |c| c.status != Status::Reading);
+        assert_eq!(again.status, Status::Connected);
+        assert_eq!(again.church(), church_part);
+        assert_eq!(again.trouble, None);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn nothing_is_asked_of_the_network_or_the_secure_store_until_a_church_pairs() {
+        // With no testing switch and nothing paired: TimelyChurch's own address, and no thread
+        // reading a token (the status would be Reading), no check, no send.
+        let mut connection = Connection::new(base_from(None), None);
+        assert_eq!(connection.status, Status::NotConnected);
         assert!(connection.check_now().is_err());
-        assert!(!connection.count_use("s|1", SongUse::default()));
-        assert_eq!(connection.tick(), None);
+        assert!(!connection.check_due());
+        assert_eq!(connection.tick(), None, "nothing to do, ever");
+        assert!(!connection.count_use("s|1", SongUse::default()), "nothing counted before a church pairs");
+        // The same against the stand-in, with a data folder: not one request.
+        let church = MockChurch::start();
+        let root = folder("never-paired");
+        let mut connection = Connection::new(church.base.clone(), Some(Files::at(root.clone())));
+        assert_eq!(connection.status, Status::NotConnected);
+        let started = Instant::now();
+        while started.elapsed() < Duration::from_millis(200) {
+            connection.tick();
+            assert!(!connection.check_due());
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(church.with(|demo| demo.requests.is_empty()), "{:?}", church.with(|demo| demo.requests.clone()));
+        assert!(!root.join("settings.json").exists(), "nothing written either");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_test_copy_paired_before_the_address_was_built_in_is_asked_to_pair_again() {
+        let church = MockChurch::start();
+        for (name, kept) in [
+            // Paired with the stand-in at its own address, before the API's path was part of it.
+            (
+                "old-address",
+                Settings { address: church.address.clone(), church_id: Some(Id::new("7")), ..Settings::default() },
+            ),
+            // Paired at this address, but before the church's id was kept.
+            ("no-church-id", Settings { address: church.base.clone(), church_id: None, ..Settings::default() }),
+        ] {
+            let root = folder(name);
+            let files = Files::at(root.clone());
+            files
+                .save_settings(&Settings { church: "Demo Church".to_owned(), connected: true, ..kept })
+                .expect("saved");
+            let mut connection = crate::i18n::with_language(crate::i18n::Language::English, || {
+                Connection::new(church.base.clone(), Some(files.clone()))
+            });
+            // Not Reading: its token is never looked for, nor sent anywhere.
+            assert_eq!(connection.status, Status::NotConnected, "{name}");
+            let said = connection.trouble.clone().unwrap_or_default();
+            assert!(said.contains("Connect again with a new pairing code"), "{name}: {said}");
+            assert_eq!(files.settings(), Settings::default(), "{name}: let go, as another church's");
+            assert!(connection.check_now().is_err());
+            for _ in 0..5 {
+                connection.tick();
+            }
+            assert!(church.with(|demo| demo.requests.is_empty()), "{name}");
+            // A new code connects as ever.
+            connection.pair(CODE).expect("started");
+            until(&mut connection, |c| c.status != Status::Pairing);
+            assert_eq!(connection.status, Status::Connected, "{name}");
+            assert_eq!(connection.trouble, None);
+            church.with(|demo| demo.requests.clear());
+            let _ = std::fs::remove_dir_all(root);
+        }
+    }
+
+    #[test]
+    fn pairing_whose_answer_names_no_church_doesnt_connect() {
+        let church = MockChurch::start();
+        church.with(|demo| demo.church = serde_json::json!({"name": "No Id Church"}));
+        let refused = crate::i18n::with_language(crate::i18n::Language::English, || {
+            client::pair(&church.base, &pairing(CODE)).expect_err("no church id")
+        });
+        assert_eq!(refused, Problem::Other("TimelyChurch's answer didn't say which church this is.".to_owned()));
+        let root = folder("no-church");
+        let mut connection = Connection::new(church.base.clone(), Some(Files::at(root.clone())));
+        connection.pair(CODE).expect("started");
+        until(&mut connection, |c| c.status != Status::Pairing);
+        assert_eq!(connection.status, Status::NotConnected);
+        assert!(connection.trouble.is_some());
+        assert_eq!(super::super::token::load(&church.base), None, "no token kept");
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]
     fn a_check_that_cant_reach_timelychurch_is_said_plainly_and_once_an_outage() {
         // Connected, with no token and no files: nothing here asks the network or the system's
         // store for secrets.
-        let mut connection = Connection::new(Some("http://127.0.0.1:9".to_owned()), None);
+        let mut connection = Connection::new("http://127.0.0.1:9".to_owned(), None);
         connection.status = Status::Connected;
         let mut notices = crate::notices::Notices::default();
         let texts = |notices: &crate::notices::Notices| -> Vec<String> {
@@ -1785,7 +1953,7 @@ mod with_the_demo_church {
     fn a_disconnect_while_timelychurch_is_out_of_reach_ends_the_outage() {
         // Connected, with no token and no files: nothing here asks the network or the system's
         // store for secrets.
-        let mut connection = Connection::new(Some("http://127.0.0.1:9".to_owned()), None);
+        let mut connection = Connection::new("http://127.0.0.1:9".to_owned(), None);
         connection.status = Status::Connected;
         let mut notices = crate::notices::Notices::default();
         let out_of_reach = || Problem::Unreachable("TimelyChurch couldn't be reached (timeout: global).".to_owned());

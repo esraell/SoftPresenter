@@ -12,8 +12,8 @@
 //! playlists, and counting songs shown), `view` (the card's state; it is drawn in
 //! `integrations`), `cli` (`sp timelychurch`).
 //!
-//! **Hidden until TimelyChurch's API ships:** nothing is offered, and nothing is ever asked of
-//! the network, unless `SOFTPRESENTER_TIMELYCHURCH_URL` is set ([`gate`]).
+//! TimelyChurch's address is built in ([`BUILT_IN`]): a church types only the pairing code.
+//! Until a church pairs, nothing is asked of the network or the secure store.
 //!
 //! A song made from TimelyChurch carries the same mark as a song from the song catalog
 //! ([`sp_model::CatalogOrigin`], with the source `timelychurch`), so the catalog's rules decide
@@ -44,16 +44,24 @@ pub use wire::{Id, Service};
 
 use sha2::{Digest, Sha256};
 
-/// The address TimelyChurch is offered with, while it is offered only for trying (until its
-/// Worship API ships): with none, there is no card, and nothing is ever asked of the network or
-/// the secure store. Read once, as the app starts.
-pub fn gate() -> Option<String> {
-    // Testing aid: SOFTPRESENTER_TIMELYCHURCH_URL=<base address> offers Settings › Integrations
-    // › TimelyChurch and `sp timelychurch`, with that address suggested for connecting (a test
-    // stand-in on this computer may be plain http, as `mock` is).
-    let base = crate::testing_aids::var("SOFTPRESENTER_TIMELYCHURCH_URL")?;
-    let base = base.trim().trim_end_matches('/');
-    (!base.is_empty()).then(|| base.to_owned())
+/// TimelyChurch's Worship API, version 1, for every church: the requests' paths go after it.
+pub const BUILT_IN: &str = "https://app.timelychurch.com/api/v1/worship";
+
+/// Where TimelyChurch is asked: [`BUILT_IN`], or, in a test copy, the testing aid's address in
+/// its place. Read once, as the app starts.
+pub fn base() -> String {
+    // Testing aid: SOFTPRESENTER_TIMELYCHURCH_URL=<base address> asks the stand-in (`mock`) or
+    // TimelyChurch's own test servers in place of TimelyChurch: https with a certificate the
+    // computer trusts, or plain http to this computer (`client::base` says which it takes).
+    base_from(crate::testing_aids::var("SOFTPRESENTER_TIMELYCHURCH_URL").as_deref())
+}
+
+/// The base from the testing aid's value, when one is set; [`BUILT_IN`] when none is.
+pub fn base_from(aid: Option<&str>) -> String {
+    match aid.map(|aid| aid.trim().trim_end_matches('/')).filter(|aid| !aid.is_empty()) {
+        Some(aid) => aid.to_owned(),
+        None => BUILT_IN.to_owned(),
+    }
 }
 
 /// The source's name in a song's mark and in the keys.
@@ -61,13 +69,13 @@ pub const SOURCE: &str = "timelychurch";
 /// What the app calls it.
 pub const SOURCE_NAME: &str = "TimelyChurch";
 
-/// The key a song made from TimelyChurch is known by in its mark: the church (see
-/// [`church_part`]), the song's id and, when TimelyChurch names it, the arrangement it was made
-/// in. Ids are TimelyChurch's own, unique in one church only.
+/// The key a song made from TimelyChurch is known by in its mark: the church (its part of the
+/// keys, [`church_part`]), the song's id and, when TimelyChurch names it, the arrangement it was
+/// made in. Song and arrangement ids are unique in one church only.
 pub fn song_key(church: &str, song: &Id, arrangement: Option<&Id>) -> String {
     match arrangement {
-        Some(arrangement) => format!("{}/song/{song}/arrangement/{arrangement}", church_part(church)),
-        None => format!("{}/song/{song}", church_part(church)),
+        Some(arrangement) => format!("{church}/song/{song}/arrangement/{arrangement}"),
+        None => format!("{church}/song/{song}"),
     }
 }
 
@@ -94,19 +102,28 @@ impl Made {
     }
 }
 
-/// The key a playlist made from TimelyChurch is known by: the church and the setlist or plan.
+/// The key a playlist made from TimelyChurch is known by: the church (its part of the keys,
+/// [`church_part`]) and the setlist or plan.
 pub fn service_key(church: &str, from: &Made) -> String {
     match from {
-        Made::Setlist(id) => format!("{}/setlist/{id}", church_part(church)),
-        Made::Plan(id) => format!("{}/plan/{id}", church_part(church)),
+        Made::Setlist(id) => format!("{church}/setlist/{id}"),
+        Made::Plan(id) => format!("{church}/plan/{id}"),
     }
 }
 
-/// The church's address as a key holds it: lower case, without `https://` or a slash at the end.
-pub fn church_part(church: &str) -> String {
-    let church = church.trim();
-    let church = church.strip_prefix("https://").or_else(|| church.strip_prefix("http://")).unwrap_or(church);
-    church.trim_end_matches('/').to_lowercase()
+/// The church's part of the keys: the id TimelyChurch gave the church at pairing (`church-7`),
+/// unique among all TimelyChurch's churches, so two churches never share a key. Asked at another
+/// address than TimelyChurch's own (the testing aid), that address's host comes first
+/// (`127.0.0.1:4320/church-7`), so a stand-in's church never shares one with a real church.
+/// Empty without an id fit for a key.
+pub fn church_part(base: &str, church_id: Option<&Id>) -> String {
+    let Some(id) = church_id.filter(|id| id.is_safe()) else { return String::new() };
+    if base == BUILT_IN {
+        return format!("church-{id}");
+    }
+    let rest = base.split_once("://").map_or(base, |(_, rest)| rest);
+    let host = rest.split('/').next().unwrap_or("").to_lowercase();
+    format!("{host}/church-{id}")
 }
 
 /// 16 hex letters of the SHA-256 of a value's JSON: a fingerprint that changes when the value

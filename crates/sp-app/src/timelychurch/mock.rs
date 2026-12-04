@@ -25,8 +25,9 @@
 //! - `GET /_mock/uses`: the song uses recorded, and how many were sent in all.
 //!
 //! To try the app against it: `cargo test -p sp-app timelychurch::mock::serve -- --ignored
-//! --nocapture` serves it at <http://127.0.0.1:4320> until stopped (the pairing code is
-//! `DEMO-2026`); start a test copy with `SOFTPRESENTER_TIMELYCHURCH_URL=http://127.0.0.1:4320`.
+//! --nocapture` serves it at <http://127.0.0.1:4320/api/v1/worship> until stopped (the pairing
+//! code is `DEMO-2026`); start a test copy with
+//! `SOFTPRESENTER_TIMELYCHURCH_URL=http://127.0.0.1:4320/api/v1/worship`.
 //! Every word in it was written for it.
 
 use std::io::{Read, Write};
@@ -80,7 +81,10 @@ pub struct Demo {
 
 /// The demo church, serving.
 pub struct MockChurch {
+    /// Its own address (`http://127.0.0.1:PORT`), where `/_mock/…` is.
     pub address: String,
+    /// Where its Worship API is, as the app is given it (`…/api/v1/worship`, as TimelyChurch's).
+    pub base: String,
     state: Arc<Mutex<Demo>>,
     /// Requests being answered now, and the most there ever were at once.
     at_once: Arc<(AtomicUsize, AtomicUsize)>,
@@ -135,7 +139,8 @@ impl MockChurch {
                 });
             }
         });
-        Ok(MockChurch { address, state, at_once })
+        let base = format!("{address}{ROOT}");
+        Ok(MockChurch { address, base, state, at_once })
     }
 
     /// The most requests it was answering at once.
@@ -573,8 +578,8 @@ fn song(id: &str, version: u32) -> Option<serde_json::Value> {
 #[ignore = "serves the demo church until stopped, for trying the app by hand"]
 fn serve() {
     let church = MockChurch::start_at(4320).unwrap_or_else(|_| MockChurch::start());
-    println!("The demo church is at {} (pairing code {CODE}).", church.address);
-    println!("Start a test copy with SOFTPRESENTER_TIMELYCHURCH_URL={}", church.address);
+    println!("The demo church is at {} (pairing code {CODE}).", church.base);
+    println!("Start a test copy with SOFTPRESENTER_TIMELYCHURCH_URL={}", church.base);
     loop {
         std::thread::sleep(std::time::Duration::from_secs(3600));
     }

@@ -62,9 +62,6 @@ impl crate::App {
     /// Does what the card asked, takes in what the connection's threads found, applies it, and
     /// counts songs shown. Called from the idle loop; says when it next wants to be called.
     pub(crate) fn tick_timelychurch(&mut self) -> Option<Instant> {
-        if !self.timelychurch.offered() {
-            return None;
-        }
         self.timelychurch_requests();
         let mut wake = self.timelychurch.tick();
         let said = std::mem::take(&mut self.timelychurch.said);
@@ -113,7 +110,7 @@ impl crate::App {
             return;
         };
         let outcome = match request {
-            Request::Connect { address, code } => self.timelychurch.pair(&address, &code),
+            Request::Connect { code } => self.timelychurch.pair(&code),
             Request::CheckNow => self.timelychurch.check_now(),
             Request::Disconnect => {
                 self.timelychurch.disconnect();
@@ -159,7 +156,7 @@ impl crate::App {
         let full = !self.show.anything_live();
         let editing =
             self.running.as_ref().and_then(|r| r.home_state.editing.as_ref().map(|draft| draft.at.presentation));
-        let church = self.timelychurch.settings.address.clone();
+        let church = self.timelychurch.church();
         let when = now();
         // Cleared only where something has to wait.
         let mut complete = true;
@@ -497,7 +494,8 @@ impl crate::App {
         }
         let Some((church, song, arrangement)) = super::parse_song_key(&mark.key) else { return };
         // A song of another church is never told to this one.
-        if church != super::church_part(&self.timelychurch.settings.address) {
+        let here = self.timelychurch.church();
+        if here.is_empty() || church != here {
             return;
         }
         let Some((kind, service)) = service_of(&origin.key) else { return };
@@ -524,15 +522,18 @@ impl crate::App {
     fn timelychurch_view(&mut self) {
         let Some(running) = self.running.as_mut() else { return };
         let connection = &self.timelychurch;
+        // The playlists of the church paired with (none before one is).
+        let church = connection.church();
+        let prefix = format!("{church}/");
         let mut rows: Vec<ServiceRow> = running
             .home_state
             .services
             .list
             .iter()
+            .filter(|_| !church.is_empty())
             .filter_map(|playlist| {
                 let origin = playlist.origin.as_ref().filter(|o| o.source == super::SOURCE)?;
-                let church = super::church_part(&connection.settings.address);
-                if !origin.key.starts_with(&format!("{church}/")) {
+                if !origin.key.starts_with(&prefix) {
                     return None;
                 }
                 let state = if origin.removed {
@@ -552,14 +553,11 @@ impl crate::App {
         rows.sort_by(|a, b| a.date.cmp(&b.date));
         let view = &mut running.home_state.timelychurch;
         let fresh = super::view::View {
-            offered: true,
             open: view.open,
-            asks_address: super::client::ONE_ADDRESS.is_none(),
-            typed_address: view.typed_address.clone(),
             typed_code: view.typed_code.clone(),
             status: connection.status.clone(),
             church: connection.settings.church.clone(),
-            address: connection.settings.address.clone(),
+            address: connection.testing_address().unwrap_or_default().to_owned(),
             last_checked: connection.settings.last_checked,
             checking: connection.checking(),
             trouble: connection.trouble.clone(),
@@ -569,11 +567,7 @@ impl crate::App {
             request: view.request.clone(),
         };
         if *view != fresh {
-            let first = !view.offered;
             *view = fresh;
-            if first || view.typed_address.is_empty() {
-                view.typed_address = connection.suggested_address();
-            }
             running.home_window.request_redraw();
             for panel in &running.panels {
                 panel.window.request_redraw();
@@ -601,7 +595,7 @@ impl crate::App {
         let sent = self.timelychurch.kept_song(&asked.0, asked.1.as_ref()).ok_or_else(|| {
             format!("{}: TimelyChurch's version isn't kept on this computer; check again first.", old.title)
         })?;
-        let made = super::make_song(&self.timelychurch.settings.address, &sent, sp_model::MOST_LINES, now());
+        let made = super::make_song(&self.timelychurch.church(), &sent, sp_model::MOST_LINES, now());
         self.change_song(at, catalog::refreshed_song(&old, made.song));
         crate::applog::event("timelychurch", &format!("{} took the newer version from TimelyChurch", old.title));
         Ok(format!("{} now has the newer version from TimelyChurch. Undo brings your version back.", old.title))
@@ -621,7 +615,7 @@ impl crate::App {
     /// Puts TimelyChurch's version of a playlist the church changed in its place. The error is
     /// a sentence.
     pub(crate) fn timelychurch_use_newer_playlist(&mut self, at: usize) -> Result<String, String> {
-        let church = self.timelychurch.settings.address.clone();
+        let church = self.timelychurch.church();
         let list = self.timelychurch.list.clone();
         let copies = self.timelychurch_places();
         let Some(running) = self.running.as_mut() else { return Err("The window isn't open yet.".to_owned()) };
@@ -742,9 +736,9 @@ mod checks {
 
     #[test]
     fn a_playlists_key_names_its_service() {
-        assert_eq!(service_of("church.example.org/setlist/501"), Some(("setlist".to_owned(), Id::new("501"))));
-        assert_eq!(service_of("church.example.org/plan/a-9"), Some(("plan".to_owned(), Id::new("a-9"))));
-        assert_eq!(service_of("church.example.org/song/1"), None);
+        assert_eq!(service_of("church-7/setlist/setlist-501"), Some(("setlist".to_owned(), Id::new("setlist-501"))));
+        assert_eq!(service_of("127.0.0.1:4320/church-7/plan/plan-9"), Some(("plan".to_owned(), Id::new("plan-9"))));
+        assert_eq!(service_of("church-7/song/1"), None);
         assert_eq!(service_of("nothing"), None);
     }
 

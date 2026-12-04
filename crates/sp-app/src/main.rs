@@ -12834,7 +12834,7 @@ impl App {
                         state.preferences_pane = home::Pane::SongFiles;
                         state.find_songs.added.push(std::path::PathBuf::from("Worship songs"));
                     }
-                    // TimelyChurch's page, where it is offered.
+                    // TimelyChurch's page.
                     "timelychurch" | "timelychurch-end" => {
                         state.preferences_pane = home::Pane::Integrations;
                         state.timelychurch.open = true;
@@ -16577,7 +16577,7 @@ fn main() -> ExitCode {
         catalog: catalog_cli::CatalogState::default(),
         free_songbooks: free_songbooks_cli::Installs::default(),
         finding: find_songs_cli::Finding::default(),
-        timelychurch: timelychurch::Connection::new(timelychurch::gate(), timelychurch::Files::in_data_dir()),
+        timelychurch: timelychurch::Connection::new(timelychurch::base(), timelychurch::Files::in_data_dir()),
         voxlive_preview: None,
         media_playlists: Vec::new(),
         unread: Vec::new(),

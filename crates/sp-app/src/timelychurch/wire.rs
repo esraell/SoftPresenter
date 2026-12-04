@@ -7,14 +7,12 @@
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-/// Where the device's requests go, under the church's TimelyChurch address: version 1 of the
-/// Worship API, as TimelyChurch's answer wrote the paths. A version 2 would be a new set of
-/// shapes beside these.
-const ROOT: &str = "/api/v1/worship";
+// The paths go after the address TimelyChurch is asked at (`super::BUILT_IN`, which names
+// version 1 of the Worship API: a version 2 would be a new set of shapes beside these).
 
 /// `POST`: a pairing code for a device token.
 pub fn pair_path() -> String {
-    format!("{ROOT}/devices/pair")
+    "/devices/pair".to_owned()
 }
 
 /// How many services a page of the list may hold: TimelyChurch's most (100 unless asked), and
@@ -24,20 +22,20 @@ pub const PER_PAGE: u32 = 200;
 
 /// `GET`: the services between two dates, `YYYY-MM-DD`, both days included, on one page.
 pub fn services_path(from: &str, to: &str) -> String {
-    format!("{ROOT}/services?from={from}&to={to}&per_page={PER_PAGE}")
+    format!("/services?from={from}&to={to}&per_page={PER_PAGE}")
 }
 
 /// `GET`: a song, in an arrangement (`arrangement`, its id) or, left out, its default.
 pub fn song_path(song: &Id, arrangement: Option<&Id>) -> String {
     match arrangement {
-        Some(arrangement) => format!("{ROOT}/songs/{song}?arrangement={arrangement}"),
-        None => format!("{ROOT}/songs/{song}"),
+        Some(arrangement) => format!("/songs/{song}?arrangement={arrangement}"),
+        None => format!("/songs/{song}"),
     }
 }
 
 /// `POST`: a song shown, with an `Idempotency-Key` header.
 pub fn song_uses_path() -> String {
-    format!("{ROOT}/song-uses")
+    "/song-uses".to_owned()
 }
 
 /// A field's value, or its empty value when it is `null`.

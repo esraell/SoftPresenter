@@ -3035,10 +3035,10 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
 - **Integrations** (Settings): the services SoftPresenter works with, each the same card, two
   across where there is room: its logo (VoxLive's and TimelyChurch's, the owner's own; Canva's
   icon for Canva Sync; Worship Leader App's initials), its name and one line, then a light with
-  how it stands in the fixed-width face and one key (Connect, Open, or Soon), and a last, dashed
+  how it stands in the fixed-width face and one key (Connect or Open), and a last, dashed
   card asking which other app or device the church uses, with **Request an Integration…**,
   which opens Report a Problem or Ask for Something (below) at Connect an App or Device. Worship Leader App's card shows only where the song catalog is offered,
-  as before; TimelyChurch's is greyed as Coming soon, taking no clicks, unless it is offered. A card opens
+  as before. A card opens
   that service's page in place, every one the same way and in the cards and rows of the rest of
   Settings: the way back to Integrations, its logo, name and how it stands with what it brings,
   the long line saying what it does, then its cards, what the service shows first (VoxLive's
@@ -3168,17 +3168,23 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   cleanly (a refresh of the sign-in under way is waited out, so its new token is kept). Nothing
   runs while the app is closed; a macro with Sync from Canva and Run When SoftPresenter Opens
   fetches a fresh video at each start.
-- **TimelyChurch** (Settings › Integrations, **hidden until TimelyChurch's Worship API ships**:
-  offered only in a test copy (`SOFTPRESENTER_DATA` set) with `SOFTPRESENTER_TIMELYCHURCH_URL`
-  set, and nothing is asked of the network without them). Connect to TimelyChurch takes the
-  church's TimelyChurch address and a pairing code an administrator makes there (Worship ›
-  Setlists › Devices, the Presentation apps card; 8 characters, once, within 15 minutes), or `sp timelychurch
-  connect` with the code on its standard input; the device token goes into the system's store for
-  secrets (the Keychain, Credential Manager or the Secret Service; a test copy keeps its own in
-  its own folder), only ever in the `Authorization` header, only to that address, over HTTPS. Connected, the page lists the upcoming services (a row each,
+- **TimelyChurch** (Settings › Integrations; for churches on TimelyChurch's plans that include
+  its Worship API). Its address is built in (`https://app.timelychurch.com/api/v1/worship`), so
+  Connect to TimelyChurch takes only a pairing code an administrator makes there (Worship ›
+  Setlists › Devices, the Presentation apps card; 8 to 12 characters, once, within 15 minutes),
+  or `sp timelychurch connect` with the code on its standard input. Nothing is asked of the
+  network or the secure store until a code is given. The device token goes into the system's
+  store for secrets (the Keychain, Credential Manager or the Secret Service; a test copy keeps
+  its own in its own folder), only ever in the `Authorization` header, only to the address it
+  was paired at, over HTTPS. The church is known by the id TimelyChurch gives it at pairing, so
+  two churches never share a song or playlist. Connected, the page lists the upcoming services (a row each,
   its day and songs, and how it stands at the right: Up to date in green, Changed here, or newer
   in TimelyChurch and removed in amber), then Connection: "Connected to <church> · last checked
-  …", its address, Check Now and Disconnect (which keeps the songs and playlists made). The services of the next four weeks are asked for soon
+  …", Check Now and Disconnect (which keeps the songs and playlists made). A test copy can be
+  pointed at a stand-in with `SOFTPRESENTER_TIMELYCHURCH_URL`, and its page then shows that
+  address; a connection is taken up again only at the address it was made at, and a copy
+  paired elsewhere asks for a new code ("This computer's earlier connection to TimelyChurch
+  can't be used any more. Connect again with a new pairing code."). The services of the next four weeks are asked for soon
   after the start and then whenever TimelyChurch's answer is stale (its `max-age`: 30 seconds on
   a day with a service today or tomorrow, else five minutes, plus up to a tenth), with the last
   list's ETag, one request at a time and no more than 50 a minute; a song is fetched again when
@@ -3190,10 +3196,11 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   `keep-mine`); a service removed in TimelyChurch leaves its playlist, noted as removed; changes
   wait while anything is on screen. A TimelyChurch song put on screen from its service's
   playlist on the service's day is told to TimelyChurch once per service, queued on disk with
-  its own idempotency key until sent. A computer disconnected in TimelyChurch (a 401, or a 403
-  that says `device_revoked` in any place a code may be) forgets the token, says "This computer was disconnected from
-  TimelyChurch" and stops asking. Any other 403 (the church's subscription isn't active, its plan
-  doesn't include this) keeps the token: the card says Paused with TimelyChurch's own message
+  its own idempotency key until sent (none for a computer whose pairing didn't allow it, and a
+  key longer than TimelyChurch's 8 letters is left out of the use). A computer disconnected in
+  TimelyChurch (any 401, or a 403 that says `device_revoked` in any place a code may be) forgets
+  the token, says "This computer was disconnected from TimelyChurch" and stops asking. Any other
+  403 (the church, its subscription or its plan) keeps the token: the card says Paused with TimelyChurch's own message
   ("TimelyChurch says: …", plain text on one line, at most 200 letters, control and
   right-to-left characters taken out, no link made live) or, without one, a sentence of ours for
   its code, and that the connection is kept; the notices and the log say it once. It asks again

@@ -510,11 +510,13 @@ pub fn run_client(args: Vec<String>) -> std::process::ExitCode {
         );
         return std::process::ExitCode::FAILURE;
     }
-    // `timelychurch connect [ADDRESS]` the same way: the pairing code on the standard input.
+    // `timelychurch connect` the same way: the pairing code on the standard input.
     let pairing =
         args.len() >= 2 && args[0].eq_ignore_ascii_case("timelychurch") && args[1].eq_ignore_ascii_case("connect");
-    if pairing && args.len() > 3 {
-        say_err!("Give the pairing code on the standard input: echo \"$CODE\" | sp timelychurch connect [ADDRESS]");
+    if pairing && args.len() > 2 {
+        say_err!(
+            "Give the pairing code on the standard input, not as an argument: echo \"$CODE\" | sp timelychurch connect"
+        );
         return std::process::ExitCode::FAILURE;
     }
     // `remote password` the same way: the new password on one line of the standard input,
@@ -1139,6 +1141,15 @@ Layers and controls
   canva presentation LINK | canva pages | canva divider N      the presentation, its pages, and
                                the divider page (the pages above it go in the video)
   canva disconnect --yes       forget the sign-in on this computer
+  timelychurch                 whether TimelyChurch is connected, to which church, and when it
+                               last checked
+  timelychurch connect         connect with a pairing code read from the standard input (made in
+                               TimelyChurch under Worship › Setlists › Devices; never as an argument)
+  timelychurch check | timelychurch services | timelychurch newer     check for changes now |
+                               the playlists made from its services | what is waiting
+  timelychurch use-newer SONG|PLAYLIST | timelychurch keep-mine SONG   take TimelyChurch's newer
+                               version | keep yours
+  timelychurch disconnect --yes    forget the connection on this computer
   bible REFERENCE [--show]     look a passage up (and put its first verse on screen)
   bible REFERENCE --add [to PLAYLIST]
                                look it up and put it in a playlist, with the page's rows

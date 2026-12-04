@@ -4,9 +4,9 @@
 //! page in place, every page the same way, in the cards and rows of the rest of Settings: the way
 //! back, its logo and how it stands, what it brings, then what the service shows first, then the
 //! presentation or the connection, then the account; every hint is a line on the page. Worship Leader App's free songbooks (where the song catalog is
-//! offered, `songbooks`), VoxLive, Canva Sync, TimelyChurch (where it is offered,
-//! `timelychurch`) and NDI (installing it, its updates and removing it, `ndi_download`); a
-//! service not offered yet is greyed as coming soon. The last card asks which other app or
+//! offered, `songbooks`), VoxLive, Canva Sync, TimelyChurch (`timelychurch`) and NDI
+//! (installing it, its updates and removing it, `ndi_download`); a service not offered yet
+//! would be greyed as coming soon. The last card asks which other app or
 //! device a church uses, and opens the Report a Problem or Ask for Something window at Connect an
 //! App or Device (`report_request`).
 
@@ -51,8 +51,7 @@ pub struct Ndi<'a> {
 }
 
 /// The pane: the list of services, or the page of the one open, or a screen's look.
-/// `songbooks` is given only where the song catalog is offered; TimelyChurch's card is greyed
-/// as coming soon unless it is offered (`timelychurch.offered`). The list's last card opens the
+/// `songbooks` is given only where the song catalog is offered. The list's last card opens the
 /// window of `ask`. True when NDI's page asked for Settings › Screens.
 pub fn pane(
     ui: &mut egui::Ui,
@@ -75,7 +74,7 @@ pub fn pane(
     } else if canva.open {
         canva_page(ui, canva);
         scrolled_to_end(ui);
-    } else if timelychurch.offered && timelychurch.open {
+    } else if timelychurch.open {
         timelychurch_page(ui, timelychurch);
         scrolled_to_end(ui);
     } else if let (true, Some(songbooks)) = (songbooks_open, songbooks.as_deref_mut()) {
@@ -159,7 +158,7 @@ struct Service<'a> {
     about: &'a str,
     /// How it stands: the light's colour (faint for off) and the words.
     state: (Color32, String),
-    /// Its key's words: Connect, Open, or Soon for a service that isn't working yet.
+    /// Its key's words: Connect or Open.
     key: &'a str,
     /// Greyed, as "Coming soon", until it works.
     soon: bool,
@@ -185,8 +184,6 @@ fn list(
     ui.add_space(14.0 - ui.spacing().item_spacing.y);
     let connect = t("integrations.connect", "Connect");
     let open = t("integrations.open", "Open");
-    let soon_key = t("integrations.soon", "Soon");
-    let soon_words = || (CARE, t("integrations.state.soon", "Coming soon").to_owned());
     let songbooks_offered = songbooks.is_some();
     let songbooks_state = songbooks.as_deref().map(crate::songbooks::state_words);
     let services = [
@@ -221,18 +218,9 @@ fn list(
             mark: Mark::Logo(Logo::TimelyChurch),
             name: crate::timelychurch::SOURCE_NAME,
             about: t("integrations.timelychurch.about.short", "Service plans and set lists from your church planner"),
-            state: if timelychurch.offered { timelychurch_state(timelychurch) } else { soon_words() },
-            key: if !timelychurch.offered {
-                soon_key
-            } else if matches!(
-                timelychurch.status,
-                crate::timelychurch::Status::NotConnected | crate::timelychurch::Status::Off
-            ) {
-                connect
-            } else {
-                open
-            },
-            soon: !timelychurch.offered,
+            state: timelychurch_state(timelychurch),
+            key: if timelychurch.status == crate::timelychurch::Status::NotConnected { connect } else { open },
+            soon: false,
         },
         Service {
             mark: Mark::Logo(Logo::Ndi),
@@ -815,7 +803,7 @@ fn timelychurch_state(view: &crate::timelychurch::View) -> (Color32, String) {
     use crate::timelychurch::Status as S;
     match &view.status {
         S::Reading => (TEXT_FAINT, "…".to_owned()),
-        S::Off | S::NotConnected => (TEXT_FAINT, t("integrations.state.not_connected", "Not connected").to_owned()),
+        S::NotConnected => (TEXT_FAINT, t("integrations.state.not_connected", "Not connected").to_owned()),
         S::Pairing => (TEXT_FAINT, t("integrations.state.connecting", "Connecting…").to_owned()),
         S::Disconnected => {
             (crate::studio::TALLY, t("integrations.timelychurch.state.disconnected", "Disconnected").to_owned())
@@ -849,8 +837,8 @@ fn service_date(date: &str) -> String {
     }
 }
 
-/// Settings › Integrations › TimelyChurch: Connect to TimelyChurch (the church's address and a
-/// pairing code); once connected, the playlists made from its upcoming services, then the
+/// Settings › Integrations › TimelyChurch: Connect to TimelyChurch (a pairing code: TimelyChurch's
+/// address is built in); once connected, the playlists made from its upcoming services, then the
 /// connection (the church, when it was last checked, Check Now and Disconnect).
 fn timelychurch_page(ui: &mut egui::Ui, view: &mut crate::timelychurch::View) {
     use crate::timelychurch::{Request as R, Status as S};
@@ -870,7 +858,6 @@ fn timelychurch_page(ui: &mut egui::Ui, view: &mut crate::timelychurch::View) {
     );
     let mut request = None;
     match &view.status {
-        S::Off => {}
         S::Reading => {
             parts::note(ui, t("integrations.timelychurch.reading", "Reading the connection kept on this computer…"));
         }
@@ -890,8 +877,8 @@ fn timelychurch_page(ui: &mut egui::Ui, view: &mut crate::timelychurch::View) {
     }
 }
 
-/// Connect to TimelyChurch: the church's address (unless TimelyChurch has one address for
-/// every church) and the pairing code an administrator made; Return in the code connects too.
+/// Connect to TimelyChurch: the pairing code an administrator made (TimelyChurch's address is
+/// built in); Return in the code connects too.
 fn timelychurch_connect(
     ui: &mut egui::Ui,
     view: &mut crate::timelychurch::View,
@@ -911,17 +898,10 @@ fn timelychurch_connect(
             ui,
             t(
                 "integrations.timelychurch.connect.about",
-                "In TimelyChurch, an administrator opens Worship › Setlists › Devices and makes a pairing code in the Presentation apps card. Type your church's TimelyChurch address and the code here. The connection is kept in this computer's secure store and used only with your church's TimelyChurch.",
+                "In TimelyChurch, an administrator opens Worship › Setlists › Devices and makes a pairing code in the Presentation apps card. Type the code here. The connection is kept in this computer's secure store and used only with TimelyChurch.",
             ),
         );
         let pairing = view.status == crate::timelychurch::Status::Pairing;
-        if view.asks_address {
-            let address = t("integrations.timelychurch.address", "Address");
-            let hint = (false, "yourchurch.timelychurch.com");
-            parts::field_row(ui, "timelychurch address", address, "", &mut view.typed_address, hint, 240.0, None)
-                .0
-                .hint(t("quickhelp.timelychurch.address", "Your church\u{2019}s TimelyChurch address."));
-        }
         let code = t("integrations.timelychurch.code", "Pairing code");
         let (field, _) =
             parts::field_row(ui, "timelychurch code", code, "", &mut view.typed_code, (false, ""), 240.0, None);
@@ -930,18 +910,14 @@ fn timelychurch_connect(
             "The pairing code an administrator made in TimelyChurch, under Worship \u{203a} Setlists \u{203a} Devices. It works once, within 15 minutes.",
         ));
         let mut connect = field.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
-        let filled =
-            !view.typed_code.trim().is_empty() && (!view.asks_address || !view.typed_address.trim().is_empty());
+        let filled = !view.typed_code.trim().is_empty();
         let lead = if pairing { t("integrations.state.connecting", "Connecting…") } else { "" };
         let key = parts::Key::main(t("integrations.timelychurch.connect", "Connect"))
             .enabled(filled && !pairing)
             .hint(t("quickhelp.timelychurch.connect", "Connect to your church\u{2019}s TimelyChurch with this code."));
         connect |= parts::keys_line(ui, "timelychurch connect", lead, &[key]).is_some();
         if connect && filled && !pairing {
-            *request = Some(crate::timelychurch::Request::Connect {
-                address: view.typed_address.trim().to_owned(),
-                code: std::mem::take(&mut view.typed_code),
-            });
+            *request = Some(crate::timelychurch::Request::Connect { code: std::mem::take(&mut view.typed_code) });
         }
         if let Some(problem) = &view.problem {
             warn(ui, problem);
@@ -950,8 +926,8 @@ fn timelychurch_connect(
 }
 
 /// Connected: the playlists made from TimelyChurch's upcoming services, each with how it stands
-/// against its service; then the church and when it was last checked, its address, Check Now and
-/// Disconnect, and the songs shown that are still to be told. Refused for now (403), the same,
+/// against its service; then the church and when it was last checked (and, asking a testing
+/// address, that address), Check Now and Disconnect, and the songs shown that are still to be told. Refused for now (403), the same,
 /// with TimelyChurch's words (plain text, already cleaned) and that the connection is kept.
 fn timelychurch_connected(
     ui: &mut egui::Ui,
@@ -1759,9 +1735,9 @@ mod tests {
         }
         let ctx = egui::Context::default();
         let (mut voxlive, mut canva) = (View::default(), crate::canva::View::default());
-        let mut not_offered = crate::timelychurch::View::default();
+        let mut not_connected = crate::timelychurch::View::default();
         let mut drawn = ctx.run_ui(egui::RawInput::default(), |ui| {
-            let timelychurch = timelychurch.as_deref_mut().unwrap_or(&mut not_offered);
+            let timelychurch = timelychurch.as_deref_mut().unwrap_or(&mut not_connected);
             let mut download =
                 crate::ndi_download::NdiDownload::in_folder(std::env::temp_dir().join("softpresenter-no-ndi"));
             let ndi = Ndi { download: &mut download, found: false, open: &mut false };
@@ -1780,7 +1756,7 @@ mod tests {
             let without = words_drawn(None);
             assert!(without.iter().any(|w| w == "VoxLive") && without.iter().any(|w| w == "Canva Sync"), "{without:?}");
             assert!(!without.iter().any(|w| w.contains("Worship Leader App")), "{without:?}");
-            assert_eq!(without.iter().filter(|w| *w == "COMING SOON").count(), 1, "TimelyChurch only: {without:?}");
+            assert!(!without.iter().any(|w| w == "COMING SOON"), "every service works: {without:?}");
             let mut songbooks = crate::songbooks::View::default();
             let with = words_drawn(Some(&mut songbooks));
             assert!(with.iter().any(|w| w == "Worship Leader App"), "{with:?}");
@@ -1789,18 +1765,21 @@ mod tests {
     }
 
     #[test]
-    fn timelychurch_is_coming_soon_unless_offered_and_its_page_follows_the_connection() {
+    fn timelychurch_is_always_listed_and_its_page_follows_the_connection() {
         use crate::timelychurch::{RowState, ServiceRow, Status, View as Card};
         crate::i18n::with_language(crate::i18n::Language::English, || {
-            let soon = words_drawn(None);
-            assert!(soon.iter().any(|w| w == "TimelyChurch") && soon.iter().any(|w| w == "Soon"), "{soon:?}");
-            let mut card = Card { offered: true, status: Status::NotConnected, asks_address: true, ..Card::default() };
-            let listed = words_drawn_with(None, Some(&mut card));
+            // As it stands with nothing set: listed, with Connect.
+            let listed = words_drawn(None);
             assert!(listed.iter().any(|w| w == "TimelyChurch") && listed.iter().any(|w| w == "Connect"), "{listed:?}");
-            card.open = true;
+            assert!(!listed.iter().any(|w| w == "Soon"), "{listed:?}");
+            let mut card = Card { open: true, ..Card::default() };
+            assert_eq!(card.status, Status::NotConnected);
             let page = words_drawn_with(None, Some(&mut card));
-            for words in ["Connect to TimelyChurch", "Address", "Pairing code", "Connect"] {
+            for words in ["Connect to TimelyChurch", "Pairing code", "Connect"] {
                 assert!(page.iter().any(|w| w == words), "{words}: {page:?}");
+            }
+            for words in ["Address", "yourchurch.timelychurch.com"] {
+                assert!(!page.iter().any(|w| w == words), "only the code is asked for: {page:?}");
             }
             card.status = Status::Connected;
             card.church = "Demo Church".to_owned();
@@ -1987,11 +1966,9 @@ mod tests {
         use crate::timelychurch::{RowState, ServiceRow};
         let mut services = Services::default();
         let card = &mut services.timelychurch;
-        card.offered = true;
         card.open = true;
         card.status = crate::timelychurch::Status::Connected;
         card.church = "Demo Church".to_owned();
-        card.address = "https://demo.timelychurch.test".to_owned();
         card.uses_waiting = 1;
         let row = |name: &str, date: &str, songs, state| ServiceRow {
             name: name.to_owned(),
@@ -2011,10 +1988,8 @@ mod tests {
     fn timelychurch_signed_out() -> Services {
         let mut services = Services::default();
         let card = &mut services.timelychurch;
-        card.offered = true;
         card.open = true;
         card.status = crate::timelychurch::Status::NotConnected;
-        card.asks_address = true;
         services
     }
 
@@ -2240,7 +2215,6 @@ mod tests {
                 "Connection",
                 "CONNECTED",
                 "Connected to Demo Church · not checked yet",
-                "https://demo.timelychurch.test",
                 "Check Now",
                 "Disconnect",
                 "1 song shown is waiting to be told to TimelyChurch.",
@@ -2248,6 +2222,11 @@ mod tests {
                 assert!(has(&words, wanted), "{wanted}");
             }
             assert!(words.iter().any(|(said, _)| said.ends_with(" · 5 songs")), "the date and the songs");
+            assert!(!words.iter().any(|(said, _)| said.contains("://")), "TimelyChurch's own address isn't shown");
+            services.timelychurch.address = "http://127.0.0.1:4320/api/v1/worship".to_owned();
+            let testing = drawn(&ctx, &mut services, 740.0, vec![]);
+            assert!(has(&testing, "http://127.0.0.1:4320/api/v1/worship"), "a testing address is");
+            services.timelychurch.address.clear();
             assert!(has(
                 &words,
                 "Check Now asks TimelyChurch for changes now (it is asked every few minutes anyway). Disconnect forgets the connection on this computer; the songs and playlists it made stay"
@@ -2299,20 +2278,19 @@ mod tests {
     }
 
     #[test]
-    fn timelychurch_connects_with_the_address_and_the_pairing_code() {
+    fn timelychurch_connects_with_only_the_pairing_code() {
         use crate::timelychurch::Request as R;
         crate::i18n::with_language(crate::i18n::Language::English, || {
             let ctx = crate::studio::tests::styled();
             let mut services = timelychurch_signed_out();
             let words = drawn(&ctx, &mut services, 740.0, vec![]);
             assert!(has(&words, "Connect to TimelyChurch") && has(&words, "WITH A PAIRING CODE"));
-            assert!(has(&words, "yourchurch.timelychurch.com"), "the address's hint");
+            assert!(!has(&words, "Address") && !has(&words, "yourchurch.timelychurch.com"), "no address asked for");
             click(&ctx, &mut services, "Connect");
-            assert_eq!(services.timelychurch.request.take(), None, "greyed until both are typed");
-            type_into(&ctx, &mut services, "Address", "http://127.0.0.1:4320");
+            assert_eq!(services.timelychurch.request.take(), None, "greyed until the code is typed");
             type_into(&ctx, &mut services, "Pairing code", "DEMO-2026");
             press_return(&ctx, &mut services);
-            let connect = R::Connect { address: "http://127.0.0.1:4320".to_owned(), code: "DEMO-2026".to_owned() };
+            let connect = R::Connect { code: "DEMO-2026".to_owned() };
             assert_eq!(services.timelychurch.request.take(), Some(connect.clone()));
             assert!(services.timelychurch.typed_code.is_empty(), "the code isn't kept once asked");
             type_into(&ctx, &mut services, "Pairing code", "DEMO-2026");

@@ -25,10 +25,12 @@ pub const FOLDER: &str = "TimelyChurch";
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
-    /// The church's TimelyChurch address the computer was paired with (`https://…`).
+    /// The address the computer was paired at (TimelyChurch's own, or the testing aid's): the
+    /// connection is taken up again only at that address.
     pub address: String,
     /// The church's name, as TimelyChurch gave it.
     pub church: String,
+    /// TimelyChurch's id for the church: its part of the keys (`super::church_part`).
     pub church_id: Option<Id>,
     /// What the token may do, as pairing said (`None`: it didn't say).
     pub scopes: Option<Vec<String>>,

@@ -1,6 +1,9 @@
 //! Keeping in step with TimelyChurch: the connection's state on the window's thread, and the
 //! checks and sends it starts on threads of their own.
 //!
+//! - **Before a church pairs** nothing is asked of the network or the secure store: a token is
+//!   read only when the settings say one was kept, at the address TimelyChurch is asked at now.
+//!
 //! - **Asking:** while connected, the services list is asked for soon after the app starts and
 //!   then again once its answer is stale (its `Cache-Control: max-age`, 30 s on a day with a
 //!   service today or tomorrow and 300 s otherwise, plus up to a tenth more so computers don't
@@ -104,11 +107,9 @@ fn roll() -> u64 {
 /// How the connection stands.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum Status {
-    /// Not offered in this build (the testing switch isn't set): nothing is ever asked.
-    #[default]
-    Off,
     /// The kept token is being read.
     Reading,
+    #[default]
     NotConnected,
     /// A pairing code is being exchanged.
     Pairing,
@@ -178,8 +179,8 @@ enum Answer {
 
 /// The connection to TimelyChurch, kept on the window's thread.
 pub struct Connection {
-    /// The testing switch's address; `None`: nothing is offered and nothing is ever asked.
-    gate: Option<String>,
+    /// The address TimelyChurch is asked at (`super::base`): its own, or the testing aid's.
+    base: String,
     files: Option<Files>,
     pub settings: Settings,
     token: Option<String>,
@@ -238,18 +239,23 @@ pub enum Said {
 }
 
 impl Connection {
-    /// The connection as it was left. With `gate` (the testing switch's address) unset, it is
-    /// off: no thread, no token read, no request.
-    pub fn new(gate: Option<String>, files: Option<Files>) -> Connection {
+    /// The connection as it was left, asking TimelyChurch at `base` (`super::base`). The token
+    /// kept is read (on a thread of its own) only when the settings say the computer was paired
+    /// at this same address, with a church TimelyChurch named; with nothing paired, there is no
+    /// thread, no token read and no request.
+    pub fn new(base: String, files: Option<Files>) -> Connection {
+        // As pairing keeps it (`https://` added, the host in lower case), so the address paired
+        // at is found again; one that can't be used stays as given, and pairing says why.
+        let base = client::base(&base).unwrap_or(base);
         let (tx, rx) = channel();
         let settings = files.as_ref().map(Files::settings).unwrap_or_default();
         let uses = files.as_ref().map(Files::uses).unwrap_or_default();
         let mut connection = Connection {
-            gate,
+            base,
             files,
             settings,
             token: None,
-            status: Status::Off,
+            status: Status::NotConnected,
             trouble: None,
             failed_at: None,
             outage: Outage::asked_every(MOST_BACKOFF),
@@ -273,23 +279,34 @@ impl Connection {
             tx,
             rx,
         };
-        if connection.gate.is_none() {
-            return connection;
-        }
         // A song use answered with a 404 last time waits until a list is answered this time.
         if connection.uses.queued.iter().any(|queued| queued.not_found) {
             connection.api_off = Some(Instant::now());
         }
+        // Paired at this address, with a church TimelyChurch named: what was kept is taken up
+        // again. Paired at another (a test copy paired with a stand-in before TimelyChurch's
+        // address was built in, or started without the testing aid since), or before the church's
+        // id was kept: that connection is let go, as another church's would be, its token never
+        // sent here, and the card asks for a new code.
+        let here = connection.settings.address == connection.base && !connection.church().is_empty();
+        if !here && !connection.settings.address.is_empty() {
+            let was_connected = connection.settings.connected;
+            connection.settings = Settings::default();
+            connection.save_settings();
+            if was_connected {
+                connection.trouble = Some(pair_again_words());
+            }
+        }
         // Disconnected in TimelyChurch before the app was last closed: still said.
         connection.status =
-            if connection.settings.disconnected_there { Status::Disconnected } else { Status::NotConnected };
+            if connection.settings.disconnected_there && here { Status::Disconnected } else { Status::NotConnected };
         connection.list = connection
             .files
             .as_ref()
             .and_then(Files::cached)
             .and_then(|cached| ServicesReply::read(&cached.body))
             .unwrap_or_default();
-        if connection.settings.connected && !connection.settings.address.is_empty() {
+        if connection.settings.connected {
             // The token is read on a thread of its own: macOS may first ask whether the app may
             // have it, and the window must not wait for that answer.
             let (tx, address) = (connection.tx.clone(), connection.settings.address.clone());
@@ -303,18 +320,15 @@ impl Connection {
         connection
     }
 
-    /// Offered in this build: the testing switch is set.
-    pub fn offered(&self) -> bool {
-        self.gate.is_some()
+    /// The address TimelyChurch is asked at, when it isn't TimelyChurch's own (the testing
+    /// aid's): the card and `sp timelychurch` say it.
+    pub fn testing_address(&self) -> Option<&str> {
+        (self.base != super::BUILT_IN).then_some(self.base.as_str())
     }
 
-    /// The address the card offers to connect to: the one connected with before, else the
-    /// testing switch's (or TimelyChurch's one address, if it has one for every church).
-    pub fn suggested_address(&self) -> String {
-        if !self.settings.address.is_empty() {
-            return self.settings.address.clone();
-        }
-        self.gate.clone().or_else(|| client::ONE_ADDRESS.map(str::to_owned)).unwrap_or_default()
+    /// The church paired with, as the keys hold it (`super::church_part`); empty when none is.
+    pub fn church(&self) -> String {
+        super::church_part(&self.settings.address, self.settings.church_id.as_ref())
     }
 
     pub fn connected(&self) -> bool {
@@ -334,9 +348,7 @@ impl Connection {
     pub fn tell_outage(&mut self, notices: &mut Notices) -> bool {
         let heard = match self.status {
             Status::Connected if self.trouble.is_some() => self.failed_at.map_or(Heard::Nothing, Heard::Failed),
-            Status::Connected | Status::Refused | Status::Disconnected | Status::NotConnected | Status::Off => {
-                Heard::Ended
-            }
+            Status::Connected | Status::Refused | Status::Disconnected | Status::NotConnected => Heard::Ended,
             Status::Reading | Status::Pairing => Heard::Nothing,
         };
         self.outage.follow(heard, false, || self.trouble.clone().unwrap_or_default(), notices)
@@ -347,13 +359,10 @@ impl Connection {
         self.files.as_ref()?.song(song, arrangement)
     }
 
-    /// Exchanges a pairing code for a token, with the church at `typed` (its TimelyChurch
-    /// address). The error is a sentence.
-    pub fn pair(&mut self, typed: &str, code: &str) -> Result<(), String> {
-        if self.gate.is_none() {
-            return Err(off_words());
-        }
-        let address = client::address(typed)?;
+    /// Exchanges a pairing code for a token, at the address TimelyChurch is asked at. The error
+    /// is a sentence.
+    pub fn pair(&mut self, code: &str) -> Result<(), String> {
+        let address = client::base(&self.base)?;
         let code = code.trim().to_owned();
         if code.is_empty() || code.len() > 200 || code.chars().any(char::is_control) {
             return Err(crate::i18n::t(
@@ -400,9 +409,7 @@ impl Connection {
         }
         self.save_settings();
         self.new_connection();
-        if self.gate.is_some() {
-            self.status = Status::NotConnected;
-        }
+        self.status = Status::NotConnected;
         self.trouble = None;
         self.waiting = None;
     }
@@ -420,7 +427,6 @@ impl Connection {
                 self.forced = true;
                 Ok(())
             }
-            Status::Off => Err(off_words()),
             _ => {
                 Err(crate::i18n::t("integrations.timelychurch.not_connected", "TimelyChurch isn't connected.")
                     .to_owned())
@@ -505,9 +511,9 @@ impl Connection {
     }
 
     /// Counts a song shown in a service (see [`UseBook::count`]); it is sent soon. Nothing is
-    /// counted for a device that may not tell song uses.
+    /// counted before a church pairs, nor for a device that may not tell song uses.
     pub fn count_use(&mut self, counted_as: &str, used: super::wire::SongUse) -> bool {
-        if self.gate.is_none() || !self.may_tell_uses() || !self.uses.count(counted_as, used) {
+        if self.church().is_empty() || !self.may_tell_uses() || !self.uses.count(counted_as, used) {
             return false;
         }
         if let Some(files) = &self.files {
@@ -520,7 +526,6 @@ impl Connection {
     /// Takes in finished threads' answers and starts the song uses' sending when due. Says when
     /// to look again.
     pub fn tick(&mut self) -> Option<Instant> {
-        self.gate.as_ref()?;
         while let Ok(answer) = self.rx.try_recv() {
             self.take(answer);
         }
@@ -605,7 +610,7 @@ impl Connection {
                 }
             },
             Answer::Paired(_, address, Ok(paired)) => {
-                let same_church = super::church_part(&address) == super::church_part(&self.settings.address);
+                let same_church = super::church_part(&address, Some(&paired.church_id)) == self.church();
                 if !same_church {
                     // Another church: nothing seen of the last one counts for this one, and the
                     // last one's songs shown are never told to this one (its ids are its own).
@@ -620,7 +625,7 @@ impl Connection {
                 }
                 self.settings.address = address;
                 self.settings.church = paired.church.clone();
-                self.settings.church_id = paired.church_id.clone();
+                self.settings.church_id = Some(paired.church_id.clone());
                 self.settings.scopes = paired.scopes.clone();
                 self.settings.connected = true;
                 self.settings.disconnected_there = false;
@@ -844,8 +849,13 @@ pub fn disconnected_words() -> String {
         .to_owned()
 }
 
-fn off_words() -> String {
-    crate::i18n::t("integrations.timelychurch.off", "TimelyChurch isn't offered in this build yet.").to_owned()
+/// The connection kept was made at another address than TimelyChurch is asked at now.
+fn pair_again_words() -> String {
+    crate::i18n::t(
+        "integrations.timelychurch.pair_again",
+        "This computer's earlier connection to TimelyChurch can't be used any more. Connect again with a new pairing code.",
+    )
+    .to_owned()
 }
 
 /// A problem in a sentence, for the card after connecting failed.
@@ -1004,7 +1014,8 @@ pub fn songs_to_fetch(
     now: i64,
 ) -> Vec<(Id, Option<Id>)> {
     let mut wanted: Vec<(Id, Option<Id>)> = Vec::new();
-    let church = settings.address.as_str();
+    let church = super::church_part(&settings.address, settings.church_id.as_ref());
+    let church = church.as_str();
     for (service, setlist) in super::to_follow(&list.services) {
         let key = super::service_key(church, &super::Made::of(service));
         let seen = settings.services.iter().find(|seen| seen.key == key);
