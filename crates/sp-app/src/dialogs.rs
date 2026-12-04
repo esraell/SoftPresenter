@@ -654,6 +654,15 @@ pub enum For {
     /// Where a file window takes files or a folder but not both: which, then that window.
     #[cfg(not(target_os = "macos"))]
     LibraryFilesOrFolder(Files),
+    /// The files of a drop that macOS wouldn't let the app open (each with the system's number
+    /// for its refusal), to be chosen here instead, and the place they were dropped on (a
+    /// playlist with the name it had, to find it again by).
+    #[cfg(target_os = "macos")]
+    DroppedAgain {
+        refused: Vec<(PathBuf, i32)>,
+        target: Option<crate::file_drop::DropTarget>,
+        playlist: Option<String>,
+    },
 }
 
 /// What a theme's picture is asked for: the theme open in the theme editor, by its id (its place
@@ -685,6 +694,8 @@ impl Purpose for For {
             For::ImportSongs { .. } => "Import Songs",
             #[cfg(not(target_os = "macos"))]
             For::LibraryFilesOrFolder(_) => "Import a Library Folder (folder or files?)",
+            #[cfg(target_os = "macos")]
+            For::DroppedAgain { .. } => "Choose Dropped Files macOS Refused",
         }
     }
 }
@@ -692,10 +703,17 @@ impl Purpose for For {
 impl crate::App {
     /// Shows a window the operator asked for (none if one is open: that one is brought forward).
     pub(crate) fn ask(&mut self, purpose: For, window: Window) {
-        let Some(running) = self.running.as_ref() else { return };
+        self.asked(purpose, window);
+    }
+
+    /// As [`App::ask`], and whether the window was shown (not when another is open, or the
+    /// operator's window isn't there).
+    pub(crate) fn asked(&mut self, purpose: For, window: Window) -> bool {
+        let Some(running) = self.running.as_ref() else { return false };
         let parent: &dyn Parent = &*running.home_window;
-        self.dialogs.ask(purpose, window, Some(parent), running.frames);
+        let asked = self.dialogs.ask(purpose, window, Some(parent), running.frames);
         running.home_window.request_redraw();
+        asked == Asked::Shown
     }
 
     /// Shows a window that work done in the background needs answered, once none is open.
@@ -788,6 +806,10 @@ impl crate::App {
                 Some(1) => self.ask(For::ImportSongs { setup: false }, Window::Files(files.choosing(Choose::Files))),
                 _ => {}
             },
+            #[cfg(target_os = "macos")]
+            For::DroppedAgain { refused, target, playlist } => {
+                self.dropped_chosen(&refused, target, playlist.as_deref(), answer.paths());
+            }
         }
         // On Windows, a file window of the app's own (none owns it) gives the front, as it
         // closes, to the next window in line, which may be a screen's on the projector: the

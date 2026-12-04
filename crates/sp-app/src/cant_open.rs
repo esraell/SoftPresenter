@@ -7,10 +7,28 @@
 //! it still says how large the file is. A file dragged straight out of a chat program is
 //! handed over by its place in that program's folder, so that is what a drop from one meets.
 //! The sentence says so, and how to get the file in.
+//!
+//! A drop on a Mac does more first ([`sort_dropped`]), for every kind of file, before anything
+//! reads it. The window library takes a drop by the old list of file names and hands over each
+//! path, nothing more. A file in another program's folder is tried there and then (no other
+//! file is: a file kept in the cloud would be fetched, and a network folder can be slow to
+//! answer, on the window's own thread). One the system refuses with "Operation not permitted"
+//! is tried again after the drag is read the way AppKit has it read today, as file URLs (`sp-video`'s
+//! `drag_offer`), in case the system lets the app in once the file is asked for that way. One
+//! still refused is asked for with the system's own Open window, where choosing it is the
+//! operator's word that the app may read it ([`chosen`]). Whatever is let in goes where the drop
+//! was going; what isn't is said with the sentence above. Each such drop leaves one line in the
+//! log saying what the system did at each step, with the other program's id and never a file's
+//! name. A drop whose files all open reads nothing more and logs nothing more. Nothing here
+//! runs on Windows or Linux.
 
 use std::path::Path;
+#[cfg(any(target_os = "macos", test))]
+use std::path::PathBuf;
 
 use crate::i18n::tf;
+#[cfg(any(target_os = "macos", test))]
+use crate::i18n::tn;
 
 /// The system's number for "Operation not permitted" (`EPERM`), on every Unix.
 pub const NOT_PERMITTED: i32 = 1;
@@ -62,11 +80,418 @@ pub fn in_another_apps_folder(name: &str) -> String {
     )
 }
 
+/// The sentence for files the system wouldn't let the app open: each one's own for one file,
+/// one for all of several in other programs' folders (a drop of twenty says it once).
+#[cfg(any(target_os = "macos", test))]
+pub fn sentences(refused: &[(PathBuf, i32)]) -> Vec<String> {
+    let kept = |(path, number): &(PathBuf, i32)| kept_by_another_app(path, &std::io::Error::from_raw_os_error(*number));
+    if refused.len() > 1 && refused.iter().all(kept) {
+        return vec![tn(
+            "notices.open.other_app_files",
+            refused.len() as u64,
+            "macOS didn't let SoftPresenter open {n} file in another app's folder. Save it from that app to Downloads, then bring it in from there.",
+            "macOS didn't let SoftPresenter open {n} files in another app's folder. Save them from that app to Downloads, then bring them in from there.",
+            &[],
+        )];
+    }
+    refused.iter().map(|(path, number)| sentence(path, &std::io::Error::from_raw_os_error(*number))).collect()
+}
+
+/// What a drag from another program offers (`sp_video::DragOffer`, or a test's own).
+#[cfg(any(target_os = "macos", test))]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Drag {
+    /// The kinds of thing it offers, by the system's identifiers.
+    pub types: Vec<String>,
+    /// The files it names, read as file URLs, in its order: `None` when nothing was answered.
+    pub files: Option<Vec<PathBuf>>,
+}
+
+/// What sorting a drop out asks of the system: the system itself in the app ([`Mac`]), a
+/// stand-in in the tests.
+#[cfg(any(target_os = "macos", test))]
+pub trait System {
+    /// The system's number for its refusal to open `path` (a file, or a folder to list);
+    /// `None` when it opens, and for what is neither.
+    fn refusal(&self, path: &Path) -> Option<i32>;
+    /// Reads the drag in hand as file URLs, and the kinds it offers.
+    fn drag(&self) -> Drag;
+}
+
+/// The system itself.
+#[cfg(target_os = "macos")]
+pub struct Mac;
+
+#[cfg(target_os = "macos")]
+impl System for Mac {
+    fn refusal(&self, path: &Path) -> Option<i32> {
+        let meta = match std::fs::metadata(path) {
+            Ok(meta) => meta,
+            Err(problem) => return problem.raw_os_error(),
+        };
+        // A pipe or a device is never opened: opening one can wait for ever.
+        let tried = if meta.is_file() {
+            std::fs::File::open(path).map(drop)
+        } else if meta.is_dir() {
+            std::fs::read_dir(path).map(drop)
+        } else {
+            return None;
+        };
+        tried.err().and_then(|problem| problem.raw_os_error())
+    }
+
+    fn drag(&self) -> Drag {
+        let offer = sp_video::drag_offer();
+        Drag { types: offer.types, files: offer.files }
+    }
+}
+
+/// A drop's files, sorted by whether the system lets the app open them.
+#[cfg(any(target_os = "macos", test))]
+#[derive(Debug, Default, PartialEq)]
+pub struct Sorted {
+    /// Those to take in now, in the drop's order. One the drag named by another path that
+    /// opens is here under that path.
+    pub open: Vec<PathBuf>,
+    /// Those of `open` the system refused at first and let in once the drag had been read:
+    /// what each is has to be looked at again (it couldn't be read while it was held over
+    /// the window).
+    pub let_in: Vec<PathBuf>,
+    /// Those still refused, with the system's number, to ask for with the Open window.
+    pub refused: Vec<(PathBuf, i32)>,
+    /// The log's line, when any was refused at first.
+    pub log: Option<String>,
+}
+
+/// Sorts a drop's files (see the module's notes). `home` is the home folder, to tell another
+/// program's folder by: only a file in one is tried, and the drag is read only when the system
+/// refused one of those with "Operation not permitted". Every other file, and any other
+/// trouble opening one, is left to whatever takes the file in, as before.
+#[cfg(any(target_os = "macos", test))]
+pub fn sort_dropped(paths: Vec<PathBuf>, home: Option<&Path>, system: &dyn System) -> Sorted {
+    let kept_in = |path: &Path| home.and_then(|home| other_apps_folder(path, home));
+    let before: Vec<bool> =
+        paths.iter().map(|path| kept_in(path).is_some() && system.refusal(path) == Some(NOT_PERMITTED)).collect();
+    let refused_first = before.iter().filter(|refused| **refused).count();
+    if refused_first == 0 {
+        return Sorted { open: paths, ..Sorted::default() };
+    }
+    let total = paths.len();
+    let drag = system.drag();
+    // The drag's files answer the drop's one for one when there are as many: a file it names
+    // by another path (under the same file name, so it is the same file) is tried by that
+    // path too.
+    let named = drag.files.as_deref().filter(|files| files.len() == total);
+    let mut sorted = Sorted::default();
+    let (mut ids, mut after, mut among) = (Vec::new(), Vec::new(), 0);
+    for (at, (path, refused)) in paths.into_iter().zip(before).enumerate() {
+        if !refused {
+            sorted.open.push(path);
+            continue;
+        }
+        if let Some(id) = kept_in(&path).filter(|id| !ids.contains(id)) {
+            ids.push(id);
+        }
+        if drag.files.as_ref().is_some_and(|files| files.contains(&path)) {
+            among += 1;
+        }
+        let other =
+            named.map(|files| &files[at]).filter(|other| **other != path && other.file_name() == path.file_name());
+        match system.refusal(&path) {
+            None => {
+                after.push("opens".to_owned());
+                sorted.let_in.push(path.clone());
+                sorted.open.push(path);
+            }
+            Some(_) if let Some(other) = other.filter(|other| system.refusal(other).is_none()) => {
+                after.push("opens by the URL's own path".to_owned());
+                sorted.let_in.push(other.clone());
+                sorted.open.push(other.clone());
+            }
+            Some(number) => {
+                after.push(format!("errno {number}"));
+                sorted.refused.push((path, number));
+            }
+        }
+    }
+    after.dedup();
+    let urls = match &drag.files {
+        None => "nothing".to_owned(),
+        Some(files) => format!("{} (the refused files' own paths among them: {among})", files.len()),
+    };
+    let promises = drag.types.iter().any(|kind| kind.to_lowercase().contains("promise"));
+    sorted.log = Some(format!(
+        "macOS refused {refused_first} of {total} dropped files with errno {NOT_PERMITTED}; other app's folder: {}; \
+         the drag offers [{}]; file promises offered: {}; file URLs read from the drag: {urls}; \
+         after reading them: {}; {}",
+        ids.join(", "),
+        types_said(&drag.types),
+        if promises { "yes" } else { "no" },
+        after.join(", "),
+        match (sorted.let_in.len(), sorted.refused.len()) {
+            (_, 0) => "all taken in".to_owned(),
+            (0, still) => format!("the Open window asks for {still}"),
+            (let_in, still) => format!("{let_in} taken in, the Open window asks for {still}"),
+        },
+    ));
+    sorted
+}
+
+/// The kinds a drag offers, for the log: the system's identifiers alone, cut to a length and a
+/// number a line can carry.
+#[cfg(any(target_os = "macos", test))]
+fn types_said(types: &[String]) -> String {
+    const MOST: usize = 40;
+    const LONGEST: usize = 100;
+    let mut said: Vec<String> =
+        types.iter().take(MOST).map(|kind| kind.chars().filter(|c| !c.is_control()).take(LONGEST).collect()).collect();
+    if types.len() > MOST {
+        said.push(format!("and {} more", types.len() - MOST));
+    }
+    said.join(", ")
+}
+
+/// What came of the Open window asking for the files a drop was refused.
+#[cfg(any(target_os = "macos", test))]
+#[derive(Debug, Default, PartialEq)]
+pub struct Chosen {
+    /// The files chosen that open, to take in as the drop would have.
+    pub open: Vec<PathBuf>,
+    /// What the operator is told of the rest.
+    pub said: Vec<String>,
+    /// The log's line.
+    pub log: String,
+}
+
+/// Takes in the Open window's answer for the files a drop was `refused`: those `chosen` that
+/// open now go in; one still refused is said, and when nothing was chosen (the window was
+/// cancelled, or couldn't be shown) every refused file is.
+#[cfg(any(target_os = "macos", test))]
+pub fn chosen(refused: &[(PathBuf, i32)], chosen: Vec<PathBuf>, system: &dyn System) -> Chosen {
+    let asked = refused.len();
+    if chosen.is_empty() {
+        let log = format!("the Open window for {asked} dropped files macOS refused: nothing chosen");
+        return Chosen { open: Vec::new(), said: sentences(refused), log };
+    }
+    let count = chosen.len();
+    let (mut open, mut still, mut after) = (Vec::new(), Vec::new(), Vec::new());
+    for path in chosen {
+        match system.refusal(&path).filter(|number| *number == NOT_PERMITTED) {
+            None => {
+                after.push("opens".to_owned());
+                open.push(path);
+            }
+            Some(number) => {
+                after.push(format!("errno {number}"));
+                still.push((path, number));
+            }
+        }
+    }
+    after.dedup();
+    let log = format!(
+        "the Open window for {asked} dropped files macOS refused: {count} chosen; after choosing: {}",
+        after.join(", ")
+    );
+    Chosen { open, said: sentences(&still), log }
+}
+
 #[cfg(test)]
 mod tests {
-    use std::path::PathBuf;
+    use std::cell::{Cell, RefCell};
+    use std::collections::HashMap;
 
     use super::*;
+
+    /// A system that refuses the files it is told to, until the drag has been read as many
+    /// times as each says (never, for `u32::MAX`), and counts what it is asked.
+    #[derive(Default)]
+    struct StandIn {
+        /// Each file refused: the system's number, and how many reads of the drag let it in.
+        refuses: HashMap<PathBuf, (i32, u32)>,
+        drag: Drag,
+        drags_read: Cell<u32>,
+        asked: RefCell<Vec<PathBuf>>,
+    }
+
+    impl StandIn {
+        fn refusing(mut self, path: &Path, number: i32, until_read: u32) -> StandIn {
+            self.refuses.insert(path.to_owned(), (number, until_read));
+            self
+        }
+
+        fn offering(mut self, types: &[&str], files: Option<&[&Path]>) -> StandIn {
+            self.drag = Drag {
+                types: types.iter().map(ToString::to_string).collect(),
+                files: files.map(|files| files.iter().map(|file| file.to_path_buf()).collect()),
+            };
+            self
+        }
+    }
+
+    impl System for StandIn {
+        fn refusal(&self, path: &Path) -> Option<i32> {
+            self.asked.borrow_mut().push(path.to_owned());
+            let (number, until_read) = *self.refuses.get(path)?;
+            (self.drags_read.get() < until_read).then_some(number)
+        }
+
+        fn drag(&self) -> Drag {
+            self.drags_read.set(self.drags_read.get() + 1);
+            self.drag.clone()
+        }
+    }
+
+    const HOME: &str = "/Users/someone";
+
+    fn in_chat(name: &str) -> PathBuf {
+        Path::new(HOME).join("Library/Containers/org.example.Chat/Data/tmp").join(name)
+    }
+
+    fn sort(paths: &[&Path], system: &StandIn) -> Sorted {
+        sort_dropped(paths.iter().map(|path| path.to_path_buf()).collect(), Some(Path::new(HOME)), system)
+    }
+
+    #[test]
+    fn a_drop_that_opens_reads_no_drag_and_logs_nothing() {
+        let (song, picture) = (PathBuf::from("/Users/someone/Downloads/Harbour Lights.pro"), in_chat("Sky.png"));
+        // One that isn't there, or is closed anywhere else or some other way, is left to
+        // whatever takes it in.
+        let gone = in_chat("Gone.pro");
+        let closed = PathBuf::from("/Users/someone/Downloads/Closed.pro");
+        let system = StandIn::default().refusing(&gone, 2, u32::MAX).refusing(&closed, NOT_PERMITTED, u32::MAX);
+        let sorted = sort(&[&song, &picture, &gone, &closed], &system);
+        assert_eq!(sorted.open, [song, picture.clone(), gone.clone(), closed]);
+        assert_eq!((sorted.let_in.len(), sorted.refused.len(), &sorted.log), (0, 0, &None));
+        assert_eq!(system.drags_read.get(), 0, "the drag pasteboard is left alone");
+        assert_eq!(*system.asked.borrow(), [picture, gone], "only a file in another program's folder is tried");
+        // Without a home folder to tell such a folder by, nothing is tried at all.
+        let system = StandIn::default().refusing(&in_chat("Sky.png"), NOT_PERMITTED, u32::MAX);
+        let sorted = sort_dropped(vec![in_chat("Sky.png")], None, &system);
+        assert_eq!((sorted.open.len(), sorted.refused.len(), system.asked.borrow().len()), (1, 0, 0));
+    }
+
+    #[test]
+    fn a_file_refused_and_let_in_once_the_drag_is_read_goes_in_with_the_rest() {
+        let (bundle, song) = (in_chat("Sunday.proBundle"), PathBuf::from("/Users/someone/Downloads/Quiet River.pro"));
+        let system = StandIn::default()
+            .refusing(&bundle, NOT_PERMITTED, 1)
+            .offering(&["public.file-url", "NSFilenamesPboardType"], Some(&[&song, &bundle]));
+        let sorted = sort(&[&song, &bundle], &system);
+        assert_eq!(sorted.open, [song, bundle.clone()], "in the drop's order");
+        assert_eq!(sorted.let_in, [bundle]);
+        assert!(sorted.refused.is_empty());
+        assert_eq!(system.drags_read.get(), 1);
+        assert_eq!(
+            sorted.log.as_deref(),
+            Some(
+                "macOS refused 1 of 2 dropped files with errno 1; other app's folder: org.example.Chat; \
+                 the drag offers [public.file-url, NSFilenamesPboardType]; file promises offered: no; \
+                 file URLs read from the drag: 2 (the refused files' own paths among them: 1); \
+                 after reading them: opens; all taken in"
+            )
+        );
+    }
+
+    #[test]
+    fn a_file_the_drag_names_by_another_path_that_opens_goes_in_by_that_path() {
+        let bundle = in_chat("Sunday.proBundle");
+        let other = PathBuf::from("/private/var/folders/xy/T/Sunday.proBundle");
+        let system = StandIn::default()
+            .refusing(&bundle, NOT_PERMITTED, u32::MAX)
+            .offering(&["public.file-url"], Some(&[&other]));
+        let sorted = sort(&[&bundle], &system);
+        assert_eq!((&sorted.open, &sorted.let_in), (&vec![other.clone()], &vec![other]));
+        assert!(sorted.refused.is_empty());
+        let log = sorted.log.unwrap();
+        assert!(log.contains("file URLs read from the drag: 1 (the refused files' own paths among them: 0)"), "{log}");
+        assert!(log.ends_with("after reading them: opens by the URL's own path; all taken in"), "{log}");
+        // Another file there (the drag listed its files in another order) is never taken for it.
+        let song = PathBuf::from("/Users/someone/Downloads/Quiet River.pro");
+        let system = StandIn::default()
+            .refusing(&bundle, NOT_PERMITTED, u32::MAX)
+            .offering(&["public.file-url"], Some(&[&song, &bundle]));
+        let sorted = sort(&[&bundle, &song], &system);
+        assert_eq!(sorted.open, [song]);
+        assert_eq!(sorted.refused, [(bundle, NOT_PERMITTED)]);
+    }
+
+    #[test]
+    fn a_file_refused_both_times_is_asked_for_and_said_when_the_window_is_cancelled() {
+        let (bundle, picture) = (in_chat("Sunday.proBundle"), in_chat("Sky.png"));
+        let song = PathBuf::from("/Users/someone/Downloads/Quiet River.pro");
+        let promises =
+            ["public.file-url", "com.apple.NSFilePromiseItemMetaData", "com.apple.pasteboard.promised-file-url"];
+        let system = StandIn::default()
+            .refusing(&bundle, NOT_PERMITTED, u32::MAX)
+            .refusing(&picture, NOT_PERMITTED, u32::MAX)
+            .offering(&promises, None);
+        let sorted = sort(&[&bundle, &song, &picture], &system);
+        assert_eq!(sorted.open, [song], "what opens goes in at once");
+        assert!(sorted.let_in.is_empty());
+        assert_eq!(sorted.refused, [(bundle.clone(), NOT_PERMITTED), (picture.clone(), NOT_PERMITTED)]);
+        assert_eq!(system.drags_read.get(), 1, "the drag is read once for the drop");
+        let log = sorted.log.clone().unwrap();
+        assert_eq!(
+            log,
+            "macOS refused 2 of 3 dropped files with errno 1; other app's folder: org.example.Chat; \
+             the drag offers [public.file-url, com.apple.NSFilePromiseItemMetaData, \
+             com.apple.pasteboard.promised-file-url]; file promises offered: yes; \
+             file URLs read from the drag: nothing; after reading them: errno 1; the Open window asks for 2"
+        );
+        assert!(!log.contains("Sunday") && !log.contains("Sky") && !log.contains("someone"), "no file's name: {log}");
+        // The window cancelled: each is said, as an import says a file it couldn't open.
+        let cancelled = chosen(&sorted.refused, Vec::new(), &system);
+        assert!(cancelled.open.is_empty());
+        assert_eq!(cancelled.said, sentences(&sorted.refused));
+        assert_eq!(cancelled.log, "the Open window for 2 dropped files macOS refused: nothing chosen");
+        let one = chosen(&sorted.refused[..1], Vec::new(), &system);
+        assert_eq!(one.said, [sentence(&bundle, &std::io::Error::from_raw_os_error(NOT_PERMITTED))]);
+    }
+
+    #[test]
+    fn a_file_chosen_in_the_open_window_goes_in_when_it_opens_and_is_said_when_it_doesnt() {
+        let (bundle, picture) = (in_chat("Sunday.proBundle"), in_chat("Sky.png"));
+        let refused = [(bundle.clone(), NOT_PERMITTED), (picture.clone(), NOT_PERMITTED)];
+        // Choosing let the bundle in, and not the picture.
+        let system = StandIn::default().refusing(&picture, NOT_PERMITTED, u32::MAX);
+        let answer = chosen(&refused, vec![bundle.clone(), picture.clone()], &system);
+        assert_eq!(answer.open, [bundle]);
+        assert_eq!(answer.said, [sentence(&picture, &std::io::Error::from_raw_os_error(NOT_PERMITTED))]);
+        assert_eq!(
+            answer.log,
+            "the Open window for 2 dropped files macOS refused: 2 chosen; after choosing: opens, errno 1"
+        );
+        assert_eq!(system.drags_read.get(), 0);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn several_files_kept_in_other_programs_folders_are_said_once() {
+        let home = std::env::var_os("HOME").unwrap();
+        let kept = |name: &str| {
+            (Path::new(&home).join("Library/Containers/org.example.Chat/Data/tmp").join(name), NOT_PERMITTED)
+        };
+        let said = sentences(&[kept("Sky.png"), kept("Sea.png"), kept("Sunday.proBundle")]);
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert!(
+            said[0].starts_with("macOS didn't let SoftPresenter open 3 files in another app's folder."),
+            "{said:?}"
+        );
+        // One alone is named, and so is each when one of them is somewhere else.
+        assert!(sentences(&[kept("Sky.png")])[0].contains("open Sky.png in another app's folder"));
+        let mixed = sentences(&[kept("Sky.png"), (PathBuf::from("/somewhere/Sea.png"), NOT_PERMITTED)]);
+        assert_eq!(mixed.len(), 2, "{mixed:?}");
+        assert!(mixed[1].starts_with("Sea.png couldn't be opened: "), "{mixed:?}");
+    }
+
+    #[test]
+    fn the_kinds_a_drag_offers_are_cut_to_what_a_line_carries() {
+        let many: Vec<String> = (0..45).map(|n| format!("org.example.kind-{n}")).collect();
+        let said = types_said(&many);
+        assert!(said.starts_with("org.example.kind-0, org.example.kind-1, "), "{said}");
+        assert!(said.ends_with("org.example.kind-39, and 5 more"), "{said}");
+        assert_eq!(types_said(&["x".repeat(300), "a\nb".to_owned()]), format!("{}, ab", "x".repeat(100)));
+    }
 
     #[test]
     fn a_file_in_another_programs_folder_is_known_by_its_place() {

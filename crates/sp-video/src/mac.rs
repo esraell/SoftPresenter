@@ -1,9 +1,11 @@
 //! AVFoundation and ImageIO.
 
 mod cover;
+mod drag;
 mod gpu;
 mod tap;
 pub use cover::{DisplayWatch, cover_display, terminate_app};
+pub use drag::{DragOffer, drag_offer};
 pub use gpu::{GpuImport, GpuNext};
 
 use std::path::Path;

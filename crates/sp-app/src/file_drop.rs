@@ -452,6 +452,21 @@ pub fn route(files: &[(PathBuf, Kind)], target: Option<&DropTarget>) -> Route {
     route
 }
 
+/// A place dropped on, looked at again later (a Mac's Open window, asking for dropped files
+/// macOS wouldn't let the app open, was up meanwhile, and `sp` or a phone may have changed the
+/// playlists): a playlist is found again by the `name` it had, among the `playlists` there are
+/// now. Where it was, what is dropped still goes after the same item; moved, at its end; gone,
+/// where files dropped on no place go. A library is known by its id, and stays as it is.
+#[cfg(any(target_os = "macos", test))]
+pub fn target_later(target: Option<DropTarget>, name: Option<&str>, playlists: &[&str]) -> Option<DropTarget> {
+    let Some(DropTarget::Playlist { index, after }) = target else { return target };
+    let name = name?;
+    if playlists.get(index) == Some(&name) {
+        return Some(DropTarget::Playlist { index, after });
+    }
+    playlists.iter().position(|have| *have == name).map(|index| DropTarget::Playlist { index, after: None })
+}
+
 /// One file's place in a drop of several presentations onto a playlist (its drop's id and its
 /// place in the drop, from 0), so they land in the order they were dropped even when asked about
 /// one at a time or laid out on threads that finish in another order.
@@ -573,6 +588,22 @@ mod tests {
 
     use super::*;
     use crate::home::{Preview, home_ui};
+
+    #[test]
+    fn a_place_dropped_on_is_found_again_after_the_playlists_changed() {
+        let on = |index, after| Some(DropTarget::Playlist { index, after });
+        // Where it was: after the same item.
+        assert_eq!(target_later(on(1, Some(2)), Some("Sunday"), &["Friday", "Sunday"]), on(1, Some(2)));
+        // Moved in the list: at its end. Gone, or never named: nowhere in particular.
+        assert_eq!(target_later(on(1, Some(2)), Some("Sunday"), &["Sunday", "Friday"]), on(0, None));
+        assert_eq!(target_later(on(1, Some(2)), Some("Sunday"), &["Friday"]), None);
+        assert_eq!(target_later(on(1, Some(2)), None, &["Friday", "Sunday"]), None);
+        // A library, the media strip and no place at all stay as they are.
+        let library = Some(DropTarget::Library(None));
+        assert_eq!(target_later(library.clone(), None, &[]), library);
+        assert_eq!(target_later(Some(DropTarget::MediaStrip), None, &[]), Some(DropTarget::MediaStrip));
+        assert_eq!(target_later(None, Some("Sunday"), &["Sunday"]), None);
+    }
 
     #[test]
     fn a_dropped_song_file_never_becomes_media() {

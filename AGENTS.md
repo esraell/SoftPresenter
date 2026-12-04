@@ -222,8 +222,9 @@ process, and nextest gives each test a process of its own). One test alone:
 
 - **`unsafe` code** is allowed only in `sp-video`'s two macOS modules (`mac` for videos and
   pictures, with its `gpu` part that hands a decoded picture's memory to wgpu through wgpu's
-  Metal interface and its `cover` part that puts a screen's window on its display and listens for
-  the displays changing, `web_mac` for web pages), `sp-ndi`'s `runtime` module, `sp-winapi`'s `windows` module (the few Windows calls the
+  Metal interface its `cover` part that puts a screen's window on its display and listens for
+  the displays changing, and its `drag` part that reads the system's drag pasteboard as file URLs,
+  for a file dragged out of another program's own folder, `web_mac` for web pages), `sp-ndi`'s `runtime` module, `sp-winapi`'s `windows` module (the few Windows calls the
   app needs: joining the console a command was typed in, asking a monitor for its work area,
   renaming a file into place written through to the disk, hearing on the operator's window that
   Windows is ending the session or an installer asks the app to close (subclassing it, so the app

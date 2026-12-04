@@ -6347,31 +6347,141 @@ impl App {
             applog::event("drop", &format!("received {} files at {}", paths.len(), at.format("%H:%M:%S%.3f")));
             applog::event("drop", &format!("taken in after {} ms ({how})", came.elapsed().as_millis()));
         }
+        // On a Mac, a file the system won't let the app open (one dragged out of another
+        // program's own folder) is tried again once the drag has been read as file URLs, and
+        // asked for with the Open window if it is still refused (see cant_open.rs). A drop
+        // whose files all open comes out as it went in.
+        #[cfg(target_os = "macos")]
+        let (paths, let_in, refused) = {
+            let home = std::env::var_os("HOME").filter(|home| !home.is_empty()).map(PathBuf::from);
+            let sorted = cant_open::sort_dropped(paths, home.as_deref(), &cant_open::Mac);
+            if let Some(line) = &sorted.log {
+                applog::event("drop", line);
+            }
+            (sorted.open, sorted.let_in, sorted.refused)
+        };
+        #[cfg(not(target_os = "macos"))]
+        let (let_in, refused): (Vec<PathBuf>, Vec<(PathBuf, i32)>) = (Vec::new(), Vec::new());
         // What each file is was found while it was held over the window; a file the system
-        // didn't say was coming is looked at now.
+        // didn't say was coming is looked at now, and so is one that couldn't be read then.
         let seen: Vec<(PathBuf, file_drop::Kind)> =
             self.running.as_ref().map(|running| running.home_state.file_drag.files.clone()).unwrap_or_default();
+        let kind_of = |path: &PathBuf| {
+            seen.iter()
+                .find(|(have, _)| have == path && !let_in.contains(path))
+                .map_or_else(|| file_drop::kind_of(path), |(_, kind)| *kind)
+        };
         let files: Vec<(PathBuf, file_drop::Kind)> = paths
             .into_iter()
             .map(|path| {
-                let kind = seen
-                    .iter()
-                    .find(|(have, _)| *have == path)
-                    .map_or_else(|| file_drop::kind_of(&path), |(_, kind)| *kind);
+                let kind = kind_of(&path);
                 (path, kind)
             })
             .collect();
+        // The place dropped on is found with the files still refused among the rest, by what
+        // each looked like over the window: they go there too, if they are let in.
+        let held: Vec<(PathBuf, file_drop::Kind)> =
+            refused.iter().map(|(path, _)| (path.clone(), kind_of(path))).collect();
+        let all = || files.iter().chain(&held).cloned().collect::<Vec<_>>();
         let target = self.running.as_mut().and_then(|running| {
             let state = &mut running.home_state;
-            let target = file_drop::target_at(&state.file_drag.places, &files, pointer);
+            let target = file_drop::target_at(&state.file_drag.places, &all(), pointer);
             // The drag is over: the system says nothing more after a drop.
             state.drop_hover = false;
             state.file_drag = file_drop::FileDrag::default();
             running.home_window.request_redraw();
             target
         });
-        applog::event("drop", &format!("{} dropped at {pointer:?} (window points) on {target:?}", files.len()));
-        let route = file_drop::route(&files, target.as_ref());
+        applog::event(
+            "drop",
+            &format!("{} dropped at {pointer:?} (window points) on {target:?}", files.len() + held.len()),
+        );
+        self.take_in_dropped(&files, target.as_ref());
+        #[cfg(target_os = "macos")]
+        if !refused.is_empty() {
+            self.ask_for_dropped(refused, target);
+        }
+    }
+
+    /// Asks, with the system's Open window, for the files of a drop that macOS wouldn't let
+    /// the app open: choosing them there is the operator's word that it may. What is chosen
+    /// goes where the drop was going ([`App::dropped_chosen`]); if the window can't be shown
+    /// (another is open), the files are said as they are when it is cancelled.
+    #[cfg(target_os = "macos")]
+    fn ask_for_dropped(&mut self, refused: Vec<(PathBuf, i32)>, target: Option<file_drop::DropTarget>) {
+        let title = crate::i18n::t(
+            "notices.dialog.choose_dropped",
+            "Choose what you dropped. macOS needs you to pick it here once before SoftPresenter can open it.",
+        );
+        let mut window = dialogs::Files::new(dialogs::Choose::FilesOrFolders, title);
+        if let Some(folder) = refused.first().and_then(|(path, _)| path.parent()) {
+            window = window.directory(folder.to_owned());
+        }
+        // A playlist dropped on is found again by its name when the window is answered.
+        let playlist = match (&target, self.running.as_ref()) {
+            (Some(file_drop::DropTarget::Playlist { index, .. }), Some(running)) => {
+                running.home_state.services.list.get(*index).map(|playlist| playlist.name.clone())
+            }
+            _ => None,
+        };
+        let purpose = dialogs::For::DroppedAgain { refused: refused.clone(), target, playlist };
+        if !self.asked(purpose, dialogs::Window::Files(window)) {
+            let count = refused.len();
+            applog::event(
+                "drop",
+                &format!("the Open window for {count} dropped files macOS refused couldn't be shown"),
+            );
+            self.say_dropped_refused(cant_open::sentences(&refused));
+        }
+    }
+
+    /// Says of dropped files that macOS wouldn't let the app open them.
+    #[cfg(target_os = "macos")]
+    fn say_dropped_refused(&mut self, sentences: Vec<String>) {
+        let Some(running) = self.running.as_mut() else { return };
+        for said in sentences {
+            running.home_state.notices.trouble(said);
+        }
+        running.home_window.request_redraw();
+    }
+
+    /// Takes in what the Open window answered for a drop's files macOS had refused: those
+    /// chosen that open go where the drop was going (a playlist found again by the name it
+    /// had, as the list may have changed while the window was open), the rest are said.
+    #[cfg(target_os = "macos")]
+    pub(crate) fn dropped_chosen(
+        &mut self,
+        refused: &[(PathBuf, i32)],
+        target: Option<file_drop::DropTarget>,
+        playlist: Option<&str>,
+        chosen: Vec<PathBuf>,
+    ) {
+        let answer = cant_open::chosen(refused, chosen, &cant_open::Mac);
+        applog::event("drop", &answer.log);
+        self.say_dropped_refused(answer.said);
+        let files: Vec<(PathBuf, file_drop::Kind)> = answer
+            .open
+            .into_iter()
+            .map(|path| {
+                let kind = file_drop::kind_of(&path);
+                (path, kind)
+            })
+            .collect();
+        if files.is_empty() {
+            return;
+        }
+        let target = self.running.as_ref().and_then(|running| {
+            let names: Vec<&str> =
+                running.home_state.services.list.iter().map(|playlist| playlist.name.as_str()).collect();
+            file_drop::target_later(target, playlist, &names)
+        });
+        self.take_in_dropped(&files, target.as_ref());
+    }
+
+    /// Takes dropped files in, each by what it is, to the place dropped on where it takes them
+    /// (see [`App::finish_drop`]).
+    fn take_in_dropped(&mut self, files: &[(PathBuf, file_drop::Kind)], target: Option<&file_drop::DropTarget>) {
+        let route = file_drop::route(files, target);
         // Pictures first and songs last, so that what is said about the songs stays in sight.
         let mut media_to = route.media_playlist;
         for path in &route.media {
