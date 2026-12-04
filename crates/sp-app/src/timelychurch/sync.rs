@@ -42,7 +42,7 @@ use std::time::{Duration, Instant};
 
 use super::client::{self, Pace, Paired, Problem, Sent};
 use super::store::{Cached, Files, Settings, UseBook};
-use super::wire::{Id, PairRequest, ServicesReply, Song};
+use super::wire::{self, Id, PairRequest, ServicesReply, Song};
 use crate::notices::{Heard, Notices, Outage};
 
 /// How long after the app starts the first check is made.
@@ -498,9 +498,16 @@ impl Connection {
         }
     }
 
-    /// Counts a song shown in a service (see [`UseBook::count`]); it is sent soon.
+    /// The device may tell TimelyChurch which songs were shown: pairing gave its token the scope
+    /// for it, or didn't say.
+    pub fn may_tell_uses(&self) -> bool {
+        self.settings.scopes.as_ref().is_none_or(|scopes| scopes.iter().any(|scope| scope == wire::SONG_USE_SCOPE))
+    }
+
+    /// Counts a song shown in a service (see [`UseBook::count`]); it is sent soon. Nothing is
+    /// counted for a device that may not tell song uses.
     pub fn count_use(&mut self, counted_as: &str, used: super::wire::SongUse) -> bool {
-        if self.gate.is_none() || !self.uses.count(counted_as, used) {
+        if self.gate.is_none() || !self.may_tell_uses() || !self.uses.count(counted_as, used) {
             return false;
         }
         if let Some(files) = &self.files {
@@ -614,6 +621,7 @@ impl Connection {
                 self.settings.address = address;
                 self.settings.church = paired.church.clone();
                 self.settings.church_id = paired.church_id.clone();
+                self.settings.scopes = paired.scopes.clone();
                 self.settings.connected = true;
                 self.settings.disconnected_there = false;
                 self.save_settings();

@@ -341,9 +341,9 @@ impl crate::App {
         if complete {
             // A service no longer in a list answered now, while its date is still inside the
             // dates asked for, was removed in TimelyChurch. One whose date has passed has only
-            // dropped out of the dates asked for. A list with a service that couldn't be read
-            // says nothing of what is missing from it.
-            if fetched.fresh && fetched.list.dropped == 0 {
+            // dropped out of the dates asked for. A list with a service that couldn't be read, or
+            // one that goes on on another page, says nothing of what is missing from it.
+            if fetched.fresh && fetched.list.whole() {
                 for key in removed_services(&self.timelychurch.settings.services, &keys, &fetched.from) {
                     let playlist = services.list.iter_mut().find(|playlist| {
                         playlist.origin.as_ref().is_some_and(|o| o.source == super::SOURCE && o.key == key)

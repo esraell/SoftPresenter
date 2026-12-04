@@ -30,6 +30,8 @@ pub struct Settings {
     /// The church's name, as TimelyChurch gave it.
     pub church: String,
     pub church_id: Option<Id>,
+    /// What the token may do, as pairing said (`None`: it didn't say).
+    pub scopes: Option<Vec<String>>,
     /// A token is kept for the church: connected until someone disconnects.
     pub connected: bool,
     /// TimelyChurch refused the token (the computer was disconnected there, or the church

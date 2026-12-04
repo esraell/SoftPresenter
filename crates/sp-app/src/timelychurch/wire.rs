@@ -1,8 +1,6 @@
-//! TimelyChurch's Worship API, version 1: the requests and replies, as TimelyChurch described
-//! them in its answer of November 2026, before its OpenAPI file. Every name the answer didn't
-//! spell out is marked `assumed:` in its comment (`grep -n "assumed:" wire.rs` lists them), and
-//! the likeliest other spellings are taken too (`alias`), so the OpenAPI file's names can be
-//! put in by changing only this file.
+//! TimelyChurch's Worship API, version 1: the requests and replies, with the names its OpenAPI
+//! 3.1 file gives them (`TimelyChurch Worship API` 1.0.0, December 2026; `docs/timelychurch.md`
+//! lists what SoftPresenter reads of it).
 //!
 //! Every field may be missing or `null` without losing the rest: an empty name, no items, no
 //! translations. Ids may come as numbers or as strings.
@@ -19,14 +17,17 @@ pub fn pair_path() -> String {
     format!("{ROOT}/devices/pair")
 }
 
-/// `GET`: the services between two dates, `YYYY-MM-DD` (assumed: query names `from` and `to`,
-/// dates without times, both days included).
+/// How many services a page of the list may hold: TimelyChurch's most (100 unless asked), and
+/// the most the dates asked for may hold at all (more is a 422 `range_too_large`), so the list
+/// is always one page.
+pub const PER_PAGE: u32 = 200;
+
+/// `GET`: the services between two dates, `YYYY-MM-DD`, both days included, on one page.
 pub fn services_path(from: &str, to: &str) -> String {
-    format!("{ROOT}/services?from={from}&to={to}")
+    format!("{ROOT}/services?from={from}&to={to}&per_page={PER_PAGE}")
 }
 
-/// `GET`: a song, in an arrangement or its default (assumed: query name `arrangement`, left out
-/// for the default).
+/// `GET`: a song, in an arrangement (`arrangement`, its id) or, left out, its default.
 pub fn song_path(song: &Id, arrangement: Option<&Id>) -> String {
     match arrangement {
         Some(arrangement) => format!("{ROOT}/songs/{song}?arrangement={arrangement}"),
@@ -44,9 +45,9 @@ fn or_empty<'de, D: Deserializer<'de>, T: Deserialize<'de> + Default>(from: D) -
     Ok(Option::<T>::deserialize(from)?.unwrap_or_default())
 }
 
-/// An id, as TimelyChurch sends it: a number or a string (assumed: integers, as its other tools
-/// give, unique in one church). Only letters, figures, `-`, `_` and `.` ever go into an address
-/// ([`Id::is_safe`]).
+/// An id, as TimelyChurch sends it: a number (a song, an arrangement, a church) or a string (a
+/// service: `setlist-18`, `plan-41`). Only letters, figures, `-`, `_` and `.` ever go into an
+/// address ([`Id::is_safe`]).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize)]
 #[serde(transparent)]
 pub struct Id(pub String);
@@ -155,51 +156,47 @@ fn lines<'de, D: Deserializer<'de>>(from: D) -> Result<Vec<Option<String>>, D::E
 }
 
 /// What a device sends to pair: the code an administrator made in TimelyChurch (Worship ›
-/// Setlists › Devices, the Presentation apps card: 8 characters, once, within 15 minutes), the
-/// computer's name and the app's name and version.
+/// Setlists › Devices, the Presentation apps card: 8 to 12 characters, once, within 15
+/// minutes), the computer's name (TimelyChurch keeps 60 letters of it) and the app's name and
+/// version.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct PairRequest {
-    /// assumed: "pairing_code".
     pub pairing_code: String,
-    /// assumed: "device_name".
     pub device_name: String,
-    /// assumed: "app_name".
     pub app_name: String,
-    /// assumed: "app_version".
     pub app_version: String,
 }
 
-/// What pairing gives back: the device's token and the church's name.
+/// What pairing gives back (201): the device's token (`tcw_…`, shown once), the church, and
+/// what the token may do. Its `token_type` (`Bearer`), `device` and `expires_after_idle_days`
+/// (90) aren't needed.
 #[derive(Clone, Default, PartialEq, Deserialize)]
 #[serde(default)]
 pub struct PairReply {
-    /// assumed: "token" (or "device_token", "access_token").
-    #[serde(alias = "device_token", alias = "access_token", deserialize_with = "or_empty")]
+    #[serde(deserialize_with = "or_empty")]
     pub token: String,
-    /// assumed: an object "church" with "id" and "name"…
     #[serde(deserialize_with = "or_empty")]
     pub church: Church,
-    /// …or a field "church_name" beside the token.
-    pub church_name: Option<String>,
+    /// `worship:read`, and `song-use:write` when the device may tell TimelyChurch which songs
+    /// were shown. `None` when the reply doesn't say.
+    pub scopes: Option<Vec<String>>,
 }
+
+/// The scope a device needs to tell TimelyChurch which songs were shown.
+pub const SONG_USE_SCOPE: &str = "song-use:write";
 
 /// Never shows the token, wherever a reply is printed.
 impl std::fmt::Debug for PairReply {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("PairReply").field("church", &self.church).field("church_name", &self.church_name).finish()
+        f.debug_struct("PairReply").field("church", &self.church).field("scopes", &self.scopes).finish()
     }
 }
 
 impl PairReply {
-    /// The church's name, wherever the reply put it, as the window shows it: plain text on one
-    /// line, without control or format characters, 100 letters at most (see `shown`).
+    /// The church's name as the window shows it: plain text on one line, without control or
+    /// format characters, 100 letters at most (see `shown`).
     pub fn church_name(&self) -> String {
-        let name = if self.church.name.trim().is_empty() {
-            self.church_name.as_deref().unwrap_or("")
-        } else {
-            self.church.name.as_str()
-        };
-        let start: String = name.chars().take(MOST_SAID * 20).collect();
+        let start: String = self.church.name.chars().take(MOST_SAID * 20).collect();
         crate::mcp::plain_line(&super::plain(&start), 99)
     }
 }
@@ -212,27 +209,32 @@ pub struct Church {
     pub name: String,
 }
 
-/// The services list (assumed: an object with "services", or the list itself).
+/// The services list: an object with `services` (and the dates asked for, and `next_cursor`).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ServicesReply {
     pub services: Vec<Service>,
     /// How many entries of the list couldn't be read, and were left out.
     pub dropped: usize,
+    /// The list goes on on another page (its `next_cursor` isn't `null`). It never should, as
+    /// one page is asked for ([`PER_PAGE`]); should it, nothing missing from this page is taken
+    /// for removed.
+    pub more: bool,
 }
 
 impl ServicesReply {
     /// Reads the reply's body. A service that doesn't read is left out, not the whole list.
     pub fn read(body: &str) -> Option<ServicesReply> {
         let value: serde_json::Value = serde_json::from_str(body).ok()?;
-        let list = match &value {
-            serde_json::Value::Array(list) => list,
-            serde_json::Value::Object(fields) => {
-                ["services", "data", "items"].iter().find_map(|name| fields.get(*name)?.as_array())?
-            }
-            _ => return None,
-        };
+        let list = value.get("services")?.as_array()?;
         let services: Vec<Service> = list.iter().filter_map(|service| Service::deserialize(service).ok()).collect();
-        Some(ServicesReply { dropped: list.len() - services.len(), services })
+        let more = value.get("next_cursor").and_then(serde_json::Value::as_str).is_some_and(|next| !next.is_empty());
+        Some(ServicesReply { dropped: list.len() - services.len(), services, more })
+    }
+
+    /// Every service in it could be read, and it is the whole list: services missing from it
+    /// are gone from TimelyChurch.
+    pub fn whole(&self) -> bool {
+        self.dropped == 0 && !self.more
     }
 }
 
@@ -241,23 +243,20 @@ impl ServicesReply {
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(default)]
 pub struct Service {
+    /// `setlist-18` or `plan-41`.
     pub id: Id,
-    /// assumed: "type", `setlist` or `plan` (or "kind"; `service_plan`).
-    #[serde(rename = "type", alias = "kind", deserialize_with = "or_empty")]
+    /// `setlist` or `plan`.
+    #[serde(rename = "type", deserialize_with = "or_empty")]
     pub kind: String,
-    /// assumed: "name" (or "title").
-    #[serde(alias = "title", deserialize_with = "or_empty")]
+    #[serde(deserialize_with = "or_empty")]
     pub name: String,
-    /// assumed: "date", `YYYY-MM-DD`, in the church's own time.
+    /// `YYYY-MM-DD`, in the church's own time.
     pub date: Option<String>,
-    /// assumed: "time", `HH:MM` or `HH:MM:SS`.
+    /// `HH:MM`.
     pub time: Option<String>,
-    /// The calendar event it is for, which a setlist and a plan can share (assumed: "event_id",
-    /// perhaps not sent at all).
-    #[serde(alias = "linked_event_id")]
+    /// The calendar event it is for, which a setlist and a plan can share.
     pub event_id: Option<Id>,
-    /// When it last changed (assumed: "updated_at", an RFC 3339 time).
-    #[serde(alias = "last_changed", alias = "changed_at", alias = "last_changed_at")]
+    /// When it last changed, an RFC 3339 time.
     pub updated_at: Option<String>,
     #[serde(deserialize_with = "or_empty")]
     pub items: Vec<Item>,
@@ -269,36 +268,33 @@ impl Service {
     }
 }
 
-/// One item of a service: a song, a reading, the sermon, or another place in the order.
+/// One item of a service: a song, a reading, the sermon, or another place in the order. Its
+/// `arrangement` (the arrangement's name) and `capo` aren't used.
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(default)]
 pub struct Item {
-    /// Its place, from 1 (assumed: "position", or "order"). Items come in order anyway.
-    #[serde(alias = "order", deserialize_with = "or_empty")]
+    /// Its place, from 1 (`order`). Items come in order anyway.
+    #[serde(rename = "order", deserialize_with = "or_empty")]
     pub position: u32,
-    /// assumed: "type": `song`, `reading`, `sermon`, `heading`, `worship` (a place for a
-    /// setlist's songs) or another word for a placeholder.
-    #[serde(rename = "type", alias = "kind", deserialize_with = "or_empty")]
+    /// `song`, `worship` (a place for a setlist's songs), `section` (a heading), `scripture`,
+    /// `prayer`, `sermon`, `offering`, `announcement`, or another type of the church's plan,
+    /// passed through.
+    #[serde(rename = "type", deserialize_with = "or_empty")]
     pub kind: String,
-    #[serde(alias = "name", deserialize_with = "or_empty")]
+    #[serde(deserialize_with = "or_empty")]
     pub title: String,
-    /// assumed: "song_id".
     pub song_id: Option<Id>,
-    /// assumed: "arrangement_id"; `null` for the song's default.
+    /// `null` for the song's default.
     pub arrangement_id: Option<Id>,
     /// The key it is sung in (`G`, `Ebm`).
     pub key: Option<String>,
     pub notes: Option<String>,
-    /// The part of the service it belongs to (assumed: "worship_spot", as TimelyChurch's other
-    /// tools name it; perhaps not sent).
-    #[serde(alias = "spot")]
+    /// The part of the service it belongs to ("Worship").
     pub worship_spot: Option<String>,
-    /// A reading's passage (assumed: "reference", or "scripture_reference").
-    #[serde(alias = "scripture_reference", alias = "passage")]
+    /// A reading's passage ("John 3:16").
     pub reference: Option<String>,
-    /// When the song last changed, if the list says (assumed: "song_updated_at"; perhaps not
-    /// sent, and then songs are fetched by other signs: see `sync`).
-    #[serde(alias = "song_last_changed", alias = "song_changed_at")]
+    /// When the song last changed; `null` for an item that isn't a song (songs are then fetched
+    /// by other signs: see `sync`).
     pub song_updated_at: Option<String>,
 }
 
@@ -310,36 +306,32 @@ impl Item {
 }
 
 /// A song in one arrangement: its sections once each, the order they are sung in, and the
-/// church's published translations, lined up with the sections.
+/// church's published translations, lined up with the sections. Its `artist` and `composer`
+/// (in `authors` too), `default_key`, `bpm` and `arrangements` aren't used.
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(default)]
 pub struct Song {
     pub id: Id,
-    #[serde(alias = "name", deserialize_with = "or_empty")]
+    #[serde(deserialize_with = "or_empty")]
     pub title: String,
-    /// assumed: "authors", a list (one line separated by commas is taken too).
-    #[serde(alias = "author", deserialize_with = "names")]
+    /// A list (one line separated by commas is taken too).
+    #[serde(deserialize_with = "names")]
     pub authors: Vec<String>,
-    /// assumed: "ccli_number", a number or text.
-    #[serde(alias = "ccli", alias = "ccli_song_number")]
+    /// Text, or a number.
     pub ccli_number: Option<serde_json::Value>,
-    /// The copyright line (assumed: "copyright").
-    #[serde(alias = "copyright_info", alias = "copyright_line")]
-    pub copyright: Option<String>,
+    /// The copyright line.
+    pub copyright_info: Option<String>,
     pub key: Option<String>,
-    /// The arrangement these sections and this order are (assumed: an object "arrangement"
-    /// with "id", "name" and "is_default").
+    /// The arrangement these sections and this order are.
     pub arrangement: Option<Arrangement>,
     #[serde(deserialize_with = "or_empty")]
     pub sections: Vec<Section>,
-    /// The sections' names in the order sung; a repeat is the name again (assumed: "order",
-    /// strings; objects with a "name" are taken too).
-    #[serde(alias = "sequence", alias = "section_order", alias = "order_sung", deserialize_with = "names")]
-    pub order: Vec<String>,
-    /// assumed: "translations".
+    /// The sections' names in the order sung; a repeat is the name again.
+    #[serde(deserialize_with = "names")]
+    pub sequence: Vec<String>,
+    /// The church's published translations.
     #[serde(deserialize_with = "or_empty")]
     pub translations: Vec<Translation>,
-    #[serde(alias = "last_changed", alias = "changed_at", alias = "last_changed_at")]
     pub updated_at: Option<String>,
 }
 
@@ -361,8 +353,7 @@ pub struct Arrangement {
     #[serde(deserialize_with = "or_empty")]
     pub name: String,
     pub key: Option<String>,
-    /// assumed: "is_default"; when it isn't sent, the arrangement is taken for the default.
-    #[serde(alias = "default")]
+    /// When it isn't sent, the arrangement is taken for the default.
     pub is_default: Option<bool>,
 }
 
@@ -371,19 +362,20 @@ pub struct Arrangement {
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(default)]
 pub struct Section {
-    #[serde(alias = "label", deserialize_with = "or_empty")]
+    #[serde(deserialize_with = "or_empty")]
     pub name: String,
     #[serde(deserialize_with = "lines")]
     pub lines: Vec<Option<String>>,
 }
 
-/// A published translation: its language and its sections, each lined up with the song's own
-/// section of the same place, line for line; an untranslated line is `null`.
+/// A published translation (its `status` is always `published`): its language and its
+/// sections, each lined up with the song's own section of the same place, line for line; an
+/// untranslated line is `null`.
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(default)]
 pub struct Translation {
-    /// A code such as `ru`, `uk`, `es` (assumed: "language"; "language_code" or "lang" taken too).
-    #[serde(alias = "language_code", alias = "lang", deserialize_with = "or_empty")]
+    /// A code such as `ru`, `uk`, `es`.
+    #[serde(deserialize_with = "or_empty")]
     pub language: String,
     pub title: Option<String>,
     #[serde(deserialize_with = "or_empty")]
@@ -410,19 +402,23 @@ pub struct SongUse {
     /// "arrangement_id", the same; `null` for the song's default.
     #[serde(serialize_with = "optional_id_as_number")]
     pub arrangement_id: Option<Id>,
-    /// When it was shown, RFC 3339 with the computer's offset (assumed: "used_at").
+    /// When it was shown, RFC 3339 with the computer's offset.
     pub used_at: String,
-    /// The service it was shown in (assumed: "service_id" and "service_type", as the services
-    /// list gives them).
+    /// The service it was shown in (`setlist-18`), and its type (`setlist`), as the services
+    /// list gives them.
     pub service_id: Option<Id>,
     pub service_type: Option<String>,
-    /// The key it was sung in, as the service gave it (assumed: "key").
+    /// The key it was sung in, as the service gave it; left out when longer than TimelyChurch
+    /// takes ([`LONGEST_KEY`]).
     pub key: Option<String>,
 }
 
-/// What a refusal says, when it says anything (assumed: a code in "error", or in "error" as an
-/// object with "code" and "message", or in "code"; its words in "message"). Not checked against
-/// TimelyChurch's OpenAPI file yet.
+/// The most letters a song use's key may have.
+pub const LONGEST_KEY: usize = 8;
+
+/// What a refusal says: TimelyChurch's `Error` is a code in "error" and words for a person in
+/// "message". A code in "error" as an object with "code" and "message", or in "code", is read
+/// too, so a refusal from something else at the address is still understood.
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(default)]
 pub struct Refusal {

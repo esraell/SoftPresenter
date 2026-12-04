@@ -7,11 +7,11 @@
 //! - Each request gives up after a while, and a reply may be only so big.
 //! - One request at a time for the device, and no more than [`MOST_A_MINUTE`] begun in any minute
 //!   ([`Pace`]): TimelyChurch counts 60 a minute for each computer, every answer (304s too).
-//! - What went wrong is one of a few [`Problem`]s the caller acts on: disconnected (401, or a
-//!   403 that says `device_revoked` anywhere), refused for now (any other 403: the church's subscription
-//!   or plan; the token is kept), asked to wait (429), not reached (the network is down: keep
-//!   working offline), the services list not there (404: the Worship API is switched off for the
-//!   church), or another.
+//! - What went wrong is one of a few [`Problem`]s the caller acts on: disconnected (401, either
+//!   `unauthenticated` or `device_revoked`, or a 403 that says `device_revoked` anywhere), refused
+//!   for now (any other 403: the church, its subscription or its plan; the token is kept), asked
+//!   to wait (429), not reached (the network is down: keep working offline), the services list
+//!   not there (404), or another.
 
 use std::collections::VecDeque;
 use std::sync::{Mutex, MutexGuard};
@@ -64,12 +64,18 @@ pub struct Paired {
     pub token: String,
     pub church: String,
     pub church_id: Option<Id>,
+    /// What the token may do, when the reply said (see [`wire::SONG_USE_SCOPE`]).
+    pub scopes: Option<Vec<String>>,
 }
 
 /// Never shows the token.
 impl std::fmt::Debug for Paired {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Paired").field("church", &self.church).field("church_id", &self.church_id).finish()
+        f.debug_struct("Paired")
+            .field("church", &self.church)
+            .field("church_id", &self.church_id)
+            .field("scopes", &self.scopes)
+            .finish()
     }
 }
 
@@ -317,16 +323,23 @@ pub fn pair(base: &str, request: &PairRequest) -> Result<Paired, Problem> {
                         .to_owned(),
                 ));
             }
-            Ok(Paired { token, church: reply.church_name(), church_id: reply.church.id.filter(Id::is_safe) })
+            let church_id = reply.church.id.clone().filter(Id::is_safe);
+            Ok(Paired { token, church: reply.church_name(), church_id, scopes: reply.scopes })
         }
-        429 => Err(trouble(status, &body, wait, max_age)),
-        // The church's subscription or plan, not the code: said as TimelyChurch says it.
+        // The code is unknown, malformed, used or expired: one answer for all.
+        422 => Err(code_refused()),
+        // The church, its subscription or plan, or its five paired apps (`device_limit`), not
+        // the code: said as TimelyChurch says it.
         403 => match trouble(status, &body, wait, max_age) {
             refused @ Problem::Refused { .. } => Err(refused),
             _ => Err(code_refused()),
         },
-        400..=499 => Err(code_refused()),
-        _ => Err(trouble(status, &body, wait, max_age)),
+        // Anything else (a 404, a 5xx) in TimelyChurch's words; pairing asks for no token, so no
+        // answer to it disconnects.
+        _ => Err(match trouble(status, &body, wait, max_age) {
+            Problem::Disconnected => code_refused(),
+            other => other,
+        }),
     }
 }
 
@@ -390,8 +403,8 @@ pub fn song(base: &str, token: &str, id: &Id, arrangement: Option<&Id>) -> Resul
 pub enum Sent {
     /// TimelyChurch has it (now, or from an earlier try with the same key).
     Recorded,
-    /// TimelyChurch won't ever take it as it is (400, 410, 422): it is let go, so it isn't sent
-    /// again and again.
+    /// TimelyChurch won't ever take it as it is (400, 410, 422, or a 403 `insufficient_scope`:
+    /// the device may not tell song uses): it is let go, so it isn't sent again and again.
     Refused(String),
     /// A 404: TimelyChurch doesn't know the song, or its Worship API is switched off for the
     /// church (every request is a 404 then). The caller tells them apart (see `sync`).
@@ -401,7 +414,10 @@ pub enum Sent {
 /// Tells TimelyChurch a song was shown, once: `key` is the use's own idempotency key, the same
 /// on every try, so a retry never counts twice.
 pub fn song_use(base: &str, token: &str, used: &SongUse, key: &str) -> Result<Sent, Problem> {
-    let body = serde_json::to_string(used).unwrap_or_default();
+    // A key longer than TimelyChurch takes would have the whole use refused: it is left out.
+    let fits = used.key.as_deref().is_none_or(|sung| sung.chars().count() <= wire::LONGEST_KEY);
+    let used = if fits { used.clone() } else { SongUse { key: None, ..used.clone() } };
+    let body = serde_json::to_string(&used).unwrap_or_default();
     let headers = [("Idempotency-Key", key)];
     let Reply { status, body, wait, max_age, .. } =
         call(base, Some(token), "POST", &wire::song_uses_path(), &headers, Some(body))?;
@@ -410,11 +426,18 @@ pub fn song_use(base: &str, token: &str, used: &SongUse, key: &str) -> Result<Se
         _ => status.to_string(),
     };
     match status {
+        // 201, or 200 for the same key and body sent again (`Idempotent-Replay`).
         200..=299 => Ok(Sent::Recorded),
-        // The same key already taken (some servers answer a replay so).
+        // The same key with another body. A use's key is made from its service and its song, so
+        // TimelyChurch has that song in that service already.
         409 => Ok(Sent::Recorded),
         404 => Ok(Sent::NotFound(words(status, &body))),
         400 | 410 | 422 => Ok(Sent::Refused(words(status, &body))),
+        // The device wasn't given the scope for song uses: never taken, and nothing to pause.
+        403 if wire::Refusal::read(&body).codes().iter().any(|code| code == "insufficient_scope") => {
+            let said = wire::Refusal::read(&body).message().map(|words| format!(": {words}")).unwrap_or_default();
+            Ok(Sent::Refused(format!("403 insufficient_scope{said}")))
+        }
         _ => Err(trouble(status, &body, wait, max_age)),
     }
 }

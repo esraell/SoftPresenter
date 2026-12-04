@@ -1,5 +1,5 @@
-//! Every song and service here is made up for these tests, in the shapes TimelyChurch described
-//! for its Worship API; none of the words are a real song's.
+//! Every song and service here is made up for these tests, in the shapes of TimelyChurch's
+//! OpenAPI file for its Worship API; none of the words are a real song's.
 
 use std::collections::HashMap;
 
@@ -26,7 +26,7 @@ fn two_languages() -> Song {
         "title": "Morning Test Song",
         "authors": ["A. Writer", "B. Writer"],
         "ccli_number": "CCLI 0001234",
-        "copyright": "© 2001 Test Music",
+        "copyright_info": "© 2001 Test Music",
         "key": "G",
         "arrangement": {"id": 1011, "name": "Default", "key": "G", "is_default": true},
         "sections": [
@@ -36,10 +36,11 @@ fn two_languages() -> Song {
             {"name": "Verse 2", "lines": ["Another verse begins", "And it ends here"]},
             {"name": "Bridge", "lines": ["A bridge line"]}
         ],
-        "order": ["Verse 1", "Chorus", "Verse 2", "Chorus", "Bridge", "Chorus"],
+        "sequence": ["Verse 1", "Chorus", "Verse 2", "Chorus", "Bridge", "Chorus"],
         "translations": [{
             "language": "ES",
             "title": "Canción de prueba",
+            "status": "published",
             "sections": [
                 {"name": "Verse 1", "lines": ["Primera línea", "Segunda línea", null, "Tercera línea", null]},
                 {"name": "Chorus", "lines": ["Canta el coro", "Cántalo otra vez"]},
@@ -183,14 +184,14 @@ fn the_first_translation_with_words_is_the_one_under_the_words() {
 #[test]
 fn an_order_naming_nothing_is_listed_and_one_as_written_is_no_arrangement() {
     let mut song = two_languages();
-    song.order = ["Intro", "Verse 1", "chorus", "Verse 2", "Instrumental", "CHORUS"].map(str::to_owned).to_vec();
+    song.sequence = ["Intro", "Verse 1", "chorus", "Verse 2", "Instrumental", "CHORUS"].map(str::to_owned).to_vec();
     let made = make(&song);
     assert_eq!(sung(&made.song), ["Verse 1", "Chorus", "Verse 2", "Chorus"]);
     assert_eq!(made.unmatched, ["Intro", "Instrumental"], "parts with no words are no group");
-    song.order = ["Verse 1", "Chorus", "Verse 2", "Bridge"].map(str::to_owned).to_vec();
+    song.sequence = ["Verse 1", "Chorus", "Verse 2", "Bridge"].map(str::to_owned).to_vec();
     let as_written = make(&song).song;
     assert!(as_written.arrangements.is_empty() && as_written.arrangement.is_none());
-    song.order.clear();
+    song.sequence.clear();
     assert!(make(&song).song.arrangements.is_empty(), "no order: as written");
 }
 
@@ -203,7 +204,7 @@ fn two_sections_with_one_name_are_sung_in_turn() {
             {"name": "Verse", "lines": ["A verse line"]},
             {"name": "Chorus", "lines": ["The chorus line", "With a last line added"]}
         ],
-        "order": ["Chorus", "Verse", "Chorus", "Chorus"]
+        "sequence": ["Chorus", "Verse", "Chorus", "Chorus"]
     })))
     .song;
     let ids: Vec<sp_model::Uuid> = made.active_arrangement().map(|a| a.groups.clone()).unwrap_or_default();
@@ -288,17 +289,20 @@ fn a_song_saved_and_opened_again_is_still_untouched() {
     assert_eq!(catalog::judge(&opened, &fresh_source(&make_song(CHURCH, &two_languages(), 4, 9))), Verdict::Current);
 }
 
+/// The services of a list's reply, or of a list of services put in one.
 fn services(value: serde_json::Value) -> Vec<Service> {
+    let value = if value.is_array() { serde_json::json!({"services": value, "next_cursor": null}) } else { value };
     ServicesReply::read(&value.to_string()).expect("a list reads").services
 }
 
-fn song_item(position: u32, song: u64, title: &str, spot: Option<&str>) -> serde_json::Value {
-    serde_json::json!({"position": position, "type": "song", "title": title, "song_id": song,
-        "arrangement_id": null, "key": "G", "notes": null, "worship_spot": spot})
+fn song_item(order: u32, song: u64, title: &str, spot: Option<&str>) -> serde_json::Value {
+    serde_json::json!({"order": order, "type": "song", "title": title, "song_id": song,
+        "arrangement_id": null, "arrangement": null, "key": "G", "capo": null, "notes": null, "worship_spot": spot,
+        "reference": null, "song_updated_at": null})
 }
 
-fn item(position: u32, kind: &str, title: &str, extra: serde_json::Value) -> serde_json::Value {
-    let mut item = serde_json::json!({"position": position, "type": kind, "title": title});
+fn item(order: u32, kind: &str, title: &str, extra: serde_json::Value) -> serde_json::Value {
+    let mut item = serde_json::json!({"order": order, "type": kind, "title": title});
     if let (Some(item), Some(extra)) = (item.as_object_mut(), extra.as_object()) {
         item.extend(extra.clone());
     }
@@ -307,7 +311,7 @@ fn item(position: u32, kind: &str, title: &str, extra: serde_json::Value) -> ser
 
 fn sunday_setlist() -> serde_json::Value {
     serde_json::json!({
-        "id": 501, "type": "setlist", "name": "Test Sunday &amp; Communion", "date": "2026-12-06",
+        "id": "setlist-501", "type": "setlist", "name": "Test Sunday &amp; Communion", "date": "2026-12-06",
         "event_id": 77, "updated_at": "2026-11-20T10:00:00Z",
         "items": [
             song_item(3, 103, "Third Test Song", Some("Communion")),
@@ -326,7 +330,9 @@ fn library(song: &Id, arrangement: Option<&Id>) -> Option<String> {
 
 #[test]
 fn a_setlist_becomes_a_playlist_in_its_order() {
-    let list = services(serde_json::json!({"services": [sunday_setlist()]}));
+    let list = services(
+        serde_json::json!({"from": "2026-12-01", "to": "2026-12-28", "services": [sunday_setlist()], "next_cursor": null}),
+    );
     let follow = to_follow(&list);
     assert_eq!(follow.len(), 1);
     let planned = from_service(follow[0].0, follow[0].1);
@@ -349,7 +355,7 @@ fn a_setlist_becomes_a_playlist_in_its_order() {
 }
 
 fn plan(items: serde_json::Value, event: Option<u64>) -> serde_json::Value {
-    serde_json::json!({"id": 900, "type": "plan", "title": "Test Service", "date": "2026-12-06", "time": "10:00",
+    serde_json::json!({"id": "plan-900", "type": "plan", "name": "Test Service", "date": "2026-12-06", "time": "10:00",
         "event_id": event, "updated_at": "2026-11-21T09:00:00Z", "items": items})
 }
 
@@ -357,22 +363,22 @@ fn plan(items: serde_json::Value, event: Option<u64>) -> serde_json::Value {
 fn a_plan_takes_its_setlists_songs_into_its_places_for_worship() {
     let plan = plan(
         serde_json::json!([
-            item(1, "heading", "Welcome", serde_json::json!({})),
+            item(1, "section", "Welcome", serde_json::json!({})),
             item(2, "worship", "OPENING", serde_json::json!({"worship_spot": "Opening"})),
-            item(3, "reading", "Reading", serde_json::json!({"reference": "Psalm 100"})),
+            item(3, "scripture", "Reading", serde_json::json!({"reference": "Psalm 100"})),
             item(4, "sermon", "Message", serde_json::json!({})),
             item(5, "worship", "Communion", serde_json::json!({"worship_spot": "communion"})),
             item(6, "prayer", "", serde_json::json!({}))
         ]),
         Some(77),
     );
-    let other_day = serde_json::json!({"id": 1, "type": "setlist", "name": "Other day", "event_id": 76});
+    let other_day = serde_json::json!({"id": "setlist-1", "type": "setlist", "name": "Other day", "event_id": 76});
     let list = services(serde_json::json!([other_day, sunday_setlist(), plan]));
     let follow = to_follow(&list);
     let names: Vec<&str> = follow.iter().map(|(s, _)| s.name.as_str()).collect();
     assert_eq!(names, ["Other day", "Test Service"], "the setlist joined to the plan is no playlist of its own");
     let (plan, linked) = follow[1];
-    assert_eq!(linked.map(|s| s.id.as_str()), Some("501"), "the setlist for the same event");
+    assert_eq!(linked.map(|s| s.id.as_str()), Some("setlist-501"), "the setlist for the same event");
     crate::i18n::with_language(crate::i18n::Language::English, || {
         let service = to_service(&from_service(plan, linked), library);
         assert_eq!(
@@ -403,7 +409,7 @@ fn without_a_place_for_worship_the_songs_fill_the_plans_song_places_and_the_rest
         ]),
         Some(77),
     );
-    let unlabelled = serde_json::json!({"id": 2, "type": "setlist", "name": "Plain", "event_id": 77, "items": [
+    let unlabelled = serde_json::json!({"id": "setlist-2", "type": "setlist", "name": "Plain", "event_id": 77, "items": [
         song_item(1, 101, "First Test Song", None),
         song_item(2, 103, "Third Test Song", None),
         song_item(3, 104, "Fourth Test Song", None)
@@ -471,35 +477,37 @@ fn keys_name_the_church_and_titles_lose_their_escapes() {
 }
 
 #[test]
-fn null_fields_and_other_spellings_read() {
+fn null_fields_read_and_what_doesnt_read_is_left_out() {
     let song: Song = serde_json::from_value(serde_json::json!({
-        "id": "abc-13", "title": null, "authors": "One Writer; Two Writer", "ccli_number": null,
-        "sections": null, "order": [{"name": "Chorus"}, null, "Verse"], "translations": null,
-        "last_changed": "2026-11-01T00:00:00Z"
+        "id": 13, "title": null, "authors": "One Writer; Two Writer", "ccli_number": null, "copyright_info": null,
+        "arrangement": null, "sections": null, "sequence": [{"name": "Chorus"}, null, "Verse"], "translations": null,
+        "updated_at": "2026-11-01T00:00:00Z"
     }))
     .expect("a song with nulls reads");
-    assert_eq!(song.id, Id::new("abc-13"));
+    assert_eq!(song.id, Id::new("13"));
     assert_eq!((song.title.as_str(), song.sections.len(), song.ccli().as_str()), ("", 0, ""));
     assert_eq!(song.authors, ["One Writer", "Two Writer"]);
-    assert_eq!(song.order, ["Chorus", "Verse"]);
+    assert_eq!(song.sequence, ["Chorus", "Verse"]);
     assert_eq!(song.updated_at.as_deref(), Some("2026-11-01T00:00:00Z"));
-    let list = services(serde_json::json!({"data": [
-        {"id": 14, "kind": "setlist", "title": null, "date": "2026-12-06", "items": [
-            {"order": null, "type": null, "song_id": 15, "title": null}
-        ]},
+    let list = services(serde_json::json!({"services": [
+        {"id": "setlist-14", "type": "setlist", "name": null, "date": "2026-12-06", "time": null, "event_id": null,
+         "items": [{"order": null, "type": null, "song_id": 15, "title": null}]},
         "not a service"
-    ]}));
+    ], "next_cursor": null}));
     assert_eq!(list.len(), 1, "what doesn't read is left out, not the whole list");
-    let read = ServicesReply::read(r#"{"services": [{"id": 1}, 7, "x"]}"#).expect("a list");
+    let read = ServicesReply::read(r#"{"services": [{"id": "plan-1"}, 7, "x"]}"#).expect("a list");
     assert_eq!((read.services.len(), read.dropped), (1, 2), "and counted, so nothing is taken for removed");
+    assert!(!read.whole());
     assert_eq!(from_service(&list[0], None).name, "2026-12-06", "a service with no name is named by its date");
     let planned = from_service(&list[0], None);
     assert!(matches!(&planned.items[0], Planned::Song { song, .. } if song.as_str() == "15"));
     assert!(ServicesReply::read("not json").is_none());
+    assert!(ServicesReply::read(r#"[{"id": "plan-1"}]"#).is_none(), "a list on its own isn't the reply");
     let pair: PairReply =
-        serde_json::from_value(serde_json::json!({"device_token": "t", "church_name": "Grace &amp; Peace"}))
+        serde_json::from_value(serde_json::json!({"token": "t", "church": {"id": 7, "name": "Grace &amp; Peace"}}))
             .expect("reads");
     assert_eq!((pair.token.as_str(), pair.church_name().as_str()), ("t", "Grace & Peace"));
+    assert_eq!(pair.scopes, None, "no scopes said");
     assert!(!format!("{pair:?}").contains("\"t\""), "the token never shows");
     // A church's name is shown as plain text on one line, escapes decoded first, and short.
     let named = |name: String| {
@@ -512,6 +520,107 @@ fn null_fields_and_other_spellings_read() {
     assert_eq!(long.chars().count(), 100, "{long}");
     assert!(long.ends_with('\u{2026}'));
     assert_eq!(Refusal::words(r#"{"error": {"code": "x", "message": "Turned off"}}"#).as_deref(), Some("Turned off"));
+}
+
+/// Replies in the shapes of the examples in TimelyChurch's OpenAPI file (its fields and kinds of
+/// value; the words are made up).
+#[test]
+fn replies_in_the_shapes_of_timelychurchs_file_read() {
+    let pair: PairReply = serde_json::from_value(serde_json::json!({
+        "token": format!("tcw_{}", "a".repeat(40)), "token_type": "Bearer",
+        "device": {"id": 12, "label": "Test Laptop"}, "church": {"id": 7, "name": "Test Fellowship"},
+        "scopes": ["worship:read", "song-use:write"], "expires_after_idle_days": 90
+    }))
+    .expect("a pairing reply reads");
+    assert_eq!(pair.token.len(), 44);
+    assert_eq!((pair.church.id.clone(), pair.church_name()), (Some(Id::new("7")), "Test Fellowship".to_owned()));
+    assert!(pair.scopes.as_ref().is_some_and(|scopes| scopes.iter().any(|s| s == wire::SONG_USE_SCOPE)));
+    let none = |kind: &str, order: u32, title: &str| {
+        serde_json::json!({"order": order, "type": kind, "title": title, "song_id": null, "arrangement_id": null,
+            "arrangement": null, "key": null, "capo": null, "notes": null, "worship_spot": null, "reference": null,
+            "song_updated_at": null})
+    };
+    let mut reading = none("scripture", 4, "Reading");
+    reading["reference"] = serde_json::json!("Test 1:1");
+    let mut song = none("song", 3, "Test Hymn");
+    song["song_id"] = serde_json::json!(5);
+    song["key"] = serde_json::json!("B");
+    song["worship_spot"] = serde_json::json!("Worship");
+    song["song_updated_at"] = serde_json::json!("2026-11-20T09:00:00Z");
+    let reply = serde_json::json!({"from": "2026-12-06", "to": "2026-12-20", "services": [
+        {"id": "plan-41", "type": "plan", "name": "Sunday 10am", "date": "2026-12-06", "time": "10:00",
+         "event_id": 310, "updated_at": "2026-12-03T18:22:10Z",
+         "items": [none("section", 1, "Welcome block"), none("worship", 2, "Worship"), song, reading,
+                   none("prayer", 5, "Prayer"), none("sermon", 6, "Sermon"), none("announcement", 7, "Notices"),
+                   none("offering", 8, "Offering")]},
+        {"id": "setlist-18", "type": "setlist", "name": "Sunday Worship", "date": "2026-12-06", "time": null,
+         "event_id": 310, "updated_at": "2026-12-04T14:05:41Z", "items": []}
+    ], "next_cursor": null});
+    let read = ServicesReply::read(&reply.to_string()).expect("the list reads");
+    assert!(read.whole());
+    let [plan, setlist] = &read.services[..] else { panic!("two services: {:?}", read.services) };
+    assert!(!plan.is_setlist() && setlist.is_setlist());
+    assert_eq!((plan.id.as_str(), setlist.id.as_str()), ("plan-41", "setlist-18"));
+    assert_eq!(linked_setlist(plan, &read.services).map(|s| s.id.as_str()), Some("setlist-18"), "the same event");
+    assert_eq!(plan.items[2].song_id, Some(Id::new("5")));
+    assert_eq!(plan.items[2].position, 3);
+    assert_eq!(plan.items[2].song_updated_at.as_deref(), Some("2026-11-20T09:00:00Z"));
+    let planned = from_service(plan, None);
+    assert!(matches!(&planned.items[0], Planned::Header { name } if name == "Welcome block"), "a section heads");
+    assert!(
+        planned
+            .items
+            .iter()
+            .any(|item| matches!(item, Planned::Scripture { reference: Some(r), .. } if r == "Test 1:1")),
+        "{planned:?}"
+    );
+    let song: Song = serde_json::from_value(serde_json::json!({
+        "id": 5, "title": "Test Hymn", "artist": "A. Writer", "composer": "Traditional",
+        "authors": ["A. Writer", "Traditional"], "ccli_number": "22025", "copyright_info": "Public domain",
+        "default_key": "G", "key": "G", "bpm": 72,
+        "arrangement": {"id": 21, "name": "Default", "key": "G", "is_default": true},
+        "arrangements": [{"id": 21, "name": "Default", "key": "G", "is_default": true},
+                         {"id": 22, "name": "Short", "key": "D", "is_default": false}],
+        "sections": [{"name": "Verse 1", "lines": ["A first test line", "A second test line"]},
+                     {"name": "Verse 2", "lines": ["A third test line", "A fourth test line"]}],
+        "sequence": ["Verse 1", "Verse 2", "Verse 1"],
+        "translations": [{"language": "es", "title": "Himno de prueba", "status": "published", "sections": [
+            {"name": "Verse 1", "lines": ["Una línea", null]},
+            {"name": "Verse 2", "lines": ["Otra línea", "Y otra más"]}]}],
+        "updated_at": "2026-11-20T09:00:00Z"
+    }))
+    .expect("a song reads");
+    let made = make(&song).song;
+    assert_eq!(made.copyright.publisher, "Public domain");
+    assert_eq!(made.copyright.ccli_song, "22025");
+    assert_eq!(sung(&made), ["Verse 1", "Verse 2", "Verse 1"], "the sequence is the order sung");
+    assert_eq!(translations(&made), [Some("Una línea".to_owned()), Some("Otra línea\nY otra más".to_owned())]);
+    // Their song use: ids as whole numbers, the service as `plan-41`.
+    let used = SongUse {
+        song_id: Id::new("5"),
+        arrangement_id: Some(Id::new("21")),
+        used_at: "2026-12-06T10:14:00-06:00".to_owned(),
+        service_id: Some(Id::new("plan-41")),
+        service_type: Some("plan".to_owned()),
+        key: Some("B".to_owned()),
+    };
+    assert_eq!(
+        serde_json::to_value(&used).expect("writes"),
+        serde_json::json!({"song_id": 5, "arrangement_id": 21, "used_at": "2026-12-06T10:14:00-06:00",
+            "service_id": "plan-41", "service_type": "plan", "key": "B"})
+    );
+}
+
+#[test]
+fn a_list_that_goes_on_on_another_page_is_not_whole() {
+    assert!(wire::services_path("2026-12-01", "2026-12-29").ends_with("per_page=200"), "one page asked for");
+    let read = |cursor: serde_json::Value| {
+        let reply = serde_json::json!({"services": [{"id": "setlist-1", "type": "setlist"}], "next_cursor": cursor});
+        ServicesReply::read(&reply.to_string()).expect("reads")
+    };
+    assert!(read(serde_json::Value::Null).whole());
+    assert!(!read(serde_json::json!("abc")).whole(), "nothing missing from it is taken for removed");
+    assert!(read(serde_json::json!("")).whole());
 }
 
 #[test]
@@ -583,7 +692,7 @@ fn a_song_use_sends_whole_number_ids_as_numbers() {
         let used = SongUse {
             song_id: Id::new(song),
             arrangement_id: arrangement.map(Id::new),
-            service_id: Some(Id::new("501")),
+            service_id: Some(Id::new("setlist-501")),
             ..SongUse::default()
         };
         let json = serde_json::to_value(&used).expect("writes");
@@ -592,8 +701,12 @@ fn a_song_use_sends_whole_number_ids_as_numbers() {
         (json["song_id"].clone(), json["arrangement_id"].clone(), json["service_id"].clone())
     };
     use serde_json::json;
-    assert_eq!(sent("101", Some("1011")), (json!(101), json!(1011), json!("501")), "service_id stays as it was");
-    assert_eq!(sent("0", None), (json!(0), serde_json::Value::Null, json!("501")));
+    assert_eq!(
+        sent("101", Some("1011")),
+        (json!(101), json!(1011), json!("setlist-501")),
+        "service_id stays as it was"
+    );
+    assert_eq!(sent("0", None), (json!(0), serde_json::Value::Null, json!("setlist-501")));
     assert_eq!(
         sent("9007199254740991", None).0,
         json!(9_007_199_254_740_991_i64),
@@ -623,7 +736,8 @@ fn only_plain_ids_go_into_an_address() {
     for bad in ["", "../x", "a/b", "a?b=c", "a b", "é"] {
         assert!(!Id::new(bad).is_safe(), "{bad}");
     }
-    let list = services(serde_json::json!([{"id": 1, "type": "setlist", "items": [song_item(1, 0, "x", None)]}]));
+    let list =
+        services(serde_json::json!([{"id": "setlist-1", "type": "setlist", "items": [song_item(1, 0, "x", None)]}]));
     let mut evil = list[0].clone();
     evil.items[0].song_id = Some(Id::new("../../admin"));
     assert!(
@@ -643,6 +757,11 @@ mod with_the_demo_church {
     use super::super::sync::{Connection, Said, Status, songs_to_fetch};
     use super::super::wire::{Id, PairRequest, SongUse};
     use super::*;
+
+    /// A song shown, as a song use says it.
+    fn shown(song: &str) -> SongUse {
+        SongUse { song_id: Id::new(song), used_at: "2026-12-06T10:15:00+00:00".to_owned(), ..SongUse::default() }
+    }
 
     fn pairing(code: &str) -> PairRequest {
         PairRequest {
@@ -819,7 +938,7 @@ mod with_the_demo_church {
             Err(Problem::Refused { .. })
         ));
         assert!(matches!(client::song(&church.address, &token, &Id::new("101"), None), Err(Problem::Refused { .. })));
-        let used = SongUse { song_id: Id::new("101"), ..SongUse::default() };
+        let used = shown("101");
         let sent = client::song_use(&church.address, &token, &used, &idempotency_key("x"));
         assert!(matches!(sent, Err(Problem::Refused { .. })), "{sent:?}");
         let paired = crate::i18n::with_language(crate::i18n::Language::English, || {
@@ -879,19 +998,86 @@ mod with_the_demo_church {
             song_id: Id::new("101"),
             arrangement_id: Some(Id::new("1011")),
             used_at: "2026-12-06T10:15:00+00:00".to_owned(),
-            service_id: Some(Id::new("501")),
+            service_id: Some(Id::new("setlist-501")),
             service_type: Some("setlist".to_owned()),
             key: Some("G".to_owned()),
         };
-        let key = idempotency_key("church/setlist/501|church/song/101/arrangement/1011");
+        let key = idempotency_key("church/setlist/setlist-501|church/song/101/arrangement/1011");
         assert_eq!(client::song_use(&church.address, &token, &used, &key), Ok(Sent::Recorded));
         assert_eq!(client::song_use(&church.address, &token, &used, &key), Ok(Sent::Recorded), "a retry");
         church.with(|demo| {
             assert_eq!((demo.uses.len(), demo.use_posts), (1, 2), "sent twice, counted once");
             assert_eq!(demo.uses[0].1["song_id"], serde_json::json!(101), "a whole number goes as a number");
             assert_eq!(demo.uses[0].1["arrangement_id"], serde_json::json!(1011));
-            assert_eq!(demo.uses[0].1["service_id"], serde_json::json!("501"));
+            assert_eq!(demo.uses[0].1["service_id"], serde_json::json!("setlist-501"));
         });
+    }
+
+    #[test]
+    fn pairing_gives_the_church_and_its_scopes_and_only_a_422_is_the_code() {
+        let church = MockChurch::start();
+        let paired = client::pair(&church.address, &pairing(CODE)).expect("paired");
+        assert_eq!(paired.token.len(), 44);
+        assert_eq!(paired.church_id, Some(Id::new("7")));
+        assert_eq!(paired.scopes, Some(vec!["worship:read".to_owned(), "song-use:write".to_owned()]));
+        // A 404 (no Worship API there) is said as TimelyChurch's answer, not as the code.
+        church.with(|demo| demo.off = true);
+        let lost = crate::i18n::with_language(crate::i18n::Language::English, || {
+            client::pair(&church.address, &pairing(CODE)).expect_err("not paired")
+        });
+        assert!(
+            matches!(&lost, Problem::Other(why) if why.contains("404") && !why.contains("pairing code")),
+            "{lost:?}"
+        );
+    }
+
+    #[test]
+    fn a_song_use_with_a_key_longer_than_timelychurch_takes_goes_without_it() {
+        let church = MockChurch::start();
+        let token = client::pair(&church.address, &pairing(CODE)).expect("paired").token;
+        let long = SongUse { key: Some("Ebm/Bb, then C".to_owned()), ..shown("101") };
+        assert_eq!(client::song_use(&church.address, &token, &long, &idempotency_key("long key")), Ok(Sent::Recorded));
+        let fits = SongUse { key: Some("C#m".to_owned()), ..shown("102") };
+        assert_eq!(client::song_use(&church.address, &token, &fits, &idempotency_key("short key")), Ok(Sent::Recorded));
+        church.with(|demo| {
+            assert_eq!(demo.uses.len(), 2, "both taken");
+            assert_eq!(demo.uses[0].1["key"], serde_json::Value::Null, "the key left out, not the use");
+            assert_eq!(demo.uses[1].1["key"], serde_json::json!("C#m"));
+        });
+    }
+
+    #[test]
+    fn the_same_key_again_with_another_body_is_taken_as_told() {
+        // TimelyChurch answers 409: a use's key is made from its service and its song, so it has
+        // that song in that service already.
+        let church = MockChurch::start();
+        let token = client::pair(&church.address, &pairing(CODE)).expect("paired").token;
+        let key = idempotency_key("svc|101");
+        assert_eq!(client::song_use(&church.address, &token, &shown("101"), &key), Ok(Sent::Recorded));
+        let later = SongUse { used_at: "2026-12-06T11:00:00+00:00".to_owned(), ..shown("101") };
+        assert_eq!(client::song_use(&church.address, &token, &later, &key), Ok(Sent::Recorded));
+        church.with(|demo| assert_eq!((demo.uses.len(), demo.use_posts), (1, 2), "counted once"));
+    }
+
+    #[test]
+    fn a_device_without_the_song_use_scope_counts_nothing_and_isnt_paused() {
+        let church = MockChurch::start();
+        church.with(|demo| demo.scopes = vec!["worship:read"]);
+        let (mut connection, files, root) = paired(&church, "no-song-use-scope");
+        assert_eq!(connection.settings.scopes, Some(vec!["worship:read".to_owned()]));
+        assert!(!connection.may_tell_uses());
+        assert!(!connection.count_use("s|101", shown("101")), "nothing counted");
+        assert!(files.uses().queued.is_empty());
+        // One queued anyway (before the device lost the scope, say): TimelyChurch's 403
+        // insufficient_scope lets it go, and pauses nothing.
+        assert!(connection.uses.count("s|102", shown("102")));
+        until(&mut connection, |c| c.uses.queued.is_empty());
+        assert_eq!(church.with(|demo| (demo.use_posts, demo.uses.len())), (1, 0));
+        assert_eq!(connection.status, Status::Connected);
+        check_once(&mut connection);
+        assert_eq!(connection.status, Status::Connected, "the services still come");
+        assert!(connection.waiting.is_some());
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]
@@ -913,13 +1099,14 @@ mod with_the_demo_church {
 
     #[test]
     fn only_songs_that_may_have_changed_are_fetched() {
-        let list = ServicesReply::read(&serde_json::json!([super::sunday_setlist()]).to_string()).expect("reads");
+        let reply = serde_json::json!({"services": [super::sunday_setlist()], "next_cursor": null});
+        let list = ServicesReply::read(&reply.to_string()).expect("reads");
         let church = "test.example.org";
         let settings = |seen: Vec<SongSeen>, updated: Option<&str>| Settings {
             address: church.to_owned(),
             songs: seen,
             services: vec![ServiceSeen {
-                key: format!("{church}/setlist/501"),
+                key: format!("{church}/setlist/setlist-501"),
                 updated_at: updated.map(str::to_owned),
                 date: None,
             }],
@@ -1075,7 +1262,7 @@ mod with_the_demo_church {
         assert!(connection.said.contains(&Said::Connected("Demo Church".to_owned())));
         assert_eq!(files.settings().church, "Demo Church");
         let kept = std::fs::read_to_string(root.join("settings.json")).unwrap_or_default();
-        assert!(kept.contains("Demo Church") && !kept.contains("demo-token"), "the token is never in a file");
+        assert!(kept.contains("Demo Church") && !kept.contains("tcw_"), "the token is never in a file");
         let today = chrono::Local::now().date_naive();
         // A check: the list and every song in it, the deleted one noted.
         connection.check_now().expect("asked");
@@ -1110,7 +1297,7 @@ mod with_the_demo_church {
             "nothing written for a check that found nothing new"
         );
         // A song shown: counted once, sent once.
-        let used = SongUse { song_id: Id::new("101"), ..SongUse::default() };
+        let used = shown("101");
         assert!(connection.count_use("s|101", used.clone()));
         assert!(!connection.count_use("s|101", used));
         until(&mut connection, |c| c.uses.queued.is_empty());
@@ -1217,7 +1404,7 @@ mod with_the_demo_church {
         let token = super::super::token::load(&church.address).expect("kept");
         let (from, to) = dates();
         assert!(matches!(client::services(&church.address, &token, &from, &to, None), Err(Problem::NotFound(_))));
-        let used = SongUse { song_id: Id::new("101"), ..SongUse::default() };
+        let used = shown("101");
         let sent = client::song_use(&church.address, &token, &used, &idempotency_key("direct"));
         assert!(matches!(sent, Ok(Sent::NotFound(_))), "{sent:?}");
         // A song shown meanwhile: its use answered 404 is kept, not let go, and a check asked for.
@@ -1249,7 +1436,7 @@ mod with_the_demo_church {
         let church = MockChurch::start();
         let (mut connection, files, root) = paired(&church, "unknown-song");
         // 103 is a song the demo church deleted.
-        assert!(connection.count_use("s|103", SongUse { song_id: Id::new("103"), ..SongUse::default() }));
+        assert!(connection.count_use("s|103", shown("103")));
         until(&mut connection, |c| c.uses.queued.first().is_some_and(|q| q.not_found));
         assert_eq!(church.with(|demo| demo.use_posts), 1);
         // The list is answered (the API is on): the second 404 lets it go.
@@ -1267,7 +1454,7 @@ mod with_the_demo_church {
         church.with(|demo| demo.slow_ms = 15);
         for song in ["101", "102", "101"] {
             let service = format!("svc{}|{song}", connection.uses.queued.len());
-            assert!(connection.count_use(&service, SongUse { song_id: Id::new(song), ..SongUse::default() }));
+            assert!(connection.count_use(&service, shown(song)));
         }
         // The song uses start sending at the next tick, and a check starts with them.
         connection.tick();
@@ -1445,7 +1632,7 @@ mod with_the_demo_church {
         };
         let paused_clock = |due: f64| due > 14.0 * 60.0 && due <= 16.5 * 60.0;
         let asked = church.with(|demo| demo.requests.len());
-        assert!(connection.count_use("s|101", SongUse { song_id: Id::new("101"), ..SongUse::default() }));
+        assert!(connection.count_use("s|101", shown("101")));
         let started = Instant::now();
         while started.elapsed() < Duration::from_millis(300) {
             let due = due_in(&mut connection);
@@ -1487,7 +1674,7 @@ mod with_the_demo_church {
         // A refusal met while sending is the same: kept, said once more (a new refusal).
         church.with(|demo| demo.refuse = Some(r#"{"error": "plan_feature_missing"}"#.to_owned()));
         connection.said.clear();
-        assert!(connection.count_use("s|102", SongUse { song_id: Id::new("102"), ..SongUse::default() }));
+        assert!(connection.count_use("s|102", shown("102")));
         until(&mut connection, |c| c.status == Status::Refused);
         assert_eq!(connection.said.len(), 1);
         assert_eq!(connection.uses.queued.len(), 1, "kept to send later, not let go");
@@ -1503,19 +1690,25 @@ mod with_the_demo_church {
         let mut connection = Connection::new(Some(church.address.clone()), Some(files.clone()));
         let today = chrono::Local::now().date_naive();
         for revoke in [
-            None,
-            Some(r#"{"error": "device_revoked", "message": "Disconnected by an administrator."}"#),
-            Some(r#"{"error": "forbidden", "code": "device_revoked"}"#),
+            "unknown token",
+            "revoked",
+            r#"{"error": "device_revoked", "message": "Disconnected by an administrator."}"#,
+            r#"{"error": "forbidden", "code": "device_revoked"}"#,
         ] {
             connection.pair(&church.address, CODE).expect("started");
             until(&mut connection, |c| c.status != Status::Pairing);
             assert_eq!(connection.status, Status::Connected);
             assert!(token_after_a_moment(&church.address).is_some());
             church.with(|demo| match revoke {
-                // 401: every token refused.
-                None => demo.tokens.clear(),
-                // 403 with device_revoked.
-                Some(body) => demo.refuse = Some(body.to_owned()),
+                // 401 unauthenticated: a token TimelyChurch doesn't know.
+                "unknown token" => demo.tokens.clear(),
+                // 401 device_revoked: disconnected in TimelyChurch.
+                "revoked" => {
+                    let given = std::mem::take(&mut demo.tokens);
+                    demo.revoked.extend(given);
+                }
+                // A 403 that says device_revoked.
+                body => demo.refuse = Some(body.to_owned()),
             });
             connection.check_now().expect("asked");
             connection.start_check(HashSet::new(), today, chrono::Utc::now().timestamp());

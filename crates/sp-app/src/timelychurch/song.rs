@@ -80,7 +80,7 @@ pub fn make_song(church: &str, song: &Song, most_lines: usize, now: i64) -> Made
         let name = super::plain(&section.name);
         groups.push(Group { id: Uuid::new_v4(), color: group_color(&name), name, slides });
     }
-    let (sung, unmatched) = order_sung(&groups, &song.order);
+    let (sung, unmatched) = order_sung(&groups, &song.sequence);
     let as_written: Vec<Uuid> = groups.iter().map(|group| group.id).collect();
     let arrangements = if sung.is_empty() || sung == as_written {
         Vec::new()
@@ -101,7 +101,7 @@ pub fn make_song(church: &str, song: &Song, most_lines: usize, now: i64) -> Made
             title = format!("{title} ({name})");
         }
     }
-    let (year, publisher) = song.copyright.as_deref().map(year_and_publisher).unwrap_or_default();
+    let (year, publisher) = song.copyright_info.as_deref().map(year_and_publisher).unwrap_or_default();
     let authors: Vec<String> = song.authors.iter().map(|name| super::plain(name)).filter(|n| !n.is_empty()).collect();
     let second = translation.filter(|_| used).map(|t| t.language.trim().to_lowercase()).filter(|l| !l.is_empty());
     let mut made = Presentation {
