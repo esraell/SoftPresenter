@@ -103,26 +103,41 @@ pub struct Opened {
     pub staging: PathBuf,
 }
 
-/// Reads a bundle into `staging` (a new folder of the app's). The error is a sentence for the
-/// operator.
-pub fn open(path: &Path, staging: &Path) -> Result<Opened, String> {
+/// Why a bundle wasn't opened.
+#[derive(Debug)]
+pub struct Refused {
+    /// The sentence for the operator.
+    pub said: String,
+    /// For the log alone: what the system said when the file couldn't be opened or read, or
+    /// what the zip reader said of a file that is no zip file it reads. Never a word of a song.
+    pub cause: Option<String>,
+}
+
+impl From<String> for Refused {
+    fn from(said: String) -> Refused {
+        Refused { said, cause: None }
+    }
+}
+
+/// Reads a bundle into `staging` (a new folder of the app's).
+pub fn open(path: &Path, staging: &Path) -> Result<Opened, Refused> {
     open_with(path, staging, &Limits::NORMAL)
 }
 
 /// The first song in a bundle, words only, without taking anything else out.
 pub fn read_words(path: &Path) -> Result<Presentation, String> {
     let name = file_name(path);
-    let mut zip = archive(path).map_err(|_| not_a_bundle(&name))?;
-    let found = entries(&mut zip, &name, &Limits::NORMAL)?;
+    let mut zip = archive(path).map_err(|why| why.refused(path, &name).said)?;
+    let found = entries(&mut zip, path, &name, &Limits::NORMAL).map_err(|refused| refused.said)?;
     let (at, entry) = &found.songs[0];
     let bytes = read_song(&mut zip, *at, Limits::NORMAL.song).map_err(|why| song_problem(&name, &why))?;
     sp_model::read_pro_file(&bytes, &title_of(entry)).map_err(|why| song_problem(&name, &SongProblem::Document(why)))
 }
 
-pub fn open_with(path: &Path, staging: &Path, limits: &Limits) -> Result<Opened, String> {
+pub fn open_with(path: &Path, staging: &Path, limits: &Limits) -> Result<Opened, Refused> {
     let name = file_name(path);
-    let mut zip = archive(path).map_err(|_| not_a_bundle(&name))?;
-    let Entries { songs, labels, mut left_out } = entries(&mut zip, &name, limits)?;
+    let mut zip = archive(path).map_err(|why| why.refused(path, &name))?;
+    let Entries { songs, labels, mut left_out } = entries(&mut zip, path, &name, limits)?;
     // Each song read and its bytes let go before the next, within its cap and the cap on all of
     // them. One that can't be read is left out and named, unless it is the bundle's only song.
     let only = songs.len() == 1;
@@ -140,7 +155,7 @@ pub fn open_with(path: &Path, staging: &Path, limits: &Limits) -> Result<Opened,
                 });
         match document {
             Ok(document) => documents.push(document),
-            Err(why) if only => return Err(song_problem(&name, &why)),
+            Err(why) if only => return Err(song_problem(&name, &why).into()),
             Err(why @ (SongProblem::TooLarge | SongProblem::TooManyWords)) => {
                 unread.push(format!("{} ({})", shown(file_part(entry)), why.words()));
             }
@@ -154,7 +169,7 @@ pub fn open_with(path: &Path, staging: &Path, limits: &Limits) -> Result<Opened,
     if documents.is_empty() {
         let more = unread.len().saturating_sub(10);
         let named = unread[..unread.len() - more].join(", ");
-        return Err(if more > 0 {
+        let said = if more > 0 {
             tf(
                 "notices.bundle.none_read_more",
                 "None of the songs in {name} could be read: {list} and {more} more.",
@@ -166,7 +181,8 @@ pub fn open_with(path: &Path, staging: &Path, limits: &Limits) -> Result<Opened,
                 "None of the songs in {name} could be read: {list}.",
                 &[("name", &name), ("list", &named)],
             )
-        });
+        };
+        return Err(said.into());
     }
     left_out.extend(unread);
     std::fs::create_dir_all(staging).map_err(|e| {
@@ -416,6 +432,46 @@ fn not_a_bundle(name: &str) -> String {
     tf("notices.bundle.not_bundle", "{name} isn't a song bundle SoftPresenter can read.", &[("name", name)])
 }
 
+/// Why a bundle's file didn't open as a zip file. The two are said differently: a file that was
+/// never read is not said to be of the wrong kind.
+#[derive(Debug)]
+enum NotOpened {
+    /// The file couldn't be opened or read: the system's own error.
+    Unreadable(std::io::Error),
+    /// It was read, and is no zip file the reader takes: what the reader said.
+    NotZip(String),
+}
+
+impl NotOpened {
+    /// An error from opening, seeking or reading is the system's when it carries the system's
+    /// number. One the readers make themselves (the file ended too soon) says the file is no
+    /// zip file, and so does a folder with a bundle's name.
+    fn of_io(error: std::io::Error) -> NotOpened {
+        if error.raw_os_error().is_some() && error.kind() != std::io::ErrorKind::IsADirectory {
+            NotOpened::Unreadable(error)
+        } else {
+            NotOpened::NotZip(error.to_string())
+        }
+    }
+
+    fn of_zip(error: zip::result::ZipError) -> NotOpened {
+        match error {
+            zip::result::ZipError::Io(error) => NotOpened::of_io(error),
+            other => NotOpened::NotZip(other.to_string()),
+        }
+    }
+
+    /// What is said of it, and what the log adds.
+    fn refused(self, path: &Path, name: &str) -> Refused {
+        match self {
+            NotOpened::Unreadable(error) => {
+                Refused { said: crate::cant_open::sentence(path, &error), cause: Some(error.to_string()) }
+            }
+            NotOpened::NotZip(why) => Refused { said: not_a_bundle(name), cause: Some(why) },
+        }
+    }
+}
+
 /// An entry of a bundle that might be a picture or video: its place, its name (a label only)
 /// and the size it says it has.
 struct Label {
@@ -436,18 +492,19 @@ struct Entries {
 }
 
 /// Looks through a bundle's entries (see [`Entries`]).
-fn entries(zip: &mut Zip, name: &str, limits: &Limits) -> Result<Entries, String> {
+fn entries(zip: &mut Zip, path: &Path, name: &str, limits: &Limits) -> Result<Entries, Refused> {
     if zip.len() > limits.entries {
-        return Err(tf(
+        let said = tf(
             "notices.bundle.too_many_files",
             "{name} has too many files in it to be a song bundle.",
             &[("name", name)],
-        ));
+        );
+        return Err(said.into());
     }
     let mut found = Entries { songs: Vec::new(), labels: Vec::new(), left_out: Vec::new() };
     let mut more_songs = 0;
     for at in 0..zip.len() {
-        let entry = zip.by_index_raw(at).map_err(|_| not_a_bundle(name))?;
+        let entry = zip.by_index_raw(at).map_err(|why| NotOpened::of_zip(why).refused(path, name))?;
         // UTF-8 when it is, else the zip format's own code page: many tools write UTF-8 names
         // without saying so, and older ones the code page.
         let raw = sp_model::zip_entry_name(entry.name_raw());
@@ -473,7 +530,7 @@ fn entries(zip: &mut Zip, name: &str, limits: &Limits) -> Result<Entries, String
         found.labels.push(Label { at, name: raw, size: entry.size() });
     }
     if found.songs.is_empty() {
-        return Err(tf("notices.bundle.no_song", "{name} has no song in it.", &[("name", name)]));
+        return Err(tf("notices.bundle.no_song", "{name} has no song in it.", &[("name", name)]).into());
     }
     if more_songs > 0 {
         let most = crate::i18n::count(limits.songs as u64);
@@ -606,12 +663,12 @@ fn find(labels: &[Label], media: &ProMedia) -> Option<usize> {
 
 /// Opens a bundle as a zip file, with the place of its ZIP64 end record put right if the record
 /// pointing to it has it wrong.
-fn archive(path: &Path) -> Result<Zip, String> {
-    let mut file = std::fs::File::open(path).map_err(|e| e.to_string())?;
-    let patch = mended_locator(&mut file).map_err(|e| e.to_string())?;
-    file.seek(SeekFrom::Start(0)).map_err(|e| e.to_string())?;
+fn archive(path: &Path) -> Result<Zip, NotOpened> {
+    let mut file = std::fs::File::open(path).map_err(NotOpened::of_io)?;
+    let patch = mended_locator(&mut file).map_err(NotOpened::of_io)?;
+    file.seek(SeekFrom::Start(0)).map_err(NotOpened::of_io)?;
     let reader = Mended { inner: std::io::BufReader::new(file), pos: 0, patch };
-    zip::ZipArchive::new(reader).map_err(|e| e.to_string())
+    zip::ZipArchive::new(reader).map_err(NotOpened::of_zip)
 }
 
 const END: [u8; 4] = [0x50, 0x4b, 0x05, 0x06];
@@ -909,16 +966,16 @@ mod tests {
         // None that can be read: the bundle is refused, saying why for each.
         let broken = dir.0.join("Broken.proBundle");
         zip_of(&broken, &[("A.pro", b"not a song"), ("B.pro", b"nor this")]);
-        let problem = open(&broken, &dir.0.join("s3")).unwrap_err();
+        let problem = open(&broken, &dir.0.join("s3")).unwrap_err().said;
         assert!(problem.starts_with("None of the songs in Broken.proBundle could be read: A.pro (could not be read: "));
         // A bundle of one keeps saying what it said.
         let one = dir.0.join("One.proBundle");
         zip_of(&one, &[("A.pro", b"not a song")]);
-        assert!(open(&one, &dir.0.join("s4")).unwrap_err().starts_with("One.proBundle could not be read ("));
+        assert!(open(&one, &dir.0.join("s4")).unwrap_err().said.starts_with("One.proBundle could not be read ("));
         let small = Limits { song: 10, ..Limits::NORMAL };
         zip_of(&one, &[("One.pro", &songs[0])]);
         assert_eq!(
-            open_with(&one, &dir.0.join("s5"), &small).unwrap_err(),
+            open_with(&one, &dir.0.join("s5"), &small).unwrap_err().said,
             "One.proBundle: its song is too large to be a song."
         );
     }
@@ -1056,10 +1113,10 @@ mod tests {
         // No song in it at all, or not a zip file: said plainly.
         let empty = dir.0.join("Empty.proBundle");
         zip_of(&empty, &[("Sky.png", &picture())]);
-        assert!(open(&empty, &dir.0.join("s2")).unwrap_err().contains("has no song in it"));
+        assert!(open(&empty, &dir.0.join("s2")).unwrap_err().said.contains("has no song in it"));
         let text = dir.0.join("Text.proBundle");
         std::fs::write(&text, b"just words").unwrap();
-        assert!(open(&text, &dir.0.join("s3")).unwrap_err().contains("isn't a song bundle"));
+        assert!(open(&text, &dir.0.join("s3")).unwrap_err().said.contains("isn't a song bundle"));
     }
 
     #[test]
@@ -1109,10 +1166,10 @@ mod tests {
         assert!(!dir.0.parent().unwrap().join("escaped.png").exists());
         // A song itself larger than its cap is refused.
         let small = Limits { song: 10, ..Limits::NORMAL };
-        assert!(open_with(&bundle, &dir.0.join("s2"), &small).unwrap_err().contains("too large"));
+        assert!(open_with(&bundle, &dir.0.join("s2"), &small).unwrap_err().said.contains("too large"));
         // So is a bundle of more entries than a bundle has.
         let few = Limits { entries: 3, ..Limits::NORMAL };
-        assert!(open_with(&bundle, &dir.0.join("s3"), &few).unwrap_err().contains("too many files"));
+        assert!(open_with(&bundle, &dir.0.join("s3"), &few).unwrap_err().said.contains("too many files"));
     }
 
     #[test]
@@ -1138,6 +1195,139 @@ mod tests {
             "/Volumes/A/Two Words\u{2014}Dash.png"
         );
         assert_eq!(address_path("Sky%20.png"), "Sky%20.png", "a bare name is not an address");
+    }
+
+    /// What is said of a bundle that can't be opened, and what the log adds.
+    fn refused(path: &Path, staging: &Path) -> (String, String) {
+        let refused = open(path, staging).unwrap_err();
+        (refused.said, refused.cause.unwrap_or_default())
+    }
+
+    #[test]
+    fn a_bundle_that_is_not_there_is_not_said_to_be_no_bundle() {
+        let dir = TempDir::new("not-there");
+        let missing = dir.0.join("Gone.proBundle");
+        let (said, cause) = refused(&missing, &dir.0.join("s"));
+        assert!(!said.contains("isn't a song bundle"), "{said}");
+        assert!(said.contains("Gone.proBundle couldn't be opened"), "{said}");
+        assert!(cause.contains("os error 2"), "the log has the system's reason: {cause}");
+        let words = read_words(&missing).unwrap_err();
+        assert!(!words.contains("isn't a song bundle") && words.contains("couldn't be opened"), "{words}");
+        assert!(!dir.0.join("s").exists(), "nothing was made for it");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_bundle_the_system_wont_open_is_not_said_to_be_no_bundle() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = TempDir::new("closed");
+        let closed = dir.0.join("Closed.proBundle");
+        zip_of(&closed, &[("Harbour Lights.pro", &song_showing(&[]))]);
+        std::fs::set_permissions(&closed, std::fs::Permissions::from_mode(0o000)).unwrap();
+        // Root opens anything: nothing to see then.
+        if std::fs::File::open(&closed).is_ok() {
+            return;
+        }
+        let (said, cause) = refused(&closed, &dir.0.join("s"));
+        assert!(!said.contains("isn't a song bundle"), "{said}");
+        assert!(said.contains("Closed.proBundle couldn't be opened"), "{said}");
+        assert!(cause.contains("os error 13"), "the log has the system's reason: {cause}");
+        let words = read_words(&closed).unwrap_err();
+        assert!(!words.contains("isn't a song bundle") && words.contains("couldn't be opened"), "{words}");
+    }
+
+    #[test]
+    fn a_file_that_is_no_zip_file_is_still_said_to_be_no_bundle() {
+        let dir = TempDir::new("garbage");
+        // Bytes of no format, the same each run.
+        let noise: Vec<u8> = (0..6000u32).map(|n| (n.wrapping_mul(2_654_435_761) >> 24) as u8).collect();
+        for length in [0, 5, 200, 6000] {
+            let garbage = dir.0.join(format!("Noise {length}.proBundle"));
+            std::fs::write(&garbage, &noise[..length]).unwrap();
+            let (said, _) = refused(&garbage, &dir.0.join("s"));
+            assert!(said.contains(&format!("Noise {length}.proBundle isn't a song bundle")), "{said}");
+            assert!(read_words(&garbage).unwrap_err().contains("isn't a song bundle"));
+        }
+        // A zip file cut short is one too.
+        let whole = dir.0.join("Whole.proBundle");
+        zip_of(&whole, &[("Harbour Lights.pro", &song_showing(&[]))]);
+        let bytes = std::fs::read(&whole).unwrap();
+        let cut = dir.0.join("Cut.proBundle");
+        std::fs::write(&cut, &bytes[..bytes.len() - 30]).unwrap();
+        assert!(refused(&cut, &dir.0.join("s")).0.contains("Cut.proBundle isn't a song bundle"));
+    }
+
+    /// A zip file written by hand in the shape of a bundle that was once refused: deflated
+    /// songs, then empty `Media/` and `PDF/` folders; every entry says its name is UTF-8 (flag
+    /// 0x0800) and that it was made on MS-DOS by version 2.0 (0x0014); no extra fields, no
+    /// comment, no ZIP64.
+    fn zip_with_utf8_flags_and_folders(songs: &[(&str, &[u8])]) -> Vec<u8> {
+        let folders: [(&str, &[u8]); 2] = [("Media/", &[]), ("PDF/", &[])];
+        let mut out = Vec::new();
+        let mut central = Vec::new();
+        for (name, bytes) in songs.iter().chain(&folders) {
+            let folder = name.ends_with('/');
+            let mut crc = flate2::Crc::new();
+            crc.update(bytes);
+            let packed = if folder {
+                Vec::new()
+            } else {
+                let mut deflate = flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::default());
+                deflate.write_all(bytes).unwrap();
+                deflate.finish().unwrap()
+            };
+            let offset = out.len() as u32;
+            let common = |out: &mut Vec<u8>| {
+                out.extend(20u16.to_le_bytes()); // version needed
+                out.extend(0x0800u16.to_le_bytes()); // flags: the name is UTF-8
+                out.extend(if folder { 0u16 } else { 8u16 }.to_le_bytes()); // stored, or deflated
+                out.extend([0u8; 4]); // time and date
+                out.extend(crc.sum().to_le_bytes());
+                out.extend((packed.len() as u32).to_le_bytes());
+                out.extend((bytes.len() as u32).to_le_bytes());
+                out.extend((name.len() as u16).to_le_bytes());
+                out.extend(0u16.to_le_bytes()); // no extra field
+            };
+            out.extend([0x50, 0x4b, 0x03, 0x04]);
+            common(&mut out);
+            out.extend(name.as_bytes());
+            out.extend(&packed);
+            central.extend([0x50, 0x4b, 0x01, 0x02]);
+            central.extend(0x0014u16.to_le_bytes()); // made by: MS-DOS, version 2.0
+            common(&mut central);
+            central.extend([0u8; 6]); // comment length, disk, internal attributes
+            central.extend(if folder { 0x10u32 } else { 0 }.to_le_bytes()); // MS-DOS attributes
+            central.extend(offset.to_le_bytes());
+            central.extend(name.as_bytes());
+        }
+        let (central_at, count) = (out.len() as u32, (songs.len() + folders.len()) as u16);
+        out.extend(&central);
+        out.extend(END);
+        out.extend([0u8; 4]); // this disk, the disk with the directory
+        out.extend(count.to_le_bytes());
+        out.extend(count.to_le_bytes());
+        out.extend((central.len() as u32).to_le_bytes());
+        out.extend(central_at.to_le_bytes());
+        out.extend(0u16.to_le_bytes()); // no comment
+        out
+    }
+
+    #[test]
+    fn a_bundle_with_utf8_flags_ms_dos_headers_and_empty_folders_brings_every_song() {
+        let dir = TempDir::new("flags");
+        let song = song_showing(&[]);
+        let names = ["Harbour Lights", "Пример песни", "Quiet River", "Lantern Road"];
+        let files: Vec<String> = names.iter().map(|name| format!("{name}.pro")).collect();
+        let entries: Vec<(&str, &[u8])> = files.iter().map(|file| (file.as_str(), song.as_slice())).collect();
+        let bundle = dir.0.join("Sunday.proBundle");
+        std::fs::write(&bundle, zip_with_utf8_flags_and_folders(&entries)).unwrap();
+        // The shape is what it is meant to be: a plain zip reader sees six entries.
+        assert_eq!(names_in(&bundle).len(), names.len() + 2);
+        let opened = open(&bundle, &dir.0.join("staging")).unwrap();
+        let titles: Vec<&str> = opened.songs.iter().map(|song| song.song.title.as_str()).collect();
+        assert_eq!(titles, names);
+        assert!(opened.left_out.is_empty(), "{:?}", opened.left_out);
+        assert_eq!(read_words(&bundle).unwrap().title, "Harbour Lights");
     }
 
     /// A zip file with a ZIP64 end, written by hand: stored entries, the central directory,

@@ -116,6 +116,8 @@
   "notices.bundle.disk_full": "на цьому диску замало місця",
   "notices.bundle.damaged": "пошкоджений",
   "notices.bundle.not_bundle": "{name} не є пакетом пісень, який може прочитати SoftPresenter.",
+  "notices.open.failed": "Не вдалося відкрити {name}: {error}",
+  "notices.open.other_app": "macOS не дозволила SoftPresenter відкрити {name} в папці іншої програми. Збережіть файл із цієї програми в «Завантаження» та додайте його звідти.",
   "notices.bundle.too_many_files": "{name} містить забагато файлів для пакета пісень.",
   "notices.bundle.not_plain": "{name} (не звичайний файл у пакеті)",
   "notices.bundle.no_song": "{name} не містить жодної пісні.",

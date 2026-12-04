@@ -30,8 +30,23 @@ pub fn of(path: &Path) -> Option<String> {
     }
     let mut head = Vec::with_capacity(HEAD);
     let read = std::fs::File::open(path).and_then(|file| file.take(HEAD as u64).read_to_end(&mut head));
-    let looks = if read.is_ok() { guess(&head) } else { "couldn't be read".to_owned() };
+    // The system's own reason (it names no file), so the log shows why.
+    let looks = match read {
+        Ok(_) => guess(&head),
+        Err(problem) => format!("couldn't be read: {problem}"),
+    };
     Some(format!("{}, {looks}", size_words(meta.len())))
+}
+
+/// What a file looks like (see [`of`]) with `cause` after it, what the system or the file's
+/// reader said of it: "88 KB, ZIP; invalid Zip archive: …". The cause once, when what the file
+/// looks like says it already.
+pub fn with_cause(kind: Option<String>, cause: Option<&str>) -> Option<String> {
+    match (kind, cause) {
+        (Some(kind), Some(cause)) if !kind.contains(cause) => Some(format!("{kind}; {cause}")),
+        (Some(kind), _) => Some(kind),
+        (None, cause) => cause.map(str::to_owned),
+    }
 }
 
 /// What the log says of a refusal: the sentence the operator was given, in English, with what
@@ -317,6 +332,19 @@ mod tests {
             "Made up.spb isn't a Bible file SoftPresenter can read (4.4 MB, UTF-8 text)"
         );
         assert_eq!(noted("Made up.spb has no words in it.", None), "Made up.spb has no words in it.");
+        // What the system or the reader said comes after what the file looks like, once.
+        let zip = Some("88 KB, ZIP".to_owned());
+        assert_eq!(
+            with_cause(zip.clone(), Some("invalid Zip archive")).as_deref(),
+            Some("88 KB, ZIP; invalid Zip archive")
+        );
+        assert_eq!(with_cause(zip.clone(), None), zip);
+        assert_eq!(
+            with_cause(None, Some("No such file or directory (os error 2)")).as_deref(),
+            Some("No such file or directory (os error 2)")
+        );
+        let closed = Some("88 KB, couldn't be read: Operation not permitted (os error 1)".to_owned());
+        assert_eq!(with_cause(closed.clone(), Some("Operation not permitted (os error 1)")), closed);
         assert_eq!(size_words(1), "1 byte");
         assert_eq!(size_words(512), "512 bytes");
         assert_eq!(size_words(12 * 1024 + 100), "12 KB");

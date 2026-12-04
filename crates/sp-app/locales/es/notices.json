@@ -116,6 +116,8 @@
   "notices.bundle.disk_full": "no hay sitio suficiente en este disco",
   "notices.bundle.damaged": "dañado",
   "notices.bundle.not_bundle": "{name} no es un paquete de canciones que SoftPresenter pueda leer.",
+  "notices.open.failed": "No se pudo abrir {name}: {error}",
+  "notices.open.other_app": "macOS no dejó que SoftPresenter abriera {name} en la carpeta de otra aplicación. Guárdalo desde esa aplicación en Descargas y tráelo desde allí.",
   "notices.bundle.too_many_files": "{name} tiene demasiados archivos para ser un paquete de canciones.",
   "notices.bundle.not_plain": "{name} (no es un archivo normal del paquete)",
   "notices.bundle.no_song": "{name} no contiene ninguna canción.",

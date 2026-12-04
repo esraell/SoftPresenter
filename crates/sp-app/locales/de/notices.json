@@ -116,6 +116,8 @@
   "notices.bundle.disk_full": "nicht genug Platz auf diesem Datenträger",
   "notices.bundle.damaged": "beschädigt",
   "notices.bundle.not_bundle": "{name} ist kein Liedbündel, das SoftPresenter lesen kann.",
+  "notices.open.failed": "{name} konnte nicht geöffnet werden: {error}",
+  "notices.open.other_app": "macOS hat SoftPresenter nicht erlaubt, {name} im Ordner einer anderen App zu öffnen. Sichere die Datei aus dieser App in „Downloads“ und hole sie von dort herein.",
   "notices.bundle.too_many_files": "{name} enthält zu viele Dateien für ein Liedbündel.",
   "notices.bundle.not_plain": "{name} (keine normale Datei im Bündel)",
   "notices.bundle.no_song": "{name} enthält kein Lied.",

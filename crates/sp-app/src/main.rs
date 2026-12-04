@@ -15,6 +15,7 @@ mod bible_page;
 mod bible_store;
 mod bin_pictures;
 mod bundle;
+mod cant_open;
 mod canva;
 mod catalog;
 mod catalog_cli;
@@ -1188,7 +1189,7 @@ enum PackJob {
     },
     Bundle {
         job: u64,
-        result: Box<Result<bundle::Opened, String>>,
+        result: Box<Result<bundle::Opened, bundle::Refused>>,
         path: PathBuf,
         to: SongsTo,
         library: Option<String>,
@@ -1330,8 +1331,14 @@ struct Imported {
 impl Imported {
     /// Notes a file that couldn't be read, and what the log says of it.
     fn refuse(&mut self, problem: &str, path: &std::path::Path) {
+        self.refuse_because(problem, path, None);
+    }
+
+    /// Notes a file that couldn't be read, and what the log says of it: what it looks like,
+    /// and `cause`, what the system or the file's reader said (never said in the window).
+    fn refuse_because(&mut self, problem: &str, path: &std::path::Path, cause: Option<&str>) {
         self.refused += 1;
-        if let Some(kind) = applog::file_kind::of(path) {
+        if let Some(kind) = applog::file_kind::with_cause(applog::file_kind::of(path), cause) {
             self.kinds.insert(problem.to_owned(), kind);
         }
     }
@@ -8682,7 +8689,15 @@ impl App {
                         said_already = true;
                         (job, if done.landed.is_empty() { Err(said) } else { Ok(said) })
                     }
-                    Err(problem) => (job, Err(problem)),
+                    Err(refused) => {
+                        // The window is told the sentence; the log also why, as an import's
+                        // line says it.
+                        let kind =
+                            applog::file_kind::with_cause(applog::file_kind::of(&path), refused.cause.as_deref());
+                        let logged = applog::file_kind::noted(&refused.said, kind.as_deref());
+                        applog::event("songs", &format!("not imported: {logged}"));
+                        (job, Err(refused.said))
+                    }
                 },
             };
             self.pack_finished(Some(job), result, said_already);
@@ -9438,10 +9453,10 @@ impl App {
         if small || self.running.is_none() {
             return match bundle::open(path, &staging) {
                 Ok(opened) => Some(SongRead::Bundle { opened, path: path.to_owned(), library }),
-                Err(problem) => {
+                Err(refused) => {
                     let _ = std::fs::remove_dir_all(&staging);
-                    done.refuse(&problem, path);
-                    done.problems.push(problem);
+                    done.refuse_because(&refused.said, path, refused.cause.as_deref());
+                    done.problems.push(refused.said);
                     None
                 }
             };
