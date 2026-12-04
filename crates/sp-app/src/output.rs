@@ -306,6 +306,10 @@ pub enum OutputMsg {
     /// A screen's window was uncovered: a picture it was given while covered may not have
     /// reached it. Drawn as `Output::uncovered` says, which never cuts a fade short.
     Uncovered,
+    /// A picture or a font the screens didn't have yet has been read, on the reader's own thread
+    /// (`sp_render::draw_kept_only`): what was drawn without it is drawn again with it, as
+    /// `Output::picture_read` says, which never cuts a fade short.
+    PictureRead,
     /// Send a screen over NDI under this name, at this many pictures a second, or stop with
     /// `None`. Sent again with another name or rate, the source starts again with them.
     SetNdi {
@@ -1228,7 +1232,7 @@ impl OutputHandle {
                 // The screens never wait for the disk to take a log line.
                 crate::applog::never_wait_on_this_thread();
                 sp_render::draw_kept_only(move || {
-                    let _ = wake.send(OutputMsg::Redraw);
+                    let _ = wake.send(OutputMsg::PictureRead);
                 });
                 run(device, queue, theme, (from_ndi, rx), status, shared, waker)
             })
@@ -1780,8 +1784,8 @@ struct Output {
     steady: Vec<Steady>,
     /// What the fade under way has drawn so far, for the log line each fade ends with.
     fade_drawn: Option<FadeDrawn>,
-    /// A screen's window was uncovered while a fade was under way: every screen is drawn again
-    /// once it has ended (see `uncovered`).
+    /// A screen's window was uncovered, or a picture or a font was read, while a fade was under
+    /// way: every screen is drawn again once it has ended (see `uncovered`, `picture_read`).
     draw_when_faded: bool,
     /// Blends the textures of a cached fade (see `Draw`).
     blend: sp_render::FadeBlend,
@@ -2267,8 +2271,9 @@ fn run(
         // Whether a window passed over has been given its next picture: it is shown what it
         // is owed, and nothing is drawn for that.
         let mut window_came = false;
-        // Whether a screen's window was uncovered (see `Output::uncovered`).
-        let mut uncovered = false;
+        // Whether a screen's window was uncovered (see `Output::uncovered`), and whether a picture
+        // or a font was read (see `Output::picture_read`).
+        let (mut uncovered, mut picture_read) = (false, false);
         while let Some(msg) = next {
             // The live preview's textures made again at another size (the operator's window
             // draws at another scale) ask for the preview alone, as another screen to look at
@@ -2288,6 +2293,7 @@ fn run(
                         | OutputMsg::CloseButton { .. }
                         | OutputMsg::NextPictureCame
                         | OutputMsg::Uncovered
+                        | OutputMsg::PictureRead
                 );
             ndi_or_preview |= matches!(msg, OutputMsg::NdiReceivers | OutputMsg::PreviewScreen(_));
             match msg {
@@ -2367,6 +2373,7 @@ fn run(
                 }
                 OutputMsg::Redraw => {}
                 OutputMsg::Uncovered => uncovered = true,
+                OutputMsg::PictureRead => picture_read = true,
                 OutputMsg::SetNdi { id, name, rate } => output.set_ndi(id, name, rate),
                 OutputMsg::NdiSilent(silent) => {
                     output.ndi_silent = silent;
@@ -2514,7 +2521,13 @@ fn run(
             if ndi_or_preview && ndi_count_needs_drawing(&output.ndi_seen(), &output.ndi_drawn_for, owed) {
                 output.draw_ndi();
             }
-            if uncovered {
+            // (A picture read with no fade under way has every screen drawn whole, which an
+            // uncovered window then needs no more.)
+            let whole = picture_read && output.fading.is_none();
+            if picture_read {
+                output.picture_read();
+            }
+            if uncovered && !whole {
                 output.uncovered();
             }
         } else {
@@ -4838,6 +4851,52 @@ impl Output {
             target.uncovered = true;
         }
         self.show_windows_again();
+        self.draw_when_faded = true;
+    }
+
+    /// A picture or a font the screens didn't have yet has been read (`OutputMsg::PictureRead`):
+    /// a screen drawn meanwhile without it (a theme's picture is read the first time a slide
+    /// needs it) is to be drawn with it. With no fade under way every screen is drawn again, as
+    /// for any change. While one is under way that would cut it short, in every window and on
+    /// NDI and DeckLink: the first slide showing a theme's picture cut on instead of dissolving,
+    /// as the slides after it do. Instead the fade goes on to the new picture drawn again with
+    /// it, as it goes on to a playing video's newest picture (the sides a cached fade drew
+    /// before are let go), and every screen is drawn again once it has ended.
+    fn picture_read(&mut self) {
+        if self.fading.is_none() {
+            self.draw(false);
+            return;
+        }
+        let frame = self.frame.clone();
+        for index in 0..self.targets.len() {
+            if self.targets[index].fade.is_none() {
+                continue;
+            }
+            let (id, w, h) = {
+                let target = &self.targets[index];
+                (target.id, target.config.width, target.config.height)
+            };
+            let fresh = self.scene_for(id, &frame, w, h);
+            if let Some(fade) = self.targets[index].fade.as_mut() {
+                fade.cache = None;
+                fade.to = fresh;
+            }
+        }
+        let (w, h) = NDI_SIZE;
+        for at in 0..self.ndi_fades.len() {
+            let fresh = self.scene_for(self.ndi_fades[at].of, &frame, w, h);
+            let fade = &mut self.ndi_fades[at].fade;
+            fade.cache = None;
+            fade.to = fresh;
+        }
+        if self.preview_fade.is_some() {
+            let (w, h) = self.preview_size();
+            let fresh = self.scene_for(self.preview_screen.unwrap_or(Uuid::nil()), &frame, w, h);
+            if let Some(fade) = self.preview_fade.as_mut() {
+                fade.cache = None;
+                fade.to = fresh;
+            }
+        }
         self.draw_when_faded = true;
     }
 

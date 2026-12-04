@@ -5130,3 +5130,100 @@ fn voxlive_put_back_on_screen_starts_a_fresh_page() {
     asked_for(2, "put back, the live display wasn't opened anew");
     copy.quit().assert_clean(&run);
 }
+
+/// The first slide shown whose theme has a picture behind the words goes on every screen by
+/// its transition, NDI and DeckLink included, as every slide after it does. The screens' thread
+/// reads such a picture the first time a slide needs it, on a thread of its own, and is told
+/// when it is there; that word used to have every screen drawn whole at once, which ended the
+/// dissolve just begun: the slide cut on, on the windows and on NDI and DeckLink alike (seen at
+/// a church, on its livestream, after each fresh start, with the start-up announcements playing
+/// until that slide took them off).
+#[test]
+fn the_first_slide_with_a_pictured_theme_dissolves_onto_decklink_too() {
+    let name = "the_first_slide_with_a_pictured_theme_dissolves_onto_decklink_too";
+    let Some(run) = Run::new(name) else { return };
+    // The room's screen in a window, and a livestream on a (pretend) DeckLink output.
+    let screens = r#"{"format":"softpresenter-screens","version":1,"screens":[
+        {"id":"6f0e1c52-8d1e-4d39-9f38-1a2b3c4d5e11","name":"Room","output":"window"},
+        {"id":"6f0e1c52-8d1e-4d39-9f38-1a2b3c4d5e12","name":"Stream",
+         "output":{"decklink":{"device":"Pretend DeckLink (1)","mode":"1080p29.97"}}}]}"#;
+    std::fs::create_dir_all(&run.data).expect("the copy's data folder");
+    std::fs::write(run.data.join("screens.json"), screens).expect("the screens' file");
+    let decklink = [("SOFTPRESENTER_PRETEND_DECKLINK", "1")];
+    let copy = run.start(&decklink);
+    copy.ok(&["theme", "duplicate", "Built-in", "as", "Pictured"]);
+    copy.ok(&["song", "new", "First", "--words", "[Verse 1]\nFirst words\n\nSecond words"]);
+    copy.ok(&["song", "theme", "First", "Pictured"]);
+    copy.ok(&["song", "new", "Notices", "--words", "[Verse 1]\nWelcome"]);
+    copy.quit().assert_clean(&run);
+
+    // The theme's templates get a picture behind the words: a big one, so reading it takes a
+    // moment, as a photo does.
+    let picture = run.file("behind.png");
+    let noise = image::RgbImage::from_fn(1920, 1080, |x, y| {
+        let n = (x.wrapping_mul(2_654_435_761) ^ y.wrapping_mul(40_503)).wrapping_mul(2_246_822_519);
+        image::Rgb([(n >> 24) as u8, (n >> 16) as u8, (n >> 8) as u8])
+    });
+    noise.save_with_format(&picture, image::ImageFormat::Png).expect("the picture");
+    let themes = run.data.join("Themes");
+    let file = std::fs::read_dir(&themes)
+        .expect("the themes' folder")
+        .flatten()
+        .map(|entry| entry.path())
+        .find(|path| std::fs::read_to_string(path).is_ok_and(|text| text.contains("\"Pictured\"")))
+        .unwrap_or_else(|| panic!("the Pictured theme's file{}", run.context()));
+    let mut theme: Value = serde_json::from_str(&std::fs::read_to_string(&file).expect("the theme")).expect("JSON");
+    for (at, template) in theme["theme"]["templates"].as_array_mut().expect("templates").iter_mut().enumerate() {
+        let object = serde_json::json!({
+            "id": format!("6f0e1c52-8d1e-4d39-9f38-1a2b3c4d5f{at:02}"),
+            "name": "Behind",
+            "frame": {"x": 0.0, "y": 0.0, "w": 1920.0, "h": 1080.0},
+            "kind": "image",
+            "file": picture.to_string_lossy(),
+            "fit": "fill"
+        });
+        template["objects"] = serde_json::json!([object]);
+    }
+    std::fs::write(&file, serde_json::to_string_pretty(&theme).expect("JSON")).expect("the theme's file");
+
+    // A fresh start, with the announcements playing (a song in the built-in theme) and the
+    // livestream's output playing; then the first slide, which takes them off.
+    let copy = run.start(&decklink);
+    let began = Instant::now();
+    while !copy.ok(&["screens"]).text.contains("Stream: Playing") {
+        assert!(began.elapsed() < Duration::from_secs(20), "the DeckLink output didn't start{}", run.context());
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    copy.ok(&["announce", "Notices"]);
+    std::thread::sleep(Duration::from_secs(2));
+    copy.ok(&["go", "First"]);
+    copy.assert_live("First", 1);
+    // Its dissolve runs to its end on the window and on DeckLink (said in the log once it has).
+    let dissolve = || {
+        let log = run.log();
+        let after = log.split_once("[live] First slide 1").map(|(_, after)| after.to_owned())?;
+        after.lines().find(|line| line.contains("[output] A Dissolve fade")).map(str::to_owned)
+    };
+    let began = Instant::now();
+    let line = loop {
+        if let Some(line) = dissolve() {
+            break line;
+        }
+        assert!(
+            began.elapsed() < Duration::from_secs(10),
+            "the first slide didn't dissolve on: no fade ran to its end{}",
+            run.context()
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    let to_decklink = line
+        .split("; ")
+        .find_map(|part| part.strip_suffix(" of its pictures went to NDI and DeckLink"))
+        .and_then(|count| count.parse::<u32>().ok());
+    assert!(
+        to_decklink.is_some_and(|count| count >= 2),
+        "the dissolve reached DeckLink step by step, not as one picture: {line}{}",
+        run.context()
+    );
+    copy.quit().assert_clean(&run);
+}
