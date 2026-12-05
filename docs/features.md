@@ -1023,12 +1023,13 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   group; Disable gives them all what it offers for the clicked one); never on slides picked in
   another song.
   Command-D (Ctrl-D off a Mac) duplicates what Delete would delete, in the list clicked last: the
-  slides picked out (or the slide whose menu was opened) get copies just after the last of them,
-  as Duplicate does, one step for Undo; the song open in a library or All Songs gets a copy
-  beside it, as its menu's Duplicate does; the song of the playlist's item open gets a copy in
-  the library the same way, with no item added to the playlist (the left column then shows the
-  library with the copy open, as it does for any song the playlist doesn't have). Nothing goes on
-  screen, and what is on screen stays. Not while a field is being typed in.
+  slides picked out of a song shown (or the slide whose menu was opened) get copies just after
+  the last of them, as Duplicate does, one step for Undo; the song open in a library or All Songs
+  gets a copy beside it, as its menu's Duplicate does; the song of the playlist's item open gets a
+  copy in the library the same way, with no item added to the playlist (the left column then
+  shows the library with the copy open, as it does for any song the playlist doesn't have).
+  Nothing goes on screen, and what is on screen stays. One press makes one copy, however long the
+  key is held. Not while a field is being typed in.
   A song's menu has Loop to First Slide, for a loop of announcements. Undo and Redo (Command-Z, Shift-Command-Z) step back through
   these changes in the Service view and on the Bible page, and the audience stays on the same slide;
   what was deleted takes its turn in the same order.

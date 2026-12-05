@@ -3252,6 +3252,15 @@ pub fn command_key(input: &egui::InputState, key: egui::Key, shift: bool) -> boo
     })
 }
 
+/// As [`command_key`] without Shift, for the key's first press only: a key held down, which
+/// goes on repeating, counts once. Command-D on slides and songs makes one copy for one press.
+pub fn command_key_once(input: &egui::InputState, key: egui::Key) -> bool {
+    input.events.iter().any(|event| {
+        matches!(event, egui::Event::Key { key: pressed_key, pressed: true, repeat: false, modifiers, .. }
+            if *pressed_key == key && modifiers.command && !modifiers.shift)
+    })
+}
+
 fn panel_frame(fill: Color32, margin: i8) -> Frame {
     Frame::new().fill(fill).inner_margin(margin)
 }
@@ -3482,8 +3491,8 @@ fn home_view(
         }
     }
     // Command-D duplicates what is picked out in the list last clicked, as Delete deletes it
-    // (the editor reads it itself, for its objects and slides).
-    if ui.input(|input| command_key(input, egui::Key::D, false))
+    // (the editor reads it itself, for its objects and slides), once for a key held down.
+    if ui.input(|input| command_key_once(input, egui::Key::D))
         && crate::studio::list_keys_work(ui, state)
         && !state.alert_open()
     {
@@ -3714,7 +3723,7 @@ fn edit_view(
     }
     // Copy, paste, duplicate and select all act on objects unless a field is being typed in.
     if !keys_taken {
-        let (copy, cut, pasted, duplicate, all) = ui.input(|input| {
+        let (copy, cut, pasted, duplicate, all, duplicate_once) = ui.input(|input| {
             let has = |wanted: fn(&egui::Event) -> bool| input.events.iter().any(wanted);
             let pasted = input.events.iter().find_map(|event| match event {
                 egui::Event::Paste(text) => Some(text.clone()),
@@ -3726,6 +3735,7 @@ fn edit_view(
                 pasted,
                 command_key(input, egui::Key::D, false),
                 command_key(input, egui::Key::A, false),
+                command_key_once(input, egui::Key::D),
             )
         });
         // Command-D with no object selected, on a song's slide: the slides, as the Duplicate
@@ -3773,7 +3783,7 @@ fn edit_view(
             {
                 // Slides copied go just after the one being edited.
                 state.slide_request = Some((draft.at, SlideRequest::PasteAfter(state.slide_clip.clone())));
-            } else if duplicate && draft.selected.is_none() && !theme_mode && !prop_mode && !stage_mode {
+            } else if duplicate_once && draft.selected.is_none() && !theme_mode && !prop_mode && !stage_mode {
                 duplicate_slides_of = Some(draft.at);
             } else if all {
                 draft.select_all();
@@ -7927,8 +7937,8 @@ fn delete_slides_or_say(show: &Show, state: &mut HomeState, song: usize, slides:
 /// Command-D in the Service view, with nothing being typed: duplicates what is picked out in the
 /// list last clicked, as Delete deletes it there.
 /// - Slides picked out (those of one song, the song of the slide picked last), or with none the
-///   slide whose menu was opened: copies just after the last of them, as their menu's Duplicate
-///   makes them ([`duplicate_slides`]), one step for Undo.
+///   slide whose menu was opened, of a song the middle shows: copies just after the last of
+///   them, as their menu's Duplicate makes them ([`duplicate_slides`]), one step for Undo.
 /// - The song chosen in a library (or All Songs): a copy beside it, as its menu's Duplicate and
 ///   `sp song duplicate` make it (`SongRequest::Duplicate`); with several picked out, still the
 ///   song chosen, the one whose slides are shown, as the menu's Duplicate copies only the song
@@ -7943,7 +7953,10 @@ fn duplicate_key(show: &Show, state: &mut HomeState) {
         Picking::Nothing => state.selected_slide.map(|at| (at.presentation, vec![at.slide])),
         _ => None,
     };
-    if let Some((song, places)) = slides.filter(|(song, _)| !state.app_made(*song))
+    // Only slides of a song the middle shows (as last drawn): picks left in a song since put
+    // away are not what the operator is looking at.
+    let shown = |song: usize| state.slide_rects.iter().any(|(at, _)| at.presentation == song);
+    if let Some((song, places)) = slides.filter(|(song, _)| !state.app_made(*song) && shown(*song))
         && let Some(presentation) = show.presentations().get(song)
         && let Some(asked) = duplicate_slides(presentation, song, &places)
     {
@@ -12178,9 +12191,14 @@ mod tests {
         assert!(state.slide_request.is_none());
     }
 
-    /// Command-D (Control-D off a Mac), as the window hands it on.
-    fn command_d() -> Event {
-        Event::Key { key: Key::D, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::COMMAND }
+    /// Command-D (Control-D off a Mac) pressed, or let go of, as the window hands it on.
+    fn command_d_key(pressed: bool) -> Event {
+        Event::Key { key: Key::D, physical_key: None, pressed, repeat: false, modifiers: Modifiers::COMMAND }
+    }
+
+    /// Command-D pressed and let go of.
+    fn command_d() -> Vec<Event> {
+        vec![command_d_key(true), command_d_key(false)]
     }
 
     /// The words of a song's slides, in order.
@@ -12199,7 +12217,7 @@ mod tests {
             ..HomeState::default()
         };
         frame_commands(&ctx, &show, &mut state, vec![], 0.0);
-        let commands = frame_commands(&ctx, &show, &mut state, vec![command_d()], 0.1);
+        let commands = frame_commands(&ctx, &show, &mut state, command_d(), 0.1);
         assert!(commands.is_empty(), "nothing goes on screen: {commands:?}");
         let (at, asked) = state.slide_request.take().expect("Duplicate asked for");
         // What the slide's menu's Duplicate asks for, which the app makes as one step for Undo.
@@ -12212,7 +12230,7 @@ mod tests {
         assert_ne!(made.slide(2).map(|(_, slide)| slide.id), song.slide(1).map(|(_, slide)| slide.id));
         // The second and third picked out (in any order): two copies, after the third.
         state.picked_slides = vec![SlideRef { presentation: 0, slide: 2 }, SlideRef { presentation: 0, slide: 1 }];
-        frame_commands(&ctx, &show, &mut state, vec![command_d()], 0.2);
+        frame_commands(&ctx, &show, &mut state, command_d(), 0.2);
         let (at, asked) = state.slide_request.take().expect("Duplicate asked for");
         assert_eq!(at, SlideRef { presentation: 0, slide: 2 }, "after the last of them");
         let SlideRequest::PasteAfter(copies) = asked else { panic!("{asked:?}") };
@@ -12222,12 +12240,12 @@ mod tests {
         state.picked_slides.clear();
         state.picking = Picking::Nothing;
         state.selected_slide = Some(SlideRef { presentation: 0, slide: 3 });
-        frame_commands(&ctx, &show, &mut state, vec![command_d()], 0.3);
+        frame_commands(&ctx, &show, &mut state, command_d(), 0.3);
         assert_eq!(state.slide_request.take(), duplicate_slides(&song, 0, &[3]));
         // Media picked out last: Command-D copies nothing (as Delete there deletes no slide).
         state.picked_slides = vec![SlideRef { presentation: 0, slide: 1 }];
         state.picking = Picking::Media;
-        frame_commands(&ctx, &show, &mut state, vec![command_d()], 0.4);
+        frame_commands(&ctx, &show, &mut state, command_d(), 0.4);
         assert_eq!((state.slide_request.take(), state.song_request), (None, None));
     }
 
@@ -12241,7 +12259,7 @@ mod tests {
         draft.select_only(first);
         // An object picked: it is copied on the slide, as before, and the slides are left alone.
         frame_commands(&ctx, &show, &mut state, vec![], 0.0);
-        frame_commands(&ctx, &show, &mut state, vec![command_d()], 0.1);
+        frame_commands(&ctx, &show, &mut state, command_d(), 0.1);
         let draft = state.editing.as_mut().expect("still open");
         assert_eq!(draft.slide.objects.len(), objects + 1, "the object copied");
         assert_eq!(state.slide_request, None, "no slide copied");
@@ -12249,14 +12267,14 @@ mod tests {
         // Duplicate over the slides makes it (the copy then opens).
         draft.select_only(None);
         let open = draft.slide.clone();
-        frame_commands(&ctx, &show, &mut state, vec![command_d()], 0.2);
+        frame_commands(&ctx, &show, &mut state, command_d(), 0.2);
         let asked = state.slide_request.take();
         assert_eq!(asked, Some((SlideRef { presentation: 0, slide: 1 }, SlideRequest::AddAfter(vec![open]))));
         // A prop, with nothing picked on it: Command-D copies no slide and changes nothing.
         let mut props = props_open(&["Welcome"], 0);
         let before = props.props[0].slide.clone();
         frame_commands(&ctx, &show, &mut props, vec![], 0.3);
-        frame_commands(&ctx, &show, &mut props, vec![command_d()], 0.4);
+        frame_commands(&ctx, &show, &mut props, command_d(), 0.4);
         assert_eq!((props.slide_request, &props.props[0].slide), (None, &before));
     }
 
@@ -12267,14 +12285,33 @@ mod tests {
         // Two, opened by a click on its row in a library.
         let mut state = HomeState { picked_songs: vec![1], picking: Picking::Songs, ..HomeState::default() };
         frame_commands(&ctx, &show, &mut state, vec![], 0.0);
-        let commands = frame_commands(&ctx, &show, &mut state, vec![command_d()], 0.1);
+        let commands = frame_commands(&ctx, &show, &mut state, command_d(), 0.1);
         assert!(commands.is_empty(), "nothing goes on screen: {commands:?}");
         // What `sp song duplicate` asks for: a copy beside it, in the libraries it is in.
         assert_eq!(state.song_request.take(), Some((1, SongRequest::Duplicate { item: None })));
         assert_eq!(state.slide_request, None, "not its slides");
+        // Held down: one copy, however long the key repeats (a song's copy has no Undo).
+        frame_commands(&ctx, &show, &mut state, vec![command_d_key(true)], 0.11);
+        assert_eq!(state.song_request.take(), Some((1, SongRequest::Duplicate { item: None })));
+        for time in [0.12, 0.13] {
+            frame_commands(&ctx, &show, &mut state, vec![command_d_key(true)], time);
+            assert_eq!(state.song_request, None, "a repeat copies nothing more");
+        }
+        frame_commands(&ctx, &show, &mut state, vec![command_d_key(false)], 0.14);
+        // A slide picked out of One, which the middle no longer shows, and slides picked last:
+        // nothing of One is copied, nor Two; Two's own slide picked is.
+        state.picked_slides = vec![SlideRef { presentation: 0, slide: 0 }];
+        state.picking = Picking::Slides;
+        frame_commands(&ctx, &show, &mut state, command_d(), 0.15);
+        assert_eq!((&state.slide_request, &state.song_request), (&None, &None));
+        state.picked_slides = vec![SlideRef { presentation: 1, slide: 0 }];
+        frame_commands(&ctx, &show, &mut state, command_d(), 0.16);
+        let two = &show.presentations()[1];
+        assert_eq!(state.slide_request.take(), duplicate_slides(two, 1, &[0]));
+        state.picking = Picking::Songs;
         // Several picked out: still the song open, the one whose slides are shown.
         state.picked_songs = vec![0, 1, 2];
-        frame_commands(&ctx, &show, &mut state, vec![command_d()], 0.2);
+        frame_commands(&ctx, &show, &mut state, command_d(), 0.2);
         assert_eq!(state.song_request.take(), Some((1, SongRequest::Duplicate { item: None })));
         // The playlist in front, Two's item open: the song is copied in the library, and no
         // item is asked for in the playlist.
@@ -12287,12 +12324,26 @@ mod tests {
         state.services.chosen = Some(0);
         state.picking = Picking::Items;
         frame_commands(&ctx, &show, &mut state, vec![], 0.3);
-        frame_commands(&ctx, &show, &mut state, vec![command_d()], 0.4);
+        frame_commands(&ctx, &show, &mut state, command_d(), 0.4);
         assert_eq!(state.song_request.take(), Some((1, SongRequest::Duplicate { item: None })));
         // The chooser over the list: what was picked isn't in sight, so nothing is copied.
         state.chooser_open = true;
-        frame_commands(&ctx, &show, &mut state, vec![command_d()], 0.5);
+        frame_commands(&ctx, &show, &mut state, command_d(), 0.5);
         assert_eq!(state.song_request, None);
+        // The copy made as the app makes it (`handle_one_song_request`): the copy is chosen, and
+        // as the playlist doesn't have it, the left column shows it in the library.
+        state.chooser_open = false;
+        let mut copy = (*show.presentations()[1]).clone();
+        copy.id = sp_model::Uuid::new_v4();
+        copy.title = "Two copy".to_owned();
+        let key = "title:Two copy".to_owned();
+        let at = show.add_presentation(Arc::new(copy));
+        state.song_keys.push(key.clone());
+        state.copy_beside(1, at, &key, None, "Two copy");
+        show.apply(Command::Select(at));
+        frame_commands(&ctx, &show, &mut state, vec![], 0.6);
+        assert!(!state.playlist_open, "the library, with the copy open");
+        assert_eq!(state.services.front().items.len(), 1, "no item added to the playlist");
     }
 
     #[test]
@@ -12313,7 +12364,7 @@ mod tests {
         assert!(ctx.text_edit_focused(), "the title's field has the keyboard");
         for picking in [Picking::Slides, Picking::Songs] {
             state.picking = picking;
-            frame_commands(&ctx, &show, &mut state, vec![command_d()], 0.2);
+            frame_commands(&ctx, &show, &mut state, command_d(), 0.2);
             assert_eq!((&state.slide_request, &state.song_request), (&None, &None), "{picking:?}");
         }
         // The field put away and the keyboard let go of, the same key copies the song.
@@ -12321,7 +12372,7 @@ mod tests {
         ctx.memory_mut(|memory| memory.stop_text_input());
         frame_commands(&ctx, &show, &mut state, vec![], 0.3);
         assert!(!ctx.text_edit_focused());
-        frame_commands(&ctx, &show, &mut state, vec![command_d()], 0.4);
+        frame_commands(&ctx, &show, &mut state, command_d(), 0.4);
         assert_eq!(state.song_request, Some((1, SongRequest::Duplicate { item: None })));
         // In the editor, a group's name being retyped: no slide is copied.
         let ctx = crate::studio::tests::styled();
@@ -12331,7 +12382,7 @@ mod tests {
         frame_commands(&ctx, &show, &mut state, vec![], 0.0);
         frame_commands(&ctx, &show, &mut state, vec![], 0.1);
         assert!(ctx.text_edit_focused(), "the group's field has the keyboard");
-        frame_commands(&ctx, &show, &mut state, vec![command_d()], 0.2);
+        frame_commands(&ctx, &show, &mut state, command_d(), 0.2);
         assert_eq!(state.slide_request, None);
     }
 
