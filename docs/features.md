@@ -1006,7 +1006,7 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   Drop between playlist rows to add media as a playlist item. In the words and table views,
   drag a media item onto a slide to have that slide show it behind its words, as Media in the
   slide's menu does. The media item's menu also offers Add to Song as Slide.
-- A slide's right-click menu: Edit, Cut, Copy, Paste (each with its key), Duplicate, Delete (at once; with several picked in the song, Delete 2 Slides), Move Up, Move Down, Group (mark where a verse, chorus
+- A slide's right-click menu: Edit, Cut, Copy, Paste, Duplicate (each with its key), Delete (at once; with several picked in the song, Delete 2 Slides), Move Up, Move Down, Group (mark where a verse, chorus
   or bridge starts; the group the slide is in is ticked), Copy Style and Paste Style, Label (Blank Slide, Instrumental, Repeat, Spoken Word), Transition (its own,
   or Usual: the song's, else the one under the slides, named as "Usual (Dissolve, 0.4 s)"), Media (a picture or video, or None), Hot Key (a letter or digit that puts the slide on screen, shown on its
   picture; or None), Go to Next (after a number of seconds, shown on its picture; or None), Disable, Template (one of
@@ -1022,6 +1022,13 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   Duplicate and Delete act on all of them, each in one step for Undo (Group makes just them the
   group; Disable gives them all what it offers for the clicked one); never on slides picked in
   another song.
+  Command-D (Ctrl-D off a Mac) duplicates what Delete would delete, in the list clicked last: the
+  slides picked out (or the slide whose menu was opened) get copies just after the last of them,
+  as Duplicate does, one step for Undo; the song open in a library or All Songs gets a copy
+  beside it, as its menu's Duplicate does; the song of the playlist's item open gets a copy in
+  the library the same way, with no item added to the playlist (the left column then shows the
+  library with the copy open, as it does for any song the playlist doesn't have). Nothing goes on
+  screen, and what is on screen stays. Not while a field is being typed in.
   A song's menu has Loop to First Slide, for a loop of announcements. Undo and Redo (Command-Z, Shift-Command-Z) step back through
   these changes in the Service view and on the Bible page, and the audience stays on the same slide;
   what was deleted takes its turn in the same order.
@@ -1052,7 +1059,8 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   playlist it is in isn't offered; with no other playlist, **Add to New Playlist…** in its
   place), Libraries, Rename, Duplicate (a copy beside it: next in the song list, just after it in
   the libraries it is in, and from a playlist's item a new item just after it, opened, the left
-  column staying on the playlist; after a restart the list is in its usual order), Theme (a
+  column staying on the playlist; after a restart the list is in its usual order; in a library
+  it shows Command-D, which copies the song open), Theme (a
   theme of its own, or
   the songs theme), Transition (its own, or Usual: the one under the slides, named), Edit Words, and Delete… (a song made in the app goes to the Trash). In a library,
   Export… and Delete… take the songs picked out with it when it is one of them, and so do Add to
@@ -1692,7 +1700,8 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   Delete goes at once, Undo putting them back (it is off when it would take every slide), and the slide after a deleted
   one opens in its place; ↑ and ↓ move them one place, into the group they move into. A
   double click on a slide, or Rename Group on its right-click menu, retypes its group's name
-  in its strip (a group's colour follows its name); the menu also has Duplicate, Delete,
+  in its strip (a group's colour follows its name); the menu also has Duplicate (with its key,
+  Command-D, which does the same with no object selected on the slide), Delete,
   Move Up and Move Down. ↑ and ↓ open the slide before or after (with no object selected).
   Shift-click picks out the slides from the one open to the one clicked, Command-click picks
   one out or puts it back, as in the Service view and the lists of songs and media; the slides
@@ -3479,6 +3488,7 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   ⇧⌘S ⌃A ⌃V): their jobs are in the window (the inspector, Edit's Add, the right column's tabs
   with ⌥1 to ⌥7, the bar under the slides, the media strip's fold button, Settings). Keys that
   stay work in the window itself: ⌘B, I and U (the words typed in, or the picked objects' text), T,
-  ⌘D, the arrows, ⇧⌘1 and ⇧⌘2, ⇧⌘M, ⌘P. Escape in the editor lets go of the picked objects.
+  ⌘D (the picked objects in the editor, else the picked slides or the song open), the arrows, ⇧⌘1
+  and ⇧⌘2, ⇧⌘M, ⌘P. Escape in the editor lets go of the picked objects.
   `sp menu` still lists and chooses every command by id, the old ones too, so scripts keep
   working. The key list shows the menu's keys as the computer writes them (Ctrl+N off a Mac).

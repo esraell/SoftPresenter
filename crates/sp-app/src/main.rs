@@ -17490,7 +17490,8 @@ mod tests {
                 }
                 KeyGoes::Enter => self.enter(),
                 // As egui-winit passes it on: the key (as it is, else by its place), with the
-                // modifiers held, and the letter it types (none with ⌥ held).
+                // modifiers held (Command is ⌘ on a Mac, Control elsewhere), and the letter it
+                // types (none with ⌥, ⌘ or Control held).
                 KeyGoes::Window => {
                     let place = match key.physical {
                         winit::keyboard::PhysicalKey::Code(code) => {
@@ -17519,14 +17520,16 @@ mod tests {
                         ),
                         other => panic!("not passed on in these tests: {other:?}"),
                     };
+                    let (mac_cmd, ctrl) = (cfg!(target_os = "macos") && key.held.super_key(), key.held.control_key());
+                    let command = if cfg!(target_os = "macos") { mac_cmd } else { ctrl };
                     self.waiting.push(egui::Event::Key {
                         key: named,
                         physical_key: place.or(Some(named)),
                         pressed: true,
                         repeat: false,
-                        modifiers: egui::Modifiers { alt, shift: key.held.shift_key(), ..egui::Modifiers::NONE },
+                        modifiers: egui::Modifiers { alt, ctrl, shift: key.held.shift_key(), mac_cmd, command },
                     });
-                    self.waiting.extend(typed.map(egui::Event::Text));
+                    self.waiting.extend(typed.filter(|_| !mac_cmd && !ctrl).map(egui::Event::Text));
                 }
             }
         }
@@ -18003,6 +18006,42 @@ mod tests {
 
     const NOTHING_TO_ADD: &str = "Open a song in a library, or a passage in Bible, to add it to the playlist.";
     const NOTHING_PICKED: &str = "Pick an item in the playlist to take it out.";
+
+    /// Command-D on a slide of the song on screen, pressed as the window gets it (Control-D off a
+    /// Mac): it reaches the window, never the show (a slide's own hot key D included), and the
+    /// copy the app then puts in leaves the audience on the same slide.
+    #[test]
+    fn command_d_on_slides_of_the_song_on_screen_changes_nothing_on_screen() {
+        use winit::keyboard::ModifiersState;
+        let mut keyboard = Keyboard::new(home::HomeState::default());
+        // Alpha's second slide on screen; its third has the hot key D.
+        let mut alpha = (*keyboard.show.presentations()[0]).clone();
+        alpha.groups[2].slides[0].hot_key = Some('D');
+        keyboard.show.replace_presentation(0, Arc::new(alpha));
+        keyboard.show.apply(Command::GoTo(sp_engine::SlideRef { presentation: 0, slide: 1 }));
+        let on_screen = keyboard.show.presentations()[0].slide(1).map(|(_, slide)| slide.id);
+        // Its first slide picked out, as a Command-click leaves it.
+        keyboard.state.picked_slides = vec![sp_engine::SlideRef { presentation: 0, slide: 0 }];
+        keyboard.state.picking = home::Picking::Slides;
+        keyboard.draw();
+        let held = if cfg!(target_os = "macos") { ModifiersState::SUPER } else { ModifiersState::CONTROL };
+        keyboard.press_key(Pressed { held, ..Pressed::from(Key::Character("d".into())) }, false);
+        keyboard.draw();
+        assert_eq!(keyboard.live(), Some((0, 1)), "nothing went on screen");
+        let (at, asked) = keyboard.state.slide_request.take().expect("Duplicate asked for");
+        assert_eq!(at, sp_engine::SlideRef { presentation: 0, slide: 0 });
+        let home::SlideRequest::PasteAfter(copies) = asked else { panic!("{asked:?}") };
+        // The copy put in as the app puts it (`handle_slide_request`): the slide on screen moves
+        // down one place and is still the one on screen.
+        let song = keyboard.show.presentations()[0].clone();
+        let made = song.with_slides_after(at.slide, &copies).expect("put in");
+        keyboard.show.replace_presentation(0, Arc::new(made));
+        for _ in 0..copies.len() {
+            keyboard.show.slides_shifted(0, at.slide + 1, true);
+        }
+        assert_eq!(keyboard.live(), Some((0, 2)));
+        assert_eq!(keyboard.show.presentations()[0].slide(2).map(|(_, slide)| slide.id), on_screen);
+    }
 
     #[test]
     fn f5_in_the_find_box_shows_the_first_thing_found_and_empties_the_box() {

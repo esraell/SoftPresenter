@@ -641,6 +641,10 @@ pub fn fixed_keys() -> Vec<(&'static str, Vec<Row>)> {
                     t("keys.changing.2", "Copy, cut, paste the picked slides (objects in Edit)"),
                 ),
                 row(
+                    one(&m("D")),
+                    t("keys.changing.7", "Duplicate the picked slides or the open song (objects in Edit)"),
+                ),
+                row(
                     one(t("keys.cap.delete", "Delete")),
                     t(
                         "keys.changing.3",
@@ -648,10 +652,7 @@ pub fn fixed_keys() -> Vec<(&'static str, Vec<Row>)> {
                     ),
                 ),
                 row(one(&m("N")), t("keys.changing.4", "A new song")),
-                row(
-                    vec!["T".to_owned(), m("D"), m("A")],
-                    t("keys.changing.5", "In Edit: a new text box, duplicate, pick everything"),
-                ),
+                row(vec!["T".to_owned(), m("A")], t("keys.changing.8", "In Edit: a new text box, pick everything")),
                 row(
                     one(t("keys.cap.arrows", "Arrows")),
                     t("keys.changing.6", "In Edit: nudge the picked object (Shift for one pixel)"),

@@ -3252,12 +3252,12 @@ fn slide_menu(
         state.slide_request = Some((here, SlideRequest::PasteAfter(clip)));
         ui.close();
     }
-    // A copy of the slides (this one, or those picked with it) just after them.
-    if ui.button(t("slides.duplicate", "Duplicate")).clicked() {
-        let copies: Vec<Slide> =
-            these.iter().filter_map(|at| presentation.slide(*at).map(|(_, one)| one.clone())).collect();
-        let last = SlideRef { slide: these.last().copied().unwrap_or(index), ..here };
-        state.slide_request = Some((last, SlideRequest::PasteAfter(copies)));
+    // A copy of the slides (this one, or those picked with it) just after them; Command-D does
+    // the same to the slides picked out.
+    if ui.add(egui::Button::new(t("slides.duplicate", "Duplicate")).shortcut_text(key("D"))).clicked() {
+        if let Some(asked) = crate::home::duplicate_slides(presentation, which, &these) {
+            state.slide_request = Some(asked);
+        }
         ui.close();
     }
     // At once, asking nothing (Undo puts them back): this slide, or the slides of this song

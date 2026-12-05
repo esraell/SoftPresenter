@@ -4586,8 +4586,12 @@ pub fn song_menu(
         state.rename_started = true;
         ui.close();
     }
-    // A copy beside it: from a playlist's item, a new item just after it too.
-    if ui.button(t("left.song.duplicate", "Duplicate")).clicked() {
+    // A copy beside it: from a playlist's item, a new item just after it too. In a library,
+    // Command-D does the same to the song chosen (from a playlist it adds no item, so the key
+    // isn't written there).
+    let duplicate = egui::Button::new(t("left.song.duplicate", "Duplicate"));
+    let duplicate = if in_playlist { duplicate } else { duplicate.shortcut_text(crate::keys::with_modifier("D")) };
+    if ui.add(duplicate).clicked() {
         state.song_request = Some((index, crate::home::SongRequest::Duplicate { item }));
         ui.close();
     }
