@@ -47,7 +47,7 @@
   "quickhelp.inspector.fits": "Cómo encaja la imagen en su cuadro.",
   "quickhelp.inspector.font": "Elegir la fuente. Escribe en su lista para buscar una.",
   "quickhelp.inspector.height": "El alto del cuadro, en píxeles de la diapositiva.",
-  "quickhelp.inspector.holds": "Qué palabras de la diapositiva lleva este cuadro de la plantilla.",
+  "quickhelp.inspector.holds": "Qué palabras de la diapositiva lleva este cuadro de la plantilla, o un texto fijo propio.",
   "quickhelp.inspector.line_fill": "El color solo detrás de cada línea, o a lo ancho de todo el cuadro.",
   "quickhelp.inspector.line_transform": "Cómo se cortan las líneas del texto en la diapositiva.",
   "quickhelp.inspector.list": "Viñetas o números delante de cada línea.",

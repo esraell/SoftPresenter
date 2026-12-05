@@ -76,6 +76,8 @@ pub struct InspectorState {
     /// it was opened for: another tab or another pick closes it.
     pub panel: Option<Panel>,
     pub panel_for: (InspectorTab, Vec<sp_model::Uuid>),
+    /// The name typed for a new kind of words, in the Holds menu of a template's box.
+    pub new_kind: String,
 }
 
 /// What is set once and then left alone opens from a key on its own row, as a small panel laid
@@ -3013,14 +3015,19 @@ fn text_tab(ui: &mut egui::Ui, state: &mut HomeState, theme: &Theme) {
         }
     }
 
-    // In a template: which of a slide's words the box holds. No two boxes hold the same, and
-    // every text box holds some (one with no role yet takes one from its name when the
-    // template is kept), so there is no choice of none.
+    // In a template: which of a slide's words the box holds, or that it holds none (fixed
+    // text: its own words, the same on every slide). No two boxes hold the same words. A kind
+    // of the template's own is made here, on purpose and by name, and nowhere else.
     if for_theme && boxes == 1 {
         let mut holds = object.role.clone();
+        let mut new_kind = None;
         row(ui, column, t("inspector.row.holds", "Holds"), |ui| {
-            let shown = holds.as_ref().map_or_else(|| object.name.clone(), crate::editor::role_label);
-            dropdown(ui, control_room(column), egui::ComboBox::from_id_salt("holds").selected_text(shown), |ui| {
+            let shown =
+                holds.as_ref().map_or_else(|| crate::editor::fixed_text_label().to_owned(), crate::editor::role_label);
+            let combo = egui::ComboBox::from_id_salt("holds")
+                .selected_text(shown)
+                .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
+            dropdown(ui, control_room(column), combo, |ui| {
                 for role in crate::editor::word_roles() {
                     let on = holds.as_ref() == Some(&role);
                     let taken = !on && taken_roles.contains(&role);
@@ -3028,11 +3035,66 @@ fn text_tab(ui: &mut egui::Ui, state: &mut HomeState, theme: &Theme) {
                     let why = t("editor.add.box.taken", "This template has one already");
                     if key.reason(why).clicked() {
                         holds = Some(role);
+                        ui.close();
                     }
                 }
+                // A kind of the template's own, when the box holds one.
+                if let Some(own) = holds.clone().filter(|role| !crate::editor::word_roles().contains(role)) {
+                    ui.add(egui::Button::selectable(true, crate::editor::role_label(&own))).hint(t(
+                        "inspector.holds.own.hint",
+                        "A kind of words of this template\u{2019}s own. The Bible page can put a translation in it.",
+                    ));
+                }
+                ui.separator();
+                let fixed = egui::Button::selectable(holds.is_none(), crate::editor::fixed_text_label());
+                let hint = t(
+                    "inspector.holds.fixed.hint",
+                    "Words typed into the template itself, the same on every slide. Double-click the box to type them.",
+                );
+                if ui.add(fixed).hint(hint).clicked() {
+                    holds = None;
+                    ui.close();
+                }
+                ui.separator();
+                ui.label(
+                    egui::RichText::new(t("inspector.holds.new_kind", "New kind of words\u{2026}")).size(12.0).color(DIM),
+                )
+                .no_hint();
+                ui.horizontal(|ui| {
+                    let field = egui::TextEdit::singleline(&mut inspector.new_kind)
+                        .hint_text(t("inspector.holds.new_kind.name", "Name"))
+                        .desired_width(120.0);
+                    let typed = ui.add(field).hint(t(
+                        "inspector.holds.new_kind.hint",
+                        "A kind of words of this template\u{2019}s own, such as a third Bible\u{2019}s verse. The Bible page can put a translation in it.",
+                    ));
+                    let entered = typed.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
+                    let named = !inspector.new_kind.trim().is_empty();
+                    let add = ui
+                        .add_enabled(named, egui::Button::new(t("inspector.holds.new_kind.add", "Add")))
+                        .hint_or_greyed(
+                            t("inspector.holds.new_kind.add.hint", "Make this box hold a new kind of words with that name"),
+                            (!named).then(|| t("inspector.holds.new_kind.add.why", "Type a name for the kind first")),
+                        );
+                    if named && (entered || add.clicked()) {
+                        new_kind = Some(std::mem::take(&mut inspector.new_kind).trim().to_owned());
+                        ui.close();
+                    }
+                });
             })
-            .hint(t("quickhelp.inspector.holds", "Which of a slide\u{2019}s words this box of the template holds."));
+            .hint(t(
+                "quickhelp.inspector.holds",
+                "Which of a slide\u{2019}s words this box of the template holds, or fixed text of its own.",
+            ));
         });
+        // A new kind: a role no box of the template has, made from the name typed, which the
+        // box is then called.
+        if let (Some(name), Some(template)) = (new_kind, template) {
+            let others: Vec<sp_model::Role> =
+                taken_roles.iter().filter(|role| Some(*role) != object.role.as_ref()).cloned().collect();
+            holds = Some(template.unused_role(&name, &others));
+            object.name = name;
+        }
         if holds != object.role {
             // A box still named after what it held is named after what it holds now.
             let named_for_role = object.role.as_ref().is_some_and(|role| object.name == role.label());

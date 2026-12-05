@@ -325,5 +325,13 @@
   "inspector.build.to": "Куди",
   "inspector.build.row.starts": "Початок",
   "inspector.build.lasts": "Триває",
-  "inspector.build.unit": "с"
+  "inspector.build.unit": "с",
+  "inspector.holds.own.hint": "Власний вид слів цього шаблону. Сторінка Біблії може помістити в нього переклад.",
+  "inspector.holds.fixed.hint": "Слова, набрані в самому шаблоні, однакові на кожному слайді. Двічі клацніть поле, щоб набрати їх.",
+  "inspector.holds.new_kind": "Новий вид слів…",
+  "inspector.holds.new_kind.name": "Назва",
+  "inspector.holds.new_kind.hint": "Власний вид слів цього шаблону, наприклад вірш третьої Біблії. Сторінка Біблії може помістити в нього переклад.",
+  "inspector.holds.new_kind.add": "Додати",
+  "inspector.holds.new_kind.add.hint": "Зробити так, щоб це поле містило новий вид слів із цією назвою",
+  "inspector.holds.new_kind.add.why": "Спершу введіть назву виду"
 }

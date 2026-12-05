@@ -2143,8 +2143,9 @@ fn placeholder_tile(
     }
 }
 
-/// A small round label after an item's name, saying what kind of thing it is.
-fn pill(ui: &egui::Ui, painter: &egui::Painter, at: egui::Pos2, words: &str) -> Rect {
+/// A small round label after an item's name, saying what kind of thing it is; and, in the
+/// Theme Editor, on a text box, saying what it holds.
+pub(super) fn pill(ui: &egui::Ui, painter: &egui::Painter, at: egui::Pos2, words: &str) -> Rect {
     let galley = crate::studio::spaced(ui, words, fixed_semibold(11.0), TEXT_DIM, 0.5);
     let rect = Rect::from_min_size(pos2(at.x, at.y - 10.0), vec2(galley.size().x + 18.0, 20.0));
     painter.rect_filled(rect, 10.0, CARD);

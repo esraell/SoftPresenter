@@ -47,7 +47,7 @@
   "quickhelp.inspector.fits": "Wie das Bild in sein Feld passt.",
   "quickhelp.inspector.font": "Die Schrift wählen. Tippe in der Liste, um eine zu finden.",
   "quickhelp.inspector.height": "Wie hoch das Feld ist, in Pixeln der Folie.",
-  "quickhelp.inspector.holds": "Welchen Text einer Folie dieses Feld der Vorlage aufnimmt.",
+  "quickhelp.inspector.holds": "Welchen Text einer Folie dieses Feld der Vorlage aufnimmt, oder einen eigenen festen Text.",
   "quickhelp.inspector.line_fill": "Die Farbe nur hinter jeder Zeile oder über die volle Breite des Felds.",
   "quickhelp.inspector.line_transform": "Wie der Text auf der Folie in Zeilen umbrochen wird.",
   "quickhelp.inspector.list": "Punkte oder Nummern vor jeder Zeile.",

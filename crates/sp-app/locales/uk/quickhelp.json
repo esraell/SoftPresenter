@@ -47,7 +47,7 @@
   "quickhelp.inspector.fits": "Як зображення вміщується у свою рамку.",
   "quickhelp.inspector.font": "Вибрати шрифт. Почніть вводити в списку, щоб знайти потрібний.",
   "quickhelp.inspector.height": "Висота рамки в пікселях слайда.",
-  "quickhelp.inspector.holds": "Які слова слайда містить ця рамка шаблону.",
+  "quickhelp.inspector.holds": "Які слова слайда містить ця рамка шаблону, або власний постійний текст.",
   "quickhelp.inspector.line_fill": "Колір лише за кожним рядком або на всю ширину поля.",
   "quickhelp.inspector.line_transform": "Як текст розбивається на рядки на слайді.",
   "quickhelp.inspector.list": "Маркери чи нумерація перед кожним рядком.",

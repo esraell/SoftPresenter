@@ -216,7 +216,7 @@ show from here. Only the keys that clear reach the screens (`home_key_command` i
   THE WHOLE BOX, or SELECTED WORDS and the words quoted while words are selected in a box being
   typed in, and font, size, B I U S and colour then change only those words, a half-lit key or
   "Mixed" showing where they differ; Copy style and Paste style are keys at its foot, with Back
-  to theme and Clear word styles under the dots beside them; in a template, Holds says which of a slide's words the box takes), Shape (which shape, a rectangle's corners from sharp to fully round, fill, gradient, outline), Picture and Video (the file's name and how it
+  to theme and Clear word styles under the dots beside them; in a template, Holds says which of a slide's words the box takes, or that it is fixed text), Shape (which shape, a rectangle's corners from sharp to fully round, fill, gradient, outline), Picture and Video (the file's name and how it
   fits; a video's line says it plays from the start while the slide is on screen), Web Page, NDI Source, AirPlay, Screen (each of these that shows a picture ends with Behind, the object's `fill`; `fill_rows`). Then Box, the same seven rows for every kind (Place,
   Align with the six line-up keys and, for three or more, the two that spread, Rotate with the two flips after the angle, Opacity, Effects: Outline (not for a shape) and Shadow, each a switch with dots that open its panel (`switch_with_more`, `Panel::BoxOutline`, `Panel::BoxShadow`),
   Order, Object: Rename (which retypes the name in the Objects list), Duplicate and Delete (their names where the three fit one line, else all three as picture keys: `object_keys_named`), Undo, Redo, Reset to theme), and Animation (two rows, Comes on and Goes off, each an effect, the dots to its panel (`Panel::BuildIn`, `Panel::BuildOut`) and a line saying what will happen (`build_says`), then Click order;
@@ -679,7 +679,7 @@ drawn from the slides, with outlined, shadowed words and a translation line over
   test copy or a `--capture-home` run (`testing_aids.rs` lists which):
   `SOFTPRESENTER_GO_LIVE=1` (a slide on screen), `_GO_LIVE_MEDIA=1` (the first media item),
   `_CAPTURE_EDITOR` (`=selected-typing`: the song in front, its words being typed in), `_CAPTURE_BIBLE` (with `_BIBLE_LOOKUP=REFERENCE`, and `_BIBLE_GO_LIVE=1` to put the verse picked on screen), `_CAPTURE_THEMES` (`=version` shows the theme's first
-  version, `=add-version` opens the sheet that adds one, `=left-out` its Bible template without its second translation's two boxes and `=left-out-song` its first template without its Translation box, for the rows saying what a template leaves out), `_CAPTURE_SETTINGS`,
+  version, `=add-version` opens the sheet that adds one, `=left-out` its Bible template without its second translation's two boxes and `=left-out-song` its first template without its Translation box, for the rows saying what a template leaves out; `=fixed-text` adds a text box that holds fixed text, `=no-main` opens the first template without its Main box, for the line under the canvas, and `=real-song`, `=real-song-version`, `=real-song-version-no-main` and `=real-song-version-no-translation` switch Real song on, over the first template or over that of a version made for the picture), `_CAPTURE_SETTINGS`,
   `_PLAYLIST`, `_OPEN_ITEM=N`, `_MENU=ItemId,ItemId`, `_DROP=FILES` (files dropped on the
   window, separated as in PATH), `_HOVER=FILES` (files kept over the window, for a picture of
   where they would land), `_DROP_AT=X,Y` (where the pointer is for those, in the window's

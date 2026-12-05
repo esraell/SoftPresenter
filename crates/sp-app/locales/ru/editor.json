@@ -110,5 +110,6 @@
   "editor.add.key.mirror": "AirPlay",
   "editor.add.key.linked": "Связанный текст",
   "editor.add.key.box": "Блок слов",
-  "editor.add.key.screen": "Экран"
+  "editor.add.key.screen": "Экран",
+  "editor.role.fixed_text": "Постоянный текст"
 }

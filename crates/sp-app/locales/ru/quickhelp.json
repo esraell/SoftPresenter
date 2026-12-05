@@ -47,7 +47,7 @@
   "quickhelp.inspector.fits": "Как картинка размещается в своём блоке.",
   "quickhelp.inspector.font": "Выбрать шрифт. Начните печатать в списке, чтобы найти нужный.",
   "quickhelp.inspector.height": "Высота блока в пикселях слайда.",
-  "quickhelp.inspector.holds": "Какие слова слайда содержит этот блок шаблона.",
+  "quickhelp.inspector.holds": "Какие слова слайда содержит этот блок шаблона, или собственный постоянный текст.",
   "quickhelp.inspector.line_fill": "Цвет только позади каждой строки или во всю ширину блока.",
   "quickhelp.inspector.line_transform": "Как слова разбиваются на строки на слайде.",
   "quickhelp.inspector.list": "Маркеры или номера перед каждой строкой.",

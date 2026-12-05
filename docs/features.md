@@ -2033,7 +2033,7 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   nothing moves when a key is clicked. Copy style and Paste style are at the foot of the Text
   tab, with Back to theme and Clear word styles under the dots beside them. A shape's tab has a menu to change which shape it is, with each shape's picture, and Corners for a rectangle. In a template, a
   text box's tab has Holds: which of a slide's words it takes (the main language, the
-  translation, a reference). With nothing picked on a song's slide, the column
+  translation, a reference), or Fixed text, or a new kind of words named there. With nothing picked on a song's slide, the column
   shows the group the slide is in, with its colour and Change… (which opens the groups to choose
   from: the slide and the slides after it in its group become that group, as with Group in the
   slide's own menu, and Undo takes it back), then the slide's own Label, Template and Go to
@@ -2184,15 +2184,41 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   front of them all, since the words on a slide are the slide's own, so the list's ink line
   shows the nearer of the two, and Bring Forward and Send Backward take it past all the boxes
   at once. A new one starts behind the words.
-  A text box pasted or duplicated into a template keeps the name of the box it copies. Named
-  after one of the app's boxes (Main, Translation or Reference, in any of the app's languages and
-  any capitals), it is that box, holding its words, if the template has none yet; otherwise it is
-  a box of the template's own, and the editor says so wherever it names it by its role ("Main
-  (own box)"). A template saved with such a box named Main and no Main box (a copy of the Main
-  box, the original then deleted) has that box made its Main box when the theme is read, so a
-  version drawn with it no longer leaves a song's main words off the screen. A template Bible
-  slides are drawn with is left as it is, since the Bible page keeps the boxes its translations
-  go in by their names.
+  **What a box holds is never made from its name.** In the Theme Editor every text box has a
+  small grey tag in its top left corner saying what it holds (Main, Translation, Reference, a
+  kind of the template's own, or Fixed text); the tag is drawn by the window, never on a screen
+  or in a thumbnail. A new text box (the T key, Add Text, a paste, Duplicate) holds the first
+  that is free of Main, then Translation (on a template Bible slides are drawn with: Main, then
+  Reference). With both taken it is fixed text: words typed into the template itself
+  (double-click the box), the same on every slide drawn with it, kept in the theme's file among
+  the template's shapes and pictures with a whole look of its own (themes saved before read as
+  they did). A pasted or duplicated box keeps what it held when the template has no box for
+  that; otherwise it follows the same rule. A kind of the template's own is made only on
+  purpose: the Text tab's Holds menu ends with Fixed text and New kind of words…, with a name
+  to type. The boxes the Bible page puts each translation in are as they were. A box of a
+  template's own whose name is one of the app's boxes' (from a theme saved before) is called
+  so wherever it is named by its role ("Main (own box)"). A template saved with such a box
+  named Main and no Main box (a copy of the Main box, the original then deleted) has that box
+  made its Main box when the theme is read, so a version drawn with it no longer leaves a
+  song's main words off the screen. A template Bible slides are drawn with is left as it is,
+  since the Bible page keeps the boxes its translations go in by their names.
+  **A line under the canvas** says, in plain words, what the open template leaves off the
+  screens, with a key that mends it: a template for songs with no Main box ("No Main box: songs
+  shown with this template won't show their main words", Add a Main Box; or, where the usual
+  look still puts the main words in another box, which box, with Make It Main), and a version's
+  template that leaves out words the usual template for the same slides shows ("This version
+  leaves out Translation, which the usual template shows", Add a Box). Each is worked out by the
+  functions the screens draw with (`left_out.rs`). The line's room is always there, so nothing
+  moves when it has something to say.
+  **Real song**, at the right of the status line, shows a slide of a song from the library on
+  the canvas, drawn by the function the audience screens draw with, in the version whose
+  templates are open: words the template has no box for are missing there as on the screen,
+  while the boxes' outlines and tags stay and the template can still be changed. The menu after
+  it chooses the song (the song open, or else the first with a translation, until one is
+  chosen). The slide is the song's first that the screens would draw with the open template
+  (one with a translation, if there is one); when they draw the song with another template,
+  the line says which, and the canvas keeps the sample words. A template songs are not drawn
+  with has both keys greyed (`theme_preview.rs`).
 - Templates can be added, duplicated, renamed and deleted. Changes save as you make them.
 - A theme can have a background colour and a picture behind its slides, set when no box is
   selected in the theme editor. The picture shows while no media is on. Blank skips both.

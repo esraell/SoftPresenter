@@ -106,6 +106,7 @@ mod sweep;
 mod system_language;
 mod testing_aids;
 mod theme_cli;
+mod theme_preview;
 mod theme_store;
 mod thumbs;
 mod tidy_cli;
@@ -12322,7 +12323,18 @@ impl App {
         let Some(running) = self.running.as_mut() else {
             return;
         };
+        // In the Theme Editor with Real song on: a slide of the song, as the screens draw it
+        // with the theme open (as the app has taken it), in place of the template's sample words.
+        let real_song = running
+            .home_state
+            .theme_edit
+            .as_ref()
+            .and_then(|edit| self.themes.get(edit.index))
+            .and_then(|theme| theme_preview::canvas_slide(&running.home_state, &self.show, theme));
         let editing = running.home_state.editing.as_ref().map(|draft| {
+            if let Some(shown) = &real_song {
+                return (draft.at, (**shown).clone());
+            }
             let mut slide = draft.slide.clone();
             // A box showing a timer: its time now, or for a timer deleted a plain `[Timer]`
             // (never the `[Timer: name]` an older box keeps as its words).
@@ -13273,6 +13285,49 @@ impl App {
                     }
                     edit.changed = true;
                     state.editing = edit.show(None, at);
+                } else if what == "no-main"
+                    && let Some(edit) = state.theme_edit.as_mut()
+                {
+                    // Testing aid: =no-main opens the theme's first template without its Main
+                    // box, for a picture of the line under the canvas saying so.
+                    if let Some(template) = edit.theme.templates.first_mut() {
+                        template.boxes.retain(|style| style.role != sp_model::Role::primary());
+                    }
+                    edit.changed = true;
+                    state.editing = edit.show(None, 0);
+                } else if what == "fixed-text" && state.theme_edit.is_some() {
+                    // Testing aid: =fixed-text adds a text box to the theme's first template as
+                    // the menu bar's Add Text does: with Main and Translation taken, it holds
+                    // fixed text.
+                    state.edit_request = Some(home::EditRequest::AddText);
+                } else if let Some(shape) = what.strip_prefix("real-song")
+                    && let Some(edit) = state.theme_edit.as_mut()
+                {
+                    // Testing aid: =real-song switches Real song on over the theme's first
+                    // template; =real-song-version over the first template of a version made
+                    // for the picture ("Concert", copies of the first two templates);
+                    // =real-song-version-no-main with that template's Main box replaced by a
+                    // box with a kind of its own named "Main", as a pasted copy once was;
+                    // =real-song-version-no-translation with its Translation box taken out.
+                    state.theme_preview.on = true;
+                    if shape.starts_with("-version") {
+                        let concert = sp_model::Version { id: Uuid::from_u128(0xc0c0), name: "Concert".to_owned() };
+                        edit.theme.add_version(&concert, &[0, 1]);
+                        if let Some(template) = edit.theme.set_mut(Some(concert.id)).and_then(|set| set.first_mut()) {
+                            let main = sp_model::Role::primary();
+                            if shape.ends_with("-no-main")
+                                && let Some(at) = template.boxes.iter().position(|style| style.role == main)
+                            {
+                                let own = sp_model::Role("main".to_owned());
+                                let copy = sp_model::BoxStyle { role: own, ..template.boxes.remove(at) };
+                                template.boxes.push(copy);
+                            } else if shape.ends_with("-no-translation") {
+                                template.boxes.retain(|style| style.role != sp_model::Role::translation());
+                            }
+                        }
+                        edit.changed = true;
+                        state.editing = edit.show(Some(concert.id), 0);
+                    }
                 } else if what == "end-look"
                     && let Some(theme) = state.theme_edit.as_ref().map(|edit| edit.index)
                 {

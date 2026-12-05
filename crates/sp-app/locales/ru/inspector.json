@@ -325,5 +325,13 @@
   "inspector.build.to": "Куда",
   "inspector.build.row.starts": "Начало",
   "inspector.build.lasts": "Длится",
-  "inspector.build.unit": "с"
+  "inspector.build.unit": "с",
+  "inspector.holds.own.hint": "Собственный вид слов этого шаблона. Страница Библии может поместить в него перевод.",
+  "inspector.holds.fixed.hint": "Слова, набранные в самом шаблоне, одинаковые на каждом слайде. Дважды щёлкните блок, чтобы набрать их.",
+  "inspector.holds.new_kind": "Новый вид слов…",
+  "inspector.holds.new_kind.name": "Название",
+  "inspector.holds.new_kind.hint": "Собственный вид слов этого шаблона, например стих третьей Библии. Страница Библии может поместить в него перевод.",
+  "inspector.holds.new_kind.add": "Добавить",
+  "inspector.holds.new_kind.add.hint": "Сделать так, чтобы этот блок содержал новый вид слов с этим названием",
+  "inspector.holds.new_kind.add.why": "Сначала введите название вида"
 }

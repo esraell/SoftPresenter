@@ -110,5 +110,6 @@
   "editor.add.key.mirror": "AirPlay",
   "editor.add.key.linked": "Texto vinculado",
   "editor.add.key.box": "Cuadro de palabras",
-  "editor.add.key.screen": "Pantalla"
+  "editor.add.key.screen": "Pantalla",
+  "editor.role.fixed_text": "Texto fijo"
 }

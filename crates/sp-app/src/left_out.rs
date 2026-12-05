@@ -46,22 +46,112 @@ pub fn of(state: &HomeState, show: &Show) -> Vec<LeftOut> {
         .flatten()
         .cloned()
         .collect();
-    roles(&edit.theme, open, &bible, || has_translated_song(show))
-        .into_iter()
-        .map(|role| {
-            // A box is called what the main theme, whose boxes the words were made for, calls it.
-            let given = page
-                .boxes
-                .iter()
-                .position(|(have, _)| *have == role)
-                .and_then(|at| page.box_labels.get(at).cloned().flatten());
-            LeftOut {
-                name: given.clone().unwrap_or_else(|| crate::editor::role_label(&role)),
-                box_name: given.unwrap_or_else(|| role.label()),
-                role,
+    roles(&edit.theme, open, &bible, || has_translated_song(show)).into_iter().map(|role| named(state, role)).collect()
+}
+
+/// The words of `role` as the window names them, and as a box added for them is named.
+fn named(state: &HomeState, role: Role) -> LeftOut {
+    // A box is called what the main theme, whose boxes the words were made for, calls it.
+    let page = &state.bible;
+    let given =
+        page.boxes.iter().position(|(have, _)| *have == role).and_then(|at| page.box_labels.get(at).cloned().flatten());
+    LeftOut {
+        name: given.clone().unwrap_or_else(|| crate::editor::role_label(&role)),
+        box_name: given.unwrap_or_else(|| role.label()),
+        role,
+    }
+}
+
+/// What the Theme Editor's line under the canvas warns of, for the template open: each is
+/// worked out by the functions the screens draw with, never from a box's name.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Warning {
+    /// A template for songs with no Main box, whose screens leave a song's main words off: a
+    /// version's always (a version shows only words with a box of exactly their role), a usual
+    /// one's when no other box is free to take them.
+    NoMain,
+    /// A usual template for songs with no Main box, where the main words still go in another
+    /// box (the first of its own): shown here, but left off by a version made from it.
+    MainElsewhere { role: Role, name: String },
+    /// A version's template that leaves off words the usual template for the same slides shows.
+    VersionLeavesOut(Vec<LeftOut>),
+}
+
+/// What the line under the canvas warns of for the template open in the Theme Editor: the
+/// main words first, then what a version leaves out. `None` when there is nothing to say.
+pub fn warning(state: &HomeState) -> Option<Warning> {
+    let edit = state.theme_edit.as_ref()?;
+    let open = edit.open_template()?;
+    Some(match warned(&edit.theme, edit.version, open)? {
+        Warned::NoMain => Warning::NoMain,
+        Warned::MainElsewhere(role) => {
+            let name = open.style_for(&role).map_or_else(|| role.label(), named_box);
+            Warning::MainElsewhere { role, name }
+        }
+        Warned::VersionLeavesOut(roles) => {
+            Warning::VersionLeavesOut(roles.into_iter().map(|role| named(state, role)).collect())
+        }
+    })
+}
+
+/// What a template's box is called in the window: its own name, or its role's.
+fn named_box(style: &sp_model::BoxStyle) -> String {
+    style.name.clone().unwrap_or_else(|| crate::editor::role_label(&style.role))
+}
+
+/// [`Warning`], before the words are named.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Warned {
+    NoMain,
+    MainElsewhere(Role),
+    VersionLeavesOut(Vec<Role>),
+}
+
+/// A slide carrying words of these roles, as a song's (or, `bible`, a Bible passage's) does.
+fn probe(roles: &[Role], bible: bool) -> Slide {
+    let words = roles.iter().map(|role| Object::text(role.clone(), String::new())).collect();
+    Slide { template: bible.then_some(BIBLE_TEMPLATE), ..Slide::new(words) }
+}
+
+/// What `open`, a usual template of `theme` (`version` none) or one of that version's, is
+/// warned of. The slides asked about are a song's in two languages and in one, and a Bible
+/// passage's with the words the theme's usual Bible template has boxes for.
+fn warned(theme: &Theme, version: Option<sp_model::Uuid>, open: &ThemeTemplate) -> Option<Warned> {
+    let has = |slide: &Slide, role: &Role| slide.objects.iter().any(|object| object.role.as_ref() == Some(role));
+    let main = Role::primary();
+    let songs = [probe(&[main.clone(), Role::translation()], false), probe(std::slice::from_ref(&main), false)];
+    if open.songs && open.style_for(&main).is_none() {
+        // As a screen drawing a song's slide with this template shows it.
+        let shows_main = |slide: &Slide| match version {
+            Some(_) => has(&open.in_version(slide), &main),
+            None => has(&open.shown(slide), &main) && open.text_style(Some(&main), &Default::default()).is_some(),
+        };
+        if !songs.iter().all(shows_main) {
+            return Some(Warned::NoMain);
+        }
+        // Shown, in a box that is not theirs.
+        return open.text_style(Some(&main), &Default::default()).map(|taken| Warned::MainElsewhere(taken.role));
+    }
+    let version = version?;
+    let usual_bible: Vec<Role> = theme
+        .bible_template()
+        .map(|template| template.boxes.iter().map(|style| style.role.clone()).collect())
+        .unwrap_or_default();
+    let mut left_out: Vec<Role> = Vec::new();
+    let bible = (!usual_bible.is_empty()).then(|| probe(&usual_bible, true));
+    for slide in songs.iter().chain(&bible) {
+        // Only the slides the screens would draw with this template of the version.
+        if theme.version_template_for(slide, version).map(|template| template.id) != Some(open.id) {
+            continue;
+        }
+        let (usual, here) = (theme.shown(slide), open.in_version(slide));
+        for role in usual.objects.iter().filter_map(|object| object.role.as_ref()) {
+            if !has(&here, role) && !left_out.contains(role) {
+                left_out.push(role.clone());
             }
-        })
-        .collect()
+        }
+    }
+    (!left_out.is_empty()).then_some(Warned::VersionLeavesOut(left_out))
 }
 
 /// Of the roles in use, those the template `open` of `theme` leaves off its screens, each once:
@@ -146,6 +236,106 @@ mod tests {
 
     fn names(left_out: &[LeftOut]) -> Vec<&str> {
         left_out.iter().map(|words| words.name.as_str()).collect()
+    }
+
+    /// The built-in theme with a version, "Offering", whose templates are copies of its two for
+    /// songs and its Bible template; returns the version's id.
+    fn with_version() -> (Theme, sp_model::Uuid) {
+        let mut theme = Theme::builtin();
+        let bible = theme.bible_template_index();
+        let id = sp_model::Uuid::from_u128(0x0ffe);
+        assert!(theme.add_version(&sp_model::Version { id, name: "Offering".to_owned() }, &[0, 1, bible]));
+        assert_eq!(theme.set(Some(id)).len(), 3, "the version has its three templates");
+        (theme, id)
+    }
+
+    #[test]
+    fn a_song_template_with_no_main_box_is_warned_of() {
+        let main = Role::primary();
+        // As it comes, nothing is said of any template, usual or a version's.
+        let (theme, offering) = with_version();
+        for template in &theme.templates {
+            assert_eq!(warned(&theme, None, template), None, "{}", template.name);
+        }
+        for template in theme.set(Some(offering)) {
+            assert_eq!(warned(&theme, Some(offering), template), None, "{}", template.name);
+        }
+        // Two languages without its Main box: a song in two languages loses its main words
+        // (the translation has its box, and no other is free).
+        let mut theme = Theme::builtin();
+        theme.templates[0].boxes.retain(|style| style.role != main);
+        assert_eq!(warned(&theme, None, &theme.templates[0]), Some(Warned::NoMain));
+        let song = probe(&[main.clone(), Role::translation()], false);
+        assert!(!theme.shown(&song).objects.iter().any(|object| object.role == Some(main.clone())), "as the screens");
+        // The church's template: the Main box replaced by a box with a kind of its own. The
+        // usual look still puts the main words there, and says where; a version leaves them off.
+        let mut own = Theme::builtin().templates[0].boxes[0].clone();
+        own.role = role("main");
+        own.name = Some("Lyrics".to_owned());
+        theme.templates[0].boxes.push(own);
+        assert_eq!(warned(&theme, None, &theme.templates[0]), Some(Warned::MainElsewhere(role("main"))));
+        assert!(theme.shown(&song).objects.iter().any(|object| object.role == Some(main.clone())));
+        let (mut theme, offering) = with_version();
+        let lyrics = theme.templates[0].boxes[0].clone();
+        let version = theme.set_mut(Some(offering)).unwrap();
+        version[0].boxes.retain(|style| style.role != main);
+        version[0].boxes.push(sp_model::BoxStyle { role: role("main"), ..lyrics });
+        let open = theme.set(Some(offering))[0].clone();
+        assert_eq!(warned(&theme, Some(offering), &open), Some(Warned::NoMain));
+        let shown = theme.slide_in_version(&song, offering).expect("the version draws songs");
+        assert!(!shown.objects.iter().any(|object| object.role == Some(main.clone())), "as the screens");
+        // A template songs are not drawn with is never warned of: the Bible template's boxes
+        // are the Bible page's to fill.
+        let mut theme = Theme::builtin();
+        let bible = theme.bible_template_index();
+        theme.templates[bible].boxes.retain(|style| style.role != main);
+        theme.templates[bible].songs = false;
+        assert_eq!(warned(&theme, None, &theme.templates[bible]), None);
+        // The line names the box the words go in, and the window's state gives it.
+        crate::i18n::with_language(crate::i18n::Language::English, || {
+            let mut theme = Theme::builtin();
+            let mut own = theme.templates[0].boxes.remove(0);
+            own.role = role("main");
+            own.name = None;
+            theme.templates[0].boxes.push(own);
+            let state = HomeState { theme_edit: Some(ThemeEdit::of(0, theme)), ..HomeState::default() };
+            assert_eq!(
+                warning(&state),
+                Some(Warning::MainElsewhere { role: role("main"), name: "Main (own box)".to_owned() })
+            );
+            assert_eq!(warning(&HomeState::default()), None);
+        });
+    }
+
+    #[test]
+    fn a_versions_template_that_leaves_out_words_the_usual_one_shows_is_warned_of() {
+        let (mut theme, offering) = with_version();
+        let gone = [Role::translation(), Role::translation_reference()];
+        for template in theme.set_mut(Some(offering)).unwrap() {
+            template.boxes.retain(|style| !gone.contains(&style.role));
+        }
+        let version = theme.set(Some(offering)).to_vec();
+        // Its Two languages has no Translation box, where the usual one has.
+        assert_eq!(
+            warned(&theme, Some(offering), &version[0]),
+            Some(Warned::VersionLeavesOut(vec![Role::translation()]))
+        );
+        // Its One language shows all the usual One language does.
+        assert_eq!(warned(&theme, Some(offering), &version[1]), None);
+        // Its Bible template leaves out the second translation's verse and reference.
+        assert_eq!(warned(&theme, Some(offering), &version[2]), Some(Warned::VersionLeavesOut(gone.to_vec())));
+        // The usual templates are not asked this: what they leave out is the inspector's to say.
+        let mut usual = Theme::builtin();
+        usual.templates[0].boxes.retain(|style| style.role != Role::translation());
+        assert_eq!(warned(&usual, None, &usual.templates[0]), None);
+        // Named as the window names the words.
+        crate::i18n::with_language(crate::i18n::Language::English, || {
+            let mut edit = ThemeEdit::of(0, theme.clone());
+            edit.version = Some(offering);
+            let state = HomeState { theme_edit: Some(edit), ..HomeState::default() };
+            let Some(Warning::VersionLeavesOut(words)) = warning(&state) else { panic!("a warning") };
+            assert_eq!(names(&words), ["Translation"]);
+        });
     }
 
     #[test]

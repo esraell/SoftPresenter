@@ -312,5 +312,13 @@
   "inspector.build.to": "Nach",
   "inspector.build.row.starts": "Beginnt",
   "inspector.build.lasts": "Dauert",
-  "inspector.build.unit": "Sekunden"
+  "inspector.build.unit": "Sekunden",
+  "inspector.holds.own.hint": "Eine eigene Textart dieser Vorlage. Die Bibelseite kann eine Übersetzung hineinsetzen.",
+  "inspector.holds.fixed.hint": "Text, der in der Vorlage selbst steht, auf jeder Folie gleich. Doppelklicke auf das Feld, um ihn zu schreiben.",
+  "inspector.holds.new_kind": "Neue Textart…",
+  "inspector.holds.new_kind.name": "Name",
+  "inspector.holds.new_kind.hint": "Eine eigene Textart dieser Vorlage, etwa der Vers einer dritten Bibel. Die Bibelseite kann eine Übersetzung hineinsetzen.",
+  "inspector.holds.new_kind.add": "Hinzufügen",
+  "inspector.holds.new_kind.add.hint": "Dieses Feld eine neue Textart mit diesem Namen aufnehmen lassen",
+  "inspector.holds.new_kind.add.why": "Gib zuerst einen Namen für die Textart ein"
 }

@@ -2472,6 +2472,34 @@ mod tests {
     }
 
     #[test]
+    fn a_templates_fixed_text_is_drawn_with_its_layout_on_every_slide_it_draws() {
+        // As the Theme Editor leaves it: a text box with no role, added last, so in front.
+        let mut theme = Theme::builtin();
+        let mut label = Object::text(Role::primary(), "Welcome");
+        label.role = None;
+        label.frame = Some(SlideRect { x: 100.0, y: 40.0, w: 600.0, h: 90.0 });
+        let mut edited = theme.templates[0].as_slide("Text");
+        edited.objects.push(label.clone());
+        theme.templates[0] = theme.templates[0].with_slide(&edited);
+        let song = slide("Words", Some("Слова"));
+        // It is among what the layout draws in front of the song's words, with its own words,
+        // and has a look to be drawn with.
+        let in_front = layout_layer(&song, &theme, true).expect("the layout has something in front");
+        let [drawn] = in_front.objects.as_slice() else { panic!("one object") };
+        assert_eq!((drawn.id, drawn.as_text()), (label.id, Some("Welcome")));
+        let template = theme.template_for(&in_front).expect("the layout's template");
+        assert_eq!(template.id, theme.templates[0].id);
+        assert!(template.text_style(None, drawn.text_style().expect("text")).is_some());
+        // The picture with it is not the picture without it.
+        let runs_of_letters = |theme: &Theme| {
+            build_scene(&mut Fonts::new(), Some(&song), theme, 1920, 1080).scene.encoding().resources.patches.len()
+        };
+        assert!(runs_of_letters(&theme) > runs_of_letters(&Theme::builtin()));
+        // A song in one language is drawn with another template, which has none.
+        assert!(layout_layer(&slide("Words", None), &theme, true).is_none());
+    }
+
+    #[test]
     fn fit_rect_same_shape() {
         assert_eq!(fit_rect(1920, 1080), (0.0, 0.0, 1920.0, 1080.0));
     }

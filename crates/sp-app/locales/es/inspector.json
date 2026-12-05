@@ -322,5 +322,13 @@
   "inspector.build.to": "Hacia",
   "inspector.build.row.starts": "Empieza",
   "inspector.build.lasts": "Dura",
-  "inspector.build.unit": "segundos"
+  "inspector.build.unit": "segundos",
+  "inspector.holds.own.hint": "Un tipo de palabras propio de esta plantilla. La página de la Biblia puede poner en él una traducción.",
+  "inspector.holds.fixed.hint": "Palabras escritas en la propia plantilla, iguales en todas las diapositivas. Haz doble clic en el cuadro para escribirlas.",
+  "inspector.holds.new_kind": "Nuevo tipo de palabras…",
+  "inspector.holds.new_kind.name": "Nombre",
+  "inspector.holds.new_kind.hint": "Un tipo de palabras propio de esta plantilla, como el versículo de una tercera Biblia. La página de la Biblia puede poner en él una traducción.",
+  "inspector.holds.new_kind.add": "Añadir",
+  "inspector.holds.new_kind.add.hint": "Hacer que este cuadro lleve un nuevo tipo de palabras con ese nombre",
+  "inspector.holds.new_kind.add.why": "Escribe primero un nombre para el tipo"
 }

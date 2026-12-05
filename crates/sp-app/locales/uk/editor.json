@@ -110,5 +110,6 @@
   "editor.add.key.mirror": "AirPlay",
   "editor.add.key.linked": "Звʼязаний текст",
   "editor.add.key.box": "Поле слів",
-  "editor.add.key.screen": "Екран"
+  "editor.add.key.screen": "Екран",
+  "editor.role.fixed_text": "Постійний текст"
 }

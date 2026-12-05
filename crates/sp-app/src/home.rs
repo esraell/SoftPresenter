@@ -853,6 +853,9 @@ pub struct HomeState {
     /// What the template open in the Theme Editor leaves off the screens drawn with its theme
     /// (`left_out::of`), worked out by the Edit view for its inspector to say.
     pub template_left_out: Vec<crate::left_out::LeftOut>,
+    /// The Theme Editor's Real song: whether the canvas shows a song from the library as the
+    /// screens draw it, and which.
+    pub theme_preview: crate::theme_preview::ThemePreview,
     /// The template being renamed in the Theme Editor, and its name as typed so far.
     pub renaming_template: Option<(usize, String)>,
     /// Each theme's layouts as boxes, for the pictures in the theme picker.
@@ -2475,6 +2478,7 @@ impl Default for HomeState {
             song_templates: Vec::new(),
             edited_slide_group: None,
             template_left_out: Vec::new(),
+            theme_preview: crate::theme_preview::ThemePreview::default(),
             renaming_template: None,
             theme_layouts: Vec::new(),
             bible_layout: 0,
@@ -4469,16 +4473,26 @@ fn edit_view(
                     .editing
                     .as_ref()
                     .and_then(|draft| draft.selected_object().map(|object| object_frame(&draft.slide, object, theme)));
-                for (name, value) in [
+                // In the Theme Editor the keys at the right are more (Real song and its menu): in
+                // a narrow window the numbers keep to the room the keys leave, cut at its end,
+                // and never run under them.
+                let menu = real_song_menu_width(ui.available_width());
+                let numbers_from = ui.cursor().min;
+                let texts: Vec<String> = [
                     ("X", frame.map(|f| f.x)),
                     ("Y", frame.map(|f| f.y)),
                     (t("edit.status.w", "W"), frame.map(|f| f.w)),
                     (t("edit.status.h", "H"), frame.map(|f| f.h)),
-                ] {
-                    let text = value.map_or_else(|| format!("{name}: ----"), |v| format!("{name}: {v:.0}"));
-                    ui.label(egui::RichText::new(text).size(11.5).color(Color32::from_gray(200)));
+                ]
+                .into_iter()
+                .map(|(name, value)| value.map_or_else(|| format!("{name}: ----"), |v| format!("{name}: {v:.0}")))
+                .collect();
+                if !theme_mode {
+                    for text in &texts {
+                        ui.label(egui::RichText::new(text).size(11.5).color(Color32::from_gray(200)));
+                    }
                 }
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let keys = ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = 6.0;
                     // How large the slide is shown: fitted to the window, or a size of its own.
                     let shown = if state.edit_zoom <= 0.0 {
@@ -4518,9 +4532,39 @@ fn edit_view(
                         state.edit_grid = !state.edit_grid;
                     }
                     backdrop_key(ui, state);
+                    if theme_mode {
+                        real_song_keys(ui, show, state, menu);
+                    }
+                    ui.min_rect()
                 });
+                if theme_mode {
+                    // Painted in the room the keys leave, each 16 points after the last.
+                    let ink = Color32::from_gray(200);
+                    let keys = keys.inner;
+                    let room = Rect::from_min_max(
+                        pos2(numbers_from.x, keys.min.y),
+                        pos2((keys.min.x - 10.0).max(numbers_from.x), keys.max.y),
+                    );
+                    let painter = ui.painter().with_clip_rect(room.intersect(ui.clip_rect()));
+                    let mut left = room.min.x;
+                    for text in texts {
+                        let galley = painter.layout_no_wrap(text, FontId::proportional(11.5), ink);
+                        let wide = galley.size().x;
+                        painter.galley(pos2(left, room.center().y - galley.size().y / 2.0), galley, ink);
+                        left += wide + 16.0;
+                    }
+                }
             });
         });
+        // In the Theme Editor, a line of its own over the status line, always there: what the
+        // open template leaves off the screens, in plain words, with the key that mends it.
+        if theme_mode {
+            egui::Panel::bottom("theme line")
+                .resizable(false)
+                .exact_size(THEME_LINE_TALL)
+                .frame(panel_frame(EDIT_SURROUND, 0).inner_margin(egui::Margin::symmetric(12, 0)))
+                .show(ui, |ui| theme_line(ui, show, state));
+        }
         let area = ui.available_rect_before_wrap();
         let ruler = 16.0;
         // Fitted, the slide and the Add toolbar over it fill the room, centred together;
@@ -4662,8 +4706,10 @@ fn edit_view(
                 // A stage item shows what it shows, not words typed in it.
                 let shows_item =
                     stage_mode && draft.selected_object().is_some_and(|o| crate::stage::item_of(o).is_some());
+                // A template's fixed text has words of its own, typed there as on a slide.
+                let fixed_text = draft.selected_object().is_some_and(sp_model::ThemeTemplate::is_fixed_text);
                 if response.double_clicked()
-                    && !for_theme
+                    && (!for_theme || fixed_text)
                     && !shows_item
                     && draft.selected.is_some()
                     && draft.also.is_empty()
@@ -4780,6 +4826,14 @@ fn edit_view(
                             })
                             .collect();
                     ui.painter().add(egui::Shape::closed_line(edge, Stroke::new(1.0, PICK_EDGE)));
+                }
+                // In the Theme Editor, each text box says what it holds: a small tag inside its
+                // top left corner (the box's own corner, when it is turned). It is painted by the
+                // window over the slide's picture, so it is never on a screen or in a thumbnail,
+                // and it takes no clicks.
+                if for_theme && matches!(object.kind, sp_model::ObjectKind::Text { .. }) && !object.hidden {
+                    let at = corners[0] + vec2(HOLDS_TAG_INSET, HOLDS_TAG_INSET + 10.0);
+                    slides::pill(ui, ui.painter(), at, &crate::editor::holds_label(object));
                 }
                 ui.painter().add(egui::Shape::closed_line(corners, stroke));
                 if selected && draft.also.is_empty() && object.rotation == 0.0 && draft.typing != Some(object.id) {
@@ -4916,22 +4970,33 @@ fn edit_view(
             draft.break_run();
         }
         if draft.drag.is_none() && !draft.stepped {
-            draft.record_run(before, now);
+            draft.record_run(before.clone(), now);
         }
         match state.theme_edit.as_mut() {
             // A theme's layout: the theme is remade from it, and the app takes the theme.
             Some(edit) => {
                 if let Some(template) = edit.open_template_mut() {
-                    // A box added in the editor is given a role once, so renaming it later does
-                    // not turn it into a different box.
-                    crate::editor::give_roles(template, &mut draft.slide);
-                    // A layout's shapes, pictures and videos are drawn behind the words on its
-                    // slides or in front of them, so the editor keeps each behind all its text
-                    // boxes or in front of them all; a new one starts behind them. Undo and Redo
-                    // put back what was.
+                    // What a box added in the editor holds is settled once, here, and never
+                    // from its name: Main or Translation when the template has none, or else
+                    // fixed text. Undo and Redo put back what was, settled as it was then.
                     let stepped = draft.stepped;
+                    if !stepped {
+                        crate::editor::settle_boxes(template, &before, &mut draft.slide);
+                    }
+                    // A layout's shapes, pictures, videos and fixed text are drawn behind the
+                    // words on its slides or in front of them, so the editor keeps each behind
+                    // all its boxes for words or in front of them all; a new one starts behind
+                    // them, but for fixed text, which starts in front (behind them it could not
+                    // be picked on the slide). Undo and Redo put back what was.
                     let known: Vec<sp_model::Uuid> = template.objects.iter().map(|object| object.id).collect();
-                    draft.keep_layers(|id| !stepped && !known.contains(&id));
+                    let fixed_text: Vec<sp_model::Uuid> = draft
+                        .slide
+                        .objects
+                        .iter()
+                        .filter(|object| sp_model::ThemeTemplate::is_fixed_text(object))
+                        .map(|object| object.id)
+                        .collect();
+                    draft.keep_layers(|id| !stepped && !known.contains(&id) && !fixed_text.contains(&id));
                     *template = template.with_slide(&draft.slide);
                     edit.changed = true;
                 }
@@ -4987,6 +5052,205 @@ fn edit_view(
         apply_prop_ask(state, ask);
     } else if let Some(request) = stage_request {
         crate::stage_editor::apply(state, request);
+    }
+}
+
+/// How far inside a text box's top left corner its tag sits in the Theme Editor (what it holds).
+const HOLDS_TAG_INSET: f32 = 5.0;
+
+/// How tall the Theme Editor's line over the status line is, with words or without.
+const THEME_LINE_TALL: f32 = 28.0;
+/// How wide the Real song menu is, whatever the song's title: in a status line with room, and
+/// in a narrow one.
+const REAL_SONG_MENU: (f32, f32) = (130.0, 84.0);
+/// How wide the Real song menu is in a status line this wide.
+fn real_song_menu_width(status_line: f32) -> f32 {
+    if status_line >= 560.0 { REAL_SONG_MENU.0 } else { REAL_SONG_MENU.1 }
+}
+
+/// What the Theme Editor's line says, whether it is something to take care of (amber) or only
+/// to know (dim), and the key at its right end.
+struct ThemeLine {
+    words: String,
+    care: bool,
+    key: Option<(&'static str, &'static str, ThemeLineKey)>,
+}
+
+/// What the key at the end of the Theme Editor's line does.
+enum ThemeLineKey {
+    /// Adds a box for these words, named so (the Add toolbar's A Box for Words).
+    AddBox(sp_model::Role, String),
+    /// Makes the box with this role the Main box.
+    MakeMain(sp_model::Role),
+}
+
+/// What the Theme Editor's line says of the template open: that songs' main words are left
+/// off, first; then, with Real song on, that the song is drawn with another template; then what
+/// a version's template leaves out that the usual one shows. `None` when there is nothing to say.
+fn theme_line_of(state: &HomeState, show: &Show) -> Option<ThemeLine> {
+    use crate::left_out::Warning;
+    let main = sp_model::Role::primary;
+    let warning = crate::left_out::warning(state);
+    match warning {
+        Some(Warning::NoMain) => {
+            return Some(ThemeLine {
+                words: t(
+                    "edit.theme_line.no_main",
+                    "No Main box: songs shown with this template won\u{2019}t show their main words.",
+                )
+                .to_owned(),
+                care: true,
+                key: Some((
+                    t("edit.theme_line.add_main", "Add a Main Box"),
+                    t(
+                        "edit.theme_line.add_main.hint",
+                        "Add a box that holds a song\u{2019}s main words to this template",
+                    ),
+                    ThemeLineKey::AddBox(main(), main().label()),
+                )),
+            });
+        }
+        Some(Warning::MainElsewhere { role, name }) => {
+            return Some(ThemeLine {
+                words: tf(
+                    "edit.theme_line.main_elsewhere",
+                    "No Main box: songs\u{2019} main words go in {box}. A version would leave them out.",
+                    &[("box", &crate::i18n::quoted(&name))],
+                ),
+                care: true,
+                key: Some((
+                    t("edit.theme_line.make_main", "Make It Main"),
+                    t("edit.theme_line.make_main.hint", "Make that box the one that holds a song\u{2019}s main words"),
+                    ThemeLineKey::MakeMain(role),
+                )),
+            });
+        }
+        _ => {}
+    }
+    if let Some(elsewhere) = real_song_elsewhere(state, show) {
+        return Some(ThemeLine { words: elsewhere, care: false, key: None });
+    }
+    let Some(Warning::VersionLeavesOut(words)) = warning else { return None };
+    let first = words.first()?.clone();
+    let names: Vec<&str> = words.iter().map(|words| words.name.as_str()).collect();
+    Some(ThemeLine {
+        words: tf(
+            "edit.theme_line.version_leaves_out",
+            "This version leaves out {words}, which the usual template shows.",
+            &[("words", &names.join(", "))],
+        ),
+        care: false,
+        key: Some((
+            t("edit.theme_line.add_box", "Add a Box"),
+            t("edit.theme_line.add_box.hint", "Add a box for those words to this template of the version"),
+            ThemeLineKey::AddBox(first.role, first.box_name),
+        )),
+    })
+}
+
+/// With Real song on and a template for songs open: what to say when the canvas can't show the
+/// song, because the screens draw its slides with another template, or there is no song.
+fn real_song_elsewhere(state: &HomeState, show: &Show) -> Option<String> {
+    use crate::theme_preview::Found;
+    let edit = state.theme_edit.as_ref().filter(|_| state.theme_preview.on)?;
+    let open = edit.open_template().filter(|open| open.songs)?;
+    let Some(song) = crate::theme_preview::song(state, show).and_then(|at| show.presentations().get(at)) else {
+        return Some(t("edit.theme_line.no_song", "There is no song in the library to show yet.").to_owned());
+    };
+    match crate::theme_preview::find(&edit.theme, edit.version, open.id, song) {
+        Found::Slide(_) => None,
+        Found::Elsewhere(Some(with)) => Some(tf(
+            "edit.theme_line.elsewhere",
+            "{song} is drawn with the template {template}, not this one.",
+            &[
+                ("song", &crate::i18n::quoted(&song.title)),
+                ("template", &crate::i18n::quoted(&crate::theme_store::shown_name(with))),
+            ],
+        )),
+        Found::Elsewhere(None) => {
+            Some(t("edit.theme_line.no_slides", "This song has no slide this template draws.").to_owned())
+        }
+    }
+}
+
+/// The Theme Editor's line over the status line: its words at the left, cut short where they
+/// don't fit (and said whole under the pointer), and its key at the right end.
+fn theme_line(ui: &mut egui::Ui, show: &Show, state: &mut HomeState) {
+    let Some(line) = theme_line_of(state, show) else { return };
+    let mut pressed = None;
+    ui.horizontal_centered(|ui| {
+        ui.spacing_mut().item_spacing.x = 8.0;
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            if let Some((words, hint, key)) = line.key
+                && ui.add(egui::Button::new(egui::RichText::new(words).size(11.5))).hint(hint).clicked()
+            {
+                pressed = Some(key);
+            }
+            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                if line.care {
+                    let (dot, _) = ui.allocate_exact_size(vec2(8.0, 8.0), Sense::hover());
+                    ui.painter().circle_filled(dot.center(), 4.0, crate::studio::CARE);
+                }
+                let ink = if line.care { crate::studio::TEXT } else { crate::studio::TEXT_DIM };
+                let words = egui::RichText::new(&line.words).size(12.0).color(ink);
+                ui.add(egui::Label::new(words).truncate()).full_name(&line.words);
+            });
+        });
+    });
+    let Some(draft) = state.editing.as_mut() else { return };
+    match pressed {
+        Some(ThemeLineKey::AddBox(role, name)) => crate::add_bar::add_words_box(draft, role, name),
+        Some(ThemeLineKey::MakeMain(role)) => {
+            let main = sp_model::Role::primary();
+            if let Some(object) = draft.slide.objects.iter_mut().find(|object| object.role.as_ref() == Some(&role)) {
+                // A box still named after what it held is named after what it holds now.
+                if object.name == role.label() {
+                    object.name = main.label();
+                }
+                object.role = Some(main);
+            }
+        }
+        None => {}
+    }
+}
+
+/// The status line's Real song keys, in the Theme Editor: the key that shows a song from the
+/// library on the canvas as the screens draw it, and after it the menu that chooses the song,
+/// as wide whatever the title. Both are always there: greyed, saying why, on a template songs
+/// are not drawn with; the menu greyed too while Real song is off. (Laid out right to left: the
+/// menu first.)
+fn real_song_keys(ui: &mut egui::Ui, show: &Show, state: &mut HomeState, menu_wide: f32) {
+    let for_songs = state.theme_edit.as_ref().and_then(|edit| edit.open_template()).is_some_and(|open| open.songs);
+    let not_songs = (!for_songs).then(|| t("edit.real_song.not_songs", "Songs are not drawn with this template"));
+    let on = state.theme_preview.on && for_songs;
+    let song = crate::theme_preview::song(state, show);
+    let title = song.and_then(|at| show.presentations().get(at)).map(|song| song.title.clone());
+    let shown = title.unwrap_or_else(|| t("edit.real_song.none", "No song").to_owned());
+    let words = egui::RichText::new(&shown).size(11.5);
+    let menu = egui::Button::new(words).truncate();
+    let menu = ui.add_enabled_ui(on, |ui| ui.add_sized(vec2(menu_wide, ui.spacing().interact_size.y), menu)).inner;
+    let why = not_songs.or_else(|| (!on).then(|| t("edit.real_song.off", "Switch Real song on first")));
+    let menu = match why {
+        Some(why) => menu.greyed(why),
+        None => {
+            menu.full_name_and_hint(t("edit.real_song.song.hint", "Choose the song the canvas shows"), Some(&shown))
+        }
+    };
+    let mut picked = None;
+    egui::Popup::from_toggle_button_response(&menu)
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .show(|ui| picked = crate::studio::song_picker(ui, show, state));
+    if let Some(key) = picked.and_then(|at| state.song_keys.get(at).cloned()) {
+        state.theme_preview.song = Some(key);
+        egui::Popup::close_all(ui.ctx());
+    }
+    let key = egui::Button::selectable(on, egui::RichText::new(t("edit.real_song", "Real song")).size(11.5));
+    let hint = t(
+        "edit.real_song.hint",
+        "Show a song from the library on the canvas, drawn exactly as the screens draw it with this template",
+    );
+    if ui.add_enabled(for_songs, key).hint_or_greyed(hint, not_songs).clicked() {
+        state.theme_preview.on = !state.theme_preview.on;
     }
 }
 
@@ -8865,6 +9129,7 @@ fn template_pictures(
         })
         .collect();
     let (current, version) = (edit.template, edit.version);
+    let real_song = state.theme_preview.on;
     let can_delete = shown.len() > 1 || version.is_some();
     let mut chosen = None;
     let mut ask_delete = None;
@@ -8907,7 +9172,8 @@ fn template_pictures(
                 if ui.is_rect_visible(image) {
                     let corner = crate::studio::LIST_PICTURE_CORNER;
                     ui.painter().rect_filled(image, corner, Color32::BLACK);
-                    let picture = match canvas.filter(|_| open) {
+                    // (With Real song on, the canvas is a song's slide, not the template.)
+                    let picture = match canvas.filter(|_| open && !real_song) {
                         Some(texture) => Some(texture),
                         None => thumb(ThumbOf::Layout(index, slide)).map(|(texture, _)| texture),
                     };
@@ -16338,6 +16604,57 @@ mod tests {
             assert_eq!(state.confirm_delete_theme, None, "and doesn't ask about deleting the theme");
             assert!(state.theme_edit.as_ref().is_some_and(|edit| edit.index == 1), "the theme stays open");
         }
+    }
+
+    #[test]
+    fn a_box_added_in_the_theme_editor_holds_main_when_it_is_free_and_else_fixed_text() {
+        crate::i18n::with_language(crate::i18n::Language::English, || {
+            let show = three_songs();
+            let theme = Theme::builtin();
+            let draft = EditDraft::of_template(&theme.templates[0], 0);
+            let mut state =
+                HomeState { theme_edit: Some(ThemeEdit::of(0, theme)), editing: Some(draft), ..HomeState::default() };
+            let template = |state: &HomeState| state.theme_edit.as_ref().expect("editing").theme.templates[0].clone();
+            let roles =
+                |state: &HomeState| template(state).boxes.iter().map(|style| style.role.0.clone()).collect::<Vec<_>>();
+            let (ctx, mut time) = (egui::Context::default(), 0.0);
+            let key = |state: &mut HomeState, events: Vec<Event>, time: &mut f64| {
+                *time += 0.5;
+                frame_events(&ctx, &show, state, events, *time);
+            };
+            assert!(theme_line_of(&state, &show).is_none(), "nothing to say of the template as it comes");
+            // Add Text, with Main and Translation taken: fixed text, kept with its words among
+            // the template's objects, in front of the words. No box is made of it.
+            let at = home_place(&ctx, &show, &mut state, "Add Text", time);
+            click_at(&ctx, &show, &mut state, at, &mut time);
+            assert_eq!(roles(&state), ["primary", "translation", "reference"]);
+            let fixed = template(&state).objects;
+            assert_eq!(fixed.len(), 1);
+            assert!(sp_model::ThemeTemplate::is_fixed_text(&fixed[0]));
+            assert_eq!(template(&state).in_front, [fixed[0].id]);
+            // Delete takes it away again.
+            key(&mut state, pressed(Key::Delete, Modifiers::NONE), &mut time);
+            assert!(template(&state).objects.is_empty());
+            // The Main box deleted: the line under the canvas says what songs lose.
+            let main = sp_model::Role::primary();
+            let draft = state.editing.as_mut().expect("the draft");
+            let main_box = draft.slide.objects.iter().find(|object| object.role == Some(main.clone())).map(|o| o.id);
+            draft.select_only(main_box);
+            key(&mut state, pressed(Key::Delete, Modifiers::NONE), &mut time);
+            assert_eq!(roles(&state), ["translation", "reference"]);
+            let line = theme_line_of(&state, &show).expect("a warning");
+            assert!(line.care && line.words.starts_with("No Main box"), "{}", line.words);
+            // A box added now holds the main words, whatever it is called, and the line goes.
+            let at = home_place(&ctx, &show, &mut state, "Add Text", time);
+            click_at(&ctx, &show, &mut state, at, &mut time);
+            assert_eq!(roles(&state), ["translation", "reference", "primary"]);
+            assert!(template(&state).objects.is_empty());
+            assert!(theme_line_of(&state, &show).is_none());
+            // Undo takes the box away, and the template is without its Main box again.
+            key(&mut state, pressed(Key::Z, Modifiers::COMMAND), &mut time);
+            assert_eq!(roles(&state), ["translation", "reference"]);
+            assert!(theme_line_of(&state, &show).is_some());
+        });
     }
 
     #[test]

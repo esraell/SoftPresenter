@@ -110,5 +110,6 @@
   "editor.add.key.mirror": "AirPlay",
   "editor.add.key.linked": "Verknüpfung",
   "editor.add.key.box": "Folientext",
-  "editor.add.key.screen": "Bildschirm"
+  "editor.add.key.screen": "Bildschirm",
+  "editor.role.fixed_text": "Fester Text"
 }

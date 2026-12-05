@@ -439,8 +439,8 @@ fn usual_line_height() -> f32 {
 }
 
 /// One layout of a theme: a set of named boxes, each with its place and its look, and any other
-/// objects (shapes, pictures, videos) drawn behind the words on every slide that uses it, or in
-/// front of them. A slide is drawn with one template.
+/// objects (shapes, pictures, videos, fixed text) drawn behind the words on every slide that uses
+/// it, or in front of them. A slide is drawn with one template.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ThemeTemplate {
     /// Stays the same when the template is renamed. Slides that ask for a template name it by this.
@@ -448,7 +448,9 @@ pub struct ThemeTemplate {
     pub name: String,
     pub boxes: Vec<BoxStyle>,
     /// Shapes, pictures and videos, in order from the back, behind the slide's own objects (but
-    /// for those `in_front` names).
+    /// for those `in_front` names). A text object here is fixed text: words typed into the
+    /// template itself, the same on every slide drawn with it, carrying its whole look
+    /// ([`ThemeTemplate::is_fixed_text`]). It has no role, so no slide's words ever go in it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub objects: Vec<Object>,
     /// Which of `objects` are drawn in front of the slide's words instead of behind them, by
@@ -950,8 +952,25 @@ impl ThemeTemplate {
     /// The look a text object is drawn with: its box's look with the object's own settings
     /// put over it.
     pub fn text_style(&self, role: Option<&Role>, own: &TextStyle) -> Option<BoxStyle> {
-        let base = self.box_for(role).or_else(|| self.free_form.then(|| LazyLock::force(&FREE_FORM_TEXT)))?;
+        // Words with no role (a text box a person added, a template's fixed text) are drawn
+        // though the template has no box at all: there is no box they are waiting for.
+        let plain = || (self.free_form || role.is_none()).then(|| LazyLock::force(&FREE_FORM_TEXT));
+        let base = self.box_for(role).or_else(plain)?;
         Some(own.over(base))
+    }
+
+    /// Whether an object is fixed text: a text object with no role, which a template keeps
+    /// among its `objects` with its own words. A text object with a role is a box for a slide's
+    /// words, and keeps none.
+    pub fn is_fixed_text(object: &Object) -> bool {
+        object.role.is_none() && matches!(object.kind, ObjectKind::Text { .. })
+    }
+
+    /// What a new text box of this template holds, in order of choice: the main words, then a
+    /// song's translation, or on a template Bible slides are drawn with a verse's reference. A
+    /// box added when both are taken holds fixed text. Never a role made from the box's name.
+    pub fn new_box_roles(&self) -> [Role; 2] {
+        [Role::primary(), if self.bible { Role::reference() } else { Role::translation() }]
     }
 
     /// Where an object with this role sits when it has no place of its own.
@@ -1014,6 +1033,19 @@ impl ThemeTemplate {
         without(slide, &self.roles_left_out(slide.objects.iter().filter_map(|object| object.role.as_ref())))
     }
 
+    /// A slide as it is drawn with this template as a version's ([`Theme::slide_in_version`]):
+    /// naming this template, and without the words it has no box of exactly their role for. No
+    /// other box takes them, unlike in the usual look ([`ThemeTemplate::shown`]).
+    pub fn in_version(&self, slide: &Slide) -> Slide {
+        let mut shown = slide.clone();
+        shown.template = Some(self.id);
+        shown.objects.retain(|object| {
+            (self.free_form && object.frame.is_some())
+                || object.role.as_ref().is_none_or(|role| self.style_for(role).is_some())
+        });
+        shown
+    }
+
     /// A role no box of this template has yet, made from a name: "Verse Text" gives
     /// `verse-text`, or `verse-text-2` if that is taken.
     pub fn unused_role(&self, name: &str, also_taken: &[Role]) -> Role {
@@ -1031,11 +1063,11 @@ impl ThemeTemplate {
         self.objects.iter().filter(move |object| self.in_front.contains(&object.id) == in_front)
     }
 
-    /// The template as a slide the editor can work on: its shapes, pictures and videos behind
-    /// the words, then a text box for each of its boxes, saying `sample` (the app's sample
-    /// words, "Text" in English: a template's boxes keep no words of their own, so they are
-    /// never saved), carrying the box's whole look, place and name, then those in front of the
-    /// words.
+    /// The template as a slide the editor can work on: its shapes, pictures, videos and fixed
+    /// text behind the words, then a text box for each of its boxes, saying `sample` (the app's
+    /// sample words, "Text" in English: a template's boxes keep no words of their own, so they
+    /// are never saved), carrying the box's whole look, place and name, then those in front of
+    /// the words.
     pub fn as_slide(&self, sample: &str) -> Slide {
         // In the order they are drawn, from the back.
         let objects = self
@@ -1060,19 +1092,27 @@ impl ThemeTemplate {
     }
 
     /// The template with its boxes and objects replaced by what the editor made of that slide.
-    /// Each text box becomes a box of the template, keeping its role (or taking one from its
-    /// name if it is new), its place, its look and its name; two boxes cannot share a role (the
-    /// first on the slide keeps it). Shapes, pictures and videos are kept as they are, in order:
-    /// behind the words, or in front of them if a text box is behind them on the slide.
+    /// Each text box with a role becomes a box of the template, keeping its role, its place, its
+    /// look and its name; two boxes cannot share a role (the first on the slide keeps it). A
+    /// text box with no role is fixed text: it is kept with its words, carrying its whole look
+    /// (so it never changes with the Main box's), and never given a role from its name. Shapes,
+    /// pictures, videos and fixed text are kept in order: behind the words, or in front of them
+    /// if a box for words is behind them on the slide.
     pub fn with_slide(&self, slide: &Slide) -> ThemeTemplate {
         let mut boxes: Vec<BoxStyle> = Vec::new();
         let (mut objects, mut front): (Vec<Object>, Vec<Object>) = (Vec::new(), Vec::new());
         for object in &slide.objects {
-            let ObjectKind::Text { style, .. } = &object.kind else {
-                if boxes.is_empty() { &mut objects } else { &mut front }.push(object.clone());
+            let (ObjectKind::Text { style, .. }, Some(role)) = (&object.kind, object.role.clone()) else {
+                let mut kept = object.clone();
+                if let ObjectKind::Text { style, .. } = &mut kept.kind
+                    && let Some(look) = self.text_style(None, style)
+                {
+                    *style = TextStyle::all(&look);
+                    kept.frame.get_or_insert(self.place_for(None));
+                }
+                if boxes.is_empty() { &mut objects } else { &mut front }.push(kept);
                 continue;
             };
-            let role = object.role.clone().unwrap_or_else(|| role_from_name(&object.name));
             if boxes.iter().any(|have| have.role == role) {
                 continue;
             }
@@ -1300,14 +1340,7 @@ impl Theme {
     /// without the words that template has no box for (the translation, say). `None` when the
     /// theme has nothing of that version for the slide's kind, which keeps the usual look.
     pub fn slide_in_version(&self, slide: &Slide, version: Uuid) -> Option<Slide> {
-        let template = self.version_template_for(slide, version)?;
-        let mut shown = slide.clone();
-        shown.template = Some(template.id);
-        shown.objects.retain(|object| {
-            (template.free_form && object.frame.is_some())
-                || object.role.as_ref().is_none_or(|role| template.style_for(role).is_some())
-        });
-        Some(shown)
+        Some(self.version_template_for(slide, version)?.in_version(slide))
     }
 
     /// Every template of the theme, the usual ones and each version's, for what must see all of
@@ -1734,6 +1767,16 @@ pub fn fonts_used(presentation: &crate::Presentation, theme: &Theme) -> Vec<Stri
                     if !families.contains(family) {
                         families.push(family.clone());
                     }
+                }
+            }
+            // And the fixed text of the template that draws it.
+            let Some(template) = theme.template_for(&shown) else { continue };
+            for object in template.objects.iter().filter(|object| !object.hidden) {
+                let crate::ObjectKind::Text { style, .. } = &object.kind else { continue };
+                if let Some(drawn) = template.text_style(None, style)
+                    && !families.contains(&drawn.font_family)
+                {
+                    families.push(drawn.font_family);
                 }
             }
         }
@@ -2313,6 +2356,76 @@ mod tests {
         // Names come back when the template is opened again.
         let names: Vec<String> = edited.as_slide("Text").objects.iter().map(|o| o.name.clone()).collect();
         assert_eq!(names, ["English", "Translation", "Reference", "Notes", "Notes"]);
+    }
+
+    /// A text box with no role, as the Theme Editor leaves one that holds no slide's words.
+    fn fixed_text(words: &str) -> Object {
+        let mut object = Object::text(Role::primary(), words);
+        object.role = None;
+        object.name = "Main".to_owned();
+        object.frame = Some(SlideRect { x: 100.0, y: 40.0, w: 600.0, h: 90.0 });
+        object
+    }
+
+    #[test]
+    fn a_text_box_with_no_role_is_the_templates_fixed_text_and_never_a_box_named_after_it() {
+        let theme = Theme::builtin();
+        let two = &theme.templates[0];
+        let label = fixed_text("Welcome");
+        let mut slide = two.as_slide("Text");
+        slide.objects.push(label.clone());
+        let edited = two.with_slide(&slide);
+        // No box was made of it, whatever its name: the template's boxes are as they were.
+        assert_eq!(edited.boxes, two.boxes);
+        assert!(edited.style_for(&Role("main".to_owned())).is_none());
+        // It is kept with its words and its place, in front of the words (it was put last),
+        // carrying a whole look of its own: the Main box's as it was then.
+        let [kept] = edited.objects.as_slice() else { panic!("one object") };
+        assert!(ThemeTemplate::is_fixed_text(kept));
+        let words = |object: &Object| match &object.kind {
+            ObjectKind::Text { text, .. } => text.clone(),
+            _ => String::new(),
+        };
+        assert_eq!((kept.id, words(kept).as_str(), kept.frame), (label.id, "Welcome", label.frame));
+        assert_eq!(edited.in_front, [label.id]);
+        let main = two.style_for(&Role::primary()).unwrap();
+        assert_eq!(kept.text_style(), Some(&TextStyle::all(main)));
+        // Changing the Main box's look later leaves it as it is.
+        let mut restyled = edited.clone();
+        restyled.boxes[0].size = 20.0;
+        assert_eq!(restyled.text_style(None, kept.text_style().unwrap()).unwrap().size, main.size);
+        // To the editor and back, and to a file and back, unchanged.
+        assert_eq!(edited.with_slide(&edited.as_slide("Text")), edited);
+        let mut saved = theme.clone();
+        saved.templates[0] = edited.clone();
+        assert_eq!(Theme::from_json(&saved.to_json()).unwrap().templates[0], edited);
+        // A song's words never go in it, in the usual look or in a version.
+        let song = slide_with(&[Role::primary(), Role::translation()]);
+        assert!(edited.roles_left_out([&Role::primary(), &Role::translation()]).is_empty());
+        assert_eq!(saved.shown(&song).objects.len(), 2);
+        // Fixed text put first, behind the words, sends no shape in front of them: only a box
+        // for words behind a shape does.
+        let band = Object::shape(crate::Shape::Rectangle);
+        let mut behind = two.as_slide("Text");
+        behind.objects.insert(0, band.clone());
+        behind.objects.insert(0, label.clone());
+        let edited = two.with_slide(&behind);
+        assert_eq!(edited.objects.iter().map(|o| o.id).collect::<Vec<_>>(), [label.id, band.id]);
+        assert!(edited.in_front.is_empty());
+        // A template left with fixed text alone still has a look to draw it with.
+        let alone = two.with_slide(&Slide::new(vec![label.clone()]));
+        assert!(alone.boxes.is_empty() && alone.objects.len() == 1);
+        assert!(alone.text_style(None, alone.objects[0].text_style().unwrap()).is_some());
+        // Words with a role still wait for their box there, as before.
+        assert!(alone.text_style(Some(&Role::translation()), &TextStyle::default()).is_none());
+    }
+
+    #[test]
+    fn a_new_box_holds_main_then_translation_or_on_a_bible_template_the_reference() {
+        let theme = Theme::builtin();
+        let (two, bible) = (&theme.templates[0], &theme.templates[theme.bible_template_index()]);
+        assert_eq!(two.new_box_roles(), [Role::primary(), Role::translation()]);
+        assert_eq!(bible.new_box_roles(), [Role::primary(), Role::reference()]);
     }
 
     #[test]
