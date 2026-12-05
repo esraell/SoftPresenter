@@ -19,7 +19,8 @@
 //! operator's word that the app may read it ([`chosen`]). Whatever is let in goes where the drop
 //! was going; what isn't is said with the sentence above. Each such drop leaves one line in the
 //! log saying what the system did at each step, with the other program's id and never a file's
-//! name. A drop whose files all open reads nothing more and logs nothing more. Nothing here
+//! name. A drop whose files all open reads nothing more; it logs one line only if some came from
+//! another program's folder, saying from which and that none was refused. Nothing here
 //! runs on Windows or Linux.
 
 use std::path::Path;
@@ -159,7 +160,7 @@ pub struct Sorted {
     pub let_in: Vec<PathBuf>,
     /// Those still refused, with the system's number, to ask for with the Open window.
     pub refused: Vec<(PathBuf, i32)>,
-    /// The log's line, when any was refused at first.
+    /// The log's line, when any was refused at first or came from another program's folder.
     pub log: Option<String>,
 }
 
@@ -174,7 +175,23 @@ pub fn sort_dropped(paths: Vec<PathBuf>, home: Option<&Path>, system: &dyn Syste
         paths.iter().map(|path| kept_in(path).is_some() && system.refusal(path) == Some(NOT_PERMITTED)).collect();
     let refused_first = before.iter().filter(|refused| **refused).count();
     if refused_first == 0 {
-        return Sorted { open: paths, ..Sorted::default() };
+        // Files from another program's folder that the system let the app open leave a line
+        // too, so the log shows whether such a drop met a refusal at all.
+        let mut ids: Vec<String> = Vec::new();
+        for id in paths.iter().filter_map(|path| kept_in(path)) {
+            if !ids.contains(&id) {
+                ids.push(id);
+            }
+        }
+        let in_other = paths.iter().filter(|path| kept_in(path).is_some()).count();
+        let log = (in_other > 0).then(|| {
+            format!(
+                "{in_other} of {} dropped files are in another app's folder ({}); macOS refused none with errno {NOT_PERMITTED}",
+                paths.len(),
+                ids.join(", "),
+            )
+        });
+        return Sorted { open: paths, log, ..Sorted::default() };
     }
     let total = paths.len();
     let drag = system.drag();
@@ -352,7 +369,7 @@ mod tests {
     }
 
     #[test]
-    fn a_drop_that_opens_reads_no_drag_and_logs_nothing() {
+    fn a_drop_that_opens_reads_no_drag_and_logs_only_where_its_files_came_from() {
         let (song, picture) = (PathBuf::from("/Users/someone/Downloads/Harbour Lights.pro"), in_chat("Sky.png"));
         // One that isn't there, or is closed anywhere else or some other way, is left to
         // whatever takes it in.
@@ -361,9 +378,19 @@ mod tests {
         let system = StandIn::default().refusing(&gone, 2, u32::MAX).refusing(&closed, NOT_PERMITTED, u32::MAX);
         let sorted = sort(&[&song, &picture, &gone, &closed], &system);
         assert_eq!(sorted.open, [song, picture.clone(), gone.clone(), closed]);
-        assert_eq!((sorted.let_in.len(), sorted.refused.len(), &sorted.log), (0, 0, &None));
+        assert_eq!((sorted.let_in.len(), sorted.refused.len()), (0, 0));
+        // The files from another program's folder are said, by that program's id alone.
+        assert_eq!(
+            sorted.log.as_deref(),
+            Some(
+                "2 of 4 dropped files are in another app's folder (org.example.Chat); macOS refused none with errno 1"
+            )
+        );
         assert_eq!(system.drags_read.get(), 0, "the drag pasteboard is left alone");
         assert_eq!(*system.asked.borrow(), [picture, gone], "only a file in another program's folder is tried");
+        // A drop with none from another program's folder logs nothing.
+        let plain = PathBuf::from("/Users/someone/Downloads/Plain.pro");
+        assert_eq!(sort(&[&plain], &StandIn::default()).log, None);
         // Without a home folder to tell such a folder by, nothing is tried at all.
         let system = StandIn::default().refusing(&in_chat("Sky.png"), NOT_PERMITTED, u32::MAX);
         let sorted = sort_dropped(vec![in_chat("Sky.png")], None, &system);
