@@ -5759,6 +5759,10 @@ pub struct NewSong {
     pub words: String,
     /// True until the title field has been given the keyboard.
     pub focus: bool,
+    /// The playlist it goes into too: the one the left column listed when Create was pressed,
+    /// after its open item, as a file dropped below that item's row goes. `None` when a library
+    /// was listed, and from `sp song new`, which makes the song in the library only.
+    pub playlist: Option<crate::PlaylistSpot>,
 }
 
 /// The video on screen: its name, how far in it is, and how it plays.
@@ -7785,6 +7789,13 @@ fn new_song_sheet(ui: &mut egui::Ui, state: &mut HomeState) {
         Some(true) if !sheet.title.trim().is_empty() => {
             let mut made = state.new_song_sheet.take().unwrap_or_default();
             made.title = made.title.trim().to_owned();
+            // Made with a playlist listed, it goes into it too, right after its open item (or
+            // at its end, with none open), as a file dropped below that item's row does.
+            made.playlist = state.playlist_open.then(|| {
+                let services = &state.services;
+                let (index, name) = (services.front_at(), services.front().name.clone());
+                crate::PlaylistSpot { index, name, after: services.chosen, drop: None }
+            });
             state.new_song_request = Some(made);
         }
         Some(false) => state.new_song_sheet = None,
@@ -19481,6 +19492,126 @@ mod tests {
         // Chosen without it, as the slides of a dropped presentation were: the column went to
         // the library.
         assert!(!made(false).playlist_open);
+    }
+
+    /// Command-N, then the title typed over and Enter (Create) in the New Song sheet, from the
+    /// window as it is at `time`. Returns the song Create asked for.
+    fn new_song_created(
+        ctx: &egui::Context,
+        show: &mut Show,
+        state: &mut HomeState,
+        title: &str,
+        time: f64,
+        commands: &mut Vec<Command>,
+    ) -> NewSong {
+        let command_n = pressed(Key::N, Modifiers::COMMAND);
+        step_holding(ctx, show, state, command_n, Modifiers::COMMAND, time, commands);
+        assert!(state.new_song_sheet.is_some(), "Command-N opens the New Song sheet");
+        // Its title field has the keyboard.
+        found_step(ctx, show, state, vec![], time + 0.1, commands);
+        state.new_song_sheet.as_mut().expect("the sheet is open").title = title.to_owned();
+        found_step(ctx, show, state, pressed(Key::Enter, Modifiers::NONE), time + 0.2, commands);
+        assert!(state.new_song_sheet.is_none(), "Create closed the sheet");
+        state.new_song_request.take().expect("Create asked for the song")
+    }
+
+    /// What the app does with a new song asked for (`App::add_new_song`, `App::add_song_to`):
+    /// it goes into the library, and into the playlist the request names, if any, where
+    /// `DeckDrops::place` puts it, before it is chosen. Returns its place among the songs.
+    fn new_song_made(show: &mut Show, state: &mut HomeState, asked: &NewSong) -> usize {
+        let key = asked.title.to_lowercase();
+        let index = show.add_presentation(Arc::new(parse_song_text(&asked.title, "[Verse 1]\nNew lines\n")));
+        state.song_keys.push(key.clone());
+        if let Some(spot) = &asked.playlist {
+            let item = crate::service::Item::song(key, asked.title.clone());
+            let placed = crate::file_drop::DeckDrops::default().place(&mut state.services, spot, item);
+            assert_eq!(placed, Some(spot.name.clone()), "it went into the playlist");
+        }
+        show.apply(Command::Select(index));
+        index
+    }
+
+    #[test]
+    fn a_new_song_made_with_the_playlist_listed_goes_in_after_the_open_item_and_opens_there() {
+        use crate::service::Item;
+        // Alpha on screen and open; then Beta on screen with Alpha open, so the item on screen
+        // is below where the new song goes, and moves down.
+        for beta_on_screen in [false, true] {
+            let (mut show, mut state) = find_drag_setting();
+            let (ctx, mut commands) = (egui::Context::default(), Vec::new());
+            for time in [0.0, 0.1] {
+                found_step(&ctx, &mut show, &mut state, vec![], time, &mut commands);
+            }
+            let beta = SlideRef { presentation: 1, slide: 0 };
+            if beta_on_screen {
+                show.apply(Command::GoTo(beta));
+                found_step(&ctx, &mut show, &mut state, vec![], 0.2, &mut commands);
+                // Alpha opened again, as a click on its row does.
+                state.services.chosen = Some(0);
+                found_step(&ctx, &mut show, &mut state, vec![], 0.3, &mut commands);
+            }
+            let on_screen = show.live();
+            assert_eq!(on_screen, Some(if beta_on_screen { beta } else { SlideRef { presentation: 0, slide: 0 } }));
+            assert_eq!((state.services.chosen, show.selected()), (Some(0), 0), "Alpha is the open item");
+            let asked = new_song_created(&ctx, &mut show, &mut state, "Delta", 1.0, &mut commands);
+            let name = state.services.list[0].name.clone();
+            assert_eq!(asked.playlist, Some(crate::PlaylistSpot { index: 0, name, after: Some(0), drop: None }));
+            let delta = new_song_made(&mut show, &mut state, &asked);
+            found_step(&ctx, &mut show, &mut state, vec![], 1.5, &mut commands);
+            let titles: Vec<&str> = state.services.front().items.iter().map(Item::title).collect();
+            assert_eq!(titles, ["Alpha", "Delta", "Beta"], "right after the open item, nothing else moved");
+            assert_eq!(state.services.chosen, Some(1), "the new item is the open one");
+            assert_eq!(show.selected(), delta, "its slides are shown");
+            assert!(state.playlist_open, "the left column stays on the playlist");
+            assert!(state.services.list[1].items.is_empty(), "the other playlist is as it was");
+            assert!(!goes_on_screen(&commands), "nothing is put on the screens: {commands:?}");
+            assert_eq!(show.live(), on_screen, "the screens show what they did");
+        }
+    }
+
+    #[test]
+    fn a_new_song_made_with_no_item_open_goes_at_the_end_of_the_playlist_listed() {
+        use crate::service::Item;
+        let (mut show, mut state) = find_drag_setting();
+        let (ctx, mut commands) = (egui::Context::default(), Vec::new());
+        for time in [0.0, 0.1] {
+            found_step(&ctx, &mut show, &mut state, vec![], time, &mut commands);
+        }
+        state.services.chosen = None;
+        found_step(&ctx, &mut show, &mut state, vec![], 0.2, &mut commands);
+        assert_eq!(state.services.chosen, None, "no item is open");
+        let asked = new_song_created(&ctx, &mut show, &mut state, "Delta", 1.0, &mut commands);
+        assert_eq!(asked.playlist.as_ref().map(|spot| (spot.index, spot.after)), Some((0, None)));
+        let delta = new_song_made(&mut show, &mut state, &asked);
+        found_step(&ctx, &mut show, &mut state, vec![], 1.5, &mut commands);
+        let titles: Vec<&str> = state.services.front().items.iter().map(Item::title).collect();
+        assert_eq!(titles, ["Alpha", "Beta", "Delta"], "at the playlist's end");
+        assert_eq!(state.services.chosen, Some(2), "the new item is the open one");
+        assert_eq!(show.selected(), delta);
+        assert!(state.playlist_open, "the left column stays on the playlist");
+        nothing_went_live(&show, &commands);
+    }
+
+    #[test]
+    fn a_new_song_made_with_a_library_listed_goes_into_no_playlist() {
+        use crate::service::Item;
+        let (mut show, mut state) = find_drag_setting();
+        let (ctx, mut commands) = (egui::Context::default(), Vec::new());
+        state.playlist_open = false;
+        for time in [0.0, 0.1] {
+            found_step(&ctx, &mut show, &mut state, vec![], time, &mut commands);
+        }
+        let before = state.services.clone();
+        let asked = new_song_created(&ctx, &mut show, &mut state, "Delta", 1.0, &mut commands);
+        assert_eq!(asked.playlist, None, "a library is listed: no playlist named");
+        let delta = new_song_made(&mut show, &mut state, &asked);
+        found_step(&ctx, &mut show, &mut state, vec![], 1.5, &mut commands);
+        let titles: Vec<&str> = state.services.front().items.iter().map(Item::title).collect();
+        assert_eq!(titles, ["Alpha", "Beta"]);
+        assert_eq!(state.services.list, before.list, "no playlist changed");
+        assert_eq!(show.selected(), delta, "its slides are shown");
+        assert!(!state.playlist_open, "the left column stays on the library");
+        nothing_went_live(&show, &commands);
     }
 
     #[test]

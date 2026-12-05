@@ -3615,6 +3615,31 @@ fn a_playlist_reordered_keeps_its_order_after_a_restart() {
     copy.quit().assert_clean(&run);
 }
 
+/// `sp song new` makes the song in the library only, even with a playlist listed in the left
+/// column: only the window's New Song sheet puts a new song into the playlist listed too.
+#[test]
+fn a_song_made_from_the_command_line_goes_into_no_playlist() {
+    let Some(run) = Run::new("a_song_made_from_the_command_line_goes_into_no_playlist") else { return };
+    let titles = |copy: &Copy| -> Vec<String> {
+        let items = copy.ok(&["playlist", "Sunday"]).data;
+        items.as_array().into_iter().flatten().filter_map(|item| item["title"].as_str().map(str::to_owned)).collect()
+    };
+    let copy = run.start(&[]);
+    copy.ok(&["song", "new", "Alpha"]);
+    copy.ok(&["playlist", "new", "Sunday"]);
+    copy.ok(&["playlist", "add", "Alpha", "to", "Sunday"]);
+    copy.ok(&["playlist", "open", "Sunday"]);
+    let status = copy.status();
+    assert_eq!(status["playlist"]["name"], "Sunday", "{status}");
+    assert_eq!(status["playlist"]["listed"], true, "the left column lists the playlist: {status}");
+    copy.ok(&["song", "new", "Gamma"]);
+    assert_eq!(titles(&copy), ["Alpha"], "the playlist is as it was");
+    let songs = copy.ok(&["songs"]);
+    assert!(songs.text.contains("Gamma"), "the song is made: {}", songs.text);
+    assert!(copy.live().is_none(), "nothing went on screen");
+    copy.quit().assert_clean(&run);
+}
+
 /// Words typed in Edit Words, with the app quit before Done, are the song's at the next start:
 /// the quit keeps them as Done does.
 #[test]

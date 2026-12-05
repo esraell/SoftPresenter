@@ -9232,13 +9232,15 @@ impl App {
             transition: None,
             catalog: None,
         };
-        self.add_new_song(song);
+        self.add_new_song(song, asked.playlist.as_ref());
     }
 
     /// Puts a song made in the app into the library, gives it a file in the Songs folder, and
-    /// shows its slides with its title ready to type over.
-    fn add_new_song(&mut self, song: sp_model::Presentation) {
-        self.add_song(song, true);
+    /// shows its slides with its title ready to type over. Made from the New Song sheet with a
+    /// playlist listed (`playlist`), it goes into that playlist too, as slides made from a file
+    /// dropped on it do, and opens there.
+    fn add_new_song(&mut self, song: sp_model::Presentation, playlist: Option<&PlaylistSpot>) {
+        self.add_song_to(song, true, playlist);
     }
 
     /// Imports songs from files and folders, as the File menu and the import button do (see

@@ -242,7 +242,10 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
 - New Song (Command-N, or + over the song list) asks for the song's title and theme, and takes
   its words pasted in (a line in square brackets starts a group, a blank line a new slide; a
   lyric file pasted in whole gives its sections and details, as an import does; a song with a
-  verse and a chorus sings the chorus after each verse, see above).
+  verse and a chorus sings the chorus after each verse, see above). Made while the left column
+  lists a playlist, the song goes into that playlist too, right after its open item (at its
+  end when none is open), and opens there, as a file dropped below that item does; nothing
+  goes on screen. `sp song new` makes it in the library only.
 - **Importing songs.** File › Import Songs offers them by kind of file (and so does the import
   button over the left column): **A Library Folder…** (each folder in it becomes a library),
   **A Song Bundle…** (`.proBundle` bundles and SoftPresenter's song packs, with their pictures
@@ -616,7 +619,8 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   song's ⋯, or a right-click, opens its menu. While songs from the list are dragged the chooser
   shows above it, so they can be dropped on a playlist or a library (a result dragged from the
   find box goes only into the list shown, with no chooser); a new song made while a library
-  is shown goes into it. Which of the two the column was left listing is kept between runs.
+  is shown goes into it, and one made while a playlist is shown into the playlist too. Which
+  of the two the column was left listing is kept between runs.
   A song file of the library that can't be read at start (cut short, from a newer version, a
   cloud file not on the computer, or with no slides) is never left out: it is listed after the
   songs (in All Songs, and in a library that has it), faint and marked **can't be read**, with
@@ -726,8 +730,8 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   screen, at once, keeping it clear of the bar at the top and of the fade at the bottom; it
   stays where it was scrolled otherwise. Only what is in view is drawn, so a playlist of
   thousands of slides scrolls like a short one, and each song's slides are drawn with that
-  song's own theme. A song chosen that the playlist doesn't have (a new song, one found with
-  the find box) is shown by itself, with the left column back on a library.
+  song's own theme. A song chosen that the playlist doesn't have (one made with `sp song new`,
+  one found with the find box) is shown by itself, with the left column back on a library.
 - **The keys act on the open item.** While the open item is the one on screen, Next (Space,
   the right arrow) and Previous (the left arrow) step through it. Once ↑, ↓ or a click on a
   row has opened another item, the next Next or Previous starts that item at its first slide:

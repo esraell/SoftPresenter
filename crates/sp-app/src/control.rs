@@ -3695,7 +3695,15 @@ impl crate::App {
                     (None, Some(given)) => given,
                     (None, None) => String::new(),
                 };
-                let request = crate::home::NewSong { title: title.trim().to_owned(), theme: None, words, focus: false };
+                let request = crate::home::NewSong {
+                    title: title.trim().to_owned(),
+                    theme: None,
+                    words,
+                    focus: false,
+                    // Into the library only: the window's New Song sheet alone puts it in the
+                    // playlist listed too.
+                    playlist: None,
+                };
                 self.with_state(|state| state.new_song_request = Some(request));
                 let same =
                     self.listed_songs().iter().filter(|(_, have)| have.eq_ignore_ascii_case(title.trim())).count();
