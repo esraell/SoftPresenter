@@ -72,7 +72,15 @@ pub fn drawn(slide: &Slide, theme: &Theme, version: Option<Uuid>, title: Option<
 /// open when it has slides, or else the first with a translation, or the first with slides.
 pub fn song(state: &HomeState, show: &Show) -> Option<usize> {
     let songs = show.presentations();
-    let usable = |at: &usize| songs.get(*at).is_some_and(|song| song.slides().next().is_some());
+    // A song of the library, as the song menu lists them: not the Bible page's passage, the
+    // catalog's or VoxLive's item, nor a song taken out.
+    let hidden = state.hidden_slots();
+    let usable = |at: &usize| {
+        !hidden.contains(at)
+            && !state.removed_songs.contains(at)
+            && state.song_keys.get(*at).is_some()
+            && songs.get(*at).is_some_and(|song| song.slides().next().is_some())
+    };
     let chosen = state.theme_preview.song.as_ref().and_then(|key| state.song_keys.iter().position(|have| have == key));
     chosen
         .filter(usable)
@@ -215,6 +223,10 @@ mod tests {
         // A song that has gone falls back to the one open.
         state.theme_preview.song = Some("gone".to_owned());
         assert_eq!(song(&state, &show), Some(0));
+        // What is open but is no song of the library (VoxLive's item, say) is passed over.
+        state.voxlive_slot = Some(0);
+        assert_eq!(song(&state, &show), Some(1));
+        state.voxlive_slot = None;
         // With no song open that has slides, the first with a translation.
         let show = Show::new(vec![Arc::new(parse_song_text("Empty", "")), Arc::new(two_languages())]);
         state.theme_preview.song = None;

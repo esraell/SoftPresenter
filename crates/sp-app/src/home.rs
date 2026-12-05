@@ -5073,7 +5073,7 @@ fn real_song_menu_width(status_line: f32) -> f32 {
 struct ThemeLine {
     words: String,
     care: bool,
-    key: Option<(&'static str, &'static str, ThemeLineKey)>,
+    key: Option<(String, &'static str, ThemeLineKey)>,
 }
 
 /// What the key at the end of the Theme Editor's line does.
@@ -5092,7 +5092,27 @@ fn theme_line_of(state: &HomeState, show: &Show) -> Option<ThemeLine> {
     let main = sp_model::Role::primary;
     let warning = crate::left_out::warning(state);
     match warning {
-        Some(Warning::NoMain) => {
+        Some(Warning::NoMain { own }) => {
+            // A box called as the Main box is, is offered to be made it; with none, one is added.
+            let key = match own {
+                Some((role, name)) => (
+                    tf(
+                        "edit.theme_line.make_box_main",
+                        "Make {box} the Main Box",
+                        &[("box", &crate::i18n::quoted(&name))],
+                    ),
+                    t("edit.theme_line.make_main.hint", "Make that box the one that holds a song\u{2019}s main words"),
+                    ThemeLineKey::MakeMain(role),
+                ),
+                None => (
+                    t("edit.theme_line.add_main", "Add a Main Box").to_owned(),
+                    t(
+                        "edit.theme_line.add_main.hint",
+                        "Add a box that holds a song\u{2019}s main words to this template",
+                    ),
+                    ThemeLineKey::AddBox(main(), main().label()),
+                ),
+            };
             return Some(ThemeLine {
                 words: t(
                     "edit.theme_line.no_main",
@@ -5100,14 +5120,7 @@ fn theme_line_of(state: &HomeState, show: &Show) -> Option<ThemeLine> {
                 )
                 .to_owned(),
                 care: true,
-                key: Some((
-                    t("edit.theme_line.add_main", "Add a Main Box"),
-                    t(
-                        "edit.theme_line.add_main.hint",
-                        "Add a box that holds a song\u{2019}s main words to this template",
-                    ),
-                    ThemeLineKey::AddBox(main(), main().label()),
-                )),
+                key: Some(key),
             });
         }
         Some(Warning::MainElsewhere { role, name }) => {
@@ -5119,7 +5132,7 @@ fn theme_line_of(state: &HomeState, show: &Show) -> Option<ThemeLine> {
                 ),
                 care: true,
                 key: Some((
-                    t("edit.theme_line.make_main", "Make It Main"),
+                    t("edit.theme_line.make_main", "Make It Main").to_owned(),
                     t("edit.theme_line.make_main.hint", "Make that box the one that holds a song\u{2019}s main words"),
                     ThemeLineKey::MakeMain(role),
                 )),
@@ -5141,7 +5154,7 @@ fn theme_line_of(state: &HomeState, show: &Show) -> Option<ThemeLine> {
         ),
         care: false,
         key: Some((
-            t("edit.theme_line.add_box", "Add a Box"),
+            t("edit.theme_line.add_box", "Add a Box").to_owned(),
             t("edit.theme_line.add_box.hint", "Add a box for those words to this template of the version"),
             ThemeLineKey::AddBox(first.role, first.box_name),
         )),

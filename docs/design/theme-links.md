@@ -30,7 +30,9 @@ never on a screen or in a thumbnail, and it takes no clicks.
 Between the canvas and the status line, a line that is always there in the Theme Editor (empty
 when there is nothing to say), with one key at its right end:
 
-- `No Main box: songs shown with this template won't show their main words.` — **Add a Main Box**
+- `No Main box: songs shown with this template won't show their main words.` — **Add a Main Box**;
+  or, where a box of the template's own is called as the Main box is (a theme saved before):
+  **Make “Main (own box)” the Main Box**
 - When the usual look still puts the main words in another box (never in a version):
   `No Main box: songs’ main words go in “{box}”. A version would leave them out.` — **Make It Main**
 - In a version: `This version leaves out {Translation}, which the usual template shows.` —

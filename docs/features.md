@@ -2204,7 +2204,8 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   since the Bible page keeps the boxes its translations go in by their names.
   **A line under the canvas** says, in plain words, what the open template leaves off the
   screens, with a key that mends it: a template for songs with no Main box ("No Main box: songs
-  shown with this template won't show their main words", Add a Main Box; or, where the usual
+  shown with this template won't show their main words", Add a Main Box, or, where a box of the
+  template's own is called as the Main box is, Make "Main (own box)" the Main Box; or, where the usual
   look still puts the main words in another box, which box, with Make It Main), and a version's
   template that leaves out words the usual template for the same slides shows ("This version
   leaves out Translation, which the usual template shows", Add a Box). Each is worked out by the

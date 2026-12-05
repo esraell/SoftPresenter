@@ -130,5 +130,6 @@
   "edit.real_song.not_songs": "Пісні не показуються з цим шаблоном",
   "edit.real_song.none": "Немає пісні",
   "edit.real_song.off": "Спершу ввімкніть «Справжня пісня»",
-  "edit.real_song.song.hint": "Вибрати пісню, яку показує полотно"
+  "edit.real_song.song.hint": "Вибрати пісню, яку показує полотно",
+  "edit.theme_line.make_box_main": "Зробити {box} полем «Основне»"
 }

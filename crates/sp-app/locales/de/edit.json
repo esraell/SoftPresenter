@@ -125,5 +125,6 @@
   "edit.real_song.not_songs": "Lieder werden mit dieser Vorlage nicht gezeigt",
   "edit.real_song.none": "Kein Lied",
   "edit.real_song.off": "Schalte zuerst „Echtes Lied“ ein",
-  "edit.real_song.song.hint": "Das Lied wählen, das die Arbeitsfläche zeigt"
+  "edit.real_song.song.hint": "Das Lied wählen, das die Arbeitsfläche zeigt",
+  "edit.theme_line.make_box_main": "{box} zum Feld „Haupttext“ machen"
 }

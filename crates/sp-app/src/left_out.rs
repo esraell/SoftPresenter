@@ -68,8 +68,10 @@ fn named(state: &HomeState, role: Role) -> LeftOut {
 pub enum Warning {
     /// A template for songs with no Main box, whose screens leave a song's main words off: a
     /// version's always (a version shows only words with a box of exactly their role), a usual
-    /// one's when no other box is free to take them.
-    NoMain,
+    /// one's when no other box is free to take them. `own`: a box of the template's own that is
+    /// called as the Main box is ("Main (own box)": a copy of the Main box left in its place by
+    /// a theme saved before), by its role and its name, which can be made the Main box.
+    NoMain { own: Option<(Role, String)> },
     /// A usual template for songs with no Main box, where the main words still go in another
     /// box (the first of its own): shown here, but left off by a version made from it.
     MainElsewhere { role: Role, name: String },
@@ -83,7 +85,13 @@ pub fn warning(state: &HomeState) -> Option<Warning> {
     let edit = state.theme_edit.as_ref()?;
     let open = edit.open_template()?;
     Some(match warned(&edit.theme, edit.version, open)? {
-        Warned::NoMain => Warning::NoMain,
+        Warned::NoMain => {
+            let main = Role::primary();
+            let called_main =
+                |style: &&sp_model::BoxStyle| crate::editor::word_role_named(&style.role.label()) == Some(main.clone());
+            let own = open.boxes.iter().find(called_main).map(|style| (style.role.clone(), named_box(style)));
+            Warning::NoMain { own }
+        }
         Warned::MainElsewhere(role) => {
             let name = open.style_for(&role).map_or_else(|| role.label(), named_box);
             Warning::MainElsewhere { role, name }
@@ -304,6 +312,25 @@ mod tests {
                 Some(Warning::MainElsewhere { role: role("main"), name: "Main (own box)".to_owned() })
             );
             assert_eq!(warning(&HomeState::default()), None);
+            // In a version (the church's shape) the words are left off, and the box called as
+            // the Main box is, is the one offered to be made it.
+            let (mut theme, offering) = with_version();
+            let boxes = &mut theme.set_mut(Some(offering)).unwrap()[0].boxes;
+            let mut own = boxes.remove(0);
+            own.role = role("main");
+            boxes.push(own);
+            let mut edit = ThemeEdit::of(0, theme);
+            edit.version = Some(offering);
+            let state = HomeState { theme_edit: Some(edit), ..HomeState::default() };
+            assert_eq!(
+                warning(&state),
+                Some(Warning::NoMain { own: Some((role("main"), "Main (own box)".to_owned())) })
+            );
+            // With no such box, there is none to offer: a box is added instead.
+            let mut theme = Theme::builtin();
+            theme.templates[0].boxes.remove(0);
+            let state = HomeState { theme_edit: Some(ThemeEdit::of(0, theme)), ..HomeState::default() };
+            assert_eq!(warning(&state), Some(Warning::NoMain { own: None }));
         });
     }
 

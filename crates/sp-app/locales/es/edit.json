@@ -129,5 +129,6 @@
   "edit.real_song.not_songs": "Las canciones no se dibujan con esta plantilla",
   "edit.real_song.none": "Ninguna canción",
   "edit.real_song.off": "Activa primero Canción real",
-  "edit.real_song.song.hint": "Elegir la canción que muestra el lienzo"
+  "edit.real_song.song.hint": "Elegir la canción que muestra el lienzo",
+  "edit.theme_line.make_box_main": "Hacer de {box} el cuadro Principal"
 }

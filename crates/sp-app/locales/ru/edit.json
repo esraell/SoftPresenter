@@ -130,5 +130,6 @@
   "edit.real_song.not_songs": "Песни не показываются с этим шаблоном",
   "edit.real_song.none": "Нет песни",
   "edit.real_song.off": "Сначала включите «Настоящая песня»",
-  "edit.real_song.song.hint": "Выбрать песню, которую показывает холст"
+  "edit.real_song.song.hint": "Выбрать песню, которую показывает холст",
+  "edit.theme_line.make_box_main": "Сделать {box} блоком «Основной»"
 }
