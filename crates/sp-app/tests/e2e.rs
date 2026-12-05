@@ -3087,6 +3087,220 @@ fn a_window_uncovered_during_a_fade_never_cuts_the_fade_short() {
     }
 }
 
+/// What a stage screen on NDI was sent, picture by picture, from the log of a copy started with
+/// `SOFTPRESENTER_NDI_SAMPLE` naming two parts of the picture: how bright the first was (here the
+/// picture of the audience screen on the stage layout), and the second (the stage's own words).
+fn stage_pictures(log: &str) -> Vec<(f64, f64)> {
+    log.lines()
+        .filter_map(|line| line.split_once("Testing aid: the NDI picture of the stage screen ")?.1.split_once(" is "))
+        .filter_map(|(_, means)| {
+            let mut means = means.split_whitespace().map(|mean| mean.parse::<f64>().ok());
+            Some((means.next()??, means.next()??))
+        })
+        .collect()
+}
+
+/// How far each of a stage screen's pictures had got from one whole picture (`old`, 0) to another
+/// (`new`, 1): the picture of the audience screen on it, and its own words.
+fn stage_fade(pictures: &[(f64, f64)], old: (f64, f64), new: (f64, f64)) -> Vec<(f64, f64)> {
+    pictures
+        .iter()
+        .map(|(screen, words)| ((screen - old.0) / (new.0 - old.0), (words - old.1) / (new.1 - old.1)))
+        .collect()
+}
+
+/// A stage screen sent over NDI whose layout shows a picture of the audience screen (which is in
+/// a window) is sent that picture as the window shows it: through a dissolve it goes from the old
+/// slide through the mix to the new one, as a stage screen in a window does, while the stage's
+/// own words change at once. It used to be sent the new slide whole as the fade began, before
+/// the window was drawn, and then the fade from the old one (with another screen on NDI or
+/// DeckLink fading), or no fade at all (with none). Told from the pictures the stage's source was
+/// handed, by their order, never by their times. `audience_on_ndi` adds an audience screen on
+/// NDI, as a church with a stream has.
+fn a_stage_screen_on_ndi_is_sent_the_fade(name: &'static str, audience_on_ndi: bool) {
+    let Some(run) = Run::new(name) else { return };
+    // Two slides, the second much the brighter, on the audience screen and in the stage's words.
+    let words = song_text(&[("Verse 1", "I"), ("Verse 2", "MMMMMM\nMMMMMM\nMMMMMM")]);
+    let file = run.file("Brighter.txt");
+    std::fs::write(&file, words).expect("the song's file");
+    // The picture of the audience screen goes at the bottom left of the stage layout, clear of
+    // the stage's own words in the middle: each is sampled well inside its own part.
+    let mut switches =
+        vec![("SOFTPRESENTER_PRETEND_NDI", "2"), ("SOFTPRESENTER_NDI_SAMPLE", "20,800,490,260;560,200,800,560")];
+    if audience_on_ndi {
+        switches.push(("SOFTPRESENTER_NDI", "Stream"));
+    }
+    let copy = run.start(&switches);
+    if draws_in_software(&copy) {
+        say_skipped(name, "this computer draws in software, too slowly for a fade to have pictures between its ends");
+        copy.quit().assert_clean(&run);
+        return;
+    }
+    copy.ok(&["song", "import", &file.to_string_lossy()]);
+    copy.ok(&["screen", "add", "stage", "Band", "on", "ndi", "Stage band"]);
+    let layout = "Words Only";
+    copy.ok(&["screen", "set", "Band", "layout=Words Only"]);
+    copy.ok(&["stage", "picture", layout, "main"]);
+    let objects = copy.ok(&["stage", "objects", layout]).data;
+    let picture = objects
+        .as_array()
+        .and_then(|objects| objects.iter().find(|object| !object["screen"].is_null()))
+        .and_then(|object| object["object"].as_u64())
+        .unwrap_or_else(|| panic!("the layout has no screen picture: {objects}{}", run.context()))
+        .to_string();
+    copy.ok(&["stage", "frame", layout, &picture, "x=0", "y=780", "w=533", "h=300"]);
+    // Each fade's line in the log is waited for, then the whole picture owed after it.
+    let fades = || run.log().matches(" fade of ").count();
+    let wait_for_fade = |ended: usize| {
+        let began = Instant::now();
+        while fades() < ended && began.elapsed() < Duration::from_secs(15) {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert!(fades() >= ended, "the fade never ended{}", run.context());
+        std::thread::sleep(Duration::from_millis(700));
+    };
+    // What the stage was sent from a place in the log on, and the last of it, which is what it
+    // rests on.
+    let since = |from: usize| stage_pictures(run.log().get(from..).unwrap_or_default());
+    let rests_on = |from: usize| {
+        *since(from).last().unwrap_or_else(|| panic!("the stage screen was sent nothing{}", run.context()))
+    };
+    let between = |amount: f64| (0.15..=0.85).contains(&amount);
+    // Never back towards the old slide, once nearer the new one.
+    let never_back = |fade: &[(f64, f64)], what: &str| {
+        let mut furthest = f64::MIN;
+        for (at, (screen, _)) in fade.iter().enumerate() {
+            assert!(
+                *screen >= furthest - 0.1,
+                "{what}: picture {} of the audience screen on the stage went back, from {furthest:.2} of the way \
+                 to the new slide to {screen:.2}: {fade:.2?}{}",
+                at + 1,
+                run.context()
+            );
+            furthest = furthest.max(*screen);
+        }
+    };
+    // The stage's own words are never a mix, and the picture with the new words is the first
+    // of the fade.
+    let words_at_once = |fade: &[(f64, f64)], what: &str| {
+        for (_, words) in fade {
+            assert!(!between(*words), "{what}: the stage's own words were sent as a mix: {fade:.2?}{}", run.context());
+        }
+        fade.iter()
+            .find(|(_, words)| *words > 0.5)
+            .copied()
+            .unwrap_or_else(|| panic!("{what}: the stage's own words never changed: {fade:.2?}{}", run.context()))
+    };
+
+    // A dissolve of two seconds, from the first slide to the second.
+    copy.ok(&["settings", "set", "transition=dissolve:2"]);
+    copy.ok(&["go", "Brighter"]);
+    wait_for_fade(1);
+    let first = rests_on(0);
+    let from = run.log().len();
+    copy.ok(&["next"]);
+    wait_for_fade(2);
+    let second = rests_on(from);
+    assert!(
+        second.0 - first.0 > 1.0 && second.1 - first.1 > 1.0,
+        "the slides are alike: {first:?} {second:?}{}",
+        run.context()
+    );
+    let fade = stage_fade(&since(from), first, second);
+    say(&format!("{name}: a dissolve reached the stage screen on NDI as {fade:.2?}"));
+    never_back(&fade, "a dissolve");
+    assert!(
+        fade.iter().any(|(screen, _)| between(*screen)),
+        "the audience screen's picture on the stage never showed the mix: {fade:.2?}{}",
+        run.context()
+    );
+    let (screen, _) = words_at_once(&fade, "a dissolve");
+    assert!(
+        screen < 0.5,
+        "the stage's new words came with the new slide whole, not the fade's start: {fade:.2?}{}",
+        run.context()
+    );
+
+    // A fade cut short by another slide starts again where the window's does: back towards the
+    // first slide, then, before that is done, on to the second again, which is never sent whole
+    // and then less. (The pictures of the fade being cut short are still coming as the second
+    // step is asked for, so the order of every picture is not judged here.)
+    let ended = fades();
+    copy.ok(&["previous"]);
+    std::thread::sleep(Duration::from_millis(700));
+    let from = run.log().len();
+    copy.ok(&["next"]);
+    wait_for_fade(ended + 1);
+    let fade = stage_fade(&since(from), first, second);
+    say(&format!("{name}: a dissolve that cut another short reached the stage screen on NDI as {fade:.2?}"));
+    let last_mix = fade.iter().rposition(|(screen, _)| *screen < 0.9).unwrap_or_else(|| {
+        panic!("the audience screen's picture on the stage never showed the mix: {fade:.2?}{}", run.context())
+    });
+    assert!(
+        fade[..last_mix].iter().all(|(screen, _)| *screen < 0.95),
+        "the stage was sent the new slide whole before the fade to it had ended: {fade:.2?}{}",
+        run.context()
+    );
+    assert!(fade[last_mix + 1..].iter().all(|(screen, _)| (screen - 1.0).abs() < 0.05), "{fade:.2?}{}", run.context());
+    words_at_once(&fade, "a dissolve that cut another short");
+
+    // A cut: the new slide whole at once, with the new words, and nothing between. The slide
+    // it shows is the very one the dissolve ended on: the fade's last picture was the whole
+    // new slide.
+    copy.ok(&["settings", "set", "transition=cut"]);
+    let arrives = |from: usize, slide: (f64, f64)| {
+        let there =
+            || since(from).last().is_some_and(|(screen, _)| ((screen - slide.0) / (second.0 - first.0)).abs() < 0.1);
+        let began = Instant::now();
+        while !there() && began.elapsed() < Duration::from_secs(15) {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert!(there(), "a cut never reached the stage screen{}", run.context());
+        std::thread::sleep(Duration::from_millis(300));
+    };
+    let from = run.log().len();
+    copy.ok(&["previous"]);
+    arrives(from, first);
+    let from = run.log().len();
+    copy.ok(&["next"]);
+    arrives(from, second);
+    let cut = stage_fade(&since(from), first, second);
+    say(&format!("{name}: a cut reached the stage screen on NDI as {cut:.2?}"));
+    for (screen, words) in &cut {
+        assert!(!between(*screen) && !between(*words), "a cut was sent as a mix: {cut:.2?}{}", run.context());
+        assert_eq!(
+            *screen > 0.5,
+            *words > 0.5,
+            "a cut changed the words and the picture apart: {cut:.2?}{}",
+            run.context()
+        );
+    }
+    let (screen, words) = cut.last().copied().unwrap_or_default();
+    assert!(
+        (screen - 1.0).abs() < 0.05 && (words - 1.0).abs() < 0.05,
+        "the second slide after a dissolve ({second:?}) is not the one after a cut: {cut:.2?}{}",
+        run.context()
+    );
+    copy.quit().assert_clean(&run);
+}
+
+#[test]
+fn a_stage_screen_on_ndi_fades_its_picture_of_the_audience_screen_as_the_window_does() {
+    a_stage_screen_on_ndi_is_sent_the_fade(
+        "a_stage_screen_on_ndi_fades_its_picture_of_the_audience_screen_as_the_window_does",
+        true,
+    );
+}
+
+/// The same with no audience screen on NDI or DeckLink: a projector's window, and the stage on NDI.
+#[test]
+fn a_stage_screen_alone_on_ndi_fades_its_picture_of_the_audience_screen_as_the_window_does() {
+    a_stage_screen_on_ndi_is_sent_the_fade(
+        "a_stage_screen_alone_on_ndi_fades_its_picture_of_the_audience_screen_as_the_window_does",
+        false,
+    );
+}
+
 /// An NDI picture is copied back from the GPU, and the graphics library says when the copy is
 /// done. It can lose that answer: setting a window's surface up (the operator's window being
 /// resized) takes the answers of the copies that finished meanwhile, and drops them if another

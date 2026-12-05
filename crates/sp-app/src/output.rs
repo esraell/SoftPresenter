@@ -989,6 +989,40 @@ struct PretendNeverBack {
     held: bool,
 }
 
+/// Testing aid: SOFTPRESENTER_NDI_SAMPLE=X,Y,W,H (or several, with `;` between) has the log say
+/// of every picture handed to the NDI sources and DeckLink outputs how bright each of those
+/// parts of it is (the mean of its red, green and blue, 0 to 255), in NDI's pixels: a test
+/// reads there what a screen was sent, picture by picture, through a fade.
+#[derive(Debug, PartialEq)]
+struct NdiSample(Vec<[usize; 4]>);
+
+impl NdiSample {
+    /// What the switch asks for; `None` unless every part is four whole numbers with a width
+    /// and a height.
+    fn parse(asked: &str) -> Option<NdiSample> {
+        let part = |part: &str| -> Option<[usize; 4]> {
+            let numbers: Vec<usize> = part.split(',').map(|n| n.trim().parse().ok()).collect::<Option<_>>()?;
+            <[usize; 4]>::try_from(numbers).ok().filter(|[_, _, w, h]| *w > 0 && *h > 0)
+        };
+        asked.split(';').map(part).collect::<Option<Vec<_>>>().filter(|parts| !parts.is_empty()).map(NdiSample)
+    }
+
+    /// How bright each part of a picture `width` wide is, in order (a part outside it: 0).
+    fn means(&self, rgba: &[u8], width: usize) -> Vec<f64> {
+        let part = |[x, y, w, h]: &[usize; 4]| {
+            let (mut sum, mut count) = (0u64, 0u64);
+            for row in rgba.chunks_exact(width.max(1) * 4).skip(*y).take(*h) {
+                for pixel in row.chunks_exact(4).skip(*x).take(*w) {
+                    sum += u64::from(pixel[0]) + u64::from(pixel[1]) + u64::from(pixel[2]);
+                    count += 3;
+                }
+            }
+            if count == 0 { 0.0 } else { sum as f64 / count as f64 }
+        };
+        self.0.iter().map(part).collect()
+    }
+}
+
 /// What becomes of the answer to one copy back from the GPU.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Answer {
@@ -1835,6 +1869,8 @@ struct Output {
     pretend_lost: Option<PretendLost>,
     /// Testing aid: SOFTPRESENTER_NDI_NEVER_BACK (see `PretendNeverBack`).
     pretend_never_back: Option<PretendNeverBack>,
+    /// Testing aid: SOFTPRESENTER_NDI_SAMPLE (see `NdiSample`).
+    ndi_sample: Option<NdiSample>,
     /// What the log was told of the copies back from the GPU no longer waited for: those whose
     /// picture was not there, and those whose picture was (see `ndi_unanswered`).
     ndi_unanswered_said: [crate::applog::Sparing; 2],
@@ -2021,6 +2057,8 @@ fn run(
         pretend_never_back: crate::testing_aids::var("SOFTPRESENTER_NDI_NEVER_BACK")
             .as_deref()
             .and_then(PretendNeverBack::parse),
+        // Testing aid: SOFTPRESENTER_NDI_SAMPLE (see `NdiSample`).
+        ndi_sample: crate::testing_aids::var("SOFTPRESENTER_NDI_SAMPLE").as_deref().and_then(NdiSample::parse),
         ndi_unanswered_said: [UNANSWERED_SAID_EVERY; 2].map(crate::applog::Sparing::new),
         ndi_status,
         decklink: Vec::new(),
@@ -3638,6 +3676,18 @@ impl Output {
                             }
                             Arc::new(pixels)
                         };
+                        // Testing aid: SOFTPRESENTER_NDI_SAMPLE (see `NdiSample`).
+                        if let Some(sample) = &self.ndi_sample {
+                            let means: Vec<String> =
+                                sample.means(&pixels, w as usize).iter().map(|mean| format!("{mean:.3}")).collect();
+                            for id in &readback.ids {
+                                let whose = if self.is_stage(*id) { "stage screen" } else { "audience screen" };
+                                crate::applog::event(
+                                    "output",
+                                    &format!("Testing aid: the NDI picture of the {whose} {id} is {}", means.join(" ")),
+                                );
+                            }
+                        }
                         let handing = Instant::now();
                         rows = handing - copying;
                         for (ndi, sent, moves) in sources {
@@ -6768,6 +6818,20 @@ mod tests {
         // A source that sends 59.94 a second is given the fade twice as often.
         let fast = sp_ndi::Rate::R59_94.frame();
         assert_eq!(next_ndi_due(Some(start + fast), start + fast + ms(3), fast), start + 2 * fast);
+    }
+
+    #[test]
+    fn the_sample_of_an_ndi_picture_says_how_bright_each_part_is() {
+        assert_eq!(NdiSample::parse("0,0,2,1; 2,1,2,1"), Some(NdiSample(vec![[0, 0, 2, 1], [2, 1, 2, 1]])));
+        for bad in ["", "1,2,3", "1,2,3,4,5", "0,0,0,5", "a,b,c,d", "0,0,2,1;"] {
+            assert_eq!(NdiSample::parse(bad), None, "{bad:?}");
+        }
+        // Four pixels across, two down: the top left two white, the bottom right two half grey.
+        let mut picture = vec![0u8; 4 * 2 * 4];
+        picture[..8].fill(255);
+        picture[24..].copy_from_slice(&[100, 100, 100, 255, 200, 200, 200, 255]);
+        let sample = NdiSample(vec![[0, 0, 2, 1], [2, 1, 2, 1], [0, 0, 4, 2], [9, 9, 1, 1]]);
+        assert_eq!(sample.means(&picture, 4), [255.0, 150.0, 101.25, 0.0]);
     }
 
     #[test]
