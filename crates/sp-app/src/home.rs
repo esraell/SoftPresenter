@@ -19516,15 +19516,15 @@ mod tests {
     }
 
     /// What the app does with a new song asked for (`App::add_new_song`, `App::add_song_to`):
-    /// it goes into the library, and into the playlist the request names, if any, where
-    /// `DeckDrops::place` puts it, before it is chosen. Returns its place among the songs.
+    /// it goes into the library, and into the playlist the request names, if any, as
+    /// `place_made_song` puts it, before it is chosen. Returns its place among the songs.
     fn new_song_made(show: &mut Show, state: &mut HomeState, asked: &NewSong) -> usize {
         let key = asked.title.to_lowercase();
         let index = show.add_presentation(Arc::new(parse_song_text(&asked.title, "[Verse 1]\nNew lines\n")));
         state.song_keys.push(key.clone());
         if let Some(spot) = &asked.playlist {
             let item = crate::service::Item::song(key, asked.title.clone());
-            let placed = crate::file_drop::DeckDrops::default().place(&mut state.services, spot, item);
+            let placed = crate::place_made_song(&mut crate::file_drop::DeckDrops::default(), state, spot, item);
             assert_eq!(placed, Some(spot.name.clone()), "it went into the playlist");
         }
         show.apply(Command::Select(index));
@@ -19534,8 +19534,10 @@ mod tests {
     #[test]
     fn a_new_song_made_with_the_playlist_listed_goes_in_after_the_open_item_and_opens_there() {
         use crate::service::Item;
-        // Alpha on screen and open; then Beta on screen with Alpha open, so the item on screen
-        // is below where the new song goes, and moves down.
+        use crate::versions::Showing;
+        // Alpha on screen and open; then Beta on screen in a version, with Alpha open, so the
+        // item on screen is below where the new song goes, and moves down.
+        let version = sp_model::Uuid::from_u128(7);
         for beta_on_screen in [false, true] {
             let (mut show, mut state) = find_drag_setting();
             let (ctx, mut commands) = (egui::Context::default(), Vec::new());
@@ -19543,9 +19545,13 @@ mod tests {
                 found_step(&ctx, &mut show, &mut state, vec![], time, &mut commands);
             }
             let beta = SlideRef { presentation: 1, slide: 0 };
+            let here = |state: &HomeState| Showing { song: 1, item: state.live_item };
             if beta_on_screen {
                 show.apply(Command::GoTo(beta));
                 found_step(&ctx, &mut show, &mut state, vec![], 0.2, &mut commands);
+                assert_eq!(state.live_item, Some(1), "Beta is on screen from its item");
+                state.version_switch.use_version(Some(version), false, Some(here(&state)));
+                state.version_switch.slide_on(here(&state), None);
                 // Alpha opened again, as a click on its row does.
                 state.services.chosen = Some(0);
                 found_step(&ctx, &mut show, &mut state, vec![], 0.3, &mut commands);
@@ -19566,6 +19572,17 @@ mod tests {
             assert!(state.services.list[1].items.is_empty(), "the other playlist is as it was");
             assert!(!goes_on_screen(&commands), "nothing is put on the screens: {commands:?}");
             assert_eq!(show.live(), on_screen, "the screens show what they did");
+            if beta_on_screen {
+                // Beta's place moved with it, and the version is still on for it.
+                assert_eq!(state.live_item, Some(2), "Beta, on screen, is known where it is now");
+                assert!(state.version_switch.lights(2, version), "the version is on for Beta");
+                // Next, in Beta, from its own place: still in the version.
+                show.apply(Command::Next);
+                found_step(&ctx, &mut show, &mut state, vec![], 1.6, &mut commands);
+                assert_eq!(show.live(), Some(SlideRef { presentation: 1, slide: 1 }));
+                assert!(!state.version_switch.slide_on(here(&state), None), "the version goes on");
+                assert_eq!(state.version_switch.version(), Some(version));
+            }
         }
     }
 

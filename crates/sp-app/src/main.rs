@@ -1240,6 +1240,26 @@ pub(crate) fn put_in_playlist(
     Some(services.list[at].name.clone())
 }
 
+/// Puts a song just made (`item`) into the playlist `spot` names, where `deck_drops` places it
+/// ([`file_drop::DeckDrops::place`]). Put into the playlist in front, everything that names one
+/// of its items by its place moves down past it ([`home::HomeState::item_put_in`]), so the item
+/// on screen, and the one a theme version is on for, are still known as themselves when it is
+/// below: Next then keeps the version. Returns the playlist's name if it went in.
+pub(crate) fn place_made_song(
+    deck_drops: &mut file_drop::DeckDrops,
+    state: &mut home::HomeState,
+    spot: &PlaylistSpot,
+    item: service::Item,
+) -> Option<String> {
+    let front = state.services.front_at();
+    state.item_picks.check(&state.services);
+    let placed = deck_drops.place(&mut state.services, spot, item.clone())?;
+    if let Some(at) = state.services.place_of(front, &item) {
+        state.item_put_in(at);
+    }
+    Some(placed)
+}
+
 /// What was read for an import from `path`, with the library named after its folder (or
 /// songbook): a song, or a song bundle's songs (whose pictures and videos are brought in with
 /// them).
@@ -10292,7 +10312,8 @@ impl App {
         let title = song.title.clone();
         let (index, key) = self.store_song(song);
         let placed = if let (Some(spot), Some(running)) = (playlist, self.running.as_mut()) {
-            self.deck_drops.place(&mut running.home_state.services, spot, service::Item::song(key.clone(), title))
+            let item = service::Item::song(key.clone(), title);
+            place_made_song(&mut self.deck_drops, &mut running.home_state, spot, item)
         } else {
             None
         };
