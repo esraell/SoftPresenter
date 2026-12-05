@@ -3225,10 +3225,9 @@ fn a_stage_screen_on_ndi_is_sent_the_fade(name: &'static str, audience_on_ndi: b
     // first slide, then, before that is done, on to the second again, which is never sent whole
     // and then less. (The pictures of the fade being cut short are still coming as the second
     // step is asked for, so the order of every picture is not judged here.)
-    let ended = fades();
     copy.ok(&["previous"]);
     std::thread::sleep(Duration::from_millis(700));
-    let from = run.log().len();
+    let (ended, from) = (fades(), run.log().len());
     copy.ok(&["next"]);
     wait_for_fade(ended + 1);
     let fade = stage_fade(&since(from), first, second);

@@ -1012,7 +1012,7 @@ impl NdiSample {
         let part = |[x, y, w, h]: &[usize; 4]| {
             let (mut sum, mut count) = (0u64, 0u64);
             for row in rgba.chunks_exact(width.max(1) * 4).skip(*y).take(*h) {
-                for pixel in row.chunks_exact(4).skip(*x).take(*w) {
+                for pixel in row.as_chunks::<4>().0.iter().skip(*x).take(*w) {
                     sum += u64::from(pixel[0]) + u64::from(pixel[1]) + u64::from(pixel[2]);
                     count += 3;
                 }
