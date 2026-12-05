@@ -14,6 +14,7 @@
   "editor.role.translation": "Traducción",
   "editor.role.reference": "Referencia",
   "editor.role.translation_reference": "Referencia de la traducción",
+  "editor.role.own_box": "{name} (cuadro propio)",
   "editor.shape.numbered": "{shape} {n}",
   "editor.new_text.name": "Texto {number}",
   "editor.sample_text": "Texto",

@@ -2042,6 +2042,15 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   front of them all, since the words on a slide are the slide's own, so the list's ink line
   shows the nearer of the two, and Bring Forward and Send Backward take it past all the boxes
   at once. A new one starts behind the words.
+  A text box pasted or duplicated into a template keeps the name of the box it copies. Named
+  after one of the app's boxes (Main, Translation or Reference, in any of the app's languages and
+  any capitals), it is that box, holding its words, if the template has none yet; otherwise it is
+  a box of the template's own, and the editor says so wherever it names it by its role ("Main
+  (own box)"). A template saved with such a box named Main and no Main box (a copy of the Main
+  box, the original then deleted) has that box made its Main box when the theme is read, so a
+  version drawn with it no longer leaves a song's main words off the screen. A template Bible
+  slides are drawn with is left as it is, since the Bible page keeps the boxes its translations
+  go in by their names.
 - Templates can be added, duplicated, renamed and deleted. Changes save as you make them.
 - A theme can have a background colour and a picture behind its slides, set when no box is
   selected in the theme editor. The picture shows while no media is on. Blank skips both.

@@ -820,7 +820,7 @@ impl From<ThemeOnDisk> for Theme {
                 },
             ];
         }
-        Theme {
+        let mut theme = Theme {
             id: file.id,
             name: file.name,
             templates,
@@ -830,7 +830,33 @@ impl From<ThemeOnDisk> for Theme {
             // A version left with no templates is not one the theme has.
             versions: file.versions.into_iter().filter(|version| !version.templates.is_empty()).collect(),
             end_look: file.end_look,
-        }
+        };
+        theme.all_templates_mut().for_each(mend_main_box);
+        theme
+    }
+}
+
+/// The role the Theme Editor once gave a box named "Main" (made from its name), unlike the
+/// role of the main words' own box, [`Role::primary`].
+const MADE_FROM_MAIN: &str = "main";
+
+/// A template the Theme Editor left with a box named "Main" in place of its Main box gets that
+/// box back as its Main box. Such a box (pasted while the Main box was there, which was then
+/// deleted) was given a role of its own made from its name, `main`, which the app puts no words
+/// in: a version drawn with the template left a song's main words off the screen, though the
+/// previews showed them. Only a template with no Main box and one box of that role is changed,
+/// and only that box's role; any other role of a template's own stays as it is. A template
+/// Bible slides are drawn with is never changed: the Bible page keeps, by role, the box each
+/// translation's words go in, so one kept for `main` would find no box and its verse would go.
+/// A box named "Translation" or "Reference" always took the app's own role (made from its name,
+/// it is the same), so nothing of theirs needs mending.
+fn mend_main_box(template: &mut ThemeTemplate) {
+    if template.bible || template.style_for(&Role::primary()).is_some() {
+        return;
+    }
+    let mut named_main = template.boxes.iter_mut().filter(|style| style.role.0 == MADE_FROM_MAIN);
+    if let (Some(style), None) = (named_main.next(), named_main.next()) {
+        style.role = Role::primary();
     }
 }
 
@@ -1978,6 +2004,68 @@ mod tests {
         let roles: Vec<Option<&Role>> = shown.objects.iter().map(|object| object.role.as_ref()).collect();
         assert_eq!(roles, [Some(&Role::primary()), None], "the translation goes; the slide's own picture stays");
         assert_eq!(shown.id, song.id);
+    }
+
+    /// A theme saved with a box named "Main" in place of a version's Main box, as a church's
+    /// "Concert Translation" was: its "Two languages" had the boxes `translation` and `main`, its
+    /// "One language" `reference` and `main` (a role of the box's own, made from its name).
+    #[test]
+    fn a_box_named_main_left_in_place_of_the_main_box_is_read_back_as_the_main_box() {
+        let (mut theme, offering) = with_offering();
+        let made_from_main = Role("main".to_owned());
+        let named_main = |style: &BoxStyle| BoxStyle { role: made_from_main.clone(), ..style.clone() };
+        let usual = Theme::builtin();
+        let (two, one) = (&usual.templates[0], &usual.templates[1]);
+        let main_of = |template: &ThemeTemplate| template.style_for(&Role::primary()).unwrap().clone();
+        theme.versions[0].templates[0].boxes =
+            vec![two.style_for(&Role::translation()).unwrap().clone(), named_main(&main_of(two))];
+        theme.versions[0].templates[1].boxes =
+            vec![one.style_for(&Role::reference()).unwrap().clone(), named_main(&main_of(one))];
+        // A template with its Main box and a box named "Main" besides keeps both as they are.
+        theme.templates[1].boxes.push(named_main(&main_of(one)));
+        // A Bible template whose boxes all have roles of its own, one of them `main`, and none the
+        // main words', and a copy of it in the version: the Bible page names the boxes its
+        // translations go in by role, so a verse kept for `main` must still find it.
+        let bible_at = theme.bible_template_index();
+        let bible_roles = ["main", "ru-ref", "en-verse", "en-ref"];
+        for (style, own) in theme.templates[bible_at].boxes.iter_mut().zip(bible_roles) {
+            style.role = Role(own.to_owned());
+        }
+        assert!(theme.templates[bible_at].style_for(&Role::primary()).is_none());
+        let bible_copy = theme.add_copy_to_version(offering, bible_at).unwrap();
+        let mut verse = slide_with(&[made_from_main.clone(), Role("ru-ref".to_owned())]);
+        verse.template = Some(BIBLE_TEMPLATE);
+        let song = slide_with(&[Role::primary(), Role::translation()]);
+        let alone = slide_with(&[Role::primary()]);
+        // As it was: in the version, the main words were left off the screen.
+        assert_eq!(roles_of(&theme.slide_in_version(&song, offering).unwrap()), ["translation"]);
+        assert!(theme.slide_in_version(&alone, offering).unwrap().objects.is_empty());
+
+        let read = Theme::from_json(&theme.to_json()).unwrap();
+        let roles =
+            |template: &ThemeTemplate| template.boxes.iter().map(|style| style.role.0.clone()).collect::<Vec<_>>();
+        assert_eq!(roles(&read.versions[0].templates[0]), ["translation", "primary"]);
+        assert_eq!(roles(&read.versions[0].templates[1]), ["reference", "primary"]);
+        // Only the role changed: the box keeps its look, place and name.
+        assert_eq!(read.versions[0].templates[0].boxes[1], BoxStyle { role: Role::primary(), ..main_of(two) });
+        // Nothing else of the theme changed: not a template with a Main box, not a Bible
+        // template's roles of its own, `main` too, nor the version's copy of it.
+        assert_eq!(read.templates, theme.templates);
+        assert_eq!(roles(&read.templates[1]), ["primary", "reference", "main"]);
+        assert_eq!(roles(&read.templates[bible_at]), bible_roles);
+        assert_eq!(read.versions[0].templates[bible_copy], theme.versions[0].templates[bible_copy]);
+        assert_eq!(roles_of(&read.slide_in_version(&verse, offering).unwrap()), ["main", "ru-ref"]);
+        // In the version, a song's slide keeps its main words and their translation, and one in
+        // a language its words.
+        assert_eq!(roles_of(&read.slide_in_version(&song, offering).unwrap()), ["primary", "translation"]);
+        assert_eq!(roles_of(&read.slide_in_version(&alone, offering).unwrap()), ["primary"]);
+        // Saved again, it reads the same.
+        assert_eq!(Theme::from_json(&read.to_json()).unwrap(), read);
+        // A box named "Translation" or "Reference" was given the app's own role all along; only
+        // "Main" made one of its own.
+        assert_eq!(role_from_name("Translation"), Role::translation());
+        assert_eq!(role_from_name("Reference"), Role::reference());
+        assert_eq!(role_from_name("Main"), made_from_main);
     }
 
     #[test]

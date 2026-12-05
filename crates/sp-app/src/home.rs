@@ -4825,17 +4825,10 @@ fn edit_view(
         match state.theme_edit.as_mut() {
             // A theme's layout: the theme is remade from it, and the app takes the theme.
             Some(edit) => {
-                // A box added in the editor is given a role of its own once, so renaming it
-                // later does not turn it into a different box.
-                let mut taken: Vec<sp_model::Role> =
-                    draft.slide.objects.iter().filter_map(|o| o.role.clone()).collect();
                 if let Some(template) = edit.open_template_mut() {
-                    let is_text = |o: &sp_model::Object| matches!(o.kind, sp_model::ObjectKind::Text { .. });
-                    for object in draft.slide.objects.iter_mut().filter(|o| o.role.is_none() && is_text(o)) {
-                        let role = template.unused_role(&object.name, &taken);
-                        taken.push(role.clone());
-                        object.role = Some(role);
-                    }
+                    // A box added in the editor is given a role once, so renaming it later does
+                    // not turn it into a different box.
+                    crate::editor::give_roles(template, &mut draft.slide);
                     // A layout's shapes, pictures and videos are drawn behind the words on its
                     // slides or in front of them, so the editor keeps each behind all its text
                     // boxes or in front of them all; a new one starts behind them. Undo and Redo

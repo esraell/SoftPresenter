@@ -14,6 +14,7 @@
   "editor.role.translation": "Перевод",
   "editor.role.reference": "Ссылка",
   "editor.role.translation_reference": "Ссылка перевода",
+  "editor.role.own_box": "{name} (свой блок)",
   "editor.shape.numbered": "{shape} {n}",
   "editor.new_text.name": "Текст {number}",
   "editor.sample_text": "Текст",

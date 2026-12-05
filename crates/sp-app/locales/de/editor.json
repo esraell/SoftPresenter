@@ -14,6 +14,7 @@
   "editor.role.translation": "Übersetzung",
   "editor.role.reference": "Stellenangabe",
   "editor.role.translation_reference": "Stellenangabe der Übersetzung",
+  "editor.role.own_box": "{name} (eigenes Feld)",
   "editor.shape.numbered": "{shape} {n}",
   "editor.new_text.name": "Text {number}",
   "editor.sample_text": "Text",

@@ -14,6 +14,7 @@
   "editor.role.translation": "Переклад",
   "editor.role.reference": "Посилання",
   "editor.role.translation_reference": "Посилання перекладу",
+  "editor.role.own_box": "{name} (власна рамка)",
   "editor.shape.numbered": "{shape} {n}",
   "editor.new_text.name": "Текст {number}",
   "editor.sample_text": "Текст",

@@ -5,7 +5,7 @@ use sp_engine::{Show, SlideRef};
 use sp_model::{Object, ObjectKind, SLIDE_HEIGHT, SLIDE_WIDTH, Slide, SlideRect, TextStyle, Theme, Uuid};
 use sp_render::object_frame;
 
-use crate::i18n::{t, tg, tgf, tk};
+use crate::i18n::{t, tf, tg, tgf, tk};
 
 /// An object cannot be made smaller than this on either side, in slide units.
 pub const MIN_SIDE: f32 = 20.0;
@@ -355,24 +355,59 @@ pub fn word_roles() -> [sp_model::Role; 4] {
     [Role::primary(), Role::translation(), Role::reference(), Role::translation_reference()]
 }
 
+/// What the window calls each of the boxes in [`word_roles`], in their order.
+const WORD_ROLE_NAMES: [(&str, &str); 4] = [
+    tk("editor.role.main", "Main"),
+    tk("editor.role.translation", "Translation"),
+    tk("editor.role.reference", "Reference"),
+    tk("editor.role.translation_reference", "Translation reference"),
+];
+
 /// What a box's role is called in the window: the built-in roles (the main language, the
 /// translation, a Bible verse's reference and its translation's) in the language set, any other
 /// by its own name. sp-model keeps the role itself, and its English label for files and the
-/// command line ([`sp_model::Role::label`]).
+/// command line ([`sp_model::Role::label`]). A role of a template's own whose name is what the
+/// window calls one of the built-in ones (a copy of the Main box pasted while the template had
+/// it) says it is a box of its own, so it never looks like the one the app fills.
 pub fn role_label(role: &sp_model::Role) -> String {
-    use sp_model::Role;
-    let words = if *role == Role::primary() {
-        t("editor.role.main", "Main")
-    } else if *role == Role::translation() {
-        t("editor.role.translation", "Translation")
-    } else if *role == Role::reference() {
-        t("editor.role.reference", "Reference")
-    } else if *role == Role::translation_reference() {
-        t("editor.role.translation_reference", "Translation reference")
-    } else {
-        return role.label();
-    };
-    words.to_owned()
+    if let Some(at) = word_roles().iter().position(|have| have == role) {
+        let (key, english) = WORD_ROLE_NAMES[at];
+        return t(key, english).to_owned();
+    }
+    let label = role.label();
+    if word_role_named(&label).is_some() {
+        return tf("editor.role.own_box", "{name} (own box)", &[("name", &label)]);
+    }
+    label
+}
+
+/// The built-in role a box's name stands for: one the window calls one of [`word_roles`] in
+/// any of the app's languages ("Main", "Principal", "Основной"…), whatever its capitals and the
+/// spaces around it.
+pub fn word_role_named(name: &str) -> Option<sp_model::Role> {
+    let name = name.trim().to_lowercase();
+    word_roles()
+        .into_iter()
+        .zip(WORD_ROLE_NAMES)
+        .find(|(_, words)| crate::i18n::every_wording(*words).any(|said| said.to_lowercase() == name))
+        .map(|(role, _)| role)
+}
+
+/// Gives each text box of a template's slide that has no role yet (one just added or pasted in
+/// the Theme Editor) a role, once, so renaming it later does not turn it into a
+/// different box: the built-in role its name stands for ([`word_role_named`]: a box named
+/// "Main" holds the main words) when neither the template nor another box has it yet, or else
+/// a role of its own made from its name ([`sp_model::ThemeTemplate::unused_role`]).
+pub fn give_roles(template: &sp_model::ThemeTemplate, slide: &mut Slide) {
+    let mut taken: Vec<sp_model::Role> = slide.objects.iter().filter_map(|o| o.role.clone()).collect();
+    let is_text = |o: &Object| matches!(o.kind, ObjectKind::Text { .. });
+    for object in slide.objects.iter_mut().filter(|o| o.role.is_none() && is_text(o)) {
+        let role = word_role_named(&object.name)
+            .filter(|role| template.style_for(role).is_none() && !taken.contains(role))
+            .unwrap_or_else(|| template.unused_role(&object.name, &taken));
+        taken.push(role.clone());
+        object.role = Some(role);
+    }
 }
 
 /// What an object is called where its name is shown as it is (the Theme Editor's and stage
@@ -1547,6 +1582,85 @@ mod tests {
             assert_eq!(super::typed_object_name(&object, "Principal"), "Main");
             assert_eq!(super::typed_object_name(&object, "Coro"), "Coro");
         });
+    }
+
+    /// A text box with no role yet, named `name`: one just added or pasted in the Theme Editor.
+    fn without_a_role(name: &str) -> sp_model::Object {
+        let mut object = sp_model::Object::text(sp_model::Role::primary(), "Text");
+        object.role = None;
+        object.name = name.to_owned();
+        object
+    }
+
+    #[test]
+    fn a_box_named_after_a_built_in_box_holds_its_words_when_the_template_has_none() {
+        use sp_model::{Role, ThemeTemplate};
+        let with_main = sp_model::Theme::builtin().templates[0].clone();
+        let without = |role: Role| {
+            let mut template = with_main.clone();
+            template.boxes.retain(|style| style.role != role);
+            template
+        };
+        let without_main = without(Role::primary());
+        // The roles the boxes named so are given, added to the template's slide in the editor.
+        let given = |template: &ThemeTemplate, names: &[&str]| {
+            let mut slide = template.as_slide("Text");
+            let before = slide.objects.len();
+            slide.objects.extend(names.iter().copied().map(without_a_role));
+            super::give_roles(template, &mut slide);
+            slide.objects[before..].iter().map(|object| object.role.clone().unwrap().0).collect::<Vec<_>>()
+        };
+        // Named "Main", in any capitals or any of the app's languages, it is the Main box.
+        for name in ["Main", "MAIN", " main ", "Principal", "Основной", "Основне", "Haupttext"] {
+            assert_eq!(given(&without_main, &[name]), ["primary"], "{name}");
+        }
+        assert_eq!(given(&without(Role::translation()), &["Traducción"]), ["translation"]);
+        // Only one box holds them: a second named so has a role of its own.
+        assert_eq!(given(&without_main, &["Main", "Main"]), ["primary", "main"]);
+        // Where the template has its Main box (a copy of it pasted, say), one of its own, as
+        // before; and any other name gives a role of its own, as before.
+        assert_eq!(given(&with_main, &["Main"]), ["main"]);
+        assert_eq!(given(&with_main, &["Translation"]), ["translation-2"]);
+        assert_eq!(given(&without_main, &["Lyrics"]), ["lyrics"]);
+        // A box that has a role keeps it.
+        let mut slide = with_main.as_slide("Text");
+        let had: Vec<Option<Role>> = slide.objects.iter().map(|object| object.role.clone()).collect();
+        super::give_roles(&without_main, &mut slide);
+        assert_eq!(slide.objects.iter().map(|object| object.role.clone()).collect::<Vec<_>>(), had);
+    }
+
+    #[test]
+    fn a_role_of_a_templates_own_never_looks_like_a_built_in_box() {
+        use crate::i18n::{Language, with_language};
+        use sp_model::Role;
+        let own = |name: &str| Role(name.to_owned());
+        with_language(Language::English, || {
+            assert_eq!(super::role_label(&Role::primary()), "Main");
+            assert_eq!(super::role_label(&own("main")), "Main (own box)");
+            // Named as one of them in another of the app's languages, too.
+            assert_eq!(super::role_label(&own("traducción")), "Traducción (own box)");
+            // Any other role of its own is called by its name, as before.
+            assert_eq!(super::role_label(&own("main-2")), "Main 2");
+            assert_eq!(super::role_label(&own("verse-text")), "Verse text");
+        });
+        with_language(Language::Spanish, || {
+            assert_eq!(super::role_label(&own("principal")), "Principal (cuadro propio)");
+        });
+        for language in Language::ALL {
+            let (main, own_main) =
+                with_language(language, || (super::role_label(&Role::primary()), super::role_label(&own("main"))));
+            assert_ne!(main, own_main, "{language:?}");
+        }
+        // In the Objects list, a template's box named "Main" of its own is not called as the
+        // Main box is.
+        let mut template = sp_model::Theme::builtin().templates[1].clone();
+        let mut own_main = template.style_for(&Role::primary()).unwrap().clone();
+        own_main.role = own("main");
+        template.boxes.push(own_main);
+        let names: Vec<String> = with_language(Language::English, || {
+            template.as_slide("Text").objects.iter().map(super::object_name).collect()
+        });
+        assert_eq!(names, ["Main", "Reference", "Main (own box)"]);
     }
 
     #[test]
