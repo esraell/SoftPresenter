@@ -3826,6 +3826,18 @@ pub fn add_items(state: &mut HomeState, playlist: usize, items: Vec<crate::servi
     let songs = items.iter().all(|item| matches!(item, Item::Song { .. }));
     let titles: Vec<String> = items.iter().map(|item| item.title().to_owned()).collect();
     let went = state.services.put_in(playlist, after, items);
+    // Into the playlist in front after an item, those that went in went one after another just
+    // after it: everything that names one of its items by its place moves down past each
+    // ([`HomeState::item_put_in`]), so the item on screen below, and the one a theme version is
+    // on for, are still known as themselves, and Next keeps the version. The last one put in is
+    // open now, so the items picked out are let go first, as whenever the playlist changes
+    // under them ([`crate::home::ItemPicks::check`]); none went in, they stay.
+    if let (true, Some(after)) = (front, after) {
+        state.item_picks.check(&state.services);
+        let first = (after + 1).min(count);
+        let put = went.iter().filter(|went| **went).count();
+        (first..first + put).for_each(|at| state.item_put_in(at));
+    }
     // Into an empty playlist in front, the last one put in is the open one too.
     if front && after.is_none() && went.contains(&true) {
         state.services.chosen = state.services.front().items.len().checked_sub(1);

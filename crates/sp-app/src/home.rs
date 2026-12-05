@@ -19874,6 +19874,64 @@ mod tests {
     }
 
     #[test]
+    fn songs_added_to_the_playlist_above_the_item_on_screen_keep_its_version() {
+        use crate::service::Item;
+        use crate::versions::Showing;
+        // Beta on screen in a version, with Alpha clicked (picked and open) above it, as during
+        // a concert. Add to Playlist puts Gamma in after Alpha, then Delta and Epsilon after
+        // Gamma (Alpha, there already, between them): Beta moves down each time.
+        let version = sp_model::Uuid::from_u128(7);
+        let (mut show, mut state) = find_drag_setting();
+        for title in ["Delta", "Epsilon"] {
+            show.add_presentation(Arc::new(parse_song_text(title, "[Verse 1]\nNew lines\n")));
+            state.song_keys.push(title.to_lowercase());
+        }
+        let (alpha, gamma, delta, epsilon) = (0, 2, 5, 6);
+        let (ctx, mut commands) = (egui::Context::default(), Vec::new());
+        for time in [0.0, 0.1] {
+            found_step(&ctx, &mut show, &mut state, vec![], time, &mut commands);
+        }
+        let beta = SlideRef { presentation: 1, slide: 0 };
+        let here = |state: &HomeState| Showing { song: 1, item: state.live_item };
+        show.apply(Command::GoTo(beta));
+        found_step(&ctx, &mut show, &mut state, vec![], 0.2, &mut commands);
+        assert_eq!(state.live_item, Some(1), "Beta is on screen from its item");
+        state.version_switch.use_version(Some(version), false, Some(here(&state)));
+        state.version_switch.slide_on(here(&state), None);
+        // Alpha clicked: picked alone and opened, as a click on its row does.
+        state.services.chosen = Some(0);
+        state.item_picks.places = vec![0];
+        state.item_picks.anchor = Some(0);
+        state.item_picks.made_in(&state.services);
+        found_step(&ctx, &mut show, &mut state, vec![], 0.3, &mut commands);
+        let mut time = 1.0;
+        for (songs, titles, beta_at) in [
+            (vec![gamma], vec!["Alpha", "Gamma", "Beta"], 2),
+            (vec![delta, alpha, epsilon], vec!["Alpha", "Gamma", "Delta", "Epsilon", "Beta"], 4),
+        ] {
+            crate::studio::SongAsks { add: songs, ..Default::default() }.carry_out(&show, &mut state);
+            found_step(&ctx, &mut show, &mut state, vec![], time, &mut commands);
+            let now: Vec<&str> = state.services.front().items.iter().map(Item::title).collect();
+            assert_eq!(now, titles, "after the open item, nothing else moved");
+            assert_eq!(state.services.chosen, Some(beta_at - 1), "the last one put in is open");
+            assert_eq!(show.live(), Some(beta), "the screens show what they did");
+            // Beta's place moved with it, and the version is still on for it.
+            assert_eq!(state.live_item, Some(beta_at), "Beta, on screen, is known where it is now");
+            assert!(state.version_switch.lights(beta_at, version), "the version is on for Beta");
+            // As before, Alpha's pick is let go as the playlist changed: Delete takes the open one.
+            assert_eq!(crate::studio::items_to_take_out(&mut state), [beta_at - 1]);
+            time += 0.5;
+        }
+        assert!(!goes_on_screen(&commands), "nothing is put on the screens: {commands:?}");
+        // Next, in Beta, from its own place: still in the version.
+        show.apply(Command::Next);
+        found_step(&ctx, &mut show, &mut state, vec![], time, &mut commands);
+        assert_eq!(show.live(), Some(SlideRef { presentation: 1, slide: 1 }));
+        assert!(!state.version_switch.slide_on(here(&state), None), "the version goes on");
+        assert_eq!(state.version_switch.version(), Some(version));
+    }
+
+    #[test]
     fn a_new_song_made_with_no_item_open_goes_at_the_end_of_the_playlist_listed() {
         use crate::service::Item;
         let (mut show, mut state) = find_drag_setting();
