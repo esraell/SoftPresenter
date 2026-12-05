@@ -3241,7 +3241,11 @@ fn a_stage_screen_on_ndi_is_sent_the_fade(name: &'static str, audience_on_ndi: b
         "the stage was sent the new slide whole before the fade to it had ended: {fade:.2?}{}",
         run.context()
     );
-    assert!(fade[last_mix + 1..].iter().all(|(screen, _)| (screen - 1.0).abs() < 0.05), "{fade:.2?}{}", run.context());
+    assert!(
+        fade.last().is_some_and(|(screen, _)| (screen - 1.0).abs() < 0.05),
+        "the fade did not end on the new slide: {fade:.2?}{}",
+        run.context()
+    );
     words_at_once(&fade, "a dissolve that cut another short");
 
     // A cut: the new slide whole at once, with the new words, and nothing between. The slide

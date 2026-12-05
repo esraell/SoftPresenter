@@ -1430,6 +1430,15 @@ struct NdiFade {
     built: u64,
 }
 
+/// A drawing of the screens whose windows are still to be drawn (`Output::windows_behind`):
+/// whether it shows a new picture, and how far a fade it cuts short had got. With them, what a
+/// window will show first in this drawing is known before it is drawn (`Output::window_fades`).
+#[derive(Clone, Copy)]
+struct Behind {
+    new_picture: bool,
+    amount: Option<f32>,
+}
+
 /// What a fade drew, for the log line it ends with: when it began, its steps in the windows,
 /// whether any window's were from textures, and how many drawings went to NDI and DeckLink.
 #[derive(Clone, Copy)]
@@ -1958,10 +1967,11 @@ struct Output {
     preview_fade: Option<Fade>,
     /// The audience screen the live preview is drawn as, when the operator looks at one.
     preview_screen: Option<Uuid>,
-    /// True in a drawing of every screen until the windows other than the stage's are drawn:
-    /// meanwhile a stage screen's picture of one of them is made from the frame, not taken from
-    /// the window, which still holds the last drawing's.
-    windows_behind: bool,
+    /// Set in a drawing of the screens until the windows other than the stage's are drawn:
+    /// meanwhile a stage screen's picture of one of them is not taken from the window as it
+    /// is, which still holds the last drawing's, but is what the window will show first in
+    /// this drawing (see `screen_pictures`).
+    windows_behind: Option<Behind>,
     /// What draws the windows' X, one for each format of window (see `add_surface`), and when
     /// an X that couldn't be shown is tried again.
     close_marks: Vec<Arc<sp_render::CloseMark>>,
@@ -2109,7 +2119,7 @@ fn run(
         preview_shown: None,
         preview_fade: None,
         preview_screen: None,
-        windows_behind: false,
+        windows_behind: None,
         close_marks: Vec::new(),
         close_again_at: None,
         blitters: Vec::new(),
@@ -3378,7 +3388,7 @@ impl Output {
             // to be started) is drawn by its first step, in this same pass: what the sources
             // have until then is the picture it fades from.
             let fading = self.ndi_fades.iter().position(|fade| fade.of == group.of);
-            if fading.is_some() && self.windows_behind {
+            if fading.is_some() && self.windows_behind.is_some() {
                 continue;
             }
             // A see-through screen's picture is painted on clear, and goes with its alpha; its
@@ -3898,6 +3908,21 @@ impl Output {
         true
     }
 
+    /// Whether a drawing of the screens starts a fade in a window, from what the window shows
+    /// (or, cutting a fade short, from what `fade_start` gives): a new picture does, with a look
+    /// that takes time, over a picture shown before. Stage screens change at once: the people
+    /// on stage need the words now. So does a key with no fill to follow, which is black; a key
+    /// in a window is shown with its fill's, and keeps nothing of its own.
+    fn window_fades(&self, index: usize, new_picture: bool) -> bool {
+        let Some(target) = self.targets.get(index) else { return false };
+        let at_once = self.is_stage(target.id) || self.key_of(target.id).is_some();
+        new_picture
+            && self.look.duration() > 0.0
+            && !at_once
+            && self.window_fill(target.id).is_none()
+            && (target.fade.is_some() || target.shown.is_some())
+    }
+
     fn draw_now(&mut self, new_picture: bool, which: Which) {
         // A drawing of the screens a video changes says nothing of the others.
         if which == Which::All {
@@ -3907,7 +3932,6 @@ impl Output {
         }
         // Cheap copies: the picture and the slide are shared, not duplicated.
         let frame = self.frame.clone();
-        self.windows_behind = true;
         // A whole drawing is made for anything that could change a slide: the slides kept over
         // a video are made again from what is shown now. It is the drawing a window uncovered
         // during a fade was owed, too.
@@ -3917,8 +3941,12 @@ impl Output {
         }
         // How far a fade already under way has got, before the clock is started again.
         let amount = self.fading.map(|(started, look)| fade_amount(started, look.duration()));
+        self.windows_behind = Some(Behind { new_picture, amount });
         // The NDI and DeckLink pictures fade as the windows do: a new picture's fades are set
-        // up here, and its steps draw them (`fade_step`); what changes at once is drawn now.
+        // up here, and its steps draw them (`fade_step`); what changes at once is drawn now. A
+        // stage screen's is: its own words are the new ones, and its picture of a screen whose
+        // window is about to fade is the one that fade starts from (`screen_pictures`), which
+        // the fade's steps then take through the mix, as they do a stage screen's window.
         let ndi_fading = which == Which::All && self.begin_ndi_fades(&frame, new_picture, amount);
         self.send_ndi_of(&frame, NdiChange::Any, which, &[]);
         self.capture(&frame);
@@ -3935,7 +3963,7 @@ impl Output {
             };
             if !clock_started && self.is_stage(id) {
                 self.set_fading((fading || ndi_fading).then(|| (Instant::now(), self.look)));
-                self.windows_behind = false;
+                self.windows_behind = None;
                 clock_started = true;
             }
             // A key in a window is shown when its fill's window is, from that picture, fade
@@ -3950,9 +3978,7 @@ impl Output {
             }
             let steady = if which == Which::All { None } else { self.steady_scene(id, &frame, w, h) };
             let scene = steady.unwrap_or_else(|| self.scene_for(id, &frame, w, h));
-            // Stage screens change at once: the people on stage need the words now. So does a
-            // key with no fill to follow, which is black.
-            let at_once = self.is_stage(id) || self.key_of(id).is_some();
+            let fades = self.window_fades(index, new_picture);
             // What the next fade starts from: the last whole picture, or for a fade cut short,
             // one of its two whole pictures.
             let target = &mut self.targets[index];
@@ -3965,7 +3991,7 @@ impl Output {
                 None => target.shown.take(),
             };
             match before {
-                Some(from) if new_picture && self.look.duration() > 0.0 && !at_once => {
+                Some(from) if fades => {
                     let see_through = self.see_through(id).is_some();
                     let sides = Sides { from: &from, painted: painted.as_ref(), to: &scene };
                     let cache = self.cache_sides(For::Window(id), see_through, sides, w, h);
@@ -3983,7 +4009,7 @@ impl Output {
         if !clock_started {
             self.set_fading((fading || ndi_fading).then(|| (Instant::now(), self.look)));
         }
-        self.windows_behind = false;
+        self.windows_behind = None;
         // The preview follows, fading if the screens do.
         if which == Which::All || self.shows_video(self.preview_screen.unwrap_or(Uuid::nil())) {
             self.draw_live_preview(&frame, new_picture);
@@ -4172,7 +4198,7 @@ impl Output {
         let first = self.targets.iter().find(|target| !stage || self.is_stage(target.id));
         let id = first.map_or(Uuid::nil(), |target| target.id);
         let behind = self.windows_behind;
-        self.windows_behind = behind && !stage;
+        self.windows_behind = behind.filter(|_| !stage);
         let scene = self.scene_for(id, frame, w, h);
         self.windows_behind = behind;
         let capturing = Instant::now();
@@ -4372,8 +4398,12 @@ impl Output {
 
     /// For a stage screen, what each screen its layout's screen pictures show is showing now:
     /// that screen's window's own picture (in a fade, the mix it shows), or, for a screen with
-    /// no window (on NDI only, or off) or whose window this drawing has still to draw, its
-    /// picture made from the frame. Never a stage screen's: no screen shows itself.
+    /// no window (on NDI only, or off), its picture made from the frame. A window this drawing
+    /// has still to draw (`windows_behind`; only a stage screen sent over NDI or DeckLink is
+    /// drawn before the windows) gives what it will show first: the picture its fade starts
+    /// from, when this drawing starts one there, so that the fade's steps take the stage's
+    /// picture on from it and never back to it; with no fade, the picture made from the frame.
+    /// Never a stage screen's: no screen shows itself.
     fn screen_pictures(&mut self, id: Uuid, frame: &Frame) -> Vec<sp_render::ScreenPicture> {
         let Some(template) = self.stage.iter().find(|(have, _)| *have == id).and_then(|(_, l)| l.templates.first())
         else {
@@ -4387,16 +4417,24 @@ impl Output {
             if self.is_stage(screen) {
                 continue;
             }
-            let window = self.targets.iter().find(|target| target.id == screen).filter(|_| !self.windows_behind);
-            let shown = window.and_then(|target| {
+            let behind = self.windows_behind;
+            let window = self.targets.iter().position(|target| target.id == screen);
+            let window =
+                window.filter(|index| behind.is_none_or(|behind| self.window_fades(*index, behind.new_picture)));
+            let shown = window.and_then(|index| {
+                let target = &self.targets[index];
                 let (w, h) = (target.config.width, target.config.height);
-                let scene = match (&target.fade, self.fading) {
-                    (Some(fade), Some((started, look))) => {
+                let scene = match (&target.fade, behind, self.fading) {
+                    // Still to be drawn, and about to fade: from where the window's fade will.
+                    (Some(fade), Some(behind), _) => {
+                        fade_start(&fade.from, &fade.to, behind.amount.unwrap_or(1.0), behind.new_picture).clone()
+                    }
+                    (Some(fade), None, Some((started, look))) => {
                         let amount = fade_amount(started, look.duration());
                         fade.mixed(look, amount, w, h)
                     }
-                    (Some(fade), None) => fade.from.clone(),
-                    (None, _) => target.shown.clone()?,
+                    (Some(fade), None, None) => fade.from.clone(),
+                    (None, ..) => target.shown.clone()?,
                 };
                 Some((scene, w, h))
             });
@@ -4424,6 +4462,14 @@ impl Output {
         layout
             .and_then(|(_, layout)| layout.templates.first())
             .is_some_and(|template| crate::stage::sources(template).iter().any(fading))
+    }
+
+    /// Whether a stage screen sent over NDI or DeckLink shows a picture of a screen whose window
+    /// is fading.
+    fn stage_follows_on_ndi(&self) -> bool {
+        (self.ndi.iter().map(|(id, _)| *id))
+            .chain(self.decklink.iter().map(|(id, _)| *id))
+            .any(|id| self.follows_fade(id))
     }
 
     /// Whether the picture drawn for a screen on NDI moves by itself: it shows a playing video,
@@ -4541,7 +4587,10 @@ impl Output {
     /// fade is never held up for NDI twice). True when the fade's last step, which draws the
     /// whole new pictures, was drawn for them, so nothing more is owed once the fade is over.
     fn step_ndi_fade(&mut self, amount: f32, moved: bool, windows: &[usize]) -> bool {
-        if self.ndi_fades.is_empty() {
+        // With no picture of theirs fading, a stage screen's may still show a picture of a
+        // screen whose window is: it is owed the steps as well. (Not the last one, when the
+        // window's fade is over: the whole picture is drawn for it after the fade.)
+        if self.ndi_fades.is_empty() && !self.stage_follows_on_ndi() {
             return false;
         }
         let now = Instant::now();
@@ -4568,8 +4617,10 @@ impl Output {
     /// Ends the fades of the NDI pictures with the windows': each picture is now the one it
     /// faded to. Unless the last step drew that (`whole`), the sources are owed it: with the
     /// next picture of a playing video, or, when nothing moves, at their next picture's time.
-    fn end_ndi_fades(&mut self, whole: bool) {
-        if self.ndi_fades.is_empty() {
+    /// `followed` says a stage screen on NDI or DeckLink showed a picture of a screen whose
+    /// window was fading: it is owed the whole picture even when no picture of theirs faded.
+    fn end_ndi_fades(&mut self, whole: bool, followed: bool) {
+        if self.ndi_fades.is_empty() && !followed {
             return;
         }
         for NdiFade { of, fade, .. } in std::mem::take(&mut self.ndi_fades) {
@@ -4668,9 +4719,7 @@ impl Output {
         let following = self.stage_following_fades();
         // A stage screen on NDI or DeckLink that shows such a picture is owed it whole once the
         // fade is over: its last step is not known to it as one.
-        let followed_on_ndi = (self.ndi.iter().map(|(id, _)| *id))
-            .chain(self.decklink.iter().map(|(id, _)| *id))
-            .any(|id| self.follows_fade(id));
+        let followed_on_ndi = self.stage_follows_on_ndi();
         // The windows whose step was painted, whose pictures NDI may be given as they are.
         let mut stepped = Vec::new();
         for index in 0..self.targets.len() {
@@ -4755,7 +4804,7 @@ impl Output {
                 );
             }
             self.set_fading(None);
-            self.end_ndi_fades(whole);
+            self.end_ndi_fades(whole, followed_on_ndi);
             // An NDI picture that could not be drawn as the fade began, or during it, had no
             // drawing to be tried again in: a fade's steps give NDI nothing more once one of
             // its pictures could not be drawn, and the time set for another try is dropped
