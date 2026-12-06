@@ -30,6 +30,8 @@
   "inspector.link.timer": "Таймер: {name}",
   "inspector.row.timer_format": "Формат",
   "inspector.timer_format.hint": "Виберіть, які одиниці часу показує таймер.",
+  "inspector.timer_start": "Запускати під час показу слайда",
+  "inspector.timer_start.hint": "Запускати цей таймер щоразу, коли слайд виходить на екран, щоб нікому не доводилося натискати «Запустити».",
   "inspector.timer_format.automatic": "Автоматично",
   "inspector.timer_format.hours_minutes_seconds": "Години, хвилини й секунди",
   "inspector.timer_format.minutes_seconds": "Хвилини й секунди",

@@ -272,7 +272,20 @@ impl crate::App {
         // The slide's own settings, so what was set can be read back.
         let template =
             slide.template.and_then(|id| theme.slide_templates().find(|t| t.id == id)).map(|t| t.name.clone());
-        let actions: Vec<String> = slide.actions.iter().map(|action| self.action_words(action)).collect();
+        // What it does when it goes on screen: its actions, then the macros it runs.
+        let macros = self.running.as_ref().map_or(&[][..], |running| &running.home_state.macros[..]);
+        let ran: Vec<Option<&str>> = slide
+            .macros
+            .iter()
+            .map(|id| macros.iter().find(|made| made.id == *id).map(|made| made.name.as_str()))
+            .collect();
+        let actions: Vec<String> = slide
+            .actions
+            .iter()
+            .map(|action| self.action_words(action))
+            .chain(ran.iter().map(|name| format!("Run Macro: {}", name.unwrap_or("(a macro that has been deleted)"))))
+            .collect();
+        let ran: Vec<&str> = ran.into_iter().flatten().collect();
         let mut settings = Vec::new();
         if !slide.enabled {
             settings.push("off (passed over)".to_owned());
@@ -307,7 +320,7 @@ impl crate::App {
         let data = serde_json::json!({
             "song": read.title, "slide": index + 1, "group": group.name, "objects": objects,
             "enabled": slide.enabled, "label": slide.label, "notes": slide.notes, "hot_key": slide.hot_key,
-            "check": slide.check, "transition": slide.transition, "template": template, "actions": actions, "advance": slide.advance,
+            "check": slide.check, "transition": slide.transition, "template": template, "actions": actions, "macros": ran, "advance": slide.advance,
         });
         Ok((lines.join("\n"), data))
     }

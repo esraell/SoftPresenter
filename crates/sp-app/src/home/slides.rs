@@ -1484,13 +1484,21 @@ fn draw_slides(
                         let after = drop_after(ui, rect, list);
                         paint_drop_line(ui, rect, after, list, if list { LIST_GAP } else { GAP_X });
                     }
-                    if let Some(dropped) = response.dnd_release_payload::<SlideDrag>().filter(|drag| target(drag)) {
+                    // Only when slides are what is carried: egui hands over whatever is carried
+                    // to the first that asks as it is let go, of whatever kind, so asking for
+                    // slides here would take a picture, a macro or a timer away from the checks
+                    // below.
+                    let slides_carried = egui::DragAndDrop::has_payload_of_type::<SlideDrag>(ui.ctx());
+                    if slides_carried
+                        && let Some(dropped) = response.dnd_release_payload::<SlideDrag>().filter(|drag| target(drag))
+                    {
                         let after = drop_after(ui, rect, list);
                         state.slide_request = Some((
                             SlideRef { presentation: which, slide: dropped.slides[0] },
                             SlideRequest::Move { slides: dropped.slides.clone(), to: index, after },
                         ));
                     }
+                    card_on_slide(ui, state, &response, rect, here, slide);
                     if list {
                         // In the words and table views, dropping onto a slide sets its media.
                         if response.dnd_hover_payload::<MediaDrag>().is_some() {
@@ -1930,6 +1938,31 @@ impl Tag {
     }
 }
 
+/// A macro's or a timer's card carried over a slide (`response`, at `rect`): an ink outline
+/// says it would land, and let go there the slide runs the macro, or starts the timer, when it
+/// goes on screen. Over a slide that does so already there is no outline, and nothing changes.
+fn card_on_slide(
+    ui: &egui::Ui,
+    state: &mut HomeState,
+    response: &egui::Response,
+    rect: Rect,
+    here: SlideRef,
+    slide: &Slide,
+) {
+    if let Some(card) = response.dnd_hover_payload::<crate::home::CardDrag>()
+        && crate::home::slide_with_card(slide, *card).is_some()
+    {
+        ui.painter().rect_stroke(rect, ROUND, Stroke::new(2.0, TEXT), StrokeKind::Outside);
+    }
+    // Asked for only when a card is what is carried (see the slides' own drop, above).
+    if egui::DragAndDrop::has_payload_of_type::<crate::home::CardDrag>(ui.ctx())
+        && let Some(card) = response.dnd_release_payload::<crate::home::CardDrag>()
+        && let Some(tagged) = crate::home::slide_with_card(slide, *card)
+    {
+        state.pending_edit = Some((here, tagged));
+    }
+}
+
 /// The small tags in a slide's strip for what the slide does: its hot key, the time after which
 /// it goes on by itself, how many actions it has, its own transition, that it is switched off,
 /// and last (so it is the one nearest the pencil, and the last to go when there is no room) that
@@ -1942,9 +1975,11 @@ pub(super) fn slide_tags(slide: &Slide) -> Vec<Tag> {
     if let Some(seconds) = slide.advance {
         tags.push(Tag::new(format!("{seconds:.0}S"), TagLook::Plain));
     }
-    if !slide.actions.is_empty() {
+    // What it does when it goes on screen: its actions and the macros it runs, counted together.
+    let does = slide.actions.len() + slide.macros.len();
+    if does > 0 {
         tags.push(Tag::new(
-            tf("slides.tag.actions", "{n} act", &[("n", &slide.actions.len().to_string())]).to_uppercase(),
+            tf("slides.tag.actions", "{n} act", &[("n", &does.to_string())]).to_uppercase(),
             TagLook::Plain,
         ));
     }
@@ -3346,13 +3381,44 @@ fn slide_menu(
                 ui.close();
             }
         }
-        if !slide.actions.is_empty() {
+        // The macros it runs, after its own actions.
+        for (at, made) in slide.macros.iter().enumerate() {
+            let words = crate::macros::macro_said(&state.macros, *made);
+            if ui.button(tf("slides.menu.actions.remove", "Remove: {action}", &[("action", &words)])).clicked() {
+                let mut kept = slide.clone();
+                kept.macros.remove(at);
+                state.pending_edit = Some((here, kept));
+                ui.close();
+            }
+        }
+        if slide.does_something() {
             ui.separator();
         }
         ui.menu_button(t("slides.menu.actions.add", "Add Action"), |ui| {
             if let Some(action) = crate::live_tabs::add_action_menu(ui, show, state) {
                 let mut more = slide.clone();
                 more.actions.push(action);
+                state.pending_edit = Some((here, more));
+                ui.close();
+            }
+        });
+        // A macro to run: what dropping its card on the slide does.
+        ui.menu_button(t("slides.menu.actions.macro", "Run a Macro"), |ui| {
+            if state.macros.is_empty() {
+                ui.label(egui::RichText::new(t("slides.menu.actions.macro.none", "No macros yet.")).color(DIM));
+            }
+            let mut chosen = None;
+            for made in &state.macros {
+                let on = slide.macros.contains(&made.id);
+                if ui.add(egui::Button::selectable(on, made.name.as_str())).clicked() {
+                    chosen = Some(made.id);
+                }
+            }
+            if let Some(id) = chosen {
+                let mut more = slide.clone();
+                if !more.add_macro(id) {
+                    more.macros.retain(|have| *have != id);
+                }
                 state.pending_edit = Some((here, more));
                 ui.close();
             }

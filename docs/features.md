@@ -75,7 +75,7 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   in the order sung, where Enter puts it (and the outline is drawn); the arrangement's pills still
   go on with one click. A slide in the grid is its picture with a strip under it: its number, its
   group's dot and name (heavier on the group's first slide), small tags for a hot key, a time
-  after which it goes on, actions, a transition of its own or being switched off, then a pencil
+  after which it goes on, actions (the macros it runs counted with them), a transition of its own or being switched off, then a pencil
   (the editor) and ⋯ (its menu, as a right-click). The slide on screen has an orange ring and
   orange words; slides picked out have a blue ring. Click the slide again, or put it on with
   Enter, to show its latest edits. If it is already showing that version, there is no new
@@ -1209,6 +1209,35 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   (`live_tabs::no_stage_screen`).
 - A slide can carry the same actions as a macro, done when it goes on screen (its menu's
   Actions › Add Action offers them in the same groups as a macro's + Add a step).
+- **A slide can run a macro, and start a timer, when it goes on screen.** Drag a macro's card
+  from the Macros tab onto a slide in the Service view (its tile, or its row in the words and
+  table views): the slide runs that macro each time it goes on screen, after its own actions,
+  with the macro's steps as they are then. Drag a timer's card from the Timers tab onto a slide:
+  the slide starts that timer (its own Start action). An outline shows the slide the card would
+  land on, and the card's name follows the pointer; a slide that has it already takes nothing
+  more. The slide's "N ACT" tag counts its macros with its actions, and its menu's Actions lists
+  each with Remove, and has Run a Macro, which lists the macros (ticked when the slide runs
+  them). In the editor, a text box that shows a timer has **Start when the slide is shown**
+  under Shows and Format: it is the slide's Start action for that timer and nothing more, so it
+  is on exactly when the slide has that action, however it got it. When the box is changed to
+  another timer the action follows it, and when the box is deleted (or shows its own words
+  again) and no other box shows that timer, the action goes; a timer started with no box
+  showing it is never touched. From the command line: `sp slide macro SONG N MACRO|none` and
+  `sp slide timer SONG N TIMER|none`.
+  - **When they are done:** when the slide goes on screen (a click, a key, Next, a hot key, the
+    phone, `sp go`, a slide that goes on by itself, each time round a song that loops); not
+    again when the slide already on screen is clicked or sent again, so a timer stopped by
+    hand stays stopped; and never on the Announcements layer, whose slides run no actions.
+    Starting a timer that is running changes nothing; a countdown that has run is started from
+    where it stopped (add a Reset Timer action before it to start it afresh).
+  - **Slides that set each other going** (a slide's macro goes to a song whose first slide's
+    macro comes back) stop after three slides, as slides' "go to song" actions always have,
+    and the log says so once (`[actions] stopped a chain…`). A macro that goes to the slide it
+    was run from ends there: that slide is on screen already.
+  - **In the song's file** the macros are a list of their own beside the actions (`macros`,
+    by id), so a build from before this still opens the song and only doesn't run them; saved
+    there, the song loses them. A macro deleted since is shown as "(a macro that has been
+    deleted)" and does nothing.
 - **The window** is three round panels on a dark window: the left column, the middle, and a
   right column (the same in the Service and Bible views; in the Edit view the inspector alone).
   Along the top: the views (Service, Bible, Edit), a

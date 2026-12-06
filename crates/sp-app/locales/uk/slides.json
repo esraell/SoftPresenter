@@ -61,6 +61,8 @@
   "slides.media.show_hint": "Показати на екранах",
   "slides.menu.actions": "Дії",
   "slides.menu.actions.add": "Додати дію",
+  "slides.menu.actions.macro": "Виконати макрос",
+  "slides.menu.actions.macro.none": "Макросів ще немає.",
   "slides.menu.actions.remove": "Вилучити: {action}",
   "slides.menu.checked": "Позначити як перевірений",
   "slides.menu.copy": "Скопіювати",

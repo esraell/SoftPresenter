@@ -5582,3 +5582,143 @@ fn the_first_slide_with_a_pictured_theme_dissolves_onto_decklink_too() {
     );
     copy.quit().assert_clean(&run);
 }
+
+/// Whether the timer of that name runs, by `status`.
+fn timer_runs(status: &Value, name: &str) -> bool {
+    status["timers"].as_array().into_iter().flatten().any(|timer| timer["name"] == name && timer["running"] == true)
+}
+
+/// A slide does what was put on it when it goes on screen: it starts the timer dropped on it
+/// (the slide's own Start action) and runs the macro dropped on it (the macro's steps, as the
+/// macro is then). Put on screen again while it is already there, it does nothing again; gone to
+/// from another slide, it does. All of it is in the song's file, so it is there after a restart,
+/// and each can be taken off by itself.
+#[test]
+fn a_slide_starts_its_timer_and_runs_its_macro_when_it_goes_on_screen() {
+    let Some(run) = Run::new("a_slide_starts_its_timer_and_runs_its_macro_when_it_goes_on_screen") else { return };
+    let copy = run.start(&[]);
+    let words = song_text(&[("Verse 1", "First lines"), ("Chorus", "Second lines"), ("Verse 2", "Third lines")]);
+    copy.ok(&["song", "new", "Alpha", "--words", &words]);
+    copy.ok(&["timer", "new", "Sermon", "up"]);
+    copy.ok(&["timer", "new", "Walk-in", "countdown", "5:00"]);
+    copy.ok(&["message", "new", "Phones", "Please silence your phone"]);
+    copy.ok(&["macro", "new", "Opening"]);
+    copy.ok(&["macro", "add", "Opening", "show", "message", "Phones"]);
+
+    let said = copy.ok(&["slide", "timer", "Alpha", "1", "Sermon"]);
+    assert!(said.text.contains("starts the timer Sermon when it goes on screen"), "{}", said.text);
+    let said = copy.ok(&["slide", "macro", "Alpha", "2", "Opening"]);
+    assert!(said.text.contains("runs the macro Opening when it goes on screen"), "{}", said.text);
+    let again = copy.ok(&["slide", "macro", "Alpha", "2", "Opening"]);
+    assert!(again.text.contains("already"), "asked twice, it still runs it once: {}", again.text);
+    let second = copy.ok(&["slide", "Alpha", "2"]);
+    assert_eq!(second.data["macros"], serde_json::json!(["Opening"]), "{}", second.text);
+    assert_eq!(second.data["actions"], serde_json::json!(["Run Macro: Opening"]), "{}", second.text);
+    let first = copy.ok(&["slide", "Alpha", "1"]);
+    assert_eq!(first.data["actions"], serde_json::json!(["Start Timer: Sermon"]), "{}", first.text);
+    // A step added to the macro after it was put on the slide is run too: the slide runs the
+    // macro, not a copy of its steps.
+    copy.ok(&["macro", "add", "Opening", "start", "timer", "Walk-in"]);
+    let status = copy.status();
+    assert!(!timer_runs(&status, "Sermon") && !timer_runs(&status, "Walk-in"), "nothing runs yet: {status}");
+    assert!(status["message"].is_null(), "{status}");
+
+    // The first slide goes on screen: its timer starts. Nothing of the second slide's happens.
+    const SOON: Duration = Duration::from_secs(10);
+    copy.ok(&["go", "Alpha", "1"]);
+    let status = copy.wait_for("the first slide's timer to start", SOON, |status| timer_runs(status, "Sermon"));
+    assert!(!timer_runs(&status, "Walk-in") && status["message"].is_null(), "{status}");
+    // Put on screen again while it is there (as a click on it does), it does nothing again: a
+    // timer stopped by hand meanwhile stays stopped.
+    copy.ok(&["timer", "stop", "Sermon"]);
+    copy.ok(&["go", "Alpha", "1"]);
+    copy.ok(&["go", "Alpha", "1"]);
+    std::thread::sleep(Duration::from_millis(700));
+    assert!(!timer_runs(&copy.status(), "Sermon"), "a slide already on screen doesn't do its actions again");
+
+    // The second slide: the macro's steps run, the one added since too.
+    copy.ok(&["go", "Alpha", "2"]);
+    let status = copy.wait_for("the second slide's macro to run", SOON, |status| {
+        timer_runs(status, "Walk-in") && !status["message"].is_null()
+    });
+    assert!(!timer_runs(&status, "Sermon"), "{status}");
+    // Back on the first slide, from another: it starts its timer again.
+    copy.ok(&["go", "Alpha", "1"]);
+    copy.wait_for("the first slide's timer to start again", SOON, |status| timer_runs(status, "Sermon"));
+
+    // Kept in the song's file: there after a restart, and each taken off by itself.
+    copy.quit().assert_clean(&run);
+    let file = song_file_with(&run.data, "First lines").expect("Alpha's file");
+    assert!(file.contains(r#""version": 1"#), "a file an older build still opens: {file}");
+    assert!(file.contains(r#""macros": ["#) && file.contains(r#""do": "timer""#), "{file}");
+    let copy = run.start(&[]);
+    assert_eq!(copy.ok(&["slide", "Alpha", "2"]).data["macros"], serde_json::json!(["Opening"]));
+    assert_eq!(copy.ok(&["slide", "Alpha", "1"]).data["actions"], serde_json::json!(["Start Timer: Sermon"]));
+    copy.ok(&["slide", "macro", "Alpha", "2", "Opening", "off"]);
+    copy.ok(&["slide", "timer", "Alpha", "1", "none"]);
+    for slide in ["1", "2"] {
+        let facts = copy.ok(&["slide", "Alpha", slide]);
+        assert_eq!(facts.data["actions"], serde_json::json!([]), "{}", facts.text);
+    }
+    copy.ok(&["timer", "reset", "Sermon"]);
+    copy.ok(&["go", "Alpha", "2"]);
+    copy.ok(&["go", "Alpha", "1"]);
+    std::thread::sleep(Duration::from_millis(700));
+    let status = copy.status();
+    assert!(!timer_runs(&status, "Sermon") && !timer_runs(&status, "Walk-in"), "taken off, nothing starts: {status}");
+    copy.quit().assert_clean(&run);
+}
+
+/// Slides that set each other going through their macros stop after a few steps, and the log
+/// says so once: Alpha's first slide runs a macro that goes to Beta, whose first slide runs a
+/// macro that goes back to Alpha. Neither the show nor `sp` is held up, and the next slide put
+/// on screen by hand works as ever.
+#[test]
+fn slides_whose_macros_set_each_other_going_stop_and_the_log_says_so_once() {
+    let Some(run) = Run::new("slides_whose_macros_set_each_other_going_stop_and_the_log_says_so_once") else { return };
+    let copy = run.start(&[]);
+    for title in ["Alpha", "Beta"] {
+        let words = song_text(&[("Verse 1", &format!("{title} first")), ("Chorus", &format!("{title} second"))]);
+        copy.ok(&["song", "new", title, "--words", &words]);
+    }
+    copy.ok(&["macro", "new", "ToBeta"]);
+    copy.ok(&["macro", "add", "ToBeta", "song", "Beta"]);
+    copy.ok(&["macro", "new", "ToAlpha"]);
+    copy.ok(&["macro", "add", "ToAlpha", "song", "Alpha"]);
+    copy.ok(&["slide", "macro", "Alpha", "1", "ToBeta"]);
+    copy.ok(&["slide", "macro", "Beta", "1", "ToAlpha"]);
+    let stopped = || run.log().lines().filter(|line| line.contains("stopped a chain of slides")).count();
+    assert_eq!(stopped(), 0);
+
+    copy.ok(&["go", "Alpha", "1"]);
+    let began = Instant::now();
+    while stopped() == 0 {
+        assert!(began.elapsed() < Duration::from_secs(10), "the chain was never stopped{}", run.context());
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    // It has stopped for good: the same slide stays on screen, and nothing more is said.
+    let rests = copy.live();
+    std::thread::sleep(Duration::from_millis(1500));
+    assert_eq!(copy.live(), rests, "the show rests where the chain stopped{}", run.context());
+    assert_eq!(stopped(), 1, "said once{}", run.context());
+    let log = run.log();
+    let went = log.lines().filter(|line| line.contains("[live] ")).count();
+    assert!(went <= 5, "a few slides went on screen, not slide after slide without end ({went}){}", run.context());
+
+    // A macro that goes to its own slide's song runs once and ends there: the slide is on
+    // screen already, so it doesn't go on again.
+    copy.ok(&["macro", "new", "Stay"]);
+    copy.ok(&["macro", "add", "Stay", "song", "Alpha"]);
+    copy.ok(&["slide", "macro", "Alpha", "1", "none"]);
+    copy.ok(&["slide", "macro", "Beta", "1", "none"]);
+    copy.ok(&["slide", "macro", "Alpha", "1", "Stay"]);
+    copy.ok(&["go", "Beta", "2"]);
+    copy.ok(&["go", "Alpha", "1"]);
+    std::thread::sleep(Duration::from_millis(700));
+    copy.assert_live("Alpha", 1);
+    assert_eq!(stopped(), 1, "no chain there to stop{}", run.context());
+    // And the show goes on by hand as ever.
+    copy.ok(&["go", "Alpha", "2"]);
+    copy.assert_live("Alpha", 2);
+    copy.quit().assert_clean(&run);
+}

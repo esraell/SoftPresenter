@@ -113,6 +113,8 @@
   "slides.menu.actions": "Действия",
   "slides.menu.actions.remove": "Убрать: {action}",
   "slides.menu.actions.add": "Добавить действие",
+  "slides.menu.actions.macro": "Запустить макрос",
+  "slides.menu.actions.macro.none": "Макросов пока нет.",
   "slides.menu.go_next": "Переход дальше",
   "slides.menu.go_next.none": "Нет",
   "slides.menu.go_next.after": "Через {n} с",

@@ -207,6 +207,22 @@ fn card_back(ui: &egui::Ui, row: Rect, id: egui::Id) -> egui::Response {
     ui.interact(reach, id, Sense::click())
 }
 
+/// A macro's or a timer's card is carried by `grip`, the part of it clear of its keys (its
+/// name), as the media bin's tiles are carried (egui's own drag and drop), to be dropped on a
+/// slide (`home::slides`' `card_on_slide`); its name follows the pointer meanwhile. The grip
+/// takes drags only and is made before the card's back, so it lies under it: the back goes on
+/// taking the clicks there (egui gives a click to the widget on top and a drag to the one under
+/// it that wants drags; the other way up, the grip would keep the clicks from the back). The
+/// keys, which it doesn't reach, are as they were. Only once the pointer has really moved: a
+/// click carries nothing.
+fn carry_card(ui: &egui::Ui, grip: Rect, id: egui::Id, card: crate::home::CardDrag, name: &str) {
+    let grip = ui.interact(grip, id, Sense::drag()).no_hint();
+    if grip.dragged() && ui.input(|input| input.pointer.is_decidedly_dragging()) {
+        egui::DragAndDrop::set_payload(ui.ctx(), card);
+        crate::studio::paint_carried(ui.ctx(), name);
+    }
+}
+
 /// Words set to fit `width`, in at most `rows` lines, cut short with … beyond them.
 fn fitted(ui: &egui::Ui, words: &str, font: FontId, ink: Color32, width: f32, rows: usize) -> Arc<egui::Galley> {
     let format = egui::TextFormat { font_id: font, color: ink, ..Default::default() };
@@ -353,6 +369,26 @@ fn timers_tab(ui: &mut egui::Ui, state: &mut HomeState) {
             // The card itself takes a click, which opens the timer's settings under it (or folds
             // them away): it is lighter under the pointer, with the pointing hand. Its keys lie
             // over it, so a click on one of them is that key's alone, and the card stays as it was.
+            let y = row.center().y;
+            let key = |place: f32| {
+                Rect::from_min_size(
+                    pos2(row.max.x - place * (CARD_KEY + CARD_GAP) - CARD_KEY, y - CARD_KEY / 2.0),
+                    vec2(CARD_KEY, CARD_KEY),
+                )
+            };
+            // Dragged by its name or its time, it is carried to a slide, which then starts the
+            // timer as it goes on screen.
+            let grip = Rect::from_min_max(
+                row.min - vec2(f32::from(CARD_MARGIN.left), f32::from(CARD_MARGIN.top)),
+                pos2(key(2.0).min.x - CARD_GAP, row.max.y + f32::from(CARD_MARGIN.bottom)),
+            );
+            carry_card(
+                ui,
+                grip,
+                egui::Id::unique(("timer carried", id)),
+                crate::home::CardDrag::Timer(id),
+                &timer.name,
+            );
             let back = card_back(ui, row, egui::Id::unique(("timer card", id)))
                 .on_hover_cursor(egui::CursorIcon::PointingHand);
             if back.hovered() {
@@ -361,14 +397,7 @@ fn timers_tab(ui: &mut egui::Ui, state: &mut HomeState) {
             if numbered(ui, state, row, index) {
                 asked = Some((index, TimerAsk::Toggle));
             }
-            let y = row.center().y;
             ui.painter().galley(pos2(row.min.x, y - name.size().y / 2.0), name, TEXT);
-            let key = |place: f32| {
-                Rect::from_min_size(
-                    pos2(row.max.x - place * (CARD_KEY + CARD_GAP) - CARD_KEY, y - CARD_KEY / 2.0),
-                    vec2(CARD_KEY, CARD_KEY),
-                )
-            };
             let time_right = key(2.0).min.x - CARD_GAP;
             paint_spaced(ui, pos2(time_right, y), Align2::RIGHT_CENTER, &time, time_font, ink, -0.5);
             let reset = icon_key(ui, key(2.0), egui::Id::unique(("timer reset", id)), Icon::Back, 15.0, true)
@@ -406,7 +435,10 @@ fn timers_tab(ui: &mut egui::Ui, state: &mut HomeState) {
                 }
                 ui.data_mut(|data| data.insert_temp(last_click, (index, now)));
             }
-            back.hint(t("quickhelp.tools.timer.card", "Open this timer's settings under the card, or fold them away."))
+            back.hint(t(
+                "quickhelp.tools.timer.card",
+                "Open this timer's settings under the card, or fold them away. Dragged onto a slide, the timer starts when that slide goes on screen.",
+            ))
                 .status(timer.describe())
                 .context_menu(|ui| {
                     if let Some(ask) = timer_menu(ui, open) {
@@ -1737,14 +1769,23 @@ fn macros_tab(ui: &mut egui::Ui, show: &sp_engine::Show, state: &mut HomeState) 
                 row.min - vec2(f32::from(MACRO_MARGIN.left), f32::from(MACRO_MARGIN.top)),
                 row.max + vec2(f32::from(MACRO_MARGIN.right), f32::from(MACRO_MARGIN.bottom)),
             );
-            let back = ui.interact(reach, egui::Id::unique(("macro card", id)), Sense::click());
-            let back = back.hint(t("quickhelp.tools.macro.card", "A macro: steps run one after another, from Run or a key."));
             let y = row.center().y;
             // From the right: ⋯, the chevron that opens the steps, and Run.
             let more = Rect::from_min_size(pos2(row.max.x - 28.0, y - 14.0), vec2(28.0, 28.0));
             let chevron = Rect::from_min_size(pos2(more.min.x - 2.0 - 28.0, y - 14.0), vec2(28.0, 28.0));
             let run = Rect::from_min_size(pos2(chevron.min.x - 6.0 - run_wide, y - 15.0), vec2(run_wide, 30.0));
             let text_wide = run.min.x - 8.0 - row.min.x;
+            // Dragged by its name, it is carried to a slide, which then runs the macro as it goes
+            // on screen. Not while it is being renamed: a drag in its name selects letters there.
+            if state.macro_rename.as_ref().is_none_or(|(renaming, _)| *renaming != id) {
+                let grip = Rect::from_min_max(reach.min, pos2(run.min.x - 8.0, reach.max.y));
+                carry_card(ui, grip, egui::Id::unique(("macro carried", id)), crate::home::CardDrag::Macro(id), &made.name);
+            }
+            let back = ui.interact(reach, egui::Id::unique(("macro card", id)), Sense::click());
+            let back = back.hint(t(
+                "quickhelp.tools.macro.card",
+                "A macro: steps run one after another, from Run or a key. Dragged onto a slide, it runs when that slide goes on screen.",
+            ));
             // The name with the macro's colour as a dot before it, and under it how many steps.
             let colour = crate::home::color32(made.color);
             let name_left = row.min.x + 9.0 + 7.0;
@@ -4324,6 +4365,60 @@ mod tests {
         state.numbers = Some(Numbers { of: NumbersOf::Tab, since: ctx.input(|input| input.time), picked: Some(0) });
         frame(&ctx, &show, &mut state, vec![], next(&ctx));
         assert_eq!(state.actions_to_run.len(), 2, "its number");
+    }
+
+    /// A macro's card and a timer's card are carried when dragged (to a slide, which takes them
+    /// in `home::slides`): what is carried is the macro or the timer by its id, and the drag
+    /// neither runs the macro nor starts the timer nor opens its settings. A click still does
+    /// what it did.
+    #[test]
+    fn a_macros_or_a_timers_card_dragged_is_carried_and_does_nothing_else() {
+        use crate::home::CardDrag;
+        let show = show();
+        let (ctx, mut state, made) = opened(vec![ShowAction::Clear { what: sp_model::ClearWhat::All }]);
+        let timer = Timer::new("Countdown".to_owned());
+        let timer_id = timer.id;
+        state.timers.push(timer);
+        let button = |at, pressed| Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        for (tab, card, carried) in [
+            (3, egui::Id::unique(("macro carried", made)), CardDrag::Macro(made)),
+            (0, egui::Id::unique(("timer carried", timer_id)), CardDrag::Timer(timer_id)),
+        ] {
+            state.live_tab = tab;
+            frame(&ctx, &show, &mut state, vec![], next(&ctx));
+            // On the card's name, clear of its keys.
+            let rect = ctx.read_response(card).expect("the card's grip").rect;
+            let from = pos2(rect.min.x + 30.0, rect.min.y + 16.0);
+            // A click there carries nothing (and, on the timer's card, still opens its settings:
+            // see the end).
+            frame(&ctx, &show, &mut state, vec![Event::PointerMoved(from)], next(&ctx));
+            frame(&ctx, &show, &mut state, vec![button(from, true)], next(&ctx));
+            assert!(!egui::DragAndDrop::has_any_payload(&ctx), "a press alone carries nothing");
+            frame(&ctx, &show, &mut state, vec![button(from, false)], next(&ctx));
+            state.timer_open = None;
+            frame(&ctx, &show, &mut state, vec![Event::PointerMoved(from)], next(&ctx));
+            frame(&ctx, &show, &mut state, vec![button(from, true)], next(&ctx));
+            for step in 1..=3 {
+                let at = from - vec2(40.0 * step as f32, 0.0);
+                frame(&ctx, &show, &mut state, vec![Event::PointerMoved(at)], next(&ctx));
+            }
+            let held = egui::DragAndDrop::payload::<CardDrag>(&ctx).map(|held| *held);
+            assert_eq!(held, Some(carried), "the card is carried by what it is");
+            let to = from - vec2(120.0, 0.0);
+            frame(&ctx, &show, &mut state, vec![button(to, false)], next(&ctx));
+            frame(&ctx, &show, &mut state, vec![], next(&ctx));
+            assert!(!egui::DragAndDrop::has_payload_of_type::<CardDrag>(&ctx), "let go, nothing is carried");
+            assert!(state.actions_to_run.is_empty(), "carrying a macro doesn't run it");
+            assert!(!state.timers[0].running() && state.timer_open.is_none(), "nor start or open a timer");
+        }
+        // A click on the timer's card still opens its settings.
+        click(&ctx, &show, &mut state, egui::Id::unique(("timer card", timer_id)), egui::Vec2::ZERO);
+        assert_eq!(state.timer_open, Some(timer_id));
     }
 
     /// A stage layout's tile, and the stage message's Show on stage and Clear, are pressed by the

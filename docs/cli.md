@@ -785,6 +785,7 @@ new songbook's library too, and Remove leaves it while another library uses it.
 | `slide enable\|disable SONG N` | A switched-off slide is passed over by Next, and by the song going round on the Announcements layer |
 | `slide go-next SONG N SECONDS\|none` | The slide goes on to the next by itself after that long (the menu's Go to Next); on the Announcements layer, how long the slide is shown (8 seconds with `none`) |
 | `slide transition SONG N KIND [SECONDS]\|none`, `slide template SONG N TEMPLATE\|auto`, `slide media SONG N ITEM\|none` | A slide's own transition, template, and the media it puts behind the words |
+| `slide macro SONG N MACRO\|none`, `slide timer SONG N TIMER\|none` | A macro the slide runs, or a timer it starts, when it goes on screen (what dropping the macro's or the timer's card on the slide does); one it has already stays as it is. `none` takes them all off, `MACRO off` or `TIMER off` only that one. `slide SONG N` lists them with its actions ("Run Macro: NAME", "Start Timer: NAME") |
 | `slide web SONG N URL\|off` | A live web page on the slide: the address of its web page box, or a new box filling the slide, behind the words, if it has none (`off` takes it away). Only `https://` addresses (a bare name gets `https://` in front); `sp slide SONG N` lists the box as `Web page: URL`, and its JSON has `"kind": "web"` and `"url"` |
 | (an NDI source box) | `sp slide SONG N` lists an NDI source box as `NDI source: COMPUTER (Source)` (or `no source chosen`), and its JSON has `"kind": "ndi"`, `"source"`, `"scaling"` (`fit`, `fill`, `stretch`), `"quality"` (`full`, `light`) and `"sound"`. There is no command to add one: it is added in the editor (NDI Source), so it is also not available from the remote page |
 
@@ -1729,7 +1730,7 @@ the command's facts where it has any:
 | `menu` | `[{"id": "ClearAll", "label": "Clear All"}]` |
 | `slides [SONG]`, `slides item N` | `[{"slide": 1, "group": "Verse 1", "words": "…", "on_screen": false, "enabled": true, "label": null, "hot_key": null, "id": "…", "thumb": "/thumb/…/usual/….jpg"}]` (`thumb`: where a remote page gets the slide's picture, drawn in the item's theme version if it has one; null for a passage made only to be listed) |
 | `slides … --full` | The same array, each slide also with what `slide SONG N` gives (`notes`, `transition`, `template`, `actions`, `advance`, `objects`), all but `song` |
-| `slide SONG N`, `slide item N SLIDE` | `song`, `slide`, `group`, `enabled`, `label`, `notes`, `hot_key`, `transition`, `template`, `actions`, `advance`, and `objects`: each with `object` (its number), `name`, `role`, `kind`, `text`, `frame` (`x`, `y`, `w`, `h`, and `own`), `style` (the settings the slide sets itself) and `look` (every setting, the theme's filled in) |
+| `slide SONG N`, `slide item N SLIDE` | `song`, `slide`, `group`, `enabled`, `label`, `notes`, `hot_key`, `transition`, `template`, `actions` (what it does when it goes on screen, in words, the macros it runs last), `macros` (their names), `advance`, and `objects`: each with `object` (its number), `name`, `role`, `kind`, `text`, `frame` (`x`, `y`, `w`, `h`, and `own`), `style` (the settings the slide sets itself) and `look` (every setting, the theme's filled in) |
 | `song text SONG` | `{"song": "River Song", "text": "[Verse 1]\n…"}` |
 | `song info SONG` | `id`, `title`, `artist`, `author`, `publisher`, `year`, `ccli`, `slides`, `theme`, `transition`, `loops` |
 | `search WORDS` | `[{"song": "Blessed Assurance", "number": 1, "id": "e698…", "title": false, "slides": [1]}]` |
@@ -1752,8 +1753,9 @@ These need the window for now; some can be reached with `sp menu`.
 - Key mappings; a stage layout's objects other than its screen picture (adding, deleting and
   restyling them; `stage frame` moves any of them), and making, renaming or deleting stage
   layouts.
-- A slide's other actions (clearing a layer, a message, a prop, a timer, another song,
-  the audience screens; `slide media` sets only the media), and its "goes on after" time.
+- A slide's other actions (clearing a layer, a message, a prop, stopping or resetting a
+  timer, another song, the audience screens; `slide media` sets only the media, `slide timer`
+  only a timer's Start, `slide macro` the macros it runs), and its "goes on after" time.
 - Whether a song loops back to its first slide (`song info` shows it).
 - Which boxes each Bible row's verse and reference go in (`bible rows` chooses the Bibles; the
   boxes follow the theme).

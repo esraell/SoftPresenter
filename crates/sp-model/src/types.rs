@@ -777,6 +777,12 @@ pub struct Slide {
     /// What the slide does when it goes on screen, in order.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub actions: Vec<crate::ShowAction>,
+    /// The macros the slide runs when it goes on screen, by their ids, after its own actions.
+    /// A field of its own, never a kind of action: a build from before it reads a song file
+    /// with a field it doesn't know (and so opens the song, without the macros), but refuses
+    /// the whole file for a kind of action it doesn't know.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub macros: Vec<Uuid>,
     /// A letter or digit that puts this slide on screen in the Show view, before any group's
     /// letter. Kept in capitals.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -807,6 +813,72 @@ pub struct Slide {
 }
 
 impl Slide {
+    /// Whether the slide starts this timer when it goes on screen: it has a Start action for it.
+    pub fn starts_timer(&self, timer: Uuid) -> bool {
+        self.actions.contains(&crate::ShowAction::Timer { id: timer, act: crate::TimerDo::Start })
+    }
+
+    /// Makes the slide start this timer when it goes on screen, or not: one Start action for
+    /// it, added after the slide's other actions, or none. Its other actions, and anything
+    /// else it does to the timer, stay as they are. False when nothing changed.
+    pub fn set_starts_timer(&mut self, timer: Uuid, on: bool) -> bool {
+        let start = crate::ShowAction::Timer { id: timer, act: crate::TimerDo::Start };
+        let before = self.actions.len();
+        match (on, self.starts_timer(timer)) {
+            (true, false) => self.actions.push(start),
+            (false, true) => self.actions.retain(|action| *action != start),
+            _ => {}
+        }
+        self.actions.len() != before
+    }
+
+    /// Whether a box on the slide shows this timer.
+    pub fn shows_timer(&self, timer: Uuid) -> bool {
+        self.objects.iter().any(|object| matches!(object.link, Some(crate::TextLink::Timer { id, .. }) if id == timer))
+    }
+
+    /// Keeps "start when the slide is shown" true to the slide's boxes after an edit, given the
+    /// slide as it was `before`: a timer the slide started and showed in a box, which no box
+    /// shows any more, is no longer started (its box was deleted, or shows something else); and
+    /// when exactly one box changed from that timer to another timer, the other one is started
+    /// in its place. A timer started with no box showing it (dragged onto the slide, or added
+    /// from the slide's menu) is never touched. False when nothing changed.
+    pub fn follow_timer_boxes(&mut self, before: &Slide) -> bool {
+        let shown = |slide: &Slide, object: Uuid| {
+            slide.objects.iter().find(|have| have.id == object).and_then(|have| match have.link {
+                Some(crate::TextLink::Timer { id, .. }) => Some(id),
+                _ => None,
+            })
+        };
+        let mut changed = false;
+        for was in &before.objects {
+            let Some(old) = shown(before, was.id) else { continue };
+            if self.shows_timer(old) || !self.starts_timer(old) {
+                continue;
+            }
+            changed |= self.set_starts_timer(old, false);
+            if let Some(new) = shown(self, was.id) {
+                changed |= self.set_starts_timer(new, true);
+            }
+        }
+        changed
+    }
+
+    /// Makes the slide run this macro when it goes on screen, once however often it is asked.
+    /// False when it ran it already.
+    pub fn add_macro(&mut self, made: Uuid) -> bool {
+        let new = !self.macros.contains(&made);
+        if new {
+            self.macros.push(made);
+        }
+        new
+    }
+
+    /// Whether the slide does anything when it goes on screen: an action, or a macro.
+    pub fn does_something(&self) -> bool {
+        !self.actions.is_empty() || !self.macros.is_empty()
+    }
+
     pub fn new(objects: Vec<Object>) -> Slide {
         Slide {
             id: Uuid::new_v4(),
@@ -817,6 +889,7 @@ impl Slide {
             template: None,
             transition: None,
             actions: Vec::new(),
+            macros: Vec::new(),
             hot_key: None,
             advance: None,
             check: None,
@@ -1995,5 +2068,86 @@ mod ndi_name_tests {
         assert_eq!(ndi_computer("MacBook Pro (2) (Camera 1)"), Some("MacBook Pro (2)"));
         assert_eq!(ndi_short_name("plain"), "plain");
         assert_eq!(ndi_computer("plain"), None);
+    }
+    #[test]
+    fn start_when_shown_is_one_start_action_for_the_timer_and_nothing_else() {
+        let (timer, other) = (Uuid::from_u128(1), Uuid::from_u128(2));
+        let mut slide = Slide::new(Vec::new());
+        slide.actions = vec![
+            crate::ShowAction::Clear { what: crate::ClearWhat::Media },
+            crate::ShowAction::Timer { id: timer, act: crate::TimerDo::Reset },
+            crate::ShowAction::Timer { id: other, act: crate::TimerDo::Start },
+        ];
+        let before = slide.actions.clone();
+        assert!(!slide.starts_timer(timer), "a Reset, or another timer's Start, is not its Start");
+        assert!(slide.set_starts_timer(timer, true));
+        assert!(!slide.set_starts_timer(timer, true), "asked twice, it is still one");
+        let start = crate::ShowAction::Timer { id: timer, act: crate::TimerDo::Start };
+        assert_eq!(slide.actions, [before.clone(), vec![start]].concat());
+        assert!(slide.starts_timer(timer));
+        assert!(slide.set_starts_timer(timer, false));
+        assert_eq!(slide.actions, before, "exactly that action is taken off");
+        assert!(!slide.set_starts_timer(timer, false));
+    }
+
+    #[test]
+    fn start_when_shown_follows_the_box_to_another_timer_and_goes_with_the_box() {
+        use crate::{ShowAction, TextLink, TimerDo, TimerFormat};
+        let (first, second, loose) = (Uuid::from_u128(1), Uuid::from_u128(2), Uuid::from_u128(3));
+        let shows = |timer: Uuid| {
+            let mut object = Object::text(Role::primary(), "[Timer]");
+            object.link = Some(TextLink::Timer { id: timer, format: TimerFormat::Automatic });
+            object
+        };
+        let start = |timer: Uuid| ShowAction::Timer { id: timer, act: TimerDo::Start };
+        let mut before = Slide::new(vec![shows(first)]);
+        before.set_starts_timer(first, true);
+        // A timer dragged onto the slide, which no box shows.
+        before.set_starts_timer(loose, true);
+
+        // The box shows another timer: that one is started instead.
+        let mut changed = before.clone();
+        changed.objects[0].link = Some(TextLink::Timer { id: second, format: TimerFormat::Automatic });
+        assert!(changed.follow_timer_boxes(&before));
+        assert_eq!(changed.actions, [start(loose), start(second)]);
+
+        // The box is deleted, or shows its own words again: its timer is no longer started.
+        let mut deleted = before.clone();
+        deleted.objects.clear();
+        assert!(deleted.follow_timer_boxes(&before));
+        assert_eq!(deleted.actions, [start(loose)]);
+        let mut unlinked = before.clone();
+        unlinked.objects[0].link = None;
+        assert!(unlinked.follow_timer_boxes(&before));
+        assert_eq!(unlinked.actions, [start(loose)]);
+
+        // Two boxes showed it and one is left: it is still started. Any other edit changes nothing.
+        let mut two = before.clone();
+        two.objects.push(shows(first));
+        let mut one = two.clone();
+        one.objects.remove(0);
+        assert!(!one.follow_timer_boxes(&two));
+        assert!(one.starts_timer(first));
+        let mut moved = before.clone();
+        moved.objects[0].opacity = 0.5;
+        assert!(!moved.follow_timer_boxes(&before));
+        assert_eq!(moved.actions, before.actions);
+        // A box that never started its timer doesn't start the one it changes to.
+        let mut quiet = Slide::new(vec![shows(first)]);
+        let was = quiet.clone();
+        quiet.objects[0].link = Some(TextLink::Timer { id: second, format: TimerFormat::Automatic });
+        assert!(!quiet.follow_timer_boxes(&was));
+        assert!(quiet.actions.is_empty());
+    }
+
+    #[test]
+    fn a_macro_is_tagged_to_a_slide_once() {
+        let made = Uuid::from_u128(5);
+        let mut slide = Slide::new(Vec::new());
+        assert!(!slide.does_something());
+        assert!(slide.add_macro(made));
+        assert!(!slide.add_macro(made));
+        assert_eq!(slide.macros, [made]);
+        assert!(slide.does_something());
     }
 }

@@ -60,6 +60,8 @@
   "tools.step.start_timer": "Запустить таймер: {name}",
   "tools.step.stop_timer": "Остановить таймер: {name}",
   "tools.step.reset_timer": "Сбросить таймер: {name}",
+  "tools.step.gone.macro": "(макрос удалён)",
+  "tools.step.macro": "Запустить макрос: {name}",
   "tools.step.audience_on": "Включить экраны для зала",
   "tools.step.audience_off": "Выключить экраны для зала",
   "tools.step.song": "Перейти к песне: {name}",

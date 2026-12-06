@@ -783,6 +783,8 @@ const SLIDE_CHANGES: &[&str] = &[
     "transition",
     "template",
     "media",
+    "macro",
+    "timer",
     "web",
 ];
 
@@ -1304,6 +1306,9 @@ Changing a slide (each change is saved, can be undone, and shows on screen at on
   slide go-next SONG N SECONDS|none   on to the next slide by itself after so long (on the
                                Announcements layer, how long the slide is shown)
   slide template SONG N TEMPLATE|auto | slide media SONG N MEDIA-ITEM|none
+  slide macro SONG N MACRO|none | slide timer SONG N TIMER|none
+                               a macro the slide runs, or a timer it starts, when it goes on
+                               screen (MACRO off, TIMER off: only that one is taken off)
   slide web SONG N URL|off     a live web page on the slide (a box filling it, behind the
                                words, if it has none)
 

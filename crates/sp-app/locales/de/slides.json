@@ -107,6 +107,8 @@
   "slides.menu.actions": "Aktionen",
   "slides.menu.actions.remove": "Entfernen: {action}",
   "slides.menu.actions.add": "Aktion hinzufügen",
+  "slides.menu.actions.macro": "Ein Makro ausführen",
+  "slides.menu.actions.macro.none": "Noch keine Makros.",
   "slides.menu.go_next": "Automatisch weiter",
   "slides.menu.go_next.none": "Nie",
   "slides.menu.go_next.after": "Nach {n} Sekunden",

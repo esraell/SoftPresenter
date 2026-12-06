@@ -4807,9 +4807,17 @@ fn edit_view(
 
     // Whatever changed this frame (a drag, typing, a button) is handed to the app, and typing
     // or dragging numbers is gathered into single undo steps.
+    let song_slide = state.edit_kind() == Some(EditKind::Slides);
     if let (Some(draft), Some(before)) = (state.editing.as_mut(), before)
         && draft.slide != before
     {
+        // A song's slide that starts a timer one of its boxes showed: once that box is deleted
+        // or shows something else, the slide's Start action goes with it, or follows the box to
+        // the timer it shows now (the inspector's Start when the slide is shown). Undo and Redo
+        // put back what was, action and all.
+        if song_slide && !draft.stepped {
+            draft.slide.follow_timer_boxes(&before);
+        }
         // A box just put on the slide (by a tool, a key, the menu bar, a paste or a drop) is
         // picked: Delete and the other keys act on it, as after a press on the slide, and not
         // on a theme picked in the Theme Editor's list.
@@ -5914,6 +5922,25 @@ pub fn found_placed(state: &mut HomeState, found: &FoundDrag) {
 pub struct SlideDrag {
     pub presentation: usize,
     pub slides: Vec<usize>,
+}
+
+/// A macro's or a timer's card carried from its tab to a slide, by the id of what it is (never
+/// its place in the list, which may change under it).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CardDrag {
+    Macro(sp_model::Uuid),
+    Timer(sp_model::Uuid),
+}
+
+/// The slide once a card is dropped on it: it runs the macro, or starts the timer, when it
+/// goes on screen, its words and the rest kept. `None` when it did so already.
+pub fn slide_with_card(slide: &Slide, card: CardDrag) -> Option<Slide> {
+    let mut tagged = slide.clone();
+    let new = match card {
+        CardDrag::Macro(id) => tagged.add_macro(id),
+        CardDrag::Timer(id) => tagged.set_starts_timer(id, true),
+    };
+    new.then_some(tagged)
 }
 
 /// A slide that shows a media item when it goes on screen (or none), its words and the rest
@@ -14373,6 +14400,36 @@ mod tests {
         }
     }
 
+    /// A picture let go on a slide itself, not only in the gap beside it: on its tile in the
+    /// grid it becomes a slide beside that one, and on its row in the words and table views it
+    /// is the media that slide shows. (The slides' own drop used to take whatever was carried
+    /// as it was let go over a slide, so neither happened.)
+    #[test]
+    fn a_picture_dropped_on_a_slide_itself_lands_in_every_view() {
+        let mut show = show(3);
+        show.add_media(sp_model::MediaItem::new("picture.png".into(), "picture.png".into()));
+        let picture = show.media()[0].id;
+        for view in [SlideView::Grid, SlideView::Easy, SlideView::Table] {
+            let mut state = HomeState { slide_view: view, ..HomeState::default() };
+            let mut run = MediaRun::new(1280.0);
+            run.settle(&show, &mut state);
+            let to = state.slide_rects[1].1.center();
+            let from = state.media_tiles[0].center();
+            run.drag(&show, &mut state, from, to, 2, true);
+            if view == SlideView::Grid {
+                let at = SlideRef { presentation: 0, slide: 1 };
+                assert!(
+                    matches!(&state.slide_request, Some((here, SlideRequest::InsertMedia { items, .. })) if *here == at && items == &[0]),
+                    "{:?}",
+                    state.slide_request
+                );
+            } else {
+                let (at, changed) = state.pending_edit.take().unwrap_or_else(|| panic!("{view:?}: the slide takes it"));
+                assert_eq!((at.slide, media_of(&changed)), (1, Some(picture)), "{view:?}");
+            }
+        }
+    }
+
     #[test]
     fn pictures_and_videos_drag_between_song_slides_in_media_order() {
         let mut show = show(3);
@@ -19259,6 +19316,77 @@ mod tests {
         assert!(filled.is_some(), "a drop on the placeholder's row puts the picture in its place");
         let (_, at) = between.expect("a drop elsewhere on the list puts it between two items");
         assert!((1..=3).contains(&at));
+    }
+
+    /// Carries a macro's or a timer's card (as a drag of the card does) to the middle of the
+    /// second slide of a song open in the slides view and lets go there. Returns what is to be
+    /// saved: the slide's place, and the slide as it then is.
+    fn drop_card_on_second_slide(card: CardDrag, song: sp_model::Presentation) -> Option<(SlideRef, Slide)> {
+        let mut show = Show::new(vec![Arc::new(song)]);
+        show.apply(Command::Select(0));
+        let mut state = HomeState::default();
+        let ctx = egui::Context::default();
+        let draw = |state: &mut HomeState, events: Vec<Event>, time: f64, carried: bool| {
+            let raw = RawInput { events, time: Some(time), ..input(None) };
+            let output = ctx.run_ui(raw, |ui| {
+                if carried {
+                    egui::DragAndDrop::set_payload(ui.ctx(), card);
+                }
+                home_ui(ui, &show, state, &Theme::builtin(), &mut |_| None, Preview::default(), None);
+            });
+            output.drop_without_applying_deltas();
+        };
+        draw(&mut state, vec![], 0.0, false);
+        draw(&mut state, vec![], 0.1, false);
+        let at = state.slide_rects.iter().find(|(here, _)| here.slide == 1).expect("the second slide").1.center();
+        let press = |pressed: bool| Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        // The press is on the slide too, as in the media bin's drop tests: what matters here is
+        // what is carried when the pointer is let go over the slide.
+        let frames = [
+            vec![Event::PointerMoved(at)],
+            vec![press(true)],
+            vec![Event::PointerMoved(at + vec2(0.0, 1.0)), Event::PointerMoved(at)],
+            vec![press(false)],
+            vec![],
+        ];
+        for (n, events) in frames.into_iter().enumerate() {
+            draw(&mut state, events, 0.2 + n as f64 * 0.1, (1..=3).contains(&n));
+        }
+        state.pending_edit.take()
+    }
+
+    #[test]
+    fn a_macros_or_a_timers_card_dropped_on_a_slide_tags_that_slide_once() {
+        use sp_model::{ShowAction, TimerDo};
+        let song =
+            || parse_song_text("Alpha", "[Verse 1]\nFirst lines\n\n[Chorus]\nSecond lines\n\n[Verse 2]\nThird\n");
+        let (made, timer) = (sp_model::Uuid::from_u128(7), sp_model::Uuid::from_u128(8));
+        // A macro: the slide it lands on runs it; its words and the rest are as they were.
+        let before = song();
+        let (at, tagged) =
+            drop_card_on_second_slide(CardDrag::Macro(made), before.clone()).expect("the slide is changed");
+        assert_eq!(at, SlideRef { presentation: 0, slide: 1 });
+        assert_eq!(tagged.macros, [made]);
+        let (_, was) = before.slide(1).unwrap();
+        assert_eq!(Slide { macros: Vec::new(), ..tagged.clone() }, *was, "nothing else of the slide changed");
+        // A timer: the slide starts it, by the same action its menu adds.
+        let (at, started) = drop_card_on_second_slide(CardDrag::Timer(timer), song()).expect("the slide is changed");
+        assert_eq!(at.slide, 1);
+        assert_eq!(started.actions, [ShowAction::Timer { id: timer, act: TimerDo::Start }]);
+        assert!(started.macros.is_empty());
+        // Dropped again on a slide that has it already, nothing changes: there is nothing to undo.
+        let mut twice = song();
+        twice.groups[1].slides[0] = tagged;
+        assert!(drop_card_on_second_slide(CardDrag::Macro(made), twice).is_none());
+        // And the pure part: what a card makes of a slide.
+        let plain = Slide::new(Vec::new());
+        let once = slide_with_card(&plain, CardDrag::Timer(timer)).expect("new to the slide");
+        assert!(once.starts_timer(timer) && slide_with_card(&once, CardDrag::Timer(timer)).is_none());
     }
 
     /// For dragging what the find box finds: the songs Alpha and Beta in the playlist in front,

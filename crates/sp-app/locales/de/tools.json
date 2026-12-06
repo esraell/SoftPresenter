@@ -60,6 +60,8 @@
   "tools.step.start_timer": "Timer starten: {name}",
   "tools.step.stop_timer": "Timer anhalten: {name}",
   "tools.step.reset_timer": "Timer zurücksetzen: {name}",
+  "tools.step.gone.macro": "(ein gelöschtes Makro)",
+  "tools.step.macro": "Makro ausführen: {name}",
   "tools.step.audience_on": "Bildschirme im Saal einschalten",
   "tools.step.audience_off": "Bildschirme im Saal ausschalten",
   "tools.step.song": "Zum Lied gehen: {name}",

@@ -2608,6 +2608,13 @@ fn text_tab(ui: &mut egui::Ui, state: &mut HomeState, theme: &Theme) {
     let taken_roles: Vec<sp_model::Role> =
         draft.slide.objects.iter().filter_map(|object| object.role.clone()).collect();
     let template = theme.template_for(&draft.slide);
+    // Start when the slide is shown: for a box of a song's slide that shows a timer. It is the
+    // slide's own Start action for that timer, seen from the box: nothing more is kept.
+    let on_song_slide =
+        !for_theme && !crate::stage_editor::is_stage(draft) && draft.at.presentation != crate::props::PROP_SLOT;
+    let started: Vec<sp_model::Uuid> =
+        timers.iter().map(|(id, _)| *id).filter(|id| draft.slide.starts_timer(*id)).collect();
+    let mut start_asked: Option<(sp_model::Uuid, bool)> = None;
     let Some(object) = draft.selected_object_mut() else {
         return nothing_selected(ui);
     };
@@ -2841,7 +2848,7 @@ fn text_tab(ui: &mut egui::Ui, state: &mut HomeState, theme: &Theme) {
             }
             object.link = link;
         }
-        if let Some(sp_model::TextLink::Timer { format, .. }) = &mut object.link {
+        if let Some(sp_model::TextLink::Timer { id, format }) = &mut object.link {
             let before = *format;
             row(ui, column, t("inspector.row.timer_format", "Format"), |ui| {
                 choice(
@@ -2856,6 +2863,24 @@ fn text_tab(ui: &mut egui::Ui, state: &mut HomeState, theme: &Theme) {
                 );
             });
             inspector.new_step |= *format != before;
+            if on_song_slide {
+                let on = started.contains(id);
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    let hint = t(
+                        "inspector.timer_start.hint",
+                        "Start this timer whenever this slide goes on screen, so nobody has to press Start.",
+                    );
+                    if crate::home::switch(ui, on, hint) {
+                        start_asked = Some((*id, !on));
+                    }
+                    let words = t("inspector.timer_start", "Start when the slide is shown");
+                    let words =
+                        ui.painter().layout_no_wrap(words.to_owned(), FontId::proportional(12.5), crate::studio::TEXT);
+                    let (place, _) = ui.allocate_exact_size(words.size(), Sense::hover());
+                    ui.painter().galley(place.min, words, crate::studio::TEXT);
+                });
+            }
         }
     }
 
@@ -2946,6 +2971,12 @@ fn text_tab(ui: &mut egui::Ui, state: &mut HomeState, theme: &Theme) {
             }
         });
     });
+    // Start when the slide is shown, switched: the slide gets, or loses, exactly that action.
+    if let Some((timer, on)) = start_asked
+        && draft.slide.set_starts_timer(timer, on)
+    {
+        inspector.new_step = true;
+    }
 }
 
 /// Puts the box's own value back in each setting a word can have.
@@ -4945,6 +4976,92 @@ mod tests {
         for events in [vec![egui::Event::PointerMoved(at)], vec![press(true)], vec![press(false)], vec![]] {
             frame_with((ctx, time), state, theme, events, "");
         }
+    }
+
+    #[test]
+    fn start_when_the_slide_is_shown_is_the_slides_own_start_action_for_the_boxs_timer() {
+        crate::i18n::with_language(crate::i18n::Language::English, || {
+            use sp_model::{ClearWhat, ShowAction, TextLink, TimerDo};
+            let theme = Theme::builtin();
+            let label = "Start when the slide is shown";
+            let mut state = editing_text(InspectorTab::Own, false, false);
+            let (timer, second) =
+                (crate::timers::Timer::new("Countdown".to_owned()), crate::timers::Timer::new("Sermon".to_owned()));
+            let (id, other) = (timer.id, second.id);
+            state.timers.extend([timer, second]);
+            // A box with its own words has no such switch.
+            assert!(
+                frame_with((&crate::studio::tests::styled(), &mut 0.0), &mut state, &theme, vec![], label).is_none()
+            );
+            let draft = state.editing.as_mut().unwrap();
+            draft.selected_object_mut().unwrap().link = Some(TextLink::Timer { id, format: TimerFormat::Automatic });
+            // What the slide did already stays, in its order, whatever the switch does.
+            let had = vec![ShowAction::Clear { what: ClearWhat::Media }, ShowAction::Timer { id, act: TimerDo::Reset }];
+            draft.slide.actions.clone_from(&had);
+            let (ctx, mut time) = (crate::studio::tests::styled(), 0.0);
+            let actions = |state: &HomeState| state.editing.as_ref().unwrap().slide.actions.clone();
+            // The switch is left of its words, in the same line.
+            let switch = |state: &mut HomeState, ctx: &egui::Context, time: &mut f64| {
+                let (words, place) = word_rects_in(ctx, time, state, &theme)
+                    .into_iter()
+                    .find(|(words, _)| words == label)
+                    .expect("the switch's words");
+                assert_eq!(words, label);
+                pos2(place.min.x - 8.0 - 17.0, place.center().y)
+            };
+            let at = switch(&mut state, &ctx, &mut time);
+            click_point(&ctx, &mut time, &mut state, &theme, at);
+            let start = ShowAction::Timer { id, act: TimerDo::Start };
+            assert_eq!(actions(&state), [had.clone(), vec![start.clone()]].concat(), "on: exactly the Start is added");
+            assert!(state.inspector.new_step, "a step of its own for Undo");
+            // Shown for another timer, the switch is off: it says what the slide does, and keeps nothing.
+            let draft = state.editing.as_mut().unwrap();
+            draft.selected_object_mut().unwrap().link =
+                Some(TextLink::Timer { id: other, format: TimerFormat::Automatic });
+            let at = switch(&mut state, &ctx, &mut time);
+            click_point(&ctx, &mut time, &mut state, &theme, at);
+            let start_other = ShowAction::Timer { id: other, act: TimerDo::Start };
+            assert_eq!(actions(&state), [had.clone(), vec![start.clone(), start_other]].concat());
+            click_point(&ctx, &mut time, &mut state, &theme, at);
+            assert_eq!(actions(&state), [had.clone(), vec![start]].concat(), "off: exactly that Start is taken off");
+            let draft = state.editing.as_mut().unwrap();
+            draft.selected_object_mut().unwrap().link = Some(TextLink::Timer { id, format: TimerFormat::Automatic });
+            let at = switch(&mut state, &ctx, &mut time);
+            click_point(&ctx, &mut time, &mut state, &theme, at);
+            assert_eq!(actions(&state), had, "and the first timer's");
+            // A prop's box that shows a timer has no such switch: a prop is no slide of a song.
+            state.editing.as_mut().unwrap().at.presentation = crate::props::PROP_SLOT;
+            assert!(frame_with((&ctx, &mut time), &mut state, &theme, vec![], label).is_none());
+        });
+    }
+
+    /// Every piece of words one frame of the inspector draws for `state` in `ctx`, with its room.
+    fn word_rects_in(ctx: &egui::Context, time: &mut f64, state: &mut HomeState, theme: &Theme) -> Vec<(String, Rect)> {
+        fn walk(shape: &egui::Shape, into: &mut Vec<(String, Rect)>) {
+            match shape {
+                egui::Shape::Text(text) => {
+                    into.push((text.galley.text().to_owned(), Rect::from_min_size(text.pos, text.galley.size())))
+                }
+                egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| walk(shape, into)),
+                _ => {}
+            }
+        }
+        let mut words = Vec::new();
+        for _ in 0..2 {
+            *time += 0.1;
+            let raw = RawInput {
+                screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(PANEL_WIDTH, 2400.0))),
+                time: Some(*time),
+                ..RawInput::default()
+            };
+            let output = ctx.run_ui(raw, |ui| {
+                egui::CentralPanel::default().frame(Frame::NONE).show(ui, |ui| inspector(ui, state, theme, &[]));
+            });
+            words.clear();
+            output.shapes.iter().for_each(|clipped| walk(&clipped.shape, &mut words));
+            output.drop_without_applying_deltas();
+        }
+        words
     }
 
     #[test]

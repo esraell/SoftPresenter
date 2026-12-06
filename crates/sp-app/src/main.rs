@@ -3739,10 +3739,11 @@ impl App {
         }
         if self.show.live() != live_before
             && let Some((_, slide)) = self.show.live_slide()
-            && !slide.actions.is_empty()
+            && slide.does_something()
             && let Some(running) = self.running.as_mut()
         {
-            running.home_state.actions_to_run.extend(slide.actions.iter().cloned());
+            let does = macros::slide_does(slide, &running.home_state.macros);
+            running.home_state.actions_to_run.extend(does);
             running.home_state.actions_depth = depth;
         }
         if any && let Some(running) = self.running.as_ref() {
@@ -5654,7 +5655,12 @@ impl App {
         let depth = std::mem::take(&mut running.home_state.actions_depth);
         // Two slides whose actions go to each other's songs would send the show back and forth
         // for ever; a chain of slides' actions stops after a few steps.
-        if actions.is_empty() || depth >= MAX_ACTION_CHAIN {
+        if actions.is_empty() {
+            return;
+        }
+        if depth >= MAX_ACTION_CHAIN {
+            // Said once for the chain: what waited is dropped here, and nothing follows it.
+            applog::event("actions", &macros::chain_stopped(depth, actions.len()));
             return;
         }
         self.action_depth = Some(depth);
@@ -9052,6 +9058,8 @@ impl App {
                     state.props.iter().map(|p| p.id).collect(),
                 )
             });
+        let macros: Vec<Uuid> =
+            self.running.as_ref().map_or_else(Vec::new, |r| r.home_state.macros.iter().map(|m| m.id).collect());
         let mut media_seen = PackMedia::default();
         let mut brought = pack::Brought::default();
         let mut themes_in: HashMap<Uuid, Uuid> = HashMap::new();
@@ -9069,6 +9077,8 @@ impl App {
             pack::bring_song_files(&mut song, &opened, &dir, &mut brought);
             for group in &mut song.groups {
                 for slide in &mut group.slides {
+                    // A macro the slide runs that this computer doesn't have counts as lost too.
+                    lost_actions += slide.macros.iter().filter(|id| !macros.contains(id)).count();
                     for action in &mut slide.actions {
                         let found = match action {
                             ShowAction::Song { key }

@@ -638,6 +638,7 @@ fn tidy_slide(mut slide: Slide, chars: &mut CharFixes) -> (Vec<Slide>, Outcome) 
                 part.label = None;
                 part.notes = None;
                 part.actions.clear();
+                part.macros.clear();
                 part.hot_key = None;
                 part.check = None;
             }

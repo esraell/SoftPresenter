@@ -886,6 +886,8 @@ impl crate::App {
             },
             "template" => self.slide_template(words),
             "media" => self.slide_media(words),
+            "macro" => self.slide_runs(words, true),
+            "timer" => self.slide_runs(words, false),
             "web" => self.slide_web(words),
             _ => return None,
         };
@@ -1074,6 +1076,71 @@ impl crate::App {
             }
             let said =
                 item.as_ref().map_or_else(|| "no media".to_owned(), |(_, name)| format!("shows {name} behind it"));
+            song.with_slide(index, changed).map(|song| (song, format!("slide {} {said}", index + 1)))
+        })
+    }
+
+    /// `slide macro SONG N MACRO|none` and `slide timer SONG N TIMER|none`: a macro the slide
+    /// runs, or a timer it starts, when it goes on screen, as dropping the macro's or the timer's
+    /// card on the slide does; one it has already stays as it is. `none` takes them all off (the
+    /// macros, or the timers' Start actions), and `MACRO off` (`TIMER off`) only that one.
+    fn slide_runs(&mut self, words: &[String], a_macro: bool) -> Result<Reply, String> {
+        let usage = if a_macro {
+            "slide macro SONG N MACRO|none   (MACRO off takes one off)"
+        } else {
+            "slide timer SONG N TIMER|none   (TIMER off takes one off)"
+        };
+        let [song, number, name @ ..] = words else { return Err(usage.to_owned()) };
+        if name.is_empty() {
+            return Err(usage.to_owned());
+        }
+        let (name, off) = match name {
+            [name @ .., last] if !name.is_empty() && last.eq_ignore_ascii_case("off") => (name, true),
+            name => (name, false),
+        };
+        let wanted = name.join(" ");
+        let state = &self.running.as_ref().ok_or("The app isn't ready.")?.home_state;
+        let one = if wanted.eq_ignore_ascii_case("none") {
+            None
+        } else if a_macro {
+            let names: Vec<String> = state.macros.iter().map(|made| made.name.clone()).collect();
+            let at = crate::control::find("macro", &names, &wanted)?;
+            Some((state.macros[at].id, names[at].clone()))
+        } else {
+            let names: Vec<String> = state.timers.iter().map(|timer| timer.name.clone()).collect();
+            let at = crate::control::find("timer", &names, &wanted)?;
+            Some((state.timers[at].id, names[at].clone()))
+        };
+        self.slide_edit(&[song.clone(), number.clone()], move |song, index, _| {
+            let (_, slide) = song.slide(index)?;
+            let mut changed = slide.clone();
+            let start = |action: &ShowAction| matches!(action, ShowAction::Timer { act: sp_model::TimerDo::Start, .. });
+            let said = match (&one, a_macro, off) {
+                (None, true, _) => {
+                    changed.macros.clear();
+                    "runs no macro".to_owned()
+                }
+                (None, false, _) => {
+                    changed.actions.retain(|action| !start(action));
+                    "starts no timer".to_owned()
+                }
+                (Some((id, name)), true, true) => {
+                    changed.macros.retain(|have| have != id);
+                    format!("no longer runs the macro {name}")
+                }
+                (Some((id, name)), false, true) => {
+                    changed.set_starts_timer(*id, false);
+                    format!("no longer starts the timer {name}")
+                }
+                (Some((id, name)), true, false) => match changed.add_macro(*id) {
+                    true => format!("runs the macro {name} when it goes on screen"),
+                    false => format!("runs the macro {name} already"),
+                },
+                (Some((id, name)), false, false) => match changed.set_starts_timer(*id, true) {
+                    true => format!("starts the timer {name} when it goes on screen"),
+                    false => format!("starts the timer {name} already"),
+                },
+            };
             song.with_slide(index, changed).map(|song| (song, format!("slide {} {said}", index + 1)))
         })
     }

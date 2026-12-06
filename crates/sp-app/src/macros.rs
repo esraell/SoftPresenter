@@ -61,6 +61,28 @@ impl Macro {
     }
 }
 
+/// What a slide does when it goes on screen, in the order it is done: its own actions, then
+/// the steps of each macro it runs, as the macro is now. A macro that has been deleted since
+/// does nothing.
+pub fn slide_does(slide: &sp_model::Slide, macros: &[Macro]) -> Vec<ShowAction> {
+    let ran = slide.macros.iter().filter_map(|id| macros.iter().find(|made| made.id == *id));
+    slide.actions.iter().chain(ran.flat_map(|made| &made.actions)).cloned().collect()
+}
+
+/// What the log says when slides that set each other going (a slide whose macro goes to a song
+/// whose first slide runs a macro that comes back, and so on round) are stopped.
+pub fn chain_stopped(depth: u8, waiting: usize) -> String {
+    format!("stopped a chain of slides setting each other going after {depth} slides; {waiting} left undone")
+}
+
+/// What a macro a slide runs is called, for the slide's tags and menu; one deleted since is
+/// said plainly, so it can be seen to need taking off.
+pub fn macro_said(macros: &[Macro], id: Uuid) -> String {
+    let gone = t("tools.step.gone.macro", "(a macro that has been deleted)");
+    let name = macros.iter().find(|made| made.id == id).map_or(gone, |made| made.name.as_str());
+    tf("tools.step.macro", "Run Macro: {name}", &[("name", name)])
+}
+
 /// What an action does, in words, given the names of what it names, always in English: for the
 /// command line, which speaks English whatever the window's language. The window says it with
 /// [`said`].
@@ -301,6 +323,31 @@ fn to_save_at(path: std::path::PathBuf, macros: &[Macro]) -> crate::writer::Save
 mod tests {
     use super::*;
     use sp_model::{ClearWhat, TimerDo};
+
+    #[test]
+    fn a_slide_does_its_own_actions_then_the_steps_of_the_macros_it_runs() {
+        let timer = Uuid::from_u128(3);
+        let mut lights = Macro::new("Lights".to_owned());
+        lights.actions = vec![ShowAction::Audience { on: true }, ShowAction::Clear { what: ClearWhat::Props }];
+        let mut quiet = Macro::new("Quiet".to_owned());
+        quiet.actions = vec![ShowAction::Clear { what: ClearWhat::Audio }];
+        let macros = [lights.clone(), quiet.clone()];
+        let mut slide = sp_model::Slide::new(Vec::new());
+        assert!(slide_does(&slide, &macros).is_empty());
+        slide.set_starts_timer(timer, true);
+        // In the order they were put on the slide, not the order of the Macros tab; one deleted
+        // since does nothing, and the rest still run.
+        slide.macros = vec![quiet.id, Uuid::from_u128(99), lights.id];
+        let start = ShowAction::Timer { id: timer, act: TimerDo::Start };
+        assert_eq!(slide_does(&slide, &macros), [vec![start.clone()], quiet.actions, lights.actions.clone()].concat());
+        // The macro as it is now: a step added to it since is run too.
+        let mut longer = lights;
+        longer.actions.push(ShowAction::CanvaSync);
+        slide.macros = vec![longer.id];
+        assert_eq!(slide_does(&slide, std::slice::from_ref(&longer)), [vec![start], longer.actions.clone()].concat());
+        assert_eq!(macro_said(&macros, longer.id), "Run Macro: Lights");
+        assert_eq!(macro_said(&macros, Uuid::from_u128(99)), "Run Macro: (a macro that has been deleted)");
+    }
 
     #[test]
     fn a_macros_file_that_cant_be_read_is_kept_aside_and_never_saved_over() {

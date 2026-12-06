@@ -16,8 +16,8 @@ Size: S = under a day, M = days, L = a week or more. Sunday: how much it matters
    the Service view. · S–M
 3. **Corner pin (keystone).** Square up a projector that is off-axis. · M
 4. **More slide and macro actions.** Audio tracks and playlists, clearing audio and
-   announcements, changing a stage layout or a saved screen setup, running another macro,
-   media playlists. · S each
+   announcements, changing a stage layout or a saved screen setup, running another macro from a macro
+   (a slide can run one), media playlists. · S each
 5. **A whole song that moves on by itself.** Announcement loops with one setting. · S
 6. **Clear buttons of your own.** Each clears a chosen set of layers. · M
 7. **Slides shown on the stage screens only**, and an action that changes a stage layout. · M

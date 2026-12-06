@@ -60,6 +60,8 @@
   "tools.step.start_timer": "Iniciar temporizador: {name}",
   "tools.step.stop_timer": "Parar temporizador: {name}",
   "tools.step.reset_timer": "Reiniciar temporizador: {name}",
+  "tools.step.gone.macro": "(una macro que se ha eliminado)",
+  "tools.step.macro": "Ejecutar macro: {name}",
   "tools.step.audience_on": "Encender las pantallas del público",
   "tools.step.audience_off": "Apagar las pantallas del público",
   "tools.step.song": "Ir a la canción: {name}",
