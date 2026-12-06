@@ -64,6 +64,16 @@ impl WebFrames {
         self.0.lock().ok().and_then(|mut newest| newest.frame.take())
     }
 
+    /// The page's next picture is kept though it is the same as the last (see
+    /// [`crate::Frames::lend_again`]): a page gives pictures all the time, and only the ones
+    /// that differ are kept.
+    pub fn lend_again(&self) {
+        #[cfg(any(target_os = "macos", test))]
+        if let Ok(mut newest) = self.0.lock() {
+            newest.last = None;
+        }
+    }
+
     /// True when both take pictures from the same page.
     pub fn same(&self, other: &WebFrames) -> bool {
         Arc::ptr_eq(&self.0, &other.0)
@@ -264,6 +274,23 @@ pub fn pump(seconds: f64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_pages_picture_asked_for_again_is_kept_though_it_is_the_same() {
+        let frames = WebFrames::default();
+        let picture = || Frame { width: 2, height: 1, rgba: vec![9; 8] };
+        frames.put(picture());
+        assert!(frames.next().is_some());
+        // The same picture again is let go, as ever.
+        frames.put(picture());
+        assert!(frames.next().is_none());
+        // Asked for again (the screens' thread started over), the page's next picture is kept.
+        frames.lend_again();
+        frames.put(picture());
+        assert_eq!(frames.next().map(|frame| frame.rgba), Some(vec![9; 8]));
+        frames.put(picture());
+        assert!(frames.next().is_none(), "once");
+    }
 
     #[test]
     fn only_https_pages_and_this_computers_own_are_opened() {

@@ -12654,6 +12654,10 @@ impl App {
         if running.output.as_ref().is_some_and(OutputHandle::is_finished) {
             running.home_state.output_has_stopped();
         }
+        // What was on screen taken off because the screens could not draw it: said each time.
+        if let Some(output) = running.output.as_ref() {
+            running.home_state.output_took_off(output.taken_off());
+        }
         let mut commands = Vec::new();
         // How far the preview's fade has got: the same time and easing as the output's.
         let seconds = running.home_state.dissolve_seconds();

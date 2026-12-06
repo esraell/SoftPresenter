@@ -385,6 +385,7 @@ impl Player {
             zero_copy: self.zero_copy.clone(),
             parked: self.parked.clone(),
             pace: self.pace.clone(),
+            again: Arc::default(),
         }
     }
 
@@ -531,9 +532,17 @@ pub struct Frames {
     parked: Arc<Mutex<Option<Parked>>>,
     /// How the pictures reach the screens (see [`crate::pace`]).
     pace: Arc<crate::pace::Pace>,
+    /// The picture for now is to be given once more though it isn't new (see `lend_again`).
+    again: Arc<AtomicBool>,
 }
 
 impl Frames {
+    /// The picture the video shows now is given once more by the next call that takes one,
+    /// though it was taken before (see [`crate::Frames::lend_again`]).
+    pub fn lend_again(&self) {
+        self.again.store(true, Ordering::Relaxed);
+    }
+
     /// The newest picture as a GPU texture made of the decoder's own memory, with nothing copied
     /// ([`GpuNext::Picture`]); [`GpuNext::Nothing`] when there is no new picture since the last
     /// was taken; and [`GpuNext::Unavailable`], with no picture taken, when this video's
@@ -620,9 +629,13 @@ impl Frames {
         // SAFETY: a video output may be asked for pictures from any thread; these are plain values.
         let time = unsafe { self.output.itemTimeForMachAbsoluteTime(host) };
         // SAFETY: as above.
-        if !unsafe { self.output.hasNewPixelBufferForItemTime(time) } {
+        let new = unsafe { self.output.hasNewPixelBufferForItemTime(time) };
+        // One asked for again is copied though it isn't new: the output gives the picture for a
+        // time whenever it is asked, or nothing, and then there is none to show as before.
+        if !new && !self.again.load(Ordering::Relaxed) {
             return None;
         }
+        self.again.store(false, Ordering::Relaxed);
         // SAFETY: reads a constant the framework defines.
         let mut shown_at = unsafe { kCMTimeZero };
         // SAFETY: as above; the pointer is to a CMTime of this frame's, which the call fills with

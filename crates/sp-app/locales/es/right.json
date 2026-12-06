@@ -26,6 +26,7 @@
   "right.preview.on_screen": "En pantalla",
   "right.preview.clear": "Despejada",
   "right.preview.stopped": "La salida se ha detenido. Reinicia SoftPresenter para recuperarla.",
+  "right.preview.taken_off": "Las pantallas no pudieron dibujar lo que tenían, así que se ha quitado. Muestra una diapositiva para continuar.",
   "right.preview.audience_off": "Las pantallas del público están apagadas",
   "right.preview.go_live": "Ir a la diapositiva que está en pantalla",
   "right.preview.looking_at": "Viendo {screen}",

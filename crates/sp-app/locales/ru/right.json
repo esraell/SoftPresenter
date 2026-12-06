@@ -28,6 +28,7 @@
   "right.preview.on_screen": "На экране",
   "right.preview.clear": "Пусто",
   "right.preview.stopped": "Вывод остановился. Перезапустите SoftPresenter, чтобы вернуть его.",
+  "right.preview.taken_off": "Экраны не смогли отрисовать то, что на них было, поэтому это убрано. Покажите слайд, чтобы продолжить.",
   "right.preview.audience_off": "Экраны для зала выключены",
   "right.preview.go_live": "Перейти к слайду, который на экране",
   "right.preview.looking_at": "Просмотр: {screen}",

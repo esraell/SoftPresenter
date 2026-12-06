@@ -240,6 +240,24 @@ impl Frames {
         }
     }
 
+    /// The picture the video shows now is lent once more, by the next call that takes one, though
+    /// it was taken before: for a taker that has lost what it made of it (the screens' thread
+    /// starting over after a fault makes its textures anew). Without this a video that is
+    /// paused, or stands on its last picture, has nothing new to give, and would not be shown
+    /// until it moved. A video that is playing gives its next picture anyway.
+    pub fn lend_again(&self) {
+        match self {
+            Frames::Video(video) => match video.now() {
+                #[cfg(target_os = "macos")]
+                Source::System(frames) => frames.lend_again(),
+                #[cfg(target_os = "macos")]
+                Source::Opening => {}
+                Source::Ffmpeg(frames) => frames.lend_again(),
+            },
+            Frames::Web(frames) => frames.lend_again(),
+        }
+    }
+
     /// From now on this video's pictures are copied, as [`Frames::next_with`] does, and none goes
     /// to the GPU as the decoder's own memory: for when one taken that way couldn't be shown.
     #[cfg(target_os = "macos")]

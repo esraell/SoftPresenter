@@ -2669,16 +2669,30 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
 - A fault on the thread that draws the screens (a panic in the drawing or in the graphics
   library) no longer ends every screen, NDI source and DeckLink output until the app is started
   again. It is caught: the thread makes its painter, its textures and all it had drawn anew,
-  keeps the windows, the NDI sources and the DeckLink outputs (receivers and switchers never see
-  them go), and draws what is on screen again everywhere, with whatever the operator asked for
-  meanwhile; a fade under way is lost, and the screens show the picture it was going to. The
-  window says nothing of one that worked: the log has the fault (`[crash]`, with its place) and
-  a line saying the screens were started again, and a crash report is sent where reports are
-  on. At the third fault within a minute the thread is not started again: the log says so, and
-  the window says, as before, that the output has stopped and to restart SoftPresenter. A slide
-  or a window being taken in at the very moment of the fault is not taken in again: the screens
-  come back as they were before it. A run with no fault pays nothing for each picture: the
-  catch is entered once, as the thread starts.
+  keeps the windows (each set up again), the NDI sources and the DeckLink outputs (receivers and
+  switchers never see them go), and draws what is on screen again everywhere, with whatever the
+  operator asked for meanwhile; a fade under way is lost, and the screens show the picture it
+  was going to; a paused video shows its picture again. The window says nothing of one that
+  worked: the log has the fault (`[crash]`, with its place) and a line saying the screens were
+  started again, and a crash report is sent where reports are on.
+  - A second fault within five minutes with the same on screen (or a third within a minute,
+    whatever is on screen) is most likely made by what is on screen: the slide, the media, the
+    announcement and the props are taken off, the screens show the theme's background, and the
+    operator gets one notice ("The screens could not draw what was on them, so it was taken
+    off. Show a slide to go on."). The next thing shown goes on as usual.
+  - Only faults with nothing on screen are counted towards a limit: at the third within a
+    minute the thread draws no more. It is not ended: every window, NDI source and DeckLink
+    output keeps the last picture it was given until the app is closed, the log says so, and
+    the window says, as before, that the output has stopped and to restart SoftPresenter.
+  - A fault while the app is closing never holds up the quit, and the NDI sources are still
+    stopped first.
+  - A window being taken in at the very moment of the fault is lost until its screen is
+    switched off and on, and a slide being taken in then is not on the screens.
+  - A run with no fault pays nothing for each picture: the catch is entered once, as the thread
+    starts.
+  - The pictures and fonts every drawing thread shares stay usable after a fault on any of them
+    (a lock held then used to fail every later use, so pictures were read again from their
+    files for every drawing).
 - While a video plays, only the screens that show it are drawn again for each of its pictures:
   an audience screen with the media layer on (or with a video in a box on its slide or in its
   announcements), a stage screen that shows a picture of such a screen, and the same screens'

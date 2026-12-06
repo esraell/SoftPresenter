@@ -85,6 +85,25 @@ pub struct Frame {
 }
 
 impl Frame {
+    /// This frame with everything taken off it: no slide, no picture or video behind, no page,
+    /// no NDI picture; the theme stays, so the screens show its background (or black). What the
+    /// screens are left with when what was on them made their thread panic twice (see `run`).
+    fn emptied(&self) -> Frame {
+        Frame {
+            media: None,
+            video: None,
+            slide_video: Vec::new(),
+            ndi: Vec::new(),
+            slide: None,
+            version: None,
+            next: None,
+            build_step: 0,
+            end_mark: None,
+            voxlive: false,
+            ..self.clone()
+        }
+    }
+
     /// The frame the screens are sent while they wait for a page that has just gone on them to
     /// draw (VoxLive's captions, opened anew each time): the slide they showed (`held`, the
     /// frame last sent), with its pages, pictures and VoxLive's flag, so they go from it to the
@@ -753,13 +772,15 @@ impl PretendSlow {
     }
 }
 
-/// Testing aid: SOFTPRESENTER_OUTPUT_PANIC=PLACE, PLACE:TIMES or either with @SLIDES makes the
-/// screens' thread panic at a place in its work, as a fault nobody has found yet would: `draw`
-/// (as a drawing of every screen begins), `fade` (as a step of a fade begins) or `ndi` (as the
-/// pictures for NDI and DeckLink are about to be drawn); once, or the next TIMES times it comes
-/// there; from the start, or only once that many new slides have been put on screen, so a test
-/// chooses the moment by the slide it shows. The thread must start again and put what is on
-/// screen back everywhere, and stop for good at the limit (see `run`).
+/// Testing aid: SOFTPRESENTER_OUTPUT_PANIC=PLACE, PLACE:TIMES or either with @SLIDES (several
+/// with `;` between) makes the screens' thread panic at a place in its work, as a fault nobody
+/// has found yet would: `draw` (as a drawing of every screen begins), `fade` (as a step of a
+/// fade begins), `ndi` (as the pictures for NDI and DeckLink are about to be drawn), `present`
+/// (with a window's next picture in hand, before it is shown), `readback` (with copies for NDI
+/// and DeckLink on their way back from the GPU), `shutdown` (as the thread is told the app is
+/// closing) or `restart` (as it starts over after a panic); once, or the next TIMES times it
+/// comes there; from the start, or only once that many new slides have been put on screen, so
+/// a test chooses the moment by the slide it shows. See `run` for what must come of each.
 #[derive(Debug, PartialEq, Eq)]
 struct PretendPanic {
     place: PanicPlace,
@@ -773,10 +794,20 @@ enum PanicPlace {
     Draw,
     Fade,
     Ndi,
+    Present,
+    Readback,
+    Shutdown,
+    Restart,
 }
 
 impl PretendPanic {
-    /// What the switch asks for; `None` for anything else.
+    /// What the switch asks for, each place it names; nothing if any part of it is anything
+    /// else.
+    fn parse_all(asked: &str) -> Vec<PretendPanic> {
+        asked.split(';').map(PretendPanic::parse).collect::<Option<Vec<_>>>().unwrap_or_default()
+    }
+
+    /// One place of the switch; `None` for anything else.
     fn parse(asked: &str) -> Option<PretendPanic> {
         let (what, slides) = asked.split_once('@').unwrap_or((asked, "0"));
         let (place, times) = what.split_once(':').unwrap_or((what, "1"));
@@ -784,6 +815,10 @@ impl PretendPanic {
             "draw" => PanicPlace::Draw,
             "fade" => PanicPlace::Fade,
             "ndi" => PanicPlace::Ndi,
+            "present" => PanicPlace::Present,
+            "readback" => PanicPlace::Readback,
+            "shutdown" => PanicPlace::Shutdown,
+            "restart" => PanicPlace::Restart,
             _ => return None,
         };
         let left = times.trim().parse().ok().filter(|times| *times > 0)?;
@@ -1267,6 +1302,16 @@ pub struct LivePreview {
     /// Why a screen is not showing what it was asked to, as [`Undrawn`]'s number; 0 when every
     /// screen is.
     undrawn: std::sync::atomic::AtomicU8,
+    /// How many times what was on screen was taken off because it made the screens' thread
+    /// panic twice (see `run`): the window says so each time it goes up.
+    taken_off: std::sync::atomic::AtomicU32,
+    /// The screens' thread draws no more (see `hold`): it keeps its windows and sources as they
+    /// are until the app closes.
+    stopped: std::sync::atomic::AtomicBool,
+    /// The app is closing: `OutputHandle::shutdown` says so before it asks the thread to stop,
+    /// so a thread that panics from then on is not started again to wait for a message that
+    /// was taken already.
+    closing: std::sync::atomic::AtomicBool,
 }
 
 /// Wakes the operator's window (from the output thread) to show a new live preview.
@@ -1402,13 +1447,24 @@ impl OutputHandle {
         }
     }
 
-    /// True once the thread has stopped, which it only does on shutdown or a fatal error.
+    /// True once the screens draw no more: the thread has ended, or it panicked too often and
+    /// only holds its windows and sources as they are (see `hold`).
     pub fn is_finished(&self) -> bool {
-        self.thread.as_ref().is_none_or(JoinHandle::is_finished)
+        self.live_preview.stopped.load(std::sync::atomic::Ordering::Acquire)
+            || self.thread.as_ref().is_none_or(JoinHandle::is_finished)
+    }
+
+    /// How many times what was on screen has been taken off because the screens could not draw
+    /// it (see `run`).
+    pub fn taken_off(&self) -> u32 {
+        self.live_preview.taken_off.load(std::sync::atomic::Ordering::Acquire)
     }
 
     /// Stops the thread and waits for it.
     pub fn shutdown(mut self) {
+        // Said first, and not in the message: a thread that panics while it stops must not be
+        // started again, or this would wait for it for good.
+        self.live_preview.closing.store(true, std::sync::atomic::Ordering::Release);
         let _ = self.tx.send(OutputMsg::Shutdown);
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
@@ -1573,6 +1629,9 @@ struct Target {
     /// The window was uncovered while a fade was under way: it is shown again the picture it
     /// has (see `Output::uncovered`).
     uncovered: bool,
+    /// Testing aid: SOFTPRESENTER_OUTPUT_PANIC's `present` (see `PretendPanic`): the thread
+    /// panics with this window's next picture in hand.
+    pretend_panic: bool,
 }
 
 impl Target {
@@ -2022,7 +2081,14 @@ struct Output {
     /// started.
     pretend_slow: Option<PretendSlow>,
     /// Testing aid: SOFTPRESENTER_OUTPUT_PANIC (see `PretendPanic`).
-    pretend_panic: Option<PretendPanic>,
+    pretend_panic: Vec<PretendPanic>,
+    /// How many times what is on screen has changed (another slide, its words hidden or shown,
+    /// another picture or video behind, another announcement): a panic that comes twice with
+    /// this the same was most likely made by what is on screen (see `run`).
+    content: u64,
+    /// Just started over (see `start_again`): a video's picture is taken before the first
+    /// drawing, so a paused one is on the screens from that drawing on.
+    started_again: bool,
     started: Instant,
     /// How often and how long the screens are drawn, and how many video pictures came, for the log.
     timing: crate::applog::Timing,
@@ -2170,9 +2236,9 @@ fn run(
     // thread, and with it every screen, NDI source and DeckLink output until the app was
     // started again. It is caught here instead, once for the whole of `serve` and not for each
     // pass, so a run in which nothing goes wrong enters it once and pays nothing for each
-    // picture. The receiver stays
-    // here, outside: whatever the window sends meanwhile waits in it, and sending never fails
-    // or waits. See `Output::start_again` for what is made again and what is kept.
+    // picture. The receiver stays here, outside: whatever the window sends meanwhile waits in
+    // it, and sending never fails or waits. See `Output::start_again` for what is made again
+    // and what is kept, and `Restarts` for what is done after which panic.
     let mut restarts = Restarts::default();
     loop {
         let Err(_panic) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| serve(&mut output, &rx))) else {
@@ -2180,76 +2246,173 @@ fn run(
         };
         // The panic itself is in the log already, with its words and its place, and in the
         // crash report (the hook in `applog::start`); here only what was done about it.
-        if !restarts.another(Instant::now()) {
-            return crate::applog::problem("output", &restarts_over_words());
+        //
+        // The app is closing: the thread is not started again (the message that says so may be
+        // the very one it panicked on, and no other will come). The sources are still stopped.
+        if output.live_preview.closing.load(std::sync::atomic::Ordering::Acquire) {
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| output.stop_ndi()));
+            return;
         }
+        let after = restarts.another(Instant::now(), output.content);
+        if after == After::Held {
+            crate::applog::problem("output", &restarts_over_words());
+            return hold(&mut output, &rx);
+        }
+        let take_off = after != After::Again;
         let began = Instant::now();
-        let again = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| output.start_again()));
+        let again = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| output.start_again(take_off)));
         if !matches!(again, Ok(true)) {
-            // With no painter, or with the windows' surfaces gone as it unwound, there is
-            // nothing to go on with.
-            return crate::applog::problem(
+            crate::applog::problem(
                 "output",
-                "The screens stopped on an error and could not be started again. Restart SoftPresenter to bring \
-                 them back.",
+                "The screens stopped on an error and could not be started again. They keep what they show; \
+                 restart SoftPresenter to bring them back.",
             );
+            return hold(&mut output, &rx);
         }
         crate::applog::problem(
             "output",
-            &restarted_words(
-                restarts.count(),
-                began.elapsed(),
-                output.targets.len(),
-                output.ndi.len(),
-                output.decklink.len(),
-            ),
+            &restarted_words(after, began.elapsed(), output.targets.len(), output.ndi.len(), output.decklink.len()),
         );
+        // The operator is told, once, that what was on screen has been taken off.
+        if after == After::TakenOff {
+            output.live_preview.taken_off.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+            if let Some(wake) = &output.waker {
+                wake();
+            }
+        }
         // What is on screen now is drawn everywhere, with whatever the window asked for
         // meanwhile, as one drawing: the thread asks itself, behind what has queued up.
         let _ = output.from_ndi.send(OutputMsg::Redraw);
     }
 }
 
-/// How many panics of the screens' thread within [`RESTARTS_WITHIN`] end it for good: the third
-/// stops it. A fault that comes back with every drawing would otherwise start the thread again
-/// without end, each time compiling the painter's shaders, with nothing on the screens to show
-/// for it.
+/// The screens' thread draws no more: it panicked with nothing on screen as often as
+/// [`RESTARTS_MOST`] allows, or could not start over. It is not ended: ending it would let go of
+/// every window's surface, every NDI source and every DeckLink output, and the room, the stream
+/// and the switcher would lose their picture at once. Held, each keeps the last picture it was
+/// given (an NDI source and a DeckLink output go on sending theirs, from threads of their own)
+/// until the app is closed and started again, which the window asks for. Meanwhile it only lets
+/// go of what the window takes away (a screen hidden or switched off, a source or an output
+/// stopped), and stops the sources when the app closes; nothing is drawn.
+fn hold(output: &mut Output, rx: &Receiver<OutputMsg>) {
+    output.live_preview.stopped.store(true, std::sync::atomic::Ordering::Release);
+    if let Some(wake) = &output.waker {
+        wake();
+    }
+    for msg in rx {
+        let closing = matches!(msg, OutputMsg::Shutdown);
+        // Each is caught by itself: whatever goes wrong letting one thing go, the rest is kept.
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match msg {
+            OutputMsg::Shutdown => output.stop_ndi(),
+            OutputMsg::RemoveSurface(id) => output.targets.retain(|target| target.id != id),
+            OutputMsg::SetNdi { id, name: None, .. } => {
+                output.ndi.retain(|(have, _)| *have != id);
+                output.ndi_sound.retain(|(have, _)| *have != id);
+                if let Ok(mut shared) = output.ndi_status.lock() {
+                    shared.retain(|(have, _)| *have != id);
+                }
+            }
+            OutputMsg::SetDeckLink { id, wanted: None } => output.stop_decklink(id),
+            _ => {}
+        }));
+        if closing {
+            return;
+        }
+    }
+}
+
+/// How many panics of the screens' thread with nothing on screen, within [`RESTARTS_WITHIN`],
+/// stop it drawing for good: the third does (see `hold`).
 const RESTARTS_MOST: usize = 3;
 const RESTARTS_WITHIN: Duration = Duration::from_secs(60);
+/// How long after the thread started over a second panic, with the same on screen, is taken to
+/// be made by what is on screen.
+const SAME_WITHIN: Duration = Duration::from_secs(300);
 
-/// When the screens' thread panicked lately (see `run`).
+/// What is done after a panic of the screens' thread.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum After {
+    /// It starts over and draws what is on screen again.
+    Again,
+    /// It starts over with what was on screen taken off, and the operator is told.
+    TakenOff,
+    /// It starts over, what was on screen having been taken off already.
+    StillOff,
+    /// It draws no more (see `hold`).
+    Held,
+}
+
+/// What the screens' thread does after each panic (see `run`), from when it panicked before and
+/// whether what is on screen has changed since.
+///
+/// - A first panic: it starts over and draws what is on screen again. A fault that came from a
+///   moment's bad luck is over with that, and nobody in the room sees more than a fade cut
+///   short.
+/// - Another within [`SAME_WITHIN`] with the same on screen (or a third within a minute,
+///   whatever is on screen): what is on screen most likely makes it, and would make it again at
+///   once, so it starts over with the slide, the media, the announcement and the props taken
+///   off, leaving the theme's background, and the operator is told. The next thing shown goes
+///   on as usual. A video that panics once in every loop ends here too, not at the limit.
+/// - A panic with nothing on screen (taken off, and nothing shown since) can't be what is on
+///   screen: these are counted, and the third within [`RESTARTS_WITHIN`] stops the drawing.
+///   Only these are counted, so no slide, however bad, takes the outputs down.
 #[derive(Default)]
-struct Restarts(Vec<Instant>);
+struct Restarts {
+    /// When it last started over, and what was on screen then (`Output::content`).
+    last: Option<(Instant, u64)>,
+    /// What was on screen when it was taken off, while nothing has been shown since.
+    emptied: Option<u64>,
+    /// Every panic lately, and those with nothing on screen.
+    lately: Vec<Instant>,
+    emptied_lately: Vec<Instant>,
+}
 
 impl Restarts {
-    /// Notes a panic now, and says whether the thread may start again after it.
-    fn another(&mut self, now: Instant) -> bool {
-        self.0.retain(|at| now.saturating_duration_since(*at) < RESTARTS_WITHIN);
-        self.0.push(now);
-        self.0.len() < RESTARTS_MOST
-    }
-
-    /// How many panics are counted now.
-    fn count(&self) -> usize {
-        self.0.len()
+    /// Notes a panic now, with this on screen, and says what is to be done.
+    fn another(&mut self, now: Instant, content: u64) -> After {
+        let recent = |at: &Instant| now.saturating_duration_since(*at) < RESTARTS_WITHIN;
+        self.lately.retain(recent);
+        self.lately.push(now);
+        let same =
+            self.last.is_some_and(|(at, shown)| shown == content && now.saturating_duration_since(at) < SAME_WITHIN);
+        self.last = Some((now, content));
+        if self.emptied == Some(content) {
+            self.emptied_lately.retain(recent);
+            self.emptied_lately.push(now);
+            return if self.emptied_lately.len() >= RESTARTS_MOST { After::Held } else { After::StillOff };
+        }
+        self.emptied_lately.clear();
+        if same || self.lately.len() >= RESTARTS_MOST {
+            self.emptied = Some(content);
+            return After::TakenOff;
+        }
+        self.emptied = None;
+        After::Again
     }
 }
 
 /// What the log says when the screens' thread has started again.
-fn restarted_words(count: usize, took: Duration, windows: usize, ndi: usize, decklink: usize) -> String {
+fn restarted_words(after: After, took: Duration, windows: usize, ndi: usize, decklink: usize) -> String {
+    let shown = match after {
+        After::TakenOff => {
+            "what was on screen was taken off, since it stopped them twice, and the operator is told; the next \
+             thing shown goes on as usual"
+        }
+        After::StillOff => "nothing was on screen; if this goes on they stop drawing and keep what they show",
+        After::Again | After::Held => "what is on screen is drawn again everywhere",
+    };
     format!(
         "The screens stopped on an error (the crash line before this one says which) and were started again in \
-         {:.0} ms, with {windows} windows, {ndi} NDI sources and {decklink} DeckLink outputs: what is on screen is \
-         drawn again everywhere. That is {count} in the last minute; at {RESTARTS_MOST} they are not started again.",
+         {:.0} ms, with {windows} windows, {ndi} NDI sources and {decklink} DeckLink outputs: {shown}.",
         took.as_secs_f64() * 1000.0
     )
 }
 
-/// What the log says when it is not started again. (The window says the output has stopped.)
+/// What the log says when the screens draw no more. (The window says the output has stopped.)
 fn restarts_over_words() -> String {
     format!(
-        "The screens stopped on an error {RESTARTS_MOST} times within {} seconds and are not started again. Restart \
-         SoftPresenter to bring them back.",
+        "The screens stopped on an error {RESTARTS_MOST} times within {} seconds with nothing on screen, and are \
+         not started again. They keep what they show; restart SoftPresenter to bring them back.",
         RESTARTS_WITHIN.as_secs()
     )
 }
@@ -2385,7 +2548,10 @@ impl Output {
             // Testing aid: SOFTPRESENTER_OUTPUT_PANIC (see `PretendPanic`).
             pretend_panic: crate::testing_aids::var("SOFTPRESENTER_OUTPUT_PANIC")
                 .as_deref()
-                .and_then(PretendPanic::parse),
+                .map(PretendPanic::parse_all)
+                .unwrap_or_default(),
+            content: 0,
+            started_again: false,
             fade_cache: fade_cache_wanted(),
             steady: Vec::new(),
             fade_drawn: None,
@@ -2420,6 +2586,11 @@ impl Output {
 /// The screens' thread's work, until the app closes (or the window's side has gone).
 fn serve(output: &mut Output, rx: &Receiver<OutputMsg>) {
     output.held.begin(Instant::now(), output.totals());
+    // Started over: the video's picture now is taken before the drawing the thread asked itself
+    // for, which then shows it (the player lends it again: see `Output::start_again`).
+    if std::mem::take(&mut output.started_again) {
+        output.take_video_picture();
+    }
     loop {
         // Each time round is a pass of its own, as is the work after each wait below: one held
         // up is written to the log with where its time went.
@@ -2654,9 +2825,7 @@ fn serve(output: &mut Output, rx: &Receiver<OutputMsg>) {
                         output.step_at = now;
                         new_picture = true;
                         // Testing aid: SOFTPRESENTER_OUTPUT_PANIC (see `PretendPanic`).
-                        if let Some(aid) = &mut output.pretend_panic {
-                            aid.new_slide();
-                        }
+                        output.pretend_panic.iter_mut().for_each(PretendPanic::new_slide);
                     } else if frame.build_step > output.frame.build_step {
                         // A click build is drawn moving on the slide already there, not faded to.
                         output.step_at = now;
@@ -2692,6 +2861,7 @@ fn serve(output: &mut Output, rx: &Receiver<OutputMsg>) {
                     // the operator.
                     if going.new_slide || going.words || going.new_media || !same_video {
                         output.round.new_picture();
+                        output.content += 1;
                     }
                     output.look = going.look;
                     output.frame = frame;
@@ -2752,6 +2922,7 @@ fn serve(output: &mut Output, rx: &Receiver<OutputMsg>) {
                     // gets all its tries.
                     if !same {
                         output.round.new_picture();
+                        output.content += 1;
                         output.look = announcement_look(&output.frame);
                         new_picture = true;
                     }
@@ -2821,24 +2992,8 @@ fn serve(output: &mut Output, rx: &Receiver<OutputMsg>) {
                 }
                 OutputMsg::NextPictureCame => window_came = true,
                 OutputMsg::Shutdown => {
-                    // The app is closing: each NDI source finishes the picture it is sending
-                    // and is taken down before the program goes (see `NdiOutput::stop`). The
-                    // sound stops being handed to them first.
-                    output.ndi_sound.clear();
-                    let stopping = Instant::now();
-                    let (names, sources): (Vec<String>, Vec<NdiOutput>) =
-                        output.ndi.drain(..).map(|(_, ndi)| (ndi.name().to_owned(), ndi)).unzip();
-                    if !sources.is_empty() {
-                        // Together, two seconds at most in all, however many there are.
-                        NdiOutput::stop_all(sources);
-                        let took = stopping.elapsed().as_secs_f64() * 1000.0;
-                        for name in names {
-                            crate::applog::event(
-                                "ndi",
-                                &format!("NDI \"{name}\" was stopped before closing, in {took:.0} ms"),
-                            );
-                        }
-                    }
+                    output.panic_aid(PanicPlace::Shutdown);
+                    output.stop_ndi();
                     return;
                 }
             }
@@ -3136,6 +3291,7 @@ impl Output {
             passed_over: None,
             passed_over_said: false,
             uncovered: false,
+            pretend_panic: false,
             close: None,
             close_shown: None,
             close_mark,
@@ -3189,21 +3345,28 @@ impl Output {
     ///   textures and every window's surface belong to them, so this thread can't swap them
     ///   for others); one that is lost says so by itself (`set_device_lost_callback`);
     /// - each window's surface, with the thread that asks for its pictures and any picture it
-    ///   is owed (`NextPicture`), set up as it was: the window goes on showing the picture it
-    ///   has until the next is drawn;
+    ///   is owed (`NextPicture`): the window goes on showing the picture it has until the next
+    ///   is drawn. The surface is set up again before that (`configured` is false): a panic
+    ///   with the window's next picture in hand lets that picture go without giving it back
+    ///   to the window system, which then, on DirectX 12, hands the pictures out one behind,
+    ///   so the window would show the slide before after every cut; setting the surface up
+    ///   again puts that right, as it does a size set while the thread unwound;
     /// - the NDI sources and DeckLink outputs, which run on threads of their own: receivers and
     ///   switchers never see them go;
     /// - what is on screen and how each screen shows it (the frame, the layers over it, the
     ///   looks, themes and stage layouts, the screens switched off or naming themselves), all
-    ///   of it plain values the window sent.
+    ///   of it plain values the window sent. With `take_off`, the slide, the media, the
+    ///   announcement and the props are taken off instead (see `Restarts`).
     ///
     /// What the message in hand at the panic was doing is not done again: a window whose
-    /// surface was being taken in, or a slide being taken in, is as it was before that message.
-    fn start_again(&mut self) -> bool {
+    /// surface was being taken in is lost, and stays as it was until its screen is switched
+    /// off and on; a slide being taken in is not on the screens.
+    ///
+    /// Everything that can fail is done before anything is moved over, so a panic in here
+    /// leaves the windows and the sources where they were, for `hold` to keep.
+    fn start_again(&mut self, take_off: bool) -> bool {
+        self.panic_aid(PanicPlace::Restart);
         let Some(painter) = screens_painter(&self.device, &self.queue) else { return false };
-        // A lock held as the thread unwound is marked poisoned, and would never be read again.
-        self.ndi_status.clear_poison();
-        self.decklink_status.clear_poison();
         let mut fresh = Output::new(
             self.device.clone(),
             self.queue.clone(),
@@ -3214,10 +3377,32 @@ impl Output {
             self.live_preview.clone(),
             self.waker.clone(),
         );
-        // What is on screen.
-        fresh.frame = self.frame.clone();
-        fresh.overlay = std::mem::take(&mut self.overlay);
-        fresh.announcement = self.announcement.take();
+        // What is drawn for each window, made anew.
+        let made: Vec<_> = self
+            .targets
+            .iter()
+            .map(|window| {
+                let (blitter, close_mark) = fresh.window_tools(window.config.format);
+                (blitter, close_mark, target_texture(&self.device, window.config.width, window.config.height))
+            })
+            .collect();
+        // From here on nothing fails: values are only moved.
+        //
+        // A lock held as the thread unwound is marked poisoned, and would never be read again.
+        self.ndi_status.clear_poison();
+        self.decklink_status.clear_poison();
+        // Should the panic have come between noting that the window is to be woken for a new
+        // preview and waking it, it would never be woken again: the next picture wakes it.
+        self.live_preview.wake_pending.store(false, std::sync::atomic::Ordering::Release);
+        // What is on screen, or nothing.
+        if take_off {
+            fresh.frame = self.frame.emptied();
+        } else {
+            fresh.frame = self.frame.clone();
+            fresh.overlay = std::mem::take(&mut self.overlay);
+            fresh.announcement = self.announcement.take();
+        }
+        fresh.content = self.content;
         fresh.looks = std::mem::take(&mut self.looks);
         fresh.themes = std::mem::take(&mut self.themes);
         fresh.stage = std::mem::take(&mut self.stage);
@@ -3232,9 +3417,6 @@ impl Output {
         // The operator's preview: its textures are the window's.
         fresh.preview_targets = std::mem::take(&mut self.preview_targets);
         fresh.preview_screen = self.preview_screen;
-        // Should the panic have come between noting that the window is to be woken for a new
-        // preview and waking it, it would never be woken again: the next picture wakes it.
-        self.live_preview.wake_pending.store(false, std::sync::atomic::Ordering::Release);
         // The sources and outputs, with the sound they are handed.
         fresh.ndi = std::mem::take(&mut self.ndi);
         fresh.ndi_silent = std::mem::take(&mut self.ndi_silent);
@@ -3244,42 +3426,44 @@ impl Output {
         fresh.pretend_lost = self.pretend_lost.take();
         fresh.pretend_never_back = self.pretend_never_back.take();
         fresh.pretend_slow = self.pretend_slow.take();
-        fresh.pretend_panic = self.pretend_panic.take();
+        fresh.pretend_panic = std::mem::take(&mut self.pretend_panic);
         fresh.started = self.started;
-        // The windows.
-        for window in std::mem::take(&mut self.targets) {
-            fresh.keep_window(window);
+        // The windows: each surface as it is, with the thread that asks for its pictures.
+        for (window, (blitter, close_mark, texture)) in std::mem::take(&mut self.targets).into_iter().zip(made) {
+            let Target { id, name, next, config, passed_over, passed_over_said, close, .. } = window;
+            fresh.targets.push(Target {
+                id,
+                name,
+                blitter,
+                pass: None,
+                texture,
+                next,
+                config,
+                shown: None,
+                fade: None,
+                configured: false,
+                trouble: crate::applog::Lasting::default(),
+                state: Shown::default(),
+                passed_over,
+                passed_over_said,
+                uncovered: false,
+                pretend_panic: false,
+                close,
+                close_shown: None,
+                close_mark,
+                close_tries: 0,
+            });
         }
-        *self = fresh;
+        // A video behind the slide lends the picture it shows now once more: its texture was
+        // this thread's, and a video that is paused or on its last picture gives no new one.
+        if let Some(video) = &fresh.frame.video {
+            video.lend_again();
+        }
+        fresh.started_again = true;
+        // What the panic may have left half done goes, with whatever letting it go may do.
+        let old = std::mem::replace(self, fresh);
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || drop(old)));
         true
-    }
-
-    /// Takes a window over from before a restart (see `start_again`): its surface as it is,
-    /// set up or not, with the thread that asks for its pictures; all that is drawn for it anew.
-    fn keep_window(&mut self, window: Target) {
-        let Target { id, name, next, config, configured, passed_over, passed_over_said, close, .. } = window;
-        let (blitter, close_mark) = self.window_tools(config.format);
-        self.targets.push(Target {
-            id,
-            name,
-            blitter,
-            pass: None,
-            texture: target_texture(&self.device, config.width, config.height),
-            next,
-            config,
-            shown: None,
-            fade: None,
-            configured,
-            trouble: crate::applog::Lasting::default(),
-            state: Shown::default(),
-            passed_over,
-            passed_over_said,
-            uncovered: false,
-            close,
-            close_shown: None,
-            close_mark,
-            close_tries: 0,
-        });
     }
 
     fn resize(&mut self, id: Uuid, w: u32, h: u32) {
@@ -4015,6 +4199,7 @@ impl Output {
         if self.ndi_pending.is_empty() {
             return;
         }
+        self.panic_aid(PanicPlace::Readback);
         let polling = Instant::now();
         let _ = self.device.poll(wgpu::PollType::Poll);
         self.held.since(Part::Poll, For::Nothing, polling);
@@ -4162,12 +4347,35 @@ impl Output {
         self.draw_with(new_picture, Which::All);
     }
 
+    /// The app is closing: each NDI source finishes the picture it is sending and is taken down
+    /// before the program goes (see `NdiOutput::stop`). The sound stops being handed to them
+    /// first.
+    fn stop_ndi(&mut self) {
+        self.ndi_sound.clear();
+        let stopping = Instant::now();
+        let (names, sources): (Vec<String>, Vec<NdiOutput>) =
+            self.ndi.drain(..).map(|(_, ndi)| (ndi.name().to_owned(), ndi)).unzip();
+        if !sources.is_empty() {
+            // Together, two seconds at most in all, however many there are.
+            NdiOutput::stop_all(sources);
+            let took = stopping.elapsed().as_secs_f64() * 1000.0;
+            for name in names {
+                crate::applog::event("ndi", &format!("NDI \"{name}\" was stopped before closing, in {took:.0} ms"));
+            }
+        }
+    }
+
     /// Testing aid: SOFTPRESENTER_OUTPUT_PANIC (see `PretendPanic`). Without the switch there
     /// is nothing to look at.
     fn panic_aid(&mut self, place: PanicPlace) {
-        if self.pretend_panic.as_mut().is_some_and(|aid| aid.takes(place)) {
+        if self.panic_due(place) {
             panic!("Testing aid: the screens' thread panics here ({place:?}), as SOFTPRESENTER_OUTPUT_PANIC asks");
         }
+    }
+
+    /// Whether the testing aid is to panic at this place now (see `panic_aid`).
+    fn panic_due(&mut self, place: PanicPlace) -> bool {
+        self.pretend_panic.iter_mut().any(|aid| aid.takes(place))
     }
 
     /// Draws what a new picture of a playing video changes, and nothing else: a screen that
@@ -5319,6 +5527,10 @@ impl Output {
             }
         };
         let until = self.windows_until();
+        // Testing aid: SOFTPRESENTER_OUTPUT_PANIC's `present` (see `PretendPanic`).
+        if painted.is_ok() && self.panic_due(PanicPlace::Present) {
+            self.targets[index].pretend_panic = true;
+        }
         let Output { device, queue, targets, round, held, .. } = self;
         let target = &mut targets[index];
         if let Err(e) = painted {
@@ -5700,6 +5912,12 @@ fn show_in_window_timed(
                 return false;
             }
         };
+        // Testing aid: SOFTPRESENTER_OUTPUT_PANIC's `present` (see `PretendPanic`): with what the
+        // window system gave in hand (the window's next picture, where it gives one; a window
+        // that is covered is given none), which is let go as the thread unwinds.
+        if std::mem::take(&mut target.pretend_panic) {
+            panic!("Testing aid: the screens' thread panics here (Present), as SOFTPRESENTER_OUTPUT_PANIC asks");
+        }
         let Some(next) = next else {
             target.configured = false;
             return false;
@@ -6982,41 +7200,107 @@ mod tests {
     }
 
     #[test]
-    fn the_screens_thread_starts_again_twice_in_a_minute_and_stops_at_the_third_panic() {
+    fn a_panic_starts_the_screens_over_a_second_with_the_same_on_screen_takes_it_off() {
+        let start = Instant::now();
+        let at = |seconds| start + Duration::from_secs(seconds);
+        // Once: started over with what is on screen. Again with the same on screen: taken off.
+        let mut restarts = Restarts::default();
+        assert_eq!(restarts.another(at(0), 7), After::Again);
+        assert_eq!(restarts.another(at(1), 7), After::TakenOff);
+        // Something else shown later: that goes on, and a panic with it starts over as a first.
+        assert_eq!(restarts.another(at(90), 8), After::Again);
+        assert_eq!(restarts.another(at(91), 8), After::TakenOff);
+        // A video with one bad picture in every loop, twenty seconds apart: taken off at the
+        // second, never held.
+        let mut restarts = Restarts::default();
+        assert_eq!(restarts.another(at(0), 3), After::Again);
+        assert_eq!(restarts.another(at(20), 3), After::TakenOff);
+        // The same on screen, but long after: a first panic again.
+        let mut restarts = Restarts::default();
+        assert_eq!(restarts.another(at(0), 3), After::Again);
+        assert_eq!(restarts.another(at(SAME_WITHIN.as_secs()), 3), After::Again);
+        assert_eq!(restarts.another(at(SAME_WITHIN.as_secs() + 5), 3), After::TakenOff);
+        // Something new on screen before every panic (a show stepping on by itself): the third
+        // within a minute is taken off all the same, so it never goes round without end.
+        let mut restarts = Restarts::default();
+        assert_eq!(restarts.another(at(0), 1), After::Again);
+        assert_eq!(restarts.another(at(10), 2), After::Again);
+        assert_eq!(restarts.another(at(20), 3), After::TakenOff);
+        // Panics a minute apart or more, each with something new: every one starts over.
+        let mut restarts = Restarts::default();
+        for panic in 0..10 {
+            assert_eq!(restarts.another(at(panic * 60), panic), After::Again, "panic {panic}");
+        }
+    }
+
+    #[test]
+    fn only_panics_with_nothing_on_screen_stop_the_drawing_at_the_third_in_a_minute() {
         let start = Instant::now();
         let at = |seconds| start + Duration::from_secs(seconds);
         let mut restarts = Restarts::default();
-        assert!(restarts.another(at(0)), "the first panic: started again");
-        assert!(restarts.another(at(20)), "the second within the minute: started again");
-        assert_eq!(restarts.count(), 2);
-        assert!(!restarts.another(at(59)), "the third within the minute: not started again");
-        // Panics a minute apart or more never add up, however many there are.
+        assert_eq!(restarts.another(at(0), 7), After::Again);
+        assert_eq!(restarts.another(at(1), 7), After::TakenOff);
+        // With nothing on screen it can't be the slide: counted, and the third stops it.
+        assert_eq!(restarts.another(at(2), 7), After::StillOff);
+        assert_eq!(restarts.another(at(3), 7), After::StillOff);
+        assert_eq!(restarts.another(at(4), 7), After::Held);
+        // Over a minute apart they never add up.
         let mut restarts = Restarts::default();
-        for panic in 0..10 {
-            assert!(restarts.another(at(panic * 60)), "panic {panic}");
-            assert_eq!(restarts.count(), 1);
+        assert_eq!(restarts.another(at(0), 7), After::Again);
+        assert_eq!(restarts.another(at(1), 7), After::TakenOff);
+        for panic in 1..10 {
+            assert_eq!(restarts.another(at(1 + panic * 60), 7), After::StillOff, "panic {panic}");
         }
-        // Two close together, then one once the first is a minute old: only two are counted.
+        // Something shown after it was taken off: the count starts over with it.
         let mut restarts = Restarts::default();
-        assert!(restarts.another(at(0)) && restarts.another(at(50)));
-        assert!(restarts.another(at(61)), "the first is over a minute old");
-        assert_eq!(restarts.count(), 2);
-        assert!(!restarts.another(at(62)));
+        assert_eq!(restarts.another(at(0), 7), After::Again);
+        assert_eq!(restarts.another(at(1), 7), After::TakenOff);
+        assert_eq!(restarts.another(at(2), 7), After::StillOff);
+        assert_eq!(restarts.another(at(3), 7), After::StillOff);
+        assert_eq!(restarts.another(at(4), 8), After::TakenOff, "the third panic in the minute, with a new slide");
+        assert_eq!(restarts.another(at(5), 8), After::StillOff);
+        assert_eq!(restarts.another(at(6), 8), After::StillOff);
+        assert_eq!(restarts.another(at(7), 8), After::Held);
     }
 
     #[test]
     fn the_log_says_the_screens_started_again_and_when_they_no_longer_do() {
+        let words = |after| restarted_words(after, Duration::from_millis(412), 2, 1, 0);
         assert_eq!(
-            restarted_words(2, Duration::from_millis(412), 2, 1, 0),
+            words(After::Again),
             "The screens stopped on an error (the crash line before this one says which) and were started again \
              in 412 ms, with 2 windows, 1 NDI sources and 0 DeckLink outputs: what is on screen is drawn again \
-             everywhere. That is 2 in the last minute; at 3 they are not started again."
+             everywhere."
         );
+        assert!(words(After::TakenOff).ends_with(
+            "DeckLink outputs: what was on screen was taken off, since it stopped them twice, and the operator \
+             is told; the next thing shown goes on as usual."
+        ));
+        assert!(words(After::StillOff).ends_with(
+            "DeckLink outputs: nothing was on screen; if this goes on they stop drawing and keep what they show."
+        ));
         assert_eq!(
             restarts_over_words(),
-            "The screens stopped on an error 3 times within 60 seconds and are not started again. Restart \
-             SoftPresenter to bring them back."
+            "The screens stopped on an error 3 times within 60 seconds with nothing on screen, and are not \
+             started again. They keep what they show; restart SoftPresenter to bring them back."
         );
+    }
+
+    #[test]
+    fn a_frame_emptied_keeps_its_theme_and_nothing_that_is_drawn() {
+        let song = sp_model::parse_song_text("Song", "First words\n\nNext words\n");
+        let mut show = sp_engine::Show::new(vec![Arc::new(song)]);
+        show.apply(sp_engine::Command::GoTo(sp_engine::SlideRef { presentation: 0, slide: 0 }));
+        let frame = frame_of(&show, sp_model::Transition::default());
+        assert!(frame.slide.is_some());
+        let emptied = frame.emptied();
+        assert!(emptied.slide.is_none() && emptied.next.is_none() && emptied.media.is_none());
+        assert!(emptied.video.is_none() && emptied.slide_video.is_empty() && emptied.ndi.is_empty());
+        assert!(!emptied.voxlive && emptied.end_mark.is_none());
+        assert!(Arc::ptr_eq(&emptied.theme, &frame.theme));
+        assert_eq!(emptied.enabled, frame.enabled);
+        // Showing the same slide after it was taken off is a new slide: it goes on again.
+        assert!(going_on(&emptied, &frame).new_slide);
     }
 
     #[test]
@@ -7025,10 +7309,23 @@ mod tests {
         assert_eq!(PretendPanic::parse("draw"), aid(PanicPlace::Draw, 1, 0));
         assert_eq!(PretendPanic::parse(" fade : 3 @ 2 "), aid(PanicPlace::Fade, 3, 2));
         assert_eq!(PretendPanic::parse("ndi@1"), aid(PanicPlace::Ndi, 1, 1));
+        for (word, place) in [
+            ("present", PanicPlace::Present),
+            ("readback", PanicPlace::Readback),
+            ("shutdown", PanicPlace::Shutdown),
+            ("restart", PanicPlace::Restart),
+        ] {
+            assert_eq!(PretendPanic::parse(word), aid(place, 1, 0));
+        }
         for bad in ["", "1", "paint", "draw:", "draw:0", "draw:-1", "draw:x", "draw@", "draw@-1", "draw@x", "draw:1:1"]
         {
             assert_eq!(PretendPanic::parse(bad), None, "{bad:?}");
+            assert!(PretendPanic::parse_all(bad).is_empty(), "{bad:?}");
         }
+        // Several, with `;` between; one part wrong, and none is taken.
+        let both = PretendPanic::parse_all("draw@2; restart");
+        assert_eq!(both, [aid(PanicPlace::Draw, 1, 2).unwrap(), aid(PanicPlace::Restart, 1, 0).unwrap()]);
+        assert!(PretendPanic::parse_all("draw@2;paint").is_empty());
         // Not before its slides have come, only at its own place, and only as often as asked.
         let mut aid = PretendPanic::parse("draw:2@2").expect("the switch");
         assert!(!aid.takes(PanicPlace::Draw), "no slide yet");

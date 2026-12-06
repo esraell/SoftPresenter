@@ -119,6 +119,15 @@ impl Output {
         }
     }
 
+    /// Stops a screen's DeckLink output and nothing more: for a thread that draws no longer
+    /// (see `hold`).
+    pub(super) fn stop_decklink(&mut self, id: Uuid) {
+        self.decklink.retain(|(have, _)| *have != id);
+        if let Ok(mut shared) = self.decklink_status.lock() {
+            shared.retain(|(have, _)| *have != id);
+        }
+    }
+
     /// The DeckLink outputs a picture read back is for, each with how to read its alpha: as
     /// `sent` says, or as its key for those of them that are `keys` (made from these same
     /// pixels, so the key never shows another moment than its fill).

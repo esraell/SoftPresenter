@@ -305,6 +305,8 @@ pub struct HomeState {
     pub filter: String,
     /// Set by the app when the output has stopped drawing, so the operator is told.
     pub output_stopped: bool,
+    /// How many times the screens have taken off what they could not draw, as last told.
+    pub output_taken_off: u32,
     /// Displayed media thumbnail width in points.
     /// True while a file is being dragged over the window.
     pub drop_hover: bool,
@@ -2228,6 +2230,7 @@ impl Default for HomeState {
             renaming_service: None,
             filter: String::new(),
             output_stopped: false,
+            output_taken_off: 0,
             drop_hover: false,
             file_drag: crate::file_drop::FileDrag::default(),
             notices: crate::notices::Notices::default(),
@@ -2908,6 +2911,19 @@ impl HomeState {
                 .trouble(t("right.preview.stopped", "The output has stopped. Restart SoftPresenter to bring it back."));
         }
         self.output_stopped = true;
+    }
+
+    /// The screens' thread says how many times it has taken off what was on screen because it
+    /// could not draw it (`output::Restarts`): said in the notices, as trouble, each time the
+    /// count goes up.
+    pub fn output_took_off(&mut self, times: u32) {
+        if times > self.output_taken_off {
+            self.notices.trouble(t(
+                "right.preview.taken_off",
+                "The screens could not draw what was on them, so it was taken off. Show a slide to go on.",
+            ));
+        }
+        self.output_taken_off = times;
     }
 
     /// True while a question asking whether to delete something is open: then no key reaches
@@ -23453,6 +23469,26 @@ mod tests {
         let texts = frame_texts(&ctx, &show, &mut state, Vec::new(), time + 0.1);
         assert!(!texts.iter().any(|(words, _)| words.starts_with("This song was changed outside")));
         assert_eq!(first_line(&texts), before);
+    }
+
+    #[test]
+    fn what_the_screens_took_off_is_trouble_said_each_time_it_happens() {
+        let mut state = HomeState::default();
+        for _ in 0..30 {
+            state.output_took_off(0);
+        }
+        assert_eq!(state.notices.entries().count(), 0);
+        for _ in 0..30 {
+            state.output_took_off(1);
+        }
+        assert_eq!(state.notices.look(), crate::notices::Look::Trouble(1));
+        let said = "The screens could not draw what was on them, so it was taken off. Show a slide to go on.";
+        assert_eq!(state.notices.newest(), Some(said));
+        state.notices.mark_seen();
+        state.output_took_off(1);
+        assert_eq!(state.notices.look(), crate::notices::Look::Quiet, "seen, it doesn't come back every frame");
+        state.output_took_off(2);
+        assert_eq!(state.notices.look(), crate::notices::Look::Trouble(1), "again, it is said again");
     }
 
     #[test]

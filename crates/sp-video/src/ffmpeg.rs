@@ -577,6 +577,10 @@ struct Decoded {
 struct Slot {
     frame: Option<Decoded>,
     spare: Option<Vec<u8>>,
+    /// What the picture in `spare` was, while that is the last one lent and nothing has filled
+    /// its room since: its size, its colours if it is planes, and its time in the video (see
+    /// `again`).
+    lent: Option<(u32, u32, Option<Colours>, f64)>,
 }
 
 impl Slot {
@@ -584,11 +588,25 @@ impl Slot {
     fn put(&mut self, frame: Decoded) {
         if let Some(missed) = self.frame.replace(frame) {
             self.spare = Some(missed.bytes);
+            self.lent = None;
+        }
+    }
+
+    /// Makes the last picture lent the newest again, if no later one has come and its room has
+    /// not been filled: a video that is paused, or stands on its last picture, has given the
+    /// only picture it will give until it moves.
+    fn again(&mut self, now: Instant) {
+        if self.frame.is_none()
+            && let Some((width, height, planes, at)) = self.lent.take()
+            && let Some(bytes) = self.spare.take()
+        {
+            self.frame = Some(Decoded { width, height, bytes, planes, at, due: now });
         }
     }
 
     /// Room for a picture of `len` bytes: a picture's that has been shown, or new.
     fn room(&mut self, len: usize) -> Vec<u8> {
+        self.lent = None;
         self.spare.take().filter(|spare| spare.len() == len).unwrap_or_else(|| vec![0u8; len])
     }
 }
@@ -618,8 +636,17 @@ impl Frames {
         };
         if let Ok(mut slot) = self.slot.lock() {
             slot.spare = Some(decoded.bytes);
+            slot.lent = Some((width, height, decoded.planes, decoded.at));
         }
         Some(made)
+    }
+
+    /// The picture last lent is lent once more by the next [`Frames::next_with`], unless a
+    /// later one has come (see [`crate::Frames::lend_again`]).
+    pub fn lend_again(&self) {
+        if let Ok(mut slot) = self.slot.lock() {
+            slot.again(Instant::now());
+        }
     }
 }
 
@@ -1490,6 +1517,48 @@ mod tests {
         assert!(player.ready());
         assert_eq!(player.tick(), Duration::from_millis(200), "back to the engine's interval");
         drop(going);
+    }
+
+    #[test]
+    fn a_picture_lent_is_lent_again_only_while_it_is_still_the_videos_newest() {
+        let frames = Frames { slot: Arc::default(), pace: Arc::default() };
+        let put = |fill: u8, at: f64| {
+            let mut slot = frames.slot.lock().unwrap();
+            let bytes = slot.room(8);
+            let bytes = bytes.into_iter().map(|_| fill).collect();
+            slot.put(Decoded { width: 2, height: 1, bytes, planes: None, at, due: Instant::now() });
+        };
+        let taken = || frames.next_with(|lending| lending.rows().map(|lent| lent.bytes.to_vec())).flatten();
+        // A paused video: its one picture was taken, and nothing new comes.
+        put(7, 1.0);
+        assert_eq!(taken(), Some(vec![7; 8]));
+        assert_eq!(taken(), None);
+        // Asked for again (the screens' thread started over), it is lent once more, once.
+        frames.lend_again();
+        assert_eq!(taken(), Some(vec![7; 8]));
+        assert_eq!(taken(), None);
+        // Asked for again with nothing ever lent, or twice: nothing is made up.
+        frames.lend_again();
+        frames.lend_again();
+        assert_eq!(taken(), Some(vec![7; 8]));
+        assert_eq!(taken(), None);
+        // A later picture come meanwhile is the one lent, not the old one.
+        put(8, 2.0);
+        frames.lend_again();
+        assert_eq!(taken(), Some(vec![8; 8]));
+        // Its room filled by the decoder (the video plays on): the old picture is gone, and
+        // nothing stale is lent in place of the one being decoded.
+        let filling = frames.slot.lock().unwrap().room(8);
+        frames.lend_again();
+        assert_eq!(taken(), None);
+        drop(filling);
+        // A picture missed (never lent) is not lent as if it had been.
+        put(1, 3.0);
+        put(2, 4.0);
+        assert_eq!(taken(), Some(vec![2; 8]));
+        let never = Frames { slot: Arc::default(), pace: Arc::default() };
+        never.lend_again();
+        assert!(never.next_with(|_| ()).is_none());
     }
 
     #[test]

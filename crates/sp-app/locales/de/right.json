@@ -26,6 +26,7 @@
   "right.preview.on_screen": "Live",
   "right.preview.clear": "Leer",
   "right.preview.stopped": "Die Ausgabe ist ausgefallen. Starte SoftPresenter neu, um sie zurückzuholen.",
+  "right.preview.taken_off": "Die Bildschirme konnten nicht zeichnen, was auf ihnen war, deshalb wurde es entfernt. Zeige eine Folie, um weiterzumachen.",
   "right.preview.audience_off": "Die Bildschirme im Saal sind aus",
   "right.preview.go_live": "Zur Folie gehen, die gerade live ist",
   "right.preview.looking_at": "Ansicht: {screen}",
