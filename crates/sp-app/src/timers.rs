@@ -79,18 +79,18 @@ impl Timer {
         self.run = Run::default();
     }
 
-    /// Whether it is counting at `now`: running, and not at its end (a countdown at zero, or a
-    /// count up at the time it stops at, that may not run over is still "running", but counts
-    /// nothing more).
-    pub fn counting(&self, now: Instant) -> bool {
+    /// Whether it has reached its end at `now`, running or stopped there: a countdown at zero,
+    /// or a count up at the time it stops at (one that may not run over is still "running"
+    /// there, but counts nothing more). One that may run over, a count up with no end and a
+    /// countdown to a time of day never finish.
+    pub fn finished(&self, now: Instant) -> bool {
         let counted = self.counted(now).as_secs();
-        let at_end = !self.allow_overrun
+        !self.allow_overrun
             && match self.kind {
                 Kind::Countdown { seconds } => counted >= u64::from(seconds),
                 Kind::Elapsed { start, end: Some(end) } => u64::from(start) + counted >= u64::from(end),
                 Kind::Elapsed { end: None, .. } | Kind::CountdownTo { .. } => false,
-            };
-        self.running() && !at_end
+            }
     }
 
     /// The timer's value in seconds at `now`: what is left for a countdown (below zero once it
@@ -371,27 +371,34 @@ mod tests {
         assert!(!again[0].running());
     }
     #[test]
-    fn a_timer_counts_while_it_runs_and_has_not_reached_its_end() {
+    fn a_timer_has_finished_at_its_end_running_or_stopped_there_and_not_before() {
         let now = Instant::now();
         let later = |seconds: u64| now + Duration::from_secs(seconds);
-        let mut down = Timer::new("Down".to_owned());
-        down.kind = Kind::Countdown { seconds: 10 };
-        assert!(!down.counting(now), "never started");
+        let mut down = Timer { kind: Kind::Countdown { seconds: 10 }, ..Timer::new("Down".to_owned()) };
+        assert!(!down.finished(now), "never started");
         down.start(now);
-        assert!(down.counting(later(9)));
-        assert!(down.running() && !down.counting(later(10)), "at zero it runs on but counts nothing");
+        assert!(!down.finished(later(9)));
+        assert!(down.finished(later(10)) && down.running(), "at zero, still running");
+        // Stopped part-way it hasn't finished; stopped at zero it has.
         down.stop(later(4));
-        assert!(!down.counting(later(5)), "stopped");
-        // One that may run over goes on counting past its end; so does a count up with no end.
+        assert!(!down.finished(later(60)), "paused at 0:06");
+        down.start(later(60));
+        down.stop(later(80));
+        assert!(down.finished(later(90)), "stopped at zero");
+        down.reset();
+        assert!(!down.finished(later(90)), "reset");
+        // One that may run over, a count up with no end and a countdown to a time of day never
+        // finish; a count up with an end does at it.
         let mut over = Timer { allow_overrun: true, ..down.clone() };
-        over.reset();
         over.start(now);
-        assert!(over.counting(later(60)));
-        let mut up = Timer::new("Up".to_owned());
-        up.kind = Kind::Elapsed { start: 0, end: Some(5) };
+        assert!(!over.finished(later(60)));
+        let mut up = Timer { kind: Kind::Elapsed { start: 0, end: Some(5) }, ..Timer::new("Up".to_owned()) };
         up.start(now);
-        assert!(up.counting(later(4)) && !up.counting(later(5)));
+        assert!(!up.finished(later(4)) && up.finished(later(5)));
         up.kind = Kind::Elapsed { start: 0, end: None };
-        assert!(up.counting(later(5000)));
+        assert!(!up.finished(later(5000)));
+        let mut to = Timer { kind: Kind::CountdownTo { hour: 11, minute: 0, second: 0 }, ..Timer::new("To".into()) };
+        to.start(now);
+        assert!(!to.finished(later(86_400)));
     }
 }

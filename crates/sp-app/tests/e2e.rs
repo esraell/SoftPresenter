@@ -5792,14 +5792,14 @@ fn a_slide_starts_its_timer_and_runs_its_macro_when_it_goes_on_screen() {
     copy.quit().assert_clean(&run);
 }
 
-/// A slide's own Start starts its timer from the top when the slide goes on screen: a countdown
-/// that has reached zero, and a timer stopped by hand, begin again; a timer that is counting is
-/// left to count.
+/// A slide's own Start starts its timer when the slide goes on screen as the timer's Start does,
+/// except that one that has finished begins again from the top: a countdown that has reached
+/// zero begins again; a timer stopped by hand goes on from where it stopped (as a song's Start
+/// Timer action always did); a timer that is counting is left to count.
 #[test]
-fn a_slide_starts_a_finished_or_stopped_timer_from_the_top_and_leaves_a_running_one() {
-    let Some(run) = Run::new("a_slide_starts_a_finished_or_stopped_timer_from_the_top_and_leaves_a_running_one") else {
-        return;
-    };
+fn a_slide_starts_a_finished_timer_from_the_top_and_lets_a_stopped_or_running_one_go_on() {
+    let name = "a_slide_starts_a_finished_timer_from_the_top_and_lets_a_stopped_or_running_one_go_on";
+    let Some(run) = Run::new(name) else { return };
     let copy = run.start(&[]);
     copy.ok(&["song", "new", "Alpha", "--words", &song_text(&[("Verse 1", "First lines"), ("Chorus", "Second")])]);
     copy.ok(&["timer", "new", "Short", "countdown", "0:03"]);
@@ -5827,13 +5827,50 @@ fn a_slide_starts_a_finished_or_stopped_timer_from_the_top_and_leaves_a_running_
     let status = copy.wait_for("the countdown to begin again", SOON, |status| shows(status, "Short") > 0);
     assert!(timer_runs(&status, "Short") && shows(&status, "Short") >= 2, "from the top: {status}");
     assert!(timer_runs(&status, "Sermon") && shows(&status, "Sermon") >= before, "left to count: {status}");
-    // Stopped by hand, the count up begins again from the top with the slide.
+    // Stopped by hand, the count up goes on from where it stopped with the slide.
     copy.ok(&["timer", "stop", "Sermon"]);
+    let stopped = shows(&copy.status(), "Sermon");
+    assert!(stopped >= before, "it had counted on: {stopped}");
     copy.ok(&["go", "Alpha", "2"]);
     assert!(!timer_runs(&copy.status(), "Sermon"));
     copy.ok(&["go", "Alpha", "1"]);
-    let status = copy.wait_for("the count up to start again", SOON, |status| timer_runs(status, "Sermon"));
-    assert!(shows(&status, "Sermon") < before, "from the top, not from where it stopped: {status}");
+    let status = copy.wait_for("the count up to go on", SOON, |status| timer_runs(status, "Sermon"));
+    assert!(shows(&status, "Sermon") >= stopped, "from where it stopped, not from the top: {status}");
+    copy.quit().assert_clean(&run);
+}
+
+/// A slide that goes on by itself (Go to Next, as a walk-in loop comes round) leaves a countdown
+/// it starts that has reached zero at zero; put on by the operator, the same slide starts it
+/// again from the top.
+#[test]
+fn a_slide_that_goes_on_by_itself_leaves_a_finished_countdown_at_zero() {
+    let Some(run) = Run::new("a_slide_that_goes_on_by_itself_leaves_a_finished_countdown_at_zero") else { return };
+    let copy = run.start(&[]);
+    copy.ok(&["song", "new", "Alpha", "--words", &song_text(&[("Verse 1", "Welcome"), ("Chorus", "Countdown")])]);
+    copy.ok(&["timer", "new", "Walk", "countdown", "0:02"]);
+    copy.ok(&["slide", "timer", "Alpha", "2", "Walk"]);
+    const SOON: Duration = Duration::from_secs(10);
+    let shows = |status: &Value| -> u64 {
+        let timer = status["timers"].as_array().into_iter().flatten().find(|timer| timer["name"] == "Walk");
+        let text = timer.and_then(|timer| timer["shows"].as_str()).unwrap_or_else(|| panic!("Walk in {status}"));
+        text.split(':').fold(0, |all, part| all * 60 + part.parse::<u64>().unwrap_or_else(|_| panic!("{text}")))
+    };
+    // The countdown runs to zero.
+    copy.ok(&["timer", "start", "Walk"]);
+    copy.wait_for("the countdown to end", SOON, |status| shows(status) == 0);
+    // The first slide goes on to the second by itself after a second: the countdown stays at zero.
+    copy.ok(&["slide", "go-next", "Alpha", "1", "1"]);
+    copy.ok(&["go", "Alpha", "1"]);
+    copy.wait_for("the second slide to go on by itself", SOON, |status| status["live"]["slide"] == 2);
+    std::thread::sleep(Duration::from_millis(800));
+    let status = copy.status();
+    assert_eq!(shows(&status), 0, "left at zero: {status}{}", run.context());
+    // Put on by the operator, from the first slide, it begins again from the top.
+    copy.ok(&["slide", "go-next", "Alpha", "1", "none"]);
+    copy.ok(&["go", "Alpha", "1"]);
+    copy.ok(&["go", "Alpha", "2"]);
+    let status = copy.wait_for("the countdown to begin again", SOON, |status| shows(status) > 0);
+    assert!(timer_runs(&status, "Walk"), "{status}");
     copy.quit().assert_clean(&run);
 }
 

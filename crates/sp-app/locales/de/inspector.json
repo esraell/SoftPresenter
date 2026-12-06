@@ -31,7 +31,7 @@
   "inspector.row.timer_format": "Format",
   "inspector.timer_format.hint": "Wähle, welche Zeiteinheiten der Timer anzeigt.",
   "inspector.timer_start": "Autostart",
-  "inspector.timer_start.hint": "Startet diesen Timer jedes Mal von vorn, wenn diese Folie auf den Bildschirm kommt, damit niemand auf Start drücken muss: Es ist die eigene Aktion „Timer starten“ der Folie für den Timer dieses Felds. Ein Timer, der schon läuft, läuft einfach weiter.",
+  "inspector.timer_start.hint": "Startet diesen Timer, wenn diese Folie auf den Bildschirm kommt, damit niemand auf Start drücken muss: Es ist die eigene Aktion „Timer starten“ der Folie für den Timer dieses Felds. Ein Timer, der schon läuft, läuft einfach weiter, und ein angehaltener läuft dort weiter, wo er stand; einer, der abgelaufen ist, beginnt wieder von vorn, außer die Folie kam von selbst. Auf der Ankündigungsebene startet eine Folie nichts.",
   "inspector.timer_format.automatic": "Automatisch",
   "inspector.timer_format.hours_minutes_seconds": "Stunden, Min. und Sek.",
   "inspector.timer_format.minutes_seconds": "Minuten und Sekunden",

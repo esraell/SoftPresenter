@@ -3214,6 +3214,10 @@ struct App {
     /// since when, for a slide that goes on to the next by itself; and true once it has.
     live_since: Option<(AdvanceAt, Instant)>,
     advanced: bool,
+    /// While the slide on screen goes on to the next by itself (Go to Next, `tick_advance`):
+    /// a timer the next slide starts that has finished is then left at its end
+    /// (`macros::slide_does`), not started again from the top as for a slide the operator puts on.
+    by_itself: bool,
     /// When the app started.
     started: Instant,
     /// The video on screen, by its media item, playing.
@@ -3870,8 +3874,8 @@ impl App {
             && let Some(running) = self.running.as_mut()
         {
             let (state, now) = (&running.home_state, Instant::now());
-            let counting = |id: Uuid| state.timers.iter().any(|timer| timer.id == id && timer.counting(now));
-            let does = macros::slide_does(slide, &state.macros, counting);
+            let finished = |id: Uuid| state.timers.iter().any(|timer| timer.id == id && timer.finished(now));
+            let does = macros::slide_does(slide, &state.macros, self.by_itself, finished);
             running.home_state.actions_to_run.extend(does);
             running.home_state.actions_depth = depth;
         }
@@ -3930,7 +3934,9 @@ impl App {
         if Instant::now() >= due {
             if !self.advanced {
                 self.advanced = true;
+                self.by_itself = true;
                 self.apply(vec![Command::Next]);
+                self.by_itself = false;
             }
         } else if let Some(running) = self.running.as_mut() {
             repaints::wake_at(&mut running.next_repaint, due, repaints::Timer::Advance);
@@ -16484,6 +16490,7 @@ fn main() -> ExitCode {
         action_depth: None,
         live_since: None,
         advanced: false,
+        by_itself: false,
         started: Instant::now(),
         video: None,
         video_leaving: None,

@@ -1259,8 +1259,11 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
     phone, `sp go`, a slide that goes on by itself, each time round a song that loops); not
     again when the slide already on screen is clicked or sent again, so a timer stopped by
     hand stays stopped; and never on the Announcements layer, whose slides run no actions.
-    A timer the slide itself starts is started from the top: one that is stopped, or has
-    reached its end, is reset first; one that is counting is left to count (`Timer::counting`,
+    A timer the slide itself starts is started as its Start does: one that is counting is left
+    to count, and one stopped part-way goes on from where it stopped. One that has reached its
+    end is reset first, so it counts again from the top, when the slide was put on screen by
+    the operator (a click, a key, Next, `sp go`, a macro); a slide that goes on by itself (Go to
+    Next, as a walk-in loop comes round) leaves it at its end (`Timer::finished`,
     `macros::slide_does`). A macro's own Start Timer step is done as the macro says.
   - **Slides that set each other going** (a slide's macro goes to a song whose first slide's
     macro comes back) stop after three slides, as slides' "go to song" actions always have,

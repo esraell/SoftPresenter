@@ -31,7 +31,7 @@
   "inspector.row.timer_format": "Formato",
   "inspector.timer_format.hint": "Elige qué partes del tiempo del temporizador se muestran.",
   "inspector.timer_start": "Autoinicio",
-  "inspector.timer_start.hint": "Inicia este temporizador desde el principio cada vez que esta diapositiva sale en pantalla, para que nadie tenga que pulsar Iniciar: es la acción Iniciar temporizador de la propia diapositiva para el temporizador de este cuadro. Si ya está contando, sigue como va.",
+  "inspector.timer_start.hint": "Inicia este temporizador cuando esta diapositiva sale en pantalla, para que nadie tenga que pulsar Iniciar: es la acción Iniciar temporizador de la propia diapositiva para el temporizador de este cuadro. Si ya está contando, sigue como va, y si está parado, sigue desde donde se paró; si ha terminado, vuelve a empezar desde el principio, salvo que la diapositiva haya salido sola. En la capa de anuncios, una diapositiva no inicia nada.",
   "inspector.timer_format.automatic": "Automático",
   "inspector.timer_format.hours_minutes_seconds": "Horas, minutos y segundos",
   "inspector.timer_format.minutes_seconds": "Minutos y segundos",

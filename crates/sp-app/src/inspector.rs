@@ -2887,7 +2887,7 @@ fn text_tab(ui: &mut egui::Ui, state: &mut HomeState, theme: &Theme) {
                     let on = started.contains(id);
                     let hint = t(
                         "inspector.timer_start.hint",
-                        "Start this timer from the top whenever this slide goes on screen, so nobody has to press Start: it is the slide's own Start Timer action for this box's timer. A timer already counting is left alone.",
+                        "Start this timer when this slide goes on screen, so nobody has to press Start: it is the slide's own Start Timer action for this box's timer. A timer counting is left alone and a stopped one goes on from where it stopped; one that has finished starts again from the top, unless the slide went on by itself. A slide on the Announcements layer starts nothing.",
                     );
                     if word_key(ui, auto, on, true).hint(hint).clicked() {
                         start_asked = Some((*id, !on));

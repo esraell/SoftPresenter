@@ -66,13 +66,21 @@ impl Macro {
 /// does nothing.
 ///
 /// A timer the slide itself starts (a timer's card dropped on it, the editor's Auto-start, its
-/// menu's Start Timer) is started from the top: one that is stopped, or has reached its end, is
-/// reset first, so the slide shows a countdown beginning each time it goes on; one that is
-/// `counting` is left to count. A macro's own Start Timer step is done as the macro says.
-pub fn slide_does(slide: &sp_model::Slide, macros: &[Macro], counting: impl Fn(Uuid) -> bool) -> Vec<ShowAction> {
+/// menu's Start Timer) is started as its Start does: one counting is left to count, and one
+/// stopped part-way goes on from where it stopped. One that has `finished` (reached its end,
+/// [`crate::timers::Timer::finished`]) is reset first, so it counts again from the top, when
+/// the operator put the slide on screen (a click, a key, Next, `sp go`, a macro); not when it
+/// went on `by_itself` (Go to Next), so a walk-in loop coming round again leaves a countdown
+/// that has reached zero there. A macro's own Start Timer step is done as the macro says.
+pub fn slide_does(
+    slide: &sp_model::Slide,
+    macros: &[Macro],
+    by_itself: bool,
+    finished: impl Fn(Uuid) -> bool,
+) -> Vec<ShowAction> {
     let own = slide.actions.iter().flat_map(|action| {
         let afresh = match action {
-            ShowAction::Timer { id, act: TimerDo::Start } if !counting(*id) => {
+            ShowAction::Timer { id, act: TimerDo::Start } if !by_itself && finished(*id) => {
                 Some(ShowAction::Timer { id: *id, act: TimerDo::Reset })
             }
             _ => None,
@@ -347,14 +355,14 @@ mod tests {
         quiet.actions = vec![ShowAction::Clear { what: ClearWhat::Audio }];
         let macros = [lights.clone(), quiet.clone()];
         let mut slide = sp_model::Slide::new(Vec::new());
-        assert!(slide_does(&slide, &macros, |_| true).is_empty());
+        assert!(slide_does(&slide, &macros, false, |_| false).is_empty());
         slide.set_starts_timer(timer, true);
         // In the order they were put on the slide, not the order of the Macros tab; one deleted
         // since does nothing, and the rest still run.
         slide.macros = vec![quiet.id, Uuid::from_u128(99), lights.id];
         let start = ShowAction::Timer { id: timer, act: TimerDo::Start };
         assert_eq!(
-            slide_does(&slide, &macros, |_| true),
+            slide_does(&slide, &macros, false, |_| false),
             [vec![start.clone()], quiet.actions, lights.actions.clone()].concat()
         );
         // The macro as it is now: a step added to it since is run too.
@@ -362,15 +370,27 @@ mod tests {
         longer.actions.push(ShowAction::CanvaSync);
         slide.macros = vec![longer.id];
         assert_eq!(
-            slide_does(&slide, std::slice::from_ref(&longer), |_| true),
+            slide_does(&slide, std::slice::from_ref(&longer), false, |_| false),
             [vec![start.clone()], longer.actions.clone()].concat()
         );
-        // The slide's own Start starts a timer that isn't counting (stopped, or at its end) from
-        // the top: a Reset goes before it. A macro's Start Timer step is done as the macro says.
+        // The slide's own Start starts a timer that has finished from the top, a Reset going
+        // before it, when the operator put the slide on screen; one that went on by itself (Go
+        // to Next) leaves it at its end. A macro's Start Timer step is done as the macro says.
         let reset = ShowAction::Timer { id: timer, act: TimerDo::Reset };
         longer.actions = vec![start.clone()];
-        assert_eq!(slide_does(&slide, std::slice::from_ref(&longer), |_| false), [reset, start.clone(), start.clone()]);
-        assert_eq!(slide_does(&slide, std::slice::from_ref(&longer), |_| true), [start.clone(), start]);
+        let does = |by_itself: bool, finished: bool| {
+            slide_does(&slide, std::slice::from_ref(&longer), by_itself, |id| id == timer && finished)
+        };
+        assert_eq!(does(false, true), [reset, start.clone(), start.clone()], "finished, put on by the operator");
+        assert_eq!(does(true, true), [start.clone(), start.clone()], "finished, gone on by itself");
+        // One counting is left to count, and one stopped part-way goes on from there: a plain
+        // Start, however the slide went on.
+        for by_itself in [false, true] {
+            assert_eq!(does(by_itself, false), [start.clone(), start.clone()], "counting or paused");
+        }
+        // Only the timer that has finished is reset.
+        let other = Uuid::from_u128(4);
+        assert_eq!(slide_does(&slide, &[], false, |id| id == other), [start]);
         assert_eq!(macro_said(&macros, longer.id), "Run Macro: Lights");
         assert_eq!(macro_said(&macros, Uuid::from_u128(99)), "Run Macro: (a macro that has been deleted)");
     }
