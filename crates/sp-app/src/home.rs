@@ -4749,9 +4749,11 @@ fn edit_view(
                 std::mem::take(&mut draft.typing_refocus) | std::mem::take(&mut state.inspector.refocus_typing);
             let field = crate::type_on_slide::show(ui, draft, theme, on_canvas, (started, refocus, typing_pressed));
             if let Some(field) = field {
-                let field = field.hint(t("quickhelp.edit.typing", "The box\u{2019}s words, typed here on the slide."));
-                // Command-B, I and U change the words typed in (no menu bar takes them).
-                if field.has_focus() {
+                field.hint(t("quickhelp.edit.typing", "The box\u{2019}s words, typed here on the slide."));
+                // Command-B, I and U change the words typed in (no menu bar takes them), whenever
+                // the box holds the keyboard, as the keys typed are: not only while the toolkit
+                // says the window is in front, which on a Mac it can deny while it is (winit #4371).
+                if ui.memory(|memory| memory.has_focus(crate::type_on_slide::field_id())) {
                     let key = ui.input(|input| {
                         [
                             (egui::Key::B, EditRequest::Bold),
@@ -18763,6 +18765,21 @@ mod tests {
         assert!(!ctx.text_edit_focused(), "and the keys are the editor's again");
     }
 
+    /// A frame of the window with these events, the toolkit saying the window isn't in front.
+    fn frame_not_in_front(ctx: &egui::Context, show: &Show, state: &mut HomeState, events: Vec<Event>, time: f64) {
+        let raw = RawInput {
+            screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1280.0, 800.0))),
+            time: Some(time),
+            focused: false,
+            events,
+            ..RawInput::default()
+        };
+        let output = ctx.run_ui(raw, |ui| {
+            home_ui(ui, show, state, &Theme::builtin(), &mut |_| None, Preview::default(), None);
+        });
+        output.drop_without_applying_deltas();
+    }
+
     #[test]
     fn the_words_take_the_keys_when_the_toolkit_says_the_window_is_not_in_front() {
         // On a Mac the toolkit can say the window isn't in front while it is (winit #4371): the
@@ -18772,17 +18789,7 @@ mod tests {
         let id = typing_begun(&ctx, &show, &mut state, &mut time);
         let mut keys = |state: &mut HomeState, events: Vec<Event>| {
             time += 0.1;
-            let raw = RawInput {
-                screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1280.0, 800.0))),
-                time: Some(time),
-                focused: false,
-                events,
-                ..RawInput::default()
-            };
-            let output = ctx.run_ui(raw, |ui| {
-                home_ui(ui, &show, state, &Theme::builtin(), &mut |_| None, Preview::default(), None);
-            });
-            output.drop_without_applying_deltas();
+            frame_not_in_front(&ctx, &show, state, events, time);
         };
         keys(&mut state, vec![Event::Text("X".to_owned())]);
         assert_eq!(typing_words(&state), "Verse 1X line 0");
@@ -18790,6 +18797,35 @@ mod tests {
         keys(&mut state, pressed(Key::Backspace, Modifiers::NONE));
         assert_eq!(typing_words(&state), "Verse  line 0");
         assert_eq!(state.editing.as_ref().and_then(|draft| draft.typing), Some(id), "still typing in the box");
+    }
+
+    #[test]
+    fn command_b_i_and_u_style_the_words_when_the_toolkit_says_the_window_is_not_in_front() {
+        // As the keys typed are (above): the box holds the keyboard, so Command-B, I and U are
+        // its words', whatever the toolkit says of the window.
+        let (show, mut state) = song_open(&[("Verse 1", 1)], 0);
+        let (ctx, mut time) = (egui::Context::default(), 0.0);
+        let id = typing_begun(&ctx, &show, &mut state, &mut time);
+        let mut keys = |state: &mut HomeState, events: Vec<Event>| {
+            time += 0.1;
+            frame_not_in_front(&ctx, &show, state, events, time);
+        };
+        let look = |state: &HomeState| {
+            let draft = state.editing.as_ref().expect("a slide is open");
+            let (look, _) = draft.look_shown(&Theme::builtin()).expect("the box's words");
+            (look.weight >= 600, look.italic, look.underline)
+        };
+        keys(&mut state, pressed(Key::A, Modifiers::COMMAND));
+        let before = look(&state);
+        for key in [Key::B, Key::I, Key::U] {
+            keys(&mut state, pressed(key, Modifiers::COMMAND));
+            keys(&mut state, vec![]);
+        }
+        keys(&mut state, vec![Event::ModifiersChanged(Modifiers::NONE)]);
+        assert_eq!(look(&state), (!before.0, !before.1, !before.2), "bold, italic and underline each switched");
+        let draft = state.editing.as_ref().expect("a slide is open");
+        assert_eq!((draft.typing, draft.typing_caret.range()), (Some(id), (0, 14)), "the words still typed in");
+        assert_eq!(typing_words(&state), "Verse 1 line 0");
     }
 
     #[test]
