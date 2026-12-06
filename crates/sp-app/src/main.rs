@@ -12654,11 +12654,19 @@ impl App {
         if running.output.as_ref().is_some_and(OutputHandle::is_finished) {
             running.home_state.output_has_stopped();
         }
-        // What was on screen taken off because the screens could not draw it: said each time.
-        if let Some(output) = running.output.as_ref() {
-            running.home_state.output_took_off(output.taken_off());
-        }
         let mut commands = Vec::new();
+        // What was on screen taken off because the screens could not draw it (the screens'
+        // thread says so in a count it shares, and wakes the window): said each time, and the
+        // same layers are cleared here as Clear does for each, so the window marks nothing of
+        // them live and the preview shows what the screens show. Nothing sent to the screens
+        // again later (a redraw, a theme changed) can then put back what they could not draw.
+        if let Some(output) = running.output.as_ref()
+            && running.home_state.output_took_off(output.taken_off())
+        {
+            use sp_engine::Layer;
+            let taken_off = [Layer::Slides, Layer::Media, Layer::Announcements, Layer::Props, Layer::Messages];
+            commands.extend(taken_off.map(Command::Clear));
+        }
         // How far the preview's fade has got: the same time and easing as the output's.
         let seconds = running.home_state.dissolve_seconds();
         let amount = if seconds > 0.0 {

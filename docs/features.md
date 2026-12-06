@@ -2679,7 +2679,9 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
     whatever is on screen) is most likely made by what is on screen: the slide, the media, the
     announcement and the props are taken off, the screens show the theme's background, and the
     operator gets one notice ("The screens could not draw what was on them, so it was taken
-    off. Show a slide to go on."). The next thing shown goes on as usual.
+    off. Show a slide to go on."). The window clears the same layers on its side, as Clear
+    does, so nothing is marked live there, the preview agrees with the screens, and nothing
+    sent to the screens later puts it back. The next thing shown goes on as usual.
   - Only faults with nothing on screen are counted towards a limit: at the third within a
     minute the thread draws no more. It is not ended: every window, NDI source and DeckLink
     output keeps the last picture it was given until the app is closed, the log says so, and

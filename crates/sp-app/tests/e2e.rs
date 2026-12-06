@@ -4504,9 +4504,28 @@ fn what_stops_the_screens_twice_is_taken_off_and_the_next_slide_goes_on() {
     }
     assert_eq!(said(&copy), 1, "said once{}", run.context());
     assert!(!copy.ok(&["notices"]).text.contains("The output has stopped"), "the output stopped{}", run.context());
+    // The window agrees with the screens: nothing is marked live there, as after Clear, so
+    // nothing it sends the screens later puts the slide back by itself.
+    let cleared =
+        copy.wait_for("nothing live in the window", Duration::from_secs(20), |status| status["live"].is_null());
+    for layer in ["media", "message"] {
+        assert!(cleared[layer].is_null(), "{layer} is still marked live: {}{}", cleared[layer], run.context());
+    }
+    let from = run.log().len();
+    copy.ok(&["settings", "set", "transition=dissolve:1"]);
+    copy.ok(&["settings", "set", "transition=cut"]);
+    std::thread::sleep(Duration::from_secs(2));
+    let still = sent_pictures(run.log().get(from..).unwrap_or_default());
+    assert!(
+        still.iter().all(|(_, mean)| *mean < 0.3),
+        "what was taken off came back by itself: {still:?}{}",
+        run.context()
+    );
+    assert!(copy.status()["live"].is_null(), "something is live again{}", run.context());
     // The next thing shown goes on as usual, on every output.
     let from = run.log().len();
-    copy.ok(&["previous"]);
+    copy.ok(&["go", "Brighter"]);
+    copy.assert_live("Brighter", 1);
     let back = sent_rests_on(&run, from, "the first slide, shown after");
     assert!(sent_alike(&back, &first), "the first slide again: {back:?}, not {first:?}{}", run.context());
     let log = run.log();

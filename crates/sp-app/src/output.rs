@@ -3394,7 +3394,8 @@ impl Output {
         // Should the panic have come between noting that the window is to be woken for a new
         // preview and waking it, it would never be woken again: the next picture wakes it.
         self.live_preview.wake_pending.store(false, std::sync::atomic::Ordering::Release);
-        // What is on screen, or nothing.
+        // What is on screen, or nothing. (Taken off, the window is told, and clears the same
+        // layers on its side: `HomeState::output_took_off`.)
         if take_off {
             fresh.frame = self.frame.emptied();
         } else {
