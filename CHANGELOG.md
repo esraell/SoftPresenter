@@ -5,6 +5,10 @@ Versions are numbered 0.x until version 1, and until then things may still chang
 
 ## Unreleased
 
+Nothing yet.
+
+## 0.9.0-dev.33 — 7 December 2026 (development build)
+
 Stage screens show the words you choose, and slides start timers and macros.
 
 ### New
