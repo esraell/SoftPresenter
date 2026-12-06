@@ -1248,9 +1248,12 @@ pub(crate) fn shown_where_dropped(state: &home::HomeState, spot: &PlaylistSpot) 
 
 /// Puts `items` into the playlist `spot` names, found again by its name if the list has changed
 /// since: after the item it names in the playlist in front (which becomes the open item), else
-/// at the playlist's end. Not to be shown ([`shown_where_dropped`]), the open item of the
-/// playlist in front stays the one it was. Returns the playlist's name, if it is still there and
-/// any went in.
+/// at the playlist's end. Put into the playlist in front, everything that names one of its items
+/// by its place moves down past them ([`home::HomeState::item_put_in`]), as Add to Playlist has
+/// it ([`studio::add_items`]), so the item on screen below, and the one a theme version is on
+/// for, are still known as themselves; the items picked out are let go once any went in. Not to
+/// be shown ([`shown_where_dropped`]), the open item stays the one it was. Returns the
+/// playlist's name, if it is still there and any went in.
 pub(crate) fn put_in_playlist(
     state: &mut home::HomeState,
     spot: &PlaylistSpot,
@@ -1260,11 +1263,17 @@ pub(crate) fn put_in_playlist(
     let (shown, front) = (shown_where_dropped(state, spot), state.services.front_at());
     let (open, count) = (state.services.chosen, state.services.front().items.len());
     let went = state.services.put_in(at, spot.after, items);
-    if at == front && !shown {
+    // Checked after, as Add to Playlist does: the last one put in is open now, so a pick made
+    // before is let go (Delete takes the item just added); none went in, the picks stay.
+    state.item_picks.check(&state.services);
+    if at == front {
         // In front, they went in one after another from just after the item named (or at its end).
         let first = spot.after.map_or(count, |after| (after + 1).min(count));
         let put = went.iter().filter(|went| **went).count();
-        state.services.chosen = open.map(|open| if open >= first { open + put } else { open });
+        (first..first + put).for_each(|place| state.item_put_in(place));
+        if !shown {
+            state.services.chosen = open.map(|open| if open >= first { open + put } else { open });
+        }
     }
     Some(state.services.list[at].name.clone())
 }
@@ -6579,18 +6588,23 @@ impl App {
         let Some(item) = self.show.media().iter().find(|item| item.path == path) else { return };
         let media = service::Item::Media { id: item.id, name: item.name.clone() };
         let Some(running) = self.running.as_mut() else { return };
-        let services = &mut running.home_state.services;
+        let state = &mut running.home_state;
         match after {
-            Some(after) if index == services.current => {
-                services.insert(after + 1, media);
-                *to = Some((index, Some(after + 1)));
+            // Into the playlist in front, after the item under the pointer: what names one of its
+            // items by its place moves down past it, as for a picture carried there from the bin.
+            Some(after) if index == state.services.current => {
+                let at = (after + 1).min(state.services.front().items.len());
+                state.services.insert(at, media);
+                state.item_picks.check(&state.services);
+                state.item_put_in(at);
+                *to = Some((index, Some(at)));
             }
             _ => {
-                services.add_to(index, media);
+                state.services.add_to(index, media);
             }
         }
         // Said only when it went out of sight (dropped on a playlist that isn't listed).
-        let name = services.list.get(index).map(|playlist| playlist.name.clone());
+        let name = state.services.list.get(index).map(|playlist| playlist.name.clone());
         if let Some(name) = name
             && !studio::playlist_in_sight(&running.home_state, index)
         {
