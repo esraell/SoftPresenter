@@ -64,9 +64,23 @@ impl Macro {
 /// What a slide does when it goes on screen, in the order it is done: its own actions, then
 /// the steps of each macro it runs, as the macro is now. A macro that has been deleted since
 /// does nothing.
-pub fn slide_does(slide: &sp_model::Slide, macros: &[Macro]) -> Vec<ShowAction> {
+///
+/// A timer the slide itself starts (a timer's card dropped on it, the editor's Auto-start, its
+/// menu's Start Timer) is started from the top: one that is stopped, or has reached its end, is
+/// reset first, so the slide shows a countdown beginning each time it goes on; one that is
+/// `counting` is left to count. A macro's own Start Timer step is done as the macro says.
+pub fn slide_does(slide: &sp_model::Slide, macros: &[Macro], counting: impl Fn(Uuid) -> bool) -> Vec<ShowAction> {
+    let own = slide.actions.iter().flat_map(|action| {
+        let afresh = match action {
+            ShowAction::Timer { id, act: TimerDo::Start } if !counting(*id) => {
+                Some(ShowAction::Timer { id: *id, act: TimerDo::Reset })
+            }
+            _ => None,
+        };
+        afresh.into_iter().chain(std::iter::once(action.clone()))
+    });
     let ran = slide.macros.iter().filter_map(|id| macros.iter().find(|made| made.id == *id));
-    slide.actions.iter().chain(ran.flat_map(|made| &made.actions)).cloned().collect()
+    own.chain(ran.flat_map(|made| made.actions.iter().cloned())).collect()
 }
 
 /// What the log says when slides that set each other going (a slide whose macro goes to a song
@@ -333,18 +347,30 @@ mod tests {
         quiet.actions = vec![ShowAction::Clear { what: ClearWhat::Audio }];
         let macros = [lights.clone(), quiet.clone()];
         let mut slide = sp_model::Slide::new(Vec::new());
-        assert!(slide_does(&slide, &macros).is_empty());
+        assert!(slide_does(&slide, &macros, |_| true).is_empty());
         slide.set_starts_timer(timer, true);
         // In the order they were put on the slide, not the order of the Macros tab; one deleted
         // since does nothing, and the rest still run.
         slide.macros = vec![quiet.id, Uuid::from_u128(99), lights.id];
         let start = ShowAction::Timer { id: timer, act: TimerDo::Start };
-        assert_eq!(slide_does(&slide, &macros), [vec![start.clone()], quiet.actions, lights.actions.clone()].concat());
+        assert_eq!(
+            slide_does(&slide, &macros, |_| true),
+            [vec![start.clone()], quiet.actions, lights.actions.clone()].concat()
+        );
         // The macro as it is now: a step added to it since is run too.
         let mut longer = lights;
         longer.actions.push(ShowAction::CanvaSync);
         slide.macros = vec![longer.id];
-        assert_eq!(slide_does(&slide, std::slice::from_ref(&longer)), [vec![start], longer.actions.clone()].concat());
+        assert_eq!(
+            slide_does(&slide, std::slice::from_ref(&longer), |_| true),
+            [vec![start.clone()], longer.actions.clone()].concat()
+        );
+        // The slide's own Start starts a timer that isn't counting (stopped, or at its end) from
+        // the top: a Reset goes before it. A macro's Start Timer step is done as the macro says.
+        let reset = ShowAction::Timer { id: timer, act: TimerDo::Reset };
+        longer.actions = vec![start.clone()];
+        assert_eq!(slide_does(&slide, std::slice::from_ref(&longer), |_| false), [reset, start.clone(), start.clone()]);
+        assert_eq!(slide_does(&slide, std::slice::from_ref(&longer), |_| true), [start.clone(), start]);
         assert_eq!(macro_said(&macros, longer.id), "Run Macro: Lights");
         assert_eq!(macro_said(&macros, Uuid::from_u128(99)), "Run Macro: (a macro that has been deleted)");
     }

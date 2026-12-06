@@ -3742,7 +3742,9 @@ impl App {
             && slide.does_something()
             && let Some(running) = self.running.as_mut()
         {
-            let does = macros::slide_does(slide, &running.home_state.macros);
+            let (state, now) = (&running.home_state, Instant::now());
+            let counting = |id: Uuid| state.timers.iter().any(|timer| timer.id == id && timer.counting(now));
+            let does = macros::slide_does(slide, &state.macros, counting);
             running.home_state.actions_to_run.extend(does);
             running.home_state.actions_depth = depth;
         }

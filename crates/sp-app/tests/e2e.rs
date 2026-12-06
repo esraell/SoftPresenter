@@ -5669,6 +5669,51 @@ fn a_slide_starts_its_timer_and_runs_its_macro_when_it_goes_on_screen() {
     copy.quit().assert_clean(&run);
 }
 
+/// A slide's own Start starts its timer from the top when the slide goes on screen: a countdown
+/// that has reached zero, and a timer stopped by hand, begin again; a timer that is counting is
+/// left to count.
+#[test]
+fn a_slide_starts_a_finished_or_stopped_timer_from_the_top_and_leaves_a_running_one() {
+    let Some(run) = Run::new("a_slide_starts_a_finished_or_stopped_timer_from_the_top_and_leaves_a_running_one") else {
+        return;
+    };
+    let copy = run.start(&[]);
+    copy.ok(&["song", "new", "Alpha", "--words", &song_text(&[("Verse 1", "First lines"), ("Chorus", "Second")])]);
+    copy.ok(&["timer", "new", "Short", "countdown", "0:03"]);
+    copy.ok(&["timer", "new", "Sermon", "up"]);
+    copy.ok(&["slide", "timer", "Alpha", "1", "Short"]);
+    copy.ok(&["slide", "timer", "Alpha", "1", "Sermon"]);
+    const SOON: Duration = Duration::from_secs(10);
+    // What a timer shows, in seconds.
+    let shows = |status: &Value, name: &str| -> u64 {
+        let timer = status["timers"].as_array().into_iter().flatten().find(|timer| timer["name"] == name);
+        let text = timer.and_then(|timer| timer["shows"].as_str()).unwrap_or_else(|| panic!("{name} in {status}"));
+        text.split(':').fold(0, |all, part| all * 60 + part.parse::<u64>().unwrap_or_else(|_| panic!("{text}")))
+    };
+    copy.ok(&["go", "Alpha", "1"]);
+    copy.wait_for("both timers to start", SOON, |status| timer_runs(status, "Short") && timer_runs(status, "Sermon"));
+    // The countdown reaches zero; the count up has counted a few seconds by then.
+    copy.wait_for("the countdown to end", SOON, |status| shows(status, "Short") == 0);
+    std::thread::sleep(Duration::from_millis(1200));
+    let before = shows(&copy.status(), "Sermon");
+    assert!(before >= 3, "the count up has been counting: {before}");
+    // The slide goes on again, from another: the finished countdown begins again from the top,
+    // and the count up, still counting, is left alone.
+    copy.ok(&["go", "Alpha", "2"]);
+    copy.ok(&["go", "Alpha", "1"]);
+    let status = copy.wait_for("the countdown to begin again", SOON, |status| shows(status, "Short") > 0);
+    assert!(timer_runs(&status, "Short") && shows(&status, "Short") >= 2, "from the top: {status}");
+    assert!(timer_runs(&status, "Sermon") && shows(&status, "Sermon") >= before, "left to count: {status}");
+    // Stopped by hand, the count up begins again from the top with the slide.
+    copy.ok(&["timer", "stop", "Sermon"]);
+    copy.ok(&["go", "Alpha", "2"]);
+    assert!(!timer_runs(&copy.status(), "Sermon"));
+    copy.ok(&["go", "Alpha", "1"]);
+    let status = copy.wait_for("the count up to start again", SOON, |status| timer_runs(status, "Sermon"));
+    assert!(shows(&status, "Sermon") < before, "from the top, not from where it stopped: {status}");
+    copy.quit().assert_clean(&run);
+}
+
 /// Slides that set each other going through their macros stop after a few steps, and the log
 /// says so once: Alpha's first slide runs a macro that goes to Beta, whose first slide runs a
 /// macro that goes back to Alpha. Neither the show nor `sp` is held up, and the next slide put

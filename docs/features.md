@@ -1217,8 +1217,10 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   land on, and the card's name follows the pointer; a slide that has it already takes nothing
   more. The slide's "N ACT" tag counts its macros with its actions, and its menu's Actions lists
   each with Remove, and has Run a Macro, which lists the macros (ticked when the slide runs
-  them). In the editor, a text box that shows a timer has **Start when the slide is shown**
-  under Shows and Format: it is the slide's Start action for that timer and nothing more, so it
+  them). In the editor, a text box that shows a timer has **Auto-start**, a key at the end of
+  its Format row (so the tab is no taller, and fits the smallest window; a format whose name is
+  too long for the list beside it is shown as its pattern, "H:MM:SS" or "M:SS"): it is the
+  slide's Start action for that timer and nothing more, so it
   is on exactly when the slide has that action, however it got it. When the box is changed to
   another timer the action follows it, and when the box is deleted (or shows its own words
   again) and no other box shows that timer, the action goes; a timer started with no box
@@ -1228,8 +1230,9 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
     phone, `sp go`, a slide that goes on by itself, each time round a song that loops); not
     again when the slide already on screen is clicked or sent again, so a timer stopped by
     hand stays stopped; and never on the Announcements layer, whose slides run no actions.
-    Starting a timer that is running changes nothing; a countdown that has run is started from
-    where it stopped (add a Reset Timer action before it to start it afresh).
+    A timer the slide itself starts is started from the top: one that is stopped, or has
+    reached its end, is reset first; one that is counting is left to count (`Timer::counting`,
+    `macros::slide_does`). A macro's own Start Timer step is done as the macro says.
   - **Slides that set each other going** (a slide's macro goes to a song whose first slide's
     macro comes back) stop after three slides, as slides' "go to song" actions always have,
     and the log says so once (`[actions] stopped a chain…`). A macro that goes to the slide it

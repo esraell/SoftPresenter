@@ -79,6 +79,20 @@ impl Timer {
         self.run = Run::default();
     }
 
+    /// Whether it is counting at `now`: running, and not at its end (a countdown at zero, or a
+    /// count up at the time it stops at, that may not run over is still "running", but counts
+    /// nothing more).
+    pub fn counting(&self, now: Instant) -> bool {
+        let counted = self.counted(now).as_secs();
+        let at_end = !self.allow_overrun
+            && match self.kind {
+                Kind::Countdown { seconds } => counted >= u64::from(seconds),
+                Kind::Elapsed { start, end: Some(end) } => u64::from(start) + counted >= u64::from(end),
+                Kind::Elapsed { end: None, .. } | Kind::CountdownTo { .. } => false,
+            };
+        self.running() && !at_end
+    }
+
     /// The timer's value in seconds at `now`: what is left for a countdown (below zero once it
     /// has run over, if it may), or what has passed for a count up. `seconds_into_day` is the
     /// wall clock, for counting down to a time of day.
@@ -355,5 +369,29 @@ mod tests {
         let again: Vec<Timer> = serde_json::from_str(&serde_json::to_string(&vec![timer.clone()]).unwrap()).unwrap();
         assert_eq!((again[0].name.as_str(), again[0].kind), ("T", timer.kind));
         assert!(!again[0].running());
+    }
+    #[test]
+    fn a_timer_counts_while_it_runs_and_has_not_reached_its_end() {
+        let now = Instant::now();
+        let later = |seconds: u64| now + Duration::from_secs(seconds);
+        let mut down = Timer::new("Down".to_owned());
+        down.kind = Kind::Countdown { seconds: 10 };
+        assert!(!down.counting(now), "never started");
+        down.start(now);
+        assert!(down.counting(later(9)));
+        assert!(down.running() && !down.counting(later(10)), "at zero it runs on but counts nothing");
+        down.stop(later(4));
+        assert!(!down.counting(later(5)), "stopped");
+        // One that may run over goes on counting past its end; so does a count up with no end.
+        let mut over = Timer { allow_overrun: true, ..down.clone() };
+        over.reset();
+        over.start(now);
+        assert!(over.counting(later(60)));
+        let mut up = Timer::new("Up".to_owned());
+        up.kind = Kind::Elapsed { start: 0, end: Some(5) };
+        up.start(now);
+        assert!(up.counting(later(4)) && !up.counting(later(5)));
+        up.kind = Kind::Elapsed { start: 0, end: None };
+        assert!(up.counting(later(5000)));
     }
 }
