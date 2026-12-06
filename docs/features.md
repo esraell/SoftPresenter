@@ -2666,6 +2666,18 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   it up, and what the screens were doing then: a fade, the GPU too slow, a picture lost, the
   video standing still, or a long step, with where its time went. It costs a few readings of
   the clock and counts kept in place, nothing for each picture.
+- A fault on the thread that draws the screens (a panic in the drawing or in the graphics
+  library) no longer ends every screen, NDI source and DeckLink output until the app is started
+  again. It is caught: the thread makes its painter, its textures and all it had drawn anew,
+  keeps the windows, the NDI sources and the DeckLink outputs (receivers and switchers never see
+  them go), and draws what is on screen again everywhere, with whatever the operator asked for
+  meanwhile; a fade under way is lost, and the screens show the picture it was going to. The
+  window says nothing of one that worked: the log has the fault (`[crash]`, with its place) and
+  a line saying the screens were started again, and a crash report is sent where reports are
+  on. At the third fault within a minute the thread is not started again: the log says so, and
+  the window says, as before, that the output has stopped and to restart SoftPresenter. A slide
+  or a window being taken in at the very moment of the fault is not taken in again: the screens
+  come back as they were before it. A run with no fault does nothing more for this.
 - While a video plays, only the screens that show it are drawn again for each of its pictures:
   an audience screen with the media layer on (or with a video in a box on its slide or in its
   announcements), a stage screen that shows a picture of such a screen, and the same screens'

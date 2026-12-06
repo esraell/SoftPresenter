@@ -753,6 +753,58 @@ impl PretendSlow {
     }
 }
 
+/// Testing aid: SOFTPRESENTER_OUTPUT_PANIC=PLACE, PLACE:TIMES or either with @SLIDES makes the
+/// screens' thread panic at a place in its work, as a fault nobody has found yet would: `draw`
+/// (as a drawing of every screen begins), `fade` (as a step of a fade begins) or `ndi` (as the
+/// pictures for NDI and DeckLink are about to be drawn); once, or the next TIMES times it comes
+/// there; from the start, or only once that many new slides have been put on screen, so a test
+/// chooses the moment by the slide it shows. The thread must start again and put what is on
+/// screen back everywhere, and stop for good at the limit (see `run`).
+#[derive(Debug, PartialEq, Eq)]
+struct PretendPanic {
+    place: PanicPlace,
+    left: u32,
+    /// How many new slides are still to come before it acts.
+    slides: u32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PanicPlace {
+    Draw,
+    Fade,
+    Ndi,
+}
+
+impl PretendPanic {
+    /// What the switch asks for; `None` for anything else.
+    fn parse(asked: &str) -> Option<PretendPanic> {
+        let (what, slides) = asked.split_once('@').unwrap_or((asked, "0"));
+        let (place, times) = what.split_once(':').unwrap_or((what, "1"));
+        let place = match place.trim() {
+            "draw" => PanicPlace::Draw,
+            "fade" => PanicPlace::Fade,
+            "ndi" => PanicPlace::Ndi,
+            _ => return None,
+        };
+        let left = times.trim().parse().ok().filter(|times| *times > 0)?;
+        Some(PretendPanic { place, left, slides: slides.trim().parse().ok()? })
+    }
+
+    /// A new slide was put on screen.
+    fn new_slide(&mut self) {
+        self.slides = self.slides.saturating_sub(1);
+    }
+
+    /// Whether the thread, come to this place, is to panic now.
+    fn takes(&mut self, place: PanicPlace) -> bool {
+        let takes = place == self.place && self.slides == 0 && self.left > 0;
+        if takes {
+            self.left -= 1;
+        }
+        takes
+    }
+}
+
 /// Testing aid: SOFTPRESENTER_OUTPUT_ROOM=LINES keeps the output painter's working memory at
 /// room for that many lines and segments whatever is drawn, so that a slide with more on it
 /// is too heavy for the screens to draw (a few lines of large text make tens of thousands).
@@ -1969,6 +2021,8 @@ struct Output {
     /// Testing aids: pictures to give up as if the GPU were too slow, and when the thread
     /// started.
     pretend_slow: Option<PretendSlow>,
+    /// Testing aid: SOFTPRESENTER_OUTPUT_PANIC (see `PretendPanic`).
+    pretend_panic: Option<PretendPanic>,
     started: Instant,
     /// How often and how long the screens are drawn, and how many video pictures came, for the log.
     timing: crate::applog::Timing,
@@ -2103,16 +2157,110 @@ fn run(
     queue: wgpu::Queue,
     theme: Arc<Theme>,
     (from_ndi, rx): (Sender<OutputMsg>, Receiver<OutputMsg>),
-    (ndi_status, decklink_status): (NdiStatuses, decklink::Statuses),
+    statuses: (NdiStatuses, decklink::Statuses),
     live_preview: Arc<LivePreview>,
     waker: Option<Waker>,
 ) {
-    let mut painter = match Painter::new(&device) {
+    // The operator's window makes a painter of its own as the app starts, which fails the same
+    // way and ends the start with a message; here the log has been told.
+    let Some(painter) = screens_painter(&device, &queue) else { return };
+    let mut output = Output::new(device, queue, painter, theme, from_ndi, statuses, live_preview, waker);
+    // The thread's work is done in `serve`, which comes back when the app closes. A panic in it
+    // (a fault in the drawing, in the graphics library, in anything it calls) used to end the
+    // thread, and with it every screen, NDI source and DeckLink output until the app was
+    // started again. It is caught here instead, once for the whole of `serve` and not for each
+    // pass, so a run in which nothing goes wrong does nothing more for it. The receiver stays
+    // here, outside: whatever the window sends meanwhile waits in it, and sending never fails
+    // or waits. See `Output::start_again` for what is made again and what is kept.
+    let mut restarts = Restarts::default();
+    loop {
+        let Err(_panic) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| serve(&mut output, &rx))) else {
+            return;
+        };
+        // The panic itself is in the log already, with its words and its place, and in the
+        // crash report (the hook in `applog::start`); here only what was done about it.
+        if !restarts.another(Instant::now()) {
+            return crate::applog::problem("output", &restarts_over_words());
+        }
+        let began = Instant::now();
+        let again = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| output.start_again()));
+        if !matches!(again, Ok(true)) {
+            // With no painter, or with the windows' surfaces gone as it unwound, there is
+            // nothing to go on with.
+            return crate::applog::problem(
+                "output",
+                "The screens stopped on an error and could not be started again. Restart SoftPresenter to bring \
+                 them back.",
+            );
+        }
+        crate::applog::problem(
+            "output",
+            &restarted_words(
+                restarts.count(),
+                began.elapsed(),
+                output.targets.len(),
+                output.ndi.len(),
+                output.decklink.len(),
+            ),
+        );
+        // What is on screen now is drawn everywhere, with whatever the window asked for
+        // meanwhile, as one drawing: the thread asks itself, behind what has queued up.
+        let _ = output.from_ndi.send(OutputMsg::Redraw);
+    }
+}
+
+/// How many panics of the screens' thread within [`RESTARTS_WITHIN`] end it for good: the third
+/// stops it. A fault that comes back with every drawing would otherwise start the thread again
+/// without end, each time compiling the painter's shaders, with nothing on the screens to show
+/// for it.
+const RESTARTS_MOST: usize = 3;
+const RESTARTS_WITHIN: Duration = Duration::from_secs(60);
+
+/// When the screens' thread panicked lately (see `run`).
+#[derive(Default)]
+struct Restarts(Vec<Instant>);
+
+impl Restarts {
+    /// Notes a panic now, and says whether the thread may start again after it.
+    fn another(&mut self, now: Instant) -> bool {
+        self.0.retain(|at| now.saturating_duration_since(*at) < RESTARTS_WITHIN);
+        self.0.push(now);
+        self.0.len() < RESTARTS_MOST
+    }
+
+    /// How many panics are counted now.
+    fn count(&self) -> usize {
+        self.0.len()
+    }
+}
+
+/// What the log says when the screens' thread has started again.
+fn restarted_words(count: usize, took: Duration, windows: usize, ndi: usize, decklink: usize) -> String {
+    format!(
+        "The screens stopped on an error (the crash line before this one says which) and were started again in \
+         {:.0} ms, with {windows} windows, {ndi} NDI sources and {decklink} DeckLink outputs: what is on screen is \
+         drawn again everywhere. That is {count} in the last minute; at {RESTARTS_MOST} they are not started again.",
+        took.as_secs_f64() * 1000.0
+    )
+}
+
+/// What the log says when it is not started again. (The window says the output has stopped.)
+fn restarts_over_words() -> String {
+    format!(
+        "The screens stopped on an error {RESTARTS_MOST} times within {} seconds and are not started again. Restart \
+         SoftPresenter to bring them back.",
+        RESTARTS_WITHIN.as_secs()
+    )
+}
+
+/// The screens' painter, readied for video: made as the thread starts, and again each time it
+/// starts over (see `Output::start_again`). `None`, with the log told, where it can't be made.
+fn screens_painter(device: &wgpu::Device, queue: &wgpu::Queue) -> Option<Painter> {
+    let mut painter = match Painter::new(device) {
         Ok(painter) => painter,
-        // The operator's window makes a painter of its own as the app starts, which fails the
-        // same way and ends the start with a message; this is for the log.
         Err(e) => {
-            return crate::applog::problem("output", &format!("The screens cannot draw on this computer: {e}"));
+            crate::applog::problem("output", &format!("The screens cannot draw on this computer: {e}"));
+            return None;
         }
     };
     // Videos the system plays reach the GPU through a small compute pass, and the planes FFmpeg
@@ -2120,11 +2268,11 @@ fn run(
     // picture comes. So is all else a video's first picture would be the first to need, up to
     // the size FFmpeg gives the screens' videos (1080p).
     #[cfg(target_os = "macos")]
-    if let Err(e) = painter.prepare_texture_copy(&device) {
+    if let Err(e) = painter.prepare_texture_copy(device) {
         crate::applog::problem("output", &format!("Videos the system plays can't be drawn on this computer: {e}"));
     }
     let preparing = Instant::now();
-    match painter.prepare_video(&device, &queue, 1920, 1080) {
+    match painter.prepare_video(device, queue, 1920, 1080) {
         Ok(()) => crate::applog::event(
             "output",
             &format!("The screens' painter was readied for a 1920 x 1080 video in {:?}", preparing.elapsed()),
@@ -2135,115 +2283,141 @@ fn run(
     if let Some(room) = crate::testing_aids::var("SOFTPRESENTER_OUTPUT_ROOM").as_deref().and_then(output_room) {
         painter.keep_scratch_at(Some(room));
     }
-    let mut output = Output {
-        painter,
-        fonts: Fonts::new(),
-        frame: Frame {
-            media: None,
-            video: None,
-            media_fit: sp_model::ImageFit::Fill,
-            slide_video: Vec::new(),
-            ndi: Vec::new(),
-            slide: None,
-            theme,
-            version: None,
-            enabled: true,
-            transition: sp_model::Transition::of(sp_model::TransitionKind::Cut),
-            media_transition: sp_model::Transition::of(sp_model::TransitionKind::Cut),
-            usual: sp_model::Transition::default(),
-            next: None,
-            about: crate::stage::About::default(),
-            build_step: 0,
-            words_hidden: false,
-            end_mark: None,
-            voxlive: false,
-        },
-        targets: Vec::new(),
-        fading: None,
-        ndi: Vec::new(),
-        ndi_silent: Vec::new(),
-        ndi_sound: Vec::new(),
-        from_ndi,
-        ndi_target: None,
-        ndi_pending: Vec::new(),
-        ndi_buffers: Vec::new(),
-        ndi_dirty: None,
-        ndi_put_off: false,
-        ndi_drawn_for: Vec::new(),
-        ndi_shown: Vec::new(),
-        ndi_fades: Vec::new(),
-        ndi_fade_owed: false,
-        ndi_fade_due: None,
-        ndi_after_fade: None,
-        video_moves: 0,
-        ndi_lost: Lost::default(),
-        ndi_lost_trouble: crate::applog::Lasting::default(),
-        // Testing aid: SOFTPRESENTER_NDI_LOSE (see `PretendLost`).
-        pretend_lost: crate::testing_aids::var("SOFTPRESENTER_NDI_LOSE").as_deref().and_then(PretendLost::parse),
-        // Testing aid: SOFTPRESENTER_NDI_NEVER_BACK (see `PretendNeverBack`).
-        pretend_never_back: crate::testing_aids::var("SOFTPRESENTER_NDI_NEVER_BACK")
-            .as_deref()
-            .and_then(PretendNeverBack::parse),
-        // Testing aid: SOFTPRESENTER_NDI_SAMPLE (see `NdiSample`).
-        ndi_sample: crate::testing_aids::var("SOFTPRESENTER_NDI_SAMPLE").as_deref().and_then(NdiSample::parse),
-        ndi_unanswered_said: [UNANSWERED_SAID_EVERY; 2].map(crate::applog::Sparing::new),
-        ndi_status,
-        decklink: Vec::new(),
-        decklink_status,
-        identify: Vec::new(),
-        identify_since: Instant::now(),
-        identify_theme: Arc::new(Theme::builtin()),
-        end_mark_left_out: None,
-        dark: Vec::new(),
-        stage: Vec::new(),
-        stage_on: true,
-        looks: Vec::new(),
-        themes: Vec::new(),
-        plain_themes: Vec::new(),
-        slide_on: Instant::now(),
-        step_at: Instant::now(),
-        overlay: Overlay::default(),
-        video_picture: None,
-        video_texture: None,
-        #[cfg(target_os = "macos")]
-        video_import: None,
-        announcement: None,
-        look: sp_model::Transition::of(sp_model::TransitionKind::Cut),
-        ndi_trouble: crate::applog::Lasting::default(),
-        ndi_state: Shown::default(),
-        preview_state: Shown::default(),
-        round: Round::default(),
-        // Testing aid: SOFTPRESENTER_GPU_TOO_SLOW (see `PretendSlow`).
-        pretend_slow: crate::testing_aids::var("SOFTPRESENTER_GPU_TOO_SLOW").as_deref().and_then(PretendSlow::parse),
-        fade_cache: fade_cache_wanted(),
-        steady: Vec::new(),
-        fade_drawn: None,
-        draw_when_faded: false,
-        blend: sp_render::FadeBlend::new(&device),
-        started: Instant::now(),
-        timing: crate::applog::Timing::new("screen drawings"),
-        video_pictures: 0,
-        ticked_second: 0,
-        held: Held::new(Instant::now()),
-        live_preview,
-        waker,
-        preview_targets: Vec::new(),
-        previewed_at: Instant::now(),
-        video_moved_at: Instant::now(),
-        video_came_at: None,
-        ndi_seen: 0,
-        ndi_visible_seen: Vec::new(),
-        preview_shown: None,
-        preview_fade: None,
-        preview_screen: None,
-        windows_behind: None,
-        close_marks: Vec::new(),
-        close_again_at: None,
-        blitters: Vec::new(),
-        device,
-        queue,
-    };
+    Some(painter)
+}
 
+impl Output {
+    /// The screens' state as the thread starts: nothing on screen, no window, no source.
+    #[allow(clippy::too_many_arguments)]
+    fn new(
+        device: wgpu::Device,
+        queue: wgpu::Queue,
+        painter: Painter,
+        theme: Arc<Theme>,
+        from_ndi: Sender<OutputMsg>,
+        (ndi_status, decklink_status): (NdiStatuses, decklink::Statuses),
+        live_preview: Arc<LivePreview>,
+        waker: Option<Waker>,
+    ) -> Output {
+        Output {
+            painter,
+            fonts: Fonts::new(),
+            frame: Frame {
+                media: None,
+                video: None,
+                media_fit: sp_model::ImageFit::Fill,
+                slide_video: Vec::new(),
+                ndi: Vec::new(),
+                slide: None,
+                theme,
+                version: None,
+                enabled: true,
+                transition: sp_model::Transition::of(sp_model::TransitionKind::Cut),
+                media_transition: sp_model::Transition::of(sp_model::TransitionKind::Cut),
+                usual: sp_model::Transition::default(),
+                next: None,
+                about: crate::stage::About::default(),
+                build_step: 0,
+                words_hidden: false,
+                end_mark: None,
+                voxlive: false,
+            },
+            targets: Vec::new(),
+            fading: None,
+            ndi: Vec::new(),
+            ndi_silent: Vec::new(),
+            ndi_sound: Vec::new(),
+            from_ndi,
+            ndi_target: None,
+            ndi_pending: Vec::new(),
+            ndi_buffers: Vec::new(),
+            ndi_dirty: None,
+            ndi_put_off: false,
+            ndi_drawn_for: Vec::new(),
+            ndi_shown: Vec::new(),
+            ndi_fades: Vec::new(),
+            ndi_fade_owed: false,
+            ndi_fade_due: None,
+            ndi_after_fade: None,
+            video_moves: 0,
+            ndi_lost: Lost::default(),
+            ndi_lost_trouble: crate::applog::Lasting::default(),
+            // Testing aid: SOFTPRESENTER_NDI_LOSE (see `PretendLost`).
+            pretend_lost: crate::testing_aids::var("SOFTPRESENTER_NDI_LOSE").as_deref().and_then(PretendLost::parse),
+            // Testing aid: SOFTPRESENTER_NDI_NEVER_BACK (see `PretendNeverBack`).
+            pretend_never_back: crate::testing_aids::var("SOFTPRESENTER_NDI_NEVER_BACK")
+                .as_deref()
+                .and_then(PretendNeverBack::parse),
+            // Testing aid: SOFTPRESENTER_NDI_SAMPLE (see `NdiSample`).
+            ndi_sample: crate::testing_aids::var("SOFTPRESENTER_NDI_SAMPLE").as_deref().and_then(NdiSample::parse),
+            ndi_unanswered_said: [UNANSWERED_SAID_EVERY; 2].map(crate::applog::Sparing::new),
+            ndi_status,
+            decklink: Vec::new(),
+            decklink_status,
+            identify: Vec::new(),
+            identify_since: Instant::now(),
+            identify_theme: Arc::new(Theme::builtin()),
+            end_mark_left_out: None,
+            dark: Vec::new(),
+            stage: Vec::new(),
+            stage_on: true,
+            looks: Vec::new(),
+            themes: Vec::new(),
+            plain_themes: Vec::new(),
+            slide_on: Instant::now(),
+            step_at: Instant::now(),
+            overlay: Overlay::default(),
+            video_picture: None,
+            video_texture: None,
+            #[cfg(target_os = "macos")]
+            video_import: None,
+            announcement: None,
+            look: sp_model::Transition::of(sp_model::TransitionKind::Cut),
+            ndi_trouble: crate::applog::Lasting::default(),
+            ndi_state: Shown::default(),
+            preview_state: Shown::default(),
+            round: Round::default(),
+            // Testing aid: SOFTPRESENTER_GPU_TOO_SLOW (see `PretendSlow`).
+            pretend_slow: crate::testing_aids::var("SOFTPRESENTER_GPU_TOO_SLOW")
+                .as_deref()
+                .and_then(PretendSlow::parse),
+            // Testing aid: SOFTPRESENTER_OUTPUT_PANIC (see `PretendPanic`).
+            pretend_panic: crate::testing_aids::var("SOFTPRESENTER_OUTPUT_PANIC")
+                .as_deref()
+                .and_then(PretendPanic::parse),
+            fade_cache: fade_cache_wanted(),
+            steady: Vec::new(),
+            fade_drawn: None,
+            draw_when_faded: false,
+            blend: sp_render::FadeBlend::new(&device),
+            started: Instant::now(),
+            timing: crate::applog::Timing::new("screen drawings"),
+            video_pictures: 0,
+            ticked_second: 0,
+            held: Held::new(Instant::now()),
+            live_preview,
+            waker,
+            preview_targets: Vec::new(),
+            previewed_at: Instant::now(),
+            video_moved_at: Instant::now(),
+            video_came_at: None,
+            ndi_seen: 0,
+            ndi_visible_seen: Vec::new(),
+            preview_shown: None,
+            preview_fade: None,
+            preview_screen: None,
+            windows_behind: None,
+            close_marks: Vec::new(),
+            close_again_at: None,
+            blitters: Vec::new(),
+            device,
+            queue,
+        }
+    }
+}
+
+/// The screens' thread's work, until the app closes (or the window's side has gone).
+fn serve(output: &mut Output, rx: &Receiver<OutputMsg>) {
     output.held.begin(Instant::now(), output.totals());
     loop {
         // Each time round is a pass of its own, as is the work after each wait below: one held
@@ -2478,6 +2652,10 @@ fn run(
                         output.slide_on = now + Duration::from_secs_f32(frame.transition.duration());
                         output.step_at = now;
                         new_picture = true;
+                        // Testing aid: SOFTPRESENTER_OUTPUT_PANIC (see `PretendPanic`).
+                        if let Some(aid) = &mut output.pretend_panic {
+                            aid.new_slide();
+                        }
                     } else if frame.build_step > output.frame.build_step {
                         // A click build is drawn moving on the slide already there, not faded to.
                         output.step_at = now;
@@ -2938,6 +3116,38 @@ impl Output {
             let _ = tell.send(OutputMsg::NextPictureCame);
         };
         let next = NextPicture::new(Arc::new(surface), slow, came);
+        let (blitter, close_mark) = self.window_tools(format);
+        // A screen has one window: a new one takes the old one's place.
+        self.targets.retain(|target| target.id != id);
+        self.targets.push(Target {
+            id,
+            name,
+            blitter,
+            pass: None,
+            texture: target_texture(&self.device, config.width, config.height),
+            next,
+            config,
+            shown: None,
+            fade: None,
+            configured,
+            trouble: crate::applog::Lasting::default(),
+            state: Shown::default(),
+            passed_over: None,
+            passed_over_said: false,
+            uncovered: false,
+            close: None,
+            close_shown: None,
+            close_mark,
+            close_tries: 0,
+        });
+    }
+
+    /// What copies a painted picture into a window of this format, and what draws its X: made
+    /// with the first window of the format, and shared by the others.
+    fn window_tools(
+        &mut self,
+        format: wgpu::TextureFormat,
+    ) -> (Arc<wgpu::util::TextureBlitter>, Arc<sp_render::CloseMark>) {
         // What draws the X over the window's picture (see `close_button`): made with the first
         // window of each format, as it is set up, never as the X first shows (making it holds
         // the thread as long as setting a window up does).
@@ -2962,8 +3172,89 @@ impl Output {
                 blitter
             }
         };
-        // A screen has one window: a new one takes the old one's place.
-        self.targets.retain(|target| target.id != id);
+        (blitter, close_mark)
+    }
+
+    /// Starts the screens over after a panic on their thread (see `run`), saying whether it
+    /// could. A panic may have left anything the drawing writes to half done, so all of that is
+    /// made anew, as when the thread first started: the painter and its shaders, the fonts
+    /// laid out, every texture painted into, the fades and the pictures they run between, the
+    /// slides kept over a video, the copies on their way back from the GPU for NDI and
+    /// DeckLink, the video's texture, and what the log and the operator were last told. A fade
+    /// under way is lost: the screens then show the picture it was going to, whole.
+    ///
+    /// Kept, because a panic here can't have broken them and making them again would show:
+    /// - the graphics device and queue, which the operator's window shares (its preview's
+    ///   textures and every window's surface belong to them, so this thread can't swap them
+    ///   for others); one that is lost says so by itself (`set_device_lost_callback`);
+    /// - each window's surface, with the thread that asks for its pictures and any picture it
+    ///   is owed (`NextPicture`), set up as it was: the window goes on showing the picture it
+    ///   has until the next is drawn;
+    /// - the NDI sources and DeckLink outputs, which run on threads of their own: receivers and
+    ///   switchers never see them go;
+    /// - what is on screen and how each screen shows it (the frame, the layers over it, the
+    ///   looks, themes and stage layouts, the screens switched off or naming themselves), all
+    ///   of it plain values the window sent.
+    ///
+    /// What the message in hand at the panic was doing is not done again: a window whose
+    /// surface was being taken in, or a slide being taken in, is as it was before that message.
+    fn start_again(&mut self) -> bool {
+        let Some(painter) = screens_painter(&self.device, &self.queue) else { return false };
+        // A lock held as the thread unwound is marked poisoned, and would never be read again.
+        self.ndi_status.clear_poison();
+        self.decklink_status.clear_poison();
+        let mut fresh = Output::new(
+            self.device.clone(),
+            self.queue.clone(),
+            painter,
+            self.frame.theme.clone(),
+            self.from_ndi.clone(),
+            (self.ndi_status.clone(), self.decklink_status.clone()),
+            self.live_preview.clone(),
+            self.waker.clone(),
+        );
+        // What is on screen.
+        fresh.frame = self.frame.clone();
+        fresh.overlay = std::mem::take(&mut self.overlay);
+        fresh.announcement = self.announcement.take();
+        fresh.looks = std::mem::take(&mut self.looks);
+        fresh.themes = std::mem::take(&mut self.themes);
+        fresh.stage = std::mem::take(&mut self.stage);
+        fresh.stage_on = self.stage_on;
+        fresh.dark = std::mem::take(&mut self.dark);
+        fresh.identify = std::mem::take(&mut self.identify);
+        fresh.identify_since = self.identify_since;
+        // The builds already played stay played.
+        fresh.slide_on = self.slide_on;
+        fresh.step_at = self.step_at;
+        fresh.end_mark_left_out = self.end_mark_left_out;
+        // The operator's preview: its textures are the window's.
+        fresh.preview_targets = std::mem::take(&mut self.preview_targets);
+        fresh.preview_screen = self.preview_screen;
+        // The sources and outputs, with the sound they are handed.
+        fresh.ndi = std::mem::take(&mut self.ndi);
+        fresh.ndi_silent = std::mem::take(&mut self.ndi_silent);
+        fresh.ndi_sound = std::mem::take(&mut self.ndi_sound);
+        fresh.decklink = std::mem::take(&mut self.decklink);
+        // Testing aids keep their counts and their clock: one that was to act once has acted.
+        fresh.pretend_lost = self.pretend_lost.take();
+        fresh.pretend_never_back = self.pretend_never_back.take();
+        fresh.pretend_slow = self.pretend_slow.take();
+        fresh.pretend_panic = self.pretend_panic.take();
+        fresh.started = self.started;
+        // The windows.
+        for window in std::mem::take(&mut self.targets) {
+            fresh.keep_window(window);
+        }
+        *self = fresh;
+        true
+    }
+
+    /// Takes a window over from before a restart (see `start_again`): its surface as it is,
+    /// set up or not, with the thread that asks for its pictures; all that is drawn for it anew.
+    fn keep_window(&mut self, window: Target) {
+        let Target { id, name, next, config, configured, passed_over, passed_over_said, close, .. } = window;
+        let (blitter, close_mark) = self.window_tools(config.format);
         self.targets.push(Target {
             id,
             name,
@@ -2977,10 +3268,10 @@ impl Output {
             configured,
             trouble: crate::applog::Lasting::default(),
             state: Shown::default(),
-            passed_over: None,
-            passed_over_said: false,
+            passed_over,
+            passed_over_said,
             uncovered: false,
-            close: None,
+            close,
             close_shown: None,
             close_mark,
             close_tries: 0,
@@ -3389,6 +3680,9 @@ impl Output {
     /// `windows` are the windows a step of the fade has just painted: one that shows the very
     /// picture at NDI's size has it copied back from its own texture, with nothing painted again.
     fn send_ndi_of(&mut self, frame: &Frame, changed: NdiChange, which: Which, windows: &[usize]) {
+        if !self.ndi.is_empty() || !self.decklink.is_empty() {
+            self.panic_aid(PanicPlace::Ndi);
+        }
         self.finish_ndi();
         if self.ndi.is_empty() && self.decklink.is_empty() {
             return;
@@ -3864,6 +4158,14 @@ impl Output {
         self.draw_with(new_picture, Which::All);
     }
 
+    /// Testing aid: SOFTPRESENTER_OUTPUT_PANIC (see `PretendPanic`). Without the switch there
+    /// is nothing to look at.
+    fn panic_aid(&mut self, place: PanicPlace) {
+        if self.pretend_panic.as_mut().is_some_and(|aid| aid.takes(place)) {
+            panic!("Testing aid: the screens' thread panics here ({place:?}), as SOFTPRESENTER_OUTPUT_PANIC asks");
+        }
+    }
+
     /// Draws what a new picture of a playing video changes, and nothing else: a screen that
     /// does not show the video (one without the media layer, a see-through one, a stage screen
     /// that follows no screen showing it) is not painted, shown, read back from the GPU or sent
@@ -4030,6 +4332,9 @@ impl Output {
     }
 
     fn draw_now(&mut self, new_picture: bool, which: Which) {
+        if which == Which::All {
+            self.panic_aid(PanicPlace::Draw);
+        }
         // A drawing of the screens a video changes says nothing of the others.
         if which == Which::All {
             self.round.begin();
@@ -4781,6 +5086,7 @@ impl Output {
     /// The step itself, as part of the drawing under way.
     fn fade_step(&mut self) {
         let Some((started, look)) = self.fading else { return };
+        self.panic_aid(PanicPlace::Fade);
         let amount = fade_amount(started, look.duration());
         let cached = self.targets.iter().any(|target| target.fade.as_ref().is_some_and(|fade| fade.cache.is_some()))
             || self.ndi_fades.iter().any(|fading| fading.fade.cache.is_some());
@@ -6669,6 +6975,66 @@ mod tests {
             set_up_raced_words(2, true, (800, 600), 57)
                 .ends_with(", 2 tries over; the next try worked (57 more such tries since the last such line)")
         );
+    }
+
+    #[test]
+    fn the_screens_thread_starts_again_twice_in_a_minute_and_stops_at_the_third_panic() {
+        let start = Instant::now();
+        let at = |seconds| start + Duration::from_secs(seconds);
+        let mut restarts = Restarts::default();
+        assert!(restarts.another(at(0)), "the first panic: started again");
+        assert!(restarts.another(at(20)), "the second within the minute: started again");
+        assert_eq!(restarts.count(), 2);
+        assert!(!restarts.another(at(59)), "the third within the minute: not started again");
+        // Panics a minute apart or more never add up, however many there are.
+        let mut restarts = Restarts::default();
+        for panic in 0..10 {
+            assert!(restarts.another(at(panic * 60)), "panic {panic}");
+            assert_eq!(restarts.count(), 1);
+        }
+        // Two close together, then one once the first is a minute old: only two are counted.
+        let mut restarts = Restarts::default();
+        assert!(restarts.another(at(0)) && restarts.another(at(50)));
+        assert!(restarts.another(at(61)), "the first is over a minute old");
+        assert_eq!(restarts.count(), 2);
+        assert!(!restarts.another(at(62)));
+    }
+
+    #[test]
+    fn the_log_says_the_screens_started_again_and_when_they_no_longer_do() {
+        assert_eq!(
+            restarted_words(2, Duration::from_millis(412), 2, 1, 0),
+            "The screens stopped on an error (the crash line before this one says which) and were started again \
+             in 412 ms, with 2 windows, 1 NDI sources and 0 DeckLink outputs: what is on screen is drawn again \
+             everywhere. That is 2 in the last minute; at 3 they are not started again."
+        );
+        assert_eq!(
+            restarts_over_words(),
+            "The screens stopped on an error 3 times within 60 seconds and are not started again. Restart \
+             SoftPresenter to bring them back."
+        );
+    }
+
+    #[test]
+    fn the_switch_for_a_panic_of_the_screens_thread_takes_a_place_a_count_and_a_slide() {
+        let aid = |place, left, slides| Some(PretendPanic { place, left, slides });
+        assert_eq!(PretendPanic::parse("draw"), aid(PanicPlace::Draw, 1, 0));
+        assert_eq!(PretendPanic::parse(" fade : 3 @ 2 "), aid(PanicPlace::Fade, 3, 2));
+        assert_eq!(PretendPanic::parse("ndi@1"), aid(PanicPlace::Ndi, 1, 1));
+        for bad in ["", "1", "paint", "draw:", "draw:0", "draw:-1", "draw:x", "draw@", "draw@-1", "draw@x", "draw:1:1"]
+        {
+            assert_eq!(PretendPanic::parse(bad), None, "{bad:?}");
+        }
+        // Not before its slides have come, only at its own place, and only as often as asked.
+        let mut aid = PretendPanic::parse("draw:2@2").expect("the switch");
+        assert!(!aid.takes(PanicPlace::Draw), "no slide yet");
+        aid.new_slide();
+        assert!(!aid.takes(PanicPlace::Draw), "one slide");
+        aid.new_slide();
+        assert!(!aid.takes(PanicPlace::Fade) && !aid.takes(PanicPlace::Ndi), "another place");
+        assert!(aid.takes(PanicPlace::Draw) && aid.takes(PanicPlace::Draw));
+        aid.new_slide();
+        assert!(!aid.takes(PanicPlace::Draw), "twice, and no more");
     }
 
     #[test]

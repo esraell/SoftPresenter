@@ -4247,6 +4247,213 @@ fn resizing_the_operators_window_never_stops_ndi() {
     quitted.assert_clean(&run);
 }
 
+/// What each screen on NDI or a DeckLink output was sent, picture by picture, from the log of a
+/// copy started with `SOFTPRESENTER_NDI_SAMPLE` naming one part of the picture: the screen's id
+/// and how bright that part was.
+fn sent_pictures(log: &str) -> Vec<(String, f64)> {
+    log.lines()
+        .filter_map(|line| {
+            line.split_once("Testing aid: the NDI picture of the audience screen ")?.1.split_once(" is ")
+        })
+        .filter_map(|(id, mean)| Some((id.to_owned(), mean.split_whitespace().next()?.parse().ok()?)))
+        .collect()
+}
+
+/// A copy with the room's screen in a window, a livestream on a (pretend) DeckLink output and a
+/// third screen on a stand-in for NDI somebody always watches, whose screens' thread panics as
+/// `panic` says (`SOFTPRESENTER_OUTPUT_PANIC`); a song of two slides, the second much the
+/// brighter, is brought in.
+fn copy_whose_screens_panic<'a>(run: &'a Run, panic: &str) -> Copy<'a> {
+    let screens = r#"{"format":"softpresenter-screens","version":1,"screens":[
+        {"id":"6f0e1c52-8d1e-4d39-9f38-1a2b3c4d5e21","name":"Room","output":"window"},
+        {"id":"6f0e1c52-8d1e-4d39-9f38-1a2b3c4d5e22","name":"Stream",
+         "output":{"decklink":{"device":"Pretend DeckLink (1)","mode":"1080p29.97"}}}]}"#;
+    std::fs::create_dir_all(&run.data).expect("the copy's data folder");
+    std::fs::write(run.data.join("screens.json"), screens).expect("the screens' file");
+    let file = run.file("Brighter.txt");
+    std::fs::write(&file, song_text(&[("Verse 1", "I"), ("Verse 2", "MMMMMM\nMMMMMM\nMMMMMM")])).expect("the song");
+    let copy = run.start(&[
+        ("SOFTPRESENTER_PRETEND_DECKLINK", "1"),
+        ("SOFTPRESENTER_NDI", "Watched"),
+        ("SOFTPRESENTER_PRETEND_NDI", "2"),
+        ("SOFTPRESENTER_NDI_SAMPLE", "560,200,800,560"),
+        ("SOFTPRESENTER_OUTPUT_PANIC", panic),
+    ]);
+    let began = Instant::now();
+    while !copy.ok(&["screens"]).text.contains("Stream: Playing") {
+        assert!(began.elapsed() < Duration::from_secs(20), "the DeckLink output didn't start{}", run.context());
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    copy.ok(&["song", "import", &file.to_string_lossy()]);
+    copy.ok(&["settings", "set", "transition=cut"]);
+    copy
+}
+
+/// A copy whose screens' thread panicked on purpose quit as any other does, but for the panics
+/// in its log: exit code 0, exactly `panics` of them, no graphics error, no reply to `sp` left
+/// unwritten, its socket and its running note gone.
+fn assert_clean_but_for_panics(quitted: &Quitted, run: &Run, panics: usize) {
+    assert!(quitted.status.success(), "the copy exited with {}{}", quitted.status, run.context());
+    assert_eq!(quitted.log.matches("[crash]").count(), panics, "the panics in the log{}", run.context());
+    assert_eq!(
+        quitted.log.matches("Testing aid: the screens' thread panics here").count(),
+        panics,
+        "every panic in the log is the testing aid's{}",
+        run.context()
+    );
+    for bad in ["Graphics error", "still unwritten", "could not be started again"] {
+        assert!(!quitted.log.contains(bad), "the copy's log says {bad:?}{}", run.context());
+        assert!(!quitted.stderr.contains(bad), "the copy's standard error says {bad:?}{}", run.context());
+    }
+    assert!(std::fs::symlink_metadata(&run.socket).is_err(), "the copy left its socket behind{}", run.context());
+    assert!(!run.data.join("running").exists(), "the copy left its running note behind{}", run.context());
+}
+
+/// A panic on the thread that draws the screens (at `place`: see `SOFTPRESENTER_OUTPUT_PANIC`)
+/// used to end every screen, NDI source and DeckLink output until the app was started again.
+/// Now the thread starts again: with the room's screen in a window, a livestream on DeckLink and
+/// a screen on NDI, a panic in the drawing of the second slide (with `dissolve`, in the first
+/// step of its dissolve) is followed by that slide, whole, as the first picture NDI and DeckLink
+/// are sent after it, with nothing asked of the copy meanwhile; the slides shown after it reach
+/// them as before; the log says once that the screens were started again, the window says
+/// nothing of it, and the sources never went.
+fn the_screens_start_again_after_a_panic(name: &'static str, place: &str, dissolve: bool) {
+    let Some(run) = Run::new(name) else { return };
+    let copy = copy_whose_screens_panic(&run, &format!("{place}@2"));
+    let restarted = "and were started again";
+    // What each of the two was sent last, from a place in the log on, once both have had a
+    // picture and neither's has changed for a while.
+    let rests_on = |from: usize, what: &str| {
+        let began = Instant::now();
+        let mut seen = (std::collections::BTreeMap::new(), Instant::now());
+        loop {
+            let log = run.log();
+            let sent = sent_pictures(log.get(from..).unwrap_or_default());
+            let last: std::collections::BTreeMap<String, f64> = sent.iter().cloned().collect();
+            if last != seen.0 {
+                seen = (last, Instant::now());
+            } else if last.len() == 2 && seen.1.elapsed() >= Duration::from_millis(1500) {
+                return last;
+            }
+            assert!(
+                began.elapsed() < Duration::from_secs(60),
+                "{what}: NDI and DeckLink were not both sent a picture that stayed: {sent:?}{}",
+                run.context()
+            );
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    };
+    let alike = |one: &std::collections::BTreeMap<String, f64>, other: &std::collections::BTreeMap<String, f64>| {
+        one.len() == other.len() && one.iter().all(|(id, mean)| other.get(id).is_some_and(|it| (it - mean).abs() < 0.5))
+    };
+    copy.ok(&["go", "Brighter"]);
+    let first = rests_on(0, "the first slide");
+    assert!(!run.log().contains("[crash]"), "the screens panicked before the second slide{}", run.context());
+    if dissolve {
+        copy.ok(&["settings", "set", "transition=dissolve:2"]);
+    }
+    // The second slide: the panic comes as it is drawn, with the slide already taken in.
+    let from = run.log().len();
+    copy.ok(&["next"]);
+    let began = Instant::now();
+    let after = loop {
+        let log = run.log();
+        if let Some(at) = log.get(from..).and_then(|since| since.find(restarted)) {
+            break from + at;
+        }
+        assert!(began.elapsed() < Duration::from_secs(60), "the screens were not started again{}", run.context());
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    let second = rests_on(after, "the second slide, after the panic");
+    for (id, mean) in &second {
+        assert!(mean - first[id] > 1.0, "the slides are alike on {id}: {first:?} {second:?}{}", run.context());
+    }
+    // The first picture each was sent after the restart is the second slide, whole: not the
+    // slide before, and not a step of a fade.
+    let log = run.log();
+    let sent = sent_pictures(log.get(after..).unwrap_or_default());
+    for (id, mean) in &second {
+        let first_sent = sent.iter().find(|(have, _)| have == id).map(|(_, mean)| *mean).expect("a picture");
+        assert!(
+            (first_sent - mean).abs() < 0.5,
+            "the first picture {id} was sent after the restart is not the slide on screen ({mean:.3}): {sent:?}{}",
+            run.context()
+        );
+    }
+    assert!(
+        log.contains("with 1 windows, 1 NDI sources and 1 DeckLink outputs"),
+        "the window, the NDI source and the DeckLink output were all kept{}",
+        run.context()
+    );
+    // The slides shown after it go out as before.
+    copy.ok(&["settings", "set", "transition=cut"]);
+    let from = run.log().len();
+    copy.ok(&["previous"]);
+    let back = rests_on(from, "the first slide again");
+    assert!(alike(&back, &first), "back on the first slide: {back:?}, not {first:?}{}", run.context());
+    let from = run.log().len();
+    copy.ok(&["next"]);
+    let again = rests_on(from, "the second slide again");
+    assert!(alike(&again, &second), "on the second slide again: {again:?}, not {second:?}{}", run.context());
+    // Once, in the log; nothing in the window; the DeckLink output never went.
+    let log = run.log();
+    assert_eq!(log.matches(restarted).count(), 1, "started again once{}", run.context());
+    assert!(!log.contains("could not draw a frame"), "a window couldn't be drawn{}", run.context());
+    let notices = copy.ok(&["notices"]).text;
+    assert!(!notices.contains("The output has stopped"), "the window says the output stopped: {notices}");
+    assert!(copy.ok(&["screens"]).text.contains("Stream: Playing"), "the DeckLink output went{}", run.context());
+    assert_clean_but_for_panics(&copy.quit(), &run, 1);
+}
+
+#[test]
+fn the_screens_start_again_after_a_panic_in_a_drawing() {
+    the_screens_start_again_after_a_panic("the_screens_start_again_after_a_panic_in_a_drawing", "draw", false);
+}
+
+#[test]
+fn the_screens_start_again_after_a_panic_in_a_fade() {
+    the_screens_start_again_after_a_panic("the_screens_start_again_after_a_panic_in_a_fade", "fade", true);
+}
+
+#[test]
+fn the_screens_start_again_after_a_panic_drawing_for_ndi_and_decklink() {
+    let name = "the_screens_start_again_after_a_panic_drawing_for_ndi_and_decklink";
+    the_screens_start_again_after_a_panic(name, "ndi", false);
+}
+
+/// A fault that comes back with every drawing must not start the screens' thread again without
+/// end: at the third panic within a minute it is not started again, the log says so, and the
+/// window says the output has stopped. The app goes on answering, and quits as usual.
+#[test]
+fn the_screens_are_not_started_again_at_the_third_panic_in_a_minute() {
+    let name = "the_screens_are_not_started_again_at_the_third_panic_in_a_minute";
+    let Some(run) = Run::new(name) else { return };
+    let copy = copy_whose_screens_panic(&run, "draw:3@2");
+    copy.ok(&["go", "Brighter"]);
+    assert!(!run.log().contains("[crash]"), "the screens panicked before the second slide{}", run.context());
+    copy.ok(&["next"]);
+    let over = "The screens stopped on an error 3 times within 60 seconds and are not started again.";
+    let began = Instant::now();
+    while !run.log().contains(over) {
+        assert!(began.elapsed() < Duration::from_secs(90), "the log never said they stopped{}", run.context());
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let log = run.log();
+    assert_eq!(log.matches("and were started again").count(), 2, "started again twice{}", run.context());
+    assert_eq!(log.matches(over).count(), 1, "said once{}", run.context());
+    // The window says so, once it has looked.
+    let stopped = "The output has stopped. Restart SoftPresenter to bring it back.";
+    let began = Instant::now();
+    while !copy.ok(&["notices"]).text.contains(stopped) {
+        assert!(began.elapsed() < Duration::from_secs(20), "the window never said so{}", run.context());
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    // The app still answers, and takes what it is asked.
+    copy.ok(&["previous"]);
+    copy.assert_live("Brighter", 1);
+    assert_clean_but_for_panics(&copy.quit(), &run, 3);
+}
+
 #[test]
 fn quitting_while_an_ndi_screen_is_watched_stops_its_source_first_every_time() {
     let Some(run) = Run::new("quitting_while_an_ndi_screen_is_watched_stops_its_source_first_every_time") else {
