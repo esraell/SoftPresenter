@@ -25,6 +25,36 @@
 //! set-up is not valid) is counted the same way, so a device that was lost, whose set-ups all
 //! seem to work and whose surface then refuses every picture, backs off too.
 //!
+//! A window that isn't shown. A surface asked for its next picture waits for the window system
+//! to give one back, and one that waits for the screen (as these do) can wait as long as the
+//! graphics library lets it, a second, when the system shows the window nowhere: on a Linux
+//! Wayland desktop a window that is hidden, or whose display went away, gets no picture back
+//! until it is shown again. Every drawing then held the window's thread for a second, with
+//! `sp`, the phone remote and the keys waiting behind it (a copy left running with no display
+//! attached drew its window once a second for nine days, a second each). So a surface that
+//! kept the thread waiting is not asked again at once ([`SetUp::kept_waiting`]): the window
+//! goes on being laid out, nothing is drawn into it, and the surface is asked again after a
+//! second, then two, and so on up to half a minute, or as soon as the window is told something
+//! that says it is in use ([`SetUp::stirred`]). Each asking of a window still not shown may
+//! hold the thread for that second again, which is why they are spread out: a second in every
+//! half minute, where it was every second.
+//!
+//! A picture that comes at once does not end it, nor do two or three. A desktop may give a
+//! window it isn't showing a picture back about once a second (X windows on a Wayland desktop
+//! get theirs back by a one-second clock when nothing shows them), and a surface has a few: left
+//! alone for some seconds it then answers at once as many times as it has pictures back, and
+//! keeps the thread waiting again after that. So while pictures come at once the surface is
+//! asked at every drawing, as a shown window's is, and only [`SHOWN_AFTER`] of them within
+//! [`SHOWN_WITHIN`], more than a window not shown is given, say that the window is shown again
+//! ([`SetUp::came_at_once`]); one that waits before that goes on from where the waits had got
+//! to.
+//!
+//! The same on every system. The window library can keep a Wayland window from being told to
+//! draw until the desktop has taken its last picture (`pre_present_notify`), which would spare
+//! even those askings; it was tried and left out, because on a desktop with no display at all
+//! the window was then never drawn again, and nothing here could show that it comes back when
+//! a display does.
+//!
 //! A surface can be no larger than the device's largest texture. A window larger than that has
 //! its surface set up at that size, laid out for it, and the system stretches the picture.
 
@@ -37,6 +67,19 @@ use sp_render::wgpu;
 const FRAME: Duration = Duration::from_micros(16_667);
 /// The longest wait between two tries of a set-up that keeps failing.
 const LONGEST_WAIT: Duration = Duration::from_secs(1);
+/// A surface that took this long to answer when asked for its next picture kept the window's
+/// thread waiting: a window that is shown answers within a screen refresh or two.
+pub(crate) const KEPT_WAITING: Duration = Duration::from_millis(400);
+/// How long a surface that kept the thread waiting is left before it is asked again, the first
+/// time; each time in a row doubles it.
+const ASK_AGAIN_AFTER: Duration = Duration::from_secs(1);
+/// The longest a surface that keeps the thread waiting is left before it is asked again.
+const ASK_AGAIN_LONGEST: Duration = Duration::from_secs(30);
+/// This many pictures at once, one after another within [`SHOWN_WITHIN`], say that a window
+/// which kept the thread waiting is shown again: more than a surface holds, so more than a
+/// window not shown can be given however long it was left alone.
+const SHOWN_AFTER: u32 = 8;
+const SHOWN_WITHIN: Duration = Duration::from_secs(2);
 
 /// A surface's settings, and whether the surface really has them.
 pub(crate) struct SetUp {
@@ -49,6 +92,17 @@ pub(crate) struct SetUp {
     failures: u32,
     /// When a set-up was last tried.
     tried: Option<Instant>,
+    /// How many times in a row the surface kept the thread waiting for its next picture, and
+    /// when it did first and last.
+    waits: u32,
+    waiting_since: Option<Instant>,
+    waited_last: Option<Instant>,
+    /// When it may next be asked for a picture; `None` when it may be asked at any time.
+    ask_from: Option<Instant>,
+    /// After it kept the thread waiting: how many pictures have come at once since, one after
+    /// another, and when the first of them did.
+    at_once: u32,
+    at_once_since: Option<Instant>,
 }
 
 impl SetUp {
@@ -63,7 +117,19 @@ impl SetUp {
         config.width = config.width.clamp(1, longest_side);
         config.height = config.height.clamp(1, longest_side);
         let done = set_up(&config);
-        Self { config, longest_side, done, failures: u32::from(!done), tried: Some(now) }
+        Self {
+            config,
+            longest_side,
+            done,
+            failures: u32::from(!done),
+            tried: Some(now),
+            waits: 0,
+            waiting_since: None,
+            waited_last: None,
+            ask_from: None,
+            at_once: 0,
+            at_once_since: None,
+        }
     }
 
     /// The settings asked for. The surface has them only while [`SetUp::drawable`].
@@ -159,6 +225,73 @@ impl SetUp {
     pub(crate) fn answered(&mut self) {
         self.failures = 0;
     }
+
+    /// True when the surface may be asked for its next picture now: always, but for a while
+    /// after it [`SetUp::kept_waiting`].
+    pub(crate) fn may_ask(&self, now: Instant) -> bool {
+        self.ask_from.is_none_or(|from| now >= from)
+    }
+
+    /// When the surface is next asked for a picture, while it is being left alone: for setting
+    /// the window's next drawing by.
+    pub(crate) fn next_ask(&self) -> Option<Instant> {
+        self.ask_from
+    }
+
+    /// The surface kept the window's thread waiting for its next picture (it gave none in the
+    /// time it had, or one that was [`KEPT_WAITING`] in coming): the window isn't being shown.
+    /// It is not asked again for a second, and each time in a row doubles that, up to half a
+    /// minute.
+    /// Returns how long it is left, when this is the first time in a row (to say so once).
+    pub(crate) fn kept_waiting(&mut self, now: Instant) -> Option<Duration> {
+        self.at_once = 0;
+        self.waits = self.waits.saturating_add(1);
+        let wait = ASK_AGAIN_AFTER.saturating_mul(1 << (self.waits - 1).min(6)).min(ASK_AGAIN_LONGEST);
+        self.waited_last = Some(now);
+        self.ask_from = now.checked_add(wait);
+        let first = self.waiting_since.is_none();
+        self.waiting_since.get_or_insert(now);
+        first.then_some(wait)
+    }
+
+    /// The surface answered at once. After it kept the thread waiting that says little at
+    /// first (a window that isn't shown is given a picture now and then, and a few at once
+    /// after it was left alone): it is asked again at the next drawing, and [`SHOWN_AFTER`]
+    /// answers at once, one after another within [`SHOWN_WITHIN`], say the window is shown.
+    /// Returns then how long it had kept the thread waiting, time after time (to say once that
+    /// it is over).
+    pub(crate) fn came_at_once(&mut self, now: Instant) -> Option<Duration> {
+        self.ask_from = None;
+        if self.waits == 0 {
+            return None;
+        }
+        match self.at_once_since {
+            Some(since) if self.at_once > 0 && now.saturating_duration_since(since) <= SHOWN_WITHIN => {
+                self.at_once += 1;
+            }
+            _ => (self.at_once, self.at_once_since) = (1, Some(now)),
+        }
+        if self.at_once < SHOWN_AFTER {
+            return None;
+        }
+        (self.waits, self.at_once, self.at_once_since, self.waited_last) = (0, 0, None, None);
+        self.waiting_since.take().map(|since| now.saturating_duration_since(since))
+    }
+
+    /// The window was told something that says it is in use or shown again (the pointer over
+    /// it, a key, the keyboard given to it, a new size, uncovered): its surface is asked at the
+    /// next drawing, though never sooner than a second after it last kept the thread waiting,
+    /// so a pointer moving over a window that still gives nothing doesn't hold the thread
+    /// drawing after drawing.
+    pub(crate) fn stirred(&mut self) {
+        let Some(last) = self.waited_last else { return };
+        self.waits = self.waits.min(1);
+        let soonest = last.checked_add(ASK_AGAIN_AFTER);
+        self.ask_from = match (self.ask_from, soonest) {
+            (Some(from), Some(soonest)) => Some(from.min(soonest)),
+            (from, _) => from,
+        };
+    }
 }
 
 /// Which window a surface belongs to.
@@ -168,6 +301,61 @@ pub(crate) enum Of {
     Operator,
     /// Screens or Settings.
     Panel,
+}
+
+impl Of {
+    fn words(self) -> &'static str {
+        match self {
+            Of::Operator => "the operator's window",
+            Of::Panel => "the Screens or Settings window",
+        }
+    }
+}
+
+/// What a window's surface said when asked for its next picture, and how long it took to say
+/// it, noted in `set_up` ([`SetUp::kept_waiting`], [`SetUp::came_at_once`]) and said in the
+/// log when the window stops being shown and when it is shown again.
+pub(crate) fn asked(set_up: &mut SetUp, of: Of, timed_out: bool, took: Duration, now: Instant) {
+    if timed_out || took >= KEPT_WAITING {
+        if let Some(wait) = set_up.kept_waiting(now) {
+            crate::applog::event(
+                "window",
+                &format!(
+                    "{} isn't being shown: its next picture {} {:.1} s. It is laid out as before, and its surface \
+                     is asked for a picture again after {:.0} s, then less and less often (up to {:.0} s apart), or \
+                     when the window is used.",
+                    of.words(),
+                    if timed_out { "had not come after" } else { "took" },
+                    took.as_secs_f64(),
+                    wait.as_secs_f64(),
+                    ASK_AGAIN_LONGEST.as_secs_f64(),
+                ),
+            );
+        }
+    } else if let Some(lasted) = set_up.came_at_once(now) {
+        crate::applog::event(
+            "window",
+            &format!("{} is shown again, {:.0} s after its pictures stopped coming.", of.words(), lasted.as_secs_f64()),
+        );
+    }
+}
+
+/// Testing aid: SOFTPRESENTER_WINDOW_NOT_SHOWN=<seconds> has the operator's window's surface
+/// give no picture from that many seconds after the start: each time it is asked it waits a
+/// second and gives none, as a Linux Wayland desktop does for a window it shows nowhere.
+/// Screens and Settings are left alone. True when this asking is one of those (the second has
+/// been waited then).
+pub(crate) fn not_shown_aid(of: Of) -> bool {
+    static FROM: std::sync::OnceLock<Option<Instant>> = std::sync::OnceLock::new();
+    let from = FROM.get_or_init(|| {
+        let after = crate::testing_aids::var("SOFTPRESENTER_WINDOW_NOT_SHOWN")?.trim().parse::<f32>().ok()?;
+        Instant::now().checked_add(Duration::try_from_secs_f32(after).ok()?)
+    });
+    if of != Of::Operator || from.is_none_or(|from| Instant::now() < from) {
+        return false;
+    }
+    std::thread::sleep(Duration::from_secs(1));
+    true
 }
 
 /// Sets up the surface of a window drawn with the interface toolkit, saying whether that worked.
@@ -441,5 +629,131 @@ mod tests {
         set_up.refused();
         assert!(set_up.follow((0, 0), start + SECOND, surface.set_up(true)));
         assert_eq!(set_up.size(), (8192, 2160));
+    }
+
+    #[test]
+    fn a_surface_that_kept_the_thread_waiting_is_asked_less_and_less_often() {
+        let start = Instant::now();
+        let mut set_up = SetUp::new(config(800, 600), 8192, start, |_| true);
+        assert!(set_up.may_ask(start));
+        assert_eq!(set_up.next_ask(), None);
+        // It is asked whenever it may be, and keeps the thread a second each time.
+        let second = Duration::from_secs(1);
+        let (mut now, mut asked_at) = (start, Vec::new());
+        while now < start + Duration::from_secs(600) {
+            if set_up.may_ask(now) {
+                asked_at.push(now.duration_since(start).as_secs());
+                now += second;
+                let first = set_up.kept_waiting(now);
+                assert_eq!(first.is_some(), asked_at.len() == 1, "said the first time only");
+                assert!(!set_up.may_ask(now));
+                assert!(set_up.next_ask().is_some_and(|at| at > now));
+            } else {
+                now += Duration::from_millis(100);
+            }
+        }
+        // After one second, two, four … and then every half minute: the second each asking
+        // takes comes on top.
+        assert_eq!(asked_at[..9], [0, 2, 5, 10, 19, 36, 67, 98, 129]);
+        // In ten minutes the thread waited twenty-four seconds, not six hundred.
+        assert_eq!(asked_at.len(), 24);
+        // A picture at once has it asked again straight away, and eight of them, a frame
+        // apart, end it, and say how long it lasted.
+        for _ in 1..SHOWN_AFTER {
+            assert_eq!(set_up.came_at_once(now), None);
+            assert!(set_up.may_ask(now));
+            now += FRAME;
+        }
+        let lasted = set_up.came_at_once(now);
+        assert!(lasted.is_some_and(|lasted| lasted >= Duration::from_secs(590)), "{lasted:?}");
+        assert!(set_up.may_ask(now));
+        assert_eq!(set_up.next_ask(), None);
+        assert_eq!(set_up.came_at_once(now), None, "said once");
+        // And the next time it happens it begins from a second again.
+        assert_eq!(set_up.kept_waiting(now), Some(second));
+    }
+
+    #[test]
+    fn a_picture_a_second_for_a_window_not_shown_does_not_bring_the_waits_back() {
+        // The surface has three pictures, and the desktop gives one back a second, as X windows
+        // nothing shows get theirs on a Wayland desktop: asked with one back it answers at
+        // once, and with none it waits for the next. The window is drawn every 16 ms.
+        let start = Instant::now();
+        let mut set_up = SetUp::new(config(800, 600), 8192, start, |_| true);
+        let second = Duration::from_secs(1);
+        let (mut now, mut waited, mut said_shown, mut drawn) = (start, Duration::ZERO, 0, 0);
+        // When each picture the surface was given back, or will be, is there.
+        let mut back = std::collections::VecDeque::from([start, start, start]);
+        let mut last_back = start;
+        while now < start + Duration::from_secs(600) {
+            if set_up.may_ask(now) {
+                let ready = back.pop_front().expect("three pictures");
+                if ready > now {
+                    waited += ready - now;
+                    now = ready;
+                    set_up.kept_waiting(now);
+                } else {
+                    said_shown += u32::from(set_up.came_at_once(now).is_some());
+                }
+                // Drawn into and handed over: back a second after the one before it.
+                drawn += 1;
+                last_back = last_back.max(now) + second;
+                back.push_back(last_back);
+            }
+            now += Duration::from_millis(16);
+        }
+        // Asked at every drawing, as before, the thread waited nearly all of the ten minutes.
+        assert!(waited <= Duration::from_secs(30), "the thread waited {waited:?} in ten minutes");
+        assert_eq!(said_shown, 0, "a few pictures at once are not a window shown again");
+        // The window was still given a picture now and then, to be up to date when it is shown.
+        assert!(drawn >= 30, "{drawn} pictures in ten minutes");
+        // Shown again, the desktop gives every picture back at once: said after the eighth.
+        now = set_up.next_ask().map_or(now, |at| at.max(now));
+        for _ in 1..SHOWN_AFTER {
+            assert_eq!(set_up.came_at_once(now), None);
+            now += FRAME;
+        }
+        assert!(set_up.came_at_once(now).is_some());
+        assert_eq!(set_up.next_ask(), None);
+        // A shown window that is drawn seldom is never held back, whatever the count says.
+        set_up.kept_waiting(now);
+        now = set_up.next_ask().expect("left alone");
+        for _ in 0..20 {
+            assert_eq!(set_up.came_at_once(now), None, "pictures three seconds apart");
+            assert!(set_up.may_ask(now));
+            now += Duration::from_secs(3);
+        }
+    }
+
+    #[test]
+    fn a_window_that_is_used_has_its_surface_asked_within_a_second() {
+        let start = Instant::now();
+        let mut set_up = SetUp::new(config(800, 600), 8192, start, |_| true);
+        // A window that is shown is not held back by being used.
+        set_up.stirred();
+        assert!(set_up.may_ask(start));
+        // Left alone for half a minute after it kept the thread waiting time after time…
+        let mut now = start;
+        for _ in 0..8 {
+            now += Duration::from_secs(1);
+            set_up.kept_waiting(now);
+            now = set_up.next_ask().expect("left alone");
+        }
+        now += Duration::from_secs(1);
+        set_up.kept_waiting(now);
+        assert_eq!(set_up.next_ask(), Some(now + Duration::from_secs(30)));
+        // …the pointer moves over it: asked a second after the last time, not thirty.
+        set_up.stirred();
+        assert!(!set_up.may_ask(now + Duration::from_millis(900)));
+        assert!(set_up.may_ask(now + Duration::from_secs(1)));
+        // Still nothing, and the pointer goes on moving: once a second at most, then less often
+        // again when it stops.
+        now += Duration::from_secs(2);
+        set_up.kept_waiting(now);
+        set_up.stirred();
+        assert_eq!(set_up.next_ask(), Some(now + Duration::from_secs(1)));
+        now += Duration::from_secs(2);
+        set_up.kept_waiting(now);
+        assert_eq!(set_up.next_ask(), Some(now + Duration::from_secs(2)));
     }
 }

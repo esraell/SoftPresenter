@@ -2721,6 +2721,26 @@ fn capture(
     png.write_header().and_then(|mut writer| writer.write_image_data(&pixels)).map_err(|e| e.to_string())
 }
 
+/// True for what a window is told that says it is in use, or shown again: its surface, left
+/// alone while the window wasn't being shown, is asked for a picture again (see
+/// `surface_setup::SetUp::stirred`).
+fn says_window_in_use(event: &WindowEvent) -> bool {
+    matches!(
+        event,
+        WindowEvent::Occluded(false)
+            | WindowEvent::Focused(true)
+            | WindowEvent::Resized(_)
+            | WindowEvent::Moved(_)
+            | WindowEvent::ScaleFactorChanged { .. }
+            | WindowEvent::CursorEntered { .. }
+            | WindowEvent::CursorMoved { .. }
+            | WindowEvent::MouseInput { .. }
+            | WindowEvent::MouseWheel { .. }
+            | WindowEvent::KeyboardInput { .. }
+            | WindowEvent::Touch(_)
+    )
+}
+
 /// A window drawn with the interface toolkit, and what is needed to draw one frame in it.
 struct UiTarget<'a> {
     /// Which window it is.
@@ -2770,8 +2790,22 @@ fn paint_ui(
     // drawn into it. Whoever draws the window sets the surface up again before a later drawing
     // and sets the time of that drawing (`SetUp::follow`, `SetUp::next_try`); nothing here asks
     // for the window to be drawn again at once, so a surface that keeps refusing costs little.
-    let next = (offscreen.is_none() && set_up.drawable()).then(|| output::next_texture(surface));
+    // Nor is a surface asked that kept this thread waiting for its last picture, until it is
+    // due again: the window isn't being shown (see `surface_setup`).
+    let ask = offscreen.is_none() && set_up.drawable() && set_up.may_ask(Instant::now());
+    let next = ask.then(|| {
+        // Testing aid: SOFTPRESENTER_WINDOW_NOT_SHOWN (see `surface_setup::not_shown_aid`).
+        if surface_setup::not_shown_aid(of) {
+            Some(wgpu::CurrentSurfaceTexture::Timeout)
+        } else {
+            output::next_texture(surface)
+        }
+    });
     lap(&mut times.acquire);
+    if ask {
+        let timed_out = matches!(next, Some(Some(wgpu::CurrentSurfaceTexture::Timeout)));
+        surface_setup::asked(set_up, of, timed_out, times.acquire, Instant::now());
+    }
     let frame = match next {
         // Drawn off the window (only into the capture's own picture), or not set up.
         None => None,
@@ -12772,6 +12806,11 @@ impl App {
         if let Some(at) = home_set_up.next_try(window_size, Instant::now()) {
             repaints::wake_at(&mut running.next_repaint, at, repaints::Timer::Settling);
         }
+        // A surface left alone because the window isn't being shown has the window drawn again
+        // when it is next asked for a picture, so the window is up to date once it is shown.
+        if let Some(at) = home_set_up.next_ask() {
+            repaints::wake_at(&mut running.next_repaint, at, repaints::Timer::NotShown);
+        }
         repaints::painted(times);
 
         // Testing aid: show a slide, let the thumbnails fill in, then save what was drawn.
@@ -13556,6 +13595,10 @@ impl App {
         let (jobs, screen, _) = paint_ui(gpu, target, full);
         // A surface still to be set up has the window drawn again when its next try is due.
         if let Some(at) = panel.set_up.next_try(window_size, Instant::now()) {
+            panel.next_repaint = Some(panel.next_repaint.map_or(at, |next| next.min(at)));
+        }
+        // Or when a surface left alone, its window not being shown, is next asked for a picture.
+        if let Some(at) = panel.set_up.next_ask() {
             panel.next_repaint = Some(panel.next_repaint.map_or(at, |next| next.min(at)));
         }
         panel.frames += 1;
@@ -15383,6 +15426,9 @@ impl ApplicationHandler<AppEvent> for App {
         };
         if let Some(at) = running.panels.iter().position(|panel| panel.window.id() == id) {
             let panel = &mut running.panels[at];
+            if says_window_in_use(&event) {
+                panel.set_up.stirred();
+            }
             match &event {
                 WindowEvent::CloseRequested => {
                     panel.kind.close(&mut running.home_state);
@@ -15546,6 +15592,9 @@ impl ApplicationHandler<AppEvent> for App {
         }
         if id != running.home_window.id() {
             return;
+        }
+        if says_window_in_use(&event) {
+            running.home_set_up.stirred();
         }
         // A key pressed while what the window was given before it may change where it goes, and
         // is still waiting to be drawn: the window draws it first, here, within the event (as a

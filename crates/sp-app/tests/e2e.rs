@@ -2041,6 +2041,66 @@ fn a_video_slow_to_open_holds_up_neither_sp_nor_the_window() {
     assert!(long.is_empty(), "the window's thread was held up while the video opened: {long:?}");
 }
 
+/// A window the system isn't showing doesn't hold up `sp`. A Linux Wayland desktop gives a window
+/// it shows nowhere (a hidden one, one whose display went away) no picture to draw into, and each
+/// drawing then waited a second for one, with every command waiting behind it: a copy left
+/// running for nine days answered `sp` after up to a second, and wrote a line a second into its
+/// log. Here the operator's window's surface is made to do that (SOFTPRESENTER_WINDOW_NOT_SHOWN)
+/// while the window asks to be drawn all the time: the surface is asked less and less often, so
+/// nearly every `status` is answered at once, and the log says it once.
+#[test]
+fn a_window_that_is_not_shown_does_not_hold_up_sp() {
+    let name = "a_window_that_is_not_shown_does_not_hold_up_sp";
+    let Some(run) = Run::new(name) else { return };
+    // Testing aids: from three seconds in, the operator's window's surface waits a second and
+    // gives no picture each time it is asked; and the window is drawn again at once, always.
+    let copy = run.start(&[("SOFTPRESENTER_WINDOW_NOT_SHOWN", "3"), ("SOFTPRESENTER_STRESS", "1")]);
+    let usual = copy.ok(&["status"]).took;
+    const SAID: &str = "the operator's window isn't being shown";
+    let began = Instant::now();
+    while !run.log().contains(SAID) {
+        if began.elapsed() > Duration::from_secs(20) {
+            // A Mac draws no window that others cover, so its surface was never asked.
+            say_skipped(name, "the operator's window was never drawn here, so its surface was never asked");
+            copy.quit().assert_clean(&run);
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    // Held up: far longer than an answer takes here, and well short of the second a drawing
+    // waited before.
+    let held_up = (usual * 5).clamp(Duration::from_millis(200), Duration::from_millis(600));
+    // In these twelve seconds the surface is asked again after one second, two and four: three
+    // times, a second each. Before, every drawing asked, and every answer waited for one.
+    let watching = Instant::now();
+    let (mut asked, mut slow, mut longest) = (0, 0, Duration::ZERO);
+    while watching.elapsed() < Duration::from_secs(12) {
+        let took = copy.ok(&["status"]).took;
+        asked += 1;
+        slow += usize::from(took >= held_up);
+        longest = longest.max(took);
+    }
+    say(&format!(
+        "{name}: status answered {asked} times in 12 s with the window not shown, {slow} of them in {held_up:?} or \
+         more, the slowest in {longest:?} (before the window stopped: {usual:?})"
+    ));
+    assert!(
+        slow <= 5 && asked >= 12 * slow,
+        "{slow} of {asked} answers took {held_up:?} or more while the window wasn't shown (the slowest {longest:?}){}",
+        run.context()
+    );
+    let quitted = copy.quit();
+    quitted.assert_clean(&run);
+    // The drawings that waited are said once in full, not each time.
+    let after = quitted.log.split_once(SAID).map_or("", |(_, after)| after);
+    let said: Vec<&str> = stalls(after)
+        .into_iter()
+        .filter(|(_, line)| line.contains("drawing the window"))
+        .map(|(_, line)| line)
+        .collect();
+    assert!(said.len() <= 1, "each drawing that waited was said in the log: {said:?}{}", run.context());
+}
+
 /// A short MP4, which a Mac's own player is asked to play first (and FFmpeg when it is given up
 /// on), made with the FFmpeg the app finds. `None`, said, when it can't be made here.
 fn mp4_for_the_system(run: &Run, what: &str, file: &str) -> Option<PathBuf> {

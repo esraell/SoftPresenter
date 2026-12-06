@@ -69,6 +69,8 @@ pub enum Timer {
     Advance,
     /// An NDI or DeckLink output is starting.
     OutputStarting,
+    /// The window isn't being shown: its surface is asked for a picture again.
+    NotShown,
 }
 
 impl Timer {
@@ -79,6 +81,7 @@ impl Timer {
             Timer::OldThumbnails => "thumbnails of the size before still shown",
             Timer::Advance => "a slide that moves on by itself",
             Timer::OutputStarting => "an output starting",
+            Timer::NotShown => "a window not shown asking for a picture again",
         }
     }
 }
