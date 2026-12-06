@@ -12830,6 +12830,37 @@ mod tests {
         Show::new(["One", "Two", "Three"].iter().map(|title| Arc::new(parse_song_text(title, "Words\n"))).collect())
     }
 
+    /// In the Edit view, on a song's slide that starts the timer one of its boxes shows (the
+    /// inspector's Start when the slide is shown): Delete on that box takes the slide's Start
+    /// action with it, in the same step, and Undo puts both back. A timer the slide starts with
+    /// no box showing it (dragged onto the slide) is left alone.
+    #[test]
+    fn deleting_a_timer_box_in_the_edit_view_takes_the_slides_start_action_with_it() {
+        use sp_model::{ShowAction, TextLink, TimerDo, TimerFormat};
+        let (ctx, show) = (egui::Context::default(), three_songs());
+        let timer = crate::timers::Timer::new("Countdown".to_owned());
+        let (id, loose) = (timer.id, sp_model::Uuid::from_u128(9));
+        let mut draft = EditDraft::of(&show, SlideRef { presentation: 1, slide: 0 }).expect("the slide");
+        let object = draft.slide.objects[0].id;
+        draft.slide.objects[0].link = Some(TextLink::Timer { id, format: TimerFormat::Automatic });
+        draft.slide.set_starts_timer(id, true);
+        draft.slide.set_starts_timer(loose, true);
+        draft.selected = Some(object);
+        let mut state = HomeState { editing: Some(draft), ..HomeState::default() };
+        state.timers.push(timer);
+        frame_with(&ctx, &show, &mut state, None);
+        let draft = state.editing.as_ref().expect("the Edit view");
+        assert!(draft.slide.starts_timer(id) && draft.slide.starts_timer(loose), "drawing it changes nothing");
+        frame_with(&ctx, &show, &mut state, Some(Key::Delete));
+        let draft = state.editing.as_mut().expect("the Edit view");
+        assert!(draft.slide.objects.iter().all(|have| have.id != object), "the box is deleted");
+        assert_eq!(draft.slide.actions, [ShowAction::Timer { id: loose, act: TimerDo::Start }]);
+        assert!(draft.undo());
+        assert!(draft.slide.objects.iter().any(|have| have.id == object), "Undo puts the box back");
+        assert!(draft.slide.starts_timer(id) && draft.slide.starts_timer(loose), "and its Start action");
+        assert!(!draft.can_undo(), "one step for both");
+    }
+
     #[test]
     fn delete_with_a_box_selected_in_the_theme_editor_deletes_the_box_not_the_template() {
         let (ctx, show) = (egui::Context::default(), three_songs());
