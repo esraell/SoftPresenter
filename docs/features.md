@@ -951,7 +951,9 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   playlist's time), and **Each Picture: 8 Seconds**, in the menu beside MEDIA, sets the
   playlist's time for all its pictures. Both work on every item picked out with the one
   clicked, and in a playlist that follows a folder. A change made while the playlist plays
-  counts from its next step: an item switched off while it is on screen has its time first. A
+  counts from its next step: an item switched off while it is on screen has its time first,
+  and stays up while no other item is on (one clicked while every item is off too); a video
+  switched off while it hasn't started isn't counted toward a round in which nothing played. A
   build from before this reads the same file and plays every item for 8 seconds. Items are dragged into another order there, with the others
   picked out with them, an ink line showing where they go (dragged out of the strip they still
   go onto a slide). A playlist that follows a folder keeps the folder's files in name order, so

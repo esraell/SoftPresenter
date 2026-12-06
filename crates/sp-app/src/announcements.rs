@@ -604,7 +604,10 @@ impl crate::App {
                     let soon = Instant::now() + Duration::from_millis(250);
                     return Some(self.tick_announcement_video().map_or(soon, |at| at.min(soon)));
                 }
-                if items.is_empty() {
+                // Nothing left in it to play clears the layer; but the item shown, switched off
+                // while it is up (or clicked while every item is off), stays, as the last item
+                // that is on does: with nothing to go on to, it is never done.
+                if items.is_empty() && !off {
                     self.apply(vec![sp_engine::Command::Clear(sp_engine::Layer::Announcements)]);
                     return None;
                 }

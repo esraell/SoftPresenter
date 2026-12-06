@@ -2743,6 +2743,51 @@ fn an_announcement_loop_passes_over_items_off_and_shows_each_picture_for_its_tim
     assert!(of("Blue.png").is_none(), "nothing is kept of an item that is as usual: {playlist}");
 }
 
+/// A media playlist on the Announcements layer whose last item that is on is switched off while
+/// it is up keeps it up, past its time, rather than the layer clearing at once; switched on
+/// again, another item goes on after it. With every item off, one clicked (from the playlist in
+/// front, as on its tile) is shown and stays up.
+#[test]
+fn an_announcement_loop_keeps_its_item_up_when_every_item_is_switched_off() {
+    let name = "an_announcement_loop_keeps_its_item_up_when_every_item_is_switched_off";
+    let Some(run) = Run::new(name) else { return };
+    write_png(&run.file("Red.png"), [200, 40, 30]);
+    write_png(&run.file("Blue.png"), [30, 90, 200]);
+    let copy = run.start(&[]);
+    let files = ["Red.png", "Blue.png"].map(|file| run.file(file).to_string_lossy().into_owned());
+    copy.ok(&["media", "add", &files[0], &files[1]]);
+    copy.ok(&["media-playlist", "new", "Loop"]);
+    copy.ok(&["media-playlist", "add", "red", "blue", "to", "Loop"]);
+    copy.ok(&["media-playlist", "seconds", "Loop", "2"]);
+    copy.ok(&["media-playlist", "off", "blue", "in", "Loop"]);
+    let on_layer = |status: &Value| status["announcements"].as_str().unwrap_or("").to_owned();
+    copy.ok(&["announce", "media-playlist", "Loop"]);
+    assert_eq!(on_layer(&copy.status()), "Loop (Red.png)", "{}", run.context());
+    // Red, the last item on, is switched off while it is up: it stays, past its two seconds.
+    copy.ok(&["media-playlist", "off", "red", "in", "Loop"]);
+    std::thread::sleep(Duration::from_secs(3));
+    assert_eq!(on_layer(&copy.status()), "Loop (Red.png)", "it stays up{}", run.context());
+    // Blue is switched on again: it goes on after Red, and Red isn't come back to.
+    copy.ok(&["media-playlist", "on", "blue", "in", "Loop"]);
+    copy.wait_for("Blue to go on after Red", Duration::from_secs(15), |status| on_layer(status) == "Loop (Blue.png)");
+    std::thread::sleep(Duration::from_secs(3));
+    assert_eq!(on_layer(&copy.status()), "Loop (Blue.png)", "Red is off: Blue stays{}", run.context());
+    copy.ok(&["announce", "stop"]);
+    assert!(copy.status()["announcements"].is_null());
+
+    // Every item off: Blue, clicked in the playlist in front (the loop played there last, so a
+    // click on one of its items plays it there), is shown and stays up.
+    copy.ok(&["media-playlist", "off", "blue", "in", "Loop"]);
+    copy.ok(&["playlist", "media", "blue"]);
+    let played = copy.ok(&["playlist", "go", "blue", "1"]);
+    assert!(played.text.contains("Announcements layer"), "{}", played.text);
+    assert_eq!(on_layer(&copy.status()), "Loop (Blue.png)", "{}", run.context());
+    std::thread::sleep(Duration::from_secs(3));
+    assert_eq!(on_layer(&copy.status()), "Loop (Blue.png)", "it stays up{}", run.context());
+    copy.ok(&["announce", "stop"]);
+    copy.quit().assert_clean(&run);
+}
+
 /// A media playlist whose videos all can't play (their files written over with junk) never
 /// races round, opening one after another: each is up as long as a picture (its still, or
 /// nothing) before the next is tried, and once a whole round has gone by with none playing the
