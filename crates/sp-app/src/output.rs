@@ -306,6 +306,15 @@ pub struct Overlay {
 }
 
 impl Overlay {
+    /// This with what a take-off takes off gone (see `Restarts`): the message, the props and the
+    /// copyright line. The timers, the stage message and a test pattern stay: no layer the
+    /// window then clears covers them, the stage screens read the first two for their own
+    /// words, and the window sends its overlay again only when it has changed, so a countdown
+    /// and a note for the stage taken with the rest would be gone from the stage for good.
+    fn emptied(self) -> Overlay {
+        Overlay { message: None, props: Vec::new(), copyright: None, ..self }
+    }
+
     pub(crate) fn clears_props_from(&self, previous: &Self) -> bool {
         previous.props.iter().any(|prop| !self.props.iter().any(|live| live.id == prop.id))
     }
@@ -1309,10 +1318,8 @@ pub struct LivePreview {
     /// How many times what was on screen was taken off because it made the screens' thread
     /// panic twice (see `run`): the window says so each time it goes up.
     taken_off: std::sync::atomic::AtomicU32,
-    /// How many messages of each kind of [`Sent`] the thread had taken in when it last took
-    /// what was on screen off: what it took off is what those said. Written before `taken_off`
-    /// goes up.
-    taken_off_at: [std::sync::atomic::AtomicU64; 3],
+    /// What was last taken off (see [`TakenOff`]). Written before `taken_off` goes up.
+    taken_off_what: Mutex<TakenOff>,
     /// The screens' thread draws no more (see `hold`): it keeps its windows and sources as they
     /// are until the app closes.
     stopped: std::sync::atomic::AtomicBool,
@@ -1349,54 +1356,184 @@ fn preview_size_of(targets: &[wgpu::Texture]) -> Option<(u32, u32)> {
     targets.first().map(|texture| (texture.width(), texture.height()))
 }
 
-/// The messages that say what is on screen, by kind: the window counts each as it sends it and
-/// the thread as it takes it in, so the two can tell whether the window has sent anything since
-/// what the thread took off (see `OutputHandle::taken_off_layers`).
-#[derive(Clone, Copy)]
-enum Sent {
-    /// `OutputMsg::Show`: the slide and the media.
-    Show = 0,
-    /// `OutputMsg::Announcement`.
-    Announcement = 1,
-    /// `OutputMsg::Overlay`: the props and the messages.
-    Overlay = 2,
+/// What the screens' thread took off because it could not draw it (see `Restarts`), layer by
+/// layer: the slide (the frame it was in, for its slide and version), the media (the same frame,
+/// for its picture and video), the announcement, the props and the message. Both sides go by
+/// it, each for a layer only while that very thing is still what the layer holds:
+///
+/// - The window clears a layer only while what it last sent for it is still what was taken off
+///   (`layers`). A slide shown, a video started or a message put on meanwhile is the
+///   operator's, and stays.
+/// - The thread leaves what was taken off off when it is sent again (`leave_off_show` and the
+///   others), until something else is sent in its place: the window sends the whole frame
+///   again for any change (a video started, the words hidden, a message put on), and that
+///   would put the slide the screens could not draw back on them before the window has
+///   cleared it.
+#[derive(Clone, Default)]
+struct TakenOff {
+    slide: Option<Frame>,
+    media: Option<Frame>,
+    announcement: Option<Uuid>,
+    props: Vec<Uuid>,
+    message: Option<(String, crate::messages::Look)>,
 }
 
-impl Sent {
-    fn of(msg: &OutputMsg) -> Option<Sent> {
-        match msg {
-            OutputMsg::Show(_) => Some(Sent::Show),
-            OutputMsg::Announcement(_) => Some(Sent::Announcement),
-            OutputMsg::Overlay(_) => Some(Sent::Overlay),
-            _ => None,
+/// What the window last sent of what is on screen, for [`TakenOff::layers`].
+#[derive(Default)]
+struct LastSent {
+    frame: Option<Frame>,
+    announcement: Option<Uuid>,
+    overlay: Overlay,
+}
+
+/// Whether two frames show the same slide (in the same theme version); never true of no slide.
+fn same_slide(one: &Frame, other: &Frame) -> bool {
+    one.slide.is_some() && one.slide.as_deref() == other.slide.as_deref() && one.version == other.version
+}
+
+/// Whether two frames show the same media (picture and video); never true of no media.
+fn same_media(one: &Frame, other: &Frame) -> bool {
+    let picture = match (&one.media, &other.media) {
+        (Some(one), Some(other)) => one.same(other),
+        (None, None) => true,
+        _ => false,
+    };
+    let video = match (&one.video, &other.video) {
+        (Some(one), Some(other)) => one.same(other),
+        (None, None) => true,
+        _ => false,
+    };
+    (one.media.is_some() || one.video.is_some()) && picture && video
+}
+
+impl TakenOff {
+    /// What is on screen now, to be taken off.
+    fn of(frame: &Frame, announcement: Option<&Announcement>, overlay: &Overlay) -> TakenOff {
+        TakenOff {
+            slide: frame.slide.is_some().then(|| frame.clone()),
+            media: (frame.media.is_some() || frame.video.is_some()).then(|| frame.clone()),
+            announcement: announcement.map(|announcement| announcement.slide.id),
+            props: overlay.props.iter().map(|prop| prop.id).collect(),
+            message: overlay.message.clone(),
         }
     }
+
+    /// The layers the window clears: those whose last-sent content is still what was taken
+    /// off. (Props are one layer: while any prop taken off is still among those sent, it is
+    /// cleared.)
+    fn layers(&self, sent: &LastSent) -> Vec<sp_engine::Layer> {
+        use sp_engine::Layer;
+        let frame = sent.frame.as_ref();
+        let mut layers = Vec::new();
+        if self.slide.as_ref().zip(frame).is_some_and(|(taken, sent)| same_slide(taken, sent)) {
+            layers.push(Layer::Slides);
+        }
+        if self.media.as_ref().zip(frame).is_some_and(|(taken, sent)| same_media(taken, sent)) {
+            layers.push(Layer::Media);
+        }
+        if self.announcement.is_some() && self.announcement == sent.announcement {
+            layers.push(Layer::Announcements);
+        }
+        if sent.overlay.props.iter().any(|prop| self.props.contains(&prop.id)) {
+            layers.push(Layer::Props);
+        }
+        if self.message.is_some() && self.message == sent.overlay.message {
+            layers.push(Layer::Messages);
+        }
+        layers
+    }
+
+    /// A frame the window sent: the slide and the media taken off are left off it, each until
+    /// a frame comes with another (or none) in its place. True when something was left off.
+    fn leave_off_show(&mut self, frame: &mut Frame) -> bool {
+        let mut left = false;
+        if let Some(taken) = &self.slide {
+            if same_slide(taken, frame) {
+                frame.slide = None;
+                frame.slide_video.clear();
+                frame.end_mark = None;
+                frame.voxlive = false;
+                left = true;
+            } else {
+                self.slide = None;
+            }
+        }
+        if let Some(taken) = &self.media {
+            if same_media(taken, frame) {
+                frame.media = None;
+                frame.video = None;
+                left = true;
+            } else {
+                self.media = None;
+            }
+        }
+        left
+    }
+
+    /// An announcement the window sent (or none): as `leave_off_show`.
+    fn leave_off_announcement(&mut self, announcement: &mut Option<Announcement>) -> bool {
+        if self.announcement.is_none() {
+            return false;
+        }
+        if announcement.as_ref().map(|announcement| announcement.slide.id) == self.announcement {
+            *announcement = None;
+            return true;
+        }
+        self.announcement = None;
+        false
+    }
+
+    /// What the window sent to show over the slides: as `leave_off_show`, prop by prop and for
+    /// the message; the copyright line of a slide that is left off is left off with it.
+    fn leave_off_overlay(&mut self, overlay: &mut Overlay) -> bool {
+        let sent: Vec<Uuid> = overlay.props.iter().map(|prop| prop.id).collect();
+        self.props.retain(|taken| sent.contains(taken));
+        let before = overlay.props.len();
+        overlay.props.retain(|prop| !self.props.contains(&prop.id));
+        let mut left = overlay.props.len() != before;
+        if self.message.is_some() {
+            if overlay.message == self.message {
+                overlay.message = None;
+                left = true;
+            } else {
+                self.message = None;
+            }
+        }
+        if self.slide.is_some() && overlay.copyright.take().is_some() {
+            left = true;
+        }
+        left
+    }
 }
 
-/// The layers the window clears after the screens took off what they could not draw: only
-/// those it has sent nothing for since (`sent` is what it has sent of each kind, `at` what the
-/// thread had taken in). A slide, a prop or an announcement the operator put on meanwhile was
-/// still on its way to the screens then, and goes on: it is not what was taken off.
-fn layers_taken_off(at: [u64; 3], sent: [u64; 3]) -> Vec<sp_engine::Layer> {
-    use sp_engine::Layer;
-    let still = |kind: Sent| at[kind as usize] == sent[kind as usize];
-    let mut layers = Vec::new();
-    if still(Sent::Show) {
-        layers.extend([Layer::Slides, Layer::Media]);
-    }
-    if still(Sent::Announcement) {
-        layers.push(Layer::Announcements);
-    }
-    if still(Sent::Overlay) {
-        layers.extend([Layer::Props, Layer::Messages]);
-    }
-    layers
+/// True when nothing that a take-off takes off is on screen: no slide, no media, no announcement,
+/// no prop, no message (what `Frame::emptied` and `Overlay::emptied` leave). A panic then can't
+/// be made by what a take-off could remove, and is counted towards the hold (see `Restarts`).
+/// The stage message, the timers and a test pattern stay through a take-off, so they don't
+/// count here either: a fault of theirs would otherwise be taken off for ever and never held.
+fn nothing_on(frame: &Frame, announcement: Option<&Announcement>, overlay: &Overlay) -> bool {
+    let Frame { slide, media, video, slide_video, ndi, voxlive, .. } = frame;
+    let Overlay { message, props, copyright, stage_message: _, test_pattern: _, timers: _ } = overlay;
+    slide.is_none()
+        && media.is_none()
+        && video.is_none()
+        && slide_video.is_empty()
+        && ndi.is_empty()
+        && !voxlive
+        && announcement.is_none()
+        && message.is_none()
+        && props.is_empty()
+        && copyright.is_none()
 }
+
+/// What is said in the log when something taken off is sent again and left off.
+const LEFT_OFF: &str = "What the screens took off was sent to them again, and is left off until something else is \
+                        shown in its place.";
 
 pub struct OutputHandle {
     tx: Sender<OutputMsg>,
-    /// How many messages of each kind of [`Sent`] have been sent.
-    sent: [std::sync::atomic::AtomicU64; 3],
+    /// What was last sent of what is on screen.
+    sent: Mutex<LastSent>,
     thread: Option<JoinHandle<()>>,
     ndi_status: NdiStatuses,
     decklink_status: decklink::Statuses,
@@ -1487,20 +1624,28 @@ impl OutputHandle {
 
     /// Never blocks. Returns false when the thread has ended and the message went nowhere.
     pub fn send(&self, msg: OutputMsg) -> bool {
-        if let Some(kind) = Sent::of(&msg) {
-            self.sent[kind as usize].fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+        // Noted, for what is cleared here should the screens take it off (`taken_off_layers`).
+        if matches!(msg, OutputMsg::Show(_) | OutputMsg::Announcement(_) | OutputMsg::Overlay(_)) {
+            let mut sent = self.sent.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            match &msg {
+                OutputMsg::Show(frame) => sent.frame = Some(frame.clone()),
+                OutputMsg::Announcement(announcement) => {
+                    sent.announcement = announcement.as_ref().map(|announcement| announcement.slide.id);
+                }
+                OutputMsg::Overlay(overlay) => sent.overlay = overlay.clone(),
+                _ => {}
+            }
         }
         self.tx.send(msg).is_ok()
     }
 
     /// The layers to clear in the window now that the screens have taken off what they could
-    /// not draw (`taken_off` has gone up): those the window has sent nothing for since what
-    /// was taken off (see `layers_taken_off`).
+    /// not draw (`taken_off` has gone up): those that still hold what was taken off (see
+    /// [`TakenOff`]).
     pub fn taken_off_layers(&self) -> Vec<sp_engine::Layer> {
-        use std::sync::atomic::Ordering::Acquire;
-        let at = [0, 1, 2].map(|kind: usize| self.live_preview.taken_off_at[kind].load(Acquire));
-        let sent = [0, 1, 2].map(|kind: usize| self.sent[kind].load(Acquire));
-        layers_taken_off(at, sent)
+        let taken = self.live_preview.taken_off_what.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let sent = self.sent.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        taken.layers(&sent)
     }
 
     /// What a screen's NDI output is doing now. `Off` while it is still starting.
@@ -2159,8 +2304,8 @@ struct Output {
     pretend_slow: Option<PretendSlow>,
     /// Testing aid: SOFTPRESENTER_OUTPUT_PANIC (see `PretendPanic`).
     pretend_panic: Vec<PretendPanic>,
-    /// How many messages of each kind of [`Sent`] have been taken in.
-    taken: [u64; 3],
+    /// What was taken off, and is left off while it is sent again (see [`TakenOff`]).
+    taken_off: TakenOff,
     /// A drawing of every screen has run to its end since the thread started (or started
     /// over): a panic before one has is most likely made by what is on screen (see `Restarts`).
     drew_whole: bool,
@@ -2364,11 +2509,9 @@ fn run(
         // The operator is told, once, that what was on screen has been taken off, and the window
         // which of what it sent that was: it clears those layers on its side.
         if after == After::TakenOff {
-            use std::sync::atomic::Ordering::{AcqRel, Release};
-            for (at, taken) in output.live_preview.taken_off_at.iter().zip(output.taken) {
-                at.store(taken, Release);
-            }
-            output.live_preview.taken_off.fetch_add(1, AcqRel);
+            *output.live_preview.taken_off_what.lock().unwrap_or_else(std::sync::PoisonError::into_inner) =
+                output.taken_off.clone();
+            output.live_preview.taken_off.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
             if let Some(wake) = &output.waker {
                 wake();
             }
@@ -2636,7 +2779,7 @@ impl Output {
                 .as_deref()
                 .map(PretendPanic::parse_all)
                 .unwrap_or_default(),
-            taken: [0; 3],
+            taken_off: TakenOff::default(),
             drew_whole: false,
             started_again: false,
             fade_cache: fade_cache_wanted(),
@@ -2894,12 +3037,11 @@ fn serve(output: &mut Output, rx: &Receiver<OutputMsg>) {
                         | OutputMsg::PictureRead
                 );
             ndi_or_preview |= matches!(msg, OutputMsg::NdiReceivers | OutputMsg::PreviewScreen(_));
-            // Counted as it is taken, whatever then comes of it (see `Sent`).
-            if let Some(kind) = Sent::of(&msg) {
-                output.taken[kind as usize] += 1;
-            }
             match msg {
-                OutputMsg::Show(frame) => {
+                OutputMsg::Show(mut frame) => {
+                    if output.taken_off.leave_off_show(&mut frame) {
+                        crate::applog::event("output", LEFT_OFF);
+                    }
                     let now = Instant::now();
                     // The next slide's pictures are read meanwhile, so it goes on at once.
                     if let Some(next) = frame.next.as_deref() {
@@ -2990,7 +3132,10 @@ fn serve(output: &mut Output, rx: &Receiver<OutputMsg>) {
                     output.targets.retain(|target| target.id != id);
                     output.held.since(Part::Setup, For::Window(id), letting_go);
                 }
-                OutputMsg::Announcement(announcement) => {
+                OutputMsg::Announcement(mut announcement) => {
+                    if output.taken_off.leave_off_announcement(&mut announcement) {
+                        crate::applog::event("output", LEFT_OFF);
+                    }
                     // A video that stops playing on the layer goes back to its still (unless a
                     // box on the slide plays the same file).
                     let was = output.announcement.as_ref().and_then(Announcement::video_name).map(str::to_owned);
@@ -3016,7 +3161,10 @@ fn serve(output: &mut Output, rx: &Receiver<OutputMsg>) {
                         new_picture = true;
                     }
                 }
-                OutputMsg::Overlay(overlay) => {
+                OutputMsg::Overlay(mut overlay) => {
+                    if output.taken_off.leave_off_overlay(&mut overlay) {
+                        crate::applog::event("output", LEFT_OFF);
+                    }
                     props_cleared |= overlay.clears_props_from(&output.overlay);
                     output.overlay = overlay;
                 }
@@ -3490,13 +3638,15 @@ impl Output {
         // What is on screen, or nothing. (Taken off, the window is told, and clears the same
         // layers on its side: `HomeState::output_took_off`.)
         if take_off {
+            fresh.taken_off = TakenOff::of(&self.frame, self.announcement.as_ref(), &self.overlay);
             fresh.frame = self.frame.emptied();
+            fresh.overlay = std::mem::take(&mut self.overlay).emptied();
         } else {
+            fresh.taken_off = std::mem::take(&mut self.taken_off);
             fresh.frame = self.frame.clone();
             fresh.overlay = std::mem::take(&mut self.overlay);
             fresh.announcement = self.announcement.take();
         }
-        fresh.taken = self.taken;
         fresh.looks = std::mem::take(&mut self.looks);
         fresh.themes = std::mem::take(&mut self.themes);
         fresh.stage = std::mem::take(&mut self.stage);
@@ -4468,24 +4618,9 @@ impl Output {
         }
     }
 
-    /// True when nothing is on screen: no slide, no media, no announcement, no prop or message
-    /// (what `Frame::emptied` and an empty overlay leave). A panic then can't be made by what is
-    /// on screen (see `Restarts`).
+    /// True when nothing is on screen (see `nothing_on`).
     fn shows_nothing(&self) -> bool {
-        let Frame { slide, media, video, slide_video, ndi, voxlive, .. } = &self.frame;
-        let Overlay { message, stage_message, props, copyright, test_pattern, timers: _ } = &self.overlay;
-        slide.is_none()
-            && media.is_none()
-            && video.is_none()
-            && slide_video.is_empty()
-            && ndi.is_empty()
-            && !voxlive
-            && self.announcement.is_none()
-            && message.is_none()
-            && stage_message.is_none()
-            && props.is_empty()
-            && copyright.is_none()
-            && test_pattern.is_none()
+        nothing_on(&self.frame, self.announcement.as_ref(), &self.overlay)
     }
 
     /// Whether the testing aid is to panic at this place now (see `panic_aid`).
@@ -7382,22 +7517,161 @@ mod tests {
         assert_eq!(restarts.another(at(5), true, true), After::Held);
     }
 
+    /// A frame with this slide on it, for the tests of what is taken off.
+    fn frame_with(slide: &Arc<Slide>) -> Frame {
+        let show = sp_engine::Show::new(Vec::new());
+        Frame { slide: Some(slide.clone()), ..frame_of(&show, sp_model::Transition::default()) }
+    }
+
+    fn slide_saying(words: &str) -> Arc<Slide> {
+        Arc::new(crate::messages::slide(words, crate::messages::Look::Centre))
+    }
+
     #[test]
-    fn the_window_clears_only_the_layers_it_has_sent_nothing_for_since_what_was_taken_off() {
+    fn the_window_clears_only_the_layers_that_still_hold_what_was_taken_off() {
         use sp_engine::Layer;
-        let all = vec![Layer::Slides, Layer::Media, Layer::Announcements, Layer::Props, Layer::Messages];
-        // Nothing sent since: all that was taken off is cleared in the window too.
-        assert_eq!(layers_taken_off([4, 1, 9], [4, 1, 9]), all);
-        // The operator pressed Next while the screens were starting over: that slide was on its
-        // way, goes on, and is not cleared; the props and the announcement taken off are.
-        assert_eq!(layers_taken_off([4, 1, 9], [5, 1, 9]), [Layer::Announcements, Layer::Props, Layer::Messages]);
-        // A prop put on meanwhile, or an announcement: each stays, by itself.
-        assert_eq!(layers_taken_off([4, 1, 9], [4, 1, 10]), [Layer::Slides, Layer::Media, Layer::Announcements]);
-        assert_eq!(
-            layers_taken_off([4, 1, 9], [4, 2, 9]),
-            [Layer::Slides, Layer::Media, Layer::Props, Layer::Messages]
-        );
-        assert!(layers_taken_off([4, 1, 9], [6, 2, 11]).is_empty());
+        let (bad, next) = (slide_saying("Bad"), slide_saying("Next"));
+        let media = Picture::from_rgba(1, 1, vec![9, 9, 9, 255]).expect("a picture");
+        let prop = (*slide_saying("Prop")).clone();
+        let message = Some(("Welcome".to_owned(), crate::messages::Look::Centre));
+        let on = Frame { media: Some(media.clone()), ..frame_with(&bad) };
+        let over = Overlay { props: vec![prop.clone()], message: message.clone(), ..Overlay::default() };
+        let taken = TakenOff::of(&on, None, &over);
+        let sent = |frame: &Frame, overlay: &Overlay| LastSent {
+            frame: Some(frame.clone()),
+            announcement: None,
+            overlay: overlay.clone(),
+        };
+        // Nothing changed in the window since: all of it is cleared there too.
+        assert_eq!(taken.layers(&sent(&on, &over)), [Layer::Slides, Layer::Media, Layer::Props, Layer::Messages]);
+        // Next pressed while the screens were starting over: that slide stays.
+        let stepped = Frame { slide: Some(next.clone()), ..on.clone() };
+        assert_eq!(taken.layers(&sent(&stepped, &over)), [Layer::Media, Layer::Props, Layer::Messages]);
+        // Another picture put behind the slide that was taken off: the slide is cleared, the
+        // new picture stays.
+        let other =
+            Frame { media: Some(Picture::from_rgba(1, 1, vec![1, 2, 3, 255]).expect("a picture")), ..on.clone() };
+        assert_eq!(taken.layers(&sent(&other, &over)), [Layer::Slides, Layer::Props, Layer::Messages]);
+        // Another message put on, the prop taken off by the operator meanwhile.
+        let said =
+            Overlay { message: Some(("Car lights".to_owned(), crate::messages::Look::Centre)), ..Overlay::default() };
+        assert_eq!(taken.layers(&sent(&on, &said)), [Layer::Slides, Layer::Media]);
+        // The words hidden on the slide that was taken off: still that slide.
+        let hidden = Frame { words_hidden: true, ..on.clone() };
+        assert!(taken.layers(&sent(&hidden, &over)).contains(&Layer::Slides));
+        // Another theme version over the same slide is another thing on screen.
+        let versioned = Frame { version: Some(Uuid::from_u128(4)), ..on.clone() };
+        assert!(!taken.layers(&sent(&versioned, &over)).contains(&Layer::Slides));
+        // Nothing was on a layer: nothing of it is cleared, whatever is there now.
+        let nothing = TakenOff::of(&on.emptied(), None, &Overlay::default());
+        assert!(nothing.layers(&sent(&on, &over)).is_empty());
+        // An announcement, by its slide.
+        let notice = Announcement { slide: bad.clone(), theme: on.theme.clone(), video: None, on_slide_screens: true };
+        let taken = TakenOff::of(&on.emptied(), Some(&notice), &Overlay::default());
+        let with = |id| LastSent { frame: None, announcement: id, overlay: Overlay::default() };
+        assert_eq!(taken.layers(&with(Some(bad.id))), [Layer::Announcements]);
+        assert!(taken.layers(&with(Some(next.id))).is_empty() && taken.layers(&with(None)).is_empty());
+    }
+
+    #[test]
+    fn what_was_taken_off_is_left_off_when_sent_again_until_something_else_takes_its_place() {
+        let (bad, next) = (slide_saying("Bad"), slide_saying("Next"));
+        let media = Picture::from_rgba(1, 1, vec![9, 9, 9, 255]).expect("a picture");
+        let on = Frame { media: Some(media.clone()), ..frame_with(&bad) };
+        let prop = (*slide_saying("Prop")).clone();
+        let message = Some(("Welcome".to_owned(), crate::messages::Look::Centre));
+        let over = Overlay {
+            props: vec![prop.clone()],
+            message: message.clone(),
+            copyright: Some("Words: someone".to_owned()),
+            stage_message: Some("Two minutes".to_owned()),
+            ..Overlay::default()
+        };
+        // The operator starts a picture behind the slide while the screens start over: the
+        // window sends the frame again, with the slide they could not draw. It is left off, and
+        // the new picture goes on.
+        let mut taken = TakenOff::of(&on, None, &over);
+        let behind = Picture::from_rgba(1, 1, vec![1, 2, 3, 255]).expect("a picture");
+        let mut sent = Frame { media: Some(behind.clone()), ..on.clone() };
+        assert!(taken.leave_off_show(&mut sent));
+        assert!(sent.slide.is_none() && sent.media.as_ref().is_some_and(|picture| picture.same(&behind)));
+        // The words hidden on it then: the slide is left off still. The picture that was taken
+        // off may come back: another had taken its place, so showing it again is the operator's.
+        let mut sent = Frame { words_hidden: true, ..on.clone() };
+        assert!(taken.leave_off_show(&mut sent));
+        assert!(sent.slide.is_none() && sent.media.is_some());
+        // Sent again with nothing changed since the take-off, both are left off.
+        let mut taken = TakenOff::of(&on, None, &over);
+        let mut sent = Frame { words_hidden: true, ..on.clone() };
+        assert!(taken.leave_off_show(&mut sent));
+        assert!(sent.slide.is_none() && sent.media.is_none());
+        // Another slide: it goes on, and from then on the first may be shown again (the operator
+        // went back to it).
+        let mut sent = Frame { media: None, ..frame_with(&next) };
+        assert!(!taken.leave_off_show(&mut sent));
+        assert!(sent.slide.is_some());
+        let mut sent = on.clone();
+        assert!(!taken.leave_off_show(&mut sent), "nothing is left off any more");
+        assert!(sent.slide.is_some() && sent.media.is_some());
+        // The window's clear (no slide) frees it the same way.
+        let mut taken = TakenOff::of(&on, None, &over);
+        assert!(!taken.leave_off_show(&mut on.emptied()));
+        assert!(!taken.leave_off_show(&mut on.clone()));
+
+        // A message put on while the screens start over: the window sends the overlay again,
+        // with the prop taken off. The prop is left off, the new message goes on, and the stage
+        // message with it; the copyright line of the slide left off stays off.
+        let mut taken = TakenOff::of(&on, None, &over);
+        let lights = Some(("Car lights".to_owned(), crate::messages::Look::Centre));
+        let mut sent = Overlay { message: lights.clone(), ..over.clone() };
+        assert!(taken.leave_off_overlay(&mut sent));
+        assert!(sent.props.is_empty() && sent.message == lights && sent.copyright.is_none());
+        assert_eq!(sent.stage_message.as_deref(), Some("Two minutes"));
+        // The old message, sent again, is not left off any more (another took its place); the
+        // prop still is, until an overlay comes without it.
+        let mut sent = over.clone();
+        assert!(taken.leave_off_overlay(&mut sent));
+        assert!(sent.props.is_empty() && sent.message == message);
+        let mut sent = Overlay::default();
+        assert!(!taken.leave_off_overlay(&mut sent));
+        taken.slide = None;
+        let mut sent = over.clone();
+        assert!(!taken.leave_off_overlay(&mut sent));
+        assert_eq!(sent.props.len(), 1);
+
+        // An announcement: left off while it is that one, then free.
+        let notice = Announcement { slide: bad.clone(), theme: on.theme.clone(), video: None, on_slide_screens: true };
+        let mut taken = TakenOff::of(&on.emptied(), Some(&notice), &Overlay::default());
+        let mut sent = Some(notice.clone());
+        assert!(taken.leave_off_announcement(&mut sent) && sent.is_none());
+        let mut sent = Some(Announcement { slide: next.clone(), ..notice.clone() });
+        assert!(!taken.leave_off_announcement(&mut sent) && sent.is_some());
+        let mut sent = Some(notice.clone());
+        assert!(!taken.leave_off_announcement(&mut sent) && sent.is_some());
+    }
+
+    #[test]
+    fn a_take_off_keeps_the_timers_the_stage_message_and_a_test_pattern() {
+        let timer = crate::timers::Timer::new("Sermon".to_owned());
+        let over = Overlay {
+            message: Some(("Welcome".to_owned(), crate::messages::Look::Centre)),
+            stage_message: Some("Two minutes".to_owned()),
+            timers: vec![timer.clone()],
+            props: vec![(*slide_saying("Prop")).clone()],
+            copyright: Some("Words: someone".to_owned()),
+            test_pattern: None,
+        };
+        let emptied = over.clone().emptied();
+        assert!(emptied.message.is_none() && emptied.props.is_empty() && emptied.copyright.is_none());
+        assert_eq!(emptied.stage_message.as_deref(), Some("Two minutes"), "the stage keeps its note");
+        assert_eq!(emptied.timers, vec![timer], "and its countdown");
+        // With those still there, nothing a take-off could remove is on screen: a fault that
+        // comes again is counted towards the hold, not taken off for ever.
+        let bad = slide_saying("Bad");
+        let frame = frame_with(&bad);
+        assert!(!nothing_on(&frame, None, &emptied));
+        assert!(!nothing_on(&frame.emptied(), None, &over));
+        assert!(nothing_on(&frame.emptied(), None, &emptied));
     }
 
     #[test]

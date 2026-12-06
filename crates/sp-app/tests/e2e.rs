@@ -4672,6 +4672,117 @@ fn a_paused_video_is_on_the_screens_again_after_they_start_over() {
     assert_clean_but_for_panics(&copy.quit(), &run, 1);
 }
 
+/// The copy of `copy_whose_screens_panic` with the second slide panicking twice and each
+/// starting over slowed, brought to the moment the screens are starting over the second time
+/// (the second slide about to be taken off), for something to be asked meanwhile. The place in
+/// the log the second slide was asked for at.
+fn at_the_second_slow_restart(run: &Run, copy: &Copy) -> usize {
+    copy.ok(&["go", "Brighter"]);
+    sent_rests_on(run, 0, "the first slide");
+    let from = run.log().len();
+    copy.ok(&["next"]);
+    let began = Instant::now();
+    while run.log().get(from..).unwrap_or_default().matches("[crash]").count() < 2 {
+        assert!(began.elapsed() < Duration::from_secs(60), "the second panic never came{}", run.context());
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(!run.log().contains("what was on screen was taken off"), "starting over was not slow{}", run.context());
+    from
+}
+
+/// What the window sends again, for something the operator did while the screens were starting
+/// over, carries the slide they could not draw: the screens leave that slide off, the window
+/// clears it (nothing is live), what the operator put on stays, and the screens don't panic a
+/// third time.
+fn assert_the_slide_was_left_off(run: &Run, copy: &Copy, from: usize) {
+    wait_for_log(run, from, "what was on screen was taken off", Duration::from_secs(60));
+    wait_for_log(run, from, "was sent to them again, and is left off", Duration::from_secs(20));
+    copy.wait_for("nothing live in the window", Duration::from_secs(20), |status| status["live"].is_null());
+    std::thread::sleep(Duration::from_secs(2));
+    let since = run.log().get(from..).unwrap_or_default().to_owned();
+    assert_eq!(since.matches("[crash]").count(), 2, "the slide came back and stopped the screens{}", run.context());
+    assert_eq!(since.matches("what was on screen was taken off").count(), 1, "taken off once{}", run.context());
+}
+
+/// A video started while the screens are starting over (the slide before about to be taken
+/// off): the video goes on and stays, on the screens and in the window; the slide doesn't come
+/// back with it.
+#[test]
+fn a_video_started_while_the_screens_start_over_stays_and_the_slide_taken_off_stays_off() {
+    let name = "a_video_started_while_the_screens_start_over_stays_and_the_slide_taken_off_stays_off";
+    let Some(run) = Run::new(name) else { return };
+    let Some(video) = mp4_for_the_system(&run, name, "Grey Loop.mp4") else { return };
+    let copy = copy_whose_screens_panic(&run, "draw:2@2;slow-restart:2", &[]);
+    copy.ok(&["media", "add", &video.to_string_lossy()]);
+    let from = at_the_second_slow_restart(&run, &copy);
+    copy.ok(&["media", "show", "grey loop"]);
+    assert_the_slide_was_left_off(&run, &copy, from);
+    assert_eq!(copy.status()["media"], "Grey Loop.mp4", "the video is still on in the window{}", run.context());
+    // The video's grey is what NDI and DeckLink show, with no slide over it.
+    let off = wait_for_log(&run, from, "was sent to them again, and is left off", Duration::from_secs(5));
+    let began = Instant::now();
+    loop {
+        let sent = sent_pictures(run.log().get(off..).unwrap_or_default());
+        if sent.last().is_some_and(|(_, mean)| (60.0..200.0).contains(mean)) {
+            break;
+        }
+        assert!(
+            began.elapsed() < Duration::from_secs(30),
+            "the video is not on the screens: {sent:?}{}",
+            run.context()
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    copy.ok(&["video", "pause"]);
+    copy.ok(&["clear", "media"]);
+    assert_clean_but_for_panics(&copy.quit(), &run, 2);
+}
+
+/// A message put on while the screens are starting over: it goes on and stays, and the slide
+/// about to be taken off doesn't come back with the frame the window sends again for it.
+#[test]
+fn a_message_put_on_while_the_screens_start_over_stays_and_the_slide_taken_off_stays_off() {
+    let name = "a_message_put_on_while_the_screens_start_over_stays_and_the_slide_taken_off_stays_off";
+    let Some(run) = Run::new(name) else { return };
+    let copy = copy_whose_screens_panic(&run, "draw:2@2;slow-restart:2", &[]);
+    let from = at_the_second_slow_restart(&run, &copy);
+    copy.ok(&["message", "show", "--text", "Welcome, friends"]);
+    assert_the_slide_was_left_off(&run, &copy, from);
+    assert!(!copy.status()["message"].is_null(), "the message is still on in the window{}", run.context());
+    assert_clean_but_for_panics(&copy.quit(), &run, 2);
+}
+
+/// A take-off leaves the stage its countdown: a stage screen on NDI whose layout shows the
+/// timer shows it before the slide is taken off and after. (The timers reach the screens with
+/// the props and messages, which a take-off removes; the window sends them again only when
+/// they change, so taken with the rest they were gone from the stage for good.)
+#[test]
+fn a_take_off_leaves_the_stage_its_countdown() {
+    let name = "a_take_off_leaves_the_stage_its_countdown";
+    let Some(run) = Run::new(name) else { return };
+    // A second part of each picture is sampled: where the Clock and Timer layout shows the timer.
+    let sample = [("SOFTPRESENTER_NDI_SAMPLE", "560,200,800,560;560,700,800,180")];
+    let copy = copy_whose_screens_panic(&run, "draw:2@2", &sample);
+    copy.ok(&["timer", "new", "Sermon", "countdown", "25:00"]);
+    copy.ok(&["timer", "start", "Sermon"]);
+    copy.ok(&["screen", "add", "stage", "Band", "on", "ndi", "Stage band"]);
+    copy.ok(&["screen", "set", "Band", "layout=Clock and Timer"]);
+    // How bright the timer's part of the stage screen's last picture was, from a place on.
+    let timer = |from: usize| stage_pictures(run.log().get(from..).unwrap_or_default()).last().map(|(_, timer)| *timer);
+    copy.ok(&["go", "Brighter"]);
+    sent_rests_on(&run, 0, "the first slide");
+    let before = timer(0).unwrap_or_else(|| panic!("the stage screen was sent nothing{}", run.context()));
+    assert!(before > 1.0, "the stage screen shows no timer ({before:.3}){}", run.context());
+    let from = run.log().len();
+    copy.ok(&["next"]);
+    let off = wait_for_log(&run, from, "what was on screen was taken off", Duration::from_secs(60));
+    copy.wait_for("nothing live in the window", Duration::from_secs(20), |status| status["live"].is_null());
+    std::thread::sleep(Duration::from_secs(3));
+    let after = timer(off).unwrap_or_else(|| panic!("the stage screen was sent nothing after{}", run.context()));
+    assert!(after > 1.0, "the timer is gone from the stage ({after:.3}, {before:.3} before){}", run.context());
+    assert_clean_but_for_panics(&copy.quit(), &run, 2);
+}
+
 /// A copy whose screens draw no more says so in the window and still holds its outputs: the
 /// DeckLink output plays, and the NDI source is there to be stopped when the copy quits (after
 /// the place in the log `from`). The app goes on answering, and quits as usual.
