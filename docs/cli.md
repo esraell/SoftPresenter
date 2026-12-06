@@ -772,7 +772,7 @@ new songbook's library too, and Remove leaves it while another library uses it.
 
 | Command | Does |
 |---|---|
-| `slide SONG N` | A slide's settings (off, label, hot key, transition, template, actions, notes) and objects: number, name, role, words, place and look, with `*` beside settings that are the slide's own rather than the theme's |
+| `slide SONG N` | A slide's settings (off, label, hot key, transition, template, actions, notes) and objects: number, name, role, words, place and look, with `*` beside settings that are the slide's own rather than the theme's. Whatever the song is called: a song named Timer, Macro or Text is read too, as every change below takes more words |
 | `slide item N SLIDE [in PLAYLIST]` | The same for a slide of a playlist's item N, a saved Bible passage included (read only: a passage's slides are made from the Bible, so `slide text` and the rest don't change them) |
 | `slide text SONG N [OBJECT] WORDS` | Sets an object's words (`\n` starts a new line). OBJECT is its number, name or role (`main`, `translation`…), the main text if left out |
 | `slide style SONG N\|all [OBJECT] key=value… [--chars FROM-TO]` | An object's look on one slide or every slide; `key=reset`, or `reset` alone, goes back to the theme's. `slide style keys` lists the settings. With `--chars FROM-TO` only those words are styled (characters counted from 0, TO not included, as in the saved file): `font`, `size`, `weight`, `italic`, `underline`, `strike` and `colour` make a styled word, `key=reset` takes one off, `reset` takes them all off; settings of the whole box are refused. `slide SONG N --json` lists a text object's `spans` (`start`, `end`, and the settings that differ there), and `slides` marks slides that have them (`styled_words`) |

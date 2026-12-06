@@ -26,6 +26,15 @@ struct Read {
 /// A playlist item named on the command line: its number, a slide's number, and the playlist.
 type ItemWords = (usize, Option<usize>, Option<String>);
 
+/// Whether a `slide …` command (the whole of it, `slide` first) reads a slide of a song by its
+/// name: `slide SONG N [--json]`, two words after `slide`, the second a number. Every change
+/// takes more words than that (`slide timer SONG N TIMER`), so a song called Timer, Macro or
+/// Text is read, not taken for a change.
+pub(crate) fn reads_a_slide(args: &[String]) -> bool {
+    let words: Vec<&String> = args.iter().skip(1).filter(|word| *word != "--json").collect();
+    matches!(words.as_slice(), [_, number] if number.parse::<usize>().is_ok())
+}
+
 /// `item N [SLIDE] [in PLAYLIST]`: a playlist item's number, a slide's number (when one is
 /// wanted), and the playlist named. `None` when the words don't start with `item` and a number
 /// (and, with a slide wanted, another number), so a song called "Item…" is still found by name.
@@ -52,6 +61,11 @@ fn item_words(words: &[String], with_slide: bool) -> Option<Result<ItemWords, St
 impl crate::App {
     /// `slide SONG N`, `slide text …`, `slide style …`, `slide frame …`.
     pub(crate) fn ctl_slide(&mut self, args: &[String]) -> Result<Reply, String> {
+        // `slide SONG N` reads a slide whatever the song is called: no change is said in two
+        // words, so a song named Timer, Macro or Text is read, not taken for a change.
+        if reads_a_slide(args) {
+            return self.ctl_slide_show(args.get(1..).unwrap_or_default());
+        }
         if let Some(result) = self.ctl_slide_change(args) {
             return result;
         }

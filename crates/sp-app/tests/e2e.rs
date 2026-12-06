@@ -5784,6 +5784,17 @@ fn a_slide_starts_its_timer_and_runs_its_macro_when_it_goes_on_screen() {
     assert_eq!(second.data["actions"], serde_json::json!(["Run Macro: Opening"]), "{}", second.text);
     let first = copy.ok(&["slide", "Alpha", "1"]);
     assert_eq!(first.data["actions"], serde_json::json!(["Start Timer: Sermon"]), "{}", first.text);
+    // Songs called Timer and Macro are read by `slide SONG N` as any song is: those words
+    // change a slide only with a song, a slide and a timer or macro after them.
+    for title in ["Timer", "Macro"] {
+        copy.ok(&["song", "new", title, "--words", &song_text(&[("Verse 1", &format!("{title} lines"))])]);
+        let read = copy.ok(&["slide", title, "1"]);
+        assert_eq!((read.data["song"].as_str(), read.data["slide"].as_u64()), (Some(title), Some(1)), "{}", read.text);
+        assert!(read.text.contains(&format!("{title} lines")), "{}", read.text);
+    }
+    copy.ok(&["slide", "timer", "Timer", "1", "Sermon"]);
+    assert_eq!(copy.ok(&["slide", "Timer", "1"]).data["actions"], serde_json::json!(["Start Timer: Sermon"]));
+    copy.ok(&["slide", "timer", "Timer", "1", "none"]);
     // A step added to the macro after it was put on the slide is run too: the slide runs the
     // macro, not a copy of its steps.
     copy.ok(&["macro", "add", "Opening", "start", "timer", "Walk-in"]);

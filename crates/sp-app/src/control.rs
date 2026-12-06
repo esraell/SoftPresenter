@@ -763,31 +763,6 @@ pub(crate) const PLAYLIST_CHANGES: &[&str] = &[
     "item",
 ];
 
-/// The words after `slide` that change something, rather than name a song to read.
-const SLIDE_CHANGES: &[&str] = &[
-    "text",
-    "style",
-    "frame",
-    "add",
-    "delete",
-    "duplicate",
-    "move",
-    "group",
-    "label",
-    "notes",
-    "enable",
-    "disable",
-    "checked",
-    "hotkey",
-    "go-next",
-    "transition",
-    "template",
-    "media",
-    "macro",
-    "timer",
-    "web",
-];
-
 /// Whether a command only reads: it changes nothing, so it isn't written to the log, and a
 /// script or page asking every second or two (`status`) doesn't fill it. Only these shapes
 /// count; any other command, a new one included, is logged.
@@ -819,11 +794,9 @@ pub fn only_reads(args: &[String]) -> bool {
         "bible" => matches!(word(1).as_str(), "text" | "search"),
         // `playlist [NAME]`, not `playlist add …`.
         "playlist" => alone || !PLAYLIST_CHANGES.contains(&word(1).as_str()),
-        // `slide SONG N` and `slide item N SLIDE …`, not `slide text …`.
-        "slide" => {
-            word(1) == "item"
-                || (args.len() == 3 && args[2].parse::<usize>().is_ok() && !SLIDE_CHANGES.contains(&word(1).as_str()))
-        }
+        // `slide SONG N` (whatever the song is called: `slide_cli::reads_a_slide`) and `slide
+        // item N SLIDE …`, not `slide text …`.
+        "slide" => word(1) == "item" || crate::slide_cli::reads_a_slide(args),
         _ => false,
     }
 }
@@ -4291,27 +4264,22 @@ mod tests {
         ] {
             assert!(!only_reads(&words(change)), "{change} is logged");
         }
-        // Every word that changes a playlist or a slide is known as one, so a new one can't be
-        // taken for a playlist's or song's name and left out of the log.
+        // Every word that changes a playlist is known as one, so a new one can't be taken for
+        // a playlist's name and left out of the log.
         let service = include_str!("service_cli.rs");
         let playlist = arms(service, "fn ctl_playlist_change", "            _ => return None");
-        let slide = arms(service, "fn ctl_slide_change", "            _ => return None");
-        assert!(playlist.len() > 8 && slide.len() > 10, "{playlist:?} {slide:?}");
+        assert!(playlist.len() > 8, "{playlist:?}");
         // `playlist open` and `playlist add` are carried out here, in `ctl_playlist`.
         for word in playlist.iter().map(String::as_str).chain(["open", "add"]) {
             assert!(PLAYLIST_CHANGES.contains(&word), "playlist {word} changes something");
         }
-        // `slide text|style|frame` are carried out in slide_cli.rs, as `Some("text") => …`.
-        let slides = include_str!("slide_cli.rs");
-        let from = slides.find("fn ctl_slide(&mut self").expect("ctl_slide");
-        let to = from + slides[from..].find("Some(_) =>").expect("its end");
-        let own: Vec<&str> = slides[from..to]
-            .lines()
-            .filter_map(|line| line.trim().strip_prefix("Some(\"")?.split('"').next())
-            .collect();
-        assert_eq!(own, ["text", "style", "frame"]);
-        for word in slide.iter().map(String::as_str).chain(own) {
-            assert!(SLIDE_CHANGES.contains(&word), "slide {word} changes something");
+        // A slide is read, and kept out of the log, by its shape: `slide SONG N`, whatever the
+        // song is called (a song named Timer, Macro or Text too); every change takes more words.
+        for read in ["slide Timer 1", "slide macro 2", "slide Text 1 --json"] {
+            assert!(only_reads(&words(read)), "{read} only reads");
+        }
+        for change in ["slide timer Timer 1 Sermon", "slide macro Alpha 2 none", "slide enable Alpha 2"] {
+            assert!(!only_reads(&words(change)), "{change} is logged");
         }
     }
 
