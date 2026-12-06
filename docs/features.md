@@ -470,7 +470,8 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   the file itself is never moved or changed. One that isn't on this computer is named in the
   notice, marked missing in the bin (with Locate…) or shown as a crossed box; one over 300 MB
   (a long video, which would hold the window up while it copied), or with no room for it, is
-  shown from where it is, and the notice says so. A document makes at most 2,000 slides. A live camera or a timer can't come across, and the notice says
+  shown from where it is, and so is every file after an import has copied 1 GB, and the notice
+  says so. A document makes at most 2,000 slides. A live camera or a timer can't come across, and the notice says
   how many slides showed one. A document that is empty says so ("Spare.pro is empty: it has no
   slides."; "…its slides have nothing on them"), and the log counts empty files apart. A library
   of 4,372 songs comes across in about a third of a second.

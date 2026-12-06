@@ -3146,6 +3146,10 @@ struct App {
     /// The library's copies of the pictures and videos song documents brought in this run, by
     /// the file each was copied from, so a file many songs show is copied once.
     document_copies: HashMap<std::path::PathBuf, std::path::PathBuf>,
+    /// How much the import under way may still copy into the library (see
+    /// `bundle::MOST_COPIED_AT_ONCE`), and whether it has said it reached that.
+    copy_left: u64,
+    copy_told: bool,
     /// The pages of web page boxes: those on screen, and those loaded ahead (see `WebBox`).
     web_pages: Vec<WebBox>,
     /// Web page boxes whose page couldn't be opened, not tried again until they change.
@@ -8933,6 +8937,7 @@ impl App {
                 PackJob::Bundle { job, result, path, to, library } => match *result {
                     Ok(opened) => {
                         let mut done = Imported::default();
+                        self.start_copying();
                         self.take_songs(vec![SongRead::Bundle { opened, path, library }], &to, &mut done);
                         let said = self.say_imported(&done);
                         said_already = true;
@@ -9554,6 +9559,7 @@ impl App {
     fn import_songs_to(&mut self, paths: &[PathBuf], to: &SongsTo) -> Imported {
         let _stall = stall::inside(stall::Doing::Importing);
         let started = Instant::now();
+        self.start_copying();
         let mut done = Imported::default();
         // PDFs, presentation files and folders of pictures become slides, made on threads of
         // their own. A presentation file needs a program on this Mac that opens it.
@@ -9969,6 +9975,9 @@ impl App {
         let title = song.title.clone();
         if let Some(dir) = bible_store::data_dir() {
             let mut brought = pack::Brought::default();
+            // Its files are moved from the bundle's own folder; one that has to be copied
+            // instead counts against what the import may copy.
+            brought.copy_left = Some(self.copy_left);
             // Items added to the bin, pictures and videos.
             let mut added = (0, 0);
             let (show, pictures) = (&mut self.show, &mut self.bin_pictures);
@@ -9993,6 +10002,10 @@ impl App {
             });
             if added != (0, 0) {
                 self.save_media_list();
+            }
+            self.copy_left = brought.copy_left.unwrap_or(self.copy_left);
+            if brought.over_the_total {
+                self.say_copy_total(done);
             }
             bringing.failed.extend(failed.into_iter().map(|name| {
                 crate::i18n::tf("notices.bundle.unreadable_media", "{name} (couldn't be read)", &[("name", &name)])
@@ -10029,6 +10042,7 @@ impl App {
         let mut brought = pack::Brought::default();
         let mut not_copied: Vec<String> = Vec::new();
         let mut not_copied_seen = std::collections::HashSet::new();
+        let mut over_the_total = false;
         // Where a file the document shows is used from: its copy in the library, else where it is.
         let mut copy_of = |app: &mut App, found: &pro_media::Found| -> (std::path::PathBuf, bool) {
             let copy = dir
@@ -10038,7 +10052,10 @@ impl App {
             match copy {
                 Some(copy) => (copy, true),
                 None => {
-                    if found.there && not_copied_seen.insert(found.name.clone()) {
+                    // Past the import's most: said once for the import, not for each file.
+                    if brought.over_the_total {
+                        over_the_total = true;
+                    } else if found.there && not_copied_seen.insert(found.name.clone()) {
                         not_copied.push(found.name.clone());
                     }
                     (found.path.clone(), false)
@@ -10098,6 +10115,9 @@ impl App {
             {
                 *named = file;
             }
+        }
+        if over_the_total {
+            self.say_copy_total(done);
         }
         let title = song.title.clone();
         if !not_copied.is_empty() {
@@ -10173,6 +10193,7 @@ impl App {
         room: &mut u64,
         brought: &mut pack::Brought,
     ) -> Option<std::path::PathBuf> {
+        brought.over_the_total = false;
         let size = std::fs::symlink_metadata(&found.path).ok().filter(|meta| meta.is_file())?.len();
         let made =
             self.document_copies.get(&found.path).filter(|copy| std::fs::metadata(copy).is_ok_and(|m| m.len() == size));
@@ -10183,12 +10204,40 @@ impl App {
             return None;
         }
         let before = (brought.pictures, brought.videos);
-        let copy = bundle::place_file(&found.path, &found.name, found.video, dir, brought, bundle::Placing::Copy)?;
+        brought.copy_left = Some(self.copy_left);
+        let copy = bundle::place_file(&found.path, &found.name, found.video, dir, brought, bundle::Placing::Copy);
+        self.copy_left = brought.copy_left.unwrap_or(self.copy_left);
+        let copy = copy?;
         if (brought.pictures, brought.videos) != before {
             *room = room.saturating_sub(size);
         }
         self.document_copies.insert(found.path.clone(), copy.clone());
         Some(copy)
+    }
+
+    /// An import starts: it may copy up to `bundle::MOST_COPIED_AT_ONCE` into the library, and
+    /// what an earlier one's copies left part written in the Media folder goes.
+    fn start_copying(&mut self) {
+        (self.copy_left, self.copy_told) = (bundle::MOST_COPIED_AT_ONCE, false);
+        if let Some(dir) = bible_store::data_dir() {
+            bundle::tidy_copying(&dir.join("Media"));
+        }
+    }
+
+    /// Says once an import, in `done`'s notes, that it copied as much as it may and shows the
+    /// rest from where they are.
+    fn say_copy_total(&mut self, done: &mut Imported) {
+        if std::mem::replace(&mut self.copy_told, true) {
+            return;
+        }
+        applog::event("songs", "copied the most an import copies; the rest are shown from where they are");
+        done.notes.push(
+            crate::i18n::t(
+                "notices.import.copy_total",
+                "This import copied 1 GB of pictures and videos into the library, as much as one import copies at once; the others are shown from where they are.",
+            )
+            .to_owned(),
+        );
     }
 
     /// Adds the songs an import brought in (or found here already) to the playlist `to` names,
@@ -16321,6 +16370,8 @@ fn main() -> ExitCode {
         slide_videos: Vec::new(),
         slide_video_refused: std::collections::HashSet::new(),
         document_copies: HashMap::new(),
+        copy_left: bundle::MOST_COPIED_AT_ONCE,
+        copy_told: false,
         web_pages: Vec::new(),
         web_refused: Vec::new(),
         web_traced: None,

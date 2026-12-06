@@ -281,6 +281,7 @@ impl crate::App {
             return Err(t("settings.find.none_ticked", "Nothing ticked has songs new to your library.").to_owned());
         }
         let bringing = find_songs::new_in(sources.iter());
+        self.start_copying();
         let compare = self.import_compares_with();
         let (tx, rx) = channel();
         let waker = self.waker.clone();

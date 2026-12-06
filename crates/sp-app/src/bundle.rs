@@ -448,18 +448,22 @@ pub(crate) enum Placing {
     Move,
     /// Copied: a file of the person's own (one a song document shows), never moved or changed.
     /// The copy is written under a name of its own (`.<id>.copying`) and then renamed, so a quit
-    /// part way never leaves a file cut short under its name; such a leftover is taken away at
-    /// the next copy.
+    /// part way never leaves a file cut short under its name; such a leftover is taken away when
+    /// the next import starts ([`tidy_copying`]).
     Copy,
 }
+
+/// The most an import copies into the library in all, as its copies are made on the window's
+/// thread: past it, a song document's files are shown from where they are.
+pub(crate) const MOST_COPIED_AT_ONCE: u64 = 1024 * 1024 * 1024;
 
 /// The ending of a copy being written into the Media folder (see [`Placing::Copy`]).
 const COPYING: &str = ".copying";
 
-/// Takes away the copies a quit or a crash left part written in `dir`: only names the app
-/// makes for them (a dot, an id, `.copying`). Copies are made one at a time, on the window's
-/// thread, by the one copy of the app a data folder has, so none is being written now.
-fn tidy_copying(dir: &Path) {
+/// Takes away the copies a quit or a crash left part written in `dir`, as an import starts: only
+/// names the app makes for them (a dot, an id, `.copying`). Copies are made one at a time, on the
+/// window's thread, by the one copy of the app a data folder has, so none is being written now.
+pub(crate) fn tidy_copying(dir: &Path) {
     let Ok(read) = std::fs::read_dir(dir) else { return };
     for entry in read.flatten() {
         let name = entry.file_name().to_string_lossy().into_owned();
@@ -489,24 +493,16 @@ pub(crate) fn place_file(
     if !std::fs::symlink_metadata(from).is_ok_and(|meta| meta.is_file()) {
         return None;
     }
-    // Before a copy, what earlier ones left part written goes, so it is never taken for a file
-    // with the same contents.
-    if placing == Placing::Copy {
-        tidy_copying(dir);
-    }
     if let Some(same) = pack::same_file_in(dir, from) {
         brought.already += 1;
         return Some(dir.join(same));
     }
     std::fs::create_dir_all(dir).ok()?;
-    // A copy is written first, under a name of its own, then given its name below.
-    let writing = (placing == Placing::Copy).then(|| dir.join(format!(".{}{COPYING}", Uuid::new_v4())));
-    if let Some(writing) = &writing
-        && std::fs::copy(from, writing).is_err()
-    {
-        let _ = std::fs::remove_file(writing);
-        return None;
-    }
+    // A copy is written first, in full, under a name of its own, then given its name below.
+    let writing = match placing {
+        Placing::Copy => Some(copy_aside(from, dir, brought)?),
+        Placing::Move => None,
+    };
     // The ending is the file's own (for a bundle's, the one checked when it was taken out), not
     // whatever the name says.
     let ending = from.extension().map_or_else(String::new, |e| e.to_string_lossy().to_lowercase());
@@ -529,7 +525,13 @@ pub(crate) fn place_file(
         }
         let placed = match &writing {
             Some(writing) => std::fs::rename(writing, &to),
-            None => std::fs::rename(from, &to).or_else(|_| std::fs::copy(from, &to).map(|_| ())),
+            // Moved within the app's own folder; copied only when that can't be.
+            None => std::fs::rename(from, &to).or_else(|_| match copy_aside(from, dir, brought) {
+                Some(copy) => std::fs::rename(&copy, &to).inspect_err(|_| {
+                    let _ = std::fs::remove_file(&copy);
+                }),
+                None => Err(std::io::Error::other("not copied")),
+            }),
         };
         if placed.is_err() {
             let _ = std::fs::remove_file(&to);
@@ -549,6 +551,54 @@ pub(crate) fn place_file(
         let _ = std::fs::remove_file(writing);
     }
     None
+}
+
+/// Copies a plain file into `dir` under a name of its own (`.<id>.copying`), from the file as
+/// opened once, never through a link, within what an import may still copy
+/// (`brought.copy_left`, less what is copied). Where the copy is; `None` when it can't be made
+/// (with `brought.over_the_total` set when the most was why).
+fn copy_aside(from: &Path, dir: &Path, brought: &mut pack::Brought) -> Option<PathBuf> {
+    let (mut source, size) = open_plain(from)?;
+    if brought.copy_left.is_some_and(|left| size > left) {
+        brought.over_the_total = true;
+        return None;
+    }
+    let writing = dir.join(format!(".{}{COPYING}", Uuid::new_v4()));
+    let copied = std::fs::File::create_new(&writing).and_then(|mut copy| std::io::copy(&mut source, &mut copy));
+    if copied.is_err() {
+        let _ = std::fs::remove_file(&writing);
+        return None;
+    }
+    if let Some(left) = &mut brought.copy_left {
+        *left = left.saturating_sub(size);
+    }
+    Some(writing)
+}
+
+/// A plain file, opened to be read, and its size: never one reached through a link. The file
+/// opened is the one looked at (on Windows a link is opened as itself, and is no plain file;
+/// elsewhere the file opened must be the one looked at), so a link put in its place between the
+/// two is never read.
+fn open_plain(path: &Path) -> Option<(std::fs::File, u64)> {
+    let looked = std::fs::symlink_metadata(path).ok().filter(|meta| meta.is_file())?;
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        // FILE_FLAG_OPEN_REPARSE_POINT: a link is opened as itself, never followed.
+        options.custom_flags(0x0020_0000);
+    }
+    let file = options.open(path).ok()?;
+    let opened = file.metadata().ok().filter(|meta| meta.is_file() && meta.len() == looked.len())?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if (opened.dev(), opened.ino()) != (looked.dev(), looked.ino()) {
+            return None;
+        }
+    }
+    Some((file, opened.len()))
 }
 
 /// What a bundle's name says about it, for messages.
@@ -1322,17 +1372,27 @@ mod tests {
         let dir = TempDir::new("copy");
         let (from, media) = (dir.0.join("Sky.png"), dir.0.join("Media"));
         std::fs::write(&from, picture()).unwrap();
-        // A copy a quit left part written is taken away at the next.
+        // A copy a quit left part written is taken away as the next import starts.
         std::fs::create_dir_all(&media).unwrap();
         let leftover = media.join(format!(".{}.copying", Uuid::new_v4()));
         std::fs::write(&leftover, b"cut sh").unwrap();
+        std::fs::write(media.join(".notes.copying"), b"not one of the app's").unwrap();
+        tidy_copying(&media);
+        assert_eq!(files_in(&media), vec![media.join(".notes.copying")], "only the app's leftovers go");
+        std::fs::remove_file(media.join(".notes.copying")).unwrap();
         let mut brought = pack::Brought::default();
+        brought.copy_left = Some(10 * 1024 * 1024);
         let copy = place_file(&from, "Sky.png", false, &media, &mut brought, Placing::Copy).unwrap();
         assert_eq!(copy, media.join("Sky.png"));
         assert_eq!(std::fs::read(&copy).unwrap(), picture());
         assert_eq!(std::fs::read(&from).unwrap(), picture(), "the original is where it was, as it was");
         assert_eq!(files_in(&media), vec![media.join("Sky.png")], "and nothing part written is left");
         assert_eq!(brought.pictures, 1);
+        assert_eq!(
+            brought.copy_left,
+            Some(10 * 1024 * 1024 - picture().len() as u64),
+            "counted against the import's most"
+        );
         // Again: the same contents are there, so nothing is copied.
         assert_eq!(place_file(&from, "Sky.png", false, &media, &mut brought, Placing::Copy), Some(copy));
         assert_eq!(brought.already, 1);
@@ -1345,6 +1405,14 @@ mod tests {
             assert_eq!(place_file(&link, "Song.png", false, &media, &mut brought, Placing::Copy), None);
             assert_eq!(files_in(&media).len(), 1, "nothing copied through a link");
         }
+        // Past what an import may copy in all: not copied, and said to be why.
+        let other = dir.0.join("Sea.png");
+        std::fs::write(&other, b"another picture's bytes, longer than what is left").unwrap();
+        let mut nearly_full = pack::Brought::default();
+        nearly_full.copy_left = Some(8);
+        assert_eq!(place_file(&other, "Sea.png", false, &media, &mut nearly_full, Placing::Copy), None);
+        assert!(nearly_full.over_the_total);
+        assert_eq!(files_in(&media).len(), 1, "nothing copied, nothing left part written");
     }
 
     #[test]
