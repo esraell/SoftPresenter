@@ -16,8 +16,9 @@
 //!
 //! The document comes from another computer and is not trusted. A path it gives is only looked
 //! at, and only when it names a picture or video by its ending: never one that climbs out of its
-//! folder (`..`), nor an address on another computer (`//server/…`, `file://server/…`), which
-//! looking at would reach over the network.
+//! folder (`..`), nor one on another computer (`//server/…`, `file://server/…`, or a Mac's `/net`
+//! and `/Network`, unless the document is there itself), which looking at would reach over the
+//! network.
 
 use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};
@@ -184,7 +185,9 @@ fn places(media: &ProMedia, folder: &Path, home: Option<&Path>) -> Vec<PathBuf> 
     if let Some(path) = name(2).and_then(plain) {
         places.push(folder.join(path));
     }
-    places.retain(|place| crate::media::is_media(place));
+    // A file on another computer is looked for only beside a document that is there itself.
+    let on_network = on_the_network(&folder.to_string_lossy());
+    places.retain(|place| crate::media::is_media(place) && (on_network || !on_the_network(&place.to_string_lossy())));
     let mut seen = Vec::new();
     places.retain(|place| {
         let new = !seen.contains(place);
@@ -208,8 +211,7 @@ fn file_address(address: &str) -> Option<PathBuf> {
     let bytes = path.as_bytes();
     let path =
         if cfg!(windows) && bytes.len() > 2 && bytes[0] == b'/' && bytes[2] == b':' { &path[1..] } else { &path };
-    if path.starts_with("//") || path.starts_with("\\\\") || path.chars().any(char::is_control) || on_the_network(path)
-    {
+    if path.starts_with("//") || path.starts_with("\\\\") || path.chars().any(char::is_control) {
         return None;
     }
     let path = PathBuf::from(path);
@@ -273,7 +275,7 @@ mod tests {
             let dir = std::env::temp_dir().join(format!("softpresenter-pro-media-{}-{name}", std::process::id()));
             let _ = std::fs::remove_dir_all(&dir);
             std::fs::create_dir_all(&dir).unwrap();
-            TempDir(std::fs::canonicalize(&dir).unwrap())
+            TempDir(dir)
         }
     }
 
@@ -342,6 +344,12 @@ mod tests {
             assert!(!found.there, "{names:?}");
         }
         assert_eq!(file_address("file://server/share/a.png"), None);
+        if cfg!(target_os = "macos") {
+            // A Mac's folder of other computers, by a path from the disk: never looked at.
+            let on_network = media(["", "net/server/Secret.png", ""], ProFolder::Disk);
+            assert!(places(&on_network, &library, None).is_empty());
+            assert!(!locate(&on_network, &document).there);
+        }
         assert_eq!(file_address("https://example.org/a.png"), None);
         assert_eq!(plain("/etc/a.png"), Some(PathBuf::from("etc").join("a.png")), "taken from the folder");
         assert_eq!(plain("a/../../b.png"), None);
