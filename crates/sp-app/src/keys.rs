@@ -448,8 +448,8 @@ pub fn every_key_for(table: &KeyTable, f_keys: bool) -> Vec<(&'static str, Vec<R
         ),
         (KeyAction::Next, t("keys.running.1", "Next slide")),
         (KeyAction::Previous, t("keys.running.2", "Previous slide")),
-        (KeyAction::First, t("keys.list.first", "First slide of the song, or verse in Bible")),
-        (KeyAction::Last, t("keys.list.last", "Last slide of the song, or verse in Bible")),
+        (KeyAction::First, t("keys.list.first", "First slide of the presentation, or verse in Bible")),
+        (KeyAction::Last, t("keys.list.last", "Last slide of the presentation, or verse in Bible")),
     ]);
     // With nothing on screen, ← and → move the pick only while they still do Previous and Next.
     let arrows: Vec<ShowKey> = [(ShowKey::Left, KeyAction::Previous), (ShowKey::Right, KeyAction::Next)]
@@ -522,7 +522,7 @@ pub fn every_key_for(table: &KeyTable, f_keys: bool) -> Vec<(&'static str, Vec<R
         (KeyAction::GoToBible, t("keys.list.go_bible", "Bible")),
         (
             KeyAction::AddToPlaylist,
-            t("keys.list.add_to_playlist", "Add the open song, or the passage, to the playlist"),
+            t("keys.list.add_to_playlist", "Add the open presentation, or the passage, to the playlist"),
         ),
         (
             KeyAction::RemoveFromPlaylist,
@@ -642,16 +642,16 @@ pub fn fixed_keys() -> Vec<(&'static str, Vec<Row>)> {
                 ),
                 row(
                     one(&m("D")),
-                    t("keys.changing.7", "Duplicate the picked slides or the open song (objects in Edit)"),
+                    t("keys.changing.7", "Duplicate the picked slides or the open presentation (objects in Edit)"),
                 ),
                 row(
                     one(t("keys.cap.delete", "Delete")),
                     t(
                         "keys.changing.3",
-                        "Delete what is picked: what Undo brings back goes at once (playlist items, slides, a media playlist's items); songs in a library, pictures in the bin and screens ask first",
+                        "Delete what is picked: what Undo brings back goes at once (playlist items, slides, a media playlist's items); presentations in a library, pictures in the bin and screens ask first",
                     ),
                 ),
-                row(one(&m("N")), t("keys.changing.4", "A new song")),
+                row(one(&m("N")), t("keys.changing.4", "A new presentation")),
                 row(vec!["T".to_owned(), m("A")], t("keys.changing.8", "In Edit: a new text box, pick everything")),
                 row(
                     one(t("keys.cap.arrows", "Arrows")),
@@ -956,8 +956,8 @@ mod tests {
             rows(&[
                 ("Space  \u{2192}  Page Down", "Next slide"),
                 ("\u{2190}  Page Up", "Previous slide"),
-                ("Home", "First slide of the song, or verse in Bible"),
-                ("End", "Last slide of the song, or verse in Bible"),
+                ("Home", "First slide of the presentation, or verse in Bible"),
+                ("End", "Last slide of the presentation, or verse in Bible"),
             ])
         );
         let cue = ("\u{2190}  \u{2192}", "With nothing on screen, move the pick; Space, Page Down or Enter puts it on");
@@ -1008,7 +1008,7 @@ mod tests {
             rows(&[
                 ("F7", "Service"),
                 ("F6", "Bible"),
-                ("F2", "Add the open song, or the passage, to the playlist"),
+                ("F2", "Add the open presentation, or the passage, to the playlist"),
                 ("F3", "Take the picked items out of the playlist"),
             ])
         );

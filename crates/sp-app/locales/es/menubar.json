@@ -12,7 +12,7 @@
   "menubar.app.hide_others": "Ocultar otros",
   "menubar.app.show_all": "Mostrar todo",
   "menubar.app.quit": "Salir de SoftPresenter",
-  "menubar.file.new_song": "Canción nueva",
+  "menubar.file.new_song": "Presentación nueva…",
   "menubar.file.import": "Importar…",
   "menubar.file.close_window": "Cerrar ventana",
   "menubar.edit.undo": "Deshacer",

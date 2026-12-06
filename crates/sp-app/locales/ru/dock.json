@@ -7,7 +7,7 @@
   "dock.advanced": "Другие",
   "dock.advanced.hint": "Все остальные переходы и их длительность",
   "dock.continuous": "Подряд",
-  "dock.continuous.hint": "«Далее» в конце песни переходит к следующей песне",
+  "dock.continuous.hint": "«Далее» в конце презентации переходит к следующей",
   "dock.undo.hint": "Отменить",
   "dock.redo.hint": "Повторить",
   "dock.nothing_to_undo": "Нечего отменять",

@@ -1142,7 +1142,7 @@ fn a_library_song_that_cant_be_read_is_told_and_never_imported_again() {
         .filter(|text| text.contains("can't be read") && text.contains("Evening Hymn"))
         .collect();
     assert_eq!(told.len(), 1, "said once, with its title: {}{}", reply.text, run.context());
-    assert!(told[0].starts_with("1 song can't be read"), "{told:?}");
+    assert!(told[0].starts_with("1 presentation can't be read"), "{told:?}");
     assert!(run.log().contains("can't be read"), "the log says so{}", run.context());
     // The same song again, readable this time, as a song file with its id: made from one the app
     // writes for words imported, with that id put in.
@@ -5364,7 +5364,7 @@ fn a_playlist_reordered_keeps_its_order_after_a_restart() {
 }
 
 /// `sp song new` makes the song in the library only, even with a playlist listed in the left
-/// column: only the window's New Song sheet puts a new song into the playlist listed too.
+/// column: only the window's New Presentation sheet puts a new one into the playlist listed too.
 #[test]
 fn a_song_made_from_the_command_line_goes_into_no_playlist() {
     let Some(run) = Run::new("a_song_made_from_the_command_line_goes_into_no_playlist") else { return };

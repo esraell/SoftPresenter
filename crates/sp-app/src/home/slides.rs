@@ -725,7 +725,7 @@ pub fn decks(show: &Show, state: &mut HomeState, commands: &mut Vec<Command>) ->
                 item,
                 title,
                 kind: "Missing",
-                words: t("slides.note.missing", "This song is not in the library any more.").to_owned(),
+                words: t("slides.note.missing", "This presentation is not in the library any more.").to_owned(),
             },
         })
         .collect()
@@ -2108,7 +2108,7 @@ fn placeholder_tile(
     };
     ui.painter().rect_stroke(tile, ROUND, edge, StrokeKind::Inside);
     let words = ui.painter().layout_no_wrap(
-        t("slides.choose_song", "Choose a song\u{2026}").to_owned(),
+        t("slides.choose_song", "Choose a presentation\u{2026}").to_owned(),
         FontId::proportional(13.0),
         ink,
     );
@@ -2128,7 +2128,8 @@ fn placeholder_tile(
         crate::studio::fill_placeholder(state, item, filled);
     }
     // Or a song chosen from a list.
-    let response = response.hint(t("slides.placeholder.hint", "Fill the placeholder with a song from the library"));
+    let response =
+        response.hint(t("slides.placeholder.hint", "Fill the placeholder with a presentation from the library"));
     let mut picked = None;
     egui::Popup::from_toggle_button_response(&response)
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
@@ -3168,13 +3169,13 @@ fn nothing_open(ui: &mut egui::Ui, show: &Show, state: &mut HomeState) {
         )
     } else if show.presentations().is_empty() {
         (
-            t("slides.empty.no_songs", "No songs yet").to_owned(),
-            t("slides.empty.no_songs.about", "Make a song, or import some."),
+            t("slides.empty.no_songs", "No presentations yet").to_owned(),
+            t("slides.empty.no_songs.about", "Make one, or import songs or slides."),
         )
     } else {
         (
-            t("slides.empty.no_song_open", "No song is open").to_owned(),
-            t("slides.empty.no_song_open.about", "Pick a song on the left to see its slides."),
+            t("slides.empty.no_song_open", "Nothing is open").to_owned(),
+            t("slides.empty.no_song_open.about", "Pick a presentation on the left to see its slides."),
         )
     };
     ui.vertical_centered(|ui| {
@@ -3231,7 +3232,7 @@ fn nothing_open(ui: &mut egui::Ui, show: &Show, state: &mut HomeState) {
             ui.label(
                 egui::RichText::new(t(
                     "slides.empty.add_hint",
-                    "Songs are added with Add to playlist, at the foot of the left column.",
+                    "Presentations are added with Add to playlist, at the foot of the left column.",
                 ))
                 .size(12.0)
                 .color(TEXT_FAINT),
@@ -3280,7 +3281,7 @@ fn slide_menu(
     // Delete are greyed, and say so.
     let all = these.len() >= presentation.slide_count();
     let cut = ui.add_enabled(!all, egui::Button::new(t("slides.menu.cut", "Cut")).shortcut_text(key("X")));
-    let one_slide = t("slides.menu.one_slide", "A song always keeps one slide");
+    let one_slide = t("slides.menu.one_slide", "A presentation always keeps one slide");
     if cut.reason(one_slide).clicked() {
         copy_slides(ui.ctx(), state, presentation, &these);
         state.slide_request = Some((here, SlideRequest::DeleteMany(these.clone())));

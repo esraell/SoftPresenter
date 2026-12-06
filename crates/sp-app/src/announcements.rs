@@ -289,7 +289,7 @@ impl crate::App {
                     self.show_announcement_slide(song, first);
                     None
                 }
-                None => Some(t("tools.announce.no_slide", "That song has no slide that is on.").to_owned()),
+                None => Some(t("tools.announce.no_slide", "That presentation has no slide that is on.").to_owned()),
             },
             Announce::Media(id) => match self.show.media().iter().position(|item| item.id == id) {
                 Some(index) => {

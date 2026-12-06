@@ -75,7 +75,7 @@ fn nothing() -> Value {
     json!({"type": "object", "properties": {}, "additionalProperties": false})
 }
 
-const SONG: &str = "The song: its id (from search_songs or read_playlist; best), or its title (in full or in part; a name that fits several songs is refused, never guessed).";
+const SONG: &str = "The song (or any other presentation in the library: slides made from pictures or a file): its id (from search_songs or read_playlist; best), or its title (in full or in part; a name that fits several songs is refused, never guessed).";
 
 pub const TOOLS: &[Tool] = &[
     Tool {
@@ -90,7 +90,7 @@ pub const TOOLS: &[Tool] = &[
     Tool {
         name: "search_songs",
         title: "Find songs",
-        description: "Songs in the library whose title or words hold the words given (in any case), each with its id and the slides the words are on. With no words, the library's songs in order. Name songs by these ids in the other tools.",
+        description: "Songs in the library, and its other presentations (slides made from pictures or a file), whose title or words hold the words given (in any case), each with its id and the slides the words are on. With no words, everything in the library in order. Name songs by these ids in the other tools.",
         need: Need::Reads,
         screens: false,
         idempotent: true,
@@ -309,7 +309,7 @@ pub const TOOLS: &[Tool] = &[
     Tool {
         name: "show_song",
         title: "Put a song on the screens",
-        description: "Puts a slide of a song from the library on the audience screens (its first slide unless told). Only when the person asks for it now; SoftPresenter asks them first, and refuses unless it allows assistants to change the screens.",
+        description: "Puts a slide of a song, or of another presentation, from the library on the audience screens (its first slide unless told). Only when the person asks for it now; SoftPresenter asks them first, and refuses unless it allows assistants to change the screens.",
         need: Need::Asks,
         screens: true,
         idempotent: true,

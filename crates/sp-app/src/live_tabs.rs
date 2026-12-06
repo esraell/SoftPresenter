@@ -1413,7 +1413,7 @@ impl StepGroup {
             StepGroup::Props => t("right.tab.props", "Props"),
             StepGroup::Timers => t("right.tab.timers", "Timers"),
             StepGroup::Audience => t("tools.steps.audience", "Audience Screens"),
-            StepGroup::Song => t("tools.steps.song", "Go to a Song"),
+            StepGroup::Song => t("tools.steps.song", "Go to a Presentation"),
             StepGroup::Media => t("tools.steps.media", "Show a Picture or Video"),
             StepGroup::Announcements => t("tools.steps.announcements", "Announcements"),
             StepGroup::Version => t("tools.steps.version", "Theme Version"),
@@ -1561,7 +1561,7 @@ fn group_steps(
                 });
             });
             let marked = matches!(playing, Some(Announced::Song { .. }));
-            submenu(ui, marked, t("tools.steps.announce_song", "Song"), |ui| {
+            submenu(ui, marked, t("tools.steps.announce_song", "Presentation"), |ui| {
                 egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
                     for (key, song) in listed_songs(show, state, hidden) {
                         offer(ui, song.title.as_str(), announce(Announced::Song { key: key.to_owned() }));
@@ -1598,7 +1598,7 @@ fn group_steps(
 }
 
 /// Every step a macro or a slide can do, in groups (Clear, Messages, Props, Timers, Audience
-/// Screens, Go to a Song, Show a Picture or Video, Announcements, Theme Version), each opening
+/// Screens, Go to a Presentation, Show a Picture or Video, Announcements, Theme Version), each opening
 /// its steps, and Sync from Canva on its own. The one menu that adds a step, changes one, and
 /// adds a slide's action, so they never drift apart. `current` is the step being changed: its
 /// group and its step are marked. Returns the one chosen.
@@ -3592,7 +3592,7 @@ mod tests {
             "Props",
             "Timers",
             "Audience Screens",
-            "Go to a Song",
+            "Go to a Presentation",
             "Show a Picture or Video",
             "Announcements",
             "Theme Version",
@@ -3771,7 +3771,7 @@ mod tests {
         let gone = ShowAction::Announce { what: sp_model::Announced::Song { key: "nowhere".to_owned() } };
         let (ctx, mut state, _) = opened(vec![gone]);
         let texts = frame(&ctx, &show, &mut state, vec![], 0.0);
-        place_of(&texts, "Play on the Announcements Layer: (a song no longer in the library)");
+        place_of(&texts, "Play on the Announcements Layer: (a presentation no longer in the library)");
     }
 
     #[test]
@@ -3817,7 +3817,7 @@ mod tests {
 
     #[test]
     fn a_steps_song_is_found_as_running_the_step_finds_it() {
-        // The song One is kept under another key than its id: Go to Song finds it by its id, as a
+        // The song One is kept under another key than its id: Go to Presentation finds it by its id, as a
         // playlist does, but the Announcements layer plays only the song kept under the key itself.
         let show = show();
         let id = show.presentations()[0].id.to_string();
@@ -3829,8 +3829,8 @@ mod tests {
         let (ctx, mut state, _) = opened(steps);
         state.song_keys = vec!["one-file".to_owned()];
         let texts = frame(&ctx, &show, &mut state, vec![], 0.0);
-        place_of(&texts, "Go to Song: One");
-        place_of(&texts, "Play on the Announcements Layer: (a song no longer in the library)");
+        place_of(&texts, "Go to Presentation: One");
+        place_of(&texts, "Play on the Announcements Layer: (a presentation no longer in the library)");
         place_of(&texts, "Play on the Announcements Layer: One");
     }
 

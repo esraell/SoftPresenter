@@ -213,6 +213,21 @@ fn cases() -> Vec<(String, Vec<Silent>)> {
     let mut state = HomeState::default();
     state.report_request.demo("see");
     case("Settings, Report a Problem, See What's Sent", settings(&show, &mut state, Pane::About));
+    // The New Presentation window, at each of its starts (with words, so a song's details show).
+    for start in crate::home::NewStart::ALL {
+        let asked = crate::home::NewSong {
+            title: "New Presentation".to_owned(),
+            words: "Words\n".to_owned(),
+            start,
+            ..crate::home::NewSong::default()
+        };
+        let mut state = HomeState {
+            song_templates: sp_model::BUILTIN_TEMPLATES.iter().map(|(id, name)| (*id, (*name).to_owned())).collect(),
+            new_song_sheet: Some(asked),
+            ..HomeState::default()
+        };
+        case(&format!("New Presentation, {start:?}"), home(&show, &mut state));
+    }
     // The Screens window.
     let mut state = HomeState::default();
     case("Screens window", screens(&mut state));

@@ -143,10 +143,12 @@ impl AskImport {
 /// One card: a title and one line (or the reason it can't be used), ringed when it is the one
 /// Enter takes, marked "Last time" when it is what was kept. Says whether it was clicked.
 fn card(ui: &mut egui::Ui, at: Pos2, title: &str, line: &str, ringed: bool, last: bool, usable: bool) -> bool {
-    card_in(ui, Rect::from_min_size(at, vec2(222.0, 112.0)), title, line, ringed, last, usable)
+    card_in(ui, Rect::from_min_size(at, vec2(222.0, 112.0)), title, line, ringed, last, usable, None)
 }
 
-/// A card as [`card`] draws it, in a place and at a size of the caller's (the New window's).
+#[allow(clippy::too_many_arguments)]
+/// A card as [`card`] draws it, in a place and at a size of the caller's (the New window's),
+/// saying what it does (`hint`) where the sheet's controls each do.
 pub(super) fn card_in(
     ui: &mut egui::Ui,
     rect: Rect,
@@ -155,6 +157,7 @@ pub(super) fn card_in(
     ringed: bool,
     last: bool,
     usable: bool,
+    hint: Option<&str>,
 ) -> bool {
     let size = rect.size();
     let id = ui.scope_id().with(("import card", title));
@@ -180,7 +183,10 @@ pub(super) fn card_in(
     let words = ui.painter().layout(line.to_owned(), egui::FontId::proportional(12.0), body, size.x - 28.0);
     ui.painter().with_clip_rect(rect.shrink(1.0)).galley(rect.min + vec2(14.0, 35.0), words, body);
     if usable {
-        response.clicked()
+        match hint {
+            Some(hint) => response.hint(hint).clicked(),
+            None => response.clicked(),
+        }
     } else {
         response.greyed(line);
         false
@@ -347,5 +353,7 @@ pub fn slides_sheet(ui: &mut egui::Ui, state: &mut HomeState) {
     if chosen.is_some() || cancelled {
         state.slides_sheet = false;
         state.slides_choice = chosen;
+        // An import, not the New window's: named after its files, into the library only.
+        state.new_files = None;
     }
 }

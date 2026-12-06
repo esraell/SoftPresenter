@@ -125,7 +125,7 @@ pub fn describe(
 }
 
 /// What an action does, in words, in the window's language, given the names of what it names.
-/// Something it names that is gone is said plainly ("a song no longer in the library"), so the
+/// Something it names that is gone is said plainly ("a presentation no longer in the library"), so the
 /// step can be seen to need changing.
 #[allow(clippy::too_many_arguments)]
 pub fn said(
@@ -140,7 +140,7 @@ pub fn said(
 ) -> String {
     let gone = |what: &'static str| move || what.to_owned();
     let (song_gone, media_gone) = (
-        gone(t("tools.step.gone.song", "(a song no longer in the library)")),
+        gone(t("tools.step.gone.song", "(a presentation no longer in the library)")),
         gone(t("tools.step.gone.media", "(a picture or video no longer in the media bin)")),
     );
     let named = |template: &str, name: &str| crate::i18n::fill(template, &[("name", name)]);
@@ -176,7 +176,7 @@ pub fn said(
         ShowAction::Audience { on: true } => t("tools.step.audience_on", "Audience Screens On").to_owned(),
         ShowAction::Audience { on: false } => t("tools.step.audience_off", "Audience Screens Off").to_owned(),
         ShowAction::Song { key } => {
-            named(t("tools.step.song", "Go to Song: {name}"), &song_name(key).unwrap_or_else(song_gone))
+            named(t("tools.step.song", "Go to Presentation: {name}"), &song_name(key).unwrap_or_else(song_gone))
         }
         ShowAction::Media { id } => {
             named(t("tools.step.media", "Show Media: {name}"), &media_name(*id).unwrap_or_else(media_gone))
@@ -231,7 +231,7 @@ pub fn announced_song(state: &crate::home::HomeState, key: &str) -> Option<usize
 }
 
 /// The song a step names, by its place among the open songs, found as running the step finds
-/// it: an Announcements step's by `announced_song`, a Go to Song step's as a playlist finds its
+/// it: an Announcements step's by `announced_song`, a Go to Presentation step's as a playlist finds its
 /// songs (by key, id or their one title). `None` when the step names no song, or it can't be
 /// found, so a step reads as gone exactly when running it would find nothing.
 pub fn step_song(show: &sp_engine::Show, state: &crate::home::HomeState, step: &ShowAction) -> Option<usize> {
@@ -436,7 +436,7 @@ mod tests {
         let song = ShowAction::Announce { what: Announced::Song { key: "41".to_owned() } };
         assert_eq!(
             describe(&song, |_| None, |_| None, |_| None, |_| None, |_| None, |_| None, |_| None),
-            "Play on the Announcements Layer: (a song no longer in the library)"
+            "Play on the Announcements Layer: (a presentation no longer in the library)"
         );
         assert_eq!(
             describe(&start.actions[1], |_| None, |_| None, |_| None, |_| None, |_| None, |_| None, |_| None),

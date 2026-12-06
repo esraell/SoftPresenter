@@ -7,7 +7,7 @@
   "dock.advanced": "Más",
   "dock.advanced.hint": "Todas las demás transiciones, y lo que tardan",
   "dock.continuous": "Continuo",
-  "dock.continuous.hint": "Al final de una canción, Siguiente pasa a la siguiente canción",
+  "dock.continuous.hint": "Al final de una presentación, Siguiente pasa a la siguiente",
   "dock.undo.hint": "Deshacer",
   "dock.redo.hint": "Rehacer",
   "dock.nothing_to_undo": "Nada que deshacer",

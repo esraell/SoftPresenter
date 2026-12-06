@@ -573,7 +573,7 @@ fn foot_keys(ui: &mut egui::Ui, foot: Rect, setup: &Setup, state: &HomeState, sh
                 Flat::Plain,
                 can,
             )
-            .hint(t("quickhelp.setup.test_slide", "Put the first slide of the song open on the screens."))
+            .hint(t("quickhelp.setup.test_slide", "Put the first slide of the presentation open on the screens."))
             .clicked()
             {
                 pressed = Some(Pressed::TestSlide);

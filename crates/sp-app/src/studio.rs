@@ -1596,7 +1596,7 @@ fn open_edit_kind(show: &Show, state: &mut HomeState) {
 fn no_song_to_edit() -> String {
     tf(
         "edit.no_song",
-        "There is no song to edit yet. Make one with New Song ({key}), or import some.",
+        "There is nothing to edit yet. Make a presentation with New Presentation ({key}), or import songs or slides.",
         &[("key", &crate::keys::hint_key("N"))],
     )
 }
@@ -1618,7 +1618,7 @@ pub fn edit_kinds(ui: &mut egui::Ui, show: &Show, state: &mut HomeState) {
     let no_song = open != Some(0) && song_to_edit(show, state).is_none();
     let why = no_song_to_edit();
     let hints: [&str; 4] = [
-        if no_song { why.as_str() } else { t("edit.kind.slides.hint", "Edit a song's slides") },
+        if no_song { why.as_str() } else { t("edit.kind.slides.hint", "Edit a presentation's slides") },
         t("edit.kind.themes.hint", "Edit the themes and their templates"),
         t("edit.kind.props.hint", "Make and edit the props"),
         t("edit.kind.stage.hint", "Edit the stage screens' layouts"),
@@ -3252,7 +3252,7 @@ fn left_foot(ui: &mut egui::Ui, show: &Show, state: &mut HomeState, commands: &m
             let hints = [
                 t("left.order.listed.hint", "As the library has them"),
                 t("left.order.az.hint", "By title"),
-                t("left.order.longest.hint", "The songs with the most slides first"),
+                t("left.order.longest.hint", "Those with the most slides first"),
             ];
             let font = FontId::proportional(11.0);
             let usual = [
@@ -3299,7 +3299,7 @@ fn left_foot(ui: &mut egui::Ui, show: &Show, state: &mut HomeState, commands: &m
             );
             let button = button.hint(t(
                 "quickhelp.left.add_to_playlist",
-                "Add a song, a Bible passage, a header, a placeholder or media to this playlist.",
+                "Add a presentation, a Bible passage, a header, a placeholder or media to this playlist.",
             ));
             egui::Popup::menu(&button).show(|ui| add_to_playlist_menu(ui, show, state, commands));
         }
@@ -3334,7 +3334,7 @@ fn left_foot(ui: &mut egui::Ui, show: &Show, state: &mut HomeState, commands: &m
 fn add_to_playlist_menu(ui: &mut egui::Ui, show: &Show, state: &mut HomeState, commands: &mut Vec<Command>) {
     use crate::service::Item;
     let mut made: Option<(Item, bool)> = None;
-    ui.menu_button(t("left.add.song", "A Song"), |ui| {
+    ui.menu_button(t("left.add.song", "A Presentation"), |ui| {
         if let Some(song) = song_picker(ui, show, state)
             && let (Some(key), Some(found)) = (state.song_keys.get(song), show.presentations().get(song))
         {
@@ -3608,7 +3608,7 @@ fn chooser(ui: &mut egui::Ui, show: &Show, state: &mut HomeState) {
     if let Some(index) = delete {
         state.delete_playlist(index);
     }
-    if chooser_head(ui, t("left.libraries", "Song libraries"), t("left.libraries.new", "New library"), true) {
+    if chooser_head(ui, t("left.libraries", "Libraries"), t("left.libraries.new", "New library"), true) {
         let made = crate::libraries::Library::new(crate::libraries::new_name(&state.libraries));
         state.renaming_library = Some((made.id, made.name.clone()));
         state.rename_started = true;
@@ -3624,7 +3624,7 @@ fn chooser(ui: &mut egui::Ui, show: &Show, state: &mut HomeState) {
     let everything = crate::file_drop::DropTarget::Library(None);
     let (all, ..) = ui
         .push_id("all songs", |ui| {
-            let songs_in = |n| tn("left.songs", n, "{n} song", "{n} songs", &[]);
+            let songs_in = |n| tn("left.songs", n, "{n} presentation", "{n} presentations", &[]);
             chooser_row(
                 ui,
                 Icon::Library,
@@ -3661,7 +3661,7 @@ fn chooser(ui: &mut egui::Ui, show: &Show, state: &mut HomeState) {
         let target = crate::file_drop::DropTarget::Library(Some(id));
         let (response, more, start, right) = ui
             .push_id(("library", id), |ui| {
-                let songs_in = |n| tn("left.songs", n, "{n} song", "{n} songs", &[]);
+                let songs_in = |n| tn("left.songs", n, "{n} presentation", "{n} presentations", &[]);
                 chooser_row(ui, Icon::Library, LIBRARY_TINT, shown, count, &songs_in, on, true, &target)
             })
             .inner;
@@ -3722,7 +3722,7 @@ fn chooser(ui: &mut egui::Ui, show: &Show, state: &mut HomeState) {
             ui.separator();
             if ui
                 .button(t("left.library.delete", "Delete Library"))
-                .hint(t("left.library.delete.hint", "The songs stay in All Songs"))
+                .hint(t("left.library.delete.hint", "They stay in All Presentations"))
                 .clicked()
             {
                 delete = Some(id);
@@ -3897,8 +3897,8 @@ pub fn add_items(state: &mut HomeState, playlist: usize, items: Vec<crate::servi
         many if songs => Some(tn(
             "left.added_songs",
             many.len() as u64,
-            "Added {n} song to {list}.",
-            "Added {n} songs to {list}.",
+            "Added {n} presentation to {list}.",
+            "Added {n} presentations to {list}.",
             &[("list", &name)],
         )),
         many => Some(tn(
@@ -3972,7 +3972,7 @@ fn unreadable_song_rows(ui: &mut egui::Ui, state: &mut HomeState) -> usize {
             faint: true,
             hint: t(
                 "quickhelp.left.unreadable",
-                "This song's file can't be read. It stays listed so it isn't lost, and its file is never written over.",
+                "This presentation's file can't be read. It stays listed so it isn't lost, and its file is never written over.",
             ),
             ..ListRow::default()
         };
@@ -4090,7 +4090,7 @@ fn library_songs(ui: &mut egui::Ui, show: &Show, state: &mut HomeState, commands
                 count: Some(song.slide_count()),
                 hint: t(
                     "quickhelp.left.song",
-                    "Open this song. Its slides show in the middle; nothing changes on screen.",
+                    "Open this presentation. Its slides show in the middle; nothing changes on screen.",
                 ),
                 ..ListRow::default()
             };
@@ -4148,16 +4148,16 @@ fn library_songs(ui: &mut egui::Ui, show: &Show, state: &mut HomeState, commands
             let empty = if in_library {
                 t(
                     "left.empty.library",
-                    "No songs here yet. Make one, import some, or drag songs onto this library\u{2019}s name.",
+                    "Nothing here yet. Make a presentation, import some, or drag them onto this library\u{2019}s name.",
                 )
             } else {
-                t("left.empty.all", "No songs yet. Make one, or import some.")
+                t("left.empty.all", "Nothing here yet. Make a presentation, or import songs or slides.")
             };
             ui.add_space(12.0);
             ui.label(egui::RichText::new(empty).size(12.5).color(TEXT_FAINT));
         } else if shown.is_empty() && unreadable_listed == 0 {
             ui.add_space(12.0);
-            ui.label(egui::RichText::new(t("left.empty.filter", "No songs match.")).size(12.5).color(TEXT_FAINT));
+            ui.label(egui::RichText::new(t("left.empty.filter", "Nothing matches.")).size(12.5).color(TEXT_FAINT));
         }
     });
     heights.tops = tops;
@@ -4205,7 +4205,7 @@ fn library_songs(ui: &mut egui::Ui, show: &Show, state: &mut HomeState, commands
         let words = match songs.as_slice() {
             [] => String::new(),
             [one] => show.presentations().get(*one).map_or_else(String::new, |song| song.title.clone()),
-            many => tn("left.songs", many.len() as u64, "{n} song", "{n} songs", &[]),
+            many => tn("left.songs", many.len() as u64, "{n} presentation", "{n} presentations", &[]),
         };
         paint_carried(ui.ctx(), &words);
     }
@@ -4554,7 +4554,7 @@ fn songs_menu_adds(show: &Show, state: &HomeState, index: usize, item: Option<us
 
 /// A song's right-click menu, in the library or for an item of the playlist in front (`item`,
 /// its place there), which then isn't offered as a playlist to add it to, and acts on this song
-/// alone but for Add to Playlist. From a playlist its Delete is "Delete Song from Library…", at
+/// alone but for Add to Playlist. From a playlist its Delete is "Delete from Library…", at
 /// the foot of the item's menu (see [`delete_song_from_library`]), so it is never taken for
 /// Remove from Playlist.
 pub fn song_menu(
@@ -4579,7 +4579,7 @@ pub fn song_menu(
     if others.is_empty() {
         if ui
             .button(t("left.song.add_to_new", "Add to New Playlist\u{2026}"))
-            .hint(t("left.song.add_to_new.hint", "A new playlist with this song in it"))
+            .hint(t("left.song.add_to_new.hint", "A new playlist with this in it"))
             .clicked()
         {
             asks.add_to = Some((adds, None));
@@ -4698,7 +4698,8 @@ pub fn song_menu(
         let before = look;
         transition_picker(ui, &mut look, "song");
         if look != before
-            || (own_transition.is_none() && ui.button(t("left.song.transition.use", "Use This for the Song")).clicked())
+            || (own_transition.is_none()
+                && ui.button(t("left.song.transition.use", "Use This for the Presentation")).clicked())
         {
             state.song_transition_request = Some((index, Some(look)));
         }
@@ -4708,7 +4709,7 @@ pub fn song_menu(
     ui.menu_button(t("left.song.theme", "Theme"), |ui| {
         if ui
             .add(egui::Button::selectable(own.is_none(), t("left.song.theme.main", "Main Theme")))
-            .hint(t("left.song.theme.main.hint", "The theme songs use unless they set their own"))
+            .hint(t("left.song.theme.main.hint", "The theme presentations use unless they set their own"))
             .clicked()
         {
             state.song_theme_request = Some((index, None));
@@ -4743,8 +4744,9 @@ pub fn song_menu(
 /// (from the library, every playlist and every library), after asking. After Remove from
 /// Playlist, which only takes the item out.
 fn delete_song_from_library(ui: &mut egui::Ui, state: &mut HomeState, song: usize) {
-    let hint = t("left.song.delete_from_library.hint", "Deletes the song itself, not just this item, after asking");
-    if ui.button(t("left.song.delete_from_library", "Delete Song from Library\u{2026}")).hint(hint).clicked() {
+    let hint =
+        t("left.song.delete_from_library.hint", "Deletes the presentation itself, not just this item, after asking");
+    if ui.button(t("left.song.delete_from_library", "Delete from Library\u{2026}")).hint(hint).clicked() {
         state.confirm_delete_songs = songs_menu_acts_on(state, song, true);
         ui.close();
     }
@@ -4781,7 +4783,7 @@ pub fn song_picker(ui: &mut egui::Ui, show: &Show, state: &HomeState) -> Option<
     let mut typed = ui.data_mut(|data| data.get_temp::<String>(id)).unwrap_or_default();
     let field = ui.add(
         egui::TextEdit::singleline(&mut typed)
-            .hint_text(t("left.song_picker.search", "Search songs"))
+            .hint_text(t("left.song_picker.search", "Search the library"))
             .desired_width(220.0),
     );
     if typed.is_empty() && !field.has_focus() {
@@ -4816,7 +4818,7 @@ pub fn song_picker(ui: &mut egui::Ui, show: &Show, state: &HomeState) -> Option<
             }
         }
         if shown == 0 {
-            ui.label(egui::RichText::new(t("left.song_picker.none", "No song has that in its title.")).color(TEXT_DIM));
+            ui.label(egui::RichText::new(t("left.song_picker.none", "Nothing has that in its title.")).color(TEXT_DIM));
         }
     });
     if picked.is_some() {
@@ -4846,7 +4848,7 @@ pub enum ItemAsk {
 /// (a header's too), and the ⋯ or a right-click on its title bar over the slides. For a song,
 /// Add Slide and the song's own menu under Song; Play on Announcements Layer for a picture, a
 /// video or a media playlist; the Version section; then what [`item_moves`] offers (filling a
-/// placeholder, renaming, the moves, Remove); for a song, Delete Song from Library… last.
+/// placeholder, renaming, the moves, Remove); for a song, Delete from Library… last.
 #[allow(clippy::too_many_arguments)]
 pub fn item_menu(
     ui: &mut egui::Ui,
@@ -4871,7 +4873,9 @@ pub fn item_menu(
             state.add_slide = Some(song);
             ui.close();
         }
-        ui.menu_button(t("left.item.song", "Song"), |ui| song_menu(ui, show, state, commands, song, asks, Some(index)));
+        ui.menu_button(t("left.item.song", "Presentation"), |ui| {
+            song_menu(ui, show, state, commands, song, asks, Some(index))
+        });
         ui.separator();
     }
     let announced = match state.services.front().items.get(index) {
@@ -4955,7 +4959,7 @@ pub fn show_with_menu(ui: &mut egui::Ui, state: &mut HomeState, index: usize, he
             false,
             egui::Button::new(t(
                 "left.item.version.only_here",
-                "It applies in this playlist only; the song itself doesn\u{2019}t change",
+                "It applies in this playlist only; the presentation itself doesn\u{2019}t change",
             )),
         );
     }
@@ -5002,7 +5006,7 @@ pub fn nothing_to_play() -> &'static str {
 
 /// Why a song's Play on Announcements Layer is greyed, in the words the app refuses with.
 fn no_slide_on() -> &'static str {
-    t("left.song.no_slide_on", "That song has no slide that is on")
+    t("left.song.no_slide_on", "That presentation has no slide that is on")
 }
 
 /// The part of a playlist item's menu that is about its place in the playlist: filling a
@@ -5012,7 +5016,7 @@ fn item_moves(ui: &mut egui::Ui, show: &Show, state: &HomeState, index: usize, a
     let items = &state.services.front().items;
     let item = items.get(index);
     if matches!(item, Some(Item::Placeholder { .. })) {
-        ui.menu_button(t("left.item.fill", "Fill with Song"), |ui| {
+        ui.menu_button(t("left.item.fill", "Fill from the Library"), |ui| {
             if let Some(song) = song_picker(ui, show, state) {
                 *ask = Some(ItemAsk::Fill(index, song));
                 ui.close();
@@ -5371,7 +5375,7 @@ fn playlist_items(ui: &mut egui::Ui, show: &Show, state: &mut HomeState, command
             ui.label(
                 egui::RichText::new(t(
                     "left.empty.playlist",
-                    "Nothing yet. Use Add to playlist below, drag songs here from a library, or drag a \
+                    "Nothing yet. Use Add to playlist below, drag presentations here from a library, or drag a \
                          picture or video here from the media strip.",
                 ))
                 .size(12.5)
@@ -5443,7 +5447,12 @@ fn playlist_items(ui: &mut egui::Ui, show: &Show, state: &mut HomeState, command
             let (icon, missing, live, gone) = match item {
                 Item::Song { .. } => {
                     let live = song.is_some() && song == live_in;
-                    (None, song.is_none(), live, t("left.item.gone.song", "This song is not open in the library"))
+                    (
+                        None,
+                        song.is_none(),
+                        live,
+                        t("left.item.gone.song", "This presentation is not open in the library"),
+                    )
                 }
                 Item::Passage(saved) => {
                     let live = shows_passage(&saved.lookup);
@@ -5554,7 +5563,7 @@ fn playlist_items(ui: &mut egui::Ui, show: &Show, state: &mut HomeState, command
             if matches!(item, Item::Placeholder { .. }) {
                 response = response.hint(t(
                     "left.item.placeholder.hint",
-                    "A place kept for something to come: fill it with a song from its menu, or drag a \
+                    "A place kept for something to come: fill it with a presentation from its menu, or drag a \
                      picture or video onto it",
                 ));
             }
@@ -6628,7 +6637,10 @@ pub fn dock_bar(ui: &mut egui::Ui, state: &mut HomeState) {
                 None,
                 state.continuous,
             );
-            if button.hint(t("dock.continuous.hint", "Next at the end of a song goes on to the next song")).clicked() {
+            if button
+                .hint(t("dock.continuous.hint", "Next at the end of a presentation goes on to the next one"))
+                .clicked()
+            {
                 state.continuous = !state.continuous;
             }
             x += continuous_button;
@@ -8128,10 +8140,10 @@ fn media_item_menu(ui: &mut egui::Ui, show: &Show, state: &mut HomeState, index:
         ui.close();
     }
     if ui
-        .button(t("media.add_as_slide", "Add to Song as Slide"))
+        .button(t("media.add_as_slide", "Add to Presentation as Slide"))
         .hint(t(
             "media.add_as_slide.hint",
-            "A slide that shows this when it goes on screen, after the song's chosen slide",
+            "A slide that shows this when it goes on screen, after the presentation's chosen slide",
         ))
         .clicked()
     {
@@ -8683,7 +8695,8 @@ pub mod tests {
 
     #[test]
     fn a_library_lists_every_presentation_its_songs_or_what_is_not_a_song() {
-        // A song, a song just made (one empty box for words), and slides made from pictures.
+        // A song, a presentation just made (one empty box for words) and slides made from
+        // pictures: only the first is a song.
         let pictures = {
             let mut deck = sp_model::parse_song_text("Welcome slides", "");
             let picture = sp_model::Object::image("one.png".to_owned(), "one".to_owned(), 16, 9);
@@ -8708,17 +8721,17 @@ pub mod tests {
             song.arrangements.clear();
             song
         };
-        assert!(!crate::kept::is_song(&pictures) && crate::kept::is_song(&empty_song));
+        assert!(!crate::kept::is_song(&pictures) && !crate::kept::is_song(&empty_song));
         let hymn = sp_model::parse_song_text("Hymn", "[Verse 1]\nLines\n");
         let show = Show::new(vec![Arc::new(hymn), Arc::new(pictures.clone()), Arc::new(empty_song)]);
         let mut state = HomeState::default();
         let all = song_list(&show, &state, None);
-        assert_eq!((all.total, all.songs, all.shown.as_slice()), (3, 2, [0, 1, 2].as_slice()));
+        assert_eq!((all.total, all.songs, all.shown.as_slice()), (3, 1, [0, 1, 2].as_slice()));
         state.list_kind = crate::kept::ListKind::Songs;
         let songs = song_list(&show, &state, None);
-        assert_eq!((songs.total, songs.songs, songs.shown.as_slice()), (3, 2, [0, 2].as_slice()));
+        assert_eq!((songs.total, songs.songs, songs.shown.as_slice()), (3, 1, [0].as_slice()));
         state.list_kind = crate::kept::ListKind::Other;
-        assert_eq!(song_list(&show, &state, None).shown, [1]);
+        assert_eq!(song_list(&show, &state, None).shown, [1, 2]);
         // The filter still applies within the kind.
         state.filter = "wel".to_owned();
         assert_eq!(song_list(&show, &state, None).shown, [1]);
@@ -9067,7 +9080,7 @@ pub mod tests {
         assert!(carried, "the song is carried once it leaves the list");
         let chips = words.iter().filter(|text| text.as_str() == "Morning Song").count();
         assert_eq!(chips, 2, "the row and the chip beside the pointer: {words:?}");
-        assert!(words.iter().any(|text| text == "SONG LIBRARIES"), "the chooser is up: {words:?}");
+        assert!(words.iter().any(|text| text == "LIBRARIES"), "the chooser is up: {words:?}");
     }
 
     #[test]
@@ -9076,7 +9089,7 @@ pub mod tests {
         assert!(carried, "the song is carried once it leaves the list");
         let chips = words.iter().filter(|text| text.as_str() == "Morning Song").count();
         assert_eq!(chips, 2, "the row and the chip beside the pointer: {words:?}");
-        assert!(words.iter().any(|text| text == "SONG LIBRARIES"), "the chooser is up: {words:?}");
+        assert!(words.iter().any(|text| text == "LIBRARIES"), "the chooser is up: {words:?}");
     }
 
     #[test]
@@ -9174,7 +9187,7 @@ pub mod tests {
         output.shapes.iter().for_each(|clipped| words(&clipped.shape, &mut drawn_words));
         output.drop_without_applying_deltas();
         let last: Vec<&str> = drawn_words.iter().rev().take(2).rev().map(String::as_str).collect();
-        assert_eq!(last, ["Remove from Playlist", "Delete Song from Library\u{2026}"]);
+        assert_eq!(last, ["Remove from Playlist", "Delete from Library\u{2026}"]);
         // The song's own part, from a playlist, has no Delete of its own.
         let mut drawn_words = Vec::new();
         let output = drawn(&ctx, vec![], |ui| {
@@ -9243,10 +9256,10 @@ pub mod tests {
             Item::Header { name: "Worship".to_owned() },
         ];
         let song = drawn_words(&mut state, &show, 0);
-        assert_eq!(song[..2], ["Add Slide", "Song"], "a song: Add Slide, then Song ▸");
+        assert_eq!(song[..2], ["Add Slide", "Presentation"], "a song: Add Slide, then Presentation ▸");
         let media = drawn_words(&mut state, &show, 1);
         assert_eq!(media[0], "Play on Announcements Layer");
-        assert!(!media.iter().any(|words| words == "Add Slide" || words == "Song"));
+        assert!(!media.iter().any(|words| words == "Add Slide" || words == "Presentation"));
         let header = drawn_words(&mut state, &show, 2);
         assert_eq!(header, ["Rename", "Move Up", "Move Down", "Remove from Playlist"]);
         // With several picked, the clicked one among them, the menu acts on them all.
@@ -9291,7 +9304,7 @@ pub mod tests {
             ..HomeState::default()
         };
         state.services.list[0].items = vec![Item::song("two", "Two"), Item::Placeholder { name: "Sermon".to_owned() }];
-        // The picker (A Song, Fill with Song) marks Two, which the playlist has.
+        // The picker (A Presentation, Fill from the Library) marks Two, which the playlist has.
         let ctx = styled();
         let output = drawn(&ctx, vec![], |ui| {
             song_picker(ui, &show, &state);
@@ -9309,7 +9322,7 @@ pub mod tests {
         assert_eq!(said.iter().filter(|words| *words == "In this playlist").count(), 1, "{said:?}");
         let two = said.iter().position(|words| words == "Two").expect("Two is offered");
         assert_eq!(said[two + 1], "In this playlist", "beside Two: {said:?}");
-        // Fill with Song: Two isn't moved into the placeholder; it stays, and a refusal's cue says so.
+        // Fill from the Library: Two isn't moved into the placeholder; it stays, and a refusal's cue says so.
         carry_out_item_ask(&show, &mut state, &mut Vec::new(), ItemAsk::Fill(1, 1));
         assert_eq!(state.services.front().items[0], Item::song("two", "Two"));
         assert!(matches!(state.services.front().items[1], Item::Placeholder { .. }));
@@ -9404,7 +9417,7 @@ pub mod tests {
         SongAsks { add_to: Some((vec![1, 3], Some(1))), ..SongAsks::default() }.carry_out(&show, &mut state);
         assert_eq!(names(&state, 1), ["Two", "Four"]);
         let said = state.notices.take_newest();
-        assert_eq!(said.as_deref(), Some("Added 2 songs to Evening."), "out of sight, so it says where");
+        assert_eq!(said.as_deref(), Some("Added 2 presentations to Evening."), "out of sight, so it says where");
         // In a library: the songs picked with the one clicked; Add to the playlist in front puts
         // them after the open item, the last of them opened, and says nothing while it is listed.
         state.picked_songs = vec![2, 0];

@@ -39,14 +39,20 @@ impl NewStart {
         }
     }
 
-    /// Whether what it makes is a song as the library's Songs lists them (`kept::is_song`).
-    fn makes_a_song(self, template_has_words: bool) -> bool {
-        match self {
-            NewStart::Words => true,
-            NewStart::Blank => template_has_words,
-            NewStart::Files => false,
-        }
+    /// Whether what it makes is a song as the library's Songs lists them (`kept::is_song`):
+    /// only words make one.
+    fn makes_a_song(self, has_words: bool) -> bool {
+        self == NewStart::Words && has_words
     }
+}
+
+/// What the Files start asks of the slides made from the files chosen: the name typed, if one
+/// was (used when one presentation is made; several are each named after their file), and the
+/// playlist listed, which they go into after its open item, as a new presentation of words does.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct NewFiles {
+    pub name: Option<String>,
+    pub playlist: Option<crate::PlaylistSpot>,
 }
 
 /// The sheet's width inside its frame, the room between two cards, and the height of what is
@@ -97,14 +103,14 @@ pub fn new_sheet(ui: &mut egui::Ui, state: &mut HomeState) {
                 |ui| {
                     ui.label(egui::RichText::new(t("dialogs.new.name", "Name")).color(TEXT_DIM));
                     if from_files {
-                        // Slides made from files are named after the file, as an import's are.
-                        let mut none = String::new();
-                        let named = t("dialogs.new.files.name", "Takes the file\u{2019}s name");
-                        ui.add_enabled(
-                            false,
-                            egui::TextEdit::singleline(&mut none).hint_text(named).desired_width(FIELD),
-                        )
-                        .reason(named);
+                        // Slides made from files are named after the file, as an import's are,
+                        // unless a name is typed (and one presentation is made).
+                        let named = t("dialogs.new.files.name", "The file\u{2019}s name, unless you type one here");
+                        ui.add(egui::TextEdit::singleline(&mut sheet.file_name).hint_text(named).desired_width(FIELD))
+                            .hint(t(
+                                "quickhelp.new.file_name",
+                                "A name for the presentation made from the files; without one it takes the file\u{2019}s name.",
+                            ));
                     } else {
                         let name = ui
                             .add(egui::TextEdit::singleline(&mut sheet.title).desired_width(FIELD))
@@ -130,20 +136,23 @@ pub fn new_sheet(ui: &mut egui::Ui, state: &mut HomeState) {
                         "dialogs.new.words.line",
                         "Type or paste them. They are split into slides and parts, as a song\u{2019}s are",
                     ),
+                    t("quickhelp.new.start.words", "Start from words you type or paste."),
                 ),
                 (
                     t("dialogs.new.blank", "Blank slides"),
                     t("dialogs.new.blank.line", "An empty slide to lay out yourself, drawn with a template you pick"),
+                    t("quickhelp.new.start.blank", "Start with one empty slide."),
                 ),
                 (
                     t("dialogs.new.files", "Files"),
                     t("dialogs.new.files.line", "Pictures, a PDF or a presentation file: each one becomes a slide"),
+                    t("quickhelp.new.start.files", "Start from pictures, a PDF or a presentation file."),
                 ),
             ];
-            for (place, (which, (title, line))) in NewStart::ALL.into_iter().zip(cards).enumerate() {
+            for (place, (which, (title, line, hint))) in NewStart::ALL.into_iter().zip(cards).enumerate() {
                 let at = row.min + vec2(place as f32 * (wide + BETWEEN), 0.0);
                 let card = Rect::from_min_size(at, vec2(wide, row.height()));
-                if import_sheet::card_in(ui, card, title, line, sheet.start == which, false, true) {
+                if import_sheet::card_in(ui, card, title, line, sheet.start == which, false, true, Some(hint)) {
                     sheet.start = which;
                 }
             }
@@ -163,13 +172,15 @@ pub fn new_sheet(ui: &mut egui::Ui, state: &mut HomeState) {
                         let ready = !sheet.title.trim().is_empty();
                         let emphasis = if ready { Emphasis::Plain } else { Emphasis::Idle };
                         let create = t("dialogs.new_song.create", "Create");
-                        if crate::studio::block_button(ui, size, create, "", emphasis).clicked() {
+                        let made = t("quickhelp.new.create", "Make the presentation and open its slides.");
+                        if crate::studio::block_button(ui, size, create, "", emphasis).hint(made).clicked() {
                             decided = Some(true);
                         }
                         ui.add_space(4.0);
                     }
                     let cancel = t("dialogs.new_song.cancel", "Cancel");
-                    if crate::studio::block_button(ui, size, cancel, "", Emphasis::Plain).clicked() {
+                    let closes = t("quickhelp.new.cancel", "Close this window without making anything.");
+                    if crate::studio::block_button(ui, size, cancel, "", Emphasis::Plain).hint(closes).clicked() {
                         decided = Some(false);
                     }
                 });
@@ -178,15 +189,15 @@ pub fn new_sheet(ui: &mut egui::Ui, state: &mut HomeState) {
                 decided = Some(false);
             }
         });
-    // A blank slide drawn with a template that has boxes gets a box for words, as a song has.
-    let blank = sp_model::BUILTIN_TEMPLATES[3].0;
-    let template_has_words =
-        sheet.template.or_else(|| templates.first().map(|(id, _)| *id)).is_some_and(|id| id != blank);
+    let has_words = !sheet.words.trim().is_empty();
     let start = sheet.start;
     let made = match (files, decided) {
         (Some(choice), _) => {
-            // The file window opens as Import › Slides… opens it.
-            state.new_song_sheet = None;
+            // The file window opens as Import › Slides… opens it; what is made from the files
+            // takes the name typed, and goes into the playlist listed, as words do.
+            let asked = state.new_song_sheet.take().unwrap_or_default();
+            let name = Some(asked.file_name.trim().to_owned()).filter(|name| !name.is_empty());
+            state.new_files = Some(NewFiles { name, playlist: playlist_listed(state) });
             state.slides_choice = Some(choice);
             true
         }
@@ -195,11 +206,7 @@ pub fn new_sheet(ui: &mut egui::Ui, state: &mut HomeState) {
             made.title = made.title.trim().to_owned();
             // Made with a playlist listed, it goes into it too, right after its open item (or
             // at its end, with none open), as a file dropped below that item's row does.
-            made.playlist = state.playlist_open.then(|| {
-                let services = &state.services;
-                let (index, name) = (services.front_at(), services.front().name.clone());
-                crate::PlaylistSpot { index, name, after: services.chosen, drop: None }
-            });
+            made.playlist = playlist_listed(state);
             state.new_song_request = Some(made);
             true
         }
@@ -211,9 +218,19 @@ pub fn new_sheet(ui: &mut egui::Ui, state: &mut HomeState) {
     };
     // A library listing one kind lists them all again when what was made isn't of that kind,
     // so the new presentation is never made out of sight.
-    if made && !state.list_kind.lists(start.makes_a_song(template_has_words)) {
+    if made && !state.list_kind.lists(start.makes_a_song(has_words)) {
         state.list_kind = ListKind::All;
     }
+}
+
+/// The playlist the left column lists, and the place in it a new presentation goes: after its
+/// open item (at its end, with none open). `None` while a library is listed.
+fn playlist_listed(state: &HomeState) -> Option<crate::PlaylistSpot> {
+    state.playlist_open.then(|| {
+        let services = &state.services;
+        let (index, name) = (services.front_at(), services.front().name.clone());
+        crate::PlaylistSpot { index, name, after: services.chosen, drop: None }
+    })
 }
 
 /// A row's name, in the grid under the cards.
@@ -351,6 +368,7 @@ fn files_start(ui: &mut egui::Ui) -> Option<SlidesChoice> {
                 "import.pictures_as_slides.line",
                 "Pictures chosen together become one presentation, a slide each, in the order their names number them",
             ),
+            t("quickhelp.new.pictures", "Choose pictures: together they become one presentation."),
         ),
         (
             SlidesChoice::Presentation,
@@ -359,19 +377,23 @@ fn files_start(ui: &mut egui::Ui) -> Option<SlidesChoice> {
                 "import.presentation.line",
                 "A .pptx, .ppsx, .key, .odp, .ppt or .pps file, or a PDF. You choose how it comes in",
             ),
+            t("quickhelp.new.presentation", "Choose a presentation file or a PDF to make slides from."),
         ),
     ];
-    for (place, (which, title, line)) in cards.into_iter().enumerate() {
+    for (place, (which, title, line, hint)) in cards.into_iter().enumerate() {
         let at = row.min + vec2(place as f32 * (wide + BETWEEN), 0.0);
-        if import_sheet::card_in(ui, Rect::from_min_size(at, vec2(wide, row.height())), title, line, false, false, true)
-        {
+        let card = Rect::from_min_size(at, vec2(wide, row.height()));
+        if import_sheet::card_in(ui, card, title, line, false, false, true, Some(hint)) {
             chosen = Some(which);
         }
     }
     ui.label(
-        egui::RichText::new(t("dialogs.new.files.more", "Either opens a window to choose the files in."))
-            .size(11.0)
-            .color(TEXT_DIM),
+        egui::RichText::new(t(
+            "dialogs.new.files.more",
+            "Either opens a window to choose the files in. A name typed above is used when one presentation is made.",
+        ))
+        .size(11.0)
+        .color(TEXT_DIM),
     );
     chosen
 }

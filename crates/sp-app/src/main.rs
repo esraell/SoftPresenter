@@ -285,7 +285,7 @@ impl Reloaded {
         }
         parts.extend(self.problems.iter().cloned());
         if parts.is_empty() {
-            crate::i18n::t("notices.reload.nothing", "Every song is as its file has it.").to_owned()
+            crate::i18n::t("notices.reload.nothing", "Every presentation is as its file has it.").to_owned()
         } else {
             parts.join(" ")
         }
@@ -584,12 +584,12 @@ fn describe_opening(show: &Show, state: &home::HomeState, step: &sp_model::ShowA
             match title {
                 Some(title) => crate::i18n::tf(
                     "notices.opening.song",
-                    "the song {title}",
+                    "the presentation {title}",
                     &[("title", &crate::i18n::quoted(&title))],
                 ),
                 None => crate::i18n::t(
                     "notices.opening.song_gone",
-                    "a song that is no longer in the library, so nothing plays until you choose what it plays",
+                    "a presentation that is no longer in the library, so nothing plays until you choose what it plays",
                 )
                 .to_owned(),
             }
@@ -713,7 +713,7 @@ fn do_state_action(state: &mut home::HomeState, action: &sp_model::ShowAction, n
                         .unwrap_or_default();
                     state.notices.trouble(crate::i18n::tf(
                         "notices.macro.song_gone",
-                        "Nothing plays on the Announcements layer: the song a step{holder} plays is no longer in the library. Open the macro in the Macros tab and choose what it plays.",
+                        "Nothing plays on the Announcements layer: the presentation a step{holder} plays is no longer in the library. Open the macro in the Macros tab and choose what it plays.",
                         &[("holder", &holder)],
                     ));
                 }
@@ -3260,6 +3260,12 @@ struct App {
     decks_resumed: bool,
     /// The playlist each deck being made goes into too (it was dropped on it), by its file.
     decks_to: HashMap<PathBuf, PlaylistSpot>,
+    /// The name typed in the New window for the slides made from one file chosen there, by the
+    /// file: the presentation takes it in place of the file's name.
+    decks_named: HashMap<PathBuf, String>,
+    /// What the New window's Files start asked of the files being chosen (`None` for Import ›
+    /// Slides…), from when their file window opens until it is answered.
+    new_files: Option<home::NewFiles>,
     /// Active batches of presentations dropped together onto a playlist, so they land in drop order.
     deck_drops: file_drop::DeckDrops,
     /// The media items' pictures, by item: a small copy of each for the window, and the
@@ -8627,10 +8633,10 @@ impl App {
     /// Writes the app's version of a song over its file, which changed outside the app.
     fn keep_song(&mut self, index: usize) -> Result<String, String> {
         if self.running.as_ref().is_some_and(|r| r.home_state.removed_songs.contains(&index)) {
-            return Err(crate::i18n::t("notices.keep.song_deleted", "That song was deleted.").to_owned());
+            return Err(crate::i18n::t("notices.keep.song_deleted", "That presentation was deleted.").to_owned());
         }
         let (Some(Some(path)), Some(song)) = (self.sources.get(index), self.show.presentations().get(index)) else {
-            return Err(crate::i18n::t("notices.keep.no_file", "That song has no file.").to_owned());
+            return Err(crate::i18n::t("notices.keep.no_file", "That presentation has no file.").to_owned());
         };
         let title = song.title.clone();
         let file = load::song_file_for(path);
@@ -10775,8 +10781,12 @@ impl App {
             let name = path.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
             // The playlist it was dropped on, if it was.
             let spot = self.decks_to.remove(&path);
+            let named = self.decks_named.remove(&path);
             let said = match made {
-                Ok(made) => {
+                Ok(mut made) => {
+                    if let Some(named) = named {
+                        made.presentation.title = named;
+                    }
                     let count = made.presentation.slide_count();
                     if let Some(running) = self.running.as_mut() {
                         running.home_state.pages_waiting.extend(made.waiting.iter().copied());
@@ -10978,6 +10988,10 @@ impl App {
 
     /// Carries out what Import › Slides… was answered with.
     fn handle_slides_choice(&mut self) {
+        let Some(running) = self.running.as_mut() else { return };
+        if running.home_state.slides_choice.is_some() {
+            self.new_files = running.home_state.new_files.take();
+        }
         match self.running.as_mut().and_then(|r| r.home_state.slides_choice.take()) {
             Some(home::SlidesChoice::Pictures) => self.choose_pictures_to_import(),
             Some(home::SlidesChoice::Presentation) => self.choose_presentations_to_import(),
@@ -14032,7 +14046,7 @@ impl App {
                         sweep::to_trash(&path).map_err(|e| {
                             crate::i18n::tf(
                                 "notices.song.not_trashed",
-                                "Could not move the song to the Trash: {error}",
+                                "Could not move the presentation to the Trash: {error}",
                                 &[("error", &e.to_string())],
                             )
                         })
@@ -16809,6 +16823,8 @@ fn main() -> ExitCode {
         decks: deck::Decks::default(),
         decks_resumed: false,
         decks_to: HashMap::new(),
+        decks_named: HashMap::new(),
+        new_files: None,
         deck_drops: file_drop::DeckDrops::default(),
         bin_pictures,
         bin_started: None,
@@ -19039,7 +19055,7 @@ mod tests {
         state.picking = home::Picking::Items;
     }
 
-    const NOTHING_TO_ADD: &str = "Open a song in a library, or a passage in Bible, to add it to the playlist.";
+    const NOTHING_TO_ADD: &str = "Open a presentation in a library, or a passage in Bible, to add it to the playlist.";
     const NOTHING_PICKED: &str = "Pick an item in the playlist to take it out.";
 
     /// Command-D on a slide of the song on screen, pressed as the window gets it (Control-D off a

@@ -4,8 +4,9 @@ A song and a set of slides are the same thing in the program: every song is a
 `sp_model::Presentation` (a title, groups of slides, a theme, a transition). What makes one a song
 is optional: words split into parts, a translation, arrangements, an author and CCLI number, the
 catalog it came from. This page says how the window calls and lists them as one kind, and where it
-still says "song". **Phase 1** (this branch) is the design with a working prototype of the New
-window and the library; the rename across the app is **phase 2**, after the owner has looked.
+still says "song". **Phase 1** was the design with a working prototype of the New window and the
+library. The owner approved it on 6 December 2026 with the answers in §8, and **phase 2** made
+the rename across the app; §8 says what was done and what is left.
 
 Pictures of the prototype are kept with the design requests (`presentations/`, with a README).
 
@@ -38,12 +39,13 @@ matches."), which is also shorter in all four languages.
 One rule, used by the library's filter (`kept::is_song`) and, in phase 2, by the few places that
 still tell the kinds apart (the tag in the find box, an item's kind in a playlist):
 
-> A presentation is a **song** when a slide of it has a box for words to sing (the Main or the
-> Translation box, shown; with words in it or still empty), or when it has something only a song
-> has: an author or CCLI number, an order to sing it in, or the song catalog it came from.
+> A presentation is a **song** when a slide of it has words to sing (in the Main or the
+> Translation box, shown), or when it has something only a song has: an author or CCLI number,
+> an order to sing it in, or the song catalog it came from.
 
-So a song just made with no words yet is a song; pictures, a PDF's pages, a presentation file's
-slides (their text boxes are not Main or Translation boxes) and blank slides are not. Nothing new
+So a presentation whose boxes for words are still empty is not a song yet (the owner's answer;
+the prototype counted an empty box), and neither are pictures, a PDF's pages, a presentation
+file's slides (their text boxes are not Main or Translation boxes) or blank slides. Nothing new
 is saved in the file: the kind is read from what is there, so it follows the presentation as it is
 edited (blank slides given a Main box with words become a song).
 
@@ -64,7 +66,9 @@ One sheet, in the look of the import sheets, the same size whatever is chosen:
     template with boxes gets an empty Main box.
   - **Files**: the two cards Import › Slides… has (Pictures as slides; A presentation: a .pptx,
     .key, .odp… file or a PDF). Either opens its file window, and the files come in as that
-    import does. The Name field is greyed and says "Takes the file's name"; there is no Create.
+    import does. The Name field is empty and says "The file's name, unless you type one here":
+    a name typed is used when one presentation is made (pictures chosen together, or one file);
+    several files each become a presentation named after its file. There is no Create.
 - **Cancel** and **Create**; Escape closes.
 
 The new presentation goes where New Song's went: into the library shown, and, made with a
@@ -72,8 +76,8 @@ playlist listed, into that playlist after its open item (`PlaylistSpot`, `place_
 `item_put_in`, unchanged). If the library was listing one kind and the new presentation is of the
 other, the list goes back to All, so nothing is made out of sight.
 
-Not in the prototype (phase 2): slides made from files chosen here don't yet go into the playlist
-listed (Import › Slides… doesn't either), and a name typed isn't given to them.
+Slides made from files chosen here go into the playlist listed too, after its open item, as
+the others do (Import › Slides… itself still brings them into the library only).
 
 ## 4. The library
 
@@ -124,6 +128,9 @@ listed (Import › Slides… doesn't either), and a name typed isn't given to th
   any other presentation, by the rule in §2.
 
 ## 7. Inventory
+
+The table is as phase 1 wrote it, before the rename: "English now" is the wording that was
+there. §8 lists what phase 2 did differently from its calls.
 
 Every string of the app's own words whose English says "song" (328 keys; the four
 languages have each of them). **→** gives the new English; the translations follow §1's table.
@@ -546,3 +553,28 @@ yet for any changed string: §1's table is the glossary they follow.
 | MCP tool names and `mcp/policy.rs` | | names stay, descriptions reworded, new words listed |
 | The phone page (`remote/page/app.js`), 25 English lines | | built again from the tables |
 | Code names (`NewSong`, `song_list`, `add_song_to`, the Songs folder) | | stay: nobody sees them, and other branches touch them |
+
+## 8. Phase 2: the owner's answers, and what was done
+
+The answers (6 December 2026): a song needs actual words (§2); the short heading is the noun
+(Präsentationen, Presentaciones, Презентации, Презентації); the find box keeps "Find a song, a
+line, or a verse"; Add to playlist › A Song is A Presentation; song packs, Settings › Song files
+and the themes' Songs templates keep their names; Files: one file takes a typed name, several are
+each named after their file; the Show row hides where a library has only songs.
+
+Done as the inventory called it, in English, Spanish, Russian, Ukrainian and German, but for:
+
+- **Song Title** (the stage layout's item, the linked text, and their hint) stays: the stage
+  layouts and the command line know the item by that name.
+- **A playlist item's kind** is not told apart: its menu is **Presentation** for all. The find
+  box does tell them apart: SONG for a song, SLIDES for anything else.
+- **The menu bar** says New Presentation….
+- **The command line**: `sp presentation …` and `sp presentations` are turned into `song …` and
+  `songs` by the `sp` program itself, so the app, the phone page's rules and the assistants'
+  rules still know one word for each command. `song new TITLE --blank` is new. Replies in words
+  are as they were, but `song new` with no words says "Made the presentation …".
+- **Assistants (MCP)**: tool names as before; three descriptions say that presentations that
+  aren't songs are found, named and shown the same way.
+- **Left**: the phone page's own words (its table is built in the design prototype's folder, and
+  a build from there now would also bring page changes the app doesn't have yet), the
+  translations not read by native speakers, and the kind chosen in Show is still not saved.

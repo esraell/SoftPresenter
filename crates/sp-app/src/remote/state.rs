@@ -875,7 +875,7 @@ mod tests {
         });
         // Read with the app in English (another thread's language), still as the window said it.
         let sent = with_language(Language::English, || serde_json::to_value(notices.to_vec()).unwrap());
-        assert!(sent[0]["text"].as_str().is_some_and(|text| text.starts_with("Esta canción se cambió")), "{sent}");
+        assert!(sent[0]["text"].as_str().is_some_and(|text| text.starts_with("Esta presentación se cambió")), "{sent}");
         assert_eq!(sent[0]["actions"][0]["label"], "Recargar");
         assert_eq!(sent[0]["actions"][1]["label"], "Mantener la mía");
     }

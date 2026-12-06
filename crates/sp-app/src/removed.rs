@@ -446,7 +446,7 @@ impl HomeState {
         true
     }
 
-    /// Deletes a song library (its songs stay in All Songs). True when it went.
+    /// Deletes a song library (its presentations stay in All Presentations). True when it went.
     pub fn delete_library(&mut self, id: sp_model::Uuid) -> bool {
         let Some(at) = self.libraries.iter().position(|library| library.id == id) else { return false };
         let library = self.libraries.remove(at);

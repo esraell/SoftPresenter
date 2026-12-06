@@ -216,7 +216,7 @@ pub const COMMANDS: &[(&str, &[Entry])] = &[
     (
         "File",
         &[
-            Do(Action::NewSong, "New Song", cmd('N')),
+            Do(Action::NewSong, "New Presentation\u{2026}", cmd('N')),
             Do(Action::NewSlide, "Add Slide", shift_cmd('N')),
             Entry::Sub("Import Songs", IMPORT_SONGS),
             Do(Action::ImportSlides, "Import Slides…", None),
@@ -416,7 +416,7 @@ pub const MENUS: &[(&str, &[Entry])] = &[
     (
         "File",
         &[
-            Do(Action::NewSong, "New Song", cmd('N')),
+            Do(Action::NewSong, "New Presentation\u{2026}", cmd('N')),
             Do(Action::Import, "Import…", None),
             Line,
             Do(Action::CloseWindow, "Close Window", cmd('W')),
@@ -564,7 +564,7 @@ fn item_words(action: Action) -> Option<Words> {
         A::CheckForUpdates => tk("menubar.app.check_updates", "Check for Updates…"),
         A::Settings => tk("menubar.app.settings", "Settings…"),
         A::Quit => tk("menubar.app.quit", "Quit SoftPresenter"),
-        A::NewSong => tk("menubar.file.new_song", "New Song"),
+        A::NewSong => tk("menubar.file.new_song", "New Presentation\u{2026}"),
         A::Import => tk("menubar.file.import", "Import…"),
         A::CloseWindow => tk("menubar.file.close_window", "Close Window"),
         A::Undo => tk("menubar.edit.undo", "Undo"),
@@ -1194,7 +1194,7 @@ mod tests {
         // Check for Updates comes straight after About, as on other Mac apps.
         let app = MENUS[0].1;
         assert_eq!(&app[..2], &[Entry::System(System::About), Do(Action::CheckForUpdates, "Check for Updates…", None)]);
-        assert_eq!(labels("File"), ["New Song", "Import\u{2026}", "Close Window"]);
+        assert_eq!(labels("File"), ["New Presentation\u{2026}", "Import\u{2026}", "Close Window"]);
         assert_eq!(labels("View"), ["Service", "Bible", "Edit"]);
         assert_eq!(
             labels("Help"),

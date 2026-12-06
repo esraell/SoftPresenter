@@ -12,7 +12,7 @@
 //! ```ignore
 //! ui.label(t("right.clear_all", "Clear All"));
 //! let said = tf("left.added", "Added {item} to {list}.", &[("item", &song), ("list", &name)]);
-//! let songs = tn("left.songs", count, "{n} song", "{n} songs", &[]);
+//! let songs = tn("left.songs", count, "{n} presentation", "{n} presentations", &[]);
 //! ```
 //!
 //! A key starts with the name of its area's table (`right.` is in `locales/<language>/right.json`)
@@ -450,7 +450,8 @@ pub fn tf(key: &'static str, english: &'static str, args: &[(&str, &str)]) -> St
 /// A counted thing in the right form: English `one` and `other` stand for the table's forms
 /// where it has none. `{n}` in the words is the number, written as the language writes numbers;
 /// `args` fills any others.
-/// `tn("left.songs", 5, "{n} song", "{n} songs", &[])` is "5 songs", "5 canciones", "5 песен".
+/// `tn("left.songs", 5, "{n} presentation", "{n} presentations", &[])` is "5 presentations",
+/// "5 presentaciones", "5 презентаций".
 pub fn tn(key: &'static str, n: u64, one: &'static str, other: &'static str, args: &[(&str, &str)]) -> String {
     let language = current();
     let template = match words(language, key) {
@@ -827,11 +828,11 @@ mod tests {
                 tn(
                     "left.added_songs",
                     3,
-                    "Added {n} song to {list}.",
-                    "Added {n} songs to {list}.",
+                    "Added {n} presentation to {list}.",
+                    "Added {n} presentations to {list}.",
                     &[("list", "Domingo")]
                 ),
-                "Se añadieron 3 canciones a Domingo."
+                "Se añadieron 3 presentaciones a Domingo."
             );
         });
     }
@@ -842,14 +843,14 @@ mod tests {
             let said = tf("left.added", "Added {item} to {list}.", &[("item", "Gracia"), ("list", "Domingo")]);
             assert_eq!(said, "Se añadió Gracia a Domingo.");
             assert_eq!(english_of(&said), "Added Gracia to Domingo.", "a whole sentence");
-            let songs = tn("left.songs", 1234, "{n} song", "{n} songs", &[]);
+            let songs = tn("left.songs", 1234, "{n} presentation", "{n} presentations", &[]);
             // A phrase only one English has: "Borrar todo" is Clear All and Clear everything
             // (Settings › Keys) both, and whichever a test said first is the English given back.
             let licence = t("settings.copyright.licence", "Your church\u{2019}s CCLI licence");
             let joined = format!("{licence}: {songs}");
             assert_eq!(
                 english_of(&joined),
-                "Your church\u{2019}s CCLI licence: 1,234 songs",
+                "Your church\u{2019}s CCLI licence: 1,234 presentations",
                 "pieces, numbers written the English way"
             );
             let untitled = t("left.untitled", "Untitled");
@@ -891,24 +892,37 @@ mod tests {
 
     #[test]
     fn counted_words_take_their_form() {
-        let songs = |n| tn("left.songs", n, "{n} song", "{n} songs", &[]);
-        with_language(Language::English, || assert_eq!((songs(1), songs(2)), ("1 song".into(), "2 songs".into())));
+        let songs = |n| tn("left.songs", n, "{n} presentation", "{n} presentations", &[]);
+        with_language(Language::English, || {
+            assert_eq!((songs(1), songs(2)), ("1 presentation".into(), "2 presentations".into()))
+        });
         with_language(Language::Spanish, || {
             assert_eq!(
                 (songs(1), songs(0), songs(13613)),
-                ("1 canción".into(), "0 canciones".into(), "13.613 canciones".into())
+                ("1 presentación".into(), "0 presentaciones".into(), "13.613 presentaciones".into())
             );
         });
         with_language(Language::Russian, || {
             assert_eq!(
                 (songs(1), songs(2), songs(5), songs(21), songs(13613)),
-                ("1 песня".into(), "2 песни".into(), "5 песен".into(), "21 песня".into(), "13\u{a0}613 песен".into())
+                (
+                    "1 презентация".into(),
+                    "2 презентации".into(),
+                    "5 презентаций".into(),
+                    "21 презентация".into(),
+                    "13\u{a0}613 презентаций".into()
+                )
             );
         });
         with_language(Language::German, || {
             assert_eq!(
                 (songs(1), songs(0), songs(21), songs(1234)),
-                ("1 Lied".into(), "0 Lieder".into(), "21 Lieder".into(), "1.234 Lieder".into())
+                (
+                    "1 Präsentation".into(),
+                    "0 Präsentationen".into(),
+                    "21 Präsentationen".into(),
+                    "1.234 Präsentationen".into()
+                )
             );
             assert_eq!(t("right.layer.messages", "Messages"), "Nachrichten");
             assert_eq!(ts("right.layer.messages", "Messages"), "Nachr.", "the short form");

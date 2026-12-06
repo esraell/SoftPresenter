@@ -82,8 +82,8 @@ pub fn unreadable_told(unreadable: &[Unreadable]) -> Option<String> {
     Some(crate::i18n::tn(
         "notices.songs.unreadable",
         unreadable.len() as u64,
-        "{n} song can't be read and stays in the library, marked as can't be read: {list}",
-        "{n} songs can't be read and stay in the library, marked as can't be read: {list}",
+        "{n} presentation can't be read and stays in the library, marked as can't be read: {list}",
+        "{n} presentations can't be read and stay in the library, marked as can't be read: {list}",
         &[("list", &list.join("; "))],
     ))
 }
@@ -931,7 +931,7 @@ mod tests {
         let told = crate::i18n::with_language(crate::i18n::Language::English, || unreadable_told(&unreadable[..1]));
         let told = told.expect("a notice");
         assert!(
-            told.starts_with("1 song can't be read and stays in the library, marked as can't be read: \u{201c}Evening Hymn\u{201d} can't be read: "),
+            told.starts_with("1 presentation can't be read and stays in the library, marked as can't be read: \u{201c}Evening Hymn\u{201d} can't be read: "),
             "{told}"
         );
         assert_eq!(unreadable_told(&[]), None);

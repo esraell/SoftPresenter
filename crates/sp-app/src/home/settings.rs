@@ -521,17 +521,18 @@ fn slides_page(ui: &mut egui::Ui, state: &mut HomeState, show: &Show) {
         ui,
         t("settings.transition.title", "Between slides"),
         t("settings.transition.about", "How one slide gives way to the next"),
-        Some(t("settings.transition.own", "A song or a slide can have its own")),
+        Some(t("settings.transition.own", "A presentation or a slide can have its own")),
         |ui| {
             transitions(ui, state);
             let size = on_off_size(ui);
             row(
                 ui,
                 t("settings.continuous", "Carry on to the next item"),
-                t("settings.continuous.about", "Next at the end of a song opens the one after it"),
+                t("settings.continuous.about", "Next at the end of a presentation opens the one after it"),
                 size,
                 |ui, place| {
-                    let note = t("settings.continuous.about", "Next at the end of a song opens the one after it");
+                    let note =
+                        t("settings.continuous.about", "Next at the end of a presentation opens the one after it");
                     if on_off(ui, place, ui.scope_id().with("continuous"), state.continuous).hint(note).clicked() {
                         state.continuous = !state.continuous;
                     }

@@ -784,14 +784,31 @@ impl crate::App {
                     .into_iter()
                     .filter(|path| crate::media::is_media(path) && !crate::media::is_video(path))
                     .collect();
+                // Chosen from the New window, they take the name typed there and go into the
+                // playlist it listed.
+                let asked = self.new_files.take().unwrap_or_default();
                 if !pictures.is_empty() {
-                    self.start_deck(crate::deck::chosen_pictures(pictures));
+                    let mut source = crate::deck::chosen_pictures(pictures);
+                    if let (Some(name), crate::deck::Source::Pictures { title, .. }) = (asked.name, &mut source) {
+                        *title = name;
+                    }
+                    self.start_deck_to(
+                        source,
+                        &crate::SongsTo { playlist: asked.playlist, ..crate::SongsTo::default() },
+                    );
                 }
             }
             For::ImportPresentations => {
                 let files = answer.paths();
+                // Chosen from the New window: one file takes the name typed there, several are
+                // each named after their file; all go into the playlist it listed.
+                let asked = self.new_files.take().unwrap_or_default();
+                if let ([one], Some(name)) = (files.as_slice(), asked.name) {
+                    self.decks_named.insert(one.clone(), name);
+                }
                 if !files.is_empty() {
-                    self.import_slides_asking(&files, &crate::SongsTo::default());
+                    let to = crate::SongsTo { playlist: asked.playlist, ..crate::SongsTo::default() };
+                    self.import_slides_asking(&files, &to);
                 }
             }
             For::ImportSongs { setup } => {

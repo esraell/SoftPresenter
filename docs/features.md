@@ -204,7 +204,7 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   out wait underneath, under "Not in this arrangement", fainter and still there to click.
   Under an arrangement a slide is dragged only among its own group.
 - **The chorus after each verse**, as SoftProjector sings a song. A song made from words pasted
-  into New Song, imported as text (a text file, a lyric file, ChordPro, song text, a
+  into New Presentation, imported as text (a text file, a lyric file, ChordPro, song text, a
   SoftProjector songbook), or whose words are changed in Edit Words or by `sp song text`, that
   has a verse and a chorus comes with the arrangement "Chorus after each verse" (named in the
   app's language when it is made) and plays it, unless another arrangement was chosen. The
@@ -241,10 +241,19 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   blend the two (far less work for the graphics card, so a slow one keeps up); the others, and any fade
   over a playing video, redraw both slides at each step. A slide over a playing video is drawn once and the
   video's pictures laid under it, rather than the slide drawn again for each picture.
-- New Song (Command-N, or + over the song list) asks for the song's title and theme, and takes
-  its words pasted in (a line in square brackets starts a group, a blank line a new slide; a
-  lyric file pasted in whole gives its sections and details, as an import does; a song with a
-  verse and a chorus sings the chorus after each verse, see above). Made while the left column
+- A song is one kind of **presentation**: one with words to sing, or with a song's details (an
+  author or CCLI number, an arrangement, the catalog it came from). Slides made from pictures, a
+  PDF or a presentation file, and blank slides, are presentations too, kept and listed with the
+  songs.
+- New Presentation (Command-N, or New presentation under the library's list) asks for a name
+  and how to start. **Words**: the theme, and words pasted in (a line in square brackets starts
+  a group, a blank line a new slide; a lyric file pasted in whole gives its sections and
+  details, as an import does; a song with a verse and a chorus sings the chorus after each
+  verse, see above); once there are words it also asks for the author and the CCLI song number.
+  **Blank slides**: one empty slide drawn with a template of the theme, Blank first. **Files**:
+  pictures (together one presentation), or a presentation file or a PDF, chosen in a file
+  window as Import › Slides… has them; one presentation made takes a name typed, and several
+  files are each named after their file. Made while the left column
   lists a playlist, the song goes into that playlist too, right after its open item (at its
   end when none is open), and opens there, as a file dropped below that item does; nothing
   goes on screen. `sp song new` makes it in the library only.
@@ -633,17 +642,19 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   name of what is listed (a long one ends in …, and shows whole on hover); a click on it opens
   the **chooser**, which puts the list away and
   shows only things to open: the playlists first (each with how many items it has), then the
-  song libraries under a line (All Songs, then libraries of your own such as Christmas or
+  libraries under a line (All Presentations, then libraries of your own such as Christmas or
   Youth). The one that is open has a lighter row, a heavier name and a tick. + beside each
   heading makes a new one; a row's ⋯ (or a right-click, or a double click for Rename) renames,
   exports or deletes it, where it is: the playlist in front stays in front with its open item
   (deleting the one in front opens the one before it). Choosing puts the list back, and so
   does Escape, which then clears nothing on the screens. A library lists its songs, each with
-  how many slides it has (and, in All Songs, the library it is in); at the foot are the order they
+  how many slides it has (and, in All Presentations, the library it is in); at the foot are
+  **Show** (**All, Songs, Other**: one kind listed alone, offered only where the library has both
+  songs and presentations that aren't songs, and for the run only), the order they
   are listed in (**As listed, A–Z, Longest**, kept between runs; As listed is the library's own
   order, a songbook's by number; A–Z goes by each alphabet's own order, Ё with Е, Ґ after Г, Є
   after Е, І and Ї after И, Ñ after N, a letter with an accent with the same letter without),
-  **New song** and a filter. The filter, the find box and `sp search` compare words folded:
+  **New presentation** and a filter. The filter, the find box and `sp search` compare words folded:
   case, ё and е, accents and punctuation make no difference (jesus finds Jesús, еще finds ещё),
   while й, ї, є, і and ґ stay letters of their own. A
   song's ⋯, or a right-click, opens its menu. While songs from the list are dragged the chooser
@@ -653,7 +664,7 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   of the two the column was left listing is kept between runs.
   A song file of the library that can't be read at start (cut short, from a newer version, a
   cloud file not on the computer, or with no slides) is never left out: it is listed after the
-  songs (in All Songs, and in a library that has it), faint and marked **can't be read**, with
+  songs (in All Presentations, and in a library that has it), faint and marked **can't be read**, with
   its title when its file still says one; pointing at it says why, and so does a click, in a
   cue. It can't be opened or dragged. A notice at start names the first five with why, and the
   log names each file. Its id (from its file's name) is kept: a song file with the same id
@@ -1098,7 +1109,7 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   another song.
   Command-D (Ctrl-D off a Mac) duplicates what Delete would delete, in the list clicked last: the
   slides picked out of a song shown (or the slide whose menu was opened) get copies just after
-  the last of them, as Duplicate does, one step for Undo; the song open in a library or All Songs
+  the last of them, as Duplicate does, one step for Undo; the song open in a library or All Presentations
   gets a copy beside it, as its menu's Duplicate does, and the copy is then the song open and the
   one picked out there; the song of the playlist's item open is copied as the item's Song ▸
   Duplicate copies it: into the library beside it, and into the playlist as a new item just after
@@ -2950,7 +2961,7 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   Germany, Austria, Switzerland or anywhere else) starts the app in it. Off a Mac the
   keys are named as the language's keyboards print them (Strg+Umschalt+1 in German, Ctrl+Mayús+1
   in Spanish). Controls take the width of their words in the language set, and a place
-  with a fixed room (a layer key, the find box, All Songs) uses a short form when the usual word
+  with a fixed room (a layer key, the find box, All Presentations) uses a short form when the usual word
   is too long. Songs and Bible text stay as they are. The log and the `sp` command line's replies
   stay in English whatever the window speaks (a notice is logged in English, and a reply that
   repeats what the window said gets its English back, `i18n::english_of`); the window, the
@@ -3723,7 +3734,7 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   its version, and the About panel leaves out the bundle's number after it, so it reads 0.9.0-dev.15
   alone.
 - A Mac's menu bar has six short menus, only what a Mac user expects: SoftPresenter (About,
-  Check for Updates…, Settings…, Services, Hide, Quit), File (New Song, Import…, which opens the import menu over the
+  Check for Updates…, Settings…, Services, Hide, Quit), File (New Presentation…, Import…, which opens the import menu over the
   left column, Close Window), Edit (Undo, Redo, Cut, Copy, Paste, Paste and Match Style, Delete,
   Select All, Find…), View (Service, Bible, Edit, with ⌘1, ⌘2, ⌘3, and Enter Full Screen), Window
   (the system's) and Help (SoftPresenter Help, What's New in SoftPresenter, Keys…, Report an

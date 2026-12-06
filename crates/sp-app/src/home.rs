@@ -26,7 +26,7 @@ mod new_sheet;
 pub(crate) mod settings;
 mod slides;
 pub use import_sheet::{AskImport, ImportAnswer, SlidesChoice};
-pub use new_sheet::NewStart;
+pub use new_sheet::{NewFiles, NewStart};
 pub use settings::{Pane, settings_ui};
 pub use slides::{arrangement_name, chorus_after_name};
 use slides::{found_grid, slide_area, slide_grid};
@@ -526,6 +526,9 @@ pub struct HomeState {
     pub slides_sheet: bool,
     /// What it was answered with. Taken by the app.
     pub slides_choice: Option<SlidesChoice>,
+    /// With `slides_choice` from the New window's Files start: the name typed there and the
+    /// playlist listed, for the slides made from the files chosen. `None` from Import › Slides….
+    pub new_files: Option<NewFiles>,
     /// How each kind of presentation file was last brought in, by kind (`pptx`) and then
     /// `slides` or `pictures`; kept in the settings.
     pub import_as: std::collections::BTreeMap<String, String>,
@@ -2382,6 +2385,7 @@ impl Default for HomeState {
             pages_waiting: std::collections::HashMap::new(),
             slides_sheet: false,
             slides_choice: None,
+            new_files: None,
             import_as: std::collections::BTreeMap::new(),
             key_tags_for_capture: false,
             key_sheet: false,
@@ -5431,7 +5435,7 @@ fn slide_list_head(
     let songs = songs_to_edit(show, state, at.presentation);
     let mut open = None;
     Frame::new().inner_margin(egui::Margin::symmetric(10, 0)).show(ui, |ui| {
-        crate::studio::list_heading(ui, t("edit.list.song", "Song"));
+        crate::studio::list_heading(ui, t("edit.list.song", "Presentation"));
         // A long list scrolls; it is scrolled to the song open when that changes.
         let mut area = egui::ScrollArea::vertical()
             .id_salt("edit songs")
@@ -5465,7 +5469,7 @@ fn slide_list_head(
                 let row = if greyed {
                     row.greyed(no_slides_yet(title))
                 } else {
-                    row.hint(t("quickhelp.edit.song", "Edit this song\u{2019}s slides."))
+                    row.hint(t("quickhelp.edit.song", "Edit this presentation\u{2019}s slides."))
                 };
                 if row.clicked() && !is_open {
                     open = Some(SlideRef { presentation: *song, slide: 0 });
@@ -5634,7 +5638,7 @@ fn slide_list(
                     open: index == at.slide,
                     live: live == Some(index),
                     renaming: renaming_on == Some(index),
-                    hint: t("quickhelp.edit.slide", "Edit this slide. Drag it to another place in the song."),
+                    hint: t("quickhelp.edit.slide", "Edit this slide. Drag it to another place in the presentation."),
                 };
                 let (response, places) = crate::studio::list_picture(ui, list, index, &look);
                 rows.push(response.rect);
@@ -6169,6 +6173,8 @@ pub struct NewSong {
     /// Blank slides: the template of the theme the first slide is drawn with, by its id
     /// (`None` for the first the theme offers, Blank).
     pub template: Option<sp_model::Uuid>,
+    /// Files: a name for the presentation made from them, if one is typed.
+    pub file_name: String,
     /// A song's details, asked for once there are words: who wrote it, and its CCLI number.
     pub author: String,
     pub ccli: String,
@@ -7338,7 +7344,9 @@ fn library_search(
                 // right ("SONG · CHORUS"), the line found under.
                 for (place, (index, slide, line)) in songs.iter().enumerate() {
                     let Some(song) = show.presentations().get(*index) else { continue };
+                    // A song says so; any other presentation (pictures, a PDF's pages) is slides.
                     let tag = match (line, song.slide(*slide)) {
+                        _ if !crate::kept::is_song(song) => t("find.tag.slides", "SLIDES").to_owned(),
                         (Some(_), Some((group, _))) => {
                             tf("find.tag.song_group", "SONG \u{b7} {group}", &[("group", &group.name.to_uppercase())])
                         }
@@ -7581,7 +7589,7 @@ fn library_search(
 
 /// Why Add to Playlist's key added nothing (`keys.add.none`).
 pub(crate) fn nothing_to_add() -> &'static str {
-    t("keys.add.none", "Open a song in a library, or a passage in Bible, to add it to the playlist.")
+    t("keys.add.none", "Open a presentation in a library, or a passage in Bible, to add it to the playlist.")
 }
 
 /// Ends the find box's search: the list under it goes, and the box gives the keyboard back, so
@@ -8314,7 +8322,7 @@ fn missing_font_notice(ui: &mut egui::Ui, missing: &[String]) {
         ui.set_max_width(320.0);
         ui.label(t(
             "dialogs.font.about",
-            "This song uses fonts that are not installed on this computer. It is shown with a substitute until they are installed.",
+            "This presentation uses fonts that are not installed on this computer. It is shown with a substitute until they are installed.",
         ));
         ui.separator();
         for family in missing {
@@ -8334,7 +8342,7 @@ fn missing_font_notice(ui: &mut egui::Ui, missing: &[String]) {
     });
     notice.response.hint(t(
         "quickhelp.slides.missing_font",
-        "This song uses a font this computer doesn\u{2019}t have: where to find it.",
+        "This presentation uses a font this computer doesn\u{2019}t have: where to find it.",
     ));
 }
 
@@ -8371,17 +8379,19 @@ fn confirm_delete_song(ui: &mut egui::Ui, show: &Show, state: &mut HomeState) {
                 return;
             }
         },
-        many => tf("dialogs.delete_songs", "Delete {n} songs?", &[("n", &crate::i18n::count(many.len() as u64))]),
+        many => {
+            tf("dialogs.delete_songs", "Delete {n} presentations?", &[("n", &crate::i18n::count(many.len() as u64))])
+        }
     };
     let mut note = if songs.len() == 1 {
         t(
             "dialogs.delete_song.note",
-            "A song made in SoftPresenter goes to the Trash. One opened from elsewhere stays where it is on your Mac.",
+            "A presentation made in SoftPresenter goes to the Trash. One opened from elsewhere stays where it is on your Mac.",
         )
     } else {
         t(
             "dialogs.delete_songs.note",
-            "Songs made in SoftPresenter go to the Trash. Ones opened from elsewhere stay where they are on your Mac.",
+            "Presentations made in SoftPresenter go to the Trash. Ones opened from elsewhere stay where they are on your Mac.",
         )
     }
     .to_owned();
@@ -8541,7 +8551,7 @@ fn confirm_delete_theme(ui: &mut egui::Ui, state: &mut HomeState) {
     let in_use = if state.theme_for_songs == index {
         t(
             "dialogs.delete_theme.main",
-            "It is the main theme: songs and Bible slides will use the built-in theme instead.",
+            "It is the main theme: presentations and Bible slides will use the built-in theme instead.",
         )
     } else {
         ""
@@ -11074,7 +11084,7 @@ pub fn copy_a_style() -> &'static str {
 
 /// Why Delete is greyed on a song's only slide (or on all its slides picked together).
 pub fn one_slide() -> &'static str {
-    t("edit.why.one_slide", "A song always keeps one slide")
+    t("edit.why.one_slide", "A presentation always keeps one slide")
 }
 /// Why the keys over a Bible passage's or the captions' slides are greyed in the Edit view.
 pub fn app_made() -> &'static str {
@@ -18445,7 +18455,7 @@ mod tests {
         state.bible.slots = Some([2, 3]);
         assert_eq!(press_edit_key(&ctx, &show, &mut state), None);
         let said = state.notices.refused().unwrap_or_default().to_owned();
-        assert!(said.starts_with("There is no song to edit yet"), "{said}");
+        assert!(said.starts_with("There is nothing to edit yet"), "{said}");
     }
 
     #[test]
@@ -20034,7 +20044,7 @@ mod tests {
         click_at(&ctx, &show, &mut state, pos2(110.0, top + 17.0), &mut time);
         assert!(state.chooser_open, "a click on the name opens the chooser");
         assert!(state.playlist_open, "and changes nothing else");
-        // In the chooser: the Playlists heading, the one playlist, the Song libraries heading
+        // In the chooser: the Playlists heading, the one playlist, the Libraries heading
         // (set apart by a line), then All Songs.
         let all_songs = top + 39.6 + 36.0 + 1.0 + 36.0 + 1.0 + 53.0 + 1.0 + 18.0;
         click_at(&ctx, &show, &mut state, pos2(110.0, all_songs), &mut time);
@@ -22082,7 +22092,7 @@ mod tests {
             time += 0.1;
             menu = words(&found_step(&ctx, &mut show, &mut state, events, time, &mut commands));
         }
-        for offered in ["Add Slide", "Song", "Move Up", "Remove from Playlist", "Delete Song from Library\u{2026}"] {
+        for offered in ["Add Slide", "Presentation", "Move Up", "Remove from Playlist", "Delete from Library\u{2026}"] {
             assert!(menu.iter().any(|words| words == offered), "{offered} in {menu:?}");
         }
         nothing_went_live(&show, &commands);
@@ -23681,7 +23691,7 @@ mod tests {
         let texts = frame_texts(&ctx, &show, &mut state, Vec::new(), time);
         let (_, asked) = texts
             .iter()
-            .find(|(words, _)| words.starts_with("This song was changed outside SoftPresenter."))
+            .find(|(words, _)| words.starts_with("This presentation was changed outside SoftPresenter."))
             .expect("the strip asks under the song's title bar");
         assert!(asked.height() > 14.0 || asked.width() < 900.0, "the whole question: {asked:?}");
         let under = first_line(&texts);
@@ -23707,7 +23717,7 @@ mod tests {
         // Answered (the app settles it), the strip goes and the slides come back up.
         state.notices.settle(Waiting::Song(show.selected()));
         let texts = frame_texts(&ctx, &show, &mut state, Vec::new(), time + 0.1);
-        assert!(!texts.iter().any(|(words, _)| words.starts_with("This song was changed outside")));
+        assert!(!texts.iter().any(|(words, _)| words.starts_with("This presentation was changed outside")));
         assert_eq!(first_line(&texts), before);
     }
 

@@ -560,7 +560,7 @@ impl crate::App {
         let state = &mut self.running.as_mut().ok_or("The app isn't ready.")?.home_state;
         let (id, title) = (state.libraries[at].id, state.libraries[at].name.clone());
         state.delete_library(id);
-        Ok(Reply::done(format!("Deleted the library {title}; its songs stay in All Songs.")))
+        Ok(Reply::done(format!("Deleted the library {title}; its presentations stay in All Presentations.")))
     }
 
     fn library_add(&mut self, songs: &[String], library: &str) -> Result<Reply, String> {

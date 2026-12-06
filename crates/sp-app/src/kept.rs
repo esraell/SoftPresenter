@@ -107,7 +107,8 @@ pub enum ListKind {
     All,
     /// Those that are songs ([`is_song`]).
     Songs,
-    /// Those that aren't: pictures, pages of a PDF, a presentation file's slides, blank slides.
+    /// Those that aren't: pictures, pages of a PDF, a presentation file's slides, slides with
+    /// no words to sing yet.
     Other,
 }
 
@@ -124,21 +125,17 @@ impl ListKind {
     }
 }
 
-/// True for a presentation that is a song: one with a box for words to sing on a slide (the
-/// main language's or the translation's, shown, with words in it or still empty, as a song just
-/// made has), or with something only a song has: an author or a CCLI number, an order to sing
-/// it in, or the song catalog it came from. Pictures, a PDF's pages, a presentation file's
-/// slides (their text boxes hold no song's words) and blank slides are not.
+/// True for a presentation that is a song: one with words to sing on a slide (in the main
+/// language's box or the translation's, shown: [`sp_model::Slide::has_song_words`]), or with
+/// something only a song has: an author or a CCLI number, an order to sing it in, or the song
+/// catalog it came from. Pictures, a PDF's pages, a presentation file's slides (their text boxes
+/// hold no song's words), blank slides and a presentation whose boxes for words are still
+/// empty are not (the owner, 6 December 2026).
 pub fn is_song(presentation: &sp_model::Presentation) -> bool {
-    let for_song_words = |object: &sp_model::Object| {
-        !object.hidden
-            && object.as_text().is_some()
-            && object.role.as_ref().is_some_and(|role| matches!(role.0.as_str(), "primary" | "translation"))
-    };
     !presentation.copyright.is_empty()
         || presentation.catalog.is_some()
         || !presentation.arrangements.is_empty()
-        || presentation.slides().any(|(_, slide)| slide.objects.iter().any(for_song_words))
+        || presentation.slides().any(|(_, slide)| slide.has_song_words())
 }
 
 /// The order a library's songs are listed in.

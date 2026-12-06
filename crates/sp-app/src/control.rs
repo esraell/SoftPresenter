@@ -493,7 +493,8 @@ pub fn run_client(args: Vec<String>) -> std::process::ExitCode {
     // command, `--wait` waits here for the job it started.
     let status = args.first().is_some_and(|word| word.eq_ignore_ascii_case("status"));
     let wait = !status && args.iter().any(|a| a == "--wait");
-    let args = with_full_paths(args.into_iter().filter(|a| a != "--json" && (status || a != "--wait")).collect());
+    let args =
+        with_full_paths(by_old_name(args.into_iter().filter(|a| a != "--json" && (status || a != "--wait")).collect()));
     // `voxlive connect`: the key is read from the standard input (piped in, or pasted), never
     // taken as an argument, where it would stay in the shell's history and show in the list of
     // processes.
@@ -1020,7 +1021,24 @@ const COMMANDS: &[&str] = &[
 
 /// True when `word` starts a command.
 pub fn is_command(word: &str) -> bool {
-    COMMANDS.contains(&word.to_lowercase().as_str())
+    let word = word.to_lowercase();
+    COMMANDS.contains(&word.as_str()) || GENERAL_NAMES.iter().any(|(general, _)| *general == word)
+}
+
+/// The commands' general names and the words the app knows them by: a song is one kind of
+/// presentation, so `sp presentation new` is `sp song new` and `sp presentations` is
+/// `sp songs`. The command line sends the app's word, so the app, the phone page and the
+/// assistants' rules know one name for each command, and `sp song …` works as it always has.
+const GENERAL_NAMES: &[(&str, &str)] = &[("presentation", "song"), ("presentations", "songs")];
+
+/// The words typed, with a command's general name turned into the app's word for it.
+fn by_old_name(mut args: Vec<String>) -> Vec<String> {
+    if let Some(first) = args.first_mut()
+        && let Some((_, known)) = GENERAL_NAMES.iter().find(|(general, _)| first.eq_ignore_ascii_case(general))
+    {
+        *first = (*known).to_owned();
+    }
+    args
 }
 
 /// The app bundle this program is in, when it was started through a link from outside it (the
@@ -1165,9 +1183,12 @@ Layers and controls
   bible language [auto|en|ru|uk|de|es] the language the operator reads the page in (never the slides)
   bibles | bible install NAME|FILE | bible remove NAME --yes
 
-Songs, libraries and playlists
-  song new TITLE [FILE.txt]    a new song, its words from a song text file
-  song new TITLE --words TEXT  a new song, its words given as song text (one word, quoted)
+Presentations (songs among them), libraries and playlists
+  presentation … | presentations   every `song …` command and `songs` by the general name: a song
+                               is a presentation with words to sing (`song …` works as before)
+  song new TITLE [FILE.txt]    a new presentation, its words from a song text file
+  song new TITLE --words TEXT  a new presentation, its words given as song text (one word, quoted)
+  song new TITLE --blank       a new presentation of one blank slide
   song import FILE… | FOLDER…  import songs (text, lyric, ChordPro, rich text, Word, .pro,
                                .proBundle); a folder becomes a library of its name
   songs find [--in FOLDER]…    look for songbooks, libraries and song files on this computer
@@ -3676,10 +3697,15 @@ impl crate::App {
                     }
                     None => None,
                 };
+                // `song new TITLE --blank`: one blank slide, as the New window's Blank slides.
+                let blank = words.iter().position(|w| w == "--blank").map(|at| words.remove(at)).is_some();
+                if blank && given.is_some() {
+                    return Err("song new TITLE --blank, or song new TITLE --words TEXT".to_owned());
+                }
                 let words = &words[..];
                 // `song new TITLE [FILE.txt]`: the file is the last word when it names a file.
                 // From a remote page every word is the title: the disk is never looked at.
-                let files = !self.outside_call() && given.is_none();
+                let files = !self.outside_call() && given.is_none() && !blank;
                 let (title_words, file) = match words.last() {
                     Some(last) if files && words.len() > 1 && Path::new(last).is_file() => {
                         (&words[..words.len() - 1], Some(last))
@@ -3705,21 +3731,24 @@ impl crate::App {
                     (None, Some(given)) => given,
                     (None, None) => String::new(),
                 };
+                // Words make it a song; without them it is a presentation with no song in it yet.
+                let made = if blank || words.trim().is_empty() { "presentation" } else { "song" };
                 let request = crate::home::NewSong {
                     title: title.trim().to_owned(),
                     theme: None,
                     words,
                     focus: false,
-                    // Into the library only: the window's New Song sheet alone puts it in the
+                    // Into the library only: the window's New Presentation sheet alone puts it in the
                     // playlist listed too.
                     playlist: None,
+                    start: if blank { crate::home::NewStart::Blank } else { crate::home::NewStart::Words },
                     ..crate::home::NewSong::default()
                 };
                 self.with_state(|state| state.new_song_request = Some(request));
                 let same =
                     self.listed_songs().iter().filter(|(_, have)| have.eq_ignore_ascii_case(title.trim())).count();
                 self.handle_songs();
-                let mut text = format!("Made the song {}{into_words}.", title.trim());
+                let mut text = format!("Made the {made} {}{into_words}.", title.trim());
                 if same > 0 {
                     text.push_str(&format!(
                         " There was already a song called {}; give its number (sp songs) to tell them apart.",

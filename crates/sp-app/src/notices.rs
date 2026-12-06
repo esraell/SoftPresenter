@@ -793,7 +793,7 @@ fn row(ui: &mut egui::Ui, notice: &Notice, line_above: bool, form: &crate::clock
 pub fn changed_outside() -> &'static str {
     t(
         "notices.changed_outside",
-        "This song was changed outside SoftPresenter. Read it again from its file, or keep SoftPresenter's version?",
+        "This presentation was changed outside SoftPresenter. Read it again from its file, or keep SoftPresenter's version?",
     )
 }
 

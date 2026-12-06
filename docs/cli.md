@@ -192,7 +192,7 @@ mistake impossible:
 |---|---|
 | `sp` or `status` | What is on screen (song, slide, words), what Next will put on screen (the words of the line under the window's preview: "Next: Chorus", "Next: Amazing Grace, slide 1", "Next: nothing — end of the playlist"; no line when Next would put nothing new on), the media, any message and props, the announcements layer, a media playlist playing, running timers, the audio, the playlist in front, the theme version on (once any theme has one), whether the screens, Continuous and Identify are on, whether the display is kept awake while a screen is on and how ("Display kept awake: yes (caffeinate -d -i)", or "no (no screen is on)"; see [what keeps it awake](features.md#screens)), and the main theme |
 | `status --wait SECONDS [--since TOKEN]` | The same, once something has changed since TOKEN (or, with no TOKEN, from now), or when SECONDS (0 to 30) are up; see [waiting for a change](#waiting-for-a-change) |
-| `songs` | Every song in the library, numbered; saved Bible passages and slides made from presentations too. A song whose file changed outside the app is marked. `--json` gives each song's `number`, `title`, stable `id` and `changed_outside`; `go`, `slides`, `slide` and the other commands that name a song take the id in place of its title or number |
+| `songs` (or `presentations`) | Every presentation in the library, numbered: the songs, slides made from pictures or files, and saved Bible passages. A song whose file changed outside the app is marked. `--json` gives each song's `number`, `title`, stable `id` and `changed_outside`; `go`, `slides`, `slide` and the other commands that name a song take the id in place of its title or number |
 | `slides [SONG]` | A song's slides: number, group, words (lines joined with " / ", main language first), which is on screen, and marks for a slide that is off, labelled or has a hot key |
 | `slides item N [in PLAYLIST]` | The slides of a playlist's item N (of the playlist in front if none is named): a song's, or a saved Bible passage's, made as opening it would make them but without opening it, so the Bible page stays as it is |
 | `slides SONG --full`, `slides item N [in PLAYLIST] --full` | Every slide as `slide SONG N` gives it (its own settings, its objects, their words, places and looks), in one reply |
@@ -595,10 +595,17 @@ names the passage as it was typed, while the screens and the playlist follow the
     $ sp bible language auto
     The Bible page reads in the language typed (Auto: English now).
 
-## Songs
+## Songs and other presentations
+
+A song is one kind of presentation: one with words to sing. Slides made from pictures, a PDF or a
+presentation file are presentations too, and every command here that names a SONG takes any of
+them. `sp presentation …` is `sp song …` and `sp presentations` is `sp songs`, whichever reads
+better; the replies and the JSON are the same, and the JSON's fields keep their names (`song`,
+`songs`). The phone page and assistants send the `song` words.
 
 | Command | Does |
 |---|---|
+| `song new TITLE --blank` | A new presentation of one blank slide, as the New Presentation window's Blank slides makes |
 | `song new TITLE [FILE.txt] [--library NAME\|none]` | A new song, with its words from a [song text](#song-text) file, or one empty slide |
 | `song new TITLE --words TEXT` | A new song with its words given as song text in one word (quoted, line breaks and all): for a script or an assistant that has the words but no file. Every other word is the title, and the disk is never looked at |
 | `song import FILE… \| FOLDER… [--library NAME\|none]` | Imports songs, as File › Import Songs does (any of its kinds of file; formats below). A folder becomes a library of its name (and each folder in it another), unless `--library` says where its songs go. A song already in the library is skipped |
