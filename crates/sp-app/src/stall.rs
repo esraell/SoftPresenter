@@ -13,6 +13,15 @@
 //!
 //! `[stall] the window's thread has been busy 10 s so far (inside: importing songs)`
 //!
+//! Long work that comes again and again with the same slow step is said in full the first time
+//! only. The ones that follow within a minute are counted, and said together once the minute
+//! is over, for as long as they keep coming:
+//!
+//! `[stall] the window's thread was busy again 58 times in 60 s, 59.4 s in all, the longest 1.1 s
+//! (inside: drawing the window)`
+//!
+//! A window that could not be shown once filled a nine-day log with one such line a second.
+//!
 //! "Inside" is the longest of the known slow steps marked with [`inside`] (importing, installing
 //! a Bible, waiting for the library's writer…) when it was at least half of the work, or
 //! "unknown". The marks are a clock reading and a
@@ -31,6 +40,9 @@ const SAY_OVER_MS: u64 = 500;
 const SO_FAR_EVERY_MS: u64 = 5_000;
 /// How often the watcher looks.
 const LOOK_EVERY: Duration = Duration::from_millis(250);
+/// Long work with the same slow step as work said less than this long ago is counted, and the
+/// count is said once this long has passed.
+const AGAIN_WITHIN_MS: u64 = 60_000;
 
 /// A known slow step of the window's thread.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -217,11 +229,25 @@ pub fn watch() {
     });
 }
 
+/// Long work with one slow step that has come again since it was last said.
+#[derive(Clone, Copy, Default)]
+struct Again {
+    /// When work with this slow step was last said (in full, or counted with others); nought
+    /// when it has not been for a minute or more.
+    said_at: u64,
+    /// How many came since, how long they took in all, and the longest.
+    count: u64,
+    total_ms: u64,
+    longest_ms: u64,
+}
+
 /// What the watcher has said of the work going on.
 #[derive(Default)]
 struct Watch {
     /// The work it last said "so far" of (when it began), and how long it had been going then.
     told: Option<(u64, u64)>,
+    /// Long work that came again within a minute, for each slow step.
+    again: [Again; Doing::ALL.len()],
 }
 
 impl Watch {
@@ -229,12 +255,41 @@ impl Watch {
     /// `doing`, and of the long work that `ended` since the last look.
     fn look(&mut self, now: u64, since: u64, doing: Doing, ended: Option<(u64, Doing)>) -> Vec<String> {
         let mut said = Vec::new();
+        // The minute's count of long work that came again is said by the clock, so the last of
+        // it is said too when no more comes.
+        for (again, inside) in self.again.iter_mut().zip(Doing::ALL) {
+            if again.said_at == 0 || now.saturating_sub(again.said_at) < AGAIN_WITHIN_MS {
+                continue;
+            }
+            if again.count > 0 {
+                said.push(format!(
+                    "the window's thread was busy again {} {} in {:.0} s, {:.1} s in all, the longest {:.1} s \
+                     (inside: {})",
+                    again.count,
+                    if again.count == 1 { "time" } else { "times" },
+                    now.saturating_sub(again.said_at) as f64 / 1000.0,
+                    again.total_ms as f64 / 1000.0,
+                    again.longest_ms as f64 / 1000.0,
+                    inside.words()
+                ));
+            }
+            // A minute with none ends it: the next is said in full again.
+            *again = Again { said_at: if again.count > 0 { now } else { 0 }, ..Again::default() };
+        }
         if let Some((took, inside)) = ended {
-            said.push(format!(
-                "the window's thread was busy {:.1} s (inside: {})",
-                took as f64 / 1000.0,
-                inside.words()
-            ));
+            let again = &mut self.again[inside as usize];
+            if again.said_at == 0 {
+                again.said_at = now;
+                said.push(format!(
+                    "the window's thread was busy {:.1} s (inside: {})",
+                    took as f64 / 1000.0,
+                    inside.words()
+                ));
+            } else {
+                again.count += 1;
+                again.total_ms += took;
+                again.longest_ms = again.longest_ms.max(took);
+            }
         }
         if since == 0 {
             self.told = None;
@@ -332,6 +387,71 @@ mod tests {
         assert_eq!(
             watch.look(44_000, 39_000, Doing::Bible, None),
             ["the window's thread has been busy 5 s so far (inside: installing a Bible)"]
+        );
+    }
+
+    #[test]
+    fn long_work_that_comes_again_and_again_is_said_once_and_then_counted_each_minute() {
+        let mut watch = Watch::default();
+        let mut said = Vec::new();
+        // A drawing of a second ends every second for three and a half minutes, as when a
+        // window can't be shown; the watcher looks four times a second.
+        for at in (1_000..=210_000u64).step_by(250) {
+            let ended = (at % 1_000 == 0).then_some((if at == 5_000 { 1_100 } else { 1_000 }, Doing::Drawing));
+            said.extend(watch.look(at, 0, Doing::Unknown, ended));
+        }
+        assert_eq!(
+            said,
+            [
+                "the window's thread was busy 1.0 s (inside: drawing the window)",
+                "the window's thread was busy again 59 times in 60 s, 59.1 s in all, the longest 1.1 s (inside: drawing \
+                 the window)",
+                "the window's thread was busy again 60 times in 60 s, 60.0 s in all, the longest 1.0 s (inside: drawing \
+                 the window)",
+                "the window's thread was busy again 60 times in 60 s, 60.0 s in all, the longest 1.0 s (inside: drawing \
+                 the window)",
+            ]
+        );
+        // They stop: what came since the last count is said when its minute is over, though
+        // nothing ends then.
+        said.clear();
+        for at in (210_250..=400_000u64).step_by(250) {
+            said.extend(watch.look(at, 0, Doing::Unknown, None));
+        }
+        assert_eq!(
+            said,
+            ["the window's thread was busy again 30 times in 60 s, 30.0 s in all, the longest 1.0 s (inside: drawing \
+              the window)"]
+        );
+        // After a minute with none, the next is said in full again.
+        assert_eq!(
+            watch.look(400_250, 0, Doing::Unknown, Some((700, Doing::Drawing))),
+            ["the window's thread was busy 0.7 s (inside: drawing the window)"]
+        );
+    }
+
+    #[test]
+    fn long_work_with_another_slow_step_is_said_in_full_among_the_ones_counted() {
+        let mut watch = Watch::default();
+        assert_eq!(watch.look(1_000, 0, Doing::Unknown, Some((1_000, Doing::Drawing))).len(), 1);
+        assert!(watch.look(2_000, 0, Doing::Unknown, Some((1_000, Doing::Drawing))).is_empty());
+        assert_eq!(
+            watch.look(3_000, 0, Doing::Unknown, Some((4_300, Doing::Importing))),
+            ["the window's thread was busy 4.3 s (inside: importing songs)"]
+        );
+        assert!(watch.look(4_000, 0, Doing::Unknown, Some((1_000, Doing::Drawing))).is_empty());
+        // One came again: said as one time.
+        assert_eq!(
+            watch.look(62_000, 0, Doing::Unknown, Some((900, Doing::Importing))),
+            [
+                "the window's thread was busy again 2 times in 61 s, 2.0 s in all, the longest 1.0 s (inside: drawing the \
+              window)"
+            ]
+        );
+        assert_eq!(
+            watch.look(64_000, 0, Doing::Unknown, None),
+            ["the window's thread was busy again 1 time in 61 s, 0.9 s in all, the longest 0.9 s (inside: importing \
+              songs)"]
         );
     }
 
