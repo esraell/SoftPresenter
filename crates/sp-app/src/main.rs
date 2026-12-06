@@ -13267,7 +13267,9 @@ impl App {
             }
             // Testing aid: SOFTPRESENTER_CAPTURE_KIND=songs (or other) lists only that kind of
             // the library's presentations, as the left column's Show switch does.
-            if running.frames == GO_LIVE_AT + 4
+            // (Asked for at every frame: the row, and the choice with it, goes away while
+            // the library has one kind only, as before files dropped for the picture are in.)
+            if running.frames >= GO_LIVE_AT + 4
                 && let Ok(kind) = std::env::var("SOFTPRESENTER_CAPTURE_KIND")
             {
                 running.home_state.list_kind = match kind.as_str() {

@@ -27,7 +27,7 @@
   "dialogs.new.blank.line": "Una diapositiva vacía para componerla tú, dibujada con la plantilla que elijas",
   "dialogs.new.blank.more": "Empieza con una diapositiva. Añade más, y lo que va en ellas, en la vista Editar.",
   "dialogs.new.files": "Archivos",
-  "dialogs.new.files.line": "Imágenes, un PDF o un archivo de presentación: cada uno se convierte en una diapositiva",
+  "dialogs.new.files.line": "Imágenes, un PDF o un archivo de presentación se convierten en diapositivas",
   "dialogs.new.files.name": "Toma el nombre del archivo",
   "dialogs.new.files.more": "Cualquiera de las dos abre una ventana para elegir los archivos.",
   "dialogs.new.template": "Plantilla",

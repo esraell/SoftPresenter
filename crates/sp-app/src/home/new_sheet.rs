@@ -53,7 +53,7 @@ impl NewStart {
 /// under the cards (the same for every start, so the window keeps its size and its place).
 const WIDE: f32 = 600.0;
 const BETWEEN: f32 = 8.0;
-const UNDER: f32 = 292.0;
+const UNDER: f32 = 284.0;
 /// The width of a row's field, beside its name.
 const FIELD: f32 = 440.0;
 
@@ -122,7 +122,7 @@ pub fn new_sheet(ui: &mut egui::Ui, state: &mut HomeState) {
             ui.label(egui::RichText::new(t("dialogs.new.start", "Start with")).color(TEXT_DIM));
             // Three cards of one size: the one chosen is ringed.
             let wide = (WIDE - 2.0 * BETWEEN) / 3.0;
-            let (row, _) = ui.allocate_exact_size(vec2(WIDE, 84.0), Sense::hover());
+            let (row, _) = ui.allocate_exact_size(vec2(WIDE, 96.0), Sense::hover());
             let cards = [
                 (
                     t("dialogs.new.words", "Words"),
