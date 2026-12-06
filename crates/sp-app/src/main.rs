@@ -654,9 +654,9 @@ fn do_state_action(state: &mut home::HomeState, action: &sp_model::ShowAction, n
     match action {
         ShowAction::Message { id, show } => {
             if *show {
-                if let Some(message) = state.messages.iter().find(|message| message.id == *id)
-                    && state.message_live.as_ref().is_none_or(|(live, _)| live != message)
-                {
+                // Shown as it is now; shown again unchanged, the screens keep it as it is (they
+                // are sent only a change) and its time to leave by itself starts again.
+                if let Some(message) = state.messages.iter().find(|message| message.id == *id) {
                     state.message_live = Some((message.clone(), now));
                 }
             } else if state.message_live.as_ref().is_some_and(|(live, _)| live.id == *id) {
@@ -16918,6 +16918,28 @@ mod tests {
             }
         }
         assert_eq!(state.props_live.iter().map(|(prop, _)| prop.id).collect::<Vec<_>>(), [logo.id]);
+    }
+
+    #[test]
+    fn a_message_shown_again_unchanged_starts_its_time_to_leave_again() {
+        let start = Instant::now();
+        let mut message = messages::Message::new("Parking".to_owned());
+        message.text = "A car\u{2019}s lights are on".to_owned();
+        message.dismiss_after = Some(10);
+        let id = message.id;
+        let mut state = HomeState { messages: vec![message], ..HomeState::default() };
+        let show = sp_model::ShowAction::Message { id, show: true };
+        do_state_action(&mut state, &show, start);
+        let shown = overlay_update(&mut state, None, None, start).expect("the message goes on screen");
+        // Eight seconds on it is shown again, as it is: the screens are sent nothing new.
+        let again = start + Duration::from_secs(8);
+        do_state_action(&mut state, &show, again);
+        assert!(overlay_update(&mut state, Some(&shown), None, again).is_none(), "the screens keep it as it is");
+        // It leaves ten seconds after it was shown again, not after it was first shown.
+        assert!(overlay_update(&mut state, Some(&shown), None, start + Duration::from_secs(12)).is_none());
+        assert!(state.message_live.is_some(), "still on screen four seconds after it was shown again");
+        let left = overlay_update(&mut state, Some(&shown), None, again + Duration::from_secs(10)).expect("it leaves");
+        assert!(left.message.is_none() && state.message_live.is_none());
     }
 
     #[test]
