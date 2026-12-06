@@ -584,7 +584,16 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   row of the chooser, or the open playlist, where they go after the item under the pointer)
   they come into the library and into that playlist; on a library (a row of the chooser, or the
   song list) into that library; anywhere else into the library shown, as before. A song the
-  library has already still goes into the playlist or library dropped on. A song pack's songs
+  library has already still goes into the playlist or library dropped on. More than 30 songs
+  from one drop on a playlist (a folder of them, a large bundle's songs read later counting
+  with the rest) come into the library, but go into the playlist only on the operator's word:
+  the notices ask "Add 31 songs to the playlist Sunday?" with Add, which puts them where they
+  were dropped, and Library Only; until it is answered they are in the library only, and the
+  window stays as it was. On a Mac, a file macOS won't let the app open (one dragged straight
+  out of a chat program's own folder) is asked for again with the system's Open window, opened
+  in its folder, naming it, and choosing files only: only a file of a dropped file's name is
+  taken from it (a copy saved to Downloads too), never a folder or another file, and the
+  notice says so when something else was chosen. A song pack's songs
   go into the library it is dropped on, or the library shown, never a playlist (a pack brings
   its own), so playlists don't light up for a pack. Pictures and videos
   go into the media bin, and into a playlist they are dropped on; in the Edit view, onto the

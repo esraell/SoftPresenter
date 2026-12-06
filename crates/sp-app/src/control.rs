@@ -1363,7 +1363,8 @@ Notices (the list under the status button)
   notices                      the entries: information, trouble and questions, each with its
                                number, time and, for a question, the answers it takes
   notices answer N ANSWER      answer question N with one of its answers (outside:reload,
-                               outside:keep, mirror:allow, mirror:deny), as its button does
+                               outside:keep, mirror:allow, mirror:deny, drop:add,
+                               drop:library), as its button does
   notices seen | notices clear mark every entry seen, as closing the list does | Clear All
                                (a question stays until it is answered)
 

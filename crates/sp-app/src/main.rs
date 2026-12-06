@@ -1216,6 +1216,10 @@ pub struct SongsTo {
     /// Brought in by a download in the background (a free songbook): the window is left as it
     /// is, with no song chosen and nothing open closed.
     pub quiet: bool,
+    /// Dropped on the playlist: the drop's number, by which its songs are counted together
+    /// however they come in; more than [`file_drop::ASK_OVER`] wait for the operator's word
+    /// ([`put_dropped_in_playlist`]).
+    pub dropped: Option<u64>,
 }
 
 /// A place in a playlist: the playlist, by its place in the list and its name (to find it again
@@ -1282,6 +1286,94 @@ pub(crate) fn put_in_playlist(
         }
     }
     Some(state.services.list[at].name.clone())
+}
+
+/// What became of songs dropped on a playlist ([`put_dropped_in_playlist`]).
+#[derive(Debug, PartialEq)]
+pub(crate) enum SongsLanded {
+    /// They went in, as [`put_in_playlist`] puts them: the playlist's name, if it is still there
+    /// and any went in.
+    Put(Option<String>),
+    /// They wait for the operator's word in the notices, or the operator said Library Only for
+    /// their drop: they are in the library, not the playlist.
+    Kept,
+}
+
+/// Puts songs dropped on a playlist (`items`, of the drop numbered `drop`) into the playlist
+/// `spot` names, as [`put_in_playlist`] does, unless their drop would put more than
+/// [`file_drop::ASK_OVER`] into it: then they (and any more of that drop's still to come, a
+/// large bundle's) are held back, and the notices ask "Add 31 songs to the playlist Sunday?",
+/// Add or Library Only ([`answer_dropped`]). They are in the library meanwhile, and stay there
+/// whatever the answer.
+pub(crate) fn put_dropped_in_playlist(
+    state: &mut home::HomeState,
+    spot: &PlaylistSpot,
+    items: Vec<service::Item>,
+    drop: u64,
+) -> SongsLanded {
+    match state.dropped_songs.land(drop, spot, items) {
+        file_drop::Landing::Put(items) => SongsLanded::Put(put_in_playlist(state, spot, items)),
+        file_drop::Landing::Held(count) => {
+            applog::event(
+                "drop",
+                &format!(
+                    "{count} songs of one drop held back from the playlist dropped on (more than {} from one \
+                     drop wait for the operator's word); the notices ask",
+                    file_drop::ASK_OVER
+                ),
+            );
+            let words = crate::i18n::tn(
+                "notices.drop.ask_add",
+                count as u64,
+                "Add {n} song to the playlist {name}?",
+                "Add {n} songs to the playlist {name}?",
+                &[("name", &spot.name)],
+            );
+            state.notices.ask_to_add(drop, words);
+            SongsLanded::Kept
+        }
+        file_drop::Landing::LibraryOnly => SongsLanded::Kept,
+    }
+}
+
+/// Carries out the operator's answer to the question about songs of the drop `drop` held back
+/// from the playlist they were dropped on: Add puts them in as they would have gone at the drop
+/// ([`put_in_playlist`]: after the item dropped below, in their order, what names an item below
+/// by its place moving down past them); Library Only leaves them in the library alone. Said only
+/// when they went out of sight, or the playlist has gone since.
+pub(crate) fn answer_dropped(state: &mut home::HomeState, drop: u64, add: bool) {
+    state.notices.settle(outside::Waiting::Drop(drop));
+    let Some((spot, held)) = state.dropped_songs.answer(drop, add) else { return };
+    let count = held.len();
+    if held.is_empty() {
+        return;
+    }
+    if !add {
+        applog::event("drop", &format!("Library Only: the {count} songs held back stay out of the playlist"));
+        return;
+    }
+    match put_in_playlist(state, &spot, held) {
+        Some(name) => {
+            applog::event("drop", &format!("Add: the {count} songs held back went into the playlist dropped on"));
+            if spot.found_in(&state.services).is_some_and(|at| !studio::playlist_in_sight(state, at)) {
+                state.notices.info(crate::i18n::tn(
+                    "notices.drop.added",
+                    count as u64,
+                    "Added {n} song to the playlist {name}.",
+                    "Added {n} songs to the playlist {name}.",
+                    &[("name", &name)],
+                ));
+            }
+        }
+        None => {
+            applog::event("drop", &format!("Add: the playlist the {count} songs held back were dropped on is gone"));
+            state.notices.info(crate::i18n::tf(
+                "notices.drop.playlist_gone",
+                "The playlist {name} is gone, so the songs are only in the library.",
+                &[("name", &spot.name)],
+            ));
+        }
+    }
 }
 
 /// Puts a song just made (`item`) into the playlist `spot` names, where `deck_drops` places it
@@ -6542,16 +6634,16 @@ impl App {
     }
 
     /// Asks, with the system's Open window, for the files of a drop that macOS wouldn't let
-    /// the app open: choosing them there is the operator's word that it may. What is chosen
-    /// goes where the drop was going ([`App::dropped_chosen`]); if the window can't be shown
-    /// (another is open), the files are said as they are when it is cancelled.
+    /// the app open: choosing them there is the operator's word that it may. The window
+    /// chooses files only (one, for one file), never a folder, and its title names the file.
+    /// What is chosen with a refused file's name goes where the drop was going
+    /// ([`App::dropped_chosen`]); if the window can't be shown (another is open), the files are
+    /// said as they are when it is cancelled.
     #[cfg(target_os = "macos")]
     fn ask_for_dropped(&mut self, refused: Vec<(PathBuf, i32)>, target: Option<file_drop::DropTarget>) {
-        let title = crate::i18n::t(
-            "notices.dialog.choose_dropped",
-            "Choose what you dropped. macOS needs you to pick it here once before SoftPresenter can open it.",
-        );
-        let mut window = dialogs::Files::new(dialogs::Choose::FilesOrFolders, title);
+        let title = cant_open::choose_again(&refused);
+        let choose = if refused.len() == 1 { dialogs::Choose::File } else { dialogs::Choose::Files };
+        let mut window = dialogs::Files::new(choose, &title);
         if let Some(folder) = refused.first().and_then(|(path, _)| path.parent()) {
             window = window.directory(folder.to_owned());
         }
@@ -6584,8 +6676,10 @@ impl App {
     }
 
     /// Takes in what the Open window answered for a drop's files macOS had refused: those
-    /// chosen that open go where the drop was going (a playlist found again by the name it
-    /// had, as the list may have changed while the window was open), the rest are said.
+    /// chosen with a refused file's name that open go where the drop was going (a playlist
+    /// found again by the name it had, as the list may have changed while the window was open);
+    /// a folder or any other file chosen is left out, and that is said, as are the refused
+    /// files that didn't come in ([`cant_open::chosen`]).
     #[cfg(target_os = "macos")]
     pub(crate) fn dropped_chosen(
         &mut self,
@@ -6636,7 +6730,14 @@ impl App {
             self.import_slides_asking(&route.slides, &to);
         }
         if !route.songs.is_empty() {
-            let to = self.songs_to(route.songs_to.as_ref());
+            let mut to = self.songs_to(route.songs_to.as_ref());
+            // Dropped on a playlist: the drop's songs are counted together, however they come in,
+            // and more than file_drop::ASK_OVER wait for the operator's word.
+            if to.playlist.is_some()
+                && let Some(running) = self.running.as_mut()
+            {
+                to.dropped = Some(running.home_state.dropped_songs.start());
+            }
             self.import_songs_to(&route.songs, &to);
         }
     }
@@ -8170,8 +8271,9 @@ impl App {
     /// it is answered; it never opens the list by itself.
     fn wait_on(&mut self, what: outside::Waiting) {
         let name = match what {
-            // Asked by `mirror`, with the device's name; and by `reports`, once.
-            outside::Waiting::Mirror(_) | outside::Waiting::Reports => return,
+            // Asked by `mirror`, with the device's name; by `reports`, once; and for songs dropped
+            // on a playlist, held back, as they land.
+            outside::Waiting::Mirror(_) | outside::Waiting::Reports | outside::Waiting::Drop(_) => return,
             outside::Waiting::Song(index) => self.show.presentations().get(index).map_or_else(
                 || crate::i18n::t("notices.ask.a_song", "A song").to_owned(),
                 |song| crate::i18n::quoted(&song.title),
@@ -8475,6 +8577,14 @@ impl App {
             }
             return;
         }
+        // Songs dropped on a playlist, held back: Add or Library Only.
+        if let outside::Waiting::Drop(drop) = what {
+            if let Some(running) = self.running.as_mut() {
+                answer_dropped(&mut running.home_state, drop, reload);
+                running.home_window.request_redraw();
+            }
+            return;
+        }
         // A device that wants to show its screen: Allow or Don't Allow.
         if let outside::Waiting::Mirror(device) = what {
             let said = self.mirror_answer(device, reload);
@@ -8489,7 +8599,7 @@ impl App {
             (outside::Waiting::Song(index), false) => self.keep_song(index),
             (outside::Waiting::Theme(index), true) => self.reload_theme(index),
             (outside::Waiting::Theme(index), false) => self.keep_theme(index),
-            (outside::Waiting::Mirror(_) | outside::Waiting::Reports, _) => return,
+            (outside::Waiting::Mirror(_) | outside::Waiting::Reports | outside::Waiting::Drop(_), _) => return,
         };
         // The answer is noted in the list (a problem with it too, and the question stays).
         let said = match result {
@@ -10238,9 +10348,11 @@ impl App {
 
     /// Adds the songs an import brought in (or found here already) to the playlist `to` names,
     /// if any: after the item it names in the playlist in front, else at the playlist's end. The
-    /// playlist is found again by its name if the list has changed since the drop. Returns
-    /// whether the window shows them: always, unless they were dropped on a playlist that isn't
-    /// the one open in the left column ([`shown_where_dropped`]).
+    /// playlist is found again by its name if the list has changed since the drop; more than
+    /// [`file_drop::ASK_OVER`] of one drop's wait for the operator's word
+    /// ([`put_dropped_in_playlist`]). Returns whether the window shows them: always, unless they
+    /// were dropped on a playlist that isn't the one open in the left column
+    /// ([`shown_where_dropped`]), or are held back.
     fn add_imported_to_playlist(&mut self, to: &SongsTo, done: &mut Imported) -> bool {
         let Some(spot) = &to.playlist else { return true };
         let Some(running) = self.running.as_mut() else { return true };
@@ -10252,10 +10364,21 @@ impl App {
             .iter()
             .filter_map(|&at| Some(service::Item::song(state.song_keys.get(at)?.clone(), songs.get(at)?.title.clone())))
             .collect();
-        if let Some(name) = put_in_playlist(state, spot, items) {
-            done.playlist = Some(name);
+        let landed = match to.dropped {
+            Some(drop) => put_dropped_in_playlist(state, spot, items, drop),
+            None => SongsLanded::Put(put_in_playlist(state, spot, items)),
+        };
+        match landed {
+            SongsLanded::Put(name) => {
+                if let Some(name) = name {
+                    done.playlist = Some(name);
+                }
+                shown
+            }
+            // Held back for the operator's word (or Library Only was said): the window stays as
+            // it is, and the notices ask.
+            SongsLanded::Kept => false,
         }
-        shown
     }
 
     /// Says in the notices what an import did (trouble when a file couldn't be read, else information:

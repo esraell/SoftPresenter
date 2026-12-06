@@ -16,8 +16,11 @@
 //! is tried again after the drag is read the way AppKit has it read today, as file URLs (`sp-video`'s
 //! `drag_offer`), in case the system lets the app in once the file is asked for that way. One
 //! still refused is asked for with the system's own Open window, where choosing it is the
-//! operator's word that the app may read it ([`chosen`]). Whatever is let in goes where the drop
-//! was going; what isn't is said with the sentence above. Each such drop leaves one line in the
+//! operator's word that the app may read it ([`chosen`]). That window chooses files only, never a
+//! folder, opens in the refused file's folder and names the file in its title; only a file of a
+//! refused file's name is taken from it (a folder chosen once brought in a chat program's every
+//! cached file). Whatever is let in goes where the drop was going; what isn't is said with the
+//! sentence above, and a choice that wasn't a dropped file is said too. Each such drop leaves one line in the
 //! log saying what the system did at each step, with the other program's id and never a file's
 //! name. A drop whose files all open reads nothing more; it logs one line only if some came from
 //! another program's folder, saying from which and that none was refused. Nothing here
@@ -115,6 +118,8 @@ pub trait System {
     /// The system's number for its refusal to open `path` (a file, or a folder to list);
     /// `None` when it opens, and for what is neither.
     fn refusal(&self, path: &Path) -> Option<i32>;
+    /// Whether `path` is a folder.
+    fn is_folder(&self, path: &Path) -> bool;
     /// Reads the drag in hand as file URLs, and the kinds it offers.
     fn drag(&self) -> Drag;
 }
@@ -139,6 +144,10 @@ impl System for Mac {
             return None;
         };
         tried.err().and_then(|problem| problem.raw_os_error())
+    }
+
+    fn is_folder(&self, path: &Path) -> bool {
+        std::fs::metadata(path).is_ok_and(|meta| meta.is_dir())
     }
 
     fn drag(&self) -> Drag {
@@ -268,6 +277,32 @@ fn types_said(types: &[String]) -> String {
     said.join(", ")
 }
 
+/// The Open window's title, asking again for the files of a drop macOS refused: the file by its
+/// name, or, for several, how many with the first one's name.
+#[cfg(any(target_os = "macos", test))]
+pub fn choose_again(refused: &[(PathBuf, i32)]) -> String {
+    let name = |path: &Path| {
+        crate::i18n::quoted(
+            &path.file_name().map_or_else(|| path.display().to_string(), |n| n.to_string_lossy().into_owned()),
+        )
+    };
+    match refused {
+        [] => String::new(),
+        [(one, _)] => tf(
+            "notices.dialog.choose_dropped",
+            "Choose {name} again. macOS needs you to pick it here once before SoftPresenter can open it.",
+            &[("name", &name(one))],
+        ),
+        [(first, _), ..] => tn(
+            "notices.dialog.choose_dropped_many",
+            refused.len() as u64,
+            "Choose the {n} file you dropped again, starting with {name}. macOS needs you to pick it here once before SoftPresenter can open it.",
+            "Choose the {n} files you dropped again, starting with {name}. macOS needs you to pick them here once before SoftPresenter can open them.",
+            &[("name", &name(first))],
+        ),
+    }
+}
+
 /// What came of the Open window asking for the files a drop was refused.
 #[cfg(any(target_os = "macos", test))]
 #[derive(Debug, Default, PartialEq)]
@@ -280,9 +315,14 @@ pub struct Chosen {
     pub log: String,
 }
 
-/// Takes in the Open window's answer for the files a drop was `refused`: those `chosen` that
-/// open now go in; one still refused is said, and when nothing was chosen (the window was
-/// cancelled, or couldn't be shown) every refused file is.
+/// Takes in the Open window's answer for the files a drop was `refused`. Only what matches what
+/// was dropped is taken: a file chosen with a refused file's name (in another folder too: a copy
+/// saved to Downloads is the same file to the operator), each refused file once, and only if it
+/// opens now. A folder is never taken from this window, whatever the window let be chosen (a
+/// chat program's whole folder of cached files once came in that way), and nor is a file of
+/// any other name: those left out are said. A refused file not chosen, or still refused, is said
+/// as when the window is cancelled (or couldn't be shown) and every refused file is; but when
+/// nothing chosen was a dropped file, that alone is said.
 #[cfg(any(target_os = "macos", test))]
 pub fn chosen(refused: &[(PathBuf, i32)], chosen: Vec<PathBuf>, system: &dyn System) -> Chosen {
     let asked = refused.len();
@@ -291,8 +331,25 @@ pub fn chosen(refused: &[(PathBuf, i32)], chosen: Vec<PathBuf>, system: &dyn Sys
         return Chosen { open: Vec::new(), said: sentences(refused), log };
     }
     let count = chosen.len();
+    // The refused files not chosen yet.
+    let mut waiting: Vec<&(PathBuf, i32)> = refused.iter().collect();
     let (mut open, mut still, mut after) = (Vec::new(), Vec::new(), Vec::new());
+    let (mut folders, mut others, mut elsewhere) = (0, 0, 0);
     for path in chosen {
+        if system.is_folder(&path) {
+            folders += 1;
+            continue;
+        }
+        let same =
+            |(dropped, _): &&(PathBuf, i32)| dropped.file_name().is_some() && dropped.file_name() == path.file_name();
+        let Some(at) = waiting.iter().position(same) else {
+            others += 1;
+            continue;
+        };
+        let (dropped, _) = waiting.remove(at);
+        if dropped.parent() != path.parent() {
+            elsewhere += 1;
+        }
         match system.refusal(&path).filter(|number| *number == NOT_PERMITTED) {
             None => {
                 after.push("opens".to_owned());
@@ -305,11 +362,53 @@ pub fn chosen(refused: &[(PathBuf, i32)], chosen: Vec<PathBuf>, system: &dyn Sys
         }
     }
     after.dedup();
-    let log = format!(
-        "the Open window for {asked} dropped files macOS refused: {count} chosen; after choosing: {}",
-        after.join(", ")
-    );
-    Chosen { open, said: sentences(&still), log }
+    let (left_out, not_chosen) = (folders + others, waiting.len());
+    // None chosen was a dropped file: that alone is said.
+    let none_dropped = count == left_out;
+    let mut said = Vec::new();
+    if !none_dropped {
+        let not_in: Vec<(PathBuf, i32)> = waiting.into_iter().cloned().chain(still).collect();
+        said = sentences(&not_in);
+    }
+    if left_out > 0 {
+        said.push(match (none_dropped, asked) {
+            (true, 1) => {
+                crate::i18n::t("notices.open.not_dropped", "That wasn't the file you dropped, so nothing was added.")
+                    .to_owned()
+            }
+            (true, _) => crate::i18n::t(
+                "notices.open.not_dropped_files",
+                "Those weren't the files you dropped, so nothing was added.",
+            )
+            .to_owned(),
+            (false, _) => tn(
+                "notices.open.not_dropped_some",
+                left_out as u64,
+                "{n} file you chose wasn't one you dropped, so it wasn't added.",
+                "{n} files you chose weren't ones you dropped, so they weren't added.",
+                &[],
+            ),
+        });
+    }
+    let mut parts = vec![format!("{count} chosen")];
+    if folders > 0 {
+        parts.push(format!("{folders} a folder, never taken from this window"));
+    }
+    if others > 0 {
+        parts.push(format!("{others} named as no dropped file, not taken"));
+    }
+    if elsewhere > 0 {
+        parts.push(format!("{elsewhere} a dropped file's name in another folder"));
+    }
+    if !after.is_empty() {
+        parts.push(format!("after choosing: {}", after.join(", ")));
+    }
+    parts.push(format!("{} taken in", open.len()));
+    if not_chosen > 0 {
+        parts.push(format!("{not_chosen} of the dropped files not chosen"));
+    }
+    let log = format!("the Open window for {asked} dropped files macOS refused: {}", parts.join("; "));
+    Chosen { open, said, log }
 }
 
 #[cfg(test)]
@@ -328,11 +427,18 @@ mod tests {
         drag: Drag,
         drags_read: Cell<u32>,
         asked: RefCell<Vec<PathBuf>>,
+        /// What is a folder.
+        folders: Vec<PathBuf>,
     }
 
     impl StandIn {
         fn refusing(mut self, path: &Path, number: i32, until_read: u32) -> StandIn {
             self.refuses.insert(path.to_owned(), (number, until_read));
+            self
+        }
+
+        fn with_folder(mut self, path: &Path) -> StandIn {
+            self.folders.push(path.to_owned());
             self
         }
 
@@ -350,6 +456,10 @@ mod tests {
             self.asked.borrow_mut().push(path.to_owned());
             let (number, until_read) = *self.refuses.get(path)?;
             (self.drags_read.get() < until_read).then_some(number)
+        }
+
+        fn is_folder(&self, path: &Path) -> bool {
+            self.folders.iter().any(|folder| folder == path)
         }
 
         fn drag(&self) -> Drag {
@@ -486,9 +596,117 @@ mod tests {
         assert_eq!(answer.said, [sentence(&picture, &std::io::Error::from_raw_os_error(NOT_PERMITTED))]);
         assert_eq!(
             answer.log,
-            "the Open window for 2 dropped files macOS refused: 2 chosen; after choosing: opens, errno 1"
+            "the Open window for 2 dropped files macOS refused: 2 chosen; after choosing: opens, errno 1; 1 taken in"
         );
         assert_eq!(system.drags_read.get(), 0);
+    }
+
+    const NOT_DROPPED: &str = "That wasn't the file you dropped, so nothing was added.";
+
+    #[test]
+    fn a_folder_chosen_in_the_open_window_is_never_taken_in_and_that_is_said() {
+        // The refused file's own folder, chosen as it opened there with nothing picked: every
+        // file the chat program had kept there would have come in.
+        let bundle = in_chat("Sunday.proBundle");
+        let folder = bundle.parent().unwrap().to_owned();
+        let system = StandIn::default().with_folder(&folder);
+        let answer = chosen(&[(bundle.clone(), NOT_PERMITTED)], vec![folder.clone()], &system);
+        assert!(answer.open.is_empty(), "nothing is taken in");
+        assert_eq!(answer.said, [NOT_DROPPED], "said plainly, and only that");
+        assert_eq!(
+            answer.log,
+            "the Open window for 1 dropped files macOS refused: 1 chosen; 1 a folder, never taken from this window; \
+             0 taken in; 1 of the dropped files not chosen"
+        );
+        assert!(system.asked.borrow().is_empty(), "the folder isn't even tried");
+        // Nor beside the file itself.
+        let answer = chosen(&[(bundle.clone(), NOT_PERMITTED)], vec![folder.clone(), bundle.clone()], &system);
+        assert_eq!(answer.open, std::slice::from_ref(&bundle));
+        assert_eq!(answer.said, ["1 file you chose wasn't one you dropped, so it wasn't added."]);
+        // The file chosen beside it, but still refused: that is said, and the folder as one
+        // choice that wasn't a dropped file (not that nothing chosen was).
+        let system = StandIn::default().with_folder(&folder).refusing(&bundle, NOT_PERMITTED, u32::MAX);
+        let answer = chosen(&[(bundle.clone(), NOT_PERMITTED)], vec![folder, bundle.clone()], &system);
+        assert!(answer.open.is_empty());
+        assert_eq!(
+            answer.said,
+            [
+                sentence(&bundle, &std::io::Error::from_raw_os_error(NOT_PERMITTED)),
+                "1 file you chose wasn't one you dropped, so it wasn't added.".to_owned()
+            ]
+        );
+    }
+
+    #[test]
+    fn a_file_of_another_name_chosen_in_the_open_window_is_not_taken_in_and_that_is_said() {
+        let bundle = in_chat("Sunday.proBundle");
+        let other = in_chat("Easter.proBundle");
+        let answer = chosen(&[(bundle, NOT_PERMITTED)], vec![other], &StandIn::default());
+        assert!(answer.open.is_empty());
+        assert_eq!(answer.said, [NOT_DROPPED]);
+        assert_eq!(
+            answer.log,
+            "the Open window for 1 dropped files macOS refused: 1 chosen; 1 named as no dropped file, not taken; \
+             0 taken in; 1 of the dropped files not chosen"
+        );
+        assert!(!answer.log.contains("Easter") && !answer.log.contains("someone"), "no file's name: {}", answer.log);
+        // Several dropped, none of them chosen.
+        let refused = [(in_chat("Sky.png"), NOT_PERMITTED), (in_chat("Sea.png"), NOT_PERMITTED)];
+        let answer = chosen(&refused, vec![in_chat("Hills.png")], &StandIn::default());
+        assert!(answer.open.is_empty());
+        assert_eq!(answer.said, ["Those weren't the files you dropped, so nothing was added."]);
+    }
+
+    #[test]
+    fn the_dropped_file_chosen_from_another_folder_is_taken_in() {
+        // Saved from the chat program to Downloads, and chosen there: the same file to the
+        // operator.
+        let bundle = in_chat("Sunday.proBundle");
+        let saved = PathBuf::from("/Users/someone/Downloads/Sunday.proBundle");
+        let answer = chosen(&[(bundle, NOT_PERMITTED)], vec![saved.clone()], &StandIn::default());
+        assert_eq!(answer.open, [saved]);
+        assert!(answer.said.is_empty());
+        assert_eq!(
+            answer.log,
+            "the Open window for 1 dropped files macOS refused: 1 chosen; 1 a dropped file's name in another folder; \
+             after choosing: opens; 1 taken in"
+        );
+    }
+
+    #[test]
+    fn of_several_refused_only_those_chosen_by_name_come_in_and_the_rest_are_said() {
+        let (sky, sea, hills) = (in_chat("Sky.png"), in_chat("Sea.png"), in_chat("Hills.png"));
+        let refused = [(sky.clone(), NOT_PERMITTED), (sea.clone(), NOT_PERMITTED), (hills.clone(), NOT_PERMITTED)];
+        // Sky and Hills chosen, with a file nobody dropped and Hills a second time; Sea not.
+        let stranger = in_chat("Stranger.png");
+        let answer = chosen(&refused, vec![hills.clone(), stranger, sky.clone(), hills.clone()], &StandIn::default());
+        assert_eq!(answer.open, [hills, sky], "each dropped file once, in the order chosen");
+        let sea_said = sentence(&sea, &std::io::Error::from_raw_os_error(NOT_PERMITTED));
+        assert_eq!(
+            answer.said,
+            [sea_said, "2 files you chose weren't ones you dropped, so they weren't added.".to_owned()],
+            "Sea didn't come in, and two of the choices weren't dropped files"
+        );
+        assert_eq!(
+            answer.log,
+            "the Open window for 3 dropped files macOS refused: 4 chosen; 2 named as no dropped file, not taken; \
+             after choosing: opens; 2 taken in; 1 of the dropped files not chosen"
+        );
+    }
+
+    #[test]
+    fn the_open_window_names_the_file_it_asks_for_again() {
+        let one = choose_again(&[(in_chat("Sunday.proBundle"), NOT_PERMITTED)]);
+        assert_eq!(
+            one,
+            "Choose \u{201c}Sunday.proBundle\u{201d} again. macOS needs you to pick it here once before \
+             SoftPresenter can open it."
+        );
+        let several = choose_again(&[(in_chat("Sky.png"), NOT_PERMITTED), (in_chat("Sea.png"), NOT_PERMITTED)]);
+        assert!(
+            several.starts_with("Choose the 2 files you dropped again, starting with \u{201c}Sky.png\u{201d}."),
+            "{several}"
+        );
     }
 
     #[cfg(target_os = "macos")]

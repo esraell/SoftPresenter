@@ -549,6 +549,109 @@ impl DeckDrops {
     }
 }
 
+/// More songs than this from one drop wait for the operator's word before they go into the
+/// playlist dropped on ([`DroppedSongs`]); they come into the library either way. A folder chosen
+/// by mistake once put some 600 songs into a church's playlist for Sunday.
+pub const ASK_OVER: usize = 30;
+
+/// What becomes of songs a drop brings to the playlist dropped on ([`DroppedSongs::land`]).
+#[derive(Debug, PartialEq)]
+pub enum Landing {
+    /// They go in now.
+    Put(Vec<Item>),
+    /// They are held back with the drop's others, this many in all, until the operator answers.
+    Held(usize),
+    /// They stay out: the operator said Library Only for their drop.
+    LibraryOnly,
+}
+
+/// Songs dropped on a playlist, counted by the drop they came with, however they come in (the
+/// songs of a large bundle come once it has been read, after the rest of its drop): once more
+/// than [`ASK_OVER`] of one drop's would have gone into the playlist, they and the rest of that
+/// drop's are held back until the operator says Add (or Library Only).
+#[derive(Debug, Default)]
+pub struct DroppedSongs {
+    next: u64,
+    drops: Vec<SongsOfDrop>,
+}
+
+#[derive(Debug)]
+struct SongsOfDrop {
+    id: u64,
+    /// Where they go.
+    spot: PlaylistSpot,
+    /// How many went into the playlist.
+    put: usize,
+    /// Those held back, waiting for the answer.
+    held: Vec<Item>,
+    /// The answer, once given: true for Add.
+    answer: Option<bool>,
+}
+
+impl DroppedSongs {
+    /// How many drops are remembered: the newest, and any whose songs wait for an answer.
+    const KEPT: usize = 16;
+
+    /// A number for a new drop of songs on a playlist.
+    pub fn start(&mut self) -> u64 {
+        self.next += 1;
+        self.next
+    }
+
+    /// What becomes of `items`, songs of the drop `id` coming to the playlist `spot`: they go in
+    /// while the drop has put no more than [`ASK_OVER`] in, and after Add; they are held back
+    /// with the drop's others once it would put more, or has some held already; after Library
+    /// Only, they stay out.
+    pub fn land(&mut self, id: u64, spot: &PlaylistSpot, items: Vec<Item>) -> Landing {
+        // None came (a bundle whose songs couldn't be read): nothing to put in or to ask about.
+        if items.is_empty() {
+            return Landing::Put(items);
+        }
+        let at = match self.drops.iter().position(|drop| drop.id == id) {
+            Some(at) => at,
+            None => {
+                self.forget_old();
+                let drop = SongsOfDrop { id, spot: spot.clone(), put: 0, held: Vec::new(), answer: None };
+                self.drops.push(drop);
+                self.drops.len() - 1
+            }
+        };
+        let drop = &mut self.drops[at];
+        match drop.answer {
+            Some(false) => Landing::LibraryOnly,
+            None if !drop.held.is_empty() || drop.put + items.len() > ASK_OVER => {
+                drop.held.extend(items);
+                Landing::Held(drop.held.len())
+            }
+            _ => {
+                drop.put += items.len();
+                Landing::Put(items)
+            }
+        }
+    }
+
+    /// The operator's answer for the drop `id` (true for Add): where its songs held back go, and
+    /// they, taken out (whatever the answer, so they are handed out once). `None` for a drop not
+    /// known.
+    pub fn answer(&mut self, id: u64, add: bool) -> Option<(PlaylistSpot, Vec<Item>)> {
+        let drop = self.drops.iter_mut().find(|drop| drop.id == id)?;
+        drop.answer = Some(add);
+        let held = std::mem::take(&mut drop.held);
+        if add {
+            drop.put += held.len();
+        }
+        Some((drop.spot.clone(), held))
+    }
+
+    /// Lets the oldest drops go, past [`DroppedSongs::KEPT`], unless their songs wait.
+    fn forget_old(&mut self) {
+        while self.drops.len() >= Self::KEPT {
+            let Some(at) = self.drops.iter().position(|drop| drop.held.is_empty()) else { break };
+            self.drops.remove(at);
+        }
+    }
+}
+
 /// The pointer's place in the window's points, from its place on the screen (in points from
 /// the top left of the main display, as macOS gives it), the window's inner top left corner
 /// (in pixels in that same space, as winit gives it), the window's scale factor, and egui's

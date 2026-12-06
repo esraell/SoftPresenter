@@ -49,6 +49,10 @@ pub const DONT_ALLOW: &str = "mirror:deny";
 pub const KEEP_REPORTS: &str = "reports:keep";
 pub const REPORTS_OFF: &str = "reports:off";
 
+/// The answers a question about songs dropped on a playlist, held back, offers.
+pub const ADD_DROPPED: &str = "drop:add";
+pub const LIBRARY_ONLY: &str = "drop:library";
+
 /// What kind of entry a notice is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -234,6 +238,20 @@ impl Notices {
         self.push(Kind::Question, text.into(), Some(about), actions);
     }
 
+    /// Asks whether songs dropped on a playlist, held back (`drop`, the drop's number), go into
+    /// it (Add) or stay in the library only (Library Only). It waits at the head of the list
+    /// until answered; asked again for the same drop (more of its songs came), it says the new
+    /// words in place of the old.
+    pub fn ask_to_add(&mut self, drop: u64, text: impl Into<String>) {
+        let about = Waiting::Drop(drop);
+        self.settle(about);
+        let actions = vec![
+            Action { id: ADD_DROPPED.to_owned(), label: t("notices.ask.add", "Add").to_owned() },
+            Action { id: LIBRARY_ONLY.to_owned(), label: t("notices.ask.library_only", "Library Only").to_owned() },
+        ];
+        self.push(Kind::Question, text.into(), Some(about), actions);
+    }
+
     /// Whether a question about this waits for an answer.
     pub fn asks_about(&self, about: Waiting) -> bool {
         self.list.iter().any(|notice| notice.about == Some(about))
@@ -254,7 +272,7 @@ impl Notices {
     }
 
     /// What an answer to an entry asks for: the thing it is about, and true for Reload (or
-    /// Allow). `None` when there is no such question or answer.
+    /// Allow, Keep on, Add). `None` when there is no such question or answer.
     pub fn answer(&self, id: u64, action: &str) -> Option<(Waiting, bool)> {
         let notice = self.list.iter().find(|notice| notice.id == id)?;
         let about = notice.about?;
@@ -262,7 +280,7 @@ impl Notices {
             .actions
             .iter()
             .any(|offered| offered.id == action)
-            .then_some((about, action == RELOAD || action == ALLOW || action == KEEP_REPORTS))
+            .then_some((about, action == RELOAD || action == ALLOW || action == KEEP_REPORTS || action == ADD_DROPPED))
     }
 
     /// Why nothing happened ("Look a passage up first."), said at the place of action for a

@@ -105,14 +105,16 @@ impl Stamps {
 }
 
 /// Something the app is waiting on a choice for: a song or theme changed outside it, a
-/// device that wants to show its screen (by the number the receiving program gave it), or the
-/// one-time notice that anonymous reports are on.
+/// device that wants to show its screen (by the number the receiving program gave it), the
+/// one-time notice that anonymous reports are on, or the songs of a drop held back from the
+/// playlist they were dropped on (by the drop's number, `file_drop::DroppedSongs`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Waiting {
     Song(usize),
     Theme(usize),
     Mirror(u64),
     Reports,
+    Drop(u64),
 }
 
 #[cfg(test)]

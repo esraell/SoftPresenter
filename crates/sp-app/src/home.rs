@@ -316,6 +316,9 @@ pub struct HomeState {
     /// Reload (true) or Keep mine, chosen for something changed outside SoftPresenter, in the
     /// list or in the strip under the song's title bar.
     pub waiting_choice: Option<(crate::outside::Waiting, bool)>,
+    /// Songs dropped on a playlist, counted by drop: those of a drop of more than
+    /// [`crate::file_drop::ASK_OVER`] held back until the operator says Add or Library Only.
+    pub dropped_songs: crate::file_drop::DroppedSongs,
     /// Export…, chosen on a song's or a playlist's right-click menu.
     pub export_request: Option<ExportRequest>,
     /// The slide being edited. While this is set the window shows the Edit view.
@@ -2224,6 +2227,7 @@ impl Default for HomeState {
             file_drag: crate::file_drop::FileDrag::default(),
             notices: crate::notices::Notices::default(),
             waiting_choice: None,
+            dropped_songs: crate::file_drop::DroppedSongs::default(),
             export_request: None,
             editing: None,
             pending_edit: None,
@@ -20191,6 +20195,170 @@ mod tests {
         assert_eq!(show.live(), Some(SlideRef { presentation: 1, slide: 1 }));
         assert!(!state.version_switch.slide_on(here(&state), None), "the version goes on");
         assert_eq!(state.version_switch.version(), Some(version));
+    }
+
+    /// `count` songs as an import of dropped song files lands them (`App::add_imported_to_playlist`):
+    /// one item for each, named after its file.
+    fn dropped_songs(files: &[std::path::PathBuf]) -> Vec<crate::service::Item> {
+        files
+            .iter()
+            .map(|path| {
+                let title = path.file_stem().unwrap().to_string_lossy().into_owned();
+                crate::service::Item::song(title.to_lowercase().replace(' ', "-"), title)
+            })
+            .collect()
+    }
+
+    /// The question waiting about the songs of a drop, if there is one: its number and words.
+    fn drop_question(state: &HomeState, drop: u64) -> Option<(u64, String)> {
+        state
+            .notices
+            .entries()
+            .find(|notice| notice.about == Some(crate::outside::Waiting::Drop(drop)))
+            .map(|notice| (notice.id, notice.text.clone()))
+    }
+
+    #[test]
+    fn a_folder_of_more_than_thirty_songs_dropped_on_a_playlist_waits_for_add_then_goes_in_where_dropped() {
+        use crate::file_drop::{DropTarget, Kind};
+        use crate::versions::Showing;
+        // A folder of 31 song files (words written for the test), as the Finder drops it.
+        let folder = std::env::temp_dir().join(format!("sp-drop-many-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        for n in 1..=31 {
+            let words = format!("Song {n:02}\n\n[Verse 1]\nA line written for song {n}\n");
+            std::fs::write(folder.join(format!("Song {n:02}.txt")), words).unwrap();
+        }
+        // It is songs, it goes to the playlist dropped on (below Alpha), and it is 31 to import.
+        assert_eq!(crate::file_drop::kind_of(&folder), Kind::Song);
+        let on = DropTarget::Playlist { index: 0, after: Some(0) };
+        let route = crate::file_drop::route(&[(folder.clone(), Kind::Song)], Some(&on));
+        assert_eq!((route.songs.as_slice(), route.songs_to.as_ref()), (std::slice::from_ref(&folder), Some(&on)));
+        let mut files: Vec<std::path::PathBuf> =
+            crate::load::files_to_import(std::slice::from_ref(&folder)).into_iter().map(|(path, _)| path).collect();
+        files.sort();
+        assert_eq!(files.len(), 31);
+        std::fs::remove_dir_all(&folder).unwrap();
+
+        // Beta on screen in a theme version, Alpha open above it, as the operator has it.
+        let version = sp_model::Uuid::from_u128(7);
+        let (mut show, mut state) = find_drag_setting();
+        let (ctx, mut commands) = (egui::Context::default(), Vec::new());
+        for time in [0.0, 0.1] {
+            found_step(&ctx, &mut show, &mut state, vec![], time, &mut commands);
+        }
+        let beta = SlideRef { presentation: 1, slide: 0 };
+        let here = |state: &HomeState| Showing { song: 1, item: state.live_item };
+        show.apply(Command::GoTo(beta));
+        found_step(&ctx, &mut show, &mut state, vec![], 0.2, &mut commands);
+        state.version_switch.use_version(Some(version), false, Some(here(&state)));
+        state.version_switch.slide_on(here(&state), None);
+        state.services.chosen = Some(0);
+        found_step(&ctx, &mut show, &mut state, vec![], 0.3, &mut commands);
+        assert_eq!(state.live_item, Some(1));
+        let titles = |state: &HomeState| -> Vec<String> {
+            state.services.list[0].items.iter().map(|item| item.title().to_owned()).collect()
+        };
+
+        // Imported into the library, the 31 land for the playlist: held back, and asked about.
+        let name = state.services.list[0].name.clone();
+        let spot = crate::PlaylistSpot { index: 0, name: name.clone(), after: Some(0), drop: None };
+        let drop = state.dropped_songs.start();
+        let landed = crate::put_dropped_in_playlist(&mut state, &spot, dropped_songs(&files), drop);
+        assert_eq!(landed, crate::SongsLanded::Kept);
+        assert_eq!(titles(&state), ["Alpha", "Beta"], "the playlist is as it was");
+        assert_eq!((state.services.chosen, state.live_item), (Some(0), Some(1)), "nothing the operator looks at moved");
+        let (question, words) = drop_question(&state, drop).expect("the notices ask");
+        assert_eq!(words, format!("Add 31 songs to the playlist {name}?"));
+        assert_eq!(state.notices.look(), crate::notices::Look::Question);
+
+        // Add, as its button (or `sp notices answer N drop:add`) answers: in, in order, after
+        // Alpha, where they were dropped; Beta, on screen, is known where it is now.
+        let answer = state.notices.answer(question, crate::notices::ADD_DROPPED);
+        assert_eq!(answer, Some((crate::outside::Waiting::Drop(drop), true)));
+        crate::answer_dropped(&mut state, drop, true);
+        let mut want = vec!["Alpha".to_owned()];
+        want.extend((1..=31).map(|n| format!("Song {n:02}")));
+        want.push("Beta".to_owned());
+        assert_eq!(titles(&state), want);
+        assert_eq!(
+            state.services.chosen,
+            Some(31),
+            "the last put in is the open item, as songs dropped on the playlist open are left"
+        );
+        assert_eq!(state.live_item, Some(32), "Beta moved down past them (item_put_in)");
+        assert!(state.version_switch.lights(32, version), "the version is still on for Beta");
+        assert_eq!(drop_question(&state, drop), None, "the question is answered");
+        assert_eq!(show.live(), Some(beta), "the screens show what they did");
+        // More of that drop's songs coming later (a large bundle's) go straight in after Add.
+        let later = vec![crate::service::Item::song("late".to_owned(), "Late".to_owned())];
+        let landed = crate::put_dropped_in_playlist(&mut state, &spot, later, drop);
+        assert!(matches!(landed, crate::SongsLanded::Put(Some(_))), "{landed:?}");
+    }
+
+    #[test]
+    fn thirty_songs_dropped_go_in_at_once_and_more_of_one_drop_wait_together_or_stay_out() {
+        use crate::service::Item;
+        let songs = |from: usize, count: usize| -> Vec<Item> {
+            (from..from + count).map(|n| Item::song(format!("song-{n}"), format!("Song {n}"))).collect()
+        };
+        let (_, mut state) = find_drag_setting();
+        let spot = |state: &HomeState| crate::PlaylistSpot {
+            index: 1,
+            name: state.services.list[1].name.clone(),
+            after: None,
+            drop: None,
+        };
+        let evening = spot(&state);
+        // Thirty: in at once, nothing asked.
+        let drop = state.dropped_songs.start();
+        let landed = crate::put_dropped_in_playlist(&mut state, &evening, songs(0, 30), drop);
+        assert_eq!(landed, crate::SongsLanded::Put(Some(evening.name.clone())));
+        assert_eq!(state.services.list[1].items.len(), 30);
+        assert_eq!(drop_question(&state, drop), None);
+        assert_eq!(crate::file_drop::ASK_OVER, 30);
+
+        // Twenty now and fifteen of the same drop later (a large bundle read after the rest):
+        // the twenty go in, the fifteen would make it 35, so they wait.
+        let (_, mut state) = find_drag_setting();
+        let drop = state.dropped_songs.start();
+        let first = crate::put_dropped_in_playlist(&mut state, &evening, songs(0, 20), drop);
+        assert_eq!(first, crate::SongsLanded::Put(Some(evening.name.clone())));
+        let later = crate::put_dropped_in_playlist(&mut state, &evening, songs(20, 15), drop);
+        assert_eq!(later, crate::SongsLanded::Kept);
+        assert_eq!(state.services.list[1].items.len(), 20);
+        // One drop of 31, and five more of it later: one question, for all 36.
+        let drop = state.dropped_songs.start();
+        crate::put_dropped_in_playlist(&mut state, &evening, songs(100, 31), drop);
+        crate::put_dropped_in_playlist(&mut state, &evening, songs(200, 5), drop);
+        let asked: Vec<_> = state
+            .notices
+            .entries()
+            .filter(|notice| notice.about == Some(crate::outside::Waiting::Drop(drop)))
+            .map(|notice| notice.text.clone())
+            .collect();
+        assert_eq!(asked, ["Add 36 songs to the playlist Evening?"]);
+
+        // Library Only: the playlist stays as it was, and so it does for more of that drop.
+        let (question, _) = drop_question(&state, drop).unwrap();
+        let answer = state.notices.answer(question, crate::notices::LIBRARY_ONLY);
+        assert_eq!(answer, Some((crate::outside::Waiting::Drop(drop), false)));
+        crate::answer_dropped(&mut state, drop, false);
+        assert_eq!(state.services.list[1].items.len(), 20);
+        assert_eq!(drop_question(&state, drop), None);
+        let more = crate::put_dropped_in_playlist(&mut state, &evening, songs(300, 2), drop);
+        assert_eq!(more, crate::SongsLanded::Kept);
+        assert_eq!(state.services.list[1].items.len(), 20);
+
+        // Add, after the playlist was deleted: nothing goes anywhere else, and it is said.
+        let drop = state.dropped_songs.start();
+        crate::put_dropped_in_playlist(&mut state, &evening, songs(400, 40), drop);
+        state.services.list.remove(1);
+        crate::answer_dropped(&mut state, drop, true);
+        assert!(state.services.list.iter().all(|list| list.items.iter().all(|item| item.title() != "Song 400")));
+        assert_eq!(state.notices.newest(), Some("The playlist Evening is gone, so the songs are only in the library."));
+        assert_eq!(drop_question(&state, drop), None);
     }
 
     /// Command-N, then the title typed over and Enter (Create) in the New Song sheet, from the
