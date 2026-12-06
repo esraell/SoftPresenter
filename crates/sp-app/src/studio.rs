@@ -4836,13 +4836,10 @@ pub fn item_menu(
         _ => None,
     };
     if let Some(what) = announced {
-        // A media playlist with nothing in it: Play is greyed, saying so.
+        // A media playlist with nothing in it to play (every item off, or none in the bin): Play
+        // is greyed, saying so.
         let empty = match what {
-            crate::announcements::Announce::MediaPlaylist(id) => state
-                .media_playlists
-                .iter()
-                .find(|playlist| playlist.id == id)
-                .is_none_or(|playlist| crate::media::playlist_places(&playlist.files, show.media()).is_empty()),
+            crate::announcements::Announce::MediaPlaylist(id) => playlist_has_nothing_on(state, show.media(), id),
             _ => false,
         };
         let hint = t("left.item.announce.hint", "It goes round by itself over the slides until it is cleared");
@@ -7822,6 +7819,12 @@ fn nothing_on(playlist: &crate::media::Playlist, bin: &[sp_model::MediaItem]) ->
     !playlist.files_on().any(|file| bin.iter().any(|item| &item.path == file))
 }
 
+/// The same for the media playlist `id`, by its id (as a playlist's item names it): one
+/// deleted has nothing to play either.
+fn playlist_has_nothing_on(state: &HomeState, bin: &[sp_model::MediaItem], id: sp_model::Uuid) -> bool {
+    state.media_playlists.iter().find(|playlist| playlist.id == id).is_none_or(|playlist| nothing_on(playlist, bin))
+}
+
 /// "5 Seconds", as the menus of a media playlist's times say it.
 fn seconds_words(seconds: u32) -> String {
     tf("media.seconds", "{n} Seconds", &[("n", &seconds.to_string())])
@@ -8968,6 +8971,27 @@ pub mod tests {
         assert_eq!(header, ["Rename", "Move 2 Up", "Move 2 Down", "Remove 2 Items from Playlist"]);
         let song = drawn_words(&mut state, &show, 0);
         assert!(song.iter().any(|words| words == "Move Up"), "not among them: just it {song:?}");
+    }
+
+    /// A media playlist item's Play on Announcements Layer is greyed when the playlist has
+    /// nothing to play: every item switched off counts, as in the media strip's menu.
+    #[test]
+    fn a_media_playlist_with_every_item_off_has_nothing_to_play() {
+        let bin = vec![
+            sp_model::MediaItem::new("Red.png".to_owned(), "/m/Red.png".into()),
+            sp_model::MediaItem::new("Blue.png".to_owned(), "/m/Blue.png".into()),
+        ];
+        let mut playlist = crate::media::Playlist::new("Loop".to_owned());
+        playlist.files = vec!["/m/Red.png".into(), "/m/Blue.png".into()];
+        let id = playlist.id;
+        let mut state = HomeState { media_playlists: vec![playlist], ..HomeState::default() };
+        assert!(!playlist_has_nothing_on(&state, &bin, id));
+        state.media_playlists[0].set_off(std::path::Path::new("/m/Red.png"), true);
+        assert!(!playlist_has_nothing_on(&state, &bin, id), "Blue is still on");
+        state.media_playlists[0].set_off(std::path::Path::new("/m/Blue.png"), true);
+        assert!(playlist_has_nothing_on(&state, &bin, id), "every item off");
+        assert!(playlist_has_nothing_on(&state, &[], id), "none of them in the bin");
+        assert!(playlist_has_nothing_on(&state, &bin, sp_model::Uuid::new_v4()), "a playlist deleted since");
     }
 
     #[test]
