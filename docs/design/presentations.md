@@ -465,6 +465,72 @@ Presentations), `left.new_song` → `left.new_presentation`, and the sheet's `di
 | `topbar.find` | Find a song, a line, or a verse | stays (doubtful, D1) |
 | `topbar.find.hint` | Find a song by its title or a line of its words, or a Bible passage or verse (press /, or {key}) | stays (doubtful, D1) |
 
+### Counted strings, and strings only a translation says "song" in
+
+Found by reading the four languages' tables for their words for song (55 more keys). Most
+are counted strings ("{n} song", with each language's plural forms), which the first table's
+search of the code passed over; 3 change, 42 stay, and 10 have no "song" in English
+but one in a translation, to be read again in phase 2. The translations themselves are not written
+yet for any changed string: §1's table is the glossary they follow.
+
+| Key | English now (one form) | Call |
+|---|---|---|
+| `dialogs.delete_song.live` | It’s on the screens now; it comes off. | the English has no "song"; a translation does: read each again in phase 2 |
+| `edit.songs.no_slides` | {title} has no slides yet | the English has no "song"; a translation does: read each again in phase 2 |
+| `editor.item.group` | The group of the slide on screen. | stays: the translations say "part of a song", which a group is |
+| `freesongbooks.busy` | {name} is being downloaded already. | stays |
+| `freesongbooks.failed` | {name} wasn’t installed: {problem} | stays |
+| `freesongbooks.installed_some_here` | Installed {name}: {songs}, in the library {name}; {n} of them was in your library already. | stays |
+| `freesongbooks.not_installed` | {name} isn’t installed. | stays |
+| `freesongbooks.not_saved` | {name} couldn’t be saved for reading: {error} | stays |
+| `freesongbooks.remove_busy` | {name} is being downloaded; wait for that to end. | stays |
+| `freesongbooks.remove_title` | Remove {name}? | stays |
+| `freesongbooks.songs` | {n} song | stays |
+| `freesongbooks.unreadable` | {name} was downloaded, but this computer couldn’t read it. | stays |
+| `inspector.link.group` | Group | stays: the translations say "part of a song", which a group is |
+| `integrations.ask.what.hint` | For example: bring this week’s set list in as a playlist | the English has no "song"; a translation does: read each again in phase 2 |
+| `integrations.songbooks.count` | {n} songbook | stays |
+| `integrations.songbooks.songs` | {n} song | stays |
+| `integrations.timelychurch.songs` | {n} song | stays |
+| `integrations.timelychurch.uses_waiting` | {n} song shown is waiting to be told to TimelyChurch. | stays |
+| `left.added_songs` | Added {n} song to {list}. | **→** Added {n} presentation(s) to {list}. |
+| `left.import.words` | Words from Text… | stays |
+| `left.song.announce.hint` | Its slides go round by themselves over the slides (each for its Go to Next time, or 8 seconds) | the English has no "song"; a translation does: read each again in phase 2 |
+| `left.songs` | {n} song | **→** {n} presentation(s) |
+| `notices.bundle.more_songs` | {n} more song (a bundle brings in at most {most} songs) | stays |
+| `notices.bundle.no_room` | Could not make room for the bundle: {error} | the English has no "song"; a translation does: read each again in phase 2 |
+| `notices.catalog.offered` | {n} song you changed has a newer version in {source}; yours is kept | stays |
+| `notices.catalog.updated` | {n} song from {source} brought up to date | stays |
+| `notices.dialog.import_words` | Import Words from Text | stays |
+| `notices.import.imported_one` | Imported {title}{into}. | stays |
+| `notices.import.opening` | Opening {names}; the window says when its songs are in. | stays |
+| `notices.pack.ask_same` | {n} song in the pack is already here. Replace them with the pack's, keep both, or skip them? | stays |
+| `notices.pack.imported` | Imported {n} song: {names}. | stays |
+| `notices.pack.no_room` | Could not make room for the pack: {error} | the English has no "song"; a translation does: read each again in phase 2 |
+| `notices.pack.songs` | {n} song | stays |
+| `notices.songbooks.downloading_several` | Downloading {n} songbook from Worship Leader App in the background: {names}. | stays |
+| `notices.songs.unreadable` | {n} song can't be read and stays in the library, marked as can't be read: {list} | **→** {n} presentation(s) can’t be read and stay in the library, marked as can’t be read: {list} |
+| `notices.timelychurch.offered` | {n} song you changed has a newer version in TimelyChurch; yours is kept. | stays |
+| `notices.timelychurch.updated` | {n} song from TimelyChurch brought up to date. | stays |
+| `quickhelp.setup.from_yes` | Keep SoftProjector’s keys, its double-click and its end mark. | the English has no "song"; a translation does: read each again in phase 2 |
+| `quickhelp.slides.end_look` | Choose the end mark’s sign, size, colour and place. | the English has no "song"; a translation does: read each again in phase 2 |
+| `remote.refused.no_slide` | {title} has {n} slide; there is no slide {number}. | the English has no "song"; a translation does: read each again in phase 2 |
+| `settings.find.bringing` | Bringing in {n} song… {percent} | stays |
+| `settings.find.came` | {n} song came in | stays |
+| `settings.find.came_once` | {n} found in more than one place came in once. | stays |
+| `settings.find.caution.cloud` | {n} more song file here is only in the cloud, so it wasn’t looked at | stays |
+| `settings.find.coming` | {n} new song comes in, each songbook or library as a library of its own name. Songs already here stay out. | stays |
+| `settings.find.found` | {n} songbook or library found | stays |
+| `settings.find.left_out` | {n} already in your library was left out. | stays |
+| `settings.find.songs` | {n} song | stays |
+| `settings.pane.groups` | Groups | stays: the translations say "part of a song", which a group is |
+| `setup.languages.free_songs` | {n} free song | stays |
+| `setup.ready.free_songs` | {n} song from free songbooks | stays |
+| `setup.ready.from_computer` | {n} song from this computer, in {libraries} | stays |
+| `setup.songs.coming` | {n} song comes in with Continue, each library under its own name. | stays |
+| `slides.catalog.hint` | From {source}, not in your library: it joins it, in {library}, once you add it to a playlist or change it. Putting it on screen adds nothing. | the English has no "song"; a translation does: read each again in phase 2 |
+| `tools.stage.item.group` | Group | stays: the translations say "part of a song", which a group is |
+
 ### Outside the tables
 
 | Place | Now | Call |
