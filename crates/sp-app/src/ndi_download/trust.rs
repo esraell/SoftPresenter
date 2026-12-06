@@ -72,7 +72,16 @@ pub fn file_mark(file: &Path) -> std::io::Result<String> {
 
 /// Whether `runtime` is the file noted beside it when the app installed it: its SHA-256 is the
 /// one in the note. A note from before the hash was kept gets it now.
+///
+/// One at a time. At the start the library is asked about from two threads at once (the one
+/// that finds out for the window, and NDI's own, which waits for the answer), and for a note
+/// from before the hash was kept both wrote the note, through the same part-written file:
+/// one found the file there already, the other found it gone, neither noted the hash, and
+/// NDI counted as not installed for that run and, the note still without its hash, likely
+/// for the next as well.
 pub fn matches_note(runtime: &Path) -> Result<(), String> {
+    static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let folder = runtime.parent().ok_or("it is in no folder")?;
     let note = folder.join(INFO_FILE);
     let bytes = std::fs::read(&note).map_err(|_| "there is no note of what SoftPresenter installed".to_owned())?;
@@ -184,6 +193,34 @@ mod tests {
         std::fs::write(&runtime, b"changed since").unwrap();
         assert!(matches_note(&runtime).is_err());
         let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn an_old_install_asked_about_from_several_threads_at_once_passes_for_each() {
+        // As at the start, when the window's side and NDI's thread both ask: before, they
+        // wrote the note through one part-written file, and the library passed for neither.
+        for round in 0..20 {
+            let folder = folder(&format!("old-at-once-{round}"));
+            let runtime = folder.join("libndi.so.6");
+            std::fs::write(&runtime, b"installed by an earlier version").unwrap();
+            note(&folder, "");
+            let go = std::sync::Barrier::new(4);
+            let answers: Vec<Result<(), String>> = std::thread::scope(|scope| {
+                let asking: Vec<_> = (0..4)
+                    .map(|_| {
+                        scope.spawn(|| {
+                            go.wait();
+                            matches_note(&runtime)
+                        })
+                    })
+                    .collect();
+                asking.into_iter().map(|thread| thread.join().unwrap()).collect()
+            });
+            assert_eq!(answers, vec![Ok(()); 4], "round {round}");
+            let noted: Installed = serde_json::from_slice(&std::fs::read(folder.join(INFO_FILE)).unwrap()).unwrap();
+            assert_eq!(noted.runtime, file_mark(&runtime).unwrap());
+            let _ = std::fs::remove_dir_all(&folder);
+        }
     }
 
     #[test]
