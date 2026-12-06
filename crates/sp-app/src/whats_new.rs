@@ -2,8 +2,10 @@
 //! before it to scroll through, read from CHANGELOG.md as it was when this program was built.
 //! Nothing is fetched: the changelog is in the program.
 //!
-//! The changelog's own words are shown as they are written (English); the window's own words go
-//! through `t()`. A version written in parts (`### New`, `### Better`, `### Fixed`) shows them
+//! The changelog's words are shown in the app's language for each version its translation has
+//! (`locales/<language>/CHANGELOG.md`, built in the same way, matched by version), and as
+//! CHANGELOG.md writes them (English) for every other; the window's own words go through `t()`.
+//! A version written in parts (`### New`, `### Better`, `### Fixed`) shows them
 //! in that order, other headings joining Better; an older one, a flat list or under headings of
 //! its own, shows one part, Changes. Each bullet is `**Name.** One sentence. More…`: the window
 //! shows the name and the first sentence. The look is the design's (26 November, with the
@@ -15,12 +17,22 @@ use std::sync::{Arc, OnceLock};
 use egui::text::{LayoutJob, TextFormat};
 use egui::{Color32, FontId, Galley, Key, Modifiers, Painter, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2, pos2, vec2};
 
-use crate::i18n::{t, tf, tn};
+use crate::i18n::{Language, t, tf, tn};
 use crate::quick_help::Hint;
 use crate::studio::{CARD, LINE, PANEL, TALLY, TEXT, TEXT_DIM, TEXT_FAINT, fixed, fixed_semibold, semibold};
 
 /// The changelog, as it was when this program was built.
 const CHANGELOG: &str = include_str!("../../../CHANGELOG.md");
+
+/// The changelog in the other languages, as it was when this program was built: the versions
+/// translated so far, each with CHANGELOG.md's own heading and its parts and changes in the same
+/// order (a test holds them to it). Unreleased is never translated, as it still changes.
+const TRANSLATED: [(Language, &str); 4] = [
+    (Language::Spanish, include_str!("../locales/es/CHANGELOG.md")),
+    (Language::Russian, include_str!("../locales/ru/CHANGELOG.md")),
+    (Language::Ukrainian, include_str!("../locales/uk/CHANGELOG.md")),
+    (Language::German, include_str!("../locales/de/CHANGELOG.md")),
+];
 
 /// The most versions the window lists, the one shown included.
 pub const MOST: usize = 20;
@@ -315,10 +327,33 @@ fn released_words(version: &Version) -> String {
     }
 }
 
-/// The versions of the changelog built in, read once.
-fn versions() -> &'static [Version] {
-    static PARSED: OnceLock<Vec<Version>> = OnceLock::new();
-    PARSED.get_or_init(|| parse(CHANGELOG))
+/// The versions of the changelog built in, in `language` for those its translation has and in
+/// English for the rest; read once for each language.
+fn versions(language: Language) -> &'static [Version] {
+    static ENGLISH: OnceLock<Vec<Version>> = OnceLock::new();
+    static IN_LANGUAGE: [OnceLock<Vec<Version>>; TRANSLATED.len()] = [const { OnceLock::new() }; TRANSLATED.len()];
+    let english = ENGLISH.get_or_init(|| parse(CHANGELOG));
+    match TRANSLATED.iter().position(|(translated, _)| *translated == language) {
+        Some(at) => IN_LANGUAGE[at].get_or_init(|| in_language(english, &parse(TRANSLATED[at].1))),
+        None => english,
+    }
+}
+
+/// The versions of `english`, each with its opening sentence and changes as `translated` has
+/// them where it has that version (found by its number, wherever it stands), and as they are
+/// where it hasn't: so a version not translated yet shows in English on its own. Which versions
+/// there are, their order, numbers and dates are always the English ones.
+pub fn in_language(english: &[Version], translated: &[Version]) -> Vec<Version> {
+    english
+        .iter()
+        .map(|version| {
+            let found = translated.iter().find(|done| done.released() && same(&done.number, &version.number));
+            match found {
+                Some(done) => Version { lead: done.lead.clone(), parts: done.parts.clone(), ..version.clone() },
+                None => version.clone(),
+            }
+        })
+        .collect()
 }
 
 /// Whether two versions are the same (`v0.9.0` and `0.9.0` are).
@@ -418,9 +453,9 @@ pub fn open_over_about(state: &mut crate::home::HomeState) {
     state.whats_new.open(crate::updates::VERSION);
 }
 
-/// The window, over the Settings window, while it is open.
+/// The window, over the Settings window, while it is open, in the app's language.
 pub fn window(ctx: &egui::Context, view: &mut View) {
-    draw(ctx, view, versions(), crate::updates::VERSION);
+    draw(ctx, view, versions(crate::i18n::current()), crate::updates::VERSION);
 }
 
 /// The window over the window of `ctx`: the title, the body that scrolls, and the foot with
@@ -829,6 +864,50 @@ The first one.
   that goes on, indented.
 ";
 
+    /// SAMPLE's Spanish, for these tests: 0.9.0-dev.0 and 0.9.0-dev.3 translated, in another
+    /// order than the English, with a version the English hasn't between them; 0.9.0-dev.2 and
+    /// 0.9.0-dev.1 not.
+    const SAMPLE_ES: &str = "# Novedades
+
+Traducido para estas pruebas.
+
+## 0.9.0-dev.0 \u{2014} 30 November 2026
+
+- Una l\u{ed}nea sin t\u{ed}tulo. Y m\u{e1}s.
+- Otra l\u{ed}nea
+  que sigue, sangrada.
+
+## 0.9.0-dev.9 \u{2014} 9 December 2026 (development build)
+
+Una versi\u{f3}n que el registro de cambios no tiene.
+
+### Fixed
+
+- **Nada.** No se muestra nunca.
+
+## 0.9.0-dev.3 \u{2014} 3 December 2026 (development build)
+
+Teclas que puedes cambiar y un inicio m\u{e1}s tranquilo.
+
+### New
+
+- **Cada tecla se puede cambiar.** Ajustes \u{203a} Teclas dice lo que hace cada tecla. Cambia la que quieras.
+- Una l\u{ed}nea sin nombre. Tiene dos frases.
+
+### Better
+
+- **Una configuraci\u{f3}n m\u{e1}s corta.** Cinco pasos en vez de ocho, tambi\u{e9}n con `sp setup`.
+
+### Removed
+
+- **Un interruptor antiguo.** El aspecto cl\u{e1}sico ya no est\u{e1}.
+
+### Fixed
+
+- **Fundidos.** Las diapositivas se funden por igual (0,5 segundos) en una segunda pantalla. Antes daban saltos.
+- **Comillas.** Dec\u{ed}a \u{201c}Hecho.\u{201d} Luego se cerraba.
+";
+
     fn named(name: &str, sentence: &str) -> Change {
         Change { name: Some(name.to_owned()), sentence: sentence.to_owned() }
     }
@@ -1010,7 +1089,17 @@ The first one.
     /// Draws the window over a Settings window of 1100 × 700 (the size the design is drawn at),
     /// a frame for each list of events, on the sample changelog.
     fn frames(ctx: &egui::Context, view: &mut View, running: &str, events: &[Vec<Event>]) -> Vec<egui::FullOutput> {
-        let all = parse(SAMPLE);
+        frames_of(ctx, view, &parse(SAMPLE), running, events)
+    }
+
+    /// [`frames`], on the versions given.
+    fn frames_of(
+        ctx: &egui::Context,
+        view: &mut View,
+        all: &[Version],
+        running: &str,
+        events: &[Vec<Event>],
+    ) -> Vec<egui::FullOutput> {
         let screen = Rect::from_min_size(pos2(0.0, 0.0), vec2(1100.0, 700.0));
         events
             .iter()
@@ -1022,7 +1111,7 @@ The first one.
                     events: events.clone(),
                     ..RawInput::default()
                 };
-                let mut output = ctx.run_ui(input, |ui| draw(ui.ctx(), view, &all, running));
+                let mut output = ctx.run_ui(input, |ui| draw(ui.ctx(), view, all, running));
                 // Only what was drawn is looked at; the fonts' texture goes nowhere.
                 output.textures_delta.clear();
                 output
@@ -1094,6 +1183,65 @@ The first one.
             view.shown.is_some()
         });
         assert!(!open);
+    }
+
+    #[test]
+    fn each_version_is_in_the_language_where_its_translation_has_it_and_in_english_where_not() {
+        let english = parse(SAMPLE);
+        let spanish = in_language(&english, &parse(SAMPLE_ES));
+        let numbers = |all: &[Version]| all.iter().map(|version| version.number.clone()).collect::<Vec<_>>();
+        assert_eq!(
+            numbers(&spanish),
+            numbers(&english),
+            "the English versions in their order: none added (0.9.0-dev.9), none lost"
+        );
+        let three = &spanish[1];
+        assert_eq!(three.lead.as_deref(), Some("Teclas que puedes cambiar y un inicio m\u{e1}s tranquilo."));
+        assert_eq!(
+            three.parts[0].changes[0],
+            named("Cada tecla se puede cambiar", "Ajustes \u{203a} Teclas dice lo que hace cada tecla.")
+        );
+        assert_eq!(three.parts[2].changes[1], named("Comillas", "Dec\u{ed}a \u{201c}Hecho.\u{201d}"));
+        assert_eq!(
+            three.date, english[1].date,
+            "the date is the English heading's (the window says it in the language)"
+        );
+        assert_eq!(spanish[2], english[2], "0.9.0-dev.2 isn't translated: it is in English");
+        assert_eq!(spanish[3], english[3], "nor is 0.9.0-dev.1");
+        assert_eq!(
+            spanish[4].parts[0].changes,
+            [plain("Una l\u{ed}nea sin t\u{ed}tulo."), plain("Otra l\u{ed}nea que sigue, sangrada.")],
+            "0.9.0-dev.0 is, found by its number though it stands first in the Spanish"
+        );
+        assert_eq!(in_language(&english, &[]), english, "with no translation, all of it is English");
+    }
+
+    #[test]
+    fn the_window_shows_a_version_in_the_language_set_and_one_not_translated_in_english() {
+        let drawn = |language: Language, all: &[Version]| {
+            with_language(language, || {
+                let ctx = crate::studio::tests::styled();
+                let mut view = View::default();
+                view.open("0.9.0-dev.3");
+                let frames = frames_of(&ctx, &mut view, all, "0.9.0-dev.3", &[vec![], vec![]]);
+                texts(frames.last().expect("a frame")).into_iter().map(|(words, _)| words).collect::<Vec<String>>()
+            })
+        };
+        let english = parse(SAMPLE);
+        let spanish = drawn(Language::Spanish, &in_language(&english, &parse(SAMPLE_ES)));
+        for words in [
+            "Novedades de la versi\u{f3}n 0.9.0-dev.3",
+            "Teclas que puedes cambiar y un inicio m\u{e1}s tranquilo.",
+            "Cada tecla se puede cambiar",
+            "Ajustes \u{203a} Teclas dice lo que hace cada tecla.",
+            // 0.9.0-dev.2, below it, has no Spanish.
+            "An NDI screen no longer stalls.",
+        ] {
+            assert!(spanish.iter().any(|drawn| drawn == words), "{words:?} isn't drawn: {spanish:?}");
+        }
+        assert!(!spanish.iter().any(|drawn| drawn == "Keys you can set, and a quieter start."));
+        let english = drawn(Language::English, &english);
+        assert!(english.iter().any(|drawn| drawn == "Keys you can set, and a quieter start."));
     }
 
     // -----------------------------------------------------------------------------------------
@@ -1290,5 +1438,222 @@ The first one.
         // What this build shows has something in it.
         let shown = listing(&all, crate::updates::VERSION, crate::updates::VERSION);
         assert!(shown.versions.first().is_some_and(|version| version.changes() > 0));
+    }
+
+    // -----------------------------------------------------------------------------------------
+    // The translations built in
+
+    /// A section's changes as written, one carried on over several lines joined into one.
+    fn bullets(lines: &[&str]) -> Vec<String> {
+        let mut found: Vec<String> = Vec::new();
+        let mut open = false;
+        for line in lines {
+            if let Some(item) = line.strip_prefix("- ") {
+                found.push(item.trim().to_owned());
+                open = true;
+            } else if line.trim().is_empty() || line.starts_with('#') {
+                open = false;
+            } else if open && let Some(last) = found.last_mut() {
+                last.push(' ');
+                last.push_str(line.trim());
+            }
+        }
+        found
+    }
+
+    /// What a change writes as code (`sp remote pair`), in order.
+    fn code(item: &str) -> Vec<&str> {
+        item.split('`').skip(1).step_by(2).collect()
+    }
+
+    /// What is wrong with `text`, a language's translated changelog (`file`), beside `english`
+    /// (CHANGELOG.md): it must translate a version at least; each `## ` heading must be one of
+    /// the English's as it writes it, once, and never Unreleased; and under each, the window's
+    /// shape, an opening sentence where the English has one, the same parts with as many changes
+    /// in each, and the same words written as code in each change (commands stay as they are).
+    fn translation_problems(file: &str, text: &str, english: &str) -> Vec<String> {
+        let english = sections(english);
+        let translated = sections(text);
+        let mut problems = Vec::new();
+        if translated.is_empty() {
+            problems.push(format!("{file}: no version translated"));
+        }
+        let mut seen: Vec<&str> = Vec::new();
+        for (heading, lines) in &translated {
+            let heading: &str = heading;
+            let at = format!("{file}: ## {heading}");
+            let number = heading.split(" \u{2014} ").next().unwrap_or(heading).trim();
+            if number == "Unreleased" {
+                problems.push(format!("{at}: Unreleased is never translated, as it still changes"));
+                continue;
+            }
+            if seen.contains(&heading) {
+                problems.push(format!("{at}: twice"));
+                continue;
+            }
+            seen.push(heading);
+            let Some((_, english_lines)) = english.iter().find(|(written, _)| *written == heading) else {
+                problems.push(format!(
+                    "{at}: CHANGELOG.md has no such heading (a version it hasn't, or its heading has changed)"
+                ));
+                continue;
+            };
+            problems.extend(shape_problems(number, lines).into_iter().map(|problem| format!("{file}: {problem}")));
+            let read = |lines: &[&str]| parse(&format!("## {heading}\n{}", lines.join("\n"))).remove(0);
+            let outline = |version: &Version| {
+                let parts: Vec<(Kind, usize)> =
+                    version.parts.iter().map(|part| (part.kind, part.changes.len())).collect();
+                (version.lead.is_some(), parts)
+            };
+            let as_translated = outline(&read(lines.as_slice()));
+            let as_written = outline(&read(english_lines.as_slice()));
+            if as_translated != as_written {
+                problems.push(format!(
+                    "{at}: an opening sentence {}, and parts {:?}, where CHANGELOG.md has {}, and {:?}: it has changed \
+                     since it was translated",
+                    as_translated.0, as_translated.1, as_written.0, as_written.1
+                ));
+                continue;
+            }
+            for (at_change, (mine, original)) in bullets(lines).iter().zip(bullets(english_lines)).enumerate() {
+                let (mut theirs, mut ours) = (code(mine), code(&original));
+                theirs.sort_unstable();
+                ours.sort_unstable();
+                if theirs != ours {
+                    problems.push(format!(
+                        "{at}: change {} writes {theirs:?} as code, where CHANGELOG.md writes {ours:?}",
+                        at_change + 1
+                    ));
+                }
+            }
+        }
+        problems
+    }
+
+    #[test]
+    fn the_translation_check_refuses_a_stale_or_mismatched_translation() {
+        const ENGLISH: &str = "# What's new
+
+## Unreleased
+
+Nothing yet.
+
+## 0.9.0-dev.5 \u{2014} 5 December 2026 (development build)
+
+Faster.
+
+### New
+
+- **Keys.** Set them with `sp keys`.
+
+### Fixed
+
+- **Fades.** Even.
+- **Quit.** Clean.
+";
+        let good = "# Novedades
+
+Sin revisar.
+
+## 0.9.0-dev.5 \u{2014} 5 December 2026 (development build)
+
+M\u{e1}s r\u{e1}pido.
+
+### New
+
+- **Teclas.** C\u{e1}mbialas con `sp keys`.
+
+### Fixed
+
+- **Fundidos.** Iguales.
+- **Salir.** Limpio.
+";
+        assert_eq!(translation_problems("es", good, ENGLISH), Vec::<String>::new());
+        let version = &good[good.find("## ").expect("a version")..];
+        for (bad, why) in [
+            (good.replace("\n- **Salir.** Limpio.", ""), "a change fewer than the English"),
+            (
+                good.replace("- **Fundidos.** Iguales.", "- **Fundidos.** Iguales.\n- **Otro.** M\u{e1}s."),
+                "a change more",
+            ),
+            (good.replace("5 December", "6 December"), "a heading CHANGELOG.md hasn't"),
+            (good.replace("0.9.0-dev.5", "0.9.0-dev.6"), "a version CHANGELOG.md hasn't"),
+            (good.replace("`sp keys`", "`sp teclas`"), "a command translated"),
+            (good.replace("`sp keys`", "sp keys"), "a command no longer written as code"),
+            (good.replace("### New", "### Nuevo"), "a part's heading translated"),
+            (good.replace("### New", "### Better"), "another part"),
+            (good.replace("- **Teclas.** ", "- "), "a change with no name"),
+            (good.replace("M\u{e1}s r\u{e1}pido.\n\n", ""), "no opening sentence"),
+            (format!("{good}\n## Unreleased\n\nNada.\n"), "Unreleased translated"),
+            (format!("{good}\n{version}"), "a version twice"),
+            ("# Novedades\n\nNada.\n".to_owned(), "nothing translated"),
+        ] {
+            assert!(!translation_problems("es", &bad, ENGLISH).is_empty(), "{why}: passed");
+        }
+    }
+
+    #[test]
+    fn every_translated_version_has_the_changelogs_heading_parts_and_changes() {
+        let mut problems = Vec::new();
+        for (language, text) in TRANSLATED {
+            let file = format!("crates/sp-app/locales/{}/CHANGELOG.md", language.code());
+            problems.extend(translation_problems(&file, text, CHANGELOG));
+        }
+        assert!(
+            problems.is_empty(),
+            "A translated changelog doesn't match CHANGELOG.md; translate the version again (docs/translating.md, \
+             What's new in other languages):\n{}",
+            problems.join("\n")
+        );
+    }
+
+    #[test]
+    fn the_window_shows_the_notes_built_in_in_the_language_set() {
+        let english = parse(CHANGELOG);
+        assert_eq!(versions(Language::English), english.as_slice());
+        for (language, text) in TRANSLATED {
+            let translated = parse(text);
+            let shown = versions(language);
+            assert_eq!(shown.len(), english.len(), "{}: the English versions", language.code());
+            for (version, original) in shown.iter().zip(&english) {
+                assert_eq!((&version.number, &version.date), (&original.number, &original.date));
+                match translated.iter().find(|done| done.released() && done.number == version.number) {
+                    Some(done) => assert_eq!(
+                        (&version.lead, &version.parts),
+                        (&done.lead, &done.parts),
+                        "{} in {}: as translated",
+                        version.number,
+                        language.code()
+                    ),
+                    None => assert_eq!(version, original, "{} in {}: in English", version.number, language.code()),
+                }
+            }
+        }
+        // And the window draws them: every version it lists, with its opening sentence in the
+        // language set where that language has the version.
+        for language in Language::ALL {
+            let (listed, drawn) = with_language(language, || {
+                let ctx = crate::studio::tests::styled();
+                let mut view = View::default();
+                view.open(crate::updates::VERSION);
+                let screen = Rect::from_min_size(pos2(0.0, 0.0), vec2(1100.0, 700.0));
+                let mut last = None;
+                for n in 0..2 {
+                    let input =
+                        RawInput { time: Some(n as f64 * 0.05), screen_rect: Some(screen), ..RawInput::default() };
+                    let mut output = ctx.run_ui(input, |ui| window(ui.ctx(), &mut view));
+                    output.textures_delta.clear();
+                    last = Some(output);
+                }
+                let listed = listing(versions(language), crate::updates::VERSION, crate::updates::VERSION);
+                let leads: Vec<String> = listed.versions.iter().filter_map(|version| version.lead.clone()).collect();
+                let drawn: Vec<String> = texts(&last.expect("a frame")).into_iter().map(|(words, _)| words).collect();
+                (leads, drawn)
+            });
+            assert!(!listed.is_empty());
+            for lead in &listed {
+                assert!(drawn.contains(lead), "{}: {lead:?} isn't drawn", language.code());
+            }
+        }
     }
 }

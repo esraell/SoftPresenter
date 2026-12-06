@@ -3439,8 +3439,10 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   Then Earlier versions to scroll through, each an outlined panel with its date, 20 versions at
   most, and "The first version listed here" at the end; a version from before the changelog had the
   three parts shows one part, Changes. "↓ Scroll for earlier versions" at the foot goes once the end
-  is in view, and Done stays where it is. Esc, Enter, Done, the × or a click outside close it. The
-  changelog's words are in English; the window's own are in the app's language.
+  is in view, and Done stays where it is. Esc, Enter, Done, the × or a click outside close it. Each
+  version's notes are in the app's language where that language's translation of the changelog,
+  built in too, has the version (Spanish, Russian, Ukrainian and German), and in English where it
+  hasn't; the window's own words are always in the app's language.
 - On Windows the little triangle on menu buttons (Advanced, Shapes, Add, + Add's arrow) is drawn
   from Segoe UI Symbol; before, it showed as an empty box. The list of fonts no longer shows a
   Mac's private faces (names beginning with a dot).

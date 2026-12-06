@@ -534,6 +534,39 @@ Glossary (the main window's tables, and every table after them, use these words)
 | the end of a song's mark | Zeichen am Liedende (its sign: Symbol) |
 | during the service (what a key does) | im Gottesdienst |
 
+## What's new in other languages
+
+What's new (Settings › About) shows each version's notes from CHANGELOG.md. A language's own
+notes are in `crates/sp-app/locales/<language>/CHANGELOG.md`, beside its tables (`build.rs` lists
+only the `.json` files, so it isn't read as one), and `whats_new.rs` builds them into the program
+as it does CHANGELOG.md: nothing is fetched. For each version the window uses the language's file
+when it has that version, found by its number, and CHANGELOG.md's English when it hasn't, so a
+version not translated yet shows in English on its own.
+
+- **When a version is made,** its new section is translated into Spanish, Russian, Ukrainian and
+  German and put at the top of each file, newest first. Unreleased is never translated: it still
+  changes.
+- **Copied as they are:** the `## ` heading, character for character with its English date (the
+  window says the date in the language itself), and `### New`, `### Better` and `### Fixed`, which
+  the window reads (its pills say them in the language set). Under them, the same changes in the
+  same order, one for one, each `- **Name.** Sentence.` with its name translated and the full stop
+  inside the bold; whatever the English writes as code (`sp remote pair`) stays as it is.
+- **The words** follow that language's style and glossary above, and the app's own: a key, tab,
+  window or setting named in a note is said as that language's table says it (find the English in
+  the code, then its key in the tables).
+- **The first sentence counts.** The window shows a change's name and its first sentence, up to the
+  first full stop, question or exclamation mark with a space after it. Keep the ends of the English
+  sentences, and put no abbreviation or numbered day with a full stop in a first sentence (p. ej.,
+  т. е., и т. д., z. B., 30. November); German ends a sentence after its closing quote („…“.),
+  never inside it.
+- **Not yet read by native speakers:** each file says so at its top, until one has.
+- **Checked** by `cargo test -p sp-app whats_new`, which holds each file to CHANGELOG.md: every
+  heading one of its own, as it writes it, once, never Unreleased; an opening sentence where it has
+  one; the same parts with as many changes in each, each with a name; the same words written as
+  code. A version whose English gained or lost a change, or whose heading changed, fails until it
+  is translated again. A change whose English words changed is not caught: change its translations
+  with it.
+
 ## Checking
 
 - **What is missing:** `cargo test -p sp-app i18n::tests::spanish_lacks -- --ignored --nocapture`
@@ -542,6 +575,8 @@ Glossary (the main window's tables, and every table after them, use these words)
 - **Tables agree with the code:** `cargo test -p sp-app i18n` checks that every table parses, that
   keys start with their file's name, that no table has a key nothing asks for, that placeholders and
   plural counts match, and that the finished areas lack nothing.
+- **What's new's notes match the changelog:** `cargo test -p sp-app whats_new` (see What's new in
+  other languages above).
 - **Nothing cut:** run a quiet test copy in the language and look at the pictures, in a large and
   the smallest window:
 
