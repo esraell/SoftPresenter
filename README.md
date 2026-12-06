@@ -71,7 +71,9 @@ under Settings › About › What's new. In short:
 
 - **Songs and slides.** Groups (Verse, Chorus, Bridge), arrangements, one-key jumps, playlists
   with headers, and a slide editor with text, shapes, pictures and video. Words can be styled
-  inside one box (a bold reference, an italic line, one word in a colour). SoftPresenter Sans,
+  inside one box (a bold reference, an italic line, one word in a colour), and you type them on
+  the slide as the screens will show them. A slide can run a macro or start a timer when it goes
+  on screen, and a timer's box shows the parts of the time you choose. SoftPresenter Sans,
   with Latin, Cyrillic and Greek, is built in, so slides look the same on every computer. A
   song's last slide can end with a mark (`*  *  *`), under each language when a translation
   shows, and part names follow the app's language.
@@ -82,12 +84,14 @@ under Settings › About › What's new. In short:
   its Bibles window; up to four translations on one slide, and book names in English, Russian,
   Ukrainian and German.
 - **Media.** Pictures and videos behind the words or on their own, laid out in rows in the media
-  bin, and an announcements layer that loops by itself. One whose file can't be reached stays in
+  bin, and an announcements layer that loops by itself, passing over the items you turn off and
+  showing each picture for its own time. One whose file can't be reached stays in
   the bin, marked Missing, with Locate… to find it. Video the Mac plays goes to the screens
   without being copied. A web page,
   an NDI source or an AirPlay screen goes on a slide as a box that fills it, behind the words.
 - **Screens.** Any number of audience screens on displays, in windows, over NDI or out of a
-  DeckLink card, each with its own look and theme; stage screens with layouts you design.
+  DeckLink card, each with its own look and theme; stage screens with layouts you design, which
+  can show a song in both languages or only one.
   VoxLive captions can be left off any screen, such as the livestream.
 - **Remote Control.** Run the show from a computer or tablet on the church's network: switched
   on in Settings, the app serves a page over HTTPS behind a password
@@ -95,7 +99,8 @@ under Settings › About › What's new. In short:
   a one-time code from `sp remote pair` and then only runs the show.
 - **Quick Help.** The ? at the top right switches it on: then pointing at anything says what it
   does. Off, hover hints stay out of the way.
-- **Languages.** SoftPresenter itself speaks English, Spanish, Russian, Ukrainian and German.
+- **Languages.** SoftPresenter itself speaks English, Spanish, Russian, Ukrainian and German,
+  and its What's new comes in each of them from 0.9.0-dev.30 on.
   Search finds a word with or without ё or its accents, and A–Z follows each alphabet.
 - **Report a problem or ask for something.** Settings › About › Report or Request… tells the
   project what isn't working, an idea, or an app or device to connect, with no account and
@@ -116,7 +121,8 @@ under Settings › About › What's new. In short:
    File › Import Songs, or by dropping their files on the window: text (see
    [the format](#song-text-files)), ChordPro, rich text, Word, lyric-service files, and whole
    libraries from SoftProjector and other presentation software, keeping each song's groups
-   and arrangements. Settings › Song files › Find songs on this computer looks for the songbooks and
+   and arrangements (and, from other presentation software, the pictures and videos behind its
+   words). Settings › Song files › Find songs on this computer looks for the songbooks and
    song files already on the computer and brings in the ones you tick.
 3. **Build the running order.** Make a playlist with the + beside PLAYLISTS (say "Sunday
    Morning"), drag songs into it in order (the find box keeps its search, so you can drag one
