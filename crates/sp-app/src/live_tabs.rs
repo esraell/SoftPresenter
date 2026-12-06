@@ -771,7 +771,6 @@ fn messages_tab(ui: &mut egui::Ui, state: &mut HomeState) {
         let open = state.message_selected == Some(id);
         card(ui, if showing { CARD_SHOWN } else { CARD }, |ui, _| {
             let message = &state.messages[index];
-            let hide = state.message_live.as_ref().is_some_and(|(live, _)| live == message);
             let width = ui.available_width();
             let text_wide = width - CARD_KEY - button_wide - 2.0 * CARD_GAP;
             let name = fitted(ui, &message.name, name_font(), TEXT, text_wide, 2);
@@ -779,8 +778,9 @@ fn messages_tab(ui: &mut egui::Ui, state: &mut HomeState) {
             let block = name.size().y + sub.size().y;
             let (row, _) = ui.allocate_exact_size(vec2(width, block.max(CARD_KEY)), Sense::hover());
             let back = card_back(ui, row, egui::Id::unique(("message card", id)));
+            // Its number, as its button: Hide while it is on screen, even edited or renamed since.
             if numbered(ui, state, row, index) {
-                asked = Some((index, MessageAsk::Show(!hide)));
+                asked = Some((index, MessageAsk::Show(!showing)));
             }
             let top = row.center().y - block / 2.0;
             let (name_tall, first_line) = (name.size().y, name.rows.first().map_or(15.0, |row| row.height()));
@@ -810,7 +810,9 @@ fn messages_tab(ui: &mut egui::Ui, state: &mut HomeState) {
             let more = Rect::from_min_size(pos2(row.max.x - CARD_KEY, y - CARD_KEY / 2.0), vec2(CARD_KEY, CARD_KEY));
             let button =
                 Rect::from_min_size(pos2(more.min.x - CARD_GAP - button_wide, y - 15.0), vec2(button_wide, 30.0));
-            let (words, look, hint) = if hide {
+            // On screen, as it was shown or as it is now, the button takes it off: a click on
+            // the card sends what was changed in it.
+            let (words, look, hint) = if showing {
                 (
                     t("tools.hide", "Hide"),
                     Flat::On,
@@ -832,7 +834,7 @@ fn messages_tab(ui: &mut egui::Ui, state: &mut HomeState) {
             // Only the pointer's click shows or hides it (or its number): never Return or Space on
             // the key while it has the keyboard, as a VoxLive card's Show.
             if clicked_by_pointer(&flat_button(ui, button, toggle, words, button_font.clone(), look, true).hint(hint)) {
-                asked = Some((index, MessageAsk::Show(!hide)));
+                asked = Some((index, MessageAsk::Show(!showing)));
             }
             let more = more_key(ui, more, egui::Id::unique(("message more", id)));
             egui::Popup::menu(&more).show(|ui| {
@@ -1163,9 +1165,7 @@ fn props_tab(ui: &mut egui::Ui, state: &mut HomeState, thumb: &mut Thumb) {
     let picture = vec2(62.0, 62.0 * 9.0 / 16.0);
     for index in 0..state.props.len() {
         let id = state.props[index].id;
-        let live = state.props_live.iter().find(|(live, _)| live.id == id).map(|(live, _)| live);
-        let showing = live.is_some();
-        let hide = live == Some(&state.props[index]);
+        let showing = state.props_live.iter().any(|(live, _)| live.id == id);
         card(ui, if showing { CARD_SHOWN } else { CARD }, |ui, _| {
             let prop = &state.props[index];
             let width = ui.available_width();
@@ -1197,8 +1197,9 @@ fn props_tab(ui: &mut egui::Ui, state: &mut HomeState, thumb: &mut Thumb) {
             let block = name.size().y + sub.size().y;
             let (row, _) = ui.allocate_exact_size(vec2(width, block.max(CARD_KEY).max(picture.y)), Sense::hover());
             let back = card_back(ui, row, egui::Id::unique(("prop card", id)));
+            // Its number, as its button: Hide while it is on screen, even edited or renamed since.
             if numbered(ui, state, row, index) {
-                asked = Some((index, PropAsk::Show(!hide)));
+                asked = Some((index, PropAsk::Show(!showing)));
             }
             let y = row.center().y;
             let place = Rect::from_min_size(pos2(row.min.x, y - picture.y / 2.0), picture);
@@ -1230,7 +1231,9 @@ fn props_tab(ui: &mut egui::Ui, state: &mut HomeState, thumb: &mut Thumb) {
             let more = Rect::from_min_size(pos2(row.max.x - CARD_KEY, y - CARD_KEY / 2.0), vec2(CARD_KEY, CARD_KEY));
             let button =
                 Rect::from_min_size(pos2(more.min.x - CARD_GAP - button_wide, y - 15.0), vec2(button_wide, 30.0));
-            let (words, look, hint) = if hide {
+            // On screen, as it was shown or as it is now, the button takes it off: a click on
+            // the card sends what was changed in it.
+            let (words, look, hint) = if showing {
                 (t("tools.hide", "Hide"), Flat::On, t("tools.prop.hide.hint", "Take this prop off the screens"))
             } else {
                 (
@@ -1243,7 +1246,7 @@ fn props_tab(ui: &mut egui::Ui, state: &mut HomeState, thumb: &mut Thumb) {
             // Only the pointer's click shows or hides it (or its number): never Return or Space on
             // the key while it has the keyboard, as a VoxLive card's Show.
             if clicked_by_pointer(&flat_button(ui, button, toggle, words, button_font.clone(), look, true).hint(hint)) {
-                asked = Some((index, PropAsk::Show(!hide)));
+                asked = Some((index, PropAsk::Show(!showing)));
             }
             let auto_clear = prop.auto_clear;
             let more = more_key(ui, more, egui::Id::unique(("prop more", id)));
@@ -3866,6 +3869,68 @@ mod tests {
 
         click(&ctx, &show, &mut state, message_card, egui::Vec2::ZERO);
         assert!(crate::overlay_update(&mut state, Some(&after), None, Instant::now()).is_none());
+    }
+
+    /// A message or a prop on screen reads Hide, and one press of it (or of its number) takes it
+    /// off, once it has been renamed or had its words changed since it was shown: never Show,
+    /// which would put the changed one up instead.
+    #[test]
+    fn a_message_or_prop_on_screen_comes_off_with_one_press_once_renamed_or_edited() {
+        use crate::keys::{Numbers, NumbersOf};
+        let show = show();
+        let ctx = egui::Context::default();
+        let mut state = HomeState::default();
+        let mut message = Message::new("Notice".to_owned());
+        message.text = "First notice".to_owned();
+        let message_key = egui::Id::unique(("message show", message.id));
+        state.messages.push(message);
+        let prop = crate::props::Prop::new("First prop".to_owned());
+        let prop_key = egui::Id::unique(("prop show", prop.id));
+        state.props.push(prop);
+        let on_screen = |state: &HomeState, tab: usize| match tab {
+            1 => state.message_live.is_some(),
+            _ => !state.props_live.is_empty(),
+        };
+        for (tab, key) in [(1, message_key), (2, prop_key)] {
+            state.live_tab = tab;
+            for (round, words_too) in [false, true].into_iter().enumerate() {
+                for by_number in [false, true] {
+                    let texts = frame(&ctx, &show, &mut state, vec![], next(&ctx));
+                    assert!(texts.iter().any(|(text, _)| text == "Show"), "Show while it is off screen");
+                    click(&ctx, &show, &mut state, key, egui::Vec2::ZERO);
+                    assert!(on_screen(&state, tab), "Show puts it on screen");
+                    // Renamed, and with words_too its words changed as well.
+                    let name = format!("Renamed {round} {by_number}");
+                    let words = format!("Changed words {round} {by_number}");
+                    match tab {
+                        1 => {
+                            state.messages[0].name = name;
+                            if words_too {
+                                state.messages[0].text = words;
+                            }
+                        }
+                        _ => {
+                            state.props[0].name = name;
+                            if words_too {
+                                state.props[0].slide.objects[0].set_text(&words);
+                            }
+                        }
+                    }
+                    let texts = frame(&ctx, &show, &mut state, vec![], next(&ctx));
+                    let said = |word: &str| texts.iter().filter(|(text, _)| text == word).count();
+                    assert_eq!((said("Hide"), said("Show")), (1, 0), "tab {tab}, words changed {words_too}");
+                    if by_number {
+                        let since = ctx.input(|input| input.time);
+                        state.numbers = Some(Numbers { of: NumbersOf::Tab, since, picked: Some(0) });
+                        frame(&ctx, &show, &mut state, vec![], next(&ctx));
+                        state.numbers = None;
+                    } else {
+                        click(&ctx, &show, &mut state, key, egui::Vec2::ZERO);
+                    }
+                    assert!(!on_screen(&state, tab), "tab {tab}, words changed {words_too}, by number {by_number}");
+                }
+            }
+        }
     }
 
     #[test]

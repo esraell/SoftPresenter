@@ -1123,8 +1123,9 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   leave by themselves, and a look of their own such as a band, a box in the middle or a lower
   third. Each is a card with its name, its words on one line, Show or Hide (the card is tinted
   orange while it shows), and ⋯ with Edit…, Rename, Duplicate, Cut, Copy, Paste and Delete.
-  Editing a message on screen leaves the words there as they were until you click its card
-  or Show again.
+  Editing a message on screen leaves the words there as they were until you click its card;
+  its button reads Hide while it is on screen, edited or renamed or not, and takes it off, as
+  its number does.
   Words once… in the tab's heading shows words typed there at once, kept as the message Quick
   message (as `sp message show --text` does).
 - **Props**: things that stay over the slides until taken off, made in the editor, with an
@@ -1138,7 +1139,8 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   the strip under the picture of one that shows is orange. With no props, Edit › Props shows
   the list empty, with Add to make the first; with the last prop deleted there, the list stays,
   empty.
-  Editing a prop on screen leaves it as it was until you click its card or Show again.
+  Editing a prop on screen leaves it as it was until you click its card; its button reads
+  Hide while it is on screen, edited or renamed or not, and takes it off, as its number does.
 - **Macros**: steps done in turn, which clear layers (all, or the slide, the media, the props,
   the message, the audio or the announcements alone), show or hide messages and props, start,
   stop or reset timers, switch the audience screens, go to songs, show a picture from the
