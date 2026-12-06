@@ -1317,6 +1317,12 @@ enum SongRead {
     Bundle { opened: bundle::Opened, path: PathBuf, library: Option<String> },
 }
 
+/// The largest picture or video a song document shows that is copied into the library as its
+/// song comes in. The copy is made on the window's thread, so a larger one (a long video) is
+/// shown from where it is, and the notice says so, rather than hold the window up while it
+/// copies.
+const MOST_COPIED: u64 = 300 * 1024 * 1024;
+
 /// What a song being taken in brings with it: the pictures and videos of the bundle being
 /// taken in that its slides show (and the song as read from the bundle), or those a song
 /// document of pictures shows.
@@ -10022,6 +10028,7 @@ impl App {
             dir.as_deref().and_then(pack::free_space).map_or(u64::MAX, |free| free.saturating_sub(pack::KEEP_FREE));
         let mut brought = pack::Brought::default();
         let mut not_copied: Vec<String> = Vec::new();
+        let mut not_copied_seen = std::collections::HashSet::new();
         // Where a file the document shows is used from: its copy in the library, else where it is.
         let mut copy_of = |app: &mut App, found: &pro_media::Found| -> (std::path::PathBuf, bool) {
             let copy = dir
@@ -10031,18 +10038,30 @@ impl App {
             match copy {
                 Some(copy) => (copy, true),
                 None => {
-                    if found.there && !not_copied.contains(&found.name) {
+                    if found.there && not_copied_seen.insert(found.name.clone()) {
                         not_copied.push(found.name.clone());
                     }
                     (found.path.clone(), false)
                 }
             }
         };
+        // The song's slides and boxes, and the media bin's files, each looked up by what they
+        // are known by, not searched for each picture.
+        let mut slides_at: HashMap<Uuid, (usize, usize)> = HashMap::new();
+        let mut boxes_at: HashMap<Uuid, (usize, usize, usize)> = HashMap::new();
+        for (g, group) in song.groups.iter().enumerate() {
+            for (at, slide) in group.slides.iter().enumerate() {
+                slides_at.insert(slide.id, (g, at));
+                boxes_at.extend(slide.objects.iter().enumerate().map(|(o, object)| (object.id, (g, at, o))));
+            }
+        }
+        let mut in_bin: HashMap<std::path::PathBuf, Uuid> =
+            self.show.media().iter().map(|item| (item.path.clone(), item.id)).collect();
         let mut added = (0, 0);
         for (slide, found) in &shown.behind {
             let (path, _) = copy_of(self, found);
-            let id = match self.show.media().iter().find(|item| item.path == path) {
-                Some(item) => item.id,
+            let id = match in_bin.get(&path) {
+                Some(id) => *id,
                 None => {
                     let mut item = MediaItem::new(found.name.clone(), path.clone());
                     (item.looping, item.fit) = (found.looping, found.fit);
@@ -10050,6 +10069,7 @@ impl App {
                     self.bin_pictures.read(id, &path);
                     self.bin_pictures.read_length(id, &path);
                     self.show.add_media(item);
+                    in_bin.insert(path, id);
                     match (found.there, found.video) {
                         (false, _) => {}
                         (true, false) => added.0 += 1,
@@ -10058,7 +10078,8 @@ impl App {
                     id
                 }
             };
-            if let Some(slide) = song.groups.iter_mut().flat_map(|g| &mut g.slides).find(|s| s.id == *slide) {
+            if let Some(&(g, at)) = slides_at.get(slide) {
+                let slide = &mut song.groups[g].slides[at];
                 *slide = home::slide_with_media(slide, Some(id));
             }
         }
@@ -10072,14 +10093,8 @@ impl App {
                 Some(name) => format!("{}{}", pack::MEDIA_PREFIX, name.to_string_lossy()),
                 None => path.to_string_lossy().into_owned(),
             };
-            let found_box = song
-                .groups
-                .iter_mut()
-                .flat_map(|g| &mut g.slides)
-                .flat_map(|s| &mut s.objects)
-                .find(|o| o.id == *object);
-            if let Some(found_box) = found_box
-                && let sp_model::ObjectKind::Image { file: named, .. } = &mut found_box.kind
+            if let Some(&(g, at, o)) = boxes_at.get(object)
+                && let sp_model::ObjectKind::Image { file: named, .. } = &mut song.groups[g].slides[at].objects[o].kind
             {
                 *named = file;
             }
@@ -10093,7 +10108,7 @@ impl App {
             done.notes.push(crate::i18n::tf(
                 "notices.pro.not_copied",
                 "{title}: shown from where it is, as it couldn't be copied into the library (too large, or not enough room on the disk): {list}.",
-                &[("title", &title), ("list", &not_copied.join(", "))],
+                &[("title", &title), ("list", &pro_media::named(&not_copied))],
             ));
         }
         let missing = shown.missing();
@@ -10102,7 +10117,7 @@ impl App {
             done.notes.push(crate::i18n::tf(
                 "notices.pro.missing",
                 "{title}: not on this computer: {list}.",
-                &[("title", &title), ("list", &missing.join(", "))],
+                &[("title", &title), ("list", &pro_media::named(&missing))],
             ));
         }
         let left_out = shown.left_out;
@@ -10148,9 +10163,9 @@ impl App {
 
     /// The library's own copy of a picture or video a song document shows, in its Media folder
     /// (`dir`): copied there as a bundle's files are put there (`bundle::place_file`), never
-    /// moved or changed, within the sizes a bundle's pictures and videos may have and the room
-    /// left on the disk (`room`, less what is copied); or the file there already with the same
-    /// contents, or the copy made of it earlier in this run. `None` when it can't be.
+    /// moved or changed, within [`MOST_COPIED`] and the room left on the disk (`room`, less what
+    /// is copied); or the file there already with the same contents, or the copy made of it
+    /// earlier in this run. `None` when it can't be, or it is a link.
     fn library_copy(
         &mut self,
         found: &pro_media::Found,
@@ -10158,14 +10173,13 @@ impl App {
         room: &mut u64,
         brought: &mut pack::Brought,
     ) -> Option<std::path::PathBuf> {
-        let size = std::fs::metadata(&found.path).ok().filter(|meta| meta.is_file())?.len();
+        let size = std::fs::symlink_metadata(&found.path).ok().filter(|meta| meta.is_file())?.len();
         let made =
             self.document_copies.get(&found.path).filter(|copy| std::fs::metadata(copy).is_ok_and(|m| m.len() == size));
         if let Some(copy) = made {
             return Some(copy.clone());
         }
-        let most = if found.video { bundle::Limits::NORMAL.video } else { bundle::Limits::NORMAL.picture };
-        if size > most || size > *room {
+        if size > MOST_COPIED || size > *room {
             return None;
         }
         let before = (brought.pictures, brought.videos);

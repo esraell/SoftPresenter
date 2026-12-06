@@ -17,10 +17,13 @@
 //! an address SoftPresenter opens.
 //!
 //! The document comes from another computer and is not trusted. A path it gives is only looked
-//! at, and only when it names a picture or video by its ending: never one that climbs out of its
-//! folder (`..`), nor one on another computer (`//server/…`, `file://server/…`, or a Mac's `/net`
-//! and `/Network`, unless the document is there itself), which looking at would reach over the
-//! network.
+//! at, and only when it names a picture or video by its ending (not `.ts`, which is as often
+//! program code), is a plain file (never a link, which could lead anywhere), climbs out of no
+//! folder (`..`) and stays on this computer ([`stays_here`]): on Windows only a path on a drive
+//! (`C:\…`), never a server's (`\\server\…`, `/\server\…`, `\\?\UNC\…`), whose very looking
+//! at would send the user's sign-in to it; elsewhere never `//…`, nor a Mac's `/net` and
+//! `/Network`. A file beside a document on a server is still looked for there. A path that
+//! fails is never kept in a box or the media bin.
 
 use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};
@@ -58,14 +61,27 @@ pub struct Shown {
 impl Shown {
     /// The names of its files that aren't on this computer, each once.
     pub fn missing(&self) -> Vec<String> {
-        let mut names: Vec<String> = Vec::new();
-        for (_, found) in self.behind.iter().chain(&self.boxes).filter(|(_, found)| !found.there) {
-            if !names.contains(&found.name) {
-                names.push(found.name.clone());
-            }
-        }
-        names
+        let mut seen = std::collections::HashSet::new();
+        let missing = self.behind.iter().chain(&self.boxes).filter(|(_, found)| !found.there);
+        missing.filter(|(_, found)| seen.insert(found.name.as_str())).map(|(_, found)| found.name.clone()).collect()
     }
+}
+
+/// The most file names a notice lists; any more are counted ("and 12 more (see the log)").
+pub const MOST_NAMED: usize = 10;
+
+/// File names for a notice: the first [`MOST_NAMED`], and how many more.
+pub fn named(names: &[String]) -> String {
+    let more = names.len().saturating_sub(MOST_NAMED);
+    let mut said = names[..names.len() - more].join(", ");
+    if more > 0 {
+        said.push_str(&crate::i18n::tf(
+            "notices.bundle.more_in_log",
+            " and {n} more (see the log)",
+            &[("n", &crate::i18n::count(more as u64))],
+        ));
+    }
+    said
 }
 
 /// The presentation a document of no words comes in as (`read`, from the file at `document`):
@@ -75,13 +91,21 @@ pub fn presentation(read: ProDocument, document: &Path) -> (Presentation, Shown)
     let ProDocument { mut song, media, boxes, left_out, .. } = read;
     let mut shown = Shown { left_out, ..Shown::default() };
     // Each file looked for once, however many slides show it.
-    let mut looked: HashMap<(Vec<String>, ProFolder), Found> = HashMap::new();
+    let mut looked: HashMap<(Vec<String>, ProFolder), Option<Found>> = HashMap::new();
     let mut find = |media: &ProMedia| {
         let found = looked.entry((media.names.clone(), media.folder)).or_insert_with(|| locate(media, document));
-        Found { video: media.video, looping: media.video && media.looping, fit: media.fit, ..found.clone() }
+        found.clone().map(|found| Found {
+            video: media.video,
+            looping: media.video && media.looping,
+            fit: media.fit,
+            ..found
+        })
     };
+    // One with no name a file could have here shows nothing.
     for (slide, media) in &media {
-        shown.behind.push((*slide, find(media)));
+        if let Some(found) = find(media) {
+            shown.behind.push((*slide, found));
+        }
     }
     let places: HashMap<Uuid, (usize, usize)> = song
         .groups
@@ -94,7 +118,7 @@ pub fn presentation(read: ProDocument, document: &Path) -> (Presentation, Shown)
         let Some(&(g, s)) = places.get(&slide) else { continue };
         let object = match placed.shows {
             ProShows::Media(media) => {
-                let found = find(&media);
+                let Some(found) = find(&media) else { continue };
                 let object = picture_box(&found, placed.frame);
                 shown.boxes.push((object.id, found));
                 object
@@ -131,35 +155,41 @@ fn picture_box(found: &Found, frame: sp_model::SlideRect) -> Object {
 }
 
 /// Where a picture or video a document shows is on this computer, by the first of its names
-/// (see [`places`]) that is a file there; when none is, where it was, as the first of them
-/// says.
-pub fn locate(media: &ProMedia, document: &Path) -> Found {
+/// (see [`places`]) that is a file there; when none is, where it was, as the first of them says,
+/// else beside the document under its file's name made safe. `None` when it has no name a
+/// picture or video could have here.
+pub fn locate(media: &ProMedia, document: &Path) -> Option<Found> {
     let folder = document.parent().map(Path::to_path_buf).unwrap_or_default();
     let name = file_name(media);
-    let places = places(media, &folder, home().as_deref());
+    let places = places(media, &folder, home().as_deref(), Rules::here());
     let there = places.iter().find(|place| is_media_file(place)).cloned();
-    let path = there.clone().or_else(|| places.first().cloned()).unwrap_or_else(|| folder.join(&name));
+    // Where it isn't: never a link, which the media bin would follow.
+    let kept = |path: &PathBuf| !std::fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_symlink());
+    let beside =
+        || Some(folder.join(crate::pack::safe_file_name(&name))).filter(|path| shows_media(path) && kept(path));
+    let path = there.clone().or_else(|| places.iter().find(|&place| kept(place)).cloned()).or_else(beside)?;
     let path = std::path::absolute(&path).unwrap_or(path);
-    Found {
+    Some(Found {
         path,
         there: there.is_some(),
         name,
         video: media.video,
         looping: media.video && media.looping,
         fit: media.fit,
-    }
+    })
 }
 
 /// The places a picture or video may be, in the order looked: its address (a `file://` address
 /// on this computer, or a name beside the document); its path from the known folder the
 /// document names (the program's own folder being the one above the document's folder that
 /// holds it, so each of the four folders from the document's folder up); and its path from the
-/// document's folder. Only paths naming a picture or video by their ending.
-fn places(media: &ProMedia, folder: &Path, home: Option<&Path>) -> Vec<PathBuf> {
+/// document's folder. Only paths naming a picture or video by their ending that stay on this
+/// computer, by `rules` (or are on the same server as a document that is on one).
+fn places(media: &ProMedia, folder: &Path, home: Option<&Path>, rules: Rules) -> Vec<PathBuf> {
     let name = |at: usize| media.names.get(at).map(|name| name.trim()).filter(|name| !name.is_empty());
     let mut places = Vec::new();
     if let Some(address) = name(0) {
-        match file_address(address) {
+        match file_address(address, rules) {
             Some(path) => places.push(path),
             None if !address.contains("://") => places.extend(plain(address).map(|path| folder.join(path))),
             None => {}
@@ -187,9 +217,13 @@ fn places(media: &ProMedia, folder: &Path, home: Option<&Path>) -> Vec<PathBuf> 
     if let Some(path) = name(2).and_then(plain) {
         places.push(folder.join(path));
     }
-    // A file on another computer is looked for only beside a document that is there itself.
-    let on_network = on_the_network(&folder.to_string_lossy());
-    places.retain(|place| crate::media::is_media(place) && (on_network || !on_the_network(&place.to_string_lossy())));
+    // A file on a server is looked for only beside a document that is on it itself: in the
+    // folders the document's own lookups reach.
+    let server = (!stays_here(&folder.to_string_lossy(), rules)).then(|| folder.ancestors().take(4).last()).flatten();
+    places.retain(|place| {
+        shows_media(place)
+            && (stays_here(&place.to_string_lossy(), rules) || server.is_some_and(|top| place.starts_with(top)))
+    });
     let mut seen = Vec::new();
     places.retain(|place| {
         let new = !seen.contains(place);
@@ -199,32 +233,90 @@ fn places(media: &ProMedia, folder: &Path, home: Option<&Path>) -> Vec<PathBuf> 
     places
 }
 
-/// The path a `file://` address names on this computer: `None` for any other address, an
-/// address on another computer, or a path that isn't whole or climbs out of its folder.
-fn file_address(address: &str) -> Option<PathBuf> {
+/// How a system's paths start, for telling one on this computer from one on another.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Rules {
+    Windows,
+    Mac,
+    /// Linux and the other Unix systems.
+    Unix,
+}
+
+impl Rules {
+    fn here() -> Rules {
+        if cfg!(windows) {
+            Rules::Windows
+        } else if cfg!(target_os = "macos") {
+            Rules::Mac
+        } else {
+            Rules::Unix
+        }
+    }
+}
+
+/// The path a `file://` address names on this computer, by `rules`: `None` for any other
+/// address, an address on another computer, or a path that doesn't stay here ([`stays_here`]).
+fn file_address(address: &str, rules: Rules) -> Option<PathBuf> {
     let rest = address.get(..7).filter(|scheme| scheme.eq_ignore_ascii_case("file://")).map(|_| &address[7..])?;
     // `file:///path`, or `file://localhost/path`: any other computer's name is another computer.
     let host = rest.split('/').next().unwrap_or_default();
     if !host.is_empty() && !host.eq_ignore_ascii_case("localhost") {
         return None;
     }
+    // Its `%5C`s and the like put back first, so a server's name can't hide in them.
     let path = crate::bundle::address_path(address);
     // On Windows, `/C:/Users/…`.
     let bytes = path.as_bytes();
-    let path =
-        if cfg!(windows) && bytes.len() > 2 && bytes[0] == b'/' && bytes[2] == b':' { &path[1..] } else { &path };
-    if path.starts_with("//") || path.starts_with("\\\\") || path.chars().any(char::is_control) {
-        return None;
-    }
-    let path = PathBuf::from(path);
-    let whole = path.is_absolute() && path.components().all(|part| !matches!(part, Component::ParentDir));
-    whole.then_some(path)
+    let drive = bytes.len() > 2 && bytes[0] == b'/' && bytes[1].is_ascii_alphabetic() && bytes[2] == b':';
+    let path = if rules == Rules::Windows && drive { &path[1..] } else { &path };
+    stays_here(path, rules).then(|| PathBuf::from(path))
 }
 
-/// A Mac's folders that reach other computers when looked in (`/net` mounts a server's shares
-/// as its paths are asked for).
-fn on_the_network(path: &str) -> bool {
-    cfg!(target_os = "macos") && ["/net/", "/Network/"].iter().any(|folder| path.starts_with(folder))
+/// Whether a whole path stays on this computer, by `rules`, and climbs out of no folder: on
+/// Windows, only one on a drive (`C:\…` or `C:/…`), as every other start (`\\server`,
+/// `/\server`, `\\?\…`, `\\.\…`, a drive's own root `\…`) may be a server's or a device's;
+/// elsewhere, one from the root (`/…`, not `//…`), and on a Mac not under `/net` or `/Network`,
+/// whose folders reach other computers when looked in (in any case, and however written: `/./NET`).
+fn stays_here(path: &str, rules: Rules) -> bool {
+    if path.chars().any(char::is_control) {
+        return false;
+    }
+    match rules {
+        Rules::Windows => {
+            let bytes = path.as_bytes();
+            let on_a_drive = bytes.len() > 2
+                && bytes[0].is_ascii_alphabetic()
+                && bytes[1] == b':'
+                && (bytes[2] == b'\\' || bytes[2] == b'/')
+                && !path[2..].contains(':');
+            on_a_drive && parts(path, &['\\', '/']).all(|part| part != "..") && windows_drive_path(path)
+        }
+        Rules::Mac | Rules::Unix => {
+            let from_root = path.starts_with('/') && !path.starts_with("//");
+            let first = parts(path, &['/']).next().unwrap_or_default();
+            let network =
+                rules == Rules::Mac && (first.eq_ignore_ascii_case("net") || first.eq_ignore_ascii_case("network"));
+            from_root && !network && parts(path, &['/']).all(|part| part != "..")
+        }
+    }
+}
+
+/// The parts of a path between its separators, but for empty ones and `.`.
+fn parts<'a>(path: &'a str, separators: &'a [char]) -> impl Iterator<Item = &'a str> + 'a {
+    path.split(separators).filter(|part| !part.is_empty() && *part != ".")
+}
+
+/// On Windows, whether the system itself reads a path as one on a drive (`Prefix::Disk`), so no
+/// way of writing a server's path gets past [`stays_here`]. Elsewhere the rules above suffice.
+#[cfg(windows)]
+fn windows_drive_path(path: &str) -> bool {
+    use std::path::Prefix;
+    matches!(Path::new(path).components().next(), Some(Component::Prefix(prefix)) if matches!(prefix.kind(), Prefix::Disk(_)))
+}
+
+#[cfg(not(windows))]
+fn windows_drive_path(_path: &str) -> bool {
+    true
 }
 
 /// A path from a folder, with either kind of slash, as this computer writes it: `None` for one
@@ -253,9 +345,16 @@ fn file_name(media: &ProMedia) -> String {
         .unwrap_or_default()
 }
 
-/// True for a file this computer has whose ending says it is a picture or video.
+/// Whether a path's ending says it is a picture or video: not `.ts`, a video's ending that is as
+/// often program code.
+fn shows_media(path: &Path) -> bool {
+    crate::media::is_media(path) && !path.extension().is_some_and(|ending| ending.eq_ignore_ascii_case("ts"))
+}
+
+/// True for a plain file this computer has (never a link) whose ending says it is a picture or
+/// video.
 fn is_media_file(path: &Path) -> bool {
-    crate::media::is_media(path) && std::fs::metadata(path).is_ok_and(|meta| meta.is_file())
+    shows_media(path) && std::fs::symlink_metadata(path).is_ok_and(|meta| meta.is_file())
 }
 
 /// The user's home folder.
@@ -308,19 +407,19 @@ mod tests {
         let document = library.join("Talk.pro");
         // Gone from where it was, found under the program's folder.
         let gone = file_url(&dir.0.join("Elsewhere").join("Hills 1.png"));
-        let found = locate(&media([&gone, "Media/Pictures/Hills 1.png", ""], ProFolder::Program), &document);
+        let found = locate(&media([&gone, "Media/Pictures/Hills 1.png", ""], ProFolder::Program), &document).unwrap();
         assert!(found.there);
         assert_eq!(found.path, assets.join("Hills 1.png"));
         assert_eq!(found.name, "Hills 1.png");
         // At its address.
         let at = file_url(&assets.join("Hills 1.png"));
-        assert!(locate(&media([&at, "", ""], ProFolder::Unknown), &document).there);
+        assert!(locate(&media([&at, "", ""], ProFolder::Unknown), &document).unwrap().there);
         // Beside the document, by a path from its folder.
         std::fs::write(library.join("Beside.jpg"), b"made up").unwrap();
-        assert!(locate(&media(["", "", "Beside.jpg"], ProFolder::Unknown), &document).there);
-        assert!(locate(&media(["Beside.jpg", "", ""], ProFolder::Unknown), &document).there, "a bare name");
+        assert!(locate(&media(["", "", "Beside.jpg"], ProFolder::Unknown), &document).unwrap().there);
+        assert!(locate(&media(["Beside.jpg", "", ""], ProFolder::Unknown), &document).unwrap().there, "a bare name");
         // Nowhere: where its address says it was, marked as not here.
-        let missing = locate(&media([&gone, "Media/Pictures/Other.png", ""], ProFolder::Program), &document);
+        let missing = locate(&media([&gone, "Media/Pictures/Other.png", ""], ProFolder::Program), &document).unwrap();
         assert!(!missing.there);
         assert_eq!(missing.path, dir.0.join("Elsewhere").join("Hills 1.png"));
         assert_eq!(missing.name, "Hills 1.png");
@@ -342,19 +441,98 @@ mod tests {
             ["file:////server/share/Secret.png", "", ""],
             ["", "", "Notes.txt"],
         ] {
+            // Not looked at; kept, if at all, only beside the document, under a name made safe.
             let found = locate(&media(names, ProFolder::Document), &document);
-            assert!(!found.there, "{names:?}");
+            assert!(
+                found.as_ref().is_none_or(|found| !found.there && found.path.starts_with(&library)),
+                "{names:?}: {found:?}"
+            );
         }
-        assert_eq!(file_address("file://server/share/a.png"), None);
+        assert_eq!(file_address("file://server/share/a.png", Rules::here()), None);
         if cfg!(target_os = "macos") {
             // A Mac's folder of other computers, by a path from the disk: never looked at.
             let on_network = media(["", "net/server/Secret.png", ""], ProFolder::Disk);
-            assert!(places(&on_network, &library, None).is_empty());
-            assert!(!locate(&on_network, &document).there);
+            assert!(places(&on_network, &library, None, Rules::Mac).is_empty());
+            assert!(!locate(&on_network, &document).unwrap().there);
         }
-        assert_eq!(file_address("https://example.org/a.png"), None);
+        assert_eq!(file_address("https://example.org/a.png", Rules::here()), None);
         assert_eq!(plain("/etc/a.png"), Some(PathBuf::from("etc").join("a.png")), "taken from the folder");
         assert_eq!(plain("a/../../b.png"), None);
+    }
+
+    /// The ways a document can name a file on a server, which Windows would reach (sending the
+    /// user's sign-in) just by looking: none is taken on any system's rules, and a path on a drive
+    /// is. Pure path logic, so it is tried on every system.
+    #[test]
+    fn an_address_on_a_server_is_never_taken_however_it_is_written() {
+        for address in [
+            "file:///\\host\\share\\a.png",
+            "file:///%5Chost%5Cshare%5Ca.png",
+            "file:///\\.\\UNC\\host\\share\\a.png",
+            "file:///\\?\\UNC\\host\\share\\a.png",
+            "file:////host/share/a.png",
+            "file://host/share/a.png",
+            "file:///%5C%5Chost%5Cshare%5Ca.png",
+        ] {
+            assert_eq!(file_address(address, Rules::Windows), None, "{address}");
+        }
+        assert_eq!(
+            file_address("file:///C:/Users/Ann/Sky%20Blue.png", Rules::Windows),
+            Some(PathBuf::from("C:/Users/Ann/Sky Blue.png"))
+        );
+        assert_eq!(file_address("file:///C:/a.png:hidden.png", Rules::Windows), None, "a second stream");
+        for path in
+            ["\\host\\share\\a.png", "/\\host\\a.png", "\\a.png", "C:a.png", "C:\\..\\a.png", "\\\\?\\C:\\a.png"]
+        {
+            assert!(!stays_here(path, Rules::Windows), "{path}");
+        }
+        assert!(stays_here("C:\\Users\\Ann\\a.png", Rules::Windows));
+        // Elsewhere: from the root, and on a Mac never its folders of other computers, however written.
+        for path in [
+            "//host/share/a.png",
+            "/net/host/a.png",
+            "/NET/host/a.png",
+            "/./net/host/a.png",
+            "//./Network/a.png",
+            "/Network/Servers/a.png",
+            "/a/../b.png",
+        ] {
+            assert!(!stays_here(path, Rules::Mac), "{path}");
+        }
+        assert!(stays_here("/Volumes/Church/a.png", Rules::Mac));
+        assert!(stays_here("/net/host/a.png", Rules::Unix), "Linux has no such folder");
+        assert!(!stays_here("relative/a.png", Rules::Unix));
+    }
+
+    #[test]
+    fn a_link_is_never_taken_for_a_picture() {
+        let dir = TempDir::new("links");
+        let library = dir.0.join("Library");
+        std::fs::create_dir_all(&library).unwrap();
+        std::fs::write(dir.0.join("key"), b"made up, and private").unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(dir.0.join("key"), library.join("Song.png")).unwrap();
+        #[cfg(windows)]
+        if std::os::windows::fs::symlink_file(dir.0.join("key"), library.join("Song.png")).is_err() {
+            return; // Windows makes links only for some users.
+        }
+        // Neither taken nor kept as where it was: the media bin would follow it.
+        let found = locate(&media(["Song.png", "", ""], ProFolder::Unknown), &library.join("Talk.pro"));
+        assert_eq!(found, None, "a link isn't a picture");
+        // Nor is a file with a video's ending that is as often program code.
+        std::fs::write(library.join("Notes.ts"), b"made up").unwrap();
+        assert!(locate(&media(["Notes.ts", "", ""], ProFolder::Unknown), &library.join("Talk.pro")).is_none());
+    }
+
+    #[test]
+    fn a_notice_names_ten_files_and_counts_the_rest() {
+        let names: Vec<String> = (1..=13).map(|n| format!("{n}.png")).collect();
+        let said = crate::i18n::with_language(crate::i18n::Language::English, || named(&names));
+        assert_eq!(
+            said,
+            "1.png, 2.png, 3.png, 4.png, 5.png, 6.png, 7.png, 8.png, 9.png, 10.png and 3 more (see the log)"
+        );
+        assert_eq!(named(&names[..2]), "1.png, 2.png");
     }
 
     #[test]

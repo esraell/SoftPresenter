@@ -37,6 +37,10 @@ pub const LARGEST_PRO_FILE: usize = 64 * 1024 * 1024;
 /// any more are passed over. A presentation has a few.
 const MOST_BOXES_ON_A_SLIDE: usize = 100;
 const MOST_BOXES: usize = 5_000;
+/// The most slides made from one document; any more are passed over. A slide is made each time
+/// a group names one, so a small document could otherwise name its slides hundreds of thousands
+/// of times. A song has tens, a long presentation a few hundred.
+pub const MOST_PRO_SLIDES: usize = 2_000;
 
 /// One field of a Protocol Buffers message: its number and its value.
 enum Value<'a> {
@@ -423,8 +427,12 @@ fn read(bytes: &[u8], file_title: &str) -> Result<ProDocument, Reason> {
         left_out.add(cue.left_out.once());
         slide
     };
+    let mut made = 0;
     for (id, group_name, cue_ids) in &groups {
-        let slides: Vec<Slide> = cue_ids.iter().filter_map(|cue| cues.get(cue)).map(&mut make_slide).collect();
+        let room = MOST_PRO_SLIDES - made;
+        let slides: Vec<Slide> =
+            cue_ids.iter().filter_map(|cue| cues.get(cue)).take(room).map(&mut make_slide).collect();
+        made += slides.len();
         placed.extend(cue_ids.iter().cloned());
         if slides.is_empty() {
             continue;
@@ -438,6 +446,7 @@ fn read(bytes: &[u8], file_title: &str) -> Result<ProDocument, Reason> {
         .iter()
         .filter(|id| !placed.contains(*id))
         .filter_map(|id| cues.get(id))
+        .take(MOST_PRO_SLIDES - made)
         .map(&mut make_slide)
         .collect();
     if !loose.is_empty() {
@@ -1554,6 +1563,20 @@ mod tests {
         assert_eq!(slide.text_for(&Role::primary()), Some("Shine on"));
         assert_eq!(document.boxes.len(), 1);
         assert!(read_pro_file(&doc, "x").is_ok());
+    }
+
+    #[test]
+    fn a_document_naming_its_slides_over_and_over_makes_at_most_so_many() {
+        let names: Vec<&str> = vec!["a"; MOST_PRO_SLIDES + 500];
+        let doc = [
+            field(12, &group("g", "Verse", &names)),
+            field(12, &group("h", "Chorus", &["a"])),
+            field(13, &cue("a", &[r"{\rtf1 Again}"], "", true)),
+        ]
+        .concat();
+        let song = read_pro_document(&doc, "x").unwrap().song;
+        assert_eq!(song.slide_count(), MOST_PRO_SLIDES);
+        assert_eq!(song.groups.len(), 1, "the group past the most has none left");
     }
 
     #[test]

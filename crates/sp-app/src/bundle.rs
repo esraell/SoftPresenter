@@ -257,11 +257,12 @@ pub fn open_with(path: &Path, staging: &Path, limits: &Limits) -> Result<Opened,
 /// song. Says how many don't.
 fn behind_from_boxes(document: &mut ProDocument) -> usize {
     let mut left = 0;
+    let mut showing: std::collections::HashSet<Uuid> = document.media.iter().map(|(id, _)| *id).collect();
     // Each slide's boxes come from the back to the front.
     for (slide, placed) in std::mem::take(&mut document.boxes) {
-        let shows_nothing = !document.media.iter().any(|(id, _)| *id == slide);
         match placed.shows {
-            ProShows::Media(media) if shows_nothing && covers_the_slide(placed.frame) => {
+            ProShows::Media(media) if !showing.contains(&slide) && covers_the_slide(placed.frame) => {
+                showing.insert(slide);
                 document.media.push((slide, media));
             }
             _ => left += 1,
@@ -446,9 +447,30 @@ pub(crate) enum Placing {
     /// Moved: a file the app took out of a bundle into a folder of its own.
     Move,
     /// Copied: a file of the person's own (one a song document shows), never moved or changed.
-    /// The copy is written under another name and then renamed, so a quit part way never
-    /// leaves a file cut short.
+    /// The copy is written under a name of its own (`.<id>.copying`) and then renamed, so a quit
+    /// part way never leaves a file cut short under its name; such a leftover is taken away at
+    /// the next copy.
     Copy,
+}
+
+/// The ending of a copy being written into the Media folder (see [`Placing::Copy`]).
+const COPYING: &str = ".copying";
+
+/// Takes away the copies a quit or a crash left part written in `dir`: only names the app
+/// makes for them (a dot, an id, `.copying`). Copies are made one at a time, on the window's
+/// thread, by the one copy of the app a data folder has, so none is being written now.
+fn tidy_copying(dir: &Path) {
+    let Ok(read) = std::fs::read_dir(dir) else { return };
+    for entry in read.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let left = name
+            .strip_prefix('.')
+            .and_then(|rest| rest.strip_suffix(COPYING))
+            .is_some_and(|id| Uuid::parse_str(id).is_ok());
+        if left && entry.file_type().is_ok_and(|kind| kind.is_file()) {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
 }
 
 /// Puts a picture or video in `dir`, named `name` (its name where it came from): the file there
@@ -463,11 +485,28 @@ pub(crate) fn place_file(
     brought: &mut pack::Brought,
     placing: Placing,
 ) -> Option<PathBuf> {
+    // Only a plain file: never a link, which could lead to any file on the computer.
+    if !std::fs::symlink_metadata(from).is_ok_and(|meta| meta.is_file()) {
+        return None;
+    }
+    // Before a copy, what earlier ones left part written goes, so it is never taken for a file
+    // with the same contents.
+    if placing == Placing::Copy {
+        tidy_copying(dir);
+    }
     if let Some(same) = pack::same_file_in(dir, from) {
         brought.already += 1;
         return Some(dir.join(same));
     }
     std::fs::create_dir_all(dir).ok()?;
+    // A copy is written first, under a name of its own, then given its name below.
+    let writing = (placing == Placing::Copy).then(|| dir.join(format!(".{}{COPYING}", Uuid::new_v4())));
+    if let Some(writing) = &writing
+        && std::fs::copy(from, writing).is_err()
+    {
+        let _ = std::fs::remove_file(writing);
+        return None;
+    }
     // The ending is the file's own (for a bundle's, the one checked when it was taken out), not
     // whatever the name says.
     let ending = from.extension().map_or_else(String::new, |e| e.to_string_lossy().to_lowercase());
@@ -481,21 +520,22 @@ pub(crate) fn place_file(
         match std::fs::OpenOptions::new().write(true).create_new(true).open(&to) {
             Ok(_) => {}
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(_) => return None,
-        }
-        let placed = match placing {
-            Placing::Move => std::fs::rename(from, &to).or_else(|_| std::fs::copy(from, &to).map(|_| ())),
-            Placing::Copy => {
-                let writing = dir.join(format!(".{}.copying", Uuid::new_v4()));
-                let copied = std::fs::copy(from, &writing).and_then(|_| std::fs::rename(&writing, &to));
-                if copied.is_err() {
-                    let _ = std::fs::remove_file(&writing);
+            Err(_) => {
+                if let Some(writing) = &writing {
+                    let _ = std::fs::remove_file(writing);
                 }
-                copied
+                return None;
             }
+        }
+        let placed = match &writing {
+            Some(writing) => std::fs::rename(writing, &to),
+            None => std::fs::rename(from, &to).or_else(|_| std::fs::copy(from, &to).map(|_| ())),
         };
         if placed.is_err() {
             let _ = std::fs::remove_file(&to);
+            if let Some(writing) = &writing {
+                let _ = std::fs::remove_file(writing);
+            }
             return None;
         }
         if video {
@@ -504,6 +544,9 @@ pub(crate) fn place_file(
             brought.pictures += 1;
         }
         return Some(to);
+    }
+    if let Some(writing) = &writing {
+        let _ = std::fs::remove_file(writing);
     }
     None
 }
@@ -1272,6 +1315,36 @@ mod tests {
         assert!(said.contains("Harvest Day: 1 picture, video or web page in a box"), "{said}");
         assert!(said.contains("Badge Only.pro"), "the song of a small picture alone is named: {said}");
         assert!(said.contains("Badge.png (no song in the bundle shows it)"), "{said}");
+    }
+
+    #[test]
+    fn a_file_copied_into_the_library_is_left_as_it_was_and_a_link_is_never_copied() {
+        let dir = TempDir::new("copy");
+        let (from, media) = (dir.0.join("Sky.png"), dir.0.join("Media"));
+        std::fs::write(&from, picture()).unwrap();
+        // A copy a quit left part written is taken away at the next.
+        std::fs::create_dir_all(&media).unwrap();
+        let leftover = media.join(format!(".{}.copying", Uuid::new_v4()));
+        std::fs::write(&leftover, b"cut sh").unwrap();
+        let mut brought = pack::Brought::default();
+        let copy = place_file(&from, "Sky.png", false, &media, &mut brought, Placing::Copy).unwrap();
+        assert_eq!(copy, media.join("Sky.png"));
+        assert_eq!(std::fs::read(&copy).unwrap(), picture());
+        assert_eq!(std::fs::read(&from).unwrap(), picture(), "the original is where it was, as it was");
+        assert_eq!(files_in(&media), vec![media.join("Sky.png")], "and nothing part written is left");
+        assert_eq!(brought.pictures, 1);
+        // Again: the same contents are there, so nothing is copied.
+        assert_eq!(place_file(&from, "Sky.png", false, &media, &mut brought, Placing::Copy), Some(copy));
+        assert_eq!(brought.already, 1);
+        #[cfg(unix)]
+        {
+            let key = dir.0.join("key");
+            std::fs::write(&key, b"made up, and private").unwrap();
+            let link = dir.0.join("Song.png");
+            std::os::unix::fs::symlink(&key, &link).unwrap();
+            assert_eq!(place_file(&link, "Song.png", false, &media, &mut brought, Placing::Copy), None);
+            assert_eq!(files_in(&media).len(), 1, "nothing copied through a link");
+        }
     }
 
     #[test]
