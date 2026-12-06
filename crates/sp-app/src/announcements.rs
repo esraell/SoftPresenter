@@ -5,8 +5,9 @@
 //! - a song, its slides in turn (each for its Go to Next time, or 8 seconds), round to the first;
 //! - a picture from the media bin, which stays;
 //! - a video from the media bin, which loops;
-//! - a media playlist, its pictures (8 seconds each) and videos (to their end) in turn, round
-//!   and round; one video alone loops.
+//! - a media playlist, its pictures (each for its time: its own in the playlist, the playlist's,
+//!   or 8 seconds) and videos (to their end) in turn, round and round, past any item switched
+//!   off in it; one video alone loops.
 //!
 //! A picture or a video is a slide of one box filling the screen, drawn as its media bin item
 //! is set to fill it (on black, which covers what is under the layer). A video's pictures are
@@ -40,8 +41,8 @@ pub enum Announce {
     MediaPlaylist(Uuid),
 }
 
-/// How long an announcement slide, or a picture in a media playlist, stays up when nothing
-/// says otherwise.
+/// How long an announcement slide stays up when nothing says otherwise (a picture in a media
+/// playlist: `media::PICTURE_SECONDS`, the same).
 pub const SECONDS: f32 = 8.0;
 
 /// What plays on the Announcements layer now.
@@ -243,9 +244,14 @@ impl crate::App {
         }
         let start_at = match (what, from) {
             (Announce::MediaPlaylist(id), Some(item)) => {
-                let items = self.playlist_media(id);
+                let (items, all) = (self.playlist_media(id), self.playlist_media_all(id));
                 let index = self.show.media().iter().position(|have| have.id == item);
-                index.and_then(|index| items.iter().position(|at| *at == index).map(|at| (at, index)))
+                // One switched off in the playlist is shown when it is clicked, as any of its
+                // items is; the playlist then goes on past it.
+                let place = |index: usize| {
+                    items.iter().position(|at| *at == index).or_else(|| all.contains(&index).then_some(0))
+                };
+                index.and_then(|index| place(index).map(|at| (at, index)))
             }
             _ => None,
         };
@@ -353,7 +359,7 @@ impl crate::App {
         let name = shown_name(&item.path);
         let slide = Arc::new(media_slide(&name, &item.name, item.fit));
         let many = match what {
-            Announce::MediaPlaylist(id) => self.playlist_media(id).len() > 1,
+            Announce::MediaPlaylist(id) => self.playlist_has_others(id, index),
             Announce::Song(_) | Announce::Media(_) => false,
         };
         let mut video = None;
@@ -530,12 +536,16 @@ impl crate::App {
     fn read_ahead_on_layer(&mut self) {
         let Some(Announce::MediaPlaylist(id)) = self.announcing.as_ref().map(|on| on.what) else { return };
         let Some((at, shown)) = self.announcing.as_ref().map(|on| (on.at, on.item)) else { return };
-        let items = self.playlist_media(id);
-        if items.len() < 2 {
+        let (items, all) = (self.playlist_media(id), self.playlist_media_all(id));
+        if items.is_empty() {
             return;
         }
         let shown = shown.and_then(|item| self.show.media().iter().position(|have| have.id == item));
-        let next = shown.map_or((at + 1) % items.len(), |shown| crate::media::next_in_cycle(&items, at, shown));
+        let next = shown
+            .map_or((at + 1) % items.len(), |shown| crate::media::Round { items: &items, all: &all, at, shown }.next());
+        if shown == Some(items[next]) {
+            return;
+        }
         if let Some(item) = self.show.media().get(items[next])
             && !crate::media::is_video(&item.path)
         {
@@ -582,12 +592,15 @@ impl crate::App {
                 self.tick_announcement_video()
             }
             Announce::MediaPlaylist(id) => {
-                let items = self.playlist_media(id);
+                let (items, all) = (self.playlist_media(id), self.playlist_media_all(id));
                 let index = item.and_then(|item| self.show.media().iter().position(|have| have.id == item));
+                // One switched off in the playlist while it is on screen is still in it: it has
+                // its time, then the playlist goes on past it.
+                let off = index.is_some_and(|index| all.contains(&index) && !items.contains(&index));
                 // The file on screen has left the folder the playlist follows: what goes on next,
                 // and when, is worked out with the folder's files (`tick_followed`), which holds
                 // the last picture rather than clearing while a new file may be on its way.
-                if index.is_some_and(|index| !items.contains(&index)) && self.follows_folder(id) {
+                if index.is_some_and(|index| !items.contains(&index)) && !off && self.follows_folder(id) {
                     let soon = Instant::now() + Duration::from_millis(250);
                     return Some(self.tick_announcement_video().map_or(soon, |at| at.min(soon)));
                 }
@@ -599,27 +612,33 @@ impl crate::App {
                     .and_then(|index| self.show.media().get(index))
                     .is_some_and(|i| crate::media::is_video(&i.path));
                 let ended = self.announcing.as_ref().and_then(|on| on.video.as_ref()).is_some_and(|v| v.ended());
+                let round = index.map(|shown| crate::media::Round { items: &items, all: &all, at, shown });
+                let seconds =
+                    index.map_or(crate::media::PICTURE_SECONDS, |index| self.playlist_picture_seconds(id, index));
                 // The item shown has gone from the playlist, or has had its time: the next one.
-                let done = match index {
-                    Some(index) if items.contains(&index) => {
-                        if is_video {
-                            items.len() > 1 && ended
-                        } else {
-                            items.len() > 1 && since.elapsed() >= Duration::from_secs_f32(SECONDS)
-                        }
-                    }
-                    _ => true,
+                let done = match round {
+                    // Taken out of the playlist (or gone missing) while it is up: at once.
+                    Some(round) if !round.listed() => true,
+                    Some(round) if is_video => round.others() && ended,
+                    Some(round) => round.picture_done(since.elapsed(), seconds),
+                    None => true,
                 };
                 if done {
                     // After the one shown, wherever it is now (the playlist may have been
-                    // reordered while it played); if it was taken out, the one in its place.
-                    let next_at =
-                        index.map_or(at % items.len(), |index| crate::media::next_in_cycle(&items, at, index));
+                    // reordered while it played); if it was switched off, the next that is on;
+                    // if it was taken out, the one in its place.
+                    let next_at = round.map_or(at % items.len(), |round| round.next());
                     self.show_media_announcement(what, next_at, items[next_at]);
                     return Some(Instant::now() + Duration::from_millis(50));
                 }
+                // A video loops while nothing else in the playlist is on, and plays to its end
+                // once something is (an item switched on again while it loops).
+                if is_video {
+                    self.loop_as_playlist_asks(crate::followed::OnLayer::Announcements);
+                }
                 let video_due = self.tick_announcement_video();
-                let picture_due = (!is_video && items.len() > 1).then(|| since + Duration::from_secs_f32(SECONDS));
+                let others = round.is_some_and(|round| round.others());
+                let picture_due = (!is_video && others).then(|| since + Duration::from_secs(u64::from(seconds)));
                 [video_due, picture_due].into_iter().flatten().min()
             }
         }
@@ -670,7 +689,7 @@ impl crate::App {
         let player = on.video.as_mut()?;
         crate::applog::problem("announcements", &problem);
         let uses_ffmpeg = player.uses_ffmpeg();
-        let looping = !matches!(what, Announce::MediaPlaylist(_)) || self.announcing_items() <= 1;
+        let looping = !matches!(what, Announce::MediaPlaylist(_)) || !self.announcement_has_others();
         let path = self
             .announcing
             .as_ref()
@@ -843,7 +862,7 @@ impl crate::App {
     /// opens the new file next time round).
     pub(crate) fn play_next_on_layer(&mut self, id: Uuid, path: &std::path::Path) -> Result<(), String> {
         let one_of_many = matches!(self.announcing.as_ref().map(|on| on.what), Some(Announce::MediaPlaylist(_)))
-            && self.announcing_items() > 1;
+            && self.announcement_has_others();
         let Some(on) = self.announcing.as_mut().filter(|on| on.item == Some(id)) else { return Ok(()) };
         let Some(player) = on.video.as_mut().filter(|_| !one_of_many) else { return Ok(()) };
         player.play_next(path)?;
@@ -851,11 +870,15 @@ impl crate::App {
         Ok(())
     }
 
-    /// How many items the media playlist on the layer has (none for anything else).
-    pub(crate) fn announcing_items(&self) -> usize {
-        match self.announcing.as_ref().map(|on| on.what) {
-            Some(Announce::MediaPlaylist(id)) => self.playlist_media(id).len(),
-            _ => 0,
+    /// Whether the media playlist on the layer has an item that is on other than the one shown:
+    /// something to go on to (never for anything else on the layer).
+    pub(crate) fn announcement_has_others(&self) -> bool {
+        let Some((Announce::MediaPlaylist(id), item)) = self.announcing.as_ref().map(|on| (on.what, on.item)) else {
+            return false;
+        };
+        match item.and_then(|item| self.show.media().iter().position(|have| have.id == item)) {
+            Some(shown) => self.playlist_has_others(id, shown),
+            None => self.playlist_media(id).len() > 1,
         }
     }
 

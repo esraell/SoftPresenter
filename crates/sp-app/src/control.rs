@@ -779,6 +779,7 @@ const SLIDE_CHANGES: &[&str] = &[
     "disable",
     "checked",
     "hotkey",
+    "go-next",
     "transition",
     "template",
     "media",
@@ -797,7 +798,8 @@ pub fn only_reads(args: &[String]) -> bool {
         "" | "help" | "status" | "slides" | "playlists" | "libraries" | "themes" | "screens" | "timers"
         | "messages" | "props" | "macros" | "groups" | "displays" | "decklink" | "bibles" | "search" | "job"
         | "songbooks" => true,
-        "media" | "media-playlist" | "settings" | "menu" => alone,
+        "media" | "settings" | "menu" => alone,
+        "media-playlist" => alone || word(1) == "items",
         "version" => alone || (args.len() == 2 && word(1) == "list"),
         "audio" => alone || (args.len() == 2 && word(1) == "playlists"),
         "voxlive" => alone || (args.len() == 2 && word(1) == "screens"),
@@ -1139,6 +1141,11 @@ Layers and controls
   audio seek TIME              go to 1:23, 83 (seconds), +15 or -15 in the track playing or paused
   audio add FILE… [to PLAYLIST] | audio playlists | audio playlist new NAME | delete NAME
   media-playlist new NAME | media-playlist add ITEM… to NAME | remove ITEM… from NAME
+  media-playlist items NAME    what is in it, what is off and how long each picture is shown
+  media-playlist off ITEM… in NAME | media-playlist on ITEM… in NAME
+                               an item switched off is passed over when the playlist plays
+  media-playlist seconds NAME N|usual           how long it shows each picture (usual: 8)
+  media-playlist item-seconds ITEM… in NAME N|usual   a picture's own time in it
   media-playlist follow NAME FOLDER|off | media-playlist delete NAME --yes
   voxlive                      whether VoxLive is connected, and how many screens it has
   voxlive screens              the church's VoxLive screens
@@ -1294,6 +1301,8 @@ Changing a slide (each change is saved, can be undone, and shows on screen at on
   slide enable SONG N | slide disable SONG N     (a disabled slide is passed over)
   slide checked SONG N         take the tag off a slide that came in from a presentation needing a look
   slide hotkey SONG N KEY|none | slide transition SONG N KIND [SECONDS] | none
+  slide go-next SONG N SECONDS|none   on to the next slide by itself after so long (on the
+                               Announcements layer, how long the slide is shown)
   slide template SONG N TEMPLATE|auto | slide media SONG N MEDIA-ITEM|none
   slide web SONG N URL|off     a live web page on the slide (a box filling it, behind the
                                words, if it has none)
@@ -3256,14 +3265,8 @@ impl crate::App {
             Some("play") => {
                 let names: Vec<String> = lists.iter().map(|(_, name)| name.clone()).collect();
                 let at = find("media playlist", &names, &rest(args, 2))?;
-                let has_items = self.running.as_ref().is_some_and(|r| {
-                    r.home_state
-                        .media_playlists
-                        .iter()
-                        .find(|p| p.id == lists[at].0)
-                        .is_some_and(|p| self.show.media().iter().any(|item| p.has(&item.path)))
-                });
-                if !has_items {
+                // Nothing in it, or nothing that is on and can be shown.
+                if self.playlist_media(lists[at].0).is_empty() {
                     return Err(format!("The media playlist {} has nothing in it to play.", names[at]));
                 }
                 self.play_media_playlist(lists[at].0);

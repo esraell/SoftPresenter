@@ -647,7 +647,11 @@ untouched first playlist). A playlist's items come on demand: `["playlist", "NAM
 `["slides", "item", "3"]` (each slide with `id` and `thumb`).
 
 **`bin`** — the media bin: `{"items": [{"number", "id", "name", "kind": "picture|video", "fit",
-"loop", "poster": "/thumb/<id>/usual/<look>.jpg"}], "playlists": [{"id", "name"}], "by_id": true}`.
+"loop", "poster": "/thumb/<id>/usual/<look>.jpg"}], "playlists": [{"id", "name", "seconds", "off":
+["<item id>"], "times": {"<item id>": 5}}], "by_id": true}`. A media playlist's `seconds` is how
+long it shows each picture when it plays, `off` the items switched off in it (passed over when
+it plays, and still in it), and `times` the pictures with a time of their own (`sp media-playlist
+items|off|on|seconds|item-seconds` read and change them).
 `by_id` says that the commands which name a bin item (`media show`, `media delete`, `media move`,
 `media set` and the others) take the item's `id` in place of its number or name. A page should
 send the `id` when `by_id` is there: an item's `number` changes whenever the bin is put in

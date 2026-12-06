@@ -2507,6 +2507,119 @@ fn a_media_playlist_goes_on_from_a_video_of_it_that_never_starts() {
     quitted.assert_clean(&run);
 }
 
+/// A media playlist going round on the Announcements layer passes over an item switched off in
+/// it, shows a picture given three seconds for three and not the usual eight, and takes a
+/// change made while it plays from its next step: an item switched on comes round, and one
+/// switched off isn't come back to. What was set is kept in `media.json`, and `sp slide
+/// go-next` sets a slide's time as its menu does.
+#[test]
+fn an_announcement_loop_passes_over_items_off_and_shows_each_picture_for_its_time() {
+    let name = "an_announcement_loop_passes_over_items_off_and_shows_each_picture_for_its_time";
+    let Some(run) = Run::new(name) else { return };
+    for (file, colour) in [("Red.png", [200, 40, 30]), ("Green.png", [30, 160, 60]), ("Blue.png", [30, 90, 200])] {
+        write_png(&run.file(file), colour);
+    }
+    let copy = run.start(&[]);
+    let files = ["Red.png", "Green.png", "Blue.png"].map(|file| run.file(file).to_string_lossy().into_owned());
+    copy.ok(&["media", "add", &files[0], &files[1], &files[2]]);
+    copy.ok(&["media-playlist", "new", "Loop"]);
+    copy.ok(&["media-playlist", "add", "red", "green", "blue", "to", "Loop"]);
+    // Green is off, every picture has two seconds, and Red three of its own.
+    let off = copy.ok(&["media-playlist", "off", "green", "in", "Loop"]);
+    assert_eq!(off.text, "Off in Loop (passed over when it plays): Green.png.");
+    copy.refused(&["media-playlist", "off", "green", "in", "Loop"], "Nothing changed");
+    copy.ok(&["media-playlist", "seconds", "Loop", "2"]);
+    copy.ok(&["media-playlist", "item-seconds", "red", "in", "Loop", "3"]);
+    copy.refused(&["media-playlist", "seconds", "Loop", "0"], "from 1 to 3600");
+    let listed = copy.ok(&["media-playlist", "items", "Loop"]).data;
+    assert_eq!(listed["seconds"], 2, "{listed}");
+    let facts: Vec<(&str, bool, u64)> = listed["items"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|item| (item["name"].as_str().unwrap_or(""), item["off"] == true, item["seconds"].as_u64().unwrap_or(0)))
+        .collect();
+    assert_eq!(facts, [("Red.png", false, 3), ("Green.png", true, 2), ("Blue.png", false, 2)], "{listed}");
+    let on_layer = |status: &Value| status["announcements"].as_str().unwrap_or("").to_owned();
+
+    // Timed from before it was asked for, so a slow reply can't make Red's time look short.
+    let began = Instant::now();
+    copy.ok(&["announce", "media-playlist", "Loop"]);
+    assert_eq!(on_layer(&copy.status()), "Loop (Red.png)", "it starts with its first item{}", run.context());
+    // Red gives way after its three seconds, not the usual eight (and not the playlist's two),
+    // to Blue: Green, which is off, is passed over.
+    let next =
+        copy.wait_for("the loop to go on from Red", Duration::from_secs(30), |s| on_layer(s) != "Loop (Red.png)");
+    let red_for = began.elapsed();
+    assert_eq!(on_layer(&next), "Loop (Blue.png)", "Green is off, so Blue follows Red{}", run.context());
+    assert!(red_for >= Duration::from_millis(2800), "Red was up only {red_for:?}, not its 3 s{}", run.context());
+    assert!(red_for < Duration::from_millis(7500), "Red was up {red_for:?}, as if for 8 s{}", run.context());
+    // While Blue is up, Red goes off: Blue is the only item on, so it stays, however long that
+    // takes to say. Then Green goes on again: from the next step it comes round, and Red isn't
+    // come back to.
+    copy.ok(&["media-playlist", "off", "red", "in", "Loop"]);
+    std::thread::sleep(Duration::from_secs(3));
+    assert_eq!(on_layer(&copy.status()), "Loop (Blue.png)", "the last item on stays up{}", run.context());
+    copy.ok(&["media-playlist", "on", "green", "in", "Loop"]);
+    // What `status` names for a layer, each time it changes, until it has named `count`.
+    let watch = |first: String, count: usize, of: &dyn Fn(&Value) -> String| {
+        let (mut seen, watched) = (vec![first], Instant::now());
+        while seen.len() < count {
+            assert!(watched.elapsed() < Duration::from_secs(60), "it stopped going round: {seen:?}{}", run.context());
+            let now = of(&copy.status());
+            if seen.last() != Some(&now) {
+                seen.push(now);
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        seen
+    };
+    assert_eq!(
+        watch(on_layer(&next), 4, &on_layer),
+        ["Loop (Blue.png)", "Loop (Green.png)", "Loop (Blue.png)", "Loop (Green.png)"],
+        "Green is back in the round and Red is passed over{}",
+        run.context()
+    );
+    copy.ok(&["announce", "stop"]);
+    // The media layer plays the same playlist the same way: it starts on the first item that
+    // is on, and goes round past Red.
+    let on_media = |status: &Value| status["media"].as_str().unwrap_or("").to_owned();
+    copy.ok(&["media-playlist", "play", "Loop"]);
+    let first = on_media(&copy.status());
+    assert_eq!(
+        watch(first, 3, &on_media),
+        ["Green.png", "Blue.png", "Green.png"],
+        "the media layer passes over Red too{}",
+        run.context()
+    );
+    copy.ok(&["media-playlist", "stop"]);
+    copy.ok(&["clear", "media"]);
+    // With everything off there is nothing to play, and the layer says so when asked.
+    copy.ok(&["media-playlist", "off", "green", "blue", "in", "Loop"]);
+    copy.refused(&["announce", "media-playlist", "Loop"], "nothing in it to play");
+    copy.ok(&["media-playlist", "on", "blue", "in", "Loop"]);
+
+    // A slide's Go to Next, as its menu sets it.
+    let set = copy.ok(&["slide", "go-next", "Sample song", "1", "3"]);
+    assert!(set.text.contains("goes to the next after 3 seconds"), "{}", set.text);
+    assert_eq!(copy.ok(&["slide", "Sample song", "1"]).data["advance"], 3.0);
+    copy.ok(&["slide", "go-next", "Sample song", "1", "none"]);
+    assert!(copy.ok(&["slide", "Sample song", "1"]).data["advance"].is_null());
+    copy.refused(&["slide", "go-next", "Sample song", "1", "soon"], "number of seconds");
+
+    copy.quit().assert_clean(&run);
+    // Kept between runs: the playlist's time, Red and Green off, Red's own three seconds.
+    let kept: Value = serde_json::from_str(&std::fs::read_to_string(run.data.join("media.json")).expect("media.json"))
+        .expect("media.json reads");
+    let playlist = &kept["playlists"][0];
+    assert_eq!(playlist["seconds"], 2, "{playlist}");
+    let own = playlist["own"].as_array().cloned().unwrap_or_default();
+    let of = |file: &str| own.iter().find(|own| own["file"].as_str().is_some_and(|path| path.ends_with(file))).cloned();
+    assert_eq!(of("Red.png").map(|own| (own["off"] == true, own["seconds"].as_u64())), Some((true, Some(3))));
+    assert_eq!(of("Green.png").map(|own| own["off"] == true), Some(true), "{playlist}");
+    assert!(of("Blue.png").is_none(), "nothing is kept of an item that is as usual: {playlist}");
+}
+
 /// A media playlist whose videos all can't play (their files written over with junk) never
 /// races round, opening one after another: each is up as long as a picture (its still, or
 /// nothing) before the next is tried, and once a whole round has gone by with none playing the

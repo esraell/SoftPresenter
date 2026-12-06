@@ -919,7 +919,16 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   A media playlist's own view shows its items in the order it plays them; there an item's menu
   has **Remove from “<playlist>”** (Remove 2 Items from … with several picked) in place of
   Delete…, and Delete does the same: taken out of that playlist only, at once, staying in the
-  bin and any other playlist; Undo puts them back where they were. Items are dragged into another order there, with the others
+  bin and any other playlist; Undo puts them back where they were. There too, **Turn Off in
+  “<playlist>”** keeps an item in the playlist and has the playlist pass over it when it plays
+  (on the media layer and on the Announcements layer alike), and Turn On brings it back: its
+  tile is dimmed and says OFF meanwhile. **Show For** gives a
+  picture a time of its own in that playlist (3 to 60 seconds, shown on its tile, or the
+  playlist's time), and **Each Picture: 8 Seconds**, in the menu beside MEDIA, sets the
+  playlist's time for all its pictures. Both work on every item picked out with the one
+  clicked, and in a playlist that follows a folder. A change made while the playlist plays
+  counts from its next step: an item switched off while it is on screen has its time first. A
+  build from before this reads the same file and plays every item for 8 seconds. Items are dragged into another order there, with the others
   picked out with them, an ink line showing where they go (dragged out of the strip they still
   go onto a slide). A playlist that follows a folder keeps the folder's files in name order, so
   nothing is moved or taken out of it there. The menu beside MEDIA shows All Media or one
@@ -963,7 +972,7 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   read is tried again only once it changes, and a folder that can't be read (a drive not
   plugged in) leaves the playlist as it was. The folder is looked at every few seconds on a
   thread of its own. **Play This Playlist** shows its items in turn on the
-  media layer (pictures for 8 seconds, videos to their end), round and round, until other
+  media layer (each picture for its time, videos to their end), round and round, until other
   media is put on or cleared. A video of it that can't play, or whose first picture hasn't
   come ten seconds after it was shown, is passed over: once it has been up as long as a picture
   (its still, or nothing), the next item goes on, and the notices name it and the playlist,
@@ -977,8 +986,11 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   media playlist in a playlist, and in the menu beside MEDIA for the media playlist shown. A
   song's slides go round by themselves (each for its Go to Next time, or 8 seconds), dissolving
   from one to the next; a picture stays; a video loops (such as the church's one announcements
-  video); a media playlist shows its pictures (8 seconds each) and videos (to their end) in
-  turn, round and round, and one video alone loops. A picture or video fills the screen as its
+  video); a media playlist shows its pictures (each for its time: its own in the playlist, the
+  playlist's, or 8 seconds) and videos (to their end) in turn, round and round, past the items
+  switched off in it, and one video alone loops. To leave a song's slide out of the round
+  without deleting it, Disable it; to change how long it is shown, set its Go to Next (with
+  several slides picked, for all of them at once). A picture or video fills the screen as its
   media bin item is set to (Scale to Fill, Fit or Stretch), on black. Each screen's Look can
   show or hide the layer (a lobby screen can show only announcements); the Announce key (lit
   while it plays), Presentation › Clear Announcements and Clear All take it off; while it
@@ -3352,7 +3364,8 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   `macro move NAME N to M`, `macro remove`, `macro delete`), audio (`audio add FILE…
   [to PLAYLIST]`, `audio playlist new|delete`, `audio next|previous`, `audio shuffle|through|loop
   on|off`, `audio crossfade SECONDS`, `audio seek TIME`) and media playlists (`media-playlist new`, `add ITEM… to`,
-  `remove ITEM… from`, `follow NAME FOLDER|off`, `delete`). `stage layouts` lists the stage
+  `remove ITEM… from`, `items NAME`, `off|on ITEM… in NAME`, `seconds NAME N|usual`,
+  `item-seconds ITEM… in NAME N|usual`, `follow NAME FOLDER|off`, `delete`). `stage layouts` lists the stage
   layouts and the screens showing each.
 - The Bible page, themes and arrangements from the command line: `bible text REF` (a passage's
   verses, leaving the page as it is), `bible search WORDS` (also leaving the page's own search), `bible

@@ -666,9 +666,9 @@ pub fn decks(show: &Show, state: &mut HomeState, commands: &mut Vec<Command>) ->
                 let playlist = state.media_playlists.iter().find(|playlist| playlist.id == id);
                 let places: Vec<usize> = playlist
                     .map(|playlist| {
+                        // Those switched off in it aren't played, so they aren't counted or shown.
                         playlist
-                            .files
-                            .iter()
+                            .files_on()
                             .filter_map(|file| show.media().iter().position(|media| &media.path == file))
                             .collect()
                     })
@@ -1248,7 +1248,7 @@ pub fn slide_scroll(
                         && response
                             .hint(t(
                                 "slides.playlist.hint",
-                                "Play its pictures (8 seconds each) and videos in turn, round and round",
+                                "Play its pictures (each for its time) and videos in turn, round and round",
                             ))
                             .clicked()
                     {

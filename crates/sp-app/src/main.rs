@@ -211,10 +211,15 @@ struct MediaCycle {
     at: usize,
     since: Instant,
     shown: usize,
+    /// Whether it had another item to go on to when it was last looked at (not looked at yet:
+    /// `None`), so that a video is told to loop or to end only when that changes, and what
+    /// the operator chose with the video's Loop meanwhile is left alone.
+    had_others: Option<bool>,
 }
 
-/// How long a picture stays up in a playing media playlist.
-const PICTURE_SECONDS: f32 = 8.0;
+/// How long a video that won't play stays up in a playing media playlist before it is gone on
+/// from: as long as a picture is when nothing says otherwise.
+const PICTURE_SECONDS: f32 = media::PICTURE_SECONDS as f32;
 
 /// A file's name alone, for the log and replies (no home folder in them).
 fn file_name(path: &std::path::Path) -> String {
@@ -2849,7 +2854,7 @@ struct NextLineFrom {
     at: NextLineAt,
     held: [home::Held; 2],
     removed: Vec<usize>,
-    media_playlists: Vec<usize>,
+    media_playlists: Vec<(usize, usize)>,
     items: Vec<service::Item>,
 }
 
@@ -2884,7 +2889,7 @@ impl NextLineFrom {
             at: NextLineAt::of(show, state),
             held: state.bible.held.clone(),
             removed: state.removed_songs.clone(),
-            media_playlists: state.media_playlists.iter().map(|playlist| playlist.files.len()).collect(),
+            media_playlists: state.media_playlists.iter().map(NextLineFrom::playlist_size).collect(),
             items: state.services.front().items.clone(),
         }
     }
@@ -2895,11 +2900,13 @@ impl NextLineFrom {
             && self.held == state.bible.held
             && self.removed == state.removed_songs
             && self.items == state.services.front().items
-            && self
-                .media_playlists
-                .iter()
-                .copied()
-                .eq(state.media_playlists.iter().map(|playlist| playlist.files.len()))
+            && self.media_playlists.iter().copied().eq(state.media_playlists.iter().map(NextLineFrom::playlist_size))
+    }
+
+    /// How many files a media playlist has, and how many of them are switched off: with all of
+    /// them off it has nothing to play, as one with none.
+    fn playlist_size(playlist: &media::Playlist) -> (usize, usize) {
+        (playlist.files.len(), playlist.own.iter().filter(|own| own.off).count())
     }
 }
 
@@ -3813,7 +3820,8 @@ impl App {
             }
             return;
         };
-        self.media_cycle = Some(MediaCycle { playlist: id, at: 0, since: Instant::now(), shown: first });
+        self.media_cycle =
+            Some(MediaCycle { playlist: id, at: 0, since: Instant::now(), shown: first, had_others: None });
         self.cycle_failed = 0;
         if let Some(running) = self.running.as_mut() {
             running.home_state.media_playing = Some(id);
@@ -3827,11 +3835,12 @@ impl App {
     /// goes on screen sharp.
     fn read_ahead_in_cycle(&mut self) {
         let Some(cycle) = self.media_cycle.as_ref() else { return };
-        let items = self.playlist_media(cycle.playlist);
-        if items.len() < 2 {
+        let (items, all) = (self.playlist_media(cycle.playlist), self.playlist_media_all(cycle.playlist));
+        let round = media::Round { items: &items, all: &all, at: cycle.at, shown: cycle.shown };
+        if !round.others() {
             return;
         }
-        let next = items[media::next_in_cycle(&items, cycle.at, cycle.shown)];
+        let next = items[round.next()];
         if let Some(item) = self.show.media().get(next) {
             self.bin_pictures.read_ahead(item.id, &item.path);
         }
@@ -3850,12 +3859,44 @@ impl App {
     fn playlist_media(&self, id: Uuid) -> Vec<usize> {
         let Some(running) = self.running.as_ref() else { return Vec::new() };
         let Some(playlist) = running.home_state.media_playlists.iter().find(|p| p.id == id) else { return Vec::new() };
-        // Items missing or that can't be read are gone past, as if not in it.
+        // Items missing or that can't be read are gone past, as if not in it; so are those
+        // switched off in this playlist.
+        let unavailable = &running.home_state.media_unavailable;
+        let on: Vec<std::path::PathBuf> = playlist.files_on().cloned().collect();
+        media::playlist_places(&on, self.show.media())
+            .into_iter()
+            .filter(|at| self.show.media().get(*at).is_none_or(|item| !unavailable.contains_key(&item.id)))
+            .collect()
+    }
+
+    /// The same with the items switched off in it too: for telling an item switched off
+    /// (still in the playlist) from one taken out, or gone missing.
+    fn playlist_media_all(&self, id: Uuid) -> Vec<usize> {
+        let Some(running) = self.running.as_ref() else { return Vec::new() };
+        let Some(playlist) = running.home_state.media_playlists.iter().find(|p| p.id == id) else { return Vec::new() };
         let unavailable = &running.home_state.media_unavailable;
         media::playlist_places(&playlist.files, self.show.media())
             .into_iter()
             .filter(|at| self.show.media().get(*at).is_none_or(|item| !unavailable.contains_key(&item.id)))
             .collect()
+    }
+
+    /// Whether a media playlist going round has something to go on to from the bin place
+    /// `shown` (`media::Round::others`). Without, a picture stays and a video loops.
+    fn playlist_has_others(&self, id: Uuid, shown: usize) -> bool {
+        let (items, all) = (self.playlist_media(id), self.playlist_media_all(id));
+        media::Round { items: &items, all: &all, at: 0, shown }.others()
+    }
+
+    /// How long a media playlist shows the picture at the bin place `index`, in seconds: the
+    /// picture's own time in it, or the playlist's, or 8.
+    fn playlist_picture_seconds(&self, id: Uuid, index: usize) -> u32 {
+        let playlists = self.running.as_ref().map(|running| &running.home_state.media_playlists);
+        let playlist = playlists.and_then(|playlists| playlists.iter().find(|p| p.id == id));
+        match (playlist, self.show.media().get(index)) {
+            (Some(playlist), Some(item)) => playlist.picture_seconds(&item.path),
+            _ => media::PICTURE_SECONDS,
+        }
     }
 
     /// Commands with any that would put a media bin item that can't be shown now (missing, or
@@ -4026,7 +4067,7 @@ impl App {
         let items = self.playlist_media(cycle.playlist).len();
         self.show.live_media() == Some(cycle.shown)
             && self.show.media().get(cycle.shown).is_some_and(|item| media::is_video(&item.path))
-            && items > 1
+            && self.playlist_has_others(cycle.playlist, cycle.shown)
             && self.cycle_failed + 1 < items
             && (!now || cycle.since.elapsed() >= Duration::from_secs_f32(PICTURE_SECONDS))
     }
@@ -4066,8 +4107,9 @@ impl App {
         }
     }
 
-    /// Moves a playing media playlist on: a picture after 8 seconds, a video when it ends (or
-    /// when it never starts or can't play: `media::video_done`). It stops if the operator puts
+    /// Moves a playing media playlist on: a picture after its time (its own in the playlist,
+    /// the playlist's, or 8 seconds), a video when it ends (or when it never starts or can't
+    /// play: `media::video_done`), past any item switched off. It stops if the operator puts
     /// other media on, or clears it. Says when to look again.
     fn tick_media_cycle(&mut self) -> Option<Instant> {
         let cycle = self.media_cycle.as_ref()?;
@@ -4076,7 +4118,9 @@ impl App {
             self.stop_media_playlist();
             return None;
         }
-        let items = self.playlist_media(id);
+        let (items, all) = (self.playlist_media(id), self.playlist_media_all(id));
+        let round = media::Round { items: &items, all: &all, at, shown };
+        let others = round.others();
         let is_video = self.show.media().get(shown).is_some_and(|item| media::is_video(&item.path));
         let dwelt = since.elapsed() >= Duration::from_secs_f32(PICTURE_SECONDS);
         let (done, wont_play) = if is_video {
@@ -4089,11 +4133,11 @@ impl App {
                 && self.video_wait.as_ref().is_some_and(video_wait::FirstPicture::overdue);
             let refused = shown_id.is_some() && self.video_refused == shown_id;
             let wont_play = !ended && (overdue || refused);
-            (media::video_done(items.len() > 1, ended, wont_play, dwelt), wont_play)
+            (media::video_done(others, ended, wont_play, dwelt), wont_play)
         } else {
-            (dwelt, false)
+            (round.picture_done(since.elapsed(), self.playlist_picture_seconds(id, shown)), false)
         };
-        if done && items.len() > 1 {
+        if done && others {
             // A whole round of items that wouldn't play: it stops going round, on the last of
             // them, and says so once.
             self.cycle_failed = if wont_play { self.cycle_failed + 1 } else { 0 };
@@ -4103,11 +4147,19 @@ impl App {
             }
             // After the one on screen, wherever it is now: its playlist may have been reordered,
             // or had things taken out, while it played.
-            let next_at = media::next_in_cycle(&items, at, shown);
+            let next_at = round.next();
             let next = items[next_at];
-            self.media_cycle = Some(MediaCycle { playlist: id, at: next_at, since: Instant::now(), shown: next });
+            self.media_cycle =
+                Some(MediaCycle { playlist: id, at: next_at, since: Instant::now(), shown: next, had_others: None });
             self.apply(vec![Command::ShowMedia(next)]);
             self.read_ahead_in_cycle();
+        } else {
+            // A video loops while nothing else in the playlist is on, and plays to its end once
+            // something is: told when that changes (an item switched on again while it loops).
+            let had = self.media_cycle.as_mut().and_then(|cycle| cycle.had_others.replace(others));
+            if is_video && had.is_some_and(|had| had != others) {
+                self.loop_as_playlist_asks(followed::OnLayer::Media);
+            }
         }
         Some(Instant::now() + Duration::from_millis(if is_video { 200 } else { 500 }))
     }
@@ -4301,7 +4353,7 @@ impl App {
     /// Whether a video loops now: as it is set, unless a media playlist of several items is
     /// playing, when it plays to its end so the next can follow.
     fn loops_now(&self, item: &MediaItem) -> bool {
-        let many = self.media_cycle.as_ref().is_some_and(|cycle| self.playlist_media(cycle.playlist).len() > 1);
+        let many = self.media_cycle.as_ref().is_some_and(|cycle| self.playlist_has_others(cycle.playlist, cycle.shown));
         item.looping && !many
     }
 
@@ -4320,7 +4372,8 @@ impl App {
     /// media playlist going round is left alone: the playlist opens the new file next time round.
     /// The error is a sentence; the old file then plays on.
     fn play_new_file_next(&mut self, id: Uuid, path: &std::path::Path) -> Result<(), String> {
-        let one_of_many = self.media_cycle.as_ref().is_some_and(|cycle| self.playlist_media(cycle.playlist).len() > 1);
+        let one_of_many =
+            self.media_cycle.as_ref().is_some_and(|cycle| self.playlist_has_others(cycle.playlist, cycle.shown));
         if !one_of_many && let Some((_, player)) = self.video.as_mut().filter(|(playing, _)| *playing == id) {
             player.play_next(path)?;
             applog::event("video", &format!("{} takes over at the end of the pass", file_name(path)));

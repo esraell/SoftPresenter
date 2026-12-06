@@ -388,6 +388,9 @@ starts); open it with `playlist go` to run through the playlist.
 | `video play\|pause\|restart`, `video seek SECONDS`, `video loop on\|off`, `video mute on\|off` | The video behind the words |
 | `media-playlist play NAME`, `media-playlist stop` | Plays a media playlist item after item |
 | `media-playlist new NAME`, `media-playlist add ITEM… to NAME`, `media-playlist remove ITEM… from NAME`, `media-playlist delete NAME --yes` | Makes and fills media playlists |
+| `media-playlist items NAME` | What is in a media playlist, in the order it plays: each item with whether it is off and how long a picture is shown (JSON: `playlist`, `seconds`, and `items` with `name`, `id`, `kind`, `off`, `seconds`, `own_seconds`) |
+| `media-playlist off ITEM… in NAME`, `media-playlist on ITEM… in NAME` | Switches items of a media playlist off (they stay in it, and it passes over them when it plays, on the media layer or the Announcements layer) or on again; while it plays, from its next step |
+| `media-playlist seconds NAME N\|usual`, `media-playlist item-seconds ITEM… in NAME N\|usual` | How long the playlist shows each picture (8 seconds as usual), and a picture's own time in it (`usual`: the playlist's again); 1 to 3600. Videos play to their end |
 | `media-playlist follow NAME FOLDER\|off` | A media playlist that follows a folder: its pictures and videos come and go with the folder's (each joins the bin a moment later, once it has been read; one the folder brought in leaves the bin with its file unless something else uses it) |
 
     $ sp media add pics/Blue.png pics/Bars.mp4
@@ -779,7 +782,8 @@ new songbook's library too, and Remove leaves it while another library uses it.
 | `slide group SONG N NAME` | Slide N starts a group of that name (or renames the group it starts) |
 | `slide label SONG N LABEL\|none`, `slide notes SONG N TEXT\|none`, `slide hotkey SONG N KEY\|none` | A slide's label, operator notes and hot key (one letter or digit) |
 | `slide checked SONG N` | Takes the "to check" mark off a slide that came in from a presentation (the menu's Mark as Checked) |
-| `slide enable\|disable SONG N` | A switched-off slide is passed over by Next |
+| `slide enable\|disable SONG N` | A switched-off slide is passed over by Next, and by the song going round on the Announcements layer |
+| `slide go-next SONG N SECONDS\|none` | The slide goes on to the next by itself after that long (the menu's Go to Next); on the Announcements layer, how long the slide is shown (8 seconds with `none`) |
 | `slide transition SONG N KIND [SECONDS]\|none`, `slide template SONG N TEMPLATE\|auto`, `slide media SONG N ITEM\|none` | A slide's own transition, template, and the media it puts behind the words |
 | `slide web SONG N URL\|off` | A live web page on the slide: the address of its web page box, or a new box filling the slide, behind the words, if it has none (`off` takes it away). Only `https://` addresses (a bare name gets `https://` in front); `sp slide SONG N` lists the box as `Web page: URL`, and its JSON has `"kind": "web"` and `"url"` |
 | (an NDI source box) | `sp slide SONG N` lists an NDI source box as `NDI source: COMPUTER (Source)` (or `no source chosen`), and its JSON has `"kind": "ndi"`, `"source"`, `"scaling"` (`fit`, `fill`, `stretch`), `"quality"` (`full`, `light`) and `"sound"`. There is no command to add one: it is added in the editor (NDI Source), so it is also not available from the remote page |

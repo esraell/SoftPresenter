@@ -6747,11 +6747,50 @@ fn menu_pill(ui: &egui::Ui, id: &str, left: f32, middle: f32, words: &str, right
 /// lower right corner: small fixed-width figures, white on a dark plate, so the picture keeps its
 /// room and the width doesn't jump as the figures change. A picture has none.
 pub fn length_chip(painter: &egui::Painter, picture: Rect, seconds: f64) {
-    let galley = painter.layout_no_wrap(crate::media::length_words(seconds), fixed(9.0), Color32::WHITE);
+    corner_chip(painter, picture, crate::media::length_words(seconds), false);
+}
+
+/// A few words on a media tile's picture, as a video's length is: small fixed-width figures,
+/// white on a dark plate, in the lower right corner, or (`left`) the lower left one (the upper
+/// corners are the menu's button's and, while the numbers show, the number's).
+fn corner_chip(painter: &egui::Painter, picture: Rect, words: String, left: bool) {
+    let galley = painter.layout_no_wrap(words, fixed(9.0), Color32::WHITE);
     let size = galley.size() + vec2(10.0, 4.0);
-    let chip = Rect::from_min_size(picture.max - vec2(6.0, 6.0) - size, size);
+    let min = if left {
+        pos2(picture.min.x + 6.0, picture.max.y - 6.0 - size.y)
+    } else {
+        picture.max - vec2(6.0, 6.0) - size
+    };
+    let chip = Rect::from_min_size(min, size);
     painter.rect_filled(chip, 3.0, Color32::from_black_alpha(178));
     painter.galley(chip.min + vec2(5.0, 2.0), galley, Color32::WHITE);
+}
+
+/// What a media playlist's own view says on a tile of what the playlist keeps of it: one
+/// switched off is dimmed and says OFF (it is passed over when the playlist plays, and stays
+/// where it is, so nobody wonders where it went), and a picture with a time of its own says
+/// it where a video says its length.
+fn playlist_marks(
+    painter: &egui::Painter,
+    picture: Rect,
+    playlist: &crate::media::Playlist,
+    item: &sp_model::MediaItem,
+) {
+    let off = playlist.is_off(&item.path);
+    if off {
+        painter.rect_filled(picture, RADIUS, PANEL.gamma_multiply(0.65));
+    }
+    if let Some(seconds) = playlist.own_seconds(&item.path).filter(|_| !crate::media::is_video(&item.path)) {
+        corner_chip(painter, picture, seconds_chip(seconds), false);
+    }
+    if off {
+        corner_chip(painter, picture, t("slides.tag.off", "Off").to_uppercase(), true);
+    }
+}
+
+/// A picture's time in a media playlist, as its tile says it: "5 s".
+fn seconds_chip(seconds: u32) -> String {
+    tf("media.seconds_chip", "{n} s", &[("n", &seconds.to_string())])
 }
 
 /// Puts a picture or video of the media bin on screen, as a click on it does (in the media strip
@@ -7035,6 +7074,11 @@ pub fn media_strip(
                             if let Some(seconds) = state.media_lengths.get(&item.id) {
                                 length_chip(ui.painter(), image, *seconds);
                             }
+                            // In a media playlist's own view: one switched off in it is dimmed
+                            // and says so, and a picture with a time of its own says it.
+                            if let Some(playlist) = &shown {
+                                playlist_marks(ui.painter(), image, playlist, item);
+                            }
                             let live =
                                 show.live_media() == Some(index) || crate::announcements::shows_item(state, item.id);
                             let picked = state.picked_media.contains(&index);
@@ -7062,6 +7106,16 @@ pub fn media_strip(
                             );
                             ui.painter().rect_filled(place, 6.0, Color32::from_black_alpha(178));
                             let more = more_button(ui, place, ui.scope_id().with(("media more", item.id)), near);
+                            // Testing aid: SOFTPRESENTER_CAPTURE_MEDIA_ITEM_MENU=N opens the menu
+                            // of the strip's Nth tile once, for a capture.
+                            static ITEM_MENU_OPENED: std::sync::atomic::AtomicBool =
+                                std::sync::atomic::AtomicBool::new(false);
+                            let asked = crate::testing_aids::capture_var("SOFTPRESENTER_CAPTURE_MEDIA_ITEM_MENU");
+                            if asked.and_then(|n| n.parse::<usize>().ok()) == Some(placed.len())
+                                && !ITEM_MENU_OPENED.swap(true, std::sync::atomic::Ordering::Relaxed)
+                            {
+                                egui::Popup::open_id(ui.ctx(), egui::Popup::default_response_id(&more));
+                            }
                             egui::Popup::menu(&more).show(|ui| media_item_menu(ui, show, state, index, item));
                             let hint = t(
                                 "quickhelp.media.tile",
@@ -7683,7 +7737,7 @@ fn media_playlist_menu(show: &Show, state: &mut HomeState, picker: &egui::Respon
                 }
                 // Played item after item on the media layer, round and round; greyed, with the
                 // reason, while it has nothing in it to play.
-                let empty = crate::media::playlist_places(&state.media_playlists[at].files, show.media()).is_empty();
+                let empty = nothing_on(&state.media_playlists[at], show.media());
                 media_playlist_play_button(ui, state, id, empty);
                 announce_button(
                     ui,
@@ -7695,6 +7749,7 @@ fn media_playlist_menu(show: &Show, state: &mut HomeState, picker: &egui::Respon
                     ),
                     empty.then_some(nothing_to_play()),
                 );
+                each_picture_menu(ui, state, at);
                 // A folder it follows: what is in the folder is in the playlist.
                 match state.media_playlists[at].folder.clone() {
                     Some(folder) => {
@@ -7762,6 +7817,40 @@ fn media_playlist_menu(show: &Show, state: &mut HomeState, picker: &egui::Respon
         });
 }
 
+/// Whether a media playlist has nothing to play: no item of it that is in the bin and on.
+fn nothing_on(playlist: &crate::media::Playlist, bin: &[sp_model::MediaItem]) -> bool {
+    !playlist.files_on().any(|file| bin.iter().any(|item| &item.path == file))
+}
+
+/// "5 Seconds", as the menus of a media playlist's times say it.
+fn seconds_words(seconds: u32) -> String {
+    tf("media.seconds", "{n} Seconds", &[("n", &seconds.to_string())])
+}
+
+/// How long the media playlist shown shows each picture when it plays: a menu of times in the
+/// menu beside MEDIA, named with the time it has (8 seconds until one is chosen). A picture
+/// with a time of its own (its own menu's Show For) keeps that.
+fn each_picture_menu(ui: &mut egui::Ui, state: &mut HomeState, at: usize) {
+    let now = state.media_playlists[at].seconds.unwrap_or(crate::media::PICTURE_SECONDS);
+    let name = tf("media.each_picture", "Each Picture: {time}", &[("time", &seconds_words(now))]);
+    ui.menu_button(name, |ui| {
+        for seconds in crate::media::PICTURE_TIMES {
+            if ui.add(egui::Button::selectable(seconds == now, seconds_words(seconds))).clicked() {
+                // The usual time is kept as no time at all, as a playlist never given one.
+                let chosen = (seconds != crate::media::PICTURE_SECONDS).then_some(seconds);
+                state.media_playlists_changed |= state.media_playlists[at].seconds != chosen;
+                state.media_playlists[at].seconds = chosen;
+                ui.close();
+            }
+        }
+    })
+    .response
+    .hint(t(
+        "media.each_picture.hint",
+        "How long this playlist shows each picture when it plays; a video plays to its end",
+    ));
+}
+
 /// Play the chosen playlist on the media layer, or stop it if it is already playing there.
 fn media_playlist_play_button(ui: &mut egui::Ui, state: &mut HomeState, id: sp_model::Uuid, empty: bool) {
     let playing = state.media_playing == Some(id);
@@ -7771,7 +7860,7 @@ fn media_playlist_play_button(ui: &mut egui::Ui, state: &mut HomeState, id: sp_m
         ui.add_enabled(!empty, egui::Button::new(t("media.play_playlist", "Play This Playlist")))
             .hint(t(
                 "media.play_playlist.hint",
-                "Its pictures (8 seconds each) and videos (to their end) in turn, round and round",
+                "Its pictures (each for its time) and videos (to their end) in turn, round and round",
             ))
             .reason(nothing_to_play())
     };
@@ -7903,6 +7992,8 @@ fn media_item_menu(ui: &mut egui::Ui, show: &Show, state: &mut HomeState, index:
     let shown = state.media_playlist_shown.and_then(|id| state.media_playlists.iter().find(|p| p.id == id));
     match shown {
         Some(playlist) => {
+            let playlist = playlist.clone();
+            in_playlist_menu(ui, show, state, &playlist, &these, item);
             let words = remove_words(&these, &playlist.name);
             if !playlist.arranged_by_hand() {
                 ui.add_enabled(false, egui::Button::new(words)).reason(follows_a_folder());
@@ -7918,6 +8009,67 @@ fn media_item_menu(ui: &mut egui::Ui, show: &Show, state: &mut HomeState, index:
             }
         }
     }
+}
+
+/// What a tile's menu offers in a media playlist's own view for the item in that playlist (and
+/// every item picked out with it): Turn Off, or Turn On again, so the playlist passes over it
+/// when it plays without it being taken out; and, for a picture, Show For, how long the playlist
+/// shows it (the playlist's time, or one of its own).
+fn in_playlist_menu(
+    ui: &mut egui::Ui,
+    show: &Show,
+    state: &mut HomeState,
+    playlist: &crate::media::Playlist,
+    these: &[usize],
+    item: &sp_model::MediaItem,
+) {
+    let paths: Vec<std::path::PathBuf> =
+        these.iter().filter_map(|at| show.media().get(*at)).map(|item| item.path.clone()).collect();
+    let change = |state: &mut HomeState, change: &dyn Fn(&mut crate::media::Playlist, &std::path::Path) -> bool| {
+        let Some(playlist) = state.media_playlists.iter_mut().find(|have| have.id == playlist.id) else { return };
+        for path in &paths {
+            state.media_playlists_changed |= change(playlist, path);
+        }
+    };
+    let name = crate::i18n::quoted(&playlist.name);
+    let off = playlist.is_off(&item.path);
+    let words = if off {
+        tf("media.turn_on", "Turn On in {name}", &[("name", &name)])
+    } else {
+        tf("media.turn_off", "Turn Off in {name}", &[("name", &name)])
+    };
+    let hint = t("media.turn_off.hint", "Off, it stays in this playlist and is passed over when the playlist plays");
+    if ui.button(words).hint(hint).clicked() {
+        change(state, &|playlist, path| playlist.set_off(path, !off));
+        ui.close();
+    }
+    if !crate::media::is_video(&item.path) {
+        let own = playlist.own_seconds(&item.path);
+        let usual = playlist.seconds.unwrap_or(crate::media::PICTURE_SECONDS);
+        ui.menu_button(t("media.show_for", "Show For"), |ui| {
+            let as_playlist = tf(
+                "media.show_for.playlist",
+                "The Playlist\u{2019}s Time ({time})",
+                &[("time", &seconds_words(usual))],
+            );
+            if ui.add(egui::Button::selectable(own.is_none(), as_playlist)).clicked() {
+                change(state, &|playlist, path| playlist.set_own_seconds(path, None));
+                ui.close();
+            }
+            ui.separator();
+            for seconds in crate::media::PICTURE_TIMES {
+                if ui.add(egui::Button::selectable(own == Some(seconds), seconds_words(seconds))).clicked() {
+                    change(state, &|playlist, path| {
+                        !crate::media::is_video(path) && playlist.set_own_seconds(path, Some(seconds))
+                    });
+                    ui.close();
+                }
+            }
+        })
+        .response
+        .hint(t("media.show_for.hint", "How long this playlist shows this picture when it plays"));
+    }
+    ui.separator();
 }
 
 /// Why nothing is taken out of, or moved in, a media playlist that follows a folder.

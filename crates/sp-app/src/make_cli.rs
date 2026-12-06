@@ -877,7 +877,8 @@ impl crate::App {
         }
     }
 
-    /// `media-playlist new|add|remove|follow|delete …`; `None` for another word.
+    /// `media-playlist new|add|remove|items|off|on|seconds|item-seconds|follow|delete …`; `None`
+    /// for another word.
     pub(crate) fn ctl_media_playlist_make(&mut self, args: &[String]) -> Option<Result<Reply, String>> {
         let word = args.get(1)?.to_lowercase();
         let words = args.get(2..).unwrap_or_default();
@@ -906,6 +907,24 @@ impl crate::App {
                     )),
                 }
             }
+            "items" if !words.is_empty() => self.media_playlist_listed(&words.join(" ")),
+            "off" | "on" => match split_at_word(words, "in") {
+                (items, Some(list)) if !items.is_empty() => self.media_playlist_switch(items, &list, word == "off"),
+                _ => Err(format!(
+                    "media-playlist {word} ITEM… in PLAYLIST   (media bin items by name; quote names with spaces)"
+                )),
+            },
+            "seconds" => match words {
+                [name @ .., seconds] if !name.is_empty() => self.media_playlist_seconds(&name.join(" "), &[], seconds),
+                _ => Err("media-playlist seconds PLAYLIST N|usual   (how long it shows each picture)".to_owned()),
+            },
+            "item-seconds" => match words {
+                [rest @ .., seconds] => match split_at_word(rest, "in") {
+                    (items, Some(list)) if !items.is_empty() => self.media_playlist_seconds(&list, items, seconds),
+                    _ => Err("media-playlist item-seconds ITEM… in PLAYLIST N|usual".to_owned()),
+                },
+                [] => Err("media-playlist item-seconds ITEM… in PLAYLIST N|usual".to_owned()),
+            },
             "follow" => match words {
                 [name @ .., folder] if !name.is_empty() => self.media_playlist_follow(&name.join(" "), folder),
                 _ => Err("media-playlist follow PLAYLIST FOLDER|off".to_owned()),
@@ -960,6 +979,114 @@ impl crate::App {
             format!("Added to {list}: {}.", done.join(", "))
         } else {
             format!("Took out of {list}: {}.", done.join(", "))
+        }))
+    }
+
+    /// `media-playlist items NAME`: what is in it, in the order it plays, with what is switched
+    /// off and how long each picture is shown.
+    fn media_playlist_listed(&mut self, name: &str) -> Result<Reply, String> {
+        let at = self.with_named("media playlist", name, |state| {
+            state.media_playlists.iter().map(|p| p.name.clone()).collect()
+        })?;
+        let state = &self.running.as_ref().ok_or("The app isn't ready.")?.home_state;
+        let playlist = &state.media_playlists[at];
+        let (mut lines, mut items) = (Vec::new(), Vec::new());
+        for place in crate::media::playlist_places(&playlist.files, self.show.media()) {
+            let item = &self.show.media()[place];
+            let (video, off) = (crate::media::is_video(&item.path), playlist.is_off(&item.path));
+            let seconds = (!video).then(|| playlist.picture_seconds(&item.path));
+            let own = playlist.own_seconds(&item.path).filter(|_| !video);
+            let time = match seconds {
+                Some(seconds) => format!("{seconds} s"),
+                None => "to its end".to_owned(),
+            };
+            lines.push(format!("{}  {time}{}", item.name, if off { "  (off)" } else { "" }));
+            items.push(serde_json::json!({
+                "name": item.name, "id": item.id, "kind": if video { "video" } else { "picture" },
+                "off": off, "seconds": seconds, "own_seconds": own,
+            }));
+        }
+        let seconds = playlist.seconds.unwrap_or(crate::media::PICTURE_SECONDS);
+        let text = format!("{}: each picture {seconds} s\n{}", playlist.name, crate::control::numbered(&lines));
+        Ok(Reply::with(text, serde_json::json!({"playlist": playlist.name, "seconds": seconds, "items": items})))
+    }
+
+    /// `media-playlist off|on ITEM… in NAME`: switches items of it off (passed over when it
+    /// plays, and still in it) or on again.
+    fn media_playlist_switch(&mut self, items: &[String], list: &str, off: bool) -> Result<Reply, String> {
+        let at = self.with_named("media playlist", list, |state| {
+            state.media_playlists.iter().map(|p| p.name.clone()).collect()
+        })?;
+        let mut picked = Vec::new();
+        for typed in items {
+            let index = crate::control::find_media(self.show.media(), typed)?;
+            picked.push((self.show.media()[index].path.clone(), self.show.media()[index].name.clone()));
+        }
+        let state = &mut self.running.as_mut().ok_or("The app isn't ready.")?.home_state;
+        let playlist = &mut state.media_playlists[at];
+        let list = playlist.name.clone();
+        if let Some((_, name)) = picked.iter().find(|(path, _)| !playlist.has(path)) {
+            return Err(format!("{name} isn't in the media playlist {list}."));
+        }
+        let done: Vec<String> =
+            picked.into_iter().filter(|(path, _)| playlist.set_off(path, off)).map(|(_, name)| name).collect();
+        if done.is_empty() {
+            return Err(format!("Nothing changed: {} in {list} already.", if off { "off" } else { "on" }));
+        }
+        state.media_playlists_changed = true;
+        Ok(Reply::done(if off {
+            format!("Off in {list} (passed over when it plays): {}.", done.join(", "))
+        } else {
+            format!("On again in {list}: {}.", done.join(", "))
+        }))
+    }
+
+    /// `media-playlist seconds NAME N|usual` (how long the playlist shows each picture) and
+    /// `media-playlist item-seconds ITEM… in NAME N|usual` (pictures with a time of their own).
+    fn media_playlist_seconds(&mut self, list: &str, items: &[String], typed: &str) -> Result<Reply, String> {
+        let longest = crate::media::LONGEST_PICTURE;
+        let seconds = match typed.parse::<u32>() {
+            _ if typed.eq_ignore_ascii_case("usual") => None,
+            Ok(seconds) if (1..=longest).contains(&seconds) => Some(seconds),
+            _ => {
+                return Err(format!(
+                    "A picture's time is a whole number of seconds from 1 to {longest}, or usual, not {typed}."
+                ));
+            }
+        };
+        let at = self.with_named("media playlist", list, |state| {
+            state.media_playlists.iter().map(|p| p.name.clone()).collect()
+        })?;
+        let mut picked = Vec::new();
+        for typed in items {
+            let index = crate::control::find_media(self.show.media(), typed)?;
+            let item = &self.show.media()[index];
+            if crate::media::is_video(&item.path) {
+                return Err(format!("{} is a video: it plays to its end.", item.name));
+            }
+            picked.push((item.path.clone(), item.name.clone()));
+        }
+        let state = &mut self.running.as_mut().ok_or("The app isn't ready.")?.home_state;
+        let playlist = &mut state.media_playlists[at];
+        let list = playlist.name.clone();
+        if let Some((_, name)) = picked.iter().find(|(path, _)| !playlist.has(path)) {
+            return Err(format!("{name} isn't in the media playlist {list}."));
+        }
+        if picked.is_empty() {
+            playlist.seconds = seconds;
+            state.media_playlists_changed = true;
+            let seconds = seconds.unwrap_or(crate::media::PICTURE_SECONDS);
+            return Ok(Reply::done(format!("{list} shows each picture for {seconds} seconds.")));
+        }
+        let usual = playlist.seconds.unwrap_or(crate::media::PICTURE_SECONDS);
+        let names: Vec<String> = picked.iter().map(|(_, name)| name.clone()).collect();
+        for (path, _) in &picked {
+            playlist.set_own_seconds(path, seconds);
+        }
+        state.media_playlists_changed = true;
+        Ok(Reply::done(match seconds {
+            Some(seconds) => format!("In {list}, shown for {seconds} seconds: {}.", names.join(", ")),
+            None => format!("In {list}, shown for the playlist's {usual} seconds again: {}.", names.join(", ")),
         }))
     }
 

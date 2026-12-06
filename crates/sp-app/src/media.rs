@@ -3,7 +3,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use crate::i18n::{t, tf};
 use sp_model::Uuid;
@@ -95,6 +95,16 @@ fn yes() -> bool {
     true
 }
 
+/// How long a media playlist shows each picture when nothing says otherwise, in seconds.
+pub const PICTURE_SECONDS: u32 = 8;
+
+/// The times offered for a picture of a media playlist, in seconds (the same as a slide's Go to
+/// Next).
+pub const PICTURE_TIMES: [u32; 9] = [3, 5, 8, 10, 15, 20, 30, 45, 60];
+
+/// The longest a picture can be asked to stay, in seconds (an hour).
+pub const LONGEST_PICTURE: u32 = 3600;
+
 /// A named group of the media bin's files, such as "Backgrounds" or "Announcements". A file
 /// can be in any number of them.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -110,11 +120,40 @@ pub struct Playlist {
     /// missing ones back into it, whatever it has been renamed.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub sample: bool,
+    /// How long it shows each picture, in seconds, when it plays; [`PICTURE_SECONDS`] without.
+    /// Missing from a playlist left as it was, so a build from before it reads the file as ever.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seconds: Option<u32>,
+    /// What it keeps of single files of its own: one switched off (passed over when it plays,
+    /// and still listed), a picture with a time of its own. Only files with something to say
+    /// are here; missing from a playlist with none, and a build from before it takes no notice.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub own: Vec<Own>,
+}
+
+/// What a media playlist keeps of one of its files (see [`Playlist::own`]).
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Own {
+    pub file: PathBuf,
+    /// Switched off: the playlist passes over it when it plays.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub off: bool,
+    /// How long this picture is shown, in seconds, instead of the playlist's time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seconds: Option<u32>,
 }
 
 impl Playlist {
     pub fn new(name: String) -> Playlist {
-        Playlist { id: sp_model::Uuid::new_v4(), name, files: Vec::new(), folder: None, sample: false }
+        Playlist {
+            id: sp_model::Uuid::new_v4(),
+            name,
+            files: Vec::new(),
+            folder: None,
+            sample: false,
+            seconds: None,
+            own: Vec::new(),
+        }
     }
 
     pub fn has(&self, path: &Path) -> bool {
@@ -127,13 +166,112 @@ impl Playlist {
         self.folder.is_none()
     }
 
-    /// Puts a file in, or takes it out if it is in.
+    /// Puts a file in, or takes it out if it is in. Either way it is as any file put in is: on,
+    /// for the playlist's time.
     pub fn toggle(&mut self, path: &Path) {
         if self.has(path) {
             self.files.retain(|have| have != path);
         } else {
             self.files.push(path.to_owned());
         }
+        self.own.retain(|own| own.file != path);
+    }
+
+    /// Whether a file of it is switched off: passed over when the playlist plays.
+    pub fn is_off(&self, path: &Path) -> bool {
+        self.own.iter().any(|own| own.off && own.file == path)
+    }
+
+    /// The time a picture of it has of its own, in seconds.
+    pub fn own_seconds(&self, path: &Path) -> Option<u32> {
+        self.own.iter().find(|own| own.file == path).and_then(|own| own.seconds)
+    }
+
+    /// How long it shows a picture, in seconds: the picture's own time, or else the
+    /// playlist's, or else [`PICTURE_SECONDS`].
+    pub fn picture_seconds(&self, path: &Path) -> u32 {
+        self.own_seconds(path).or(self.seconds).unwrap_or(PICTURE_SECONDS).clamp(1, LONGEST_PICTURE)
+    }
+
+    /// Switches a file of it off or on again; whether that changed anything.
+    pub fn set_off(&mut self, path: &Path, off: bool) -> bool {
+        self.set_own(path, |own| own.off = off)
+    }
+
+    /// Gives a picture of it a time of its own, or (`None`) the playlist's again; whether that
+    /// changed anything.
+    pub fn set_own_seconds(&mut self, path: &Path, seconds: Option<u32>) -> bool {
+        self.set_own(path, |own| own.seconds = seconds.map(|seconds| seconds.clamp(1, LONGEST_PICTURE)))
+    }
+
+    /// Changes what it keeps of one of its files (nothing, for a file not in it), and keeps
+    /// nothing of a file that is as usual. Whether anything changed.
+    fn set_own(&mut self, path: &Path, change: impl FnOnce(&mut Own)) -> bool {
+        if !self.has(path) {
+            return false;
+        }
+        let was = self.own.clone();
+        let at = self.own.iter().position(|own| own.file == path).unwrap_or_else(|| {
+            self.own.push(Own { file: path.to_owned(), off: false, seconds: None });
+            self.own.len() - 1
+        });
+        change(&mut self.own[at]);
+        self.own.retain(|own| own.off || own.seconds.is_some());
+        self.own != was
+    }
+
+    /// Its files that are on, in its order: what it plays.
+    pub fn files_on(&self) -> impl Iterator<Item = &PathBuf> {
+        self.files.iter().filter(|file| !self.is_off(file))
+    }
+}
+
+/// Where a media playlist going round goes from the item it shows, and when (on the media
+/// layer and the Announcements layer alike). `items` are the bin places it plays, in its order
+/// (those switched off, missing or unreadable left out) and `all` every bin place in it, in
+/// its order; `shown` is the bin place on screen and `at` the place among `items` it had when
+/// it went on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Round<'a> {
+    pub items: &'a [usize],
+    pub all: &'a [usize],
+    pub at: usize,
+    pub shown: usize,
+}
+
+impl Round<'_> {
+    /// Whether the item shown is still in the playlist (switched off or not).
+    pub fn listed(&self) -> bool {
+        self.all.contains(&self.shown)
+    }
+
+    /// Whether the playlist has anything to go on to from the item shown; without, a picture
+    /// stays and a video loops. From one of its items that is on: another that is on. From one
+    /// switched off meanwhile: any that is on. (From one taken out of it, as before items could
+    /// be switched off: more than one left; what each layer does then is its own.)
+    pub fn others(&self) -> bool {
+        let switched_off = self.listed() && !self.items.contains(&self.shown);
+        if switched_off { !self.items.is_empty() } else { self.items.len() > 1 }
+    }
+
+    /// The place among `items` that follows the one shown: the next one that is on, round to
+    /// the first. After one switched off meanwhile, the next that is on in the playlist's
+    /// order; after one taken out, the one that took its place.
+    pub fn next(&self) -> usize {
+        let after_off = || {
+            let here = self.all.iter().position(|item| *item == self.shown)?;
+            let mut later = self.all[here + 1..].iter().chain(&self.all[..here]);
+            later.find_map(|item| self.items.iter().position(|on| on == item))
+        };
+        let usual = || next_in_cycle(self.items, self.at, self.shown);
+        if self.items.contains(&self.shown) { usual() } else { after_off().unwrap_or_else(usual) }
+    }
+
+    /// Whether a picture that has been up for `up`, and is shown for `seconds`, gives way now:
+    /// once it has had its time, if there is another to go on to. One switched off while it is
+    /// on screen has its time first, so the change shows at the next step.
+    pub fn picture_done(&self, up: Duration, seconds: u32) -> bool {
+        self.others() && up >= Duration::from_secs(u64::from(seconds))
     }
 }
 
@@ -542,8 +680,13 @@ pub fn relocated_in_playlists(playlists: &mut [Playlist], old: &Path, new: &Path
         if let Some(at) = playlist.files.iter().position(|file| file == old) {
             if had_new {
                 playlist.files.remove(at);
+                playlist.own.retain(|own| own.file != old);
             } else {
                 playlist.files[at] = new.to_owned();
+                // What the playlist keeps of the file (off, its time) goes with it.
+                for own in playlist.own.iter_mut().filter(|own| own.file == old) {
+                    own.file = new.to_owned();
+                }
             }
             changed = true;
         }
@@ -727,8 +870,7 @@ mod tests {
             id: sp_model::Uuid::new_v4(),
             name: "Loop".to_owned(),
             files: files.iter().map(PathBuf::from).collect(),
-            folder: None,
-            sample: false,
+            ..Playlist::new(String::new())
         };
         let (old, new) = (Path::new("/Volumes/USB/Welcome.mp4"), Path::new("/Users/a/Movies/Welcome.mp4"));
         let mut playlists = vec![
@@ -743,6 +885,196 @@ mod tests {
         assert_eq!(files(1), ["/a.png"]);
         assert_eq!(files(2), ["/Users/a/Movies/Welcome.mp4"]);
         assert!(!relocated_in_playlists(&mut playlists, old, new), "nothing more to change");
+        // Off, and its time, go with the file to where it is now.
+        let mut loop_ = playlist(&["/a.png", "/Volumes/USB/Notice.png"]);
+        let (old, new) = (Path::new("/Volumes/USB/Notice.png"), Path::new("/Users/a/Notice.png"));
+        assert!(loop_.set_off(old, true) && loop_.set_own_seconds(old, Some(5)));
+        let mut playlists = vec![loop_];
+        assert!(relocated_in_playlists(&mut playlists, old, new));
+        assert!(playlists[0].is_off(new) && playlists[0].own_seconds(new) == Some(5));
+        assert_eq!(playlists[0].own.len(), 1);
+    }
+
+    /// A media playlist of three pictures, by name.
+    fn three() -> Playlist {
+        Playlist {
+            files: vec!["/m/a.png".into(), "/m/b.png".into(), "/m/c.png".into()],
+            ..Playlist::new("Loop".into())
+        }
+    }
+
+    #[test]
+    fn a_media_playlists_item_is_switched_off_and_on_and_a_picture_given_its_time() {
+        let mut playlist = three();
+        let (a, b, c) = (Path::new("/m/a.png"), Path::new("/m/b.png"), Path::new("/m/c.png"));
+        // As it comes: all on, eight seconds each, and nothing kept of any file.
+        assert!(!playlist.is_off(b) && playlist.picture_seconds(b) == PICTURE_SECONDS && playlist.own.is_empty());
+        assert_eq!(playlist.files_on().count(), 3);
+        // One off: passed over, still listed.
+        assert!(playlist.set_off(b, true));
+        assert!(!playlist.set_off(b, true), "off already");
+        assert_eq!(playlist.files_on().collect::<Vec<_>>(), [a, c]);
+        assert_eq!(playlist.files.len(), 3, "it stays in the playlist");
+        // A time for the whole playlist, and one picture's own.
+        playlist.seconds = Some(5);
+        assert!(playlist.set_own_seconds(a, Some(3)));
+        assert_eq!((playlist.picture_seconds(a), playlist.picture_seconds(b), playlist.picture_seconds(c)), (3, 5, 5));
+        assert!(playlist.set_own_seconds(a, None));
+        assert_eq!(playlist.picture_seconds(a), 5);
+        // On again: nothing is kept of a file that is as usual.
+        assert!(playlist.set_off(b, false));
+        assert!(playlist.own.is_empty() && playlist.files_on().count() == 3);
+        // Nothing is kept of a file that isn't in it; a time out of range is brought into it.
+        assert!(!playlist.set_off(Path::new("/m/other.png"), true) && playlist.own.is_empty());
+        assert!(playlist.set_own_seconds(c, Some(0)) && playlist.picture_seconds(c) == 1);
+        assert!(playlist.set_own_seconds(c, Some(99_999)) && playlist.picture_seconds(c) == LONGEST_PICTURE);
+        // Taken out and put in again, a file is as any file put in is.
+        assert!(playlist.set_off(c, true));
+        playlist.toggle(c);
+        playlist.toggle(c);
+        assert!(!playlist.is_off(c) && playlist.own.is_empty());
+    }
+
+    /// The loop, with the clock in the test's hands: what is on screen `seconds` after the
+    /// playlist started, each picture staying its time and giving way as [`Round`] says. The
+    /// playlist may be changed between two looks; `shown` and `at` are where the loop is.
+    struct Loop {
+        bin: Vec<sp_model::MediaItem>,
+        at: usize,
+        shown: usize,
+        up: Duration,
+    }
+
+    impl Loop {
+        fn start(playlist: &Playlist) -> Loop {
+            let bin = bin(&["a.png", "b.png", "c.png"]);
+            let shown = playlist_places(&playlist.files_on().cloned().collect::<Vec<_>>(), &bin)[0];
+            Loop { bin, at: 0, shown, up: Duration::ZERO }
+        }
+
+        /// Lets `time` pass, a tenth of a second at a time, and says each item that went on.
+        fn pass(&mut self, playlist: &Playlist, time: Duration) -> Vec<&'static str> {
+            let mut went_on = Vec::new();
+            let step = Duration::from_millis(100);
+            for _ in 0..time.as_millis() / step.as_millis() {
+                self.up += step;
+                let items = playlist_places(&playlist.files_on().cloned().collect::<Vec<_>>(), &self.bin);
+                let all = playlist_places(&playlist.files, &self.bin);
+                let round = Round { items: &items, all: &all, at: self.at, shown: self.shown };
+                // As the Announcements layer has it: one taken out gives way at once.
+                let seconds = playlist.picture_seconds(&self.bin[self.shown].path);
+                if !round.listed() || round.picture_done(self.up, seconds) {
+                    self.at = round.next();
+                    self.shown = items[self.at];
+                    self.up = Duration::ZERO;
+                    went_on.push(["a", "b", "c"][self.shown]);
+                }
+            }
+            went_on
+        }
+    }
+
+    #[test]
+    fn a_media_playlist_going_round_passes_over_an_item_that_is_off() {
+        let mut playlist = three();
+        playlist.set_off(Path::new("/m/b.png"), true);
+        let mut round = Loop::start(&playlist);
+        assert_eq!(round.pass(&playlist, Duration::from_secs(33)), ["c", "a", "c", "a"], "b never goes on");
+        // With the first one off, it starts on the second.
+        let mut playlist = three();
+        playlist.set_off(Path::new("/m/a.png"), true);
+        assert_eq!(Loop::start(&playlist).shown, 1);
+    }
+
+    #[test]
+    fn a_picture_set_to_three_seconds_gives_way_after_three_not_eight() {
+        let mut playlist = three();
+        playlist.set_own_seconds(Path::new("/m/a.png"), Some(3));
+        let mut round = Loop::start(&playlist);
+        assert!(round.pass(&playlist, Duration::from_millis(2900)).is_empty(), "not before its three seconds");
+        assert_eq!(round.pass(&playlist, Duration::from_millis(100)), ["b"], "at three seconds, not eight");
+        // The next has the playlist's time: eight seconds without one, five once it is set.
+        assert!(round.pass(&playlist, Duration::from_millis(7900)).is_empty());
+        assert_eq!(round.pass(&playlist, Duration::from_millis(100)), ["c"]);
+        playlist.seconds = Some(5);
+        assert!(round.pass(&playlist, Duration::from_millis(4900)).is_empty());
+        assert_eq!(round.pass(&playlist, Duration::from_millis(100)), ["a"]);
+    }
+
+    #[test]
+    fn an_item_switched_off_while_the_playlist_goes_round_is_passed_over_from_the_next_step() {
+        let mut playlist = three();
+        let mut round = Loop::start(&playlist);
+        // The next one is switched off while the first is up: the step after goes past it.
+        round.pass(&playlist, Duration::from_secs(4));
+        playlist.set_off(Path::new("/m/b.png"), true);
+        assert_eq!(round.pass(&playlist, Duration::from_secs(4)), ["c"]);
+        // The one on screen is switched off: it has its time, then the one after it goes on,
+        // and it isn't come back to.
+        round.pass(&playlist, Duration::from_secs(2));
+        playlist.set_off(Path::new("/m/c.png"), true);
+        playlist.set_off(Path::new("/m/b.png"), false);
+        assert!(round.pass(&playlist, Duration::from_millis(5900)).is_empty(), "it stays for its time");
+        assert_eq!(round.pass(&playlist, Duration::from_millis(100)), ["a"]);
+        assert_eq!(round.pass(&playlist, Duration::from_secs(16)), ["b", "a"]);
+        // The last one left on stays up, with nothing to go on to; switched on again, the
+        // others follow it.
+        playlist.set_off(Path::new("/m/b.png"), true);
+        assert!(round.pass(&playlist, Duration::from_secs(60)).is_empty());
+        playlist.set_off(Path::new("/m/b.png"), false);
+        assert_eq!(round.pass(&playlist, Duration::from_millis(100)), ["b"]);
+        // One taken out of the playlist while it is on screen gives way at once, as before.
+        playlist.files.retain(|file| file != Path::new("/m/b.png"));
+        assert_eq!(round.pass(&playlist, Duration::from_millis(100)), ["a"]);
+    }
+
+    /// `media.json`'s playlist as the builds before a playlist's items could be switched off
+    /// read it (0.9.0-dev.32, and the church's test build of 0.9.0-dev.33): copied from them.
+    #[derive(Debug, serde::Deserialize)]
+    struct PlaylistBefore {
+        #[allow(dead_code)]
+        id: sp_model::Uuid,
+        name: String,
+        files: Vec<PathBuf>,
+        #[serde(default)]
+        folder: Option<PathBuf>,
+        #[serde(default)]
+        sample: bool,
+    }
+
+    #[derive(Debug, serde::Deserialize)]
+    struct ListBefore {
+        #[allow(dead_code)]
+        entries: Vec<Entry>,
+        #[serde(default)]
+        playlists: Vec<PlaylistBefore>,
+    }
+
+    #[test]
+    fn a_build_from_before_reads_a_playlist_with_items_off_and_times_and_the_new_one_reads_its() {
+        let mut playlist = three();
+        // Left as it was, a playlist is written exactly as before: none of the new words.
+        let plain = serde_json::to_string(&List { entries: Vec::new(), playlists: vec![playlist.clone()] }).unwrap();
+        assert!(!plain.contains("seconds") && !plain.contains("own") && !plain.contains("off"), "{plain}");
+        playlist.seconds = Some(5);
+        playlist.set_off(Path::new("/m/b.png"), true);
+        playlist.set_own_seconds(Path::new("/m/c.png"), Some(3));
+        let list = List { entries: Vec::new(), playlists: vec![playlist.clone()] };
+        let text = serde_json::to_string(&list).unwrap();
+        assert!(text.contains(r#""seconds":5"#) && text.contains(r#""off":true"#), "{text}");
+        // This build reads back all of it.
+        assert_eq!(List::from_json(&text), Ok(list));
+        // An older build reads the file, with every item in the playlist, and takes no notice
+        // of what it doesn't know.
+        let before: ListBefore = serde_json::from_str(&text).expect("an older build reads the file");
+        assert_eq!(before.playlists.len(), 1);
+        assert_eq!((before.playlists[0].name.as_str(), &before.playlists[0].files), ("Loop", &playlist.files));
+        assert!(before.playlists[0].folder.is_none() && !before.playlists[0].sample);
+        // And a file an older build wrote reads as a playlist with everything on, for 8 seconds.
+        let old = r#"{"entries":[],"playlists":[{"id":"6f9619ff-8b86-d011-b42d-00c04fc964ff","name":"Loop","files":["/m/a.png"]}]}"#;
+        let read = List::from_json(old).unwrap();
+        assert!(read.playlists[0].own.is_empty() && read.playlists[0].seconds.is_none());
+        assert_eq!(read.playlists[0].picture_seconds(Path::new("/m/a.png")), PICTURE_SECONDS);
     }
 
     #[test]

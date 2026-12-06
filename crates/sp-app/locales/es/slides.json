@@ -11,7 +11,7 @@
     "{n} elemento · haz clic para reproducirlos en bucle",
     "{n} elementos · haz clic para reproducirlos en bucle"
   ],
-  "slides.playlist.hint": "Reproducir sus imágenes (8 segundos cada una) y vídeos por turno, en bucle",
+  "slides.playlist.hint": "Reproducir sus imágenes (cada una su tiempo) y vídeos por turno, en bucle",
   "slides.drop_slide": "Suelta para añadirlo como diapositiva",
   "slides.none": "Aún no hay diapositivas.",
   "slides.table.group": "Grupo",

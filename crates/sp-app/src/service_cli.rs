@@ -766,8 +766,8 @@ impl crate::App {
         Ok(Reply::done(format!("{}: {}.", presentation.title, said.join(", "))))
     }
 
-    /// `slide add|delete|move|duplicate|group|label|enable|disable|notes|hotkey|transition|
-    /// template|media …`; `None` for a word that isn't one of them.
+    /// `slide add|delete|move|duplicate|group|label|enable|disable|notes|hotkey|go-next|
+    /// transition|template|media …`; `None` for a word that isn't one of them.
     pub(crate) fn ctl_slide_change(&mut self, args: &[String]) -> Option<Result<Reply, String>> {
         let word = args.get(1)?.to_lowercase();
         let words = args.get(2..).unwrap_or_default();
@@ -849,6 +849,23 @@ impl crate::App {
                     other => return Err(format!("A hot key is one letter or digit, not {other}.")),
                 };
                 Ok(format!("hot key {}", slide.hot_key.map_or("none".to_owned(), |c| c.to_string())))
+            }),
+            // As the slide's menu has it: on to the next slide by itself after so long (and, on
+            // the Announcements layer, how long the slide is shown).
+            "go-next" => self.slide_change_one(words, "slide go-next SONG N SECONDS|none", |slide, value| {
+                slide.advance = match value.parse::<f32>() {
+                    _ if value.eq_ignore_ascii_case("none") => None,
+                    Ok(seconds) if (1.0..=3600.0).contains(&seconds) => Some(seconds),
+                    _ => {
+                        return Err(format!(
+                            "Go to Next takes a number of seconds from 1 to 3600, or none, not {value}."
+                        ));
+                    }
+                };
+                Ok(match slide.advance {
+                    Some(seconds) => format!("goes to the next after {seconds} seconds"),
+                    None => "doesn't go to the next by itself".to_owned(),
+                })
             }),
             "transition" => match words {
                 [song, number, kind @ ..] if !kind.is_empty() => match parse_transition(kind) {

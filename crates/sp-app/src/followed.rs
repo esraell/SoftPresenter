@@ -179,6 +179,16 @@ impl crate::App {
                 self.following[layer as usize] = Following::default();
                 continue;
             };
+            // An item switched off in its playlist while it is on screen hasn't left the folder:
+            // the playlist goes on from it in its own time (`Round`), and nothing is done here.
+            let off = self.running.as_ref().is_some_and(|running| {
+                let playlists = &running.home_state.media_playlists;
+                playlists.iter().any(|p| p.id == from.playlist && p.has(&from.path) && p.is_off(&from.path))
+            });
+            if from.round && off {
+                self.loop_as_playlist_asks(layer);
+                continue;
+            }
             let items = self.playlist_media(from.playlist);
             let ready: Vec<PathBuf> =
                 items.iter().filter_map(|at| self.show.media().get(*at)).map(|item| item.path.clone()).collect();
@@ -398,7 +408,13 @@ impl crate::App {
                 if from.round
                     && let Some(cycle) = self.media_cycle.as_mut()
                 {
-                    *cycle = crate::MediaCycle { playlist: cycle.playlist, at, since: Instant::now(), shown: index };
+                    *cycle = crate::MediaCycle {
+                        playlist: cycle.playlist,
+                        at,
+                        since: Instant::now(),
+                        shown: index,
+                        had_others: None,
+                    };
                 }
                 self.apply(vec![Command::ShowMedia(index)]);
                 if from.round {
@@ -427,7 +443,8 @@ impl crate::App {
                 let cycle = self.media_cycle.as_ref().filter(|cycle| Some(cycle.shown) == self.show.live_media());
                 let at = cycle.and_then(|cycle| self.playlist_media(cycle.playlist).iter().position(|i| *i == index));
                 if let (Some(cycle), Some(at)) = (self.media_cycle.as_mut(), at) {
-                    *cycle = crate::MediaCycle { playlist: cycle.playlist, at, since: now, shown: index };
+                    *cycle =
+                        crate::MediaCycle { playlist: cycle.playlist, at, since: now, shown: index, had_others: None };
                 }
                 // The player stays as it is: it is this item's now.
                 if let Some((playing, _)) = self.video.as_mut() {
@@ -499,9 +516,10 @@ impl crate::App {
         }
     }
 
-    /// A video of a media playlist going round loops while it is the playlist's only item, and
-    /// plays to its end when there are others, as the playlist's items come and go.
-    fn loop_as_playlist_asks(&mut self, layer: OnLayer) {
+    /// A video of a media playlist going round loops while it is the only item of the playlist
+    /// that is on, and plays to its end when there are others, as the playlist's items come and
+    /// go and are switched off and on.
+    pub(crate) fn loop_as_playlist_asks(&mut self, layer: OnLayer) {
         match layer {
             OnLayer::Media => {
                 let Some(item) = self.show.live_media().and_then(|index| self.show.media().get(index)).cloned() else {
@@ -520,7 +538,7 @@ impl crate::App {
                 }
             }
             OnLayer::Announcements => {
-                let loops = self.announcing_items() <= 1;
+                let loops = !self.announcement_has_others();
                 if let Some(player) = self.announcing.as_mut().and_then(|on| on.video.as_mut())
                     && player.looping() != loops
                 {

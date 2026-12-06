@@ -469,10 +469,21 @@ impl crate::App {
                        "fit": format!("{fit:?}").to_lowercase(), "loop": looping, "poster": poster})
             })
             .collect();
+        // Each media playlist with how long it shows a picture, and what it keeps of single
+        // items by their ids: those switched off in it, and pictures with a time of their own.
+        let bin = self.show.media();
+        let id_of = |file: &std::path::Path| bin.iter().find(|item| item.path == file).map(|item| item.id);
+        let playlist = |p: &crate::media::Playlist| {
+            let off: Vec<Uuid> = p.own.iter().filter(|own| own.off).filter_map(|own| id_of(&own.file)).collect();
+            let times: Map<String, Value> =
+                p.own.iter().filter_map(|own| Some((id_of(&own.file)?.to_string(), json!(own.seconds?)))).collect();
+            json!({"id": p.id, "name": p.name, "seconds": p.seconds.unwrap_or(crate::media::PICTURE_SECONDS),
+                   "off": off, "times": times})
+        };
         let playlists: Vec<Value> = self
             .running
             .as_ref()
-            .map(|r| r.home_state.media_playlists.iter().map(|p| json!({"id": p.id, "name": p.name})).collect())
+            .map(|r| r.home_state.media_playlists.iter().map(playlist).collect())
             .unwrap_or_default();
         bin_part(entries, playlists)
     }
