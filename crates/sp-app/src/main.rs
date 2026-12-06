@@ -4194,11 +4194,13 @@ impl App {
     /// when it goes on at once.
     fn cycle_goes_on_from_video(&self, now: bool) -> bool {
         let Some(cycle) = self.media_cycle.as_ref() else { return false };
-        let items = self.playlist_media(cycle.playlist).len();
+        let (items, all) = (self.playlist_media(cycle.playlist), self.playlist_media_all(cycle.playlist));
+        // One switched off while it is up isn't counted, so it never ends the round.
+        let counts = media::Round { items: &items, all: &all, at: cycle.at, shown: cycle.shown }.counts_toward_round();
         self.show.live_media() == Some(cycle.shown)
             && self.show.media().get(cycle.shown).is_some_and(|item| media::is_video(&item.path))
             && self.playlist_has_others(cycle.playlist, cycle.shown)
-            && self.cycle_failed + 1 < items
+            && (!counts || self.cycle_failed + 1 < items.len())
             && (!now || cycle.since.elapsed() >= Duration::from_secs_f32(PICTURE_SECONDS))
     }
 
@@ -4269,8 +4271,9 @@ impl App {
         };
         if done && others {
             // A whole round of items that wouldn't play: it stops going round, on the last of
-            // them, and says so once.
-            self.cycle_failed = if wont_play { self.cycle_failed + 1 } else { 0 };
+            // them, and says so once. A video switched off while it is up is no longer in the
+            // round: it isn't counted, so the playlist goes on to those that are on.
+            self.cycle_failed = if wont_play && round.counts_toward_round() { self.cycle_failed + 1 } else { 0 };
             if self.cycle_failed >= items.len() {
                 self.none_would_play(id);
                 return None;

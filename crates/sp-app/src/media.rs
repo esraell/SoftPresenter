@@ -267,6 +267,14 @@ impl Round<'_> {
         if self.items.contains(&self.shown) { usual() } else { after_off().unwrap_or_else(usual) }
     }
 
+    /// Whether the item shown, a video that won't play, counts toward a whole round of the
+    /// playlist that wouldn't play: only while it is on in the playlist. One switched off (or
+    /// taken out) while it is up is no longer in the round, so the playlist goes on to those
+    /// that are on rather than stopping on it.
+    pub fn counts_toward_round(&self) -> bool {
+        self.items.contains(&self.shown)
+    }
+
     /// Whether a picture that has been up for `up`, and is shown for `seconds`, gives way now:
     /// once it has had its time, if there is another to go on to. One switched off while it is
     /// on screen has its time first, so the change shows at the next step.
@@ -1026,6 +1034,33 @@ mod tests {
         // One taken out of the playlist while it is on screen gives way at once, as before.
         playlist.files.retain(|file| file != Path::new("/m/b.png"));
         assert_eq!(round.pass(&playlist, Duration::from_millis(100)), ["a"]);
+    }
+
+    /// A video that won't play counts toward a whole round that wouldn't play only while it is
+    /// on: a video that hangs, switched off while it is up in a playlist with a picture, is not
+    /// counted, so the playlist goes on to the picture rather than stopping on the video.
+    #[test]
+    fn a_video_switched_off_while_it_is_up_never_counts_toward_a_round_that_wouldnt_play() {
+        let (video, picture) = (Path::new("/m/a.mp4"), Path::new("/m/b.png"));
+        let mut playlist =
+            Playlist { files: vec![video.to_owned(), picture.to_owned()], ..Playlist::new("Loop".into()) };
+        let bin = bin(&["a.mp4", "b.png"]);
+        let round_of = |playlist: &Playlist| {
+            let items = playlist_places(&playlist.files_on().cloned().collect::<Vec<_>>(), &bin);
+            (items, playlist_places(&playlist.files, &bin))
+        };
+        let (items, all) = round_of(&playlist);
+        let on = Round { items: &items, all: &all, at: 0, shown: 0 };
+        assert!(on.counts_toward_round() && on.others());
+        playlist.set_off(video, true);
+        let (items, all) = round_of(&playlist);
+        let off = Round { items: &items, all: &all, at: 0, shown: 0 };
+        assert_eq!(items, [1], "the picture alone is on");
+        assert!(!off.counts_toward_round(), "the video switched off is out of the round");
+        assert!(off.others() && items[off.next()] == 1, "it goes on to the picture");
+        // Taken out of the playlist while it is up, it isn't counted either.
+        let (items, all) = (vec![1], vec![1]);
+        assert!(!Round { items: &items, all: &all, at: 0, shown: 0 }.counts_toward_round());
     }
 
     /// `media.json`'s playlist as the builds before a playlist's items could be switched off

@@ -2585,6 +2585,51 @@ fn a_media_playlist_goes_on_from_a_video_of_it_that_never_starts() {
     quitted.assert_clean(&run);
 }
 
+/// A video of a media playlist that never starts (FFmpeg held back for it alone), switched off
+/// while it is up, is no longer in the round: once the wait for it is over the playlist goes on
+/// to its picture, the one item left on, and keeps going round. It never stops on the video
+/// saying none of its videos would play (the round's count of videos that wouldn't play once
+/// took the one switched off for the whole round).
+#[test]
+fn a_video_switched_off_while_it_never_starts_leaves_the_media_playlist_going_round() {
+    let name = "a_video_switched_off_while_it_never_starts_leaves_the_media_playlist_going_round";
+    let Some(run) = Run::new(name) else { return };
+    let Some(made) = video_for_ffmpeg(&run, name) else { return };
+    let stuck = run.file("Stuck.mkv");
+    std::fs::copy(&made, &stuck).expect("the video that never starts");
+    let picture = run.file("Blue.png");
+    write_png(&picture, [30, 90, 200]);
+    // Testing aids: FFmpeg held back ten minutes for a file whose name says Stuck, and the most
+    // a video's first picture is waited for 3 s, so it is switched off before the wait is over.
+    let copy = run.start(&[("SOFTPRESENTER_VIDEO_OPEN_SLOW", "600000@Stuck"), ("SOFTPRESENTER_VIDEO_WAIT", "3000")]);
+    copy.ok(&["media", "add", &stuck.to_string_lossy(), &picture.to_string_lossy()]);
+    copy.ok(&["media-playlist", "new", "Loop"]);
+    copy.ok(&["media-playlist", "add", "stuck", "blue", "to", "Loop"]);
+    copy.ok(&["media-playlist", "play", "Loop"]);
+    assert_eq!(copy.status()["media"], "Stuck.mkv", "it starts with the video{}", run.context());
+    copy.ok(&["media-playlist", "off", "stuck", "in", "Loop"]);
+    // It has its time, then the playlist goes on to the picture.
+    let gone_on = copy.wait_for("the media playlist to go on to its picture", Duration::from_secs(25), |status| {
+        status["media"] == "Blue.png"
+    });
+    assert!(!gone_on["media_playlist"].is_null(), "still going round: {gone_on}");
+    // A while later it is still going round, and it never said none of its videos would play.
+    std::thread::sleep(Duration::from_secs(3));
+    let later = copy.status();
+    assert!(!later["media_playlist"].is_null() && later["media"] == "Blue.png", "{later}{}", run.context());
+    let stop = "None of the videos in \u{201c}Loop\u{201d} would play, so it stopped going round.";
+    let notices = copy.ok(&["notices"]).data;
+    assert!(
+        !notices.as_array().into_iter().flatten().any(|notice| notice["text"] == stop),
+        "it never stopped going round: {notices}{}",
+        run.context()
+    );
+    assert!(!run.log().contains("none of its videos would play"), "{}", run.context());
+    copy.ok(&["media-playlist", "stop"]);
+    copy.ok(&["clear", "media"]);
+    copy.quit().assert_clean(&run);
+}
+
 /// A media playlist going round on the Announcements layer passes over an item switched off in
 /// it, shows a picture given three seconds for three and not the usual eight, and takes a
 /// change made while it plays from its next step: an item switched on comes round, and one
