@@ -2492,16 +2492,10 @@ impl crate::App {
         if let Some(index) = old {
             let (id, was) = (self.show.media()[index].id, self.show.media()[index].path.clone());
             self.show.set_media_file(index, name, synced.path.clone());
+            // Each media playlist names the new file where it named the old, with what it kept of
+            // it (switched off, its time), as for an item located.
             if let Some(running) = self.running.as_mut() {
-                for playlist in &mut running.home_state.media_playlists {
-                    if playlist.has(&synced.path) {
-                        playlist.files.retain(|file| *file != was);
-                    } else {
-                        for file in playlist.files.iter_mut().filter(|file| **file == was) {
-                            *file = synced.path.clone();
-                        }
-                    }
-                }
+                crate::media::relocated_in_playlists(&mut running.home_state.media_playlists, &was, &synced.path);
             }
             // The followed folder sees the new file as the one it knows, not a new one.
             self.folder_notes.seen.remove(&was);

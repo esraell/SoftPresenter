@@ -903,6 +903,25 @@ mod tests {
         assert_eq!(playlists[0].own.len(), 1);
     }
 
+    /// Canva Sync's new video takes the old one's place in each media playlist as an item
+    /// located does (`App::canva_finished` calls `relocated_in_playlists`): one switched off
+    /// stays off, and isn't switched back on by the sync.
+    #[test]
+    fn a_canva_syncs_new_video_stays_off_where_the_old_one_was_off() {
+        let (old, new) = (Path::new("/Canva/Announcements 1.mp4"), Path::new("/Canva/Announcements 2.mp4"));
+        let mut loop_ = Playlist {
+            files: vec![PathBuf::from("/m/Welcome.png"), old.to_owned()],
+            folder: Some(PathBuf::from("/Canva")),
+            ..Playlist::new("Announcements".into())
+        };
+        assert!(loop_.set_off(old, true));
+        let mut playlists = vec![loop_];
+        assert!(relocated_in_playlists(&mut playlists, old, new));
+        assert_eq!(playlists[0].files, [PathBuf::from("/m/Welcome.png"), new.to_owned()], "in the old one's place");
+        assert!(playlists[0].is_off(new), "still off after the sync");
+        assert_eq!(playlists[0].files_on().collect::<Vec<_>>(), [Path::new("/m/Welcome.png")]);
+    }
+
     /// A media playlist of three pictures, by name.
     fn three() -> Playlist {
         Playlist {
