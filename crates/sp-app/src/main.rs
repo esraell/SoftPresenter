@@ -75,6 +75,7 @@ mod outside;
 mod pack;
 mod pptx;
 mod private_folder;
+mod pro_media;
 mod props;
 mod quick_help;
 mod recent_fonts;
@@ -1308,11 +1309,20 @@ pub(crate) fn place_made_song(
 }
 
 /// What was read for an import from `path`, with the library named after its folder (or
-/// songbook): a song, or a song bundle's songs (whose pictures and videos are brought in with
-/// them).
+/// songbook): a song, a song document of pictures (whose pictures and videos are brought in with
+/// it), or a song bundle's songs (whose pictures and videos are brought in with them).
 enum SongRead {
     Song { song: Result<sp_model::Presentation, String>, path: PathBuf, library: Option<String> },
+    Document { song: sp_model::Presentation, shown: pro_media::Shown, path: PathBuf, library: Option<String> },
     Bundle { opened: bundle::Opened, path: PathBuf, library: Option<String> },
+}
+
+/// What a song being taken in brings with it: the pictures and videos of the bundle being
+/// taken in that its slides show (and the song as read from the bundle), or those a song
+/// document of pictures shows.
+enum Bring<'a, 'b> {
+    Bundle(&'a mut Bringing<'b>, &'a bundle::Song),
+    Document(&'a pro_media::Shown),
 }
 
 /// A song bundle being taken in, song by song: what became of its pictures and videos brought
@@ -1372,6 +1382,8 @@ struct Imported {
     /// How many files couldn't be read, and what the log says of each (its size and what its
     /// first bytes look like), by the sentence said of it.
     refused: usize,
+    /// How many of those were empty: nothing in them comes across.
+    empty: usize,
     kinds: HashMap<String, String>,
 }
 
@@ -1405,9 +1417,16 @@ fn unreadable_here() -> &'static str {
 }
 
 /// The log's line for an import: the songs that came in, from how many files, how long it took
-/// and how many files couldn't be read; then any songs the library had already and files still
-/// being read.
-fn imported_line(songs: usize, files: usize, ms: u128, refused: usize, here: usize, reading: usize) -> String {
+/// and how many files couldn't be read (and how many of those were empty); then any songs the
+/// library had already and files still being read.
+fn imported_line(
+    songs: usize,
+    files: usize,
+    ms: u128,
+    (refused, empty): (usize, usize),
+    here: usize,
+    reading: usize,
+) -> String {
     let n = |count: usize, one: &str, many: &str| format!("{count} {}", if count == 1 { one } else { many });
     let mut line = format!(
         "imported {} from {} in {ms} ms ({} not imported",
@@ -1415,6 +1434,9 @@ fn imported_line(songs: usize, files: usize, ms: u128, refused: usize, here: usi
         n(files, "file", "files"),
         n(refused, "file", "files")
     );
+    if empty > 0 {
+        line.push_str(&format!(", {empty} of them empty"));
+    }
     if here > 0 {
         line.push_str(&format!(", {} already in the library", n(here, "song", "songs")));
     }
@@ -9626,21 +9648,31 @@ impl App {
                 continue;
             }
             let song = if load::is_song_file(path) {
-                load::read_song_file(path).map_err(|reason| format!("{name}: {reason}"))
+                load::read_song_file(path)
+                    .map(|song| load::ImportedFile { song, shown: None })
+                    .map_err(|reason| load::NotImported::from(format!("{name}: {reason}")))
             } else {
-                load::import_file(path)
+                load::import_document(path)
             };
-            if let Err(problem) = &song {
-                done.refuse(problem, path);
-            }
-            read.push(SongRead::Song { song, path: path.clone(), library: library.clone() });
+            let (path, library) = (path.clone(), library.clone());
+            read.push(match song {
+                Ok(load::ImportedFile { song, shown: Some(shown) }) => {
+                    SongRead::Document { song, shown, path, library }
+                }
+                Ok(load::ImportedFile { song, shown: None }) => SongRead::Song { song: Ok(song), path, library },
+                Err(refused) => {
+                    done.refuse(&refused.said, &path);
+                    done.empty += usize::from(refused.empty);
+                    SongRead::Song { song: Err(refused.said), path, library }
+                }
+            });
         }
         self.take_songs(read, to, &mut done);
         let here = done.problems.iter().filter(|problem| problem.ends_with(already())).count();
         let ms = started.elapsed().as_millis();
         applog::event(
             "songs",
-            &imported_line(done.titles.len(), files.len(), ms, done.refused, here, done.opening.len()),
+            &imported_line(done.titles.len(), files.len(), ms, (done.refused, done.empty), here, done.opening.len()),
         );
         self.say_imported(&done);
         done
@@ -9740,11 +9772,15 @@ impl App {
                     self.take_song(song, &path, &library, None, chosen_library, (&mut have, &mut ids), false, done);
                 }
                 SongRead::Song { song: Err(problem), .. } => done.problems.push(problem),
+                SongRead::Document { song, shown, path, library } => {
+                    let from = Some(Bring::Document(&shown));
+                    self.take_song(song, &path, &library, from, chosen_library, (&mut have, &mut ids), false, done);
+                }
                 SongRead::Bundle { opened, path, library } => {
                     // Its songs one after another, in its order, sharing its pictures and videos.
                     let mut bringing = Bringing { opened: &opened, placed: bundle::Placed::new(), failed: Vec::new() };
                     for read in &opened.songs {
-                        let from = Some((&mut bringing, read));
+                        let from = Some(Bring::Bundle(&mut bringing, read));
                         self.take_song(
                             read.song.clone(),
                             &path,
@@ -9812,16 +9848,16 @@ impl App {
     }
 
     /// Takes in one song read for an import: skipped when the library has it already (but put
-    /// into the library named), else stored, with the pictures and videos it shows from its
-    /// bundle (`bundle`: the bundle being taken in, and the song as read from it) brought in,
-    /// and put into its library.
+    /// into the library named), else stored, with the pictures and videos it shows brought in
+    /// (`from`: from the bundle being taken in, or those a song document of pictures shows), and
+    /// put into its library.
     #[allow(clippy::too_many_arguments)]
     fn take_song(
         &mut self,
         mut song: sp_model::Presentation,
         path: &std::path::Path,
         library: &Option<String>,
-        bundle: Option<(&mut Bringing, &bundle::Song)>,
+        from: Option<Bring>,
         chosen_library: Option<Option<Uuid>>,
         (have, ids): (&mut HashMap<(String, String), usize>, &mut std::collections::HashSet<Uuid>),
         only_new: bool,
@@ -9869,10 +9905,11 @@ impl App {
         if !load::is_song_file(path) {
             song.id = Uuid::new_v4();
         }
-        // The pictures and videos it shows from its bundle come into the library, and its
-        // slides show them.
-        if let Some((bringing, read)) = bundle {
-            self.bring_bundle_media(&mut song, bringing, read, done);
+        // The pictures and videos it shows come into the library, and its slides show them.
+        match from {
+            Some(Bring::Bundle(bringing, read)) => self.bring_bundle_media(&mut song, bringing, read, done),
+            Some(Bring::Document(shown)) => self.bring_document_media(&mut song, shown, done),
+            None => {}
         }
         done.titles.push(song.title.clone());
         ids.insert(song.id);
@@ -9961,6 +9998,120 @@ impl App {
                 &[("title", &title), ("list", &read.missing.join(", "))],
             ));
         }
+    }
+
+    /// Brings in what a song document of pictures shows (`shown`, as read with `song`): the
+    /// picture or video behind each slide into the media bin, from where it is (the bin's own
+    /// item when it has the file already; one that isn't on this computer is marked missing
+    /// there, with Locate…), read on the bin's readers; and each picture in a box copied into
+    /// the Images folder, as a picture put on a slide is (a video plays from where it is). What
+    /// isn't on this computer, and what doesn't come across, is said in `done`'s notes and the
+    /// log.
+    fn bring_document_media(
+        &mut self,
+        song: &mut sp_model::Presentation,
+        shown: &pro_media::Shown,
+        done: &mut Imported,
+    ) {
+        let mut added = (0, 0);
+        for (slide, found) in &shown.behind {
+            let id = match self.show.media().iter().find(|item| item.path == found.path) {
+                Some(item) => item.id,
+                None => {
+                    let mut item = MediaItem::new(found.name.clone(), found.path.clone());
+                    (item.looping, item.fit) = (found.looping, found.fit);
+                    let id = item.id;
+                    self.bin_pictures.read(id, &found.path);
+                    self.bin_pictures.read_length(id, &found.path);
+                    self.show.add_media(item);
+                    match (found.there, found.video) {
+                        (false, _) => {}
+                        (true, false) => added.0 += 1,
+                        (true, true) => added.1 += 1,
+                    }
+                    id
+                }
+            };
+            if let Some(slide) = song.groups.iter_mut().flat_map(|g| &mut g.slides).find(|s| s.id == *slide) {
+                *slide = home::slide_with_media(slide, Some(id));
+            }
+        }
+        if !shown.behind.is_empty() {
+            self.save_media_list();
+        }
+        // Each picture copied once, however many boxes show it. One too large to be a picture,
+        // or that can't be copied, is shown from where it is.
+        let mut copied: HashMap<std::path::PathBuf, Option<String>> = HashMap::new();
+        for (object, found) in shown.boxes.iter().filter(|(_, found)| found.there && !found.video) {
+            let file = copied
+                .entry(found.path.clone())
+                .or_insert_with(|| {
+                    let small = std::fs::metadata(&found.path).is_ok_and(|meta| meta.len() <= pack::LARGEST_PICTURE);
+                    small.then(|| images::import(&found.path).ok()).flatten().map(|imported| imported.file)
+                })
+                .clone();
+            let Some(file) = file else { continue };
+            let found_box = song
+                .groups
+                .iter_mut()
+                .flat_map(|g| &mut g.slides)
+                .flat_map(|s| &mut s.objects)
+                .find(|o| o.id == *object);
+            if let Some(found_box) = found_box
+                && let sp_model::ObjectKind::Image { file: named, .. } = &mut found_box.kind
+            {
+                *named = file;
+            }
+        }
+        let title = song.title.clone();
+        let missing = shown.missing();
+        if !missing.is_empty() {
+            applog::event("songs", &format!("{title}: {} pictures or videos not on this computer", missing.len()));
+            done.notes.push(crate::i18n::tf(
+                "notices.pro.missing",
+                "{title}: not on this computer: {list}.",
+                &[("title", &title), ("list", &missing.join(", "))],
+            ));
+        }
+        let left_out = shown.left_out;
+        if !left_out.is_empty() {
+            applog::event(
+                "songs",
+                &format!(
+                    "{title}: left out what doesn't come across: {} slides with a live camera, {} with a timer, {} with a web page not https",
+                    left_out.cameras, left_out.timers, left_out.web_pages
+                ),
+            );
+        }
+        if left_out.cameras > 0 {
+            done.notes.push(crate::i18n::tn(
+                "notices.pro.cameras",
+                left_out.cameras as u64,
+                "{title}: {n} slide shows a live camera, which doesn't come across.",
+                "{title}: {n} slides show a live camera, which doesn't come across.",
+                &[("title", &title)],
+            ));
+        }
+        if left_out.timers > 0 {
+            done.notes.push(crate::i18n::tn(
+                "notices.pro.timers",
+                left_out.timers as u64,
+                "{title}: {n} slide shows a timer, which doesn't come across.",
+                "{title}: {n} slides show a timer, which doesn't come across.",
+                &[("title", &title)],
+            ));
+        }
+        if left_out.web_pages > 0 {
+            done.notes.push(crate::i18n::tn(
+                "notices.pro.web_pages",
+                left_out.web_pages as u64,
+                "{title}: {n} slide shows a web page that isn't https, which doesn't come across.",
+                "{title}: {n} slides show a web page that isn't https, which doesn't come across.",
+                &[("title", &title)],
+            ));
+        }
+        done.pictures += added.0;
+        done.videos += added.1;
     }
 
     /// Adds the songs an import brought in (or found here already) to the playlist `to` names,
@@ -16450,20 +16601,24 @@ mod tests {
     #[test]
     fn the_logs_line_for_an_import_counts_songs_and_files_each_in_its_own_words() {
         assert_eq!(
-            super::imported_line(3095, 1, 170, 0, 0, 0),
+            super::imported_line(3095, 1, 170, (0, 0), 0, 0),
             "imported 3095 songs from 1 file in 170 ms (0 files not imported)"
         );
         assert_eq!(
-            super::imported_line(1, 3, 12, 1, 0, 0),
+            super::imported_line(1, 3, 12, (1, 0), 0, 0),
             "imported 1 song from 3 files in 12 ms (1 file not imported)"
         );
         assert_eq!(
-            super::imported_line(0, 2, 40, 0, 3095, 1),
+            super::imported_line(0, 2, 40, (0, 0), 3095, 1),
             "imported 0 songs from 2 files in 40 ms (0 files not imported, 3095 songs already in the library, 1 file still being read)"
         );
         assert_eq!(
-            super::imported_line(4, 1, 9, 0, 1, 0),
+            super::imported_line(4, 1, 9, (0, 0), 1, 0),
             "imported 4 songs from 1 file in 9 ms (0 files not imported, 1 song already in the library)"
+        );
+        assert_eq!(
+            super::imported_line(21, 34, 80, (13, 13), 0, 0),
+            "imported 21 songs from 34 files in 80 ms (13 files not imported, 13 of them empty)"
         );
     }
 

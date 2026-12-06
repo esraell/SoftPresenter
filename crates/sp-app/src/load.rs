@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use crate::i18n::{t, tf};
 use sp_model::bounded_zip::{ZipLimits, ZipRefusal};
-use sp_model::{LARGEST_PRO_FILE, Presentation, decode_text, from_json, import_song_text, read_pro_file, rtf_to_text};
+use sp_model::{LARGEST_PRO_FILE, Presentation, Reason, decode_text, from_json, import_song_text, rtf_to_text};
 
 mod reasons;
 pub use reasons::{Why, words as reason_words};
@@ -524,9 +524,90 @@ pub fn filter_name(kind: &str, endings: &[&str]) -> String {
 
 /// Reads a song from a file to import: text in any common encoding, a lyric file, ChordPro,
 /// rich text, a song document or bundle saved by ProPresenter 7 (a bundle's words only: the
-/// import brings its pictures and videos, see `bundle.rs`), or (on macOS) a Word or
+/// import brings its pictures and videos, see `bundle.rs`; a song document of pictures with
+/// what it shows besides its boxes left out: see [`import_document`]), or (on macOS) a Word or
 /// OpenDocument file. The error is a plain sentence for the operator.
 pub fn import_file(path: &Path) -> Result<Presentation, String> {
+    import_document(path).map(|read| read.song).map_err(|refused| refused.said)
+}
+
+/// A file read for an import: its song, and, for a song document of pictures, what its slides
+/// show that comes in with the song (see `pro_media.rs`).
+#[derive(Debug)]
+pub struct ImportedFile {
+    pub song: Presentation,
+    pub shown: Option<crate::pro_media::Shown>,
+}
+
+/// Why a file wasn't imported: the sentence for the operator, and whether the file is simply
+/// empty (nothing in it comes across), which the log counts apart.
+#[derive(Debug)]
+pub struct NotImported {
+    pub said: String,
+    pub empty: bool,
+}
+
+impl From<String> for NotImported {
+    fn from(said: String) -> NotImported {
+        NotImported { said, empty: false }
+    }
+}
+
+/// Reads a file to import as [`import_file`] does; a song document with no words comes in as a
+/// presentation of the pictures, videos and web pages its slides show, as the program that made
+/// it shows them, with each file looked for on this computer (`pro_media.rs`). A document that
+/// is empty says so.
+pub fn import_document(path: &Path) -> Result<ImportedFile, NotImported> {
+    if has_extension(path, PRO_ENDING) && !crate::bundle::is_bundle(path) && !is_songbook(path) {
+        return import_pro(path);
+    }
+    import_other(path).map(|song| ImportedFile { song, shown: None }).map_err(NotImported::from)
+}
+
+/// A song document (`.pro`): its song with its words, or, with none, the presentation of what
+/// its slides show.
+fn import_pro(path: &Path) -> Result<ImportedFile, NotImported> {
+    let name = path
+        .file_name()
+        .map_or_else(|| t("notices.import.the_file", "The file").to_owned(), |n| n.to_string_lossy().into_owned());
+    let unreadable = |error: &str| {
+        tf("notices.import.unreadable", "{name} could not be read ({error}).", &[("name", &name), ("error", error)])
+    };
+    let size = std::fs::metadata(path).map_err(|e| unreadable(&e.to_string()))?.len();
+    if size > LARGEST_PRO_FILE as u64 {
+        return Err(tf("notices.import.too_large", "{name} is too large to be a song.", &[("name", &name)]).into());
+    }
+    let stem = path.file_stem().map_or_else(String::new, |s| s.to_string_lossy().into_owned());
+    let bytes = std::fs::read(path).map_err(|e| unreadable(&e.to_string()))?;
+    let empty = |said: String| NotImported { said, empty: true };
+    let document = sp_model::read_pro_document(&bytes, &stem).map_err(|reason| match reason {
+        Reason::NoSlides => empty(tf("notices.import.empty_no_slides", "{name} is empty: it has no slides.", &[("name", &name)])),
+        Reason::NoWordsOrPictures => empty(tf(
+            "notices.import.empty_slides",
+            "{name} is empty: its slides have nothing on them.",
+            &[("name", &name)],
+        )),
+        Reason::OnlyLeftOut => empty(tf(
+            "notices.import.only_left_out",
+            "{name} has nothing to bring in: its slides show only a live camera, a timer or a web page, which don't come across.",
+            &[("name", &name)],
+        )),
+        other => unreadable(&reason_words(&other)).into(),
+    })?;
+    let has_words = document
+        .song
+        .slides()
+        .any(|(_, slide)| slide.objects.iter().any(|object| object.as_text().is_some_and(|t| !t.trim().is_empty())));
+    if has_words {
+        // A song comes with its words, as ever.
+        return Ok(ImportedFile { song: document.song, shown: None });
+    }
+    let (song, shown) = crate::pro_media::presentation(document, path);
+    Ok(ImportedFile { song, shown: Some(shown) })
+}
+
+/// Any other file to import (see [`import_file`]).
+fn import_other(path: &Path) -> Result<Presentation, String> {
     let name = path
         .file_name()
         .map_or_else(|| t("notices.import.the_file", "The file").to_owned(), |n| n.to_string_lossy().into_owned());
@@ -560,36 +641,29 @@ pub fn import_file(path: &Path) -> Result<Presentation, String> {
     if crate::bundle::is_bundle(path) {
         return crate::bundle::read_words(path);
     }
-    let pro = has_extension(path, PRO_ENDING);
-    let largest = if pro { LARGEST_PRO_FILE as u64 } else { LARGEST_SONG_FILE };
-    if size > largest {
+    if size > LARGEST_SONG_FILE {
         return Err(tf("notices.import.too_large", "{name} is too large to be a song.", &[("name", &name)]));
     }
-    // The file's name, which a song document is named by before the name it keeps inside.
+    // The file's name is the song's title.
     let stem = path.file_stem().map_or_else(String::new, |s| s.to_string_lossy().into_owned());
-    let title = if stem.trim().is_empty() { t("left.untitled", "Untitled").to_owned() } else { stem.clone() };
+    let title = if stem.trim().is_empty() { t("left.untitled", "Untitled").to_owned() } else { stem };
     let read = || std::fs::read(path).map_err(|e| unreadable(&e.to_string()));
-    let song = if pro {
-        read_pro_file(&read()?, &stem).map_err(|reason| unreadable(&reason_words(&reason)))?
+    let text = if has_extension(path, RICH_TEXT_ENDING) {
+        rtf_to_text(&read()?)
+    } else if DOCUMENT_ENDINGS.iter().any(|ending| has_extension(path, ending)) {
+        document_text(path).map_err(|reason| unreadable(&reason))?
     } else {
-        let text = if has_extension(path, RICH_TEXT_ENDING) {
-            rtf_to_text(&read()?)
-        } else if DOCUMENT_ENDINGS.iter().any(|ending| has_extension(path, ending)) {
-            document_text(path).map_err(|reason| unreadable(&reason))?
-        } else {
-            decode_text(&read()?)
-        };
-        if !looks_like_text(&text) {
-            return Err(tf(
-                "notices.import.not_text",
-                "{name} doesn't read as text (is it the right file?).",
-                &[("name", &name)],
-            ));
-        }
-        let mut song = import_song_text(&title, &text);
-        song.name_chorus_after(&crate::home::chorus_after_name());
-        song
+        decode_text(&read()?)
     };
+    if !looks_like_text(&text) {
+        return Err(tf(
+            "notices.import.not_text",
+            "{name} doesn't read as text (is it the right file?).",
+            &[("name", &name)],
+        ));
+    }
+    let mut song = import_song_text(&title, &text);
+    song.name_chorus_after(&crate::home::chorus_after_name());
     if song.slide_count() == 0 {
         return Err(tf("notices.import.no_words", "{name} has no words in it.", &[("name", &name)]));
     }
@@ -914,6 +988,53 @@ mod tests {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn a_song_document_of_pictures_comes_in_and_an_empty_one_says_it_is_empty() {
+        use crate::i18n::{Language, with_language};
+        use sp_model::pro_example::*;
+        let dir = TempDir::new("pro-pictures");
+        let slide = |id: &str, elements: &[Vec<u8>]| slide_of(id, elements, [1920.0, 1080.0], &[]);
+        // A presentation of a picture filling each slide: it comes in, its picture found beside it.
+        dir.write("Hills 1.png", b"made up");
+        let fill = filled_element(&item("Hills 1.png", PICTURE, &[]), None);
+        let talk = dir.write(
+            "Talk.pro",
+            &presentation_of(
+                "Inside name",
+                &[("a", slide("a", std::slice::from_ref(&fill))), ("b", slide("b", &[fill]))],
+            ),
+        );
+        let read = import_document(&talk).unwrap();
+        assert_eq!(read.song.title, "Talk", "named by its file, as a song is");
+        assert_eq!(read.song.slide_count(), 2);
+        let shown = read.shown.expect("what it shows comes with it");
+        assert_eq!(shown.boxes.len(), 2);
+        assert!(shown.boxes.iter().all(|(_, found)| found.there && found.path.ends_with("Hills 1.png")));
+        assert_eq!(import_file(&talk).unwrap().slide_count(), 2, "read alone, the same presentation");
+        // A song with words comes as ever: its words alone.
+        let song = dir.write("Lantern Song.pro", &sp_model::pro_example::document());
+        assert!(import_document(&song).unwrap().shown.is_none());
+        // Empty ones say so, and are counted as empty.
+        let said = |name: &str, bytes: &[u8]| {
+            let refused = with_language(Language::English, || import_document(&dir.write(name, bytes)).unwrap_err());
+            assert!(refused.empty, "{name}");
+            refused.said
+        };
+        assert_eq!(said("Spare.pro", &field(3, b"Name only")), "Spare.pro is empty: it has no slides.");
+        let blank = presentation_of("Untitled", &[("a", slide("a", &[empty_element(), empty_element()]))]);
+        assert_eq!(said("Blank.pro", &blank), "Blank.pro is empty: its slides have nothing on them.");
+        let camera = presentation_of("Live", &[("a", slide("a", &[filled_element(&item("", CAMERA, &[]), None)]))]);
+        assert_eq!(
+            said("Camera.pro", &camera),
+            "Camera.pro has nothing to bring in: its slides show only a live camera, a timer or a web page, which don't come across."
+        );
+        let spanish = with_language(Language::Spanish, || import_file(&dir.0.join("Spare.pro")).unwrap_err());
+        assert_eq!(spanish, "Spare.pro está vacío: no tiene diapositivas.");
+        // A damaged one is still said to be damaged, not empty.
+        let damaged = import_document(&dir.write("Roto.pro", &[0x0B])).unwrap_err();
+        assert!(!damaged.empty);
     }
 
     #[test]

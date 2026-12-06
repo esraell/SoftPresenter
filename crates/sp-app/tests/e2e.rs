@@ -1033,6 +1033,58 @@ fn a_media_file_not_there_at_the_start_stays_in_the_bin_and_comes_back() {
     copy.quit().assert_clean(&run);
 }
 
+/// A song document of pictures (made up for the test) comes in as a presentation of its slides:
+/// the picture behind its first slide goes into the media bin from where it is, and shows when
+/// the slide goes on screen; the one behind the second isn't on this computer, so it is named and
+/// kept in the bin, marked missing; the picture in a box is copied into the library's Images
+/// folder; and an empty document is said to be empty.
+#[test]
+fn a_song_document_of_pictures_comes_in_as_slides_with_its_pictures() {
+    use sp_model::pro_example::{PICTURE, field, filled_element, item, presentation_of, slide_of, typed_media_action};
+    let name = "a_song_document_of_pictures_comes_in_as_slides_with_its_pictures";
+    let Some(run) = Run::new(name) else { return };
+    write_png(&run.file("Sky.png"), [30, 90, 200]);
+    write_png(&run.file("Badge.png"), [200, 90, 30]);
+    let size = [1920.0, 1080.0];
+    let badge = filled_element(&item("Badge.png", PICTURE, &[]), Some([100.0, 100.0, 400.0, 300.0]));
+    let document = presentation_of(
+        "Inside name",
+        &[
+            ("a", slide_of("a", &[badge], size, &[typed_media_action(&item("Sky.png", PICTURE, &[]))])),
+            ("b", slide_of("b", &[], size, &[typed_media_action(&item("Gone.png", PICTURE, &[]))])),
+        ],
+    );
+    let file = run.file("Harvest Day.pro");
+    std::fs::write(&file, document).expect("the document");
+    let empty = run.file("Spare.pro");
+    std::fs::write(&empty, field(3, b"A name and nothing else")).expect("the empty document");
+    let copy = run.start(&[]);
+
+    let imported = copy.ok(&["song", "import", &file.to_string_lossy()]);
+    assert!(imported.text.contains("Harvest Day"), "{}", imported.text);
+    let notes = imported.data["notes"].to_string();
+    assert!(notes.contains("Harvest Day: not on this computer: Gone.png."), "{notes}");
+    assert_eq!(imported.data["pictures"], 1, "the one there, brought into the bin: {}", imported.data);
+    let bin = copy.ok(&["media"]);
+    assert!(bin.text.contains("Sky.png") && bin.text.contains("Gone.png"), "both in the bin: {}", bin.text);
+    let images: Vec<_> =
+        std::fs::read_dir(run.data.join("Images")).map(|read| read.flatten().collect()).unwrap_or_default();
+    assert_eq!(images.len(), 1, "the badge, copied into the library{}", run.context());
+    // The first slide on screen: the sky behind it.
+    copy.ok(&["go", "Harvest Day", "1"]);
+    copy.wait_for("the picture behind the slide", Duration::from_secs(10), |status| status["media"] == "Sky.png");
+    // The second's isn't on this computer: kept in the bin, marked missing once the bin has
+    // looked for it, and never shown.
+    let began = Instant::now();
+    while !copy.ok(&["notices"]).data.to_string().contains("isn't on this computer") {
+        assert!(began.elapsed() < Duration::from_secs(15), "the missing picture was told{}", run.context());
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    copy.refused(&["media", "show", "Gone.png"], "isn't on this computer");
+    copy.refused(&["song", "import", &empty.to_string_lossy()], "Spare.pro is empty: it has no slides.");
+    copy.quit().assert_clean(&run);
+}
+
 /// A song file of the library that can't be read (one a newer version wrote) stays: the start
 /// says so in the notices, with its title and why, and the same song brought in again (a song file
 /// with its id) is not taken in as a second copy, nor written over the file that can't be read.

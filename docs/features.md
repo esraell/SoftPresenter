@@ -458,8 +458,20 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   chosen), slide labels and notes, slides switched off, and its copyright details. A slide's
   text box in the largest type becomes the words, the next the translation, and a line such as
   "Psalm 133:3" the reference. `.pro` files can also be dropped on the window or given to
-  `sp song import`. Documents with pictures or videos but no words are listed as not imported
-  for now. A library of 4,372 songs comes across in about a third of a second.
+  `sp song import`. A document with no words (a sermon's or a children's programme's slides of
+  pictures and videos) comes in as a presentation of its slides, in its order and groups, as
+  the program that made it shows them: the picture or video behind a slide goes into the media
+  bin and the slide shows it (a video set to loop keeps looping), and a box filled with a
+  picture or video, or a web page (https only), keeps its place and size, scaled to
+  SoftPresenter's slide. Each file is looked for where the document says it is: at its address,
+  under the program's own folder (the one its libraries folder is in) and beside the document.
+  The media bin takes a file from where it is, as a file added to it is; a picture in a box is
+  copied into the library. One that isn't on this computer is named in the notice, marked
+  missing in the bin (with Locate…) or shown as a crossed box. A live camera or a timer can't
+  come across, and the notice says how many slides showed one. A document that is empty says so
+  ("Spare.pro is empty: it has no slides."; "…its slides have nothing on them"), and the log counts
+  empty files apart. A song with words comes in with its words, as before. A library of 4,372
+  songs comes across in about a third of a second.
 - **Song bundles from ProPresenter 7** (`.proBundle`, one song or several, with their pictures
   and videos) come in wherever a `.pro` document does: File › Import Songs › A Song Bundle… or
   A Library Folder…, a folder of them, dropping them on the window, or `sp song import`. Every

@@ -34,7 +34,9 @@ pub use names::{repair_garbled, zip_entry_name};
 #[cfg(any(test, feature = "test-documents"))]
 #[doc(hidden)]
 pub use pro_file::example as pro_example;
-pub use pro_file::{LARGEST_PRO_FILE, ProDocument, ProMedia, read_pro_document, read_pro_file};
+pub use pro_file::{
+    LARGEST_PRO_FILE, ProBox, ProDocument, ProFolder, ProLeftOut, ProMedia, ProShows, read_pro_document, read_pro_file,
+};
 #[cfg(any(test, feature = "test-documents"))]
 #[doc(hidden)]
 pub use reason::one_of_each as reasons_one_of_each;

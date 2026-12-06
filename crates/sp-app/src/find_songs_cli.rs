@@ -62,8 +62,9 @@ impl Finding {
 enum Taken {
     /// What the library has, by the import's key, to look each song up in.
     Have(HashMap<(String, String), usize>),
-    /// Songs of a source (its place in the import), each with the file it came from.
-    Songs(usize, Vec<(Presentation, PathBuf)>),
+    /// Songs of a source (its place in the import), each with the file it came from (and what a
+    /// song document of pictures shows).
+    Songs(usize, Vec<find_songs::ReadSong>),
     /// What the operator should be told of a source (a file that couldn't be read).
     Problems(Vec<String>),
     Done,
@@ -81,7 +82,7 @@ struct Importing {
     ids: HashSet<Uuid>,
     /// The library's songs looked at for `have`; songs added since are looked at as they come.
     known_upto: usize,
-    queue: VecDeque<(usize, Presentation, PathBuf)>,
+    queue: VecDeque<(usize, Presentation, PathBuf, Option<crate::pro_media::Shown>)>,
     done: crate::Imported,
     /// Songs that came in, by source, and those the library had already.
     came: Vec<usize>,
@@ -395,7 +396,7 @@ impl crate::App {
             match importing.rx.try_recv() {
                 Ok(Taken::Have(have)) => importing.have = Some(have),
                 Ok(Taken::Songs(at, songs)) => {
-                    importing.queue.extend(songs.into_iter().map(|(song, path)| (at, song, path)));
+                    importing.queue.extend(songs.into_iter().map(|(song, path, shown)| (at, song, path, shown)));
                 }
                 Ok(Taken::Problems(problems)) => importing.problems.extend(problems),
                 Ok(Taken::Done) => importing.read_all = true,
@@ -424,7 +425,7 @@ impl crate::App {
                 }
             }
             while Instant::now() < slice
-                && let Some((at, song, path)) = importing.queue.pop_front()
+                && let Some((at, song, path, shown)) = importing.queue.pop_front()
             {
                 let library = importing.names.get(at).cloned();
                 let before = importing.done.titles.len();
@@ -433,7 +434,7 @@ impl crate::App {
                     song,
                     &path,
                     &library,
-                    None,
+                    shown.as_ref().map(crate::Bring::Document),
                     None,
                     (&mut have, &mut importing.ids),
                     true,
@@ -495,7 +496,13 @@ impl crate::App {
         for problem in &importing.problems {
             crate::applog::event("find", &format!("not imported: {problem}"));
         }
-        let said = find_songs::brought_words(&brought).concat();
+        // What the song documents of pictures brought in came without (a picture not on this
+        // computer, a live camera), said after what came in.
+        let mut said = find_songs::brought_words(&brought).concat();
+        for note in &importing.done.notes {
+            said.push(' ');
+            said.push_str(note);
+        }
         let english =
             crate::i18n::with_language(crate::i18n::Language::English, || find_songs::brought_words(&brought).concat());
         let job = self.finding.import_job.take();

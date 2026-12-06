@@ -160,6 +160,10 @@ pub fn words(reason: &Reason) -> String {
             "notices.import.reason.only_pictures",
             "it has pictures or videos but no words, and those don't come across yet",
         )),
+        Reason::OnlyLeftOut => fixed(t(
+            "notices.import.reason.only_left_out",
+            "its slides show only a live camera, a timer or a web page, which don't come across",
+        )),
         Reason::NotJson(said) => {
             tf("notices.import.reason.not_json", "this is not a SoftPresenter song file ({error})", &[("error", said)])
         }

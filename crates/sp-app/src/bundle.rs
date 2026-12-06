@@ -30,7 +30,7 @@ use std::collections::HashMap;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
-use sp_model::{Presentation, ProMedia, ShowAction, Uuid};
+use sp_model::{Presentation, ProDocument, ProMedia, ProShows, ShowAction, SlideRect, Uuid};
 
 use crate::i18n::{t, tf, tn};
 use crate::pack::{self, shown};
@@ -152,6 +152,14 @@ pub fn open_with(path: &Path, staging: &Path, limits: &Limits) -> Result<Opened,
                 .and_then(|bytes| {
                     read += bytes.len() as u64;
                     sp_model::read_pro_document(&bytes, &title_of(entry)).map_err(SongProblem::Document)
+                })
+                .and_then(|mut document| {
+                    let boxes = behind_from_boxes(&mut document);
+                    // A song of pictures in boxes alone would come in as empty slides.
+                    if document.media.is_empty() && !has_words(&document.song) {
+                        return Err(SongProblem::Document(sp_model::Reason::OnlyPictures));
+                    }
+                    Ok((document, boxes))
                 });
         match document {
             Ok(document) => documents.push(document),
@@ -194,7 +202,16 @@ pub fn open_with(path: &Path, staging: &Path, limits: &Limits) -> Result<Opened,
     // couldn't be, named once.
     let mut taken: HashMap<usize, Option<usize>> = HashMap::new();
     let mut written: u64 = 0;
-    for document in documents {
+    for (document, boxes) in documents {
+        if boxes > 0 {
+            opened.left_out.push(tn(
+                "notices.bundle.boxes",
+                boxes as u64,
+                "{title}: {n} picture, video or web page in a box (a bundle's songs don't bring those in yet)",
+                "{title}: {n} pictures, videos or web pages in boxes (a bundle's songs don't bring those in yet)",
+                &[("title", &document.song.title)],
+            ));
+        }
         let mut song = Song { song: document.song, slides: Vec::new(), missing: Vec::new() };
         for (slide, media) in &document.media {
             let Some(found) = find(&labels, media) else {
@@ -232,6 +249,39 @@ pub fn open_with(path: &Path, staging: &Path, limits: &Limits) -> Result<Opened,
         opened.left_out.push(format!("{} ({why})", shown(file)));
     }
     Ok(opened)
+}
+
+/// A song's boxes of pictures, videos and web pages, as a bundle's song brings them: the picture
+/// or video in the back-most box covering a slide that shows nothing behind it is what the slide
+/// shows behind it (the slide looks the same); the other boxes don't come in with a bundle's
+/// song. Says how many don't.
+fn behind_from_boxes(document: &mut ProDocument) -> usize {
+    let mut left = 0;
+    // Each slide's boxes come from the back to the front.
+    for (slide, placed) in std::mem::take(&mut document.boxes) {
+        let shows_nothing = !document.media.iter().any(|(id, _)| *id == slide);
+        match placed.shows {
+            ProShows::Media(media) if shows_nothing && covers_the_slide(placed.frame) => {
+                document.media.push((slide, media));
+            }
+            _ => left += 1,
+        }
+    }
+    left
+}
+
+/// Whether a place covers the whole slide, give or take a hundredth of it.
+fn covers_the_slide(frame: SlideRect) -> bool {
+    let (width, height) = (sp_model::SLIDE_WIDTH, sp_model::SLIDE_HEIGHT);
+    frame.x <= width * 0.01
+        && frame.y <= height * 0.01
+        && frame.x + frame.w >= width * 0.99
+        && frame.y + frame.h >= height * 0.99
+}
+
+/// Whether any of a song's slides has words on it.
+fn has_words(song: &Presentation) -> bool {
+    song.slides().any(|(_, slide)| slide.objects.iter().any(|o| o.as_text().is_some_and(|t| !t.trim().is_empty())))
 }
 
 /// Why a song in a bundle wasn't read.
@@ -595,7 +645,7 @@ fn normal(path: &str) -> String {
 
 /// The path in a `file://` address, with its `%20`s and the like turned back into letters; any
 /// other name as it is.
-fn address_path(address: &str) -> String {
+pub(crate) fn address_path(address: &str) -> String {
     let Some(rest) = address.get(..7).filter(|scheme| scheme.eq_ignore_ascii_case("file://")).map(|_| &address[7..])
     else {
         return address.to_owned();
@@ -1117,6 +1167,76 @@ mod tests {
         let text = dir.0.join("Text.proBundle");
         std::fs::write(&text, b"just words").unwrap();
         assert!(open(&text, &dir.0.join("s3")).unwrap_err().said.contains("isn't a song bundle"));
+    }
+
+    #[test]
+    fn a_songs_pictures_marked_on_their_media_items_come_with_it() {
+        use sp_model::pro_example::{PICTURE, VIDEO, cue, field, group, item, typed_media_action, video_playing};
+        // Some documents mark a picture or video on its media item, not on the action showing
+        // it: such a bundle's songs came in with their words and without the pictures behind
+        // them.
+        let dir = TempDir::new("typed");
+        let showing = |id: &str, words: &str, item: Vec<u8>| {
+            let mut slide = cue(id, &[words], "", true);
+            slide.extend(field(10, &typed_media_action(&item)));
+            slide
+        };
+        let song = [
+            field(3, b"Harbour Lights"),
+            field(12, &group("g", "Verse 1", &["a", "b"])),
+            field(13, &showing("a", r"{\rtf1 Lamp one}", item("Sky.png", PICTURE, &[]))),
+            field(13, &showing("b", r"{\rtf1 Lamp two}", item("Waves.mov", VIDEO, &video_playing(true)))),
+        ]
+        .concat();
+        let bundle = dir.0.join("Harbour Lights.proBundle");
+        zip_of(&bundle, &[("Sky.png", &picture()), ("Waves.mov", b"made-up bytes"), ("Harbour Lights.pro", &song)]);
+        let opened = open(&bundle, &dir.0.join("staging")).unwrap();
+        assert_eq!(opened.songs[0].slides.len(), 2, "each slide shows its own");
+        let files: Vec<(&str, bool, bool)> =
+            opened.files.iter().map(|file| (file.name.as_str(), file.video, file.looping)).collect();
+        assert_eq!(files, [("Sky.png", false, false), ("Waves.mov", true, true)]);
+        assert!(opened.left_out.is_empty(), "{:?}", opened.left_out);
+        assert_eq!(opened.songs[0].song.groups[0].slides[0].text_for(&sp_model::Role::primary()), Some("Lamp one"));
+    }
+
+    #[test]
+    fn a_picture_filling_a_slide_comes_behind_it_and_a_smaller_one_is_named() {
+        use sp_model::pro_example::{PICTURE, filled_element, item, presentation_of, slide_of};
+        let dir = TempDir::new("filled");
+        let whole = |name: &str| filled_element(&item(name, PICTURE, &[]), Some([-10.0, -5.0, 1940.0, 1090.0]));
+        let small = filled_element(&item("Badge.png", PICTURE, &[]), Some([100.0, 100.0, 300.0, 200.0]));
+        let size = [1920.0, 1080.0];
+        // A song of pictures alone: each filling its slide, one with a smaller one in front.
+        let pictures = presentation_of(
+            "Harvest Day",
+            &[
+                ("a", slide_of("a", &[small.clone(), whole("Sky.png")], size, &[])),
+                ("b", slide_of("b", &[whole("Sea.png")], size, &[])),
+            ],
+        );
+        // And one with only the smaller one: no song comes of it.
+        let badge = presentation_of("Badge Only", &[("a", slide_of("a", &[small], size, &[]))]);
+        let bundle = dir.0.join("Harvest Day.proBundle");
+        let picture = picture();
+        zip_of(
+            &bundle,
+            &[
+                ("Sky.png", &picture),
+                ("Sea.png", &picture),
+                ("Badge.png", &picture),
+                ("Harvest Day.pro", &pictures),
+                ("Badge Only.pro", &badge),
+            ],
+        );
+        let opened = open(&bundle, &dir.0.join("staging")).unwrap();
+        assert_eq!(opened.songs.len(), 1);
+        assert_eq!(opened.songs[0].slides.len(), 2, "each slide shows the picture filling it, behind it");
+        let names: Vec<&str> = opened.files.iter().map(|file| file.name.as_str()).collect();
+        assert_eq!(names, ["Sky.png", "Sea.png"]);
+        let said = opened.left_out.join("; ");
+        assert!(said.contains("Harvest Day: 1 picture, video or web page in a box"), "{said}");
+        assert!(said.contains("Badge Only.pro"), "the song of a small picture alone is named: {said}");
+        assert!(said.contains("Badge.png (no song in the bundle shows it)"), "{said}");
     }
 
     #[test]

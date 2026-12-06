@@ -74,6 +74,9 @@ pub enum Reason {
     NoWordsOrPictures,
     /// Pictures or videos, but no words.
     OnlyPictures,
+    /// Its slides show only what doesn't come across: a live camera, a timer, a web page
+    /// SoftPresenter doesn't open.
+    OnlyLeftOut,
 
     // SoftPresenter's own song files.
     /// Not JSON at all: what the JSON reader said.
@@ -148,6 +151,7 @@ impl fmt::Display for Reason {
             Reason::NoSlides => "it has no slides in it, or isn't a song document",
             Reason::NoWordsOrPictures => "it has no words or pictures in it, or isn't a song document",
             Reason::OnlyPictures => "it has pictures or videos but no words, and those don't come across yet",
+            Reason::OnlyLeftOut => "its slides show only a live camera, a timer or a web page, which don't come across",
             Reason::NotJson(said) => return write!(f, "this is not a SoftPresenter song file ({said})"),
             Reason::NotSongFile => "this is not a SoftPresenter song file",
             Reason::NoVersion => "the song file does not say which version it is",
@@ -246,6 +250,7 @@ pub fn one_of_each() -> Vec<Reason> {
         Reason::NoSlides,
         Reason::NoWordsOrPictures,
         Reason::OnlyPictures,
+        Reason::OnlyLeftOut,
         Reason::NotJson("expected value at line 1 column 1".to_owned()),
         Reason::NotSongFile,
         Reason::NoVersion,
@@ -284,6 +289,7 @@ pub fn one_of_each() -> Vec<Reason> {
             | Reason::NoSlides
             | Reason::NoWordsOrPictures
             | Reason::OnlyPictures
+            | Reason::OnlyLeftOut
             | Reason::NotJson(_)
             | Reason::NotSongFile
             | Reason::NoVersion
@@ -327,8 +333,8 @@ mod tests {
                 other => format!("reason {:?}", std::mem::discriminant(other)),
             })
             .collect();
-        // 33 kinds of reason besides Damaged, and 17 kinds of damage.
-        assert_eq!(kinds.len(), 33 + 17, "{all:#?}");
+        // 34 kinds of reason besides Damaged, and 17 kinds of damage.
+        assert_eq!(kinds.len(), 34 + 17, "{all:#?}");
         assert!(all.iter().all(|reason| !reason.to_string().is_empty()));
     }
 }
