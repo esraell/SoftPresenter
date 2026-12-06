@@ -403,6 +403,12 @@ pub fn show(
     // front: on a Mac it can say so while the window is (winit #4371), so the keys that reach
     // the window are the words', as in the toolkit's own text fields, and the caret shows.
     let holds = ui.memory(|memory| memory.has_focus(field));
+    // Words being composed are left as they are once the box lets go of the keyboard: what an
+    // input method composes after it has the keyboard back goes in at the caret, never in their
+    // place.
+    if !holds {
+        caret.composing = None;
+    }
 
     // The pointer: a press places the caret (with Shift, the selection's end), a drag selects,
     // a double click takes a word and a triple click a written line.

@@ -18793,6 +18793,39 @@ mod tests {
     }
 
     #[test]
+    fn words_composed_when_the_box_lost_the_keyboard_stay_when_it_has_it_again() {
+        // An input method was composing "\u{306b}" when a control took the keyboard: once the box
+        // has it again, what is composed next goes in at the caret and leaves "\u{306b}" alone.
+        let (show, mut state) = song_open(&[("Verse 1", 1)], 0);
+        let (ctx, mut time) = (egui::Context::default(), 0.0);
+        let id = typing_begun(&ctx, &show, &mut state, &mut time);
+        let preedit =
+            |text: &str| vec![Event::Ime(egui::ImeEvent::Preedit { text: text.to_owned(), active_range_chars: None })];
+        let composing = |state: &HomeState| state.editing.as_ref().and_then(|draft| draft.typing_caret.composing);
+        time += 0.1;
+        frame_events(&ctx, &show, &mut state, preedit("\u{306b}"), time);
+        assert_eq!((typing_words(&state).as_str(), composing(&state)), ("Verse 1\u{306b} line 0", Some((7, 8))));
+        // Another control takes the keyboard for a frame; the box is still the one typed in.
+        ctx.memory_mut(|memory| memory.surrender_focus(crate::type_on_slide::field_id()));
+        time += 0.1;
+        frame_events(&ctx, &show, &mut state, vec![], time);
+        assert!(!ctx.memory(|memory| memory.has_focus(crate::type_on_slide::field_id())));
+        assert_eq!(state.editing.as_ref().and_then(|draft| draft.typing), Some(id), "still typing in the box");
+        assert_eq!(composing(&state), None, "nothing is being composed any more");
+        // The box takes the keyboard back, and the input method composes again.
+        if let Some(draft) = state.editing.as_mut() {
+            draft.typing_refocus = true;
+        }
+        time += 0.1;
+        frame_events(&ctx, &show, &mut state, preedit("\u{307b}"), time);
+        assert!(ctx.memory(|memory| memory.has_focus(crate::type_on_slide::field_id())));
+        assert_eq!(typing_words(&state), "Verse 1\u{306b}\u{307b} line 0");
+        time += 0.1;
+        frame_events(&ctx, &show, &mut state, vec![Event::Ime(egui::ImeEvent::Commit("\u{65e5}".to_owned()))], time);
+        assert_eq!(typing_words(&state), "Verse 1\u{306b}\u{65e5} line 0");
+    }
+
+    #[test]
     fn the_caret_and_the_selection_are_drawn_over_the_words_where_the_renderer_put_them() {
         fn walk(shape: &egui::Shape, lines: &mut Vec<[egui::Pos2; 2]>, picked: &mut Vec<Rect>) {
             match shape {
