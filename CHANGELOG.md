@@ -22,7 +22,7 @@ Stage screens that show the words you choose, screens that keep going, and more.
 
 ## 0.9.0-dev.32 — 30 November 2026 (development build)
 
-Clearer words in the other languages, each screen showing only the boxes its theme has, NDI and DeckLink that keep going, Edit Words that keeps what you typed, messages and announcements by the transition set, VoxLive's captions as the operator expects them, and Bible references in Spanish.
+Each screen shows only its theme's boxes, and the translations read better.
 
 ### New
 
@@ -53,7 +53,7 @@ Clearer words in the other languages, each screen showing only the boxes its the
 
 ## 0.9.0-dev.31 — 29 November 2026 (development build)
 
-Pictures and videos in rows, Report a Problem or Ask for Something, songs and media that stay listed when their files can't be read or reached, search and A–Z that follow your alphabet, pairing a program with a code, the Animation tab in two rows, and fixes to the first-start setup.
+Pictures and videos in rows, and a way to report a problem from the app.
 
 ### New
 
