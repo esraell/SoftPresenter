@@ -9754,8 +9754,36 @@ impl App {
         // set ("Verse 1", «Куплет 1»).
         let mut parsed = sp_model::import_song_text(&title, &asked.words);
         parsed.name_chorus_after(&home::chorus_after_name());
-        let copyright = parsed.copyright.clone();
-        let (groups, arrangements, arrangement) = if parsed.slide_count() > 0 {
+        let mut copyright = parsed.copyright.clone();
+        let theme = asked.theme.and_then(|at| self.themes.get(at));
+        let (groups, arrangements, arrangement) = if asked.start == home::NewStart::Blank {
+            // Blank slides: one empty slide drawn with the template chosen (the first the theme
+            // offers, Blank, with none chosen), in a group with no name, as slides made from a
+            // file are. A template with boxes gets an empty box for words; Blank gets nothing.
+            let theme = theme.unwrap_or(&self.theme);
+            let template = asked
+                .template
+                .and_then(|id| theme.slide_templates().find(|template| template.id == id))
+                .or_else(|| theme.slide_templates().next());
+            let boxed = template.is_some_and(|template| !template.free_form && !template.boxes.is_empty());
+            let objects = if boxed { vec![sp_model::Object::text(sp_model::Role::primary(), "")] } else { Vec::new() };
+            let slide = Slide { template: template.map(|template| template.id), ..Slide::new(objects) };
+            let group = sp_model::Group {
+                id: Uuid::new_v4(),
+                name: String::new(),
+                color: sp_model::group_color(""),
+                slides: vec![slide],
+            };
+            copyright = sp_model::Copyright::default();
+            (vec![group], Vec::new(), None)
+        } else if parsed.slide_count() > 0 {
+            // A song's details typed in the window, where its words didn't give them.
+            if copyright.author.is_empty() {
+                copyright.author = asked.author.trim().to_owned();
+            }
+            if copyright.ccli_song.is_empty() {
+                copyright.ccli_song = asked.ccli.trim().to_owned();
+            }
             (parsed.groups, parsed.arrangements, parsed.arrangement)
         } else {
             let first = home::first_group_name();
@@ -9767,7 +9795,7 @@ impl App {
             };
             (vec![empty], Vec::new(), None)
         };
-        let theme = asked.theme.and_then(|at| self.themes.get(at)).map(|theme| theme.id);
+        let theme = theme.map(|theme| theme.id);
         let song = sp_model::Presentation {
             id,
             title: title.clone(),
@@ -13223,9 +13251,30 @@ impl App {
             {
                 commands.push(Command::GoTo(at));
             }
-            // Testing aid: as if Command-N had been pressed.
+            // Testing aid: as if Command-N had been pressed; SOFTPRESENTER_NEW_SONG=blank or
+            // =files with that start chosen in the window, =song with a song's words typed in it.
             if running.frames == GO_LIVE_AT + 2 && std::env::var_os("SOFTPRESENTER_NEW_SONG").is_some() {
                 running.home_state.new_song = true;
+            }
+            if running.frames == GO_LIVE_AT + 4
+                && let Ok(start) = std::env::var("SOFTPRESENTER_NEW_SONG")
+                && let Some(sheet) = running.home_state.new_song_sheet.as_mut()
+            {
+                sheet.start = home::NewStart::named(&start);
+                if start == "song" {
+                    sheet.words = "[Verse 1]\nMorning comes over the hills\nand the valley wakes\n\n[Chorus]\nSing, all the earth".to_owned();
+                }
+            }
+            // Testing aid: SOFTPRESENTER_CAPTURE_KIND=songs (or other) lists only that kind of
+            // the library's presentations, as the left column's Show switch does.
+            if running.frames == GO_LIVE_AT + 4
+                && let Ok(kind) = std::env::var("SOFTPRESENTER_CAPTURE_KIND")
+            {
+                running.home_state.list_kind = match kind.as_str() {
+                    "songs" => kept::ListKind::Songs,
+                    "other" => kept::ListKind::Other,
+                    _ => kept::ListKind::All,
+                };
             }
             // Testing aid: show the slides in another view.
             if running.frames == GO_LIVE_AT + 2 {

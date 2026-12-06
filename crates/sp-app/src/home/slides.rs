@@ -3212,8 +3212,8 @@ fn nothing_open(ui: &mut egui::Ui, show: &Show, state: &mut HomeState) {
                     state.rename_started = true;
                 }
             } else if ui
-                .button(t("left.new_song", "New song"))
-                .hint(crate::keys::hint(t("left.new_song", "New song"), "N", false))
+                .button(t("left.new_presentation", "New presentation"))
+                .hint(crate::keys::hint(t("left.new_presentation", "New presentation"), "N", false))
                 .clicked()
             {
                 state.new_song = true;

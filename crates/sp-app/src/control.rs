@@ -3713,6 +3713,7 @@ impl crate::App {
                     // Into the library only: the window's New Song sheet alone puts it in the
                     // playlist listed too.
                     playlist: None,
+                    ..crate::home::NewSong::default()
                 };
                 self.with_state(|state| state.new_song_request = Some(request));
                 let same =

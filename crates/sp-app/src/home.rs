@@ -22,9 +22,11 @@ use crate::icons::{self, Icon};
 use crate::quick_help::Hint;
 
 mod import_sheet;
+mod new_sheet;
 pub(crate) mod settings;
 mod slides;
 pub use import_sheet::{AskImport, ImportAnswer, SlidesChoice};
+pub use new_sheet::NewStart;
 pub use settings::{Pane, settings_ui};
 pub use slides::{arrangement_name, chorus_after_name};
 use slides::{found_grid, slide_area, slide_grid};
@@ -679,6 +681,9 @@ pub struct HomeState {
     pub chooser_open: bool,
     /// The order a library's songs are listed in.
     pub song_order: crate::kept::SongOrder,
+    /// Which of a library's presentations are listed: all, the songs, or the others. Chosen
+    /// in the left column's foot, and for this run only.
+    pub list_kind: crate::kept::ListKind,
     /// The item of the playlist in front that was on screen when the left column last looked:
     /// its row is brought into view once, when that changes.
     pub live_row_seen: Option<usize>,
@@ -2351,6 +2356,7 @@ impl Default for HomeState {
             playlist_open: false,
             chooser_open: false,
             song_order: crate::kept::SongOrder::Listed,
+            list_kind: crate::kept::ListKind::All,
             live_row_seen: None,
             live_item: None,
             next_line: None,
@@ -3460,14 +3466,14 @@ fn home_view(
     // New Song, from anywhere, opens the sheet that asks for the song's title, theme and words.
     if std::mem::take(&mut state.new_song) {
         let taken = |name: &str| show.presentations().iter().any(|song| song.title == name);
-        let base = t("dialogs.new_song.name", "New Song");
+        let base = t("dialogs.new.untitled", "New Presentation");
         let title = std::iter::once(base.to_owned())
             .chain((2..).map(|n| format!("{base} {n}")))
             .find(|name| !taken(name))
             .unwrap_or_default();
         state.new_song_sheet = Some(NewSong { title, focus: true, ..NewSong::default() });
     }
-    new_song_sheet(ui, state);
+    new_sheet::new_sheet(ui, state);
     // The Free Songbooks window, from the import menu (its downloads go on when it is closed).
     if state.free_songbooks.open {
         crate::free_songbooks::window(ui.ctx(), &mut state.free_songbooks);
@@ -6158,6 +6164,14 @@ pub struct NewSong {
     pub title: String,
     pub theme: Option<usize>,
     pub words: String,
+    /// How it starts: from the words, as blank slides, or from files.
+    pub start: NewStart,
+    /// Blank slides: the template of the theme the first slide is drawn with, by its id
+    /// (`None` for the first the theme offers, Blank).
+    pub template: Option<sp_model::Uuid>,
+    /// A song's details, asked for once there are words: who wrote it, and its CCLI number.
+    pub author: String,
+    pub ccli: String,
     /// True until the title field has been given the keyboard.
     pub focus: bool,
     /// The playlist it goes into too: the one the left column listed when Create was pressed,
@@ -8326,113 +8340,6 @@ fn missing_font_notice(ui: &mut egui::Ui, missing: &[String]) {
 
 /// Asks before a theme is deleted, since it cannot be brought back.
 /// Asks before taking a song out of the library.
-/// The New Song sheet: the song's title, its theme, and its words to paste in (the song text
-/// format: [Verse 1] and so on, a blank line between slides). Create makes it; Escape or Cancel
-/// closes the sheet.
-fn new_song_sheet(ui: &mut egui::Ui, state: &mut HomeState) {
-    let theme_names = state.themes_shown();
-    let Some(sheet) = state.new_song_sheet.as_mut() else { return };
-    let mut decided = None;
-    egui::Window::new("New Song")
-        .title_bar(false)
-        .collapsible(false)
-        .resizable(false)
-        .fade_in(false)
-        .anchor(Align2::CENTER_CENTER, [0.0, -30.0])
-        .show(ui.ctx(), |ui| {
-            ui.set_width(460.0);
-            ui.add_space(4.0);
-            ui.label(egui::RichText::new(t("dialogs.new_song", "New Song")).font(crate::studio::semibold(16.0)));
-            ui.add_space(8.0);
-            egui::Grid::new("new song").num_columns(2).spacing([12.0, 10.0]).show(ui, |ui| {
-                ui.label(egui::RichText::new(t("dialogs.new_song.title", "Title")).color(DIM));
-                let title = ui
-                    .add(egui::TextEdit::singleline(&mut sheet.title).desired_width(340.0))
-                    .hint(t("quickhelp.new_song.title", "The new song\u{2019}s title."));
-                if std::mem::take(&mut sheet.focus) {
-                    title.request_focus();
-                }
-                if title.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter)) {
-                    decided = Some(true);
-                }
-                ui.end_row();
-                ui.label(egui::RichText::new(t("dialogs.new_song.theme", "Theme")).color(DIM));
-                let main_theme = t("dialogs.new_song.main_theme", "Main Theme");
-                let shown = sheet.theme.and_then(|at| theme_names.get(at)).map_or(main_theme, String::as_str);
-                egui::ComboBox::from_id_salt("new song theme").selected_text(shown).width(340.0).show_ui(ui, |ui| {
-                    if ui.add(egui::Button::selectable(sheet.theme.is_none(), main_theme)).clicked() {
-                        sheet.theme = None;
-                    }
-                    for (at, name) in theme_names.iter().enumerate() {
-                        if ui.add(egui::Button::selectable(sheet.theme == Some(at), name.as_str())).clicked() {
-                            sheet.theme = Some(at);
-                        }
-                    }
-                })
-                .response
-                .hint(t("quickhelp.new_song.theme", "The theme the new song is drawn with."));
-                ui.end_row();
-            });
-            ui.add_space(8.0);
-            ui.label(egui::RichText::new(t("dialogs.new_song.words", "Words (optional)")).color(DIM));
-            egui::ScrollArea::vertical().max_height(220.0).show(ui, |ui| {
-                ui.add(
-                    egui::TextEdit::multiline(&mut sheet.words)
-                        .desired_rows(8)
-                        .desired_width(f32::INFINITY)
-                        .hint_text(t(
-                            "dialogs.new_song.words.example",
-                            "[Verse 1]\nThe first slide's lines\n\nThe next slide\n\n[Chorus]\n…",
-                        )),
-                )
-                .hint(t("quickhelp.new_song.words", "The song\u{2019}s words, if you have them: a blank line starts a new slide."));
-            });
-            ui.label(
-                egui::RichText::new(t(
-                    "dialogs.new_song.syntax",
-                    "A line in square brackets starts a group; a blank line starts a new slide; -- before a line starts its translation.",
-                ))
-                    .size(11.0)
-                    .color(DIM),
-            );
-            ui.add_space(10.0);
-            ui.horizontal(|ui| {
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    let size = vec2(96.0, 30.0);
-                    let ready = !sheet.title.trim().is_empty();
-                    let emphasis = if ready { crate::studio::Emphasis::Plain } else { crate::studio::Emphasis::Idle };
-                    let create = t("dialogs.new_song.create", "Create");
-                    if crate::studio::block_button(ui, size, create, "", emphasis).clicked() {
-                        decided = Some(true);
-                    }
-                    let cancel = t("dialogs.new_song.cancel", "Cancel");
-                    if crate::studio::block_button(ui, size, cancel, "", crate::studio::Emphasis::Plain).clicked() {
-                        decided = Some(false);
-                    }
-                });
-            });
-            if ui.input(|input| input.key_pressed(egui::Key::Escape)) {
-                decided = Some(false);
-            }
-        });
-    match decided {
-        Some(true) if !sheet.title.trim().is_empty() => {
-            let mut made = state.new_song_sheet.take().unwrap_or_default();
-            made.title = made.title.trim().to_owned();
-            // Made with a playlist listed, it goes into it too, right after its open item (or
-            // at its end, with none open), as a file dropped below that item's row does.
-            made.playlist = state.playlist_open.then(|| {
-                let services = &state.services;
-                let (index, name) = (services.front_at(), services.front().name.clone());
-                crate::PlaylistSpot { index, name, after: services.chosen, drop: None }
-            });
-            state.new_song_request = Some(made);
-        }
-        Some(false) => state.new_song_sheet = None,
-        _ => {}
-    }
-}
-
 impl HomeState {
     /// How a kind of presentation file (`pptx`) came in last time; `None` if it never has.
     pub fn kept_import(&self, kind: &str) -> Option<crate::deck::ImportAs> {

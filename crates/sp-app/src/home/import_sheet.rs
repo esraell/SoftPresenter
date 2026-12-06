@@ -143,8 +143,20 @@ impl AskImport {
 /// One card: a title and one line (or the reason it can't be used), ringed when it is the one
 /// Enter takes, marked "Last time" when it is what was kept. Says whether it was clicked.
 fn card(ui: &mut egui::Ui, at: Pos2, title: &str, line: &str, ringed: bool, last: bool, usable: bool) -> bool {
-    let size = vec2(222.0, 112.0);
-    let rect = Rect::from_min_size(at, size);
+    card_in(ui, Rect::from_min_size(at, vec2(222.0, 112.0)), title, line, ringed, last, usable)
+}
+
+/// A card as [`card`] draws it, in a place and at a size of the caller's (the New window's).
+pub(super) fn card_in(
+    ui: &mut egui::Ui,
+    rect: Rect,
+    title: &str,
+    line: &str,
+    ringed: bool,
+    last: bool,
+    usable: bool,
+) -> bool {
+    let size = rect.size();
     let id = ui.scope_id().with(("import card", title));
     let response = ui.interact(rect, id, if usable { Sense::click() } else { Sense::hover() });
     let fill = if usable && response.hovered() { HOVER } else { CARD };
@@ -176,7 +188,7 @@ fn card(ui: &mut egui::Ui, at: Pos2, title: &str, line: &str, ringed: bool, last
 }
 
 /// The frame every sheet here has.
-fn frame() -> Frame {
+pub(super) fn frame() -> Frame {
     Frame::new().fill(PANEL).stroke(Stroke::new(1.0, LINE)).corner_radius(14.0).inner_margin(egui::Margin {
         left: 18,
         right: 18,
@@ -186,7 +198,7 @@ fn frame() -> Frame {
 }
 
 /// The title row: the title, and a close key on the right. Says whether it was closed.
-fn title_row(ui: &mut egui::Ui, title: &str) -> bool {
+pub(super) fn title_row(ui: &mut egui::Ui, title: &str) -> bool {
     let mut closed = false;
     ui.horizontal(|ui| {
         ui.label(egui::RichText::new(title).font(crate::studio::semibold(15.0)).color(TEXT));
@@ -221,7 +233,7 @@ fn foot_row(ui: &mut egui::Ui, words: &str, key: &str) -> bool {
 }
 
 /// Takes the key if it was pressed this frame, so nothing under the sheet sees it.
-fn take(ui: &egui::Ui, key: egui::Key) -> bool {
+pub(super) fn take(ui: &egui::Ui, key: egui::Key) -> bool {
     ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, key))
 }
 

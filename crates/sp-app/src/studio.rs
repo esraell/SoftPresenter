@@ -3128,7 +3128,7 @@ pub fn library(ui: &mut egui::Ui, show: &Show, state: &mut HomeState, commands: 
         let title = if !state.playlist_open
             && state.library_shown.and_then(|id| state.libraries.iter().find(|library| library.id == id)).is_none()
         {
-            within(ui, "left.all_songs", "All Songs", semibold(19.0), -0.38, clip.width(), false)
+            within(ui, "left.all_presentations", "All Presentations", semibold(19.0), -0.38, clip.width(), false)
         } else {
             source_name(state)
         };
@@ -3193,7 +3193,7 @@ fn source_name(state: &HomeState) -> String {
     match library {
         Some(library) if library.name.trim().is_empty() => t("left.untitled", "Untitled").to_owned(),
         Some(library) => library.name.clone(),
-        None => t("left.all_songs", "All Songs").to_owned(),
+        None => t("left.all_presentations", "All Presentations").to_owned(),
     }
 }
 
@@ -3201,7 +3201,17 @@ fn source_name(state: &HomeState) -> String {
 /// for a playlist Add to playlist; then the filter.
 fn left_foot(ui: &mut egui::Ui, show: &Show, state: &mut HomeState, commands: &mut Vec<Command>) {
     let library = !state.playlist_open;
-    let height = 8.0 + if library { 26.8 + 8.0 } else { 0.0 } + 30.0 + 10.0 + 32.0;
+    // With songs and presentations that aren't songs both listed, one kind can be listed alone;
+    // with only one kind there is nothing to choose, and the row isn't there.
+    let kinds = library && {
+        let list = listed_songs(show, state);
+        list.songs > 0 && list.songs < list.total
+    };
+    if !kinds {
+        state.list_kind = crate::kept::ListKind::All;
+    }
+    let row_high = |there: bool| if there { 26.8 + 8.0 } else { 0.0 };
+    let height = 8.0 + row_high(kinds) + row_high(library) + 30.0 + 10.0 + 32.0;
     let foot = egui::Panel::bottom("left foot")
         .resizable(false)
         .show_separator_line(false)
@@ -3210,6 +3220,28 @@ fn left_foot(ui: &mut egui::Ui, show: &Show, state: &mut HomeState, commands: &m
     foot.show(ui, |ui| {
         let area = ui.max_rect();
         let mut top = area.min.y + 8.0;
+        if kinds {
+            let row = Rect::from_min_size(pos2(area.min.x, top), vec2(area.width(), 26.8));
+            let label =
+                cap(ui, pos2(row.min.x, row.center().y), Align2::LEFT_CENTER, t("left.kind", "Show"), TEXT_DIM);
+            let track = Rect::from_min_max(pos2(label.max.x + 8.0, row.min.y), row.max);
+            let all = crate::kept::ListKind::ALL;
+            let chosen = all.iter().position(|kind| *kind == state.list_kind);
+            let labels =
+                [t("left.kind.all", "All"), t("left.kind.songs", "Songs"), t("left.kind.other", "Other")];
+            let hints = [
+                t("left.kind.all.hint", "Every presentation in the library"),
+                t("left.kind.songs.hint", "Only the songs: the presentations with words to sing"),
+                t(
+                    "left.kind.other.hint",
+                    "Only what isn\u{2019}t a song: pictures, a PDF\u{2019}s pages, a presentation file\u{2019}s slides, blank slides",
+                ),
+            ];
+            if let Some(at) = even_switch(ui, "list kind", track, &labels, &hints, chosen, FontId::proportional(11.0)) {
+                state.list_kind = all[at];
+            }
+            top += 26.8 + 8.0;
+        }
         if library {
             let row = Rect::from_min_size(pos2(area.min.x, top), vec2(area.width(), 26.8));
             let label =
@@ -3249,11 +3281,11 @@ fn left_foot(ui: &mut egui::Ui, show: &Show, state: &mut HomeState, commands: &m
                 ui,
                 add,
                 ui.scope_id().with("new song"),
-                t("left.new_song", "New song"),
+                t("left.new_presentation", "New presentation"),
                 Some(Icon::Plus),
                 false,
             );
-            if button.hint(crate::keys::hint(t("left.new_song", "New song"), "N", false)).clicked() {
+            if button.hint(crate::keys::hint(t("left.new_presentation", "New presentation"), "N", false)).clicked() {
                 state.new_song = true;
             }
         } else {
@@ -3597,7 +3629,7 @@ fn chooser(ui: &mut egui::Ui, show: &Show, state: &mut HomeState) {
                 ui,
                 Icon::Library,
                 LIBRARY_TINT,
-                t("left.all_songs", "All Songs"),
+                t("left.all_presentations", "All Presentations"),
                 songs,
                 &songs_in,
                 on,
@@ -3733,10 +3765,13 @@ fn song_list(show: &Show, state: &HomeState, library: Option<&crate::libraries::
     let mut total = 0;
     let mut shown = Vec::new();
     let filter = crate::home::TitleFilter::new(&state.filter);
+    let mut songs = 0;
     for (index, song) in show.presentations().iter().enumerate() {
         if listed(index) && in_library.as_ref().is_none_or(|places| places.contains_key(&index)) {
             total += 1;
-            if filter.matches(&song.title) {
+            let is_song = crate::kept::is_song(song);
+            songs += usize::from(is_song);
+            if state.list_kind.lists(is_song) && filter.matches(&song.title) {
                 shown.push(index);
             }
         }
@@ -3755,7 +3790,7 @@ fn song_list(show: &Show, state: &HomeState, library: Option<&crate::libraries::
             }
         }
     }
-    crate::kept::SongList { total, shown }
+    crate::kept::SongList { total, shown, songs }
 }
 
 /// What a song's menu asked for that changes a playlist: songs (by their places among the
@@ -3895,15 +3930,20 @@ pub fn listed_songs(show: &Show, state: &mut HomeState) -> std::sync::Arc<crate:
     let songs_of =
         |at: Option<usize>| at.and_then(|at| state.libraries.get(at)).map(|library| library.songs.as_slice());
     let order = state.song_order;
-    let kept = state.lists.song_list.get(|(made_in, made_of, filter, in_order)| {
-        *made_in == epoch && made_of.as_deref() == songs_of(library) && *filter == state.filter && *in_order == order
+    let kind = state.list_kind;
+    let kept = state.lists.song_list.get(|(made_in, made_of, filter, in_order, of_kind)| {
+        *made_in == epoch
+            && made_of.as_deref() == songs_of(library)
+            && *filter == state.filter
+            && *in_order == order
+            && *of_kind == kind
     });
     match kept {
         Some(list) => list,
         None => {
             let made = song_list(show, state, library.and_then(|at| state.libraries.get(at)));
             let made_of = songs_of(library).map(<[String]>::to_vec);
-            state.lists.song_list.keep((epoch, made_of, state.filter.clone(), order), made)
+            state.lists.song_list.keep((epoch, made_of, state.filter.clone(), order, kind), made)
         }
     }
 }
@@ -8639,6 +8679,55 @@ pub mod tests {
         assert_eq!(usual_transition(dissolve), "Usual (Dissolve, 0.4 s)");
         let cut = sp_model::Transition::of(sp_model::TransitionKind::Cut);
         assert_eq!(usual_transition(cut), "Usual (Cut)");
+    }
+
+    #[test]
+    fn a_library_lists_every_presentation_its_songs_or_what_is_not_a_song() {
+        // A song, a song just made (one empty box for words), and slides made from pictures.
+        let pictures = {
+            let mut deck = sp_model::parse_song_text("Welcome slides", "");
+            let picture = sp_model::Object::image("one.png".to_owned(), "one".to_owned(), 16, 9);
+            deck.groups = vec![sp_model::Group {
+                id: sp_model::Uuid::new_v4(),
+                name: String::new(),
+                color: sp_model::group_color(""),
+                slides: vec![sp_model::Slide::new(vec![picture]), sp_model::Slide::new(Vec::new())],
+            }];
+            deck.arrangements.clear();
+            deck
+        };
+        let empty_song = {
+            let mut song = sp_model::parse_song_text("New", "");
+            let words = sp_model::Object::text(sp_model::Role::primary(), "");
+            song.groups = vec![sp_model::Group {
+                id: sp_model::Uuid::new_v4(),
+                name: "Verse 1".to_owned(),
+                color: sp_model::group_color("Verse 1"),
+                slides: vec![sp_model::Slide::new(vec![words])],
+            }];
+            song.arrangements.clear();
+            song
+        };
+        assert!(!crate::kept::is_song(&pictures) && crate::kept::is_song(&empty_song));
+        let hymn = sp_model::parse_song_text("Hymn", "[Verse 1]\nLines\n");
+        let show = Show::new(vec![Arc::new(hymn), Arc::new(pictures.clone()), Arc::new(empty_song)]);
+        let mut state = HomeState::default();
+        let all = song_list(&show, &state, None);
+        assert_eq!((all.total, all.songs, all.shown.as_slice()), (3, 2, [0, 1, 2].as_slice()));
+        state.list_kind = crate::kept::ListKind::Songs;
+        let songs = song_list(&show, &state, None);
+        assert_eq!((songs.total, songs.songs, songs.shown.as_slice()), (3, 2, [0, 2].as_slice()));
+        state.list_kind = crate::kept::ListKind::Other;
+        assert_eq!(song_list(&show, &state, None).shown, [1]);
+        // The filter still applies within the kind.
+        state.filter = "wel".to_owned();
+        assert_eq!(song_list(&show, &state, None).shown, [1]);
+        state.list_kind = crate::kept::ListKind::Songs;
+        assert!(song_list(&show, &state, None).shown.is_empty());
+        // A song's details make a song of slides without a box for words.
+        let mut credited = pictures;
+        credited.copyright.author = "Someone".to_owned();
+        assert!(crate::kept::is_song(&credited));
     }
 
     #[test]
