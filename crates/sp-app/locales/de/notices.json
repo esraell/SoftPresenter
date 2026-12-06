@@ -357,6 +357,7 @@
   "notices.import.empty_slides": "{name} ist leer: Auf seinen Folien ist nichts.",
   "notices.import.only_left_out": "{name} hat nichts zum Übernehmen: Seine Folien zeigen nur eine Live-Kamera, einen Timer oder eine Webseite, und das wird nicht übernommen.",
   "notices.pro.missing": "{title}: nicht auf diesem Computer: {list}.",
+  "notices.pro.not_copied": "{title}: wird von seinem Ort gezeigt, weil es nicht in die Bibliothek kopiert werden konnte (zu groß oder kein Platz auf dem Laufwerk): {list}.",
   "notices.pro.cameras": ["{title}: {n} Folie zeigt eine Live-Kamera, und das wird nicht übernommen.", "{title}: {n} Folien zeigen eine Live-Kamera, und das wird nicht übernommen."],
   "notices.pro.timers": ["{title}: {n} Folie zeigt einen Timer, und das wird nicht übernommen.", "{title}: {n} Folien zeigen einen Timer, und das wird nicht übernommen."],
   "notices.pro.web_pages": ["{title}: {n} Folie zeigt eine Webseite ohne https, und das wird nicht übernommen.", "{title}: {n} Folien zeigen eine Webseite ohne https, und das wird nicht übernommen."],

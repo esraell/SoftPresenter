@@ -435,35 +435,70 @@ pub fn bring(
     failed
 }
 
-/// Puts a picture or video taken out of a bundle in `dir`: the file there with the same contents
-/// if there is one, else under its own name made safe for every system, numbered ("Sky 2.png")
-/// when that is taken. A file already there is never written over. Returns where it is.
+/// Puts a picture or video taken out of a bundle in `dir` (see [`place_file`]), moving it there.
 fn place(staged: &Staged, dir: &Path, brought: &mut pack::Brought) -> Option<PathBuf> {
-    if let Some(same) = pack::same_file_in(dir, &staged.file) {
+    place_file(&staged.file, &staged.name, staged.video, dir, brought, Placing::Move)
+}
+
+/// How a file comes into the library's Media folder.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Placing {
+    /// Moved: a file the app took out of a bundle into a folder of its own.
+    Move,
+    /// Copied: a file of the person's own (one a song document shows), never moved or changed.
+    /// The copy is written under another name and then renamed, so a quit part way never
+    /// leaves a file cut short.
+    Copy,
+}
+
+/// Puts a picture or video in `dir`, named `name` (its name where it came from): the file there
+/// with the same contents if there is one, else under its own name made safe for every system,
+/// numbered ("Sky 2.png") when that is taken. A file already there is never written over.
+/// Returns where it is.
+pub(crate) fn place_file(
+    from: &Path,
+    name: &str,
+    video: bool,
+    dir: &Path,
+    brought: &mut pack::Brought,
+    placing: Placing,
+) -> Option<PathBuf> {
+    if let Some(same) = pack::same_file_in(dir, from) {
         brought.already += 1;
         return Some(dir.join(same));
     }
     std::fs::create_dir_all(dir).ok()?;
-    // The ending is the one checked when it was taken out, not whatever the name says.
-    let ending = staged.file.extension().map_or_else(String::new, |e| e.to_string_lossy().into_owned());
-    let stem = Path::new(&staged.name).file_stem().map_or_else(String::new, |s| s.to_string_lossy().into_owned());
+    // The ending is the file's own (for a bundle's, the one checked when it was taken out), not
+    // whatever the name says.
+    let ending = from.extension().map_or_else(String::new, |e| e.to_string_lossy().to_lowercase());
+    let stem = Path::new(name).file_stem().map_or_else(String::new, |s| s.to_string_lossy().into_owned());
     let stem = pack::safe_file_name(stem.trim_start_matches('.'));
     for n in 1..1000 {
         let name = if n == 1 { format!("{stem}.{ending}") } else { format!("{stem} {n}.{ending}") };
         let to = dir.join(name);
         // The name is taken first (an empty file, made only if there is none), then the file is
-        // moved over it, so that nothing already there is lost.
+        // moved or copied over it, so that nothing already there is lost.
         match std::fs::OpenOptions::new().write(true).create_new(true).open(&to) {
             Ok(_) => {}
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
             Err(_) => return None,
         }
-        let moved = std::fs::rename(&staged.file, &to).or_else(|_| std::fs::copy(&staged.file, &to).map(|_| ()));
-        if moved.is_err() {
+        let placed = match placing {
+            Placing::Move => std::fs::rename(from, &to).or_else(|_| std::fs::copy(from, &to).map(|_| ())),
+            Placing::Copy => {
+                let writing = dir.join(format!(".{}.copying", Uuid::new_v4()));
+                let copied = std::fs::copy(from, &writing).and_then(|_| std::fs::rename(&writing, &to));
+                if copied.is_err() {
+                    let _ = std::fs::remove_file(&writing);
+                }
+                copied
+            }
+        };
+        if placed.is_err() {
             let _ = std::fs::remove_file(&to);
             return None;
         }
-        if staged.video {
+        if video {
             brought.videos += 1;
         } else {
             brought.pictures += 1;

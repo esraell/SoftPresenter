@@ -3137,6 +3137,9 @@ struct App {
     slide_videos: Vec<(String, sp_video::Player)>,
     /// Box videos neither the system nor FFmpeg could play, so they aren't tried again.
     slide_video_refused: std::collections::HashSet<String>,
+    /// The library's copies of the pictures and videos song documents brought in this run, by
+    /// the file each was copied from, so a file many songs show is copied once.
+    document_copies: HashMap<std::path::PathBuf, std::path::PathBuf>,
     /// The pages of web page boxes: those on screen, and those loaded ahead (see `WebBox`).
     web_pages: Vec<WebBox>,
     /// Web page boxes whose page couldn't be opened, not tried again until they change.
@@ -10000,29 +10003,52 @@ impl App {
         }
     }
 
-    /// Brings in what a song document of pictures shows (`shown`, as read with `song`): the
-    /// picture or video behind each slide into the media bin, from where it is (the bin's own
-    /// item when it has the file already; one that isn't on this computer is marked missing
-    /// there, with Locate…), read on the bin's readers; and each picture in a box copied into
-    /// the Images folder, as a picture put on a slide is (a video plays from where it is). What
-    /// isn't on this computer, and what doesn't come across, is said in `done`'s notes and the
-    /// log.
+    /// Brings in what a song document's slides show (`shown`, as read with `song`), each file
+    /// copied into the library's Media folder as a bundle's are (see [`App::library_copy`]): the
+    /// picture or video behind each slide into the media bin (the bin's own item when it has the
+    /// copy already), read on the bin's readers; and each picture or video in a box pointed at
+    /// its copy. A file that isn't on this computer is kept as the document names it, marked
+    /// missing in the bin with Locate…, or shown as missing in its box; one that couldn't be
+    /// copied is shown from where it is. What isn't on this computer, what couldn't be copied
+    /// and what doesn't come across is said in `done`'s notes and the log.
     fn bring_document_media(
         &mut self,
         song: &mut sp_model::Presentation,
         shown: &pro_media::Shown,
         done: &mut Imported,
     ) {
+        let dir = bible_store::data_dir().map(|dir| dir.join("Media"));
+        let mut room =
+            dir.as_deref().and_then(pack::free_space).map_or(u64::MAX, |free| free.saturating_sub(pack::KEEP_FREE));
+        let mut brought = pack::Brought::default();
+        let mut not_copied: Vec<String> = Vec::new();
+        // Where a file the document shows is used from: its copy in the library, else where it is.
+        let mut copy_of = |app: &mut App, found: &pro_media::Found| -> (std::path::PathBuf, bool) {
+            let copy = dir
+                .as_deref()
+                .filter(|_| found.there)
+                .and_then(|dir| app.library_copy(found, dir, &mut room, &mut brought));
+            match copy {
+                Some(copy) => (copy, true),
+                None => {
+                    if found.there && !not_copied.contains(&found.name) {
+                        not_copied.push(found.name.clone());
+                    }
+                    (found.path.clone(), false)
+                }
+            }
+        };
         let mut added = (0, 0);
         for (slide, found) in &shown.behind {
-            let id = match self.show.media().iter().find(|item| item.path == found.path) {
+            let (path, _) = copy_of(self, found);
+            let id = match self.show.media().iter().find(|item| item.path == path) {
                 Some(item) => item.id,
                 None => {
-                    let mut item = MediaItem::new(found.name.clone(), found.path.clone());
+                    let mut item = MediaItem::new(found.name.clone(), path.clone());
                     (item.looping, item.fit) = (found.looping, found.fit);
                     let id = item.id;
-                    self.bin_pictures.read(id, &found.path);
-                    self.bin_pictures.read_length(id, &found.path);
+                    self.bin_pictures.read(id, &path);
+                    self.bin_pictures.read_length(id, &path);
                     self.show.add_media(item);
                     match (found.there, found.video) {
                         (false, _) => {}
@@ -10039,18 +10065,13 @@ impl App {
         if !shown.behind.is_empty() {
             self.save_media_list();
         }
-        // Each picture copied once, however many boxes show it. One too large to be a picture,
-        // or that can't be copied, is shown from where it is.
-        let mut copied: HashMap<std::path::PathBuf, Option<String>> = HashMap::new();
-        for (object, found) in shown.boxes.iter().filter(|(_, found)| found.there && !found.video) {
-            let file = copied
-                .entry(found.path.clone())
-                .or_insert_with(|| {
-                    let small = std::fs::metadata(&found.path).is_ok_and(|meta| meta.len() <= pack::LARGEST_PICTURE);
-                    small.then(|| images::import(&found.path).ok()).flatten().map(|imported| imported.file)
-                })
-                .clone();
-            let Some(file) = file else { continue };
+        for (object, found) in shown.boxes.iter().filter(|(_, found)| found.there) {
+            let (path, copied) = copy_of(self, found);
+            let file = match path.file_name().filter(|_| copied) {
+                // In the library's Media folder: named from it, as a song pack's are.
+                Some(name) => format!("{}{}", pack::MEDIA_PREFIX, name.to_string_lossy()),
+                None => path.to_string_lossy().into_owned(),
+            };
             let found_box = song
                 .groups
                 .iter_mut()
@@ -10064,6 +10085,17 @@ impl App {
             }
         }
         let title = song.title.clone();
+        if !not_copied.is_empty() {
+            applog::event(
+                "songs",
+                &format!("{title}: {} pictures or videos not copied into the library", not_copied.len()),
+            );
+            done.notes.push(crate::i18n::tf(
+                "notices.pro.not_copied",
+                "{title}: shown from where it is, as it couldn't be copied into the library (too large, or not enough room on the disk): {list}.",
+                &[("title", &title), ("list", &not_copied.join(", "))],
+            ));
+        }
         let missing = shown.missing();
         if !missing.is_empty() {
             applog::event("songs", &format!("{title}: {} pictures or videos not on this computer", missing.len()));
@@ -10112,6 +10144,37 @@ impl App {
         }
         done.pictures += added.0;
         done.videos += added.1;
+    }
+
+    /// The library's own copy of a picture or video a song document shows, in its Media folder
+    /// (`dir`): copied there as a bundle's files are put there (`bundle::place_file`), never
+    /// moved or changed, within the sizes a bundle's pictures and videos may have and the room
+    /// left on the disk (`room`, less what is copied); or the file there already with the same
+    /// contents, or the copy made of it earlier in this run. `None` when it can't be.
+    fn library_copy(
+        &mut self,
+        found: &pro_media::Found,
+        dir: &std::path::Path,
+        room: &mut u64,
+        brought: &mut pack::Brought,
+    ) -> Option<std::path::PathBuf> {
+        let size = std::fs::metadata(&found.path).ok().filter(|meta| meta.is_file())?.len();
+        let made =
+            self.document_copies.get(&found.path).filter(|copy| std::fs::metadata(copy).is_ok_and(|m| m.len() == size));
+        if let Some(copy) = made {
+            return Some(copy.clone());
+        }
+        let most = if found.video { bundle::Limits::NORMAL.video } else { bundle::Limits::NORMAL.picture };
+        if size > most || size > *room {
+            return None;
+        }
+        let before = (brought.pictures, brought.videos);
+        let copy = bundle::place_file(&found.path, &found.name, found.video, dir, brought, bundle::Placing::Copy)?;
+        if (brought.pictures, brought.videos) != before {
+            *room = room.saturating_sub(size);
+        }
+        self.document_copies.insert(found.path.clone(), copy.clone());
+        Some(copy)
     }
 
     /// Adds the songs an import brought in (or found here already) to the playlist `to` names,
@@ -16243,6 +16306,7 @@ fn main() -> ExitCode {
         video_wait: None,
         slide_videos: Vec::new(),
         slide_video_refused: std::collections::HashSet::new(),
+        document_copies: HashMap::new(),
         web_pages: Vec::new(),
         web_refused: Vec::new(),
         web_traced: None,

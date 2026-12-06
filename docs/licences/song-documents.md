@@ -17,10 +17,10 @@ this repository: the reader is SoftPresenter's own code and reads only the few f
 needs.
 
 The reader also reads which picture or video each slide shows and where its file is (the media
-action, its media element, what that element says it is, and its address), and, for a document
-with no words, the boxes on its slides filled with a picture, a video or a web page, with their
-places and the slide's size, and which boxes show a live camera or a timer (to say they don't
-come across), from the same definitions. That a document lists a slide's boxes front first, and
+action, its media element, what that element says it is, and its address), and the boxes on its
+slides filled with a picture, a video or a web page, with their places and the slide's size, and
+which boxes show a live camera or a timer (to say they don't come across), from the same
+definitions. That a document lists a slide's boxes front first, and
 that some documents mark a picture or video on its media element rather than on the action, was
 seen on 2026-12-06, at the owner's request, in documents a church made (a countdown's timer, and
 a small picture, listed before the picture filling the slide behind them); nothing from those
@@ -62,8 +62,8 @@ owner agreed this one exception on 2026-11-19, for reading a church's own songs 
 the definitions above. It does not extend to writing the format, to other files of that
 program, or to any other product. Reading the bundles songs are exported in (the same song
 documents in a zip file, with their pictures and videos) was asked for by the owner on
-2026-11-21, and bringing in a church's documents with no words (slides of pictures, videos and
-web pages, as the program shows them) in December 2026.
+2026-11-21, and bringing in the pictures, videos and web pages a church's documents show, as the
+program shows them (documents with no words among them), in December 2026.
 
 ## SoftProjector song databases and songbooks
 

@@ -1034,13 +1034,15 @@ fn a_media_file_not_there_at_the_start_stays_in_the_bin_and_comes_back() {
 }
 
 /// A song document of pictures (made up for the test) comes in as a presentation of its slides:
-/// the picture behind its first slide goes into the media bin from where it is, and shows when
-/// the slide goes on screen; the one behind the second isn't on this computer, so it is named and
-/// kept in the bin, marked missing; the picture in a box is copied into the library's Images
-/// folder; and an empty document is said to be empty.
+/// the picture behind its first slide is copied into the library's Media folder and the media bin,
+/// and shows when the slide goes on screen; the one behind the second isn't on this computer, so
+/// it is named and kept in the bin, marked missing; the picture in a box is copied too; the files
+/// copied are left as they were. A song with words over a picture comes with its words and its
+/// pictures, the same files copied once. An empty document is said to be empty.
 #[test]
 fn a_song_document_of_pictures_comes_in_as_slides_with_its_pictures() {
     use sp_model::pro_example::{PICTURE, field, filled_element, item, presentation_of, slide_of, typed_media_action};
+    let words = |text: &str| field(1, &[field(2, b"Box"), field(13, &field(5, text.as_bytes()))].concat());
     let name = "a_song_document_of_pictures_comes_in_as_slides_with_its_pictures";
     let Some(run) = Run::new(name) else { return };
     write_png(&run.file("Sky.png"), [30, 90, 200]);
@@ -1058,6 +1060,16 @@ fn a_song_document_of_pictures_comes_in_as_slides_with_its_pictures() {
     std::fs::write(&file, document).expect("the document");
     let empty = run.file("Spare.pro");
     std::fs::write(&empty, field(3, b"A name and nothing else")).expect("the empty document");
+    // Words over the sky filling the slide, the badge in front of it.
+    let whole = filled_element(&item("Sky.png", PICTURE, &[]), None);
+    let badge = filled_element(&item("Badge.png", PICTURE, &[]), Some([1400.0, 60.0, 400.0, 300.0]));
+    let song = presentation_of(
+        "Inside name",
+        &[("a", slide_of("a", &[words(r"{\rtf1 Light upon the water}"), badge, whole], size, &[]))],
+    );
+    let song_file = run.file("Harbour Song.pro");
+    std::fs::write(&song_file, song).expect("the song document");
+    let originals = (std::fs::read(run.file("Sky.png")).unwrap(), std::fs::read(run.file("Badge.png")).unwrap());
     let copy = run.start(&[]);
 
     let imported = copy.ok(&["song", "import", &file.to_string_lossy()]);
@@ -1067,9 +1079,14 @@ fn a_song_document_of_pictures_comes_in_as_slides_with_its_pictures() {
     assert_eq!(imported.data["pictures"], 1, "the one there, brought into the bin: {}", imported.data);
     let bin = copy.ok(&["media"]);
     assert!(bin.text.contains("Sky.png") && bin.text.contains("Gone.png"), "both in the bin: {}", bin.text);
-    let images: Vec<_> =
-        std::fs::read_dir(run.data.join("Images")).map(|read| read.flatten().collect()).unwrap_or_default();
-    assert_eq!(images.len(), 1, "the badge, copied into the library{}", run.context());
+    let copied = || -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(run.data.join("Media"))
+            .map(|read| read.flatten().map(|entry| entry.file_name().to_string_lossy().into_owned()).collect())
+            .unwrap_or_default();
+        names.sort();
+        names
+    };
+    assert_eq!(copied(), ["Badge.png", "Sky.png"], "copied into the library{}", run.context());
     // The first slide on screen: the sky behind it.
     copy.ok(&["go", "Harvest Day", "1"]);
     copy.wait_for("the picture behind the slide", Duration::from_secs(10), |status| status["media"] == "Sky.png");
@@ -1082,6 +1099,15 @@ fn a_song_document_of_pictures_comes_in_as_slides_with_its_pictures() {
     }
     copy.refused(&["media", "show", "Gone.png"], "isn't on this computer");
     copy.refused(&["song", "import", &empty.to_string_lossy()], "Spare.pro is empty: it has no slides.");
+    // A song with words: its words as ever, and its pictures, the files the library has already.
+    let imported = copy.ok(&["song", "import", &song_file.to_string_lossy()]);
+    assert!(imported.text.contains("Harbour Song"), "{}", imported.text);
+    let slides = copy.ok(&["slides", "Harbour Song"]).data;
+    assert_eq!(slides[0]["words"], "Light upon the water", "{slides}");
+    assert_eq!(copied(), ["Badge.png", "Sky.png"], "each file copied once{}", run.context());
+    // The files of the person's own are as they were, where they were.
+    let now = (std::fs::read(run.file("Sky.png")).unwrap(), std::fs::read(run.file("Badge.png")).unwrap());
+    assert!(now == originals, "the originals are left as they were{}", run.context());
     copy.quit().assert_clean(&run);
 }
 

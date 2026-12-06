@@ -357,6 +357,7 @@
   "notices.import.empty_slides": "{name} está vacío: sus diapositivas no tienen nada.",
   "notices.import.only_left_out": "{name} no tiene nada que importar: sus diapositivas muestran solo una cámara en directo, un temporizador o una página web, y eso no se importa.",
   "notices.pro.missing": "{title}: no está en este ordenador: {list}.",
+  "notices.pro.not_copied": "{title}: se muestra desde donde está, porque no se pudo copiar a la biblioteca (demasiado grande, o sin espacio en el disco): {list}.",
   "notices.pro.cameras": ["{title}: {n} diapositiva muestra una cámara en directo, y eso no se importa.", "{title}: {n} diapositivas muestran una cámara en directo, y eso no se importa."],
   "notices.pro.timers": ["{title}: {n} diapositiva muestra un temporizador, y eso no se importa.", "{title}: {n} diapositivas muestran un temporizador, y eso no se importa."],
   "notices.pro.web_pages": ["{title}: {n} diapositiva muestra una página web que no es https, y eso no se importa.", "{title}: {n} diapositivas muestran una página web que no es https, y eso no se importa."],

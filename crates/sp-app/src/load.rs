@@ -524,15 +524,15 @@ pub fn filter_name(kind: &str, endings: &[&str]) -> String {
 
 /// Reads a song from a file to import: text in any common encoding, a lyric file, ChordPro,
 /// rich text, a song document or bundle saved by ProPresenter 7 (a bundle's words only: the
-/// import brings its pictures and videos, see `bundle.rs`; a song document of pictures with
-/// what it shows besides its boxes left out: see [`import_document`]), or (on macOS) a Word or
+/// import brings its pictures and videos, see `bundle.rs`; a song document with its boxes but
+/// not what its slides show behind them: see [`import_document`]), or (on macOS) a Word or
 /// OpenDocument file. The error is a plain sentence for the operator.
 pub fn import_file(path: &Path) -> Result<Presentation, String> {
     import_document(path).map(|read| read.song).map_err(|refused| refused.said)
 }
 
-/// A file read for an import: its song, and, for a song document of pictures, what its slides
-/// show that comes in with the song (see `pro_media.rs`).
+/// A file read for an import: its song, and, for a song document, what its slides show that
+/// comes in with the song (see `pro_media.rs`).
 #[derive(Debug)]
 pub struct ImportedFile {
     pub song: Presentation,
@@ -553,10 +553,10 @@ impl From<String> for NotImported {
     }
 }
 
-/// Reads a file to import as [`import_file`] does; a song document with no words comes in as a
-/// presentation of the pictures, videos and web pages its slides show, as the program that made
-/// it shows them, with each file looked for on this computer (`pro_media.rs`). A document that
-/// is empty says so.
+/// Reads a file to import as [`import_file`] does; a song document comes with the pictures,
+/// videos and web pages its slides show, as the program that made it shows them, each file
+/// looked for on this computer (`pro_media.rs`), and one with no words is a presentation of
+/// those. A document that is empty says so.
 pub fn import_document(path: &Path) -> Result<ImportedFile, NotImported> {
     if has_extension(path, PRO_ENDING) && !crate::bundle::is_bundle(path) && !is_songbook(path) {
         return import_pro(path);
@@ -564,8 +564,8 @@ pub fn import_document(path: &Path) -> Result<ImportedFile, NotImported> {
     import_other(path).map(|song| ImportedFile { song, shown: None }).map_err(NotImported::from)
 }
 
-/// A song document (`.pro`): its song with its words, or, with none, the presentation of what
-/// its slides show.
+/// A song document (`.pro`): its song, its words as ever, with the pictures, videos and web
+/// pages its slides show (a document with no words is a presentation of those).
 fn import_pro(path: &Path) -> Result<ImportedFile, NotImported> {
     let name = path
         .file_name()
@@ -594,16 +594,10 @@ fn import_pro(path: &Path) -> Result<ImportedFile, NotImported> {
         )),
         other => unreadable(&reason_words(&other)).into(),
     })?;
-    let has_words = document
-        .song
-        .slides()
-        .any(|(_, slide)| slide.objects.iter().any(|object| object.as_text().is_some_and(|t| !t.trim().is_empty())));
-    if has_words {
-        // A song comes with its words, as ever.
-        return Ok(ImportedFile { song: document.song, shown: None });
-    }
+    // Its words as ever, with what its slides show besides.
     let (song, shown) = crate::pro_media::presentation(document, path);
-    Ok(ImportedFile { song, shown: Some(shown) })
+    let anything = !shown.behind.is_empty() || !shown.boxes.is_empty() || !shown.left_out.is_empty();
+    Ok(ImportedFile { song, shown: anything.then_some(shown) })
 }
 
 /// Any other file to import (see [`import_file`]).
@@ -1013,9 +1007,46 @@ mod tests {
         assert_eq!(shown.boxes.len(), 2);
         assert!(shown.boxes.iter().all(|(_, found)| found.there && found.path.ends_with("Hills 1.png")));
         assert_eq!(import_file(&talk).unwrap().slide_count(), 2, "read alone, the same presentation");
-        // A song with words comes as ever: its words alone.
+        // A song with words and nothing else comes as ever.
         let song = dir.write("Lantern Song.pro", &sp_model::pro_example::document());
         assert!(import_document(&song).unwrap().shown.is_none());
+        // Words over a picture filling the slide, a smaller picture in front of it, and a video
+        // behind the next slide: the words as ever, the pictures under them, from the back.
+        dir.write("Sea.png", b"made up");
+        dir.write("Gull.png", b"made up");
+        dir.write("Tide.mp4", b"made up");
+        let words = field(1, &[field(2, b"Box"), field(13, &field(5, br"{\rtf1 Light upon the water}"))].concat());
+        let whole = filled_element(&item("Sea.png", PICTURE, &[]), Some([0.0, 0.0, 1920.0, 1080.0]));
+        let small = filled_element(&item("Gull.png", PICTURE, &[]), Some([1500.0, 60.0, 360.0, 240.0]));
+        let behind = typed_media_action(&item("Tide.mp4", VIDEO, &video_playing(true)));
+        let second = field(1, &[field(2, b"Box"), field(13, &field(5, br"{\rtf1 And the tide comes in}"))].concat());
+        let harbour = presentation_of(
+            "Harbour Song",
+            &[
+                ("a", slide_of("a", &[words, small, whole], [1920.0, 1080.0], &[])),
+                ("b", slide_of("b", &[second], [1920.0, 1080.0], &[behind])),
+            ],
+        );
+        let read = import_document(&dir.write("Harbour Song.pro", &harbour)).unwrap();
+        let slides: Vec<&sp_model::Slide> = read.song.slides().map(|(_, slide)| slide).collect();
+        assert_eq!(slides[0].text_for(&Role::primary()), Some("Light upon the water"));
+        assert_eq!(slides[1].text_for(&Role::primary()), Some("And the tide comes in"));
+        let kinds: Vec<String> = slides[0]
+            .objects
+            .iter()
+            .map(|object| match &object.kind {
+                sp_model::ObjectKind::Image { file_name, .. } => file_name.clone().unwrap_or_default(),
+                _ => object.as_text().unwrap_or_default().to_owned(),
+            })
+            .collect();
+        assert_eq!(kinds, ["Sea.png", "Gull.png", "Light upon the water"], "the pictures under the words");
+        assert_eq!(slides[0].objects[1].frame, Some(sp_model::SlideRect { x: 1500.0, y: 60.0, w: 360.0, h: 240.0 }));
+        let shown = read.shown.expect("what it shows comes with it");
+        assert_eq!(shown.boxes.len(), 2);
+        assert_eq!(shown.behind.len(), 1);
+        assert_eq!(shown.behind[0].0, slides[1].id);
+        assert!(shown.behind[0].1.there && shown.behind[0].1.video && shown.behind[0].1.looping);
+        assert_eq!(import_file(&dir.0.join("Harbour Song.pro")).unwrap().title, "Harbour Song");
         // Empty ones say so, and are counted as empty.
         let said = |name: &str, bytes: &[u8]| {
             let refused = with_language(Language::English, || import_document(&dir.write(name, bytes)).unwrap_err());

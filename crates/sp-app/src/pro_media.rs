@@ -1,18 +1,20 @@
-//! A song document (`.pro`) with no words, brought in as the program that made it shows it: a
-//! presentation of its slides, each with the picture or video behind it and its boxes of
-//! pictures, videos and web pages at their places (read by `sp_model::read_pro_document`).
+//! A song document (`.pro`) brought in as the program that made it shows it: its slides, each
+//! with its words as ever, the picture or video behind it, and its boxes of pictures, videos and
+//! web pages at their places, under the words (read by `sp_model::read_pro_document`). One with
+//! no words is a presentation of its pictures.
 //!
 //! Each picture or video is looked for on this computer where the document says it is: at its
 //! address; under the known folder its path is from (the program's own folder is the one its
 //! libraries are in, so it is looked for in the folders above the document's); and beside the
 //! document. Here a file is only looked at, never opened.
 //!
-//! What a slide shows behind it becomes a media bin item when the song comes in
-//! (`App::bring_document_media`), its file where it is, as adding a file to the bin keeps it; one
-//! that isn't on this computer is marked missing there, with Locate…. A picture in a box is
-//! copied into the Images folder then, as a picture put on a slide is; a video in a box plays
-//! from where it is; a box whose file isn't here shows the missing picture's cross. A web page
-//! comes in at its place, at an address SoftPresenter opens.
+//! When the song comes in (`App::bring_document_media`), each file is copied into the library's
+//! Media folder as a bundle's are, so the library stands on its own; the file itself is never
+//! moved or changed. What a slide shows behind it becomes a media bin item; a box shows its
+//! copy. One that isn't on this computer is kept as the document names it: marked missing in
+//! the bin, with Locate…, or shown as the missing picture's cross in its box. One too large to
+//! copy, or with no room for it, is shown from where it is. A web page comes in at its place, at
+//! an address SoftPresenter opens.
 //!
 //! The document comes from another computer and is not trusted. A path it gives is only looked
 //! at, and only when it names a picture or video by its ending: never one that climbs out of its
