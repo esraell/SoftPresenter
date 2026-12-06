@@ -67,13 +67,38 @@ pub fn whole_slide(mut picture: sp_model::Object) -> sp_model::Slide {
     sp_model::Slide::new(vec![picture])
 }
 
-/// A slide added from the media bin. Fill its box even when the media has another aspect ratio.
+/// A slide of a picture added from the media bin. Fill its box even when the picture has
+/// another aspect ratio.
 pub fn media_slide(imported: Imported) -> sp_model::Slide {
     let mut picture = imported.object();
     if let sp_model::ObjectKind::Image { fit, .. } = &mut picture.kind {
         *fit = sp_model::ImageFit::Fill;
     }
     whole_slide(picture)
+}
+
+/// The slides media dragged from the bin into a song make, in the order given, and a sentence
+/// for each item that couldn't make one: it is left out, and the others go in. A picture is
+/// kept in the library (by `import`) and fills a slide of its own; a video is linked to its bin
+/// item ([`crate::home::linked_media_slide`]), so it plays as the item is set to there, looping
+/// or not and fitted as it is, and nothing of it is read now.
+pub fn dropped_media_slides<'a>(
+    items: impl IntoIterator<Item = &'a sp_model::MediaItem>,
+    import: impl Fn(&sp_model::MediaItem) -> Result<Imported, String>,
+) -> (Vec<sp_model::Slide>, Vec<String>) {
+    let mut slides = Vec::new();
+    let mut problems = Vec::new();
+    for item in items {
+        if crate::media::is_video(&item.path) {
+            slides.push(crate::home::linked_media_slide(item));
+            continue;
+        }
+        match import(item) {
+            Ok(picture) => slides.push(media_slide(picture)),
+            Err(problem) => problems.push(problem),
+        }
+    }
+    (slides, problems)
 }
 
 /// Copies a picture into the Images folder under a name of its own. The error is a sentence for
@@ -200,6 +225,49 @@ mod tests {
             assert!(dir.join("Images").join(file).is_file());
         }
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn media_dropped_in_a_song_links_its_videos_and_leaves_out_only_what_cannot_be_added() {
+        let item = |name: &str| sp_model::MediaItem::new(name.to_owned(), Path::new("nowhere").join(name));
+        let mut clip = item("Announcements.mp4");
+        (clip.looping, clip.fit) = (false, sp_model::ImageFit::Fit);
+        let items = [item("first.png"), clip.clone(), item("broken.png"), item("second.jpg")];
+        let read = std::cell::RefCell::new(Vec::new());
+        let (slides, problems) = dropped_media_slides(&items, |item| {
+            assert!(!crate::media::is_video(&item.path), "a video is never read: {}", item.name);
+            read.borrow_mut().push(item.name.clone());
+            match item.name.as_str() {
+                "broken.png" => Err("broken.png: not a picture SoftPresenter can open.".to_owned()),
+                name => Ok(Imported {
+                    file: format!("kept-{name}"),
+                    name: name.to_owned(),
+                    file_name: Some(name.to_owned()),
+                    width: 16,
+                    height: 9,
+                }),
+            }
+        });
+        assert_eq!(read.into_inner(), ["first.png", "broken.png", "second.jpg"]);
+        // The one that can't be added is said; the others go in, in their order.
+        assert_eq!(problems, ["broken.png: not a picture SoftPresenter can open."]);
+        assert_eq!(slides.len(), 3);
+        for (slide, kept) in [(&slides[0], "kept-first.png"), (&slides[2], "kept-second.jpg")] {
+            let [object] = slide.objects.as_slice() else { panic!("one picture") };
+            assert_eq!(object.frame, Some(sp_model::WHOLE_SLIDE));
+            assert!(
+                matches!(&object.kind, sp_model::ObjectKind::Image { file, fit: sp_model::ImageFit::Fill, .. } if file == kept)
+            );
+            assert!(slide.actions.is_empty());
+        }
+        // The video shows its bin item, which keeps its own loop and fit: no box of its own.
+        let video = &slides[1];
+        assert!(video.objects.is_empty());
+        assert_eq!(video.actions, [sp_model::ShowAction::Media { id: clip.id }]);
+        assert_eq!(video.label.as_deref(), Some("Announcements"));
+        // Nothing can be added: no slides, each said.
+        let (slides, problems) = dropped_media_slides(&items[2..3], |_| Err("no".to_owned()));
+        assert_eq!((slides.len(), problems.len()), (0, 1));
     }
 
     #[test]

@@ -7681,11 +7681,7 @@ impl App {
                 }
                 // After the slide picked out in the song shown, or at its end.
                 let after = self.show.cursor().filter(|at| at.presentation == song).map_or(count - 1, |at| at.slide);
-                let name = std::path::Path::new(&item.name)
-                    .file_stem()
-                    .map_or(item.name.clone(), |stem| stem.to_string_lossy().into_owned());
-                let slide =
-                    Slide { label: Some(name), ..home::slide_with_media(&Slide::new(Vec::new()), Some(item.id)) };
+                let slide = home::linked_media_slide(&item);
                 if let Some(running) = self.running.as_mut() {
                     running.home_state.slide_request = Some((
                         sp_engine::SlideRef { presentation: song, slide: after },
@@ -13415,22 +13411,23 @@ impl App {
                 if self.app_made(at.presentation) || items.is_empty() {
                     return;
                 }
-                let slides: Result<Vec<_>, _> = items
-                    .iter()
-                    .filter_map(|index| self.show.media().get(*index))
-                    .map(|item| images::import_from_bin(item).map(images::media_slide))
-                    .collect();
-                match slides {
-                    Ok(slides) if !slides.is_empty() => (song.with_slides_beside(at.slide, &slides, *after), None),
-                    Ok(_) => return,
-                    Err(problem) => {
-                        if let Some(running) = self.running.as_mut() {
-                            running.home_state.notices.trouble(problem);
-                            running.home_window.request_redraw();
-                        }
-                        return;
+                // Pictures are brought into the library; a video is only linked to its bin item,
+                // nothing of it read here. One that can't be added is said, and the rest go in.
+                let media = self.show.media();
+                let dropped = items.iter().filter_map(|index| media.get(*index));
+                let (slides, problems) = images::dropped_media_slides(dropped, images::import_from_bin);
+                if !problems.is_empty()
+                    && let Some(running) = self.running.as_mut()
+                {
+                    for problem in problems {
+                        running.home_state.notices.trouble(problem);
                     }
+                    running.home_window.request_redraw();
                 }
+                if slides.is_empty() {
+                    return;
+                }
+                (song.with_slides_beside(at.slide, &slides, *after), None)
             }
             SlideRequest::Group(slides, name) => (song.with_group_over(slides, name), None),
             SlideRequest::Edit(edits) => {
@@ -17113,31 +17110,42 @@ mod tests {
     }
 
     #[test]
-    fn a_media_drop_inserts_full_slide_objects_and_one_undo_removes_them() {
+    fn a_media_drop_puts_pictures_in_boxes_and_videos_as_their_bin_items_and_one_undo_removes_them() {
         let song = Arc::new(parse_song_text("Song", "One\n\nTwo\n"));
         let original_second = song.slide(1).unwrap().1.id;
-        let files = ["picture.png", "clip.mp4"];
-        let added = files.map(|file| {
-            images::media_slide(images::Imported {
-                file: file.to_owned(),
-                name: file.to_owned(),
-                file_name: Some(file.to_owned()),
-                width: 16,
-                height: 9,
-            })
-        });
+        let mut show = Show::new(vec![song.clone()]);
+        for name in ["picture.png", "clip.mp4"] {
+            show.add_media(MediaItem::new(name.to_owned(), std::path::Path::new("nowhere").join(name)));
+        }
+        // The picture as the library would keep it; the video is never read.
+        let kept = |item: &MediaItem| {
+            assert!(!media::is_video(&item.path), "{} is read", item.name);
+            let name = item.name.clone();
+            Ok(images::Imported { file: name.clone(), name: name.clone(), file_name: Some(name), width: 16, height: 9 })
+        };
+        let (added, problems) = images::dropped_media_slides(show.media(), kept);
+        assert!(problems.is_empty());
         for count in 1..=added.len() {
             let changed = Arc::new(song.with_slides_beside(1, &added[..count], false).unwrap());
             assert_eq!(changed.slide_count(), count + 2);
             assert_eq!(changed.slide(count + 1).unwrap().1.id, original_second);
-            for (at, expected) in files[..count].iter().enumerate() {
-                let slide = changed.slide(at + 1).unwrap().1;
-                let [object] = slide.objects.as_slice() else { panic!("one media object") };
-                assert_eq!(object.frame, Some(sp_model::WHOLE_SLIDE));
-                assert!(
-                    matches!(&object.kind, sp_model::ObjectKind::Image { file, fit: sp_model::ImageFit::Fill, .. } if file.as_str() == *expected)
-                );
-                assert!(slide.actions.is_empty());
+            // The picture: a box across the whole slide, filling it.
+            let picture = changed.slide(1).unwrap().1;
+            let [object] = picture.objects.as_slice() else { panic!("one picture") };
+            assert_eq!(object.frame, Some(sp_model::WHOLE_SLIDE));
+            assert!(
+                matches!(&object.kind, sp_model::ObjectKind::Image { file, fit: sp_model::ImageFit::Fill, .. } if file == "picture.png")
+            );
+            assert!(picture.actions.is_empty());
+            // The video: the slide puts its bin item on screen, which plays as the bin has it
+            // (looping or not, and fitted as it is set to), and has no box of its own.
+            if count == 2 {
+                let video = changed.slide(2).unwrap().1;
+                assert!(video.objects.is_empty(), "no box of its own");
+                assert_eq!(video.label.as_deref(), Some("clip"));
+                let [action] = video.actions.as_slice() else { panic!("one action") };
+                let commands = action_commands(&show, &HomeState::default(), action);
+                assert_eq!(commands, Some(vec![Command::ShowMedia(1)]));
             }
             let mut history = ShowHistory::default();
             history.remember(0, song.clone());

@@ -5954,6 +5954,16 @@ pub fn slide_with_media(slide: &Slide, media: Option<sp_model::Uuid>) -> Slide {
     Slide { actions, ..slide.clone() }
 }
 
+/// A slide of its own that shows a media bin item when it goes on screen, named after its file:
+/// the item plays as the bin has it, looping or not and fitted as it is set to there (Add to
+/// Song as Slide, and a video dragged from the bin into a song).
+pub fn linked_media_slide(item: &sp_model::MediaItem) -> Slide {
+    let name = std::path::Path::new(&item.name)
+        .file_stem()
+        .map_or_else(|| item.name.clone(), |stem| stem.to_string_lossy().into_owned());
+    Slide { label: Some(name), ..slide_with_media(&Slide::new(Vec::new()), Some(item.id)) }
+}
+
 /// The media item a slide shows when it goes on screen, if it has one.
 pub fn media_of(slide: &Slide) -> Option<sp_model::Uuid> {
     slide.actions.iter().rev().find_map(|action| match action {
