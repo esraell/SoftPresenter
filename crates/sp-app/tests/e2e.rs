@@ -4263,7 +4263,7 @@ fn sent_pictures(log: &str) -> Vec<(String, f64)> {
 /// third screen on a stand-in for NDI somebody always watches, whose screens' thread panics as
 /// `panic` says (`SOFTPRESENTER_OUTPUT_PANIC`); a song of two slides, the second much the
 /// brighter, is brought in.
-fn copy_whose_screens_panic<'a>(run: &'a Run, panic: &str) -> Copy<'a> {
+fn copy_whose_screens_panic<'a>(run: &'a Run, panic: &str, more: &[(&str, &str)]) -> Copy<'a> {
     let screens = r#"{"format":"softpresenter-screens","version":1,"screens":[
         {"id":"6f0e1c52-8d1e-4d39-9f38-1a2b3c4d5e21","name":"Room","output":"window"},
         {"id":"6f0e1c52-8d1e-4d39-9f38-1a2b3c4d5e22","name":"Stream",
@@ -4272,13 +4272,15 @@ fn copy_whose_screens_panic<'a>(run: &'a Run, panic: &str) -> Copy<'a> {
     std::fs::write(run.data.join("screens.json"), screens).expect("the screens' file");
     let file = run.file("Brighter.txt");
     std::fs::write(&file, song_text(&[("Verse 1", "I"), ("Verse 2", "MMMMMM\nMMMMMM\nMMMMMM")])).expect("the song");
-    let copy = run.start(&[
+    let mut switches = vec![
         ("SOFTPRESENTER_PRETEND_DECKLINK", "1"),
         ("SOFTPRESENTER_NDI", "Watched"),
         ("SOFTPRESENTER_PRETEND_NDI", "2"),
         ("SOFTPRESENTER_NDI_SAMPLE", "560,200,800,560"),
         ("SOFTPRESENTER_OUTPUT_PANIC", panic),
-    ]);
+    ];
+    switches.extend_from_slice(more);
+    let copy = run.start(&switches);
     let began = Instant::now();
     while !copy.ok(&["screens"]).text.contains("Stream: Playing") {
         assert!(began.elapsed() < Duration::from_secs(20), "the DeckLink output didn't start{}", run.context());
@@ -4317,9 +4319,16 @@ fn assert_clean_but_for_panics(quitted: &Quitted, run: &Run, panics: usize) {
 /// are sent after it, with nothing asked of the copy meanwhile; the slides shown after it reach
 /// them as before; the log says once that the screens were started again, the window says
 /// nothing of it, and the sources never went.
-fn the_screens_start_again_after_a_panic(name: &'static str, place: &str, dissolve: bool) {
+///
+/// With `late_window`, every picture the room's window asks for comes 150 ms late, so the window
+/// is owed one when the panic comes: its surface and the thread that asks for its pictures are
+/// kept as they are, and the window is given its next picture, and shown, after the restart.
+/// (What the window then shows is not read back here: only that it was given a picture and
+/// drawn into without trouble.)
+fn the_screens_start_again_after_a_panic(name: &'static str, place: &str, dissolve: bool, late_window: bool) {
     let Some(run) = Run::new(name) else { return };
-    let copy = copy_whose_screens_panic(&run, &format!("{place}@2"));
+    let late: &[(&str, &str)] = if late_window { &[("SOFTPRESENTER_SLOW_PRESENT", "150@Room")] } else { &[] };
+    let copy = copy_whose_screens_panic(&run, &format!("{place}@2"), late);
     let restarted = "and were started again";
     // What each of the two was sent last, from a place in the log on, once both have had a
     // picture and neither's has changed for a while.
@@ -4385,6 +4394,14 @@ fn the_screens_start_again_after_a_panic(name: &'static str, place: &str, dissol
         "the window, the NDI source and the DeckLink output were all kept{}",
         run.context()
     );
+    if late_window {
+        let given = "The window of \"Room\" was given its next picture after";
+        assert!(
+            log.get(after..).is_some_and(|since| since.contains(given)),
+            "the window was not given a picture after the restart{}",
+            run.context()
+        );
+    }
     // The slides shown after it go out as before.
     copy.ok(&["settings", "set", "transition=cut"]);
     let from = run.log().len();
@@ -4407,18 +4424,24 @@ fn the_screens_start_again_after_a_panic(name: &'static str, place: &str, dissol
 
 #[test]
 fn the_screens_start_again_after_a_panic_in_a_drawing() {
-    the_screens_start_again_after_a_panic("the_screens_start_again_after_a_panic_in_a_drawing", "draw", false);
+    the_screens_start_again_after_a_panic("the_screens_start_again_after_a_panic_in_a_drawing", "draw", false, false);
 }
 
 #[test]
 fn the_screens_start_again_after_a_panic_in_a_fade() {
-    the_screens_start_again_after_a_panic("the_screens_start_again_after_a_panic_in_a_fade", "fade", true);
+    the_screens_start_again_after_a_panic("the_screens_start_again_after_a_panic_in_a_fade", "fade", true, false);
+}
+
+#[test]
+fn the_screens_start_again_with_a_window_that_was_owed_a_picture() {
+    let name = "the_screens_start_again_with_a_window_that_was_owed_a_picture";
+    the_screens_start_again_after_a_panic(name, "fade", true, true);
 }
 
 #[test]
 fn the_screens_start_again_after_a_panic_drawing_for_ndi_and_decklink() {
     let name = "the_screens_start_again_after_a_panic_drawing_for_ndi_and_decklink";
-    the_screens_start_again_after_a_panic(name, "ndi", false);
+    the_screens_start_again_after_a_panic(name, "ndi", false, false);
 }
 
 /// A fault that comes back with every drawing must not start the screens' thread again without
@@ -4428,7 +4451,7 @@ fn the_screens_start_again_after_a_panic_drawing_for_ndi_and_decklink() {
 fn the_screens_are_not_started_again_at_the_third_panic_in_a_minute() {
     let name = "the_screens_are_not_started_again_at_the_third_panic_in_a_minute";
     let Some(run) = Run::new(name) else { return };
-    let copy = copy_whose_screens_panic(&run, "draw:3@2");
+    let copy = copy_whose_screens_panic(&run, "draw:3@2", &[]);
     copy.ok(&["go", "Brighter"]);
     assert!(!run.log().contains("[crash]"), "the screens panicked before the second slide{}", run.context());
     copy.ok(&["next"]);

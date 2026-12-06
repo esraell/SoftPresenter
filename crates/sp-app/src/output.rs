@@ -2169,7 +2169,8 @@ fn run(
     // (a fault in the drawing, in the graphics library, in anything it calls) used to end the
     // thread, and with it every screen, NDI source and DeckLink output until the app was
     // started again. It is caught here instead, once for the whole of `serve` and not for each
-    // pass, so a run in which nothing goes wrong does nothing more for it. The receiver stays
+    // pass, so a run in which nothing goes wrong enters it once and pays nothing for each
+    // picture. The receiver stays
     // here, outside: whatever the window sends meanwhile waits in it, and sending never fails
     // or waits. See `Output::start_again` for what is made again and what is kept.
     let mut restarts = Restarts::default();
@@ -3231,6 +3232,9 @@ impl Output {
         // The operator's preview: its textures are the window's.
         fresh.preview_targets = std::mem::take(&mut self.preview_targets);
         fresh.preview_screen = self.preview_screen;
+        // Should the panic have come between noting that the window is to be woken for a new
+        // preview and waking it, it would never be woken again: the next picture wakes it.
+        self.live_preview.wake_pending.store(false, std::sync::atomic::Ordering::Release);
         // The sources and outputs, with the sound they are handed.
         fresh.ndi = std::mem::take(&mut self.ndi);
         fresh.ndi_silent = std::mem::take(&mut self.ndi_silent);

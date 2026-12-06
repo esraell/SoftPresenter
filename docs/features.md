@@ -2677,7 +2677,8 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   on. At the third fault within a minute the thread is not started again: the log says so, and
   the window says, as before, that the output has stopped and to restart SoftPresenter. A slide
   or a window being taken in at the very moment of the fault is not taken in again: the screens
-  come back as they were before it. A run with no fault does nothing more for this.
+  come back as they were before it. A run with no fault pays nothing for each picture: the
+  catch is entered once, as the thread starts.
 - While a video plays, only the screens that show it are drawn again for each of its pictures:
   an audience screen with the media layer on (or with a video in a box on its slide or in its
   announcements), a stage screen that shows a picture of such a screen, and the same screens'
