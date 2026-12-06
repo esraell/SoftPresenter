@@ -20154,47 +20154,51 @@ mod tests {
     }
 
     #[test]
-    fn a_song_file_dropped_above_the_item_on_screen_keeps_its_version() {
+    fn a_song_file_or_slides_dropped_above_the_item_on_screen_keep_its_version() {
         use crate::versions::Showing;
-        // Beta on screen in a version, Alpha open above it; a song file dropped just below
-        // Alpha's row goes in between them, and Beta moves down.
+        // Beta on screen in a version, Alpha open above it; a song file (Gamma) or the slides
+        // made from a presentation (Delta) dropped just below Alpha's row go in between them,
+        // and Beta moves down.
         let version = sp_model::Uuid::from_u128(7);
-        let (mut show, mut state) = find_drag_setting();
-        let (ctx, mut commands) = (egui::Context::default(), Vec::new());
-        for time in [0.0, 0.1] {
-            found_step(&ctx, &mut show, &mut state, vec![], time, &mut commands);
+        for (slides, new) in [(false, "Gamma"), (true, "Delta")] {
+            let (mut show, mut state) = find_drag_setting();
+            let (ctx, mut commands) = (egui::Context::default(), Vec::new());
+            for time in [0.0, 0.1] {
+                found_step(&ctx, &mut show, &mut state, vec![], time, &mut commands);
+            }
+            let beta = SlideRef { presentation: 1, slide: 0 };
+            let here = |state: &HomeState| Showing { song: 1, item: state.live_item };
+            show.apply(Command::GoTo(beta));
+            found_step(&ctx, &mut show, &mut state, vec![], 0.2, &mut commands);
+            assert_eq!(state.live_item, Some(1), "Beta is on screen from its item");
+            state.version_switch.use_version(Some(version), false, Some(here(&state)));
+            state.version_switch.slide_on(here(&state), None);
+            // Alpha clicked: picked alone and opened, as a click on its row does.
+            state.services.chosen = Some(0);
+            state.item_picks.places = vec![0];
+            state.item_picks.anchor = Some(0);
+            state.item_picks.made_in(&state.services);
+            found_step(&ctx, &mut show, &mut state, vec![], 0.3, &mut commands);
+            let spot =
+                crate::PlaylistSpot { index: 0, name: state.services.list[0].name.clone(), after: Some(0), drop: None };
+            let (shown, titles) = dropped_into(&ctx, &mut show, &mut state, &spot, slides, &mut commands);
+            assert!(shown, "dropped on the playlist open");
+            assert_eq!(titles, ["Alpha", new, "Beta"]);
+            assert_eq!(state.services.chosen, Some(1), "the new item is the open one");
+            assert_eq!(show.live(), Some(beta), "the screens show what they did");
+            // Beta's place moved with it, and the version is still on for it.
+            assert_eq!(state.live_item, Some(2), "Beta, on screen, is known where it is now");
+            assert!(state.version_switch.lights(2, version), "the version is on for Beta");
+            // Alpha's pick is let go as the playlist changed, whatever was dropped: Delete takes
+            // the open one, the item just added.
+            assert_eq!(crate::studio::items_to_take_out(&mut state), [1], "{new}: Delete takes it, not Alpha");
+            // Next, in Beta, from its own place: still in the version.
+            show.apply(Command::Next);
+            found_step(&ctx, &mut show, &mut state, vec![], 1.0, &mut commands);
+            assert_eq!(show.live(), Some(SlideRef { presentation: 1, slide: 1 }));
+            assert!(!state.version_switch.slide_on(here(&state), None), "the version goes on");
+            assert_eq!(state.version_switch.version(), Some(version));
         }
-        let beta = SlideRef { presentation: 1, slide: 0 };
-        let here = |state: &HomeState| Showing { song: 1, item: state.live_item };
-        show.apply(Command::GoTo(beta));
-        found_step(&ctx, &mut show, &mut state, vec![], 0.2, &mut commands);
-        assert_eq!(state.live_item, Some(1), "Beta is on screen from its item");
-        state.version_switch.use_version(Some(version), false, Some(here(&state)));
-        state.version_switch.slide_on(here(&state), None);
-        // Alpha clicked: picked alone and opened, as a click on its row does.
-        state.services.chosen = Some(0);
-        state.item_picks.places = vec![0];
-        state.item_picks.anchor = Some(0);
-        state.item_picks.made_in(&state.services);
-        found_step(&ctx, &mut show, &mut state, vec![], 0.3, &mut commands);
-        let spot =
-            crate::PlaylistSpot { index: 0, name: state.services.list[0].name.clone(), after: Some(0), drop: None };
-        let (shown, titles) = dropped_into(&ctx, &mut show, &mut state, &spot, false, &mut commands);
-        assert!(shown, "dropped on the playlist open");
-        assert_eq!(titles, ["Alpha", "Gamma", "Beta"]);
-        assert_eq!(state.services.chosen, Some(1), "the new item is the open one");
-        assert_eq!(show.live(), Some(beta), "the screens show what they did");
-        // Beta's place moved with it, and the version is still on for it.
-        assert_eq!(state.live_item, Some(2), "Beta, on screen, is known where it is now");
-        assert!(state.version_switch.lights(2, version), "the version is on for Beta");
-        // As before, Alpha's pick is let go as the playlist changed: Delete takes the open one.
-        assert_eq!(crate::studio::items_to_take_out(&mut state), [1]);
-        // Next, in Beta, from its own place: still in the version.
-        show.apply(Command::Next);
-        found_step(&ctx, &mut show, &mut state, vec![], 1.0, &mut commands);
-        assert_eq!(show.live(), Some(SlideRef { presentation: 1, slide: 1 }));
-        assert!(!state.version_switch.slide_on(here(&state), None), "the version goes on");
-        assert_eq!(state.version_switch.version(), Some(version));
     }
 
     /// `count` songs as an import of dropped song files lands them (`App::add_imported_to_playlist`):

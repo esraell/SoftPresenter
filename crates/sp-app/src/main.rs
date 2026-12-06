@@ -1389,8 +1389,11 @@ pub(crate) fn place_made_song(
     item: service::Item,
 ) -> Option<String> {
     let (shown, front, open) = (shown_where_dropped(state, spot), state.services.front_at(), state.services.chosen);
-    state.item_picks.check(&state.services);
     let placed = deck_drops.place(&mut state.services, spot, item.clone())?;
+    // Checked after, as `put_in_playlist` and Add to Playlist do, whatever was dropped: once it
+    // is in the playlist in front, a pick made before is let go, and Delete takes the open item
+    // (the one just added, when it is shown).
+    state.item_picks.check(&state.services);
     if let Some(at) = state.services.place_of(front, &item) {
         state.item_put_in(at);
         if !shown {
