@@ -2675,13 +2675,15 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   was going to; a paused video shows its picture again. The window says nothing of one that
   worked: the log has the fault (`[crash]`, with its place) and a line saying the screens were
   started again, and a crash report is sent where reports are on.
-  - A second fault within five minutes with the same on screen (or a third within a minute,
-    whatever is on screen) is most likely made by what is on screen: the slide, the media, the
-    announcement and the props are taken off, the screens show the theme's background, and the
-    operator gets one notice ("The screens could not draw what was on them, so it was taken
-    off. Show a slide to go on."). The window clears the same layers on its side, as Clear
-    does, so nothing is marked live there, the preview agrees with the screens, and nothing
-    sent to the screens later puts it back. The next thing shown goes on as usual.
+  - A fault that comes again after the thread started over, before it has once drawn every
+    screen to the end (or a third within a minute, whatever came between), is most likely made
+    by what is on screen: the slide, the media, the announcement and the props are taken off,
+    the screens show the theme's background, and the operator gets one notice ("The screens
+    could not draw what was on them, so it was taken off. Show a slide to go on."). The window
+    clears the same layers on its side, as Clear does, so nothing is marked live there, the
+    preview agrees with the screens, and nothing sent to the screens later puts it back; a
+    layer the operator has put something on meanwhile (Next pressed while the screens were
+    starting over) is left alone, and that goes on. The next thing shown goes on as usual.
   - Only faults with nothing on screen are counted towards a limit: at the third within a
     minute the thread draws no more. It is not ended: every window, NDI source and DeckLink
     output keeps the last picture it was given until the app is closed, the log says so, and

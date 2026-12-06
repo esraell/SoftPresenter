@@ -4398,10 +4398,22 @@ fn the_screens_start_again_after_a_panic(name: &'static str, place: &str, dissol
         );
     }
     assert!(
-        log.contains("with 1 windows, 1 NDI sources and 1 DeckLink outputs: what is on screen is drawn again"),
+        log.contains("with 1 windows (")
+            && log.contains("1 NDI sources and 1 DeckLink outputs: what is on screen is drawn again"),
         "the window, the NDI source and the DeckLink output were all kept{}",
         run.context()
     );
+    // How many windows had their next picture in hand at the panic (taken from the window
+    // system and not shown), as the log says: with `present` it is the room's window's, where
+    // the window system gives a quiet copy's window pictures (it gives a covered window none, and
+    // then there was none to hold). The surface is set up again either way.
+    let in_hand = log
+        .split_once("with 1 windows (")
+        .and_then(|(_, after)| after.split_once(" with a picture in hand at the error, each set up again)"))
+        .and_then(|(count, _)| count.parse::<usize>().ok())
+        .unwrap_or_else(|| panic!("the log doesn't say how many pictures were in hand{}", run.context()));
+    say(&format!("{name}: {in_hand} of 1 windows had a picture in hand at the panic"));
+    assert!(in_hand <= usize::from(place == "present"), "{in_hand} pictures in hand at {place}{}", run.context());
     if late_window {
         let given = "The window of \"Room\" was given its next picture after";
         assert!(
@@ -4533,6 +4545,131 @@ fn what_stops_the_screens_twice_is_taken_off_and_the_next_slide_goes_on() {
     assert!(!log.contains("are not started again"), "the screens stopped drawing{}", run.context());
     assert!(copy.ok(&["screens"]).text.contains("Stream: Playing"), "the DeckLink output went{}", run.context());
     assert_clean_but_for_panics(&copy.quit(), &run, 2);
+}
+
+/// The operator's Next while the screens are starting over must not be undone: the slide asked
+/// for was on its way to the screens when they took the one before off, so it goes on, and the
+/// window, which clears only what it has sent nothing for since, leaves it live.
+#[test]
+fn a_slide_shown_while_the_screens_start_over_stays_when_the_one_before_is_taken_off() {
+    let name = "a_slide_shown_while_the_screens_start_over_stays_when_the_one_before_is_taken_off";
+    let Some(run) = Run::new(name) else { return };
+    // The second slide panics as it is drawn, twice; starting over takes three seconds each time.
+    let copy = copy_whose_screens_panic(&run, "draw:2@2;slow-restart:2", &[]);
+    copy.ok(&["go", "Brighter"]);
+    let first = sent_rests_on(&run, 0, "the first slide");
+    let from = run.log().len();
+    copy.ok(&["next"]);
+    // The second panic: the screens are starting over, with the second slide to be taken off.
+    let began = Instant::now();
+    while run.log().get(from..).unwrap_or_default().matches("[crash]").count() < 2 {
+        assert!(began.elapsed() < Duration::from_secs(60), "the second panic never came{}", run.context());
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(!run.log().contains("what was on screen was taken off"), "starting over was not slow{}", run.context());
+    copy.ok(&["previous"]);
+    copy.assert_live("Brighter", 1);
+    let off = wait_for_log(&run, from, "what was on screen was taken off", Duration::from_secs(60));
+    // The slide asked for meanwhile is on NDI and DeckLink, and stays live in the window.
+    let after = sent_rests_on(&run, off, "the slide shown meanwhile");
+    assert!(sent_alike(&after, &first), "the first slide is on: {after:?}, not {first:?}{}", run.context());
+    let told = "The screens could not draw what was on them, so it was taken off.";
+    let began = Instant::now();
+    while !copy.ok(&["notices"]).text.contains(told) {
+        assert!(began.elapsed() < Duration::from_secs(20), "the window never said so{}", run.context());
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    std::thread::sleep(Duration::from_secs(2));
+    copy.assert_live("Brighter", 1);
+    let still = sent_rests_on(&run, off, "the slide shown meanwhile, later");
+    assert!(sent_alike(&still, &first), "the first slide stayed on: {still:?}, not {first:?}{}", run.context());
+    assert_clean_but_for_panics(&copy.quit(), &run, 2);
+}
+
+/// A video that is paused has given the only picture it will give until it plays on. The
+/// screens' thread, starting over after a panic, makes its textures anew, so the player lends
+/// that picture once more: the paused picture is on the screens again, not the video's still
+/// (its first picture) and not nothing. The video is white for two seconds and grey after; it is
+/// paused on grey. On a Mac the system's player plays it, elsewhere FFmpeg.
+#[test]
+fn a_paused_video_is_on_the_screens_again_after_they_start_over() {
+    let name = "a_paused_video_is_on_the_screens_again_after_they_start_over";
+    let Some(run) = Run::new(name) else { return };
+    let Some(ffmpeg) = sp_video::ffmpeg_program() else {
+        return say_skipped(name, "FFmpeg isn't on this computer");
+    };
+    let video = run.file("White Then Grey.mp4");
+    let pictures = "color=c=white:s=64x36:r=30:d=2[a];color=c=gray:s=64x36:r=30:d=120[b];[a][b]concat=n=2:v=1:a=0";
+    let made = Command::new(ffmpeg)
+        .args(["-v", "error", "-y", "-f", "lavfi", "-i", pictures, "-c:v", "mpeg4"])
+        .arg(&video)
+        .stdin(Stdio::null())
+        .status();
+    if !made.is_ok_and(|status| status.success()) {
+        return say_skipped(name, "this computer's FFmpeg can't make an MP4");
+    }
+    // One screen on a stand-in for NDI somebody watches; the first slide shown panics as it is
+    // drawn.
+    let copy = run.start(&[
+        ("SOFTPRESENTER_NDI", "Watched"),
+        ("SOFTPRESENTER_PRETEND_NDI", "2"),
+        ("SOFTPRESENTER_NDI_SAMPLE", "560,200,800,560"),
+        ("SOFTPRESENTER_OUTPUT_PANIC", "draw@1"),
+    ]);
+    copy.ok(&["song", "new", "Quiet", "--words", "[Verse 1]\n."]);
+    copy.ok(&["settings", "set", "transition=cut"]);
+    copy.ok(&["media", "add", &video.to_string_lossy()]);
+    copy.ok(&["media", "show", "white then grey"]);
+    // What NDI was sent last, from a place in the log on.
+    let last = |from: usize| sent_pictures(run.log().get(from..).unwrap_or_default()).last().map(|(_, mean)| *mean);
+    let grey = |mean: f64| (60.0..200.0).contains(&mean);
+    // Once it has shown its white and is past it (the same grey twice, half a second apart: not
+    // a step of the fade the media came on by), it is paused.
+    let began = Instant::now();
+    let mut white_at = None;
+    loop {
+        let log = run.log();
+        if white_at.is_none() {
+            white_at = log.lines().position(|line| sent_pictures(line).iter().any(|(_, mean)| *mean > 220.0));
+        }
+        let since: String = log.lines().skip(white_at.unwrap_or(usize::MAX)).collect::<Vec<_>>().join("\n");
+        let now = sent_pictures(&since).last().map(|(_, mean)| *mean);
+        if let Some(mean) = now.filter(|mean| grey(*mean)) {
+            std::thread::sleep(Duration::from_millis(500));
+            if last(0).is_some_and(|later| (later - mean).abs() < 1.0) {
+                break;
+            }
+        }
+        assert!(began.elapsed() < Duration::from_secs(60), "the video never reached its grey{}", run.context());
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    copy.ok(&["video", "pause"]);
+    std::thread::sleep(Duration::from_secs(2));
+    let paused = last(0).expect("a picture");
+    assert!(grey(paused), "paused on {paused:.1}, not on the grey{}", run.context());
+    if cfg!(target_os = "macos") {
+        let log = run.log();
+        assert!(log.contains("White Then Grey.mp4 with the system's player"), "the system's player{}", run.context());
+    }
+    // A slide over it: the screens panic as they draw it, and start over.
+    let from = run.log().len();
+    copy.ok(&["go", "Quiet"]);
+    let after = wait_for_log(&run, from, "and were started again", Duration::from_secs(60));
+    let began = Instant::now();
+    while last(after).is_none() {
+        assert!(began.elapsed() < Duration::from_secs(30), "NDI was sent nothing after{}", run.context());
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    std::thread::sleep(Duration::from_secs(2));
+    assert_eq!(copy.status()["media"], "White Then Grey.mp4");
+    let sent = sent_pictures(run.log().get(after..).unwrap_or_default());
+    let rests = sent.last().map(|(_, mean)| *mean).expect("a picture");
+    assert!(
+        (rests - paused).abs() < 25.0,
+        "after starting over the screens show {rests:.1}, not the paused picture ({paused:.1}): {sent:?}{}",
+        run.context()
+    );
+    assert_clean_but_for_panics(&copy.quit(), &run, 1);
 }
 
 /// A copy whose screens draw no more says so in the window and still holds its outputs: the

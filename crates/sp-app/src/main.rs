@@ -12660,12 +12660,13 @@ impl App {
         // same layers are cleared here as Clear does for each, so the window marks nothing of
         // them live and the preview shows what the screens show. Nothing sent to the screens
         // again later (a redraw, a theme changed) can then put back what they could not draw.
+        // Only the layers the window has sent nothing for since: a slide, a prop or an
+        // announcement the operator put on while the screens were starting over is on them
+        // now, and stays.
         if let Some(output) = running.output.as_ref()
             && running.home_state.output_took_off(output.taken_off())
         {
-            use sp_engine::Layer;
-            let taken_off = [Layer::Slides, Layer::Media, Layer::Announcements, Layer::Props, Layer::Messages];
-            commands.extend(taken_off.map(Command::Clear));
+            commands.extend(output.taken_off_layers().into_iter().map(Command::Clear));
         }
         // How far the preview's fade has got: the same time and easing as the output's.
         let seconds = running.home_state.dissolve_seconds();
