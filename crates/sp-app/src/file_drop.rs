@@ -481,9 +481,19 @@ pub struct DropSlot {
 #[derive(Debug, Default)]
 pub struct DeckDrops {
     next: u64,
-    /// For each active drop batch, the song key of each file that has landed in the playlist so
-    /// far, indexed by its order in the drop (`None` until that file lands).
-    batches: HashMap<u64, Vec<Option<String>>>,
+    /// For each active drop batch, the item each file that has landed in the playlist so far
+    /// became (by its uid, which names it wherever it is, even beside another copy of its song),
+    /// indexed by its order in the drop (`None` until that file lands).
+    batches: HashMap<u64, Vec<Option<Uuid>>>,
+}
+
+/// Where [`DeckDrops::place`] put an item: the playlist (by its place among the playlists, and
+/// its name) and its place in it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Placed {
+    pub playlist: usize,
+    pub at: usize,
+    pub name: String,
 }
 
 impl DeckDrops {
@@ -502,44 +512,35 @@ impl DeckDrops {
     /// Puts a finished presentation's `item` into the playlist `spot` names, keeping the order of
     /// its drop batch (if any): right after the nearest earlier sibling already in the playlist,
     /// else right before the nearest later sibling already in it, else at `spot`'s own place.
-    /// Returns the playlist's name if it is still there and the item went in.
-    pub fn place(&mut self, services: &mut Services, spot: &PlaylistSpot, item: Item) -> Option<String> {
+    /// Returns where it went, if the playlist is still there.
+    pub fn place(&mut self, services: &mut Services, spot: &PlaylistSpot, item: Item) -> Option<Placed> {
         let playlist = if services.list.get(spot.index).is_some_and(|list| list.name == spot.name) {
             Some(spot.index)
         } else {
             services.list.iter().position(|list| list.name == spot.name)
         }?;
-        let key = match &item {
-            Item::Song { key, .. } => Some(key.clone()),
-            _ => None,
-        };
         let sibling_slot = spot.drop.and_then(|DropSlot { batch, order }| {
             let placed = self.batches.get(&batch)?;
-            let items = &services.list[playlist].items;
-            let find_key = |k: &str| {
-                items.iter().position(|have| matches!(have, Item::Song { key: have_key, .. } if have_key == k))
-            };
+            let list = &services.list[playlist];
+            let find = |uid: &Option<Uuid>| uid.and_then(|uid| list.place_of_uid(uid));
             placed
                 .get(..order)?
                 .iter()
                 .rev()
-                .find_map(|entry| entry.as_deref().and_then(find_key))
+                .find_map(find)
                 .map(|at| at + 1)
-                .or_else(|| placed.get(order + 1..)?.iter().find_map(|entry| entry.as_deref().and_then(find_key)))
+                .or_else(|| placed.get(order + 1..)?.iter().find_map(find))
         });
-        let added = match sibling_slot {
-            Some(slot) => services.put_in_at(playlist, slot, item),
-            None => matches!(services.put_in(playlist, spot.after, vec![item]).as_slice(), [true]),
+        let at = match sibling_slot {
+            Some(slot) => services.put_in_at(playlist, slot, item)?,
+            None => services.put_in(playlist, spot.after, vec![item])?.start,
         };
-        if !added {
-            return None;
-        }
-        if let (Some(DropSlot { batch, order }), Some(key)) = (spot.drop, key)
+        if let Some(DropSlot { batch, order }) = spot.drop
             && let Some(slot) = self.batches.get_mut(&batch).and_then(|placed| placed.get_mut(order))
         {
-            *slot = Some(key);
+            *slot = services.list[playlist].uids().get(at).copied();
         }
-        Some(services.list[playlist].name.clone())
+        Some(Placed { playlist, at, name: services.list[playlist].name.clone() })
     }
 
     /// Keeps only the batches still referenced by a file waiting to be asked about or laid out.
@@ -984,7 +985,10 @@ mod tests {
             for order in arrival {
                 let title = routed.slides[order].file_stem().unwrap().to_string_lossy().into_owned();
                 let item = Item::song(format!("deck-{order}"), title);
-                assert_eq!(drops.place(&mut services, &spots[order], item), Some(spot.name.clone()));
+                assert_eq!(
+                    drops.place(&mut services, &spots[order], item).map(|placed| placed.name),
+                    Some(spot.name.clone())
+                );
             }
             assert_eq!(titles_in(&services), ["Welcome", "First", "Second", "Third", "Sending"], "{arrival:?}");
             drops.keep([]);
@@ -1026,7 +1030,10 @@ mod tests {
             for order in arrival {
                 let title = routed.slides[order].file_stem().unwrap().to_string_lossy().into_owned();
                 let item = Item::song(format!("deck-{order}"), title);
-                assert_eq!(drops.place(&mut services, &spots[order], item), Some(spot.name.clone()));
+                assert_eq!(
+                    drops.place(&mut services, &spots[order], item).map(|placed| placed.name),
+                    Some(spot.name.clone())
+                );
             }
             assert_eq!(titles_of(&services, 0), ["Welcome", "Sending", "First", "Second", "Third"], "{arrival:?}");
         }
@@ -1056,5 +1063,27 @@ mod tests {
         }
         assert_eq!(titles_of(&services, 1), ["Intro", "First", "Second", "Third"]);
         assert_eq!(services.chosen, chosen_before);
+    }
+
+    /// Presentations dropped together onto a playlist that has a song of the same key already (a
+    /// song in the playlist twice): each lands after the one dropped before it, found by the item
+    /// it became, not by its song's first copy higher up.
+    #[test]
+    fn presentations_dropped_together_follow_each_other_past_another_copy_of_their_song() {
+        let mut services = Services::default();
+        services.list[0].items = vec![
+            Item::song("deck-same", "Same"),
+            Item::Header { name: "Welcome".to_owned() },
+            Item::Header { name: "Sending".to_owned() },
+        ];
+        let spot = PlaylistSpot { index: 0, name: services.list[0].name.clone(), after: Some(1), drop: None };
+        let mut drops = DeckDrops::default();
+        let spots = drops.assign(&spot, 2);
+        let first = drops.place(&mut services, &spots[0], Item::song("deck-same", "Same")).expect("placed");
+        assert_eq!((first.playlist, first.at), (0, 2));
+        let second = drops.place(&mut services, &spots[1], Item::song("deck-other", "Other")).expect("placed");
+        assert_eq!(second.at, 3, "after the one dropped before it, not after the copy at the top");
+        let titles: Vec<&str> = services.front().items.iter().map(Item::title).collect();
+        assert_eq!(titles, ["Same", "Welcome", "Same", "Other", "Sending"]);
     }
 }

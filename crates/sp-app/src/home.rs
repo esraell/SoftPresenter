@@ -2693,15 +2693,14 @@ impl HomeState {
         let show_with = self.services.front().items.get(item).and_then(crate::service::Item::show_with);
         let made = crate::service::Item::Song { key: key.to_owned(), title: title.to_owned(), show_with };
         let went = if on_screen {
-            self.services.put_at(at, made).is_some()
+            let at = self.services.put_at(at, made);
+            Some(at..at + 1)
         } else {
             let front = self.services.front_at();
-            self.services.put_in(front, Some(item), vec![made]) == [true]
+            self.services.put_in(front, Some(item), vec![made])
         };
         self.item_picks.check(&self.services);
-        if went {
-            self.item_put_in(at);
-        }
+        went.into_iter().flatten().for_each(|at| self.item_put_in(at));
         !on_screen
     }
 
@@ -2841,6 +2840,33 @@ impl HomeState {
             Some(step) => Command::GoToStep { presentation: at.presentation, step },
             None => Command::GoTo(at),
         })
+    }
+
+    /// The slide picked (`at`) goes on screen, by Enter, Show Selected or Space. Picked in an item
+    /// of the playlist in front (the pick opened it), it goes on screen from that item: of a song
+    /// or passage the playlist has twice, the copy it was picked in ([`HomeState::item_on_screen`]),
+    /// though the other may be on screen now.
+    pub fn pick_taken(&mut self, show: &Show, at: SlideRef) {
+        if !self.playlist_open || self.bible_open {
+            return;
+        }
+        let Some(open) = self.services.chosen else { return };
+        let holds = match self.services.front().items.get(open) {
+            Some(crate::service::Item::Song { key, .. }) => {
+                crate::studio::playlist_song(show, self, key) == Some(at.presentation)
+            }
+            Some(crate::service::Item::Passage(saved)) => {
+                self.bible.slots.is_some_and(|slots| slots.contains(&at.presentation))
+                    && show
+                        .presentations()
+                        .get(at.presentation)
+                        .is_some_and(|up| self.bible.holds_kept(at.presentation, &up.title, &saved.lookup))
+            }
+            _ => false,
+        };
+        if holds {
+            self.live_item = Some(open);
+        }
     }
 
     /// What the slide picked is, for the refusal's cue that says Enter puts it on screen.
@@ -3025,28 +3051,57 @@ impl HomeState {
     /// (`version_switch`). The open item itself (`services.chosen`) is moved by what put the
     /// item in ([`crate::service::Services::put_at`]).
     pub fn item_put_in(&mut self, at: usize) {
-        let down = |place: &mut usize| {
-            if *place >= at {
-                *place += 1;
-            }
-        };
         self.item_picks.kept_across(Some(at), &self.services);
-        let places =
-            [&mut self.live_item, &mut self.live_row_seen, &mut self.slides_jump_to, &mut self.playlist_scroll_to];
-        places.into_iter().flatten().for_each(down);
+        self.items_moved(|place| Some(if place >= at { place + 1 } else { place }));
+    }
+
+    /// The items of the playlist in front changed places: some were taken out, moved, or put
+    /// back by Undo. `now` says where the item at a place is now (`None` for one taken out), and
+    /// everything that names an item by its place follows it, as for an item put in
+    /// ([`HomeState::item_put_in`]): so a song the playlist has twice is still known as the copy
+    /// it is, on screen, in a theme version, or at the top of the slides. One that names an item
+    /// taken out names none. The open item and the items picked out are kept by what moved them.
+    pub fn items_moved(&mut self, now: impl Fn(usize) -> Option<usize>) {
+        for place in
+            [&mut self.live_item, &mut self.live_row_seen, &mut self.slides_jump_to, &mut self.playlist_scroll_to]
+        {
+            *place = place.and_then(&now);
+        }
         if let Some((_, open, _)) = self.open_seen.as_mut() {
-            open.iter_mut().for_each(down);
+            *open = open.and_then(&now);
         }
-        if let Some((top, _)) = self.slides_top.as_mut() {
-            down(top);
+        self.slides_top = self.slides_top.and_then(|(top, into)| Some((now(top)?, into)));
+        self.slides_hold = self.slides_hold.and_then(|(top, into, passes)| Some((now(top)?, into, passes)));
+        self.renaming_header = self.renaming_header.take().and_then(|(place, name)| Some((now(place)?, name)));
+        self.version_switch.items_moved(&now);
+    }
+
+    /// Moves items of the playlist in front with `change` (a drag, Move Up or Down, `sp playlist
+    /// move`), and keeps everything that names one of its items by its place with that item
+    /// ([`HomeState::items_moved`]), by the items' ids, which go wherever their items go: so the
+    /// copy of a song on screen is still known as itself when it, or its other copy, moves.
+    pub fn move_items_with<R>(&mut self, change: impl FnOnce(&mut crate::service::Services) -> R) -> R {
+        let (front, before) = (self.services.front_at(), self.services.front().uids());
+        let said = change(&mut self.services);
+        if self.services.front_at() == front {
+            let after = self.services.front().uids();
+            self.items_moved(|place| before.get(place).and_then(|uid| after.iter().position(|have| have == uid)));
         }
-        if let Some((top, ..)) = self.slides_hold.as_mut() {
-            down(top);
-        }
-        if let Some((place, _)) = self.renaming_header.as_mut() {
-            down(place);
-        }
-        self.version_switch.item_put_in(at);
+        said
+    }
+
+    /// Which of the items of the playlist in front that show what is on screen (`holds`, their
+    /// places: the items of its song, or of its Bible passage) it is from. A song the playlist
+    /// has twice is two items, and only one of them is on screen: the one it was put on screen
+    /// from (`live_item`: a click on its slide, a key or `sp` starting it), else the open one,
+    /// else the first. The keys, the line under the preview, the playlist's mark, the slides'
+    /// orange and `sp status` all go by this.
+    pub fn item_on_screen(&self, holds: &[usize]) -> Option<usize> {
+        [self.live_item, self.services.chosen]
+            .into_iter()
+            .flatten()
+            .find(|item| holds.contains(item))
+            .or_else(|| holds.first().copied())
     }
 
     /// Whether an Escape pressed now belongs to something over the window (a menu, a question,
@@ -10073,8 +10128,8 @@ fn bible_add(ui: &mut egui::Ui, state: &mut HomeState, add: Rect, arrow: Rect) {
 /// Keeps the passage on the Bible page (`saved`, named `reading`) in a playlist, by its place,
 /// as every add does (see `studio::add_items`): in the playlist in front after the open item,
 /// which it becomes; and as the Bible page shows no playlist, an entry in the notices says where it went.
-/// The same passage in the same translations goes in once: then a refusal's cue says it is there
-/// already. With no playlist given, a new one is made with the passage in it and comes to the
+/// The same passage in the same translations goes in again (read again later), and the notice
+/// says so ("Added John 3:16 to Sunday again."). With no playlist given, a new one is made with the passage in it and comes to the
 /// front, its name ready to type in the chooser of the Service view, as a song's New Playlist…
 /// does (there to see, so nothing is said).
 pub(crate) fn add_passage(state: &mut HomeState, playlist: Option<usize>, saved: crate::service::SavedPassage) {
@@ -20294,6 +20349,8 @@ mod tests {
         texts: Vec<(String, Rect)>,
         /// Where each piece of text starts (its top left), by the words it has.
         starts: Vec<(String, egui::Pos2)>,
+        /// The ink each piece of text is drawn in, by the words it has.
+        inks: Vec<(String, egui::Color32)>,
         rects: Vec<(Rect, egui::Color32, egui::Stroke)>,
         cursor: egui::CursorIcon,
     }
@@ -20338,6 +20395,7 @@ mod tests {
                 egui::Shape::Text(text) => {
                     drawn.texts.push((text.galley.text().to_owned(), text.visual_bounding_rect()));
                     drawn.starts.push((text.galley.text().to_owned(), text.pos));
+                    drawn.inks.push((text.galley.text().to_owned(), text.fallback_color));
                 }
                 egui::Shape::Rect(rect) => drawn.rects.push((rect.rect, rect.fill, rect.stroke)),
                 egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| walk(shape, drawn)),
@@ -20351,7 +20409,7 @@ mod tests {
             asked.extend(home_ui(ui, show, state, &Theme::builtin(), &mut |_| None, Preview::default(), None));
         });
         let cursor = output.platform_output.cursor_icon;
-        let mut drawn = Drawn { texts: Vec::new(), starts: Vec::new(), rects: Vec::new(), cursor };
+        let mut drawn = Drawn { texts: Vec::new(), starts: Vec::new(), inks: Vec::new(), rects: Vec::new(), cursor };
         output.shapes.iter().for_each(|clipped| walk(&clipped.shape, &mut drawn));
         output.drop_without_applying_deltas();
         as_the_app_does(show, state, asked.clone());
@@ -21209,8 +21267,8 @@ mod tests {
         use crate::service::Item;
         use crate::versions::Showing;
         // Beta on screen in a version, with Alpha clicked (picked and open) above it, as during
-        // a concert. Add to Playlist puts Gamma in after Alpha, then Delta and Epsilon after
-        // Gamma (Alpha, there already, between them): Beta moves down each time.
+        // a concert. Add to Playlist puts Gamma in after Alpha, then Delta, Alpha (sung again)
+        // and Epsilon after Gamma: Beta moves down each time.
         let version = sp_model::Uuid::from_u128(7);
         let (mut show, mut state) = find_drag_setting();
         for title in ["Delta", "Epsilon"] {
@@ -21238,7 +21296,7 @@ mod tests {
         let mut time = 1.0;
         for (songs, titles, beta_at) in [
             (vec![gamma], vec!["Alpha", "Gamma", "Beta"], 2),
-            (vec![delta, alpha, epsilon], vec!["Alpha", "Gamma", "Delta", "Epsilon", "Beta"], 4),
+            (vec![delta, alpha, epsilon], vec!["Alpha", "Gamma", "Delta", "Alpha", "Epsilon", "Beta"], 5),
         ] {
             crate::studio::SongAsks { add: songs, ..Default::default() }.carry_out(&show, &mut state);
             found_step(&ctx, &mut show, &mut state, vec![], time, &mut commands);
@@ -21404,15 +21462,157 @@ mod tests {
     }
 
     #[test]
-    fn a_song_found_that_the_playlist_has_already_is_refused_with_a_cue_and_nothing_opens() {
+    fn a_song_found_that_the_playlist_has_already_goes_in_again_where_let_go_and_nothing_opens() {
+        use crate::service::Item;
         let (mut show, mut state) = find_drag_setting();
-        let before = state.services.list.clone();
         let (commands, ..) = drag_found(&mut show, &mut state, "alpha", 0, above_beta);
-        assert_eq!(state.services.list, before);
+        let titles: Vec<&str> = state.services.front().items.iter().map(Item::title).collect();
+        assert_eq!(titles, ["Alpha", "Alpha", "Beta"], "a second Alpha, where it was let go");
         assert_eq!(state.services.chosen, Some(0), "Alpha, on screen, is still the open item");
-        assert!(state.notices.refused().is_some_and(|said| said.contains("Alpha is already in")));
-        assert!(state.drop_flash.is_none() && state.library_search.is_some());
+        assert_eq!(state.item_on_screen(&[0, 1]), Some(0), "and still the one on screen, not the new one");
+        assert!(state.notices.refused().is_none(), "never refused");
+        assert!(state.notices.newest().is_some_and(|said| said.contains("Added Alpha to") && said.ends_with("again.")));
+        assert!(state.drop_flash.is_some() && state.library_search.is_some());
         nothing_went_live(&show, &commands);
+    }
+
+    /// A song in the playlist twice (sung again at the end) is two items, on screen from one of
+    /// them: only that one's number is orange. The same slide clicked in the other copy puts it on
+    /// screen from there: the mark goes with it, it is the open item, and a theme version that was
+    /// on for the first copy ends, as for any other item.
+    #[test]
+    fn a_song_twice_is_on_screen_from_one_copy_and_a_click_in_the_other_takes_it_there() {
+        use crate::service::Item;
+        use crate::versions::Showing;
+        let (mut show, mut state) = find_drag_setting();
+        state.services.list[0].items.push(Item::song("alpha".to_owned(), "Alpha".to_owned()));
+        (state.services.chosen, state.live_item) = (Some(0), Some(0));
+        let (ctx, mut commands, mut time) = (egui::Context::default(), Vec::new(), 0.0);
+        // The orange numbers drawn: a row's number in the left column, a tile's under the slides.
+        let orange = |drawn: &Drawn| -> Vec<(String, Rect)> {
+            let number = |text: &str| text.len() == 2 && text.chars().all(|c| c.is_ascii_digit());
+            drawn
+                .texts
+                .iter()
+                .zip(&drawn.inks)
+                .filter(|((text, _), (_, ink))| *ink == crate::studio::TALLY && number(text))
+                .map(|((text, rect), _)| (text.clone(), *rect))
+                .collect()
+        };
+        let left = crate::studio::LEFT_WIDTH;
+        let rows = |drawn: &Drawn| -> Vec<String> {
+            orange(drawn).into_iter().filter(|(_, rect)| rect.max.x < left).map(|(text, _)| text).collect()
+        };
+        // Alpha's first slide's tile in each copy, the first copy's above.
+        let tiles = |state: &HomeState| -> Vec<Rect> {
+            let mut tiles: Vec<Rect> = state
+                .slide_rects
+                .iter()
+                .filter(|(at, _)| *at == SlideRef { presentation: 0, slide: 0 })
+                .map(|(_, rect)| *rect)
+                .collect();
+            tiles.sort_by(|a, b| a.min.y.total_cmp(&b.min.y));
+            tiles
+        };
+        // Which copy's tile has its number orange.
+        let lit = |drawn: &Drawn, tiles: &[Rect]| -> Vec<usize> {
+            orange(drawn)
+                .into_iter()
+                .filter(|(_, rect)| rect.min.x > left)
+                .filter_map(|(_, rect)| tiles.iter().position(|tile| tile.contains(rect.center())))
+                .collect()
+        };
+        // The slides settle where they follow the slide on screen.
+        for _ in 0..12 {
+            found_step(&ctx, &mut show, &mut state, vec![], time, &mut commands);
+            time += 0.05;
+        }
+        let drawn = found_step(&ctx, &mut show, &mut state, vec![], time, &mut commands);
+        let both = tiles(&state);
+        assert_eq!(both.len(), 2, "the slide is drawn in both copies");
+        assert_eq!(rows(&drawn), ["01"], "only the first copy's row is marked on screen");
+        assert_eq!(lit(&drawn, &both), [0], "and only its tile");
+        // No two controls of the two copies share an id (the toolkit would write "First use of
+        // … ID" over them), also with the song's name being retyped and a change made outside
+        // asked about; those are under one of the copies only.
+        let clash =
+            |drawn: &Drawn| drawn.texts.iter().any(|(text, _)| text.contains("use of") && text.contains(" ID "));
+        assert!(!clash(&drawn));
+        let asked = "Alpha was changed outside SoftPresenter.";
+        state.notices.ask(crate::outside::Waiting::Song(0), asked);
+        state.renaming_song = Some("Alpha".to_owned());
+        let busy = found_step(&ctx, &mut show, &mut state, vec![], time + 0.01, &mut commands);
+        assert!(!clash(&busy));
+        let middle = left + 20.0..1280.0 - crate::studio::RIGHT_WIDTH - 20.0;
+        let reloads = busy.texts.iter().filter(|(text, rect)| text == "Reload" && middle.contains(&rect.min.x)).count();
+        assert_eq!(reloads, 1, "the question is under one copy's bar");
+        state.renaming_song = None;
+        state.notices.settle(crate::outside::Waiting::Song(0));
+        let drawn = found_step(&ctx, &mut show, &mut state, vec![], time + 0.02, &mut commands);
+        assert_eq!(rows(&drawn), ["01"]);
+        let here = |state: &HomeState| Showing { song: 0, item: state.item_on_screen(&[0, 2]) };
+        let version = sp_model::Uuid::from_u128(7);
+        state.version_switch.use_version(Some(version), false, Some(here(&state)));
+        state.version_switch.slide_on(here(&state), None);
+        assert!(state.version_switch.lights(0, version) && !state.version_switch.lights(2, version));
+        // The slide on screen clicked in the second copy.
+        time += 0.2;
+        // Near its top: the foot of the slides' view may be under the dock.
+        let at = pos2(both[1].center().x, both[1].min.y + 12.0);
+        click_holding(&ctx, (&mut show, &mut state), at, Modifiers::NONE, &mut time, &mut commands);
+        assert_eq!(
+            (state.live_item, state.services.chosen),
+            (Some(2), Some(2)),
+            "clicked at {at:?} of {both:?}; drawn then {:?}; {commands:?}",
+            tiles(&state)
+        );
+        assert_eq!(show.live(), Some(SlideRef { presentation: 0, slide: 0 }), "the same slide on screen");
+        let drawn = found_step(&ctx, &mut show, &mut state, vec![], time + 0.1, &mut commands);
+        let both = tiles(&state);
+        assert_eq!(both.len(), 2, "both copies still in view");
+        assert_eq!(rows(&drawn), ["03"], "the mark went with it");
+        assert_eq!(lit(&drawn, &both), [1], "to the second copy's tile");
+        assert!(state.version_switch.slide_on(here(&state), None), "another item: the version ends");
+        assert_eq!(state.version_switch.version(), None);
+    }
+
+    /// Set to a double-click: a click on a slide of the other copy of the song on screen picks
+    /// it (and opens that copy); Enter puts it on screen from that copy, not from the one on
+    /// screen, and the slides don't take the first copy back.
+    #[test]
+    fn enter_puts_a_slide_picked_in_the_other_copy_on_screen_from_that_copy() {
+        use crate::service::Item;
+        let (mut show, mut state) = find_drag_setting();
+        state.services.list[0].items.push(Item::song("alpha".to_owned(), "Alpha".to_owned()));
+        (state.services.chosen, state.live_item) = (Some(0), Some(0));
+        state.slide_click_chosen = Some(crate::key_table::SlideClick::Double);
+        let (ctx, mut commands, mut time) = (egui::Context::default(), Vec::new(), 0.0);
+        for _ in 0..12 {
+            found_step(&ctx, &mut show, &mut state, vec![], time, &mut commands);
+            time += 0.05;
+        }
+        // Alpha's chorus in the second copy: the lower of its two tiles.
+        let chorus = SlideRef { presentation: 0, slide: 1 };
+        let mut tiles: Vec<Rect> =
+            state.slide_rects.iter().filter(|(at, _)| *at == chorus).map(|(_, rect)| *rect).collect();
+        tiles.sort_by(|a, b| a.min.y.total_cmp(&b.min.y));
+        assert_eq!(tiles.len(), 2, "the chorus is drawn in both copies");
+        let at = pos2(tiles[1].center().x, tiles[1].min.y + 12.0);
+        click_holding(&ctx, (&mut show, &mut state), at, Modifiers::NONE, &mut time, &mut commands);
+        assert_eq!(state.pick(&show), Some(chorus), "picked, not shown");
+        assert_eq!(show.live(), Some(SlideRef { presentation: 0, slide: 0 }));
+        assert_eq!((state.services.chosen, state.live_item), (Some(2), Some(0)), "the second copy opened");
+        // Enter, as the app takes the pick.
+        let command = state.pick_command(&show).expect("a pick");
+        state.pick_taken(&show, chorus);
+        show.apply(command);
+        for _ in 0..3 {
+            time += 0.1;
+            found_step(&ctx, &mut show, &mut state, vec![], time, &mut commands);
+        }
+        assert_eq!(show.live(), Some(chorus));
+        assert_eq!((state.live_item, state.services.chosen), (Some(2), Some(2)), "from the second copy");
+        assert_eq!(state.item_on_screen(&[0, 2]), Some(2));
     }
 
     #[test]
@@ -23038,7 +23238,7 @@ mod tests {
     }
 
     #[test]
-    fn a_passage_added_from_the_bible_page_goes_in_once_or_into_a_new_playlist() {
+    fn a_passage_added_from_the_bible_page_goes_in_again_or_into_a_new_playlist() {
         let saved = |bibles: &[&str]| crate::service::SavedPassage {
             lookup: "John 3:16".to_owned(),
             numbering: Some("english".to_owned()),
@@ -23053,20 +23253,22 @@ mod tests {
             show_with: None,
         };
         // On the Bible page, which shows no playlist: an entry in the notices says where it went;
-        // there already, a refusal's cue says so.
+        // there already, it goes in again (read again later), and the entry says so.
         let mut state = HomeState { bible_open: true, ..HomeState::default() };
         state.services.list[0].name = "Sunday".to_owned();
         add_passage(&mut state, Some(0), saved(&["kjv"]));
         assert_eq!(state.notices.take_newest().as_deref(), Some("Added John 3:16 to Sunday."));
         add_passage(&mut state, Some(0), saved(&["kjv"]));
-        assert_eq!(state.notices.take_refused().as_deref(), Some("John 3:16 is already in Sunday."));
-        assert_eq!(state.notices.newest(), None, "a refusal is no entry");
-        assert_eq!(state.services.front().items.len(), 1);
-        // In other translations it goes in again, after the open item (the first passage).
+        assert_eq!(state.notices.take_newest().as_deref(), Some("Added John 3:16 to Sunday again."));
+        assert_eq!(state.notices.refused(), None, "never refused");
+        assert_eq!(state.services.front().items.len(), 2);
+        assert_eq!(state.services.chosen, Some(1), "the second one is open");
+        // In other translations it is another passage, which goes in after the open item.
+        state.services.chosen = Some(0);
         state.services.list[0].items.push(crate::service::Item::Header { name: "Sermon".to_owned() });
         add_passage(&mut state, Some(0), saved(&["kjv", "asv"]));
         assert_eq!(state.notices.take_newest().as_deref(), Some("Added John 3:16 to Sunday."));
-        assert_eq!(state.services.front().items.len(), 3);
+        assert_eq!(state.services.front().items.len(), 4);
         assert!(matches!(&state.services.front().items[1], crate::service::Item::Passage(_)), "after the open one");
         assert_eq!(state.services.chosen, Some(1), "and opened");
         // New Playlist…: a playlist of its own, in front, its name ready to type in the Service view,

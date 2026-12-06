@@ -391,7 +391,7 @@ impl crate::App {
             "build": self.show.build_step(),
             "slide_id": slide_id,
             "thumb": thumb,
-            "live_item": state.and_then(|s| s.live_item).map(|at| at + 1),
+            "live_item": self.item_live_number(),
             "advance_at": advance_at,
             "layers": {
                 "slides": on_screen.is_some(),
@@ -421,6 +421,12 @@ impl crate::App {
         live
     }
 
+    /// The number (from 1) of the item of the playlist in front the slide on screen is from, as
+    /// the window marks it: of a song the playlist has twice, the copy it is on screen from.
+    fn item_live_number(&self) -> Option<usize> {
+        self.showing().and_then(|showing| showing.item).map(|at| at + 1)
+    }
+
     /// The playlist in front, with its items as `sp playlist` lists them, and its rev (for
     /// `--aim ITEM --rev REV`).
     fn remote_playlist(&self) -> Value {
@@ -433,7 +439,7 @@ impl crate::App {
         put_playlist_name(&state.services, at, &mut part);
         part.insert("number".to_owned(), json!(at + 1));
         part.insert("rev".to_owned(), json!(front.rev()));
-        part.insert("live_item".to_owned(), json!(state.live_item.map(|at| at + 1)));
+        part.insert("live_item".to_owned(), json!(self.item_live_number()));
         part.insert("items".to_owned(), json!(items));
         Value::Object(part)
     }

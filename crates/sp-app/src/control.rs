@@ -1451,6 +1451,20 @@ pub(crate) fn find_media(bin: &[sp_model::MediaItem], typed: &str) -> Result<usi
     find("media item", &names, typed)
 }
 
+/// What `playlist add` and `bible … --add` say once the song or passage (`title`) went into the
+/// playlist (`list`), which has it at `places` now (from 0, in order): when it had it already, it
+/// went in again, and the reply says so and where each is, so a script run twice is noticed:
+/// "Added River Song to Sunday again: it is items 2 and 5 now."
+pub(crate) fn added_words(title: &str, list: &str, places: &[usize]) -> String {
+    match places {
+        [rest @ .., last] if !rest.is_empty() => {
+            let rest: Vec<String> = rest.iter().map(|at| (at + 1).to_string()).collect();
+            format!("Added {title} to {list} again: it is items {} and {} now.", rest.join(", "), last + 1)
+        }
+        _ => format!("Added {title} to {list}."),
+    }
+}
+
 /// A thing found by what was typed: its place in the list.
 pub(crate) fn find(kind: &str, names: &[String], typed: &str) -> Result<usize, String> {
     let wanted = typed.trim().to_lowercase();
@@ -1890,14 +1904,15 @@ impl crate::App {
     }
 
     /// The playlist item what is on screen was opened from: the playlist in front and the
-    /// item's number, when the item last opened there is on screen. A song Next went on into
-    /// counts as its own item, further down the playlist (or else above), as the window shows
-    /// it chosen. Nothing when no item was opened (a song put on screen from the library).
+    /// item's number, as the window marks it. A song the playlist has twice is on screen from
+    /// one of them: the one it was put on screen from, else the open one, else the first
+    /// ([`crate::home::HomeState::item_on_screen`]). Nothing when no item was opened or put on
+    /// screen (a song put on screen from the library).
     fn live_item(&self) -> Option<(String, usize)> {
         use crate::service::Item;
         let live = self.show.live()?.presentation;
         let state = &self.running.as_ref()?.home_state;
-        let chosen = state.services.chosen?;
+        state.services.chosen.or(state.live_item)?;
         let list = state.services.front();
         let title = self.show.presentations().get(live).map(|song| song.title.as_str());
         let is_live = |item: &Item| match item {
@@ -1908,13 +1923,8 @@ impl crate::App {
             }
             _ => false,
         };
-        let at = if list.items.get(chosen).is_some_and(is_live) {
-            Some(chosen)
-        } else {
-            let after = list.items.iter().skip(chosen).position(is_live).map(|at| at + chosen);
-            after.or_else(|| list.items.iter().position(is_live))
-        };
-        at.map(|at| (list.name.clone(), at + 1))
+        let holds: Vec<usize> = (0..list.items.len()).filter(|at| is_live(&list.items[*at])).collect();
+        state.item_on_screen(&holds).map(|at| (list.name.clone(), at + 1))
     }
 
     pub(crate) fn ctl_status(&self) -> Reply {
@@ -2417,8 +2427,10 @@ impl crate::App {
                 if !(1..=count).contains(&number) {
                     return Err(no_such_slide(&title, count, &number.to_string()));
                 }
-                self.apply(vec![Command::GoTo(SlideRef { presentation: at, slide: number - 1 })]);
+                // On screen from this item before it goes up, so the theme version it follows
+                // is this item's (of a song the playlist has twice, this copy's).
                 self.with_state(|state| state.live_item = Some(item));
+                self.apply(vec![Command::GoTo(SlideRef { presentation: at, slide: number - 1 })]);
             }
             _ => self.start_item_as(item, false, false),
         }
@@ -2777,11 +2789,10 @@ impl crate::App {
                     state.services.list.iter().position(|p| p.name == state.services.front().name).unwrap_or(0)
                 });
                 let into = names.get(at).cloned().unwrap_or_default();
-                if state.services.add_to(at, item) {
-                    Ok(Reply::done(format!("Added {title} to {into}.")))
-                } else {
-                    Ok(Reply::done(format!("{title} is already in {into}.")))
-                }
+                // One the playlist has already goes in again, at the end (sung again later in the
+                // service): the reply says where both are, so a script run twice is noticed.
+                state.services.add_to(at, item.clone()).ok_or("No such playlist.")?;
+                Ok(Reply::done(added_words(&title, &into, &state.services.places_of(at, &item))))
             }
             // `playlist [NAME]`: the items of a playlist, or of the one in front.
             _ => {
@@ -3630,14 +3641,15 @@ impl crate::App {
             let state = &mut self.running.as_mut().ok_or("The app isn't ready.")?.home_state;
             let saved = state.bible.saved().ok_or("The passage could not be kept for a playlist.")?;
             let name = state.services.list[list].name.clone();
-            // The same passage in the same translations goes in once.
-            let added = state.services.add_to(list, crate::service::Item::Passage(saved));
+            // The same passage in the same translations goes in again (read again later), and
+            // the reply says where both are.
+            let item = crate::service::Item::Passage(saved);
+            state.services.add_to(list, item.clone()).ok_or("No such playlist.")?;
+            let places = state.services.places_of(list, &item);
             if show_it {
                 self.apply(vec![Command::Select(slot), Command::GoTo(SlideRef { presentation: slot, slide: first })]);
             }
-            let said =
-                if added { format!("Added {title} to {name}.") } else { format!("{title} is already in {name}.") };
-            return Ok(Reply::done(said));
+            return Ok(Reply::done(added_words(&title, &name, &places)));
         }
         if show_it {
             self.apply(vec![Command::Select(slot), Command::GoTo(SlideRef { presentation: slot, slide: first })]);
@@ -4339,6 +4351,21 @@ mod tests {
         for change in ["slide timer Timer 1 Sermon", "slide macro Alpha 2 none", "slide enable Alpha 2"] {
             assert!(!only_reads(&words(change)), "{change} is logged");
         }
+    }
+
+    /// `playlist add` of a song the playlist has already adds it again and says where each copy
+    /// is, so a script run twice is noticed.
+    #[test]
+    fn adding_a_song_again_says_where_each_copy_is() {
+        assert_eq!(super::added_words("River Song", "Sunday", &[3]), "Added River Song to Sunday.");
+        assert_eq!(
+            super::added_words("River Song", "Sunday", &[1, 4]),
+            "Added River Song to Sunday again: it is items 2 and 5 now."
+        );
+        assert_eq!(
+            super::added_words("River Song", "Sunday", &[0, 1, 6]),
+            "Added River Song to Sunday again: it is items 1, 2 and 7 now."
+        );
     }
 
     #[test]

@@ -909,6 +909,23 @@ mod checks {
         assert_eq!(playlist_step(&playlist(&["a"]), &playlist(&["b"])), PlaylistStep::Nothing, "not TimelyChurch's");
     }
 
+    /// A service that sings a song twice makes a playlist with it twice; checking the same
+    /// service again (every check, and after a restart) finds the playlist as it made it, and
+    /// adds nothing: the playlist is made again only when the service changed, and then whole.
+    #[test]
+    fn a_service_with_a_song_twice_checked_again_adds_nothing() {
+        let ours = made(&["a", "b", "a"]);
+        assert_eq!(ours.items.len(), 3);
+        assert_eq!(playlist_step(&ours, &playlist(&["a", "b", "a"])), PlaylistStep::Nothing);
+        let saved = crate::service::Services { list: vec![ours.clone()], ..Default::default() };
+        let read = crate::service::Services::from_json(&saved.to_json()).expect("read");
+        assert_eq!(playlist_step(&read.list[0], &playlist(&["a", "b", "a"])), PlaylistStep::Nothing, "after a restart");
+        // The church took the second copy out here: TimelyChurch's playlist is only offered.
+        let trimmed = Service { items: ours.items[..2].to_vec(), ..ours.clone() };
+        assert!(matches!(playlist_step(&trimmed, &playlist(&["a", "b", "c"])), PlaylistStep::Offer(_)));
+        assert_eq!(playlist_step(&trimmed, &playlist(&["a", "b", "a"])), PlaylistStep::Nothing);
+    }
+
     #[test]
     fn a_service_missing_inside_the_dates_was_removed_and_one_past_only_dropped_out() {
         let seen = |key: &str, date: Option<&str>| super::super::store::ServiceSeen {

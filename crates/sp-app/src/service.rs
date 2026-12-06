@@ -5,6 +5,7 @@
 use crate::i18n::{t, tf};
 use serde::{Deserialize, Serialize};
 use sp_model::Uuid;
+use std::ops::Range;
 use std::time::Instant;
 
 /// One translation of a saved passage: which Bible, and the theme boxes its words and
@@ -140,10 +141,12 @@ impl Item {
         }
     }
 
-    /// Whether this is the same thing as another item, which a playlist takes only once: a song
-    /// with the same key, or a passage of the same verses (the same reference, in the same
-    /// numbering when both say) in the same translations, in the same order, however it is set
-    /// out. The same verses in other translations are another item.
+    /// Whether this is the same thing as another item: a song with the same key, or a passage of
+    /// the same verses (the same reference, in the same numbering when both say) in the same
+    /// translations, in the same order, however it is set out. The same verses in other
+    /// translations are another item. A playlist may have the same thing more than once (a song
+    /// sung again at the end): each is an item of its own, at its own place; this says only that
+    /// it was there already ([`Services::place_of`]).
     pub fn same_as(&self, other: &Item) -> bool {
         match (self, other) {
             (Item::Song { key, .. }, Item::Song { key: other, .. }) => key == other,
@@ -203,12 +206,15 @@ pub struct ServiceOrigin {
 }
 
 /// Remembers a stable id (`uid`) for each item of a playlist, so a page that names an item by it
-/// still finds it after the items are moved about, saved, or the app is opened again. Items
-/// are changed in many places, so the book doesn't watch them: whoever asks for the ids
-/// ([`Service::uids`]) first has it compare the items with what it last saw. An item that is the
-/// same as one it knew keeps that one's id, wherever it has gone; an item changed in place (a
-/// rename, a theme version) keeps the id of the one of its kind that went; anything else is
-/// new. Two identical items (two headers of one name) are told apart by their order only.
+/// still finds it after the items are moved about, saved, or the app is opened again. A change
+/// made through [`Services`] (an item put in, taken out, moved, renamed or set to a theme
+/// version) carries each item's id along with it ([`Service::edit`]), so two copies of one song
+/// keep their own ids whatever happens around them. Anything else that changes the items (a
+/// playlist made again from its planner) has the book compare the items with what it last saw,
+/// when the ids are next asked for ([`Service::uids`]): an item that is the same as one it knew
+/// keeps that one's id, wherever it has gone; an item changed in place keeps the id of the one
+/// of its kind that went; anything else is new. Two identical items are told apart by their
+/// order only, then.
 #[derive(Default)]
 pub struct UidBook(std::sync::Mutex<Book>);
 
@@ -322,6 +328,35 @@ impl Service {
         self.uids().iter().position(|have| *have == uid)
     }
 
+    /// Changes the items through `edit`, which is handed each item with its id: an item it puts
+    /// in brings a new id ([`Uuid::new_v4`]), and every other id goes wherever its item goes. The
+    /// ids can then never be swapped between two items that are alike (a song in the playlist
+    /// twice), as working them out again from the items alone would.
+    fn edit<R>(&mut self, edit: impl FnOnce(&mut Vec<(Item, Uuid)>) -> R) -> R {
+        let uids = self.uids();
+        let mut paired: Vec<(Item, Uuid)> = std::mem::take(&mut self.items).into_iter().zip(uids).collect();
+        let said = edit(&mut paired);
+        let (items, uids): (Vec<Item>, Vec<Uuid>) = paired.into_iter().unzip();
+        *self.uids.book() = Book { seen: Some(items.clone()), uids };
+        self.items = items;
+        said
+    }
+
+    /// Puts an item in at `at` (at the end, past it). Returns where it went.
+    fn insert_item(&mut self, at: usize, item: Item) -> usize {
+        let at = at.min(self.items.len());
+        self.edit(|items| items.insert(at, (item, Uuid::new_v4())));
+        at
+    }
+
+    /// Puts the items in the order `order` gives: the place each of them comes from.
+    fn reorder(&mut self, order: &[usize]) {
+        self.edit(|items| {
+            let mut was: Vec<Option<(Item, Uuid)>> = std::mem::take(items).into_iter().map(Some).collect();
+            *items = order.iter().filter_map(|at| was.get_mut(*at)?.take()).collect();
+        });
+    }
+
     /// A short word that changes whenever the playlist's items do (added, removed, moved,
     /// renamed, set to a theme version): a remote page names an item by its place, with this,
     /// so a playlist changed meanwhile is noticed rather than the wrong item shown.
@@ -431,6 +466,29 @@ pub fn moved_place(place: usize, from: usize, to: usize) -> usize {
     }
 }
 
+/// The place an item now at `place` had before the item at `from` was moved to `to`: the other
+/// way round from [`moved_place`].
+fn was_place(place: usize, from: usize, to: usize) -> usize {
+    if place == to {
+        from
+    } else if from < to && (from..to).contains(&place) {
+        place + 1
+    } else if to < from && (to + 1..=from).contains(&place) {
+        place - 1
+    } else {
+        place
+    }
+}
+
+/// Where an item at `place` is after the items at `taken` (in order, each once) were taken out of
+/// its list: `None` when it was one of them.
+pub fn place_after_taking_out(place: usize, taken: &[usize]) -> Option<usize> {
+    match taken.binary_search(&place) {
+        Ok(_) => None,
+        Err(before) => Some(place - before),
+    }
+}
+
 const FORMAT: &str = "softpresenter-services";
 /// The newest version of the services file: 3, with pictures and videos, media playlists and
 /// placeholders in playlists; 2, library songs named by id (1 named them by their file's path or
@@ -505,60 +563,68 @@ impl Services {
         &mut self.list[at]
     }
 
-    /// Where a playlist (by its place among the playlists) already has this item, which it then
-    /// takes only once: the same song, or the same passage in the same translations (see
-    /// [`Item::same_as`]).
+    /// Where a playlist (by its place among the playlists) has this item already, first: the
+    /// same song, or the same passage in the same translations (see [`Item::same_as`]). A
+    /// playlist takes it again all the same, as another item at its own place; this is for
+    /// saying so ("in it already", "Added Amazing Grace to Sunday again.").
     pub fn place_of(&self, playlist: usize, item: &Item) -> Option<usize> {
         self.list.get(playlist)?.items.iter().position(|have| have.same_as(item))
     }
 
-    /// Adds an item to the end of the service in front and chooses it. A song or passage already
-    /// in the service is chosen where it is, not added again. Returns true if it was added.
-    pub fn add(&mut self, item: Item) -> bool {
-        if let Some(at) = self.place_of(self.front_at(), &item) {
-            self.chosen = Some(at);
-            return false;
-        }
-        let items = &mut self.front_mut().items;
-        items.push(item);
-        self.chosen = Some(self.front().items.len() - 1);
-        true
+    /// Every place a playlist (by its place among the playlists) has this item at
+    /// ([`Item::same_as`]), in order.
+    pub fn places_of(&self, playlist: usize, item: &Item) -> Vec<usize> {
+        let Some(list) = self.list.get(playlist) else { return Vec::new() };
+        (0..list.items.len()).filter(|at| list.items[*at].same_as(item)).collect()
     }
 
-    /// Adds an item to the end of a playlist that need not be the one in front; a song or
-    /// passage already in it is not added again. Returns true if it was added.
-    pub fn add_to(&mut self, playlist: usize, item: Item) -> bool {
-        if self.place_of(playlist, &item).is_some() {
-            return false;
-        }
-        let Some(list) = self.list.get_mut(playlist) else { return false };
-        list.items.push(item);
+    /// Adds an item to the end of the service in front and chooses it. Returns where it went.
+    pub fn add(&mut self, item: Item) -> usize {
+        let front = self.front_mut();
+        let at = front.items.len();
+        front.insert_item(at, item);
+        self.chosen = Some(at);
+        at
+    }
+
+    /// Adds an item to the end of a playlist that need not be the one in front. Returns where it
+    /// went, or `None` when there is no such playlist.
+    pub fn add_to(&mut self, playlist: usize, item: Item) -> Option<usize> {
+        let list = self.list.get_mut(playlist)?;
+        let at = list.insert_item(list.items.len(), item);
         self.changed = true;
-        true
+        Some(at)
     }
 
     /// Puts an item into the service in front at a place (`slot` items above it) and chooses
-    /// it. A song or passage already in the service is chosen where it is, not added again.
-    pub fn insert(&mut self, slot: usize, item: Item) {
-        if let Some(at) = self.place_of(self.front_at(), &item) {
-            self.chosen = Some(at);
-            return;
-        }
-        let at = slot.min(self.front().items.len());
-        self.front_mut().items.insert(at, item);
+    /// it. Returns where it went.
+    pub fn insert(&mut self, slot: usize, item: Item) -> usize {
+        let at = self.front_mut().insert_item(slot, item);
         self.chosen = Some(at);
+        at
     }
 
     /// Puts an item into the service in front at a place (`slot` items above it) without
-    /// opening it: the open item stays open where it now is. A song or passage already in the
-    /// service is not added again. Returns where the item went, if it went in.
-    pub fn put_at(&mut self, slot: usize, item: Item) -> Option<usize> {
-        if self.place_of(self.front_at(), &item).is_some() {
-            return None;
-        }
-        let at = slot.min(self.front().items.len());
-        self.front_mut().items.insert(at, item);
+    /// opening it: the open item stays open where it now is. Returns where the item went.
+    pub fn put_at(&mut self, slot: usize, item: Item) -> usize {
+        let at = self.front_mut().insert_item(slot, item);
         if let Some(open) = self.chosen.as_mut()
+            && *open >= at
+        {
+            *open += 1;
+        }
+        at
+    }
+
+    /// Puts an item into a playlist (by its place among the playlists) at `slot` (clamped to its
+    /// length) without opening it: in the playlist in front, the open item stays open where it
+    /// now is (`sp playlist header … at N`). Returns where it went, or `None` when there is no such
+    /// playlist.
+    pub fn place_in(&mut self, playlist: usize, slot: usize, item: Item) -> Option<usize> {
+        let at = self.list.get_mut(playlist)?.insert_item(slot, item);
+        self.changed = true;
+        if playlist == self.front_at()
+            && let Some(open) = self.chosen.as_mut()
             && *open >= at
         {
             *open += 1;
@@ -566,53 +632,67 @@ impl Services {
         Some(at)
     }
 
-    /// Puts items into a playlist (by its place), one after another in their order: after the
-    /// item `after` when it is the playlist in front (the last one put in is chosen), else at
-    /// its end. A song or passage it has already isn't added again. Returns, for each, whether
-    /// it went in.
-    pub fn put_in(&mut self, playlist: usize, after: Option<usize>, items: Vec<Item>) -> Vec<bool> {
-        let front = playlist == self.front_at();
-        let mut slot = after.filter(|_| front).map(|after| after + 1);
-        let mut went = Vec::new();
-        for item in items {
-            if self.place_of(playlist, &item).is_some() {
-                went.push(false);
-                continue;
-            }
-            match slot.as_mut() {
-                Some(slot) => {
-                    let at = (*slot).min(self.front().items.len());
-                    self.front_mut().items.insert(at, item);
-                    self.chosen = Some(at);
-                    *slot = at + 1;
-                    went.push(true);
-                }
-                None => went.push(self.add_to(playlist, item)),
+    /// Moves the item at `from` of a playlist (by its place among the playlists) to the place
+    /// `to`, as `sp playlist move` does; in the playlist in front, the open item stays open
+    /// wherever it now is. Returns false when either place isn't in the playlist.
+    pub fn move_to(&mut self, playlist: usize, from: usize, to: usize) -> bool {
+        let front = self.front_at();
+        let Some(list) = self.list.get_mut(playlist) else { return false };
+        let count = list.items.len();
+        if from >= count || to >= count {
+            return false;
+        }
+        if from != to {
+            let order: Vec<usize> = (0..count).map(|place| was_place(place, from, to)).collect();
+            list.reorder(&order);
+            if playlist == front {
+                self.chosen = self.chosen.map(|open| moved_place(open, from, to));
             }
         }
-        went
+        self.changed = true;
+        true
+    }
+
+    /// Puts items into a playlist (by its place), one after another in their order: after the
+    /// item `after` when it is the playlist in front (the last one put in is chosen), else at
+    /// its end. Returns the places they went to, one after another, or `None` when there is no
+    /// such playlist.
+    pub fn put_in(&mut self, playlist: usize, after: Option<usize>, items: Vec<Item>) -> Option<Range<usize>> {
+        let front = playlist == self.front_at();
+        let list = self.list.get_mut(playlist)?;
+        let first = match after.filter(|_| front) {
+            Some(after) => (after + 1).min(list.items.len()),
+            None => list.items.len(),
+        };
+        let count = items.len();
+        list.edit(|have| {
+            let below = have.split_off(first);
+            have.extend(items.into_iter().map(|item| (item, Uuid::new_v4())));
+            have.extend(below);
+        });
+        if count > 0 {
+            self.changed = true;
+            if front && after.is_some() {
+                self.chosen = Some(first + count - 1);
+            }
+        }
+        Some(first..first + count)
     }
 
     /// Puts one item into a playlist (by its place among the playlists) at `slot` (clamped to its
-    /// length), choosing it when it is the playlist in front. A song or passage it has already
-    /// isn't added again. Returns whether it went in.
-    pub fn put_in_at(&mut self, playlist: usize, slot: usize, item: Item) -> bool {
-        if self.place_of(playlist, &item).is_some() {
-            return false;
-        }
-        let Some(list) = self.list.get_mut(playlist) else { return false };
-        let at = slot.min(list.items.len());
-        list.items.insert(at, item);
+    /// length), choosing it when it is the playlist in front. Returns where it went, or `None`
+    /// when there is no such playlist.
+    pub fn put_in_at(&mut self, playlist: usize, slot: usize, item: Item) -> Option<usize> {
+        let at = self.list.get_mut(playlist)?.insert_item(slot, item);
         self.changed = true;
         if playlist == self.front_at() {
             self.chosen = Some(at);
         }
-        true
+        Some(at)
     }
 
     /// Puts an item in a placeholder's place in the service in front, and chooses it. Returns
-    /// false if the item there isn't a placeholder, or the service has the item elsewhere
-    /// already (see [`fill_in`](Self::fill_in)).
+    /// false if the item there isn't a placeholder.
     pub fn fill(&mut self, index: usize, item: Item) -> bool {
         let front = self.front_at();
         match self.fill_in(front, index, item) {
@@ -626,18 +706,14 @@ impl Services {
 
     /// Puts an item in a placeholder's place in a playlist (by its place among the playlists),
     /// which need not be the one in front. Returns where the item is now, or `None` if the item
-    /// there isn't a placeholder, or the playlist has the song (or passage) elsewhere already: a
-    /// playlist has it once, and it is never moved out of its place silently (see
-    /// [`place_of`](Self::place_of), which says where).
+    /// there isn't a placeholder. A song the playlist has elsewhere already goes in all the
+    /// same: the one there stays where it is.
     pub fn fill_in(&mut self, playlist: usize, index: usize, item: Item) -> Option<usize> {
-        if self.place_of(playlist, &item).is_some_and(|was| was != index) {
+        let list = self.list.get_mut(playlist)?;
+        if !matches!(list.items.get(index), Some(Item::Placeholder { .. })) {
             return None;
         }
-        let items = &mut self.list.get_mut(playlist)?.items;
-        if !matches!(items.get(index), Some(Item::Placeholder { .. })) {
-            return None;
-        }
-        items[index] = item;
+        list.edit(|items| items[index] = (item, Uuid::new_v4()));
         self.changed = true;
         Some(index)
     }
@@ -650,17 +726,15 @@ impl Services {
         let mut places: Vec<usize> = places.iter().copied().filter(|at| *at < list.items.len()).collect();
         places.sort_unstable();
         places.dedup();
-        let mut removed: Vec<(usize, Item)> = places.iter().rev().map(|at| (*at, list.items.remove(*at))).collect();
-        removed.reverse();
-        if removed.is_empty() {
-            return removed;
+        if places.is_empty() {
+            return Vec::new();
         }
+        let mut removed: Vec<(usize, Item)> =
+            list.edit(|items| places.iter().rev().map(|at| (*at, items.remove(*at).0)).collect());
+        removed.reverse();
         self.changed = true;
         if playlist == self.current {
-            self.chosen = self
-                .chosen
-                .filter(|open| places.binary_search(open).is_err())
-                .map(|open| open - places.iter().filter(|at| **at < open).count());
+            self.chosen = self.chosen.and_then(|open| place_after_taking_out(open, &places));
         }
         removed
     }
@@ -675,9 +749,11 @@ impl Services {
         if removed.is_empty() || !fits {
             return false;
         }
-        for (at, item) in removed {
-            list.items.insert(*at, item.clone());
-        }
+        list.edit(|items| {
+            for (at, item) in removed {
+                items.insert(*at, (item.clone(), Uuid::new_v4()));
+            }
+        });
         self.changed = true;
         if playlist == self.current
             && let Some(open) = self.chosen.as_mut()
@@ -691,8 +767,8 @@ impl Services {
         true
     }
 
-    /// Moves an item one place earlier or later. Returns true if it moved.
-    /// Moves an item to a place in the list: `slot` is how many items will be above it.
+    /// Moves an item to a place in the list: `slot` is how many items will be above it. Returns
+    /// true if it moved.
     pub fn move_item(&mut self, index: usize, slot: usize) -> bool {
         let count = self.front().items.len();
         if index >= count {
@@ -702,8 +778,8 @@ impl Services {
         if to == index {
             return false;
         }
-        let item = self.front_mut().items.remove(index);
-        self.front_mut().items.insert(to, item);
+        let order: Vec<usize> = (0..count).map(|place| was_place(place, index, to)).collect();
+        self.front_mut().reorder(&order);
         self.chosen = Some(to);
         true
     }
@@ -727,8 +803,7 @@ impl Services {
         if order.iter().copied().eq(0..count) {
             return None;
         }
-        let items = std::mem::take(&mut self.front_mut().items);
-        self.front_mut().items = order.iter().map(|at| items[*at].clone()).collect();
+        self.front_mut().reorder(&order);
         let mut now = vec![0; count];
         for (place, was) in order.iter().enumerate() {
             now[*was] = place;
@@ -741,9 +816,13 @@ impl Services {
     /// look). Returns false, changing nothing, for an item that can't have one.
     pub fn set_show_with(&mut self, index: usize, show_with: Option<ShowWith>) -> bool {
         let at = self.current.min(self.list.len() - 1);
-        let Some(set) = self.list[at].items.get_mut(index).and_then(Item::show_with_mut) else { return false };
-        if *set != show_with {
-            *set = show_with;
+        let Some(item) = self.list[at].items.get(index).filter(|item| item.can_show_with()) else { return false };
+        if item.show_with() != show_with {
+            self.list[at].edit(|items| {
+                if let Some(set) = items[index].0.show_with_mut() {
+                    *set = show_with;
+                }
+            });
             self.changed = true;
         }
         true
@@ -751,11 +830,17 @@ impl Services {
 
     /// Renames a header or a placeholder in the service shown.
     pub fn rename_header(&mut self, index: usize, name: &str) {
-        if let Some(Item::Header { name: have } | Item::Placeholder { name: have }) =
-            self.front_mut().items.get_mut(index)
-            && !name.trim().is_empty()
-        {
-            *have = name.trim().to_owned();
+        let name = name.trim();
+        let renames = matches!(
+            self.front().items.get(index),
+            Some(Item::Header { name: have } | Item::Placeholder { name: have }) if have != name
+        );
+        if renames && !name.is_empty() {
+            self.front_mut().edit(|items| {
+                if let Item::Header { name: have } | Item::Placeholder { name: have } = &mut items[index].0 {
+                    name.clone_into(have);
+                }
+            });
         }
     }
 
@@ -769,12 +854,14 @@ impl Services {
         now.sort_unstable();
         now.dedup();
         let mut moved = false;
-        let order: Vec<usize> = if earlier { (0..now.len()).collect() } else { (0..now.len()).rev().collect() };
-        for which in order {
+        // The place each item comes from, as they are swapped.
+        let mut order: Vec<usize> = (0..count).collect();
+        let turns: Vec<usize> = if earlier { (0..now.len()).collect() } else { (0..now.len()).rev().collect() };
+        for which in turns {
             let at = now[which];
             let to = if earlier { at.checked_sub(1) } else { Some(at + 1).filter(|to| *to < count) };
             let Some(to) = to.filter(|to| !now.contains(to)) else { continue };
-            self.front_mut().items.swap(at, to);
+            order.swap(at, to);
             self.chosen = self.chosen.map(|open| {
                 if open == at {
                     to
@@ -787,14 +874,20 @@ impl Services {
             now[which] = to;
             moved = true;
         }
+        if moved {
+            self.front_mut().reorder(&order);
+        }
         moved.then_some(now)
     }
 
+    /// Moves an item one place earlier or later, and opens it. Returns true if it moved.
     pub fn nudge(&mut self, index: usize, earlier: bool) -> bool {
         let count = self.front().items.len();
         let to = if earlier { index.checked_sub(1) } else { Some(index + 1).filter(|to| *to < count) };
         let Some(to) = to.filter(|_| index < count) else { return false };
-        self.front_mut().items.swap(index, to);
+        let mut order: Vec<usize> = (0..count).collect();
+        order.swap(index, to);
+        self.front_mut().reorder(&order);
         self.chosen = Some(to);
         true
     }
@@ -1271,7 +1364,7 @@ mod tests {
         let path = dir.0.join("services.json");
         let mut services = Services::default();
         for key in ["a", "b", "c"] {
-            assert!(services.add(song(key)));
+            services.add(song(key));
         }
         written(to_save_at(path.clone(), &services));
         let (mut services, unread) = load_from(&path);
@@ -1303,7 +1396,7 @@ mod tests {
         let path = dir.0.join("services.json");
         let mut services = Services::default();
         for key in ["a", "b", "c"] {
-            assert!(services.add(song(key)));
+            services.add(song(key));
         }
         let mut clock = PlaylistSave::default();
         let writer = Writer::start(|| {});
@@ -1487,26 +1580,30 @@ mod tests {
         assert!(services.fill(1, song("three")));
         assert_eq!(services.front().items, vec![song("one"), song("three"), song("two")]);
         assert_eq!(services.chosen, Some(1));
-        // A song already in the playlist isn't moved into the placeholder's place: nothing
-        // changes, and the caller says it is there already.
+        // A song the playlist has already goes into the placeholder all the same: it is in the
+        // playlist twice now, and the one there stays where it is.
         services.insert(0, Item::Placeholder { name: "Opening".to_owned() });
-        let before = services.front().items.clone();
-        assert!(!services.fill(0, song("two")));
-        assert_eq!(services.front().items, before);
-        assert_eq!(services.place_of(0, &song("two")), Some(3));
+        assert!(services.fill(0, song("two")));
+        assert_eq!(services.front().items, vec![song("two"), song("one"), song("three"), song("two")]);
+        assert_eq!(services.chosen, Some(0));
+        assert_eq!(services.place_of(0, &song("two")), Some(0));
     }
 
     #[test]
-    fn an_item_dropped_between_two_goes_there_but_a_song_already_there_is_only_chosen() {
+    fn an_item_dropped_between_two_goes_there_even_a_song_the_playlist_has_already() {
         let mut services = Services::default();
         services.add(song("one"));
         services.add(song("two"));
         let id = Uuid::new_v4();
-        services.insert(1, Item::Media { id, name: "Walk-in.mp4".to_owned() });
+        assert_eq!(services.insert(1, Item::Media { id, name: "Walk-in.mp4".to_owned() }), 1);
         assert_eq!(services.front().items[1], Item::Media { id, name: "Walk-in.mp4".to_owned() });
-        services.insert(0, song("two"));
-        assert_eq!(services.front().items.len(), 3, "not added twice");
-        assert_eq!(services.chosen, Some(2));
+        // Sung again at the start: a second item, which is the one opened.
+        assert_eq!(services.insert(0, song("two")), 0);
+        assert_eq!(
+            services.front().items,
+            [song("two"), song("one"), Item::Media { id, name: "Walk-in.mp4".to_owned() }, song("two")]
+        );
+        assert_eq!(services.chosen, Some(0));
     }
 
     #[test]
@@ -1528,20 +1625,21 @@ mod tests {
     }
 
     #[test]
-    fn a_song_dropped_on_another_playlist_goes_there_once_and_the_front_stays() {
+    fn a_song_dropped_on_another_playlist_goes_there_each_time_and_the_front_stays() {
         let mut playlists = Services::default();
         playlists.add_service();
         playlists.show(0);
         let song = Item::song("songs/joy".to_owned(), "Joy".to_owned());
-        assert!(playlists.add_to(1, song.clone()));
-        assert!(!playlists.add_to(1, song), "a song already there is not added again");
-        assert!(!playlists.add_to(9, Item::Header { name: "x".to_owned() }));
-        assert_eq!((playlists.current, playlists.list[1].items.len(), playlists.list[0].items.len()), (0, 1, 0));
+        assert_eq!(playlists.add_to(1, song.clone()), Some(0));
+        assert_eq!(playlists.place_of(1, &song), Some(0), "it is there already, which is said");
+        assert_eq!(playlists.add_to(1, song), Some(1), "and it goes in again, as another item");
+        assert_eq!(playlists.add_to(9, Item::Header { name: "x".to_owned() }), None);
+        assert_eq!((playlists.current, playlists.list[1].items.len(), playlists.list[0].items.len()), (0, 2, 0));
         assert_eq!(playlists.list[1].name, "Playlist 1");
     }
 
     #[test]
-    fn a_passage_goes_in_a_playlist_once_in_the_same_translations() {
+    fn a_passage_goes_in_a_playlist_again_and_is_known_there_in_the_same_translations() {
         let in_bibles = |lookup: &str, bibles: &[&str]| {
             let Item::Passage(mut saved) = passage(lookup) else { unreachable!() };
             saved.rows = bibles
@@ -1554,27 +1652,26 @@ mod tests {
         services.add_service();
         services.show(0);
         let john = in_bibles("John 3:16", &["kjv", "rst"]);
-        assert!(services.add(john.clone()));
-        assert!(!services.add(john.clone()), "the same passage, the same translations: once");
-        assert_eq!((services.front().items.len(), services.chosen), (1, Some(0)), "the one there is opened");
+        assert_eq!(services.add(john.clone()), 0);
+        // Read again later in the service: a second item, opened.
+        assert_eq!(services.place_of(0, &john), Some(0), "the same passage, the same translations");
+        assert_eq!(services.add(john.clone()), 1);
+        assert_eq!((services.front().items.len(), services.chosen), (2, Some(1)));
         // Set out otherwise (verse numbers, boxes, a version), it is still the same passage.
         let Item::Passage(mut set_out) = john.clone() else { unreachable!() };
         set_out.show_verse_numbers = true;
         set_out.rows[0].verse = Some("primary".to_owned());
         set_out.lookup = " john 3:16".to_owned();
-        assert!(!services.add_to(0, Item::Passage(set_out)));
-        services.insert(0, john.clone());
-        assert_eq!(services.front().items.len(), 1, "nor put in at a place");
-        // The same verses in other translations, or in another order, are another item.
-        assert!(services.add(in_bibles("John 3:16", &["kjv"])));
-        assert!(services.add(in_bibles("John 3:16", &["rst", "kjv"])));
-        assert!(services.add(in_bibles("John 3:17", &["kjv", "rst"])));
-        assert_eq!(services.front().items.len(), 4);
-        // Another playlist takes it once too, and the front stays.
-        assert!(services.add_to(1, john.clone()));
-        assert!(!services.add_to(1, john.clone()));
-        assert_eq!((services.current, services.list[1].items.len()), (0, 1));
-        assert_eq!(services.place_of(1, &john), Some(0));
+        assert_eq!(services.place_of(0, &Item::Passage(set_out)), Some(0));
+        // The same verses in other translations, or in another order, are another passage.
+        for other in [in_bibles("John 3:16", &["kjv"]), in_bibles("John 3:16", &["rst", "kjv"])] {
+            assert_eq!(services.place_of(0, &other), None);
+        }
+        assert_eq!(services.place_of(0, &in_bibles("John 3:17", &["kjv", "rst"])), None);
+        // Another playlist takes it again too, and the front stays.
+        assert_eq!(services.add_to(1, john.clone()), Some(0));
+        assert_eq!(services.add_to(1, john.clone()), Some(1));
+        assert_eq!((services.current, services.list[1].items.len()), (0, 2));
     }
 
     fn song(key: &str) -> Item {
@@ -1602,7 +1699,7 @@ mod tests {
             ("move_items", |services| assert!(services.move_items(&[0, 1], 4).is_some())),
             ("nudge", |services| assert!(services.nudge(2, true))),
             ("nudge_many", |services| assert!(services.nudge_many(&[1, 2], false).is_some())),
-            ("put_in", |services| assert_eq!(services.put_in(0, Some(0), vec![song("e")]), [true])),
+            ("put_in", |services| assert_eq!(services.put_in(0, Some(0), vec![song("e")]), Some(1..2))),
         ];
         for (name, change) in cases {
             let mut services = fresh();
@@ -1646,17 +1743,19 @@ mod tests {
     }
 
     #[test]
-    fn items_are_added_in_order_and_a_song_or_passage_is_not_added_twice() {
+    fn items_are_added_in_order_and_a_song_or_passage_again_is_another_item() {
         let mut services = Services::default();
         services.add(song("a"));
         services.add(passage("John 3:16"));
-        services.add(song("a"));
-        assert_eq!(services.front().items.len(), 2);
-        assert_eq!(services.chosen, Some(0));
-        // The same passage in the same translations is opened where it is, too.
-        assert!(!services.add(passage("John 3:16")));
-        assert_eq!((services.front().items.len(), services.chosen), (2, Some(1)));
+        assert_eq!(services.add(song("a")), 2);
+        assert_eq!(services.front().items, [song("a"), passage("John 3:16"), song("a")]);
+        assert_eq!(services.chosen, Some(2), "the one just added is open, not the one above");
+        assert_eq!(services.add(passage("John 3:16")), 3);
+        assert_eq!((services.front().items.len(), services.chosen), (4, Some(3)));
         assert!(services.changed);
+        // Each is an item of its own: its own id.
+        let uids = services.front().uids();
+        assert_eq!(uids.iter().collect::<std::collections::HashSet<_>>().len(), 4);
     }
 
     #[test]
@@ -1788,7 +1887,7 @@ mod tests {
     }
 
     #[test]
-    fn items_put_in_go_after_the_open_one_in_order_and_once() {
+    fn items_put_in_go_after_the_open_one_in_order() {
         let mut services = Services::default();
         for key in ["a", "b", "c"] {
             services.add(song(key));
@@ -1797,9 +1896,9 @@ mod tests {
             services.list[at].items.iter().map(|item| item.title().to_owned()).collect()
         };
         let went = services.put_in(0, Some(0), vec![song("x"), song("c"), song("y")]);
-        assert_eq!(went, [true, false, true], "C is in it already");
-        assert_eq!(titles(&services, 0), ["A", "X", "Y", "B", "C"]);
-        assert_eq!(services.chosen, Some(2), "the last put in is the open one");
+        assert_eq!(went, Some(1..4), "C too, though it is in it already");
+        assert_eq!(titles(&services, 0), ["A", "X", "C", "Y", "B", "C"]);
+        assert_eq!(services.chosen, Some(3), "the last put in is the open one");
         // Another playlist: at its end, the open item of the one in front left alone.
         services.list.push(Service {
             name: "Evening".to_owned(),
@@ -1807,8 +1906,9 @@ mod tests {
             uids: Default::default(),
             origin: None,
         });
-        assert_eq!(services.put_in(1, Some(0), vec![song("b")]), [true]);
-        assert_eq!((titles(&services, 1), services.chosen), (vec!["A".to_owned(), "B".to_owned()], Some(2)));
+        assert_eq!(services.put_in(1, Some(0), vec![song("b")]), Some(1..2));
+        assert_eq!((titles(&services, 1), services.chosen), (vec!["A".to_owned(), "B".to_owned()], Some(3)));
+        assert_eq!(services.put_in(7, None, vec![song("b")]), None, "no such playlist");
     }
 
     #[test]
@@ -1896,10 +1996,11 @@ mod tests {
         assert_eq!(services.list[1].items[1], song("y"));
         assert_eq!((services.current, services.chosen), (0, Some(2)), "the open item stays");
         assert_eq!(services.fill_in(1, 0, song("z")), None, "only a placeholder is filled");
-        // In the playlist in front, a song it has above the placeholder stays where it is.
+        // In the playlist in front, a song it has above the placeholder stays where it is, and
+        // goes into the placeholder too.
         services.list[0].items.insert(3, Item::Placeholder { name: "Here".to_owned() });
-        assert_eq!(services.fill_in(0, 3, song("a")), None);
-        assert_eq!(services.list[0].items[..3], [song("a"), song("b"), song("c")]);
+        assert_eq!(services.fill_in(0, 3, song("a")), Some(3));
+        assert_eq!(services.list[0].items, [song("a"), song("b"), song("c"), song("a")]);
         assert_eq!(services.chosen, Some(2), "c is still open");
     }
 
@@ -1909,18 +2010,18 @@ mod tests {
         services.list[0].items = vec![song("a"), song("b"), song("c")];
         services.chosen = Some(1);
         // Above the open item: it moves down one, and is still the open one.
-        assert_eq!(services.put_at(1, song("x")), Some(1));
+        assert_eq!(services.put_at(1, song("x")), 1);
         assert_eq!(services.list[0].items, [song("a"), song("x"), song("b"), song("c")]);
         assert_eq!(services.chosen, Some(2), "b is still open");
         // Below it, or past the end: it stays.
-        assert_eq!(services.put_at(9, song("y")), Some(4));
+        assert_eq!(services.put_at(9, song("y")), 4);
         assert_eq!(services.chosen, Some(2));
-        // A song it has already isn't added again, and nothing is opened.
-        assert_eq!(services.put_at(0, song("c")), None);
-        assert_eq!((services.list[0].items.len(), services.chosen), (5, Some(2)));
+        // A song it has already goes in again, at the top, and b is still open, further down.
+        assert_eq!(services.put_at(0, song("c")), 0);
+        assert_eq!((services.list[0].items.len(), services.chosen), (6, Some(3)));
         // With nothing open, nothing is opened.
         services.chosen = None;
-        assert_eq!(services.put_at(0, song("z")), Some(0));
+        assert_eq!(services.put_at(0, song("z")), 0);
         assert_eq!(services.chosen, None);
     }
 
@@ -2089,5 +2190,94 @@ mod tests {
             assert_eq!(made.len(), 2);
             assert_ne!(made[0], made[1]);
         }
+    }
+
+    /// A song in the playlist twice is two items, and each keeps its own id whatever is done
+    /// around it, so a remote page that has one of them open still has that one: an id worked
+    /// out again from the items alone would go to whichever copy came first.
+    #[test]
+    fn two_copies_of_a_song_keep_their_own_uids_through_every_change() {
+        let mut services = Services::default();
+        for key in ["a", "b", "a"] {
+            services.add(song(key));
+        }
+        let first = services.front().uids();
+        let at = |services: &Services, uid: Uuid| services.front().place_of_uid(uid);
+        // Another copy put in above both: the new one has a new id, the others their own.
+        services.insert(0, song("a"));
+        let now = services.front().uids();
+        assert_eq!(now[1..], first[..]);
+        assert!(!first.contains(&now[0]));
+        // The first of them taken out: the last copy still has its id, and the one taken out's
+        // id names nothing.
+        let removed = services.remove_items(0, &[1]);
+        assert_eq!((at(&services, first[0]), at(&services, first[2])), (None, Some(2)));
+        // Put back (Undo): where it was, and the others still their own.
+        assert!(services.put_back(0, &removed));
+        assert_eq!((at(&services, first[1]), at(&services, first[2])), (Some(2), Some(3)));
+        // Moved to the top, and one place down again; several moved together.
+        assert!(services.move_item(3, 0));
+        assert_eq!(at(&services, first[2]), Some(0));
+        assert!(services.nudge(0, false));
+        assert_eq!(at(&services, first[2]), Some(1));
+        assert!(services.nudge_many(&[1, 2], false).is_some());
+        assert_eq!(at(&services, first[2]), Some(2));
+        assert!(services.move_items(&[2, 3], 0).is_some());
+        assert_eq!(at(&services, first[2]), Some(0));
+        // A theme version set for one copy, and taken off again: each keeps its own.
+        let before = services.front().uids();
+        let titles: Vec<&str> = services.front().items.iter().map(Item::title).collect();
+        assert_eq!(titles, ["A", "A", "A", "B"]);
+        let offering = ShowWith { version: Uuid::from_u128(5), keep: false };
+        assert!(services.set_show_with(1, Some(offering)));
+        assert!(services.set_show_with(0, Some(offering)));
+        assert!(services.set_show_with(0, None));
+        assert_eq!(services.front().uids(), before);
+        assert_eq!(services.front().items[1].show_with(), Some(offering));
+        assert_eq!(services.front().items[0].show_with(), None);
+        // A placeholder filled with it: a new id for the new copy, the others their own.
+        services.add(Item::Placeholder { name: "Closing".to_owned() });
+        let before = services.front().uids();
+        assert!(services.fill(4, song("a")));
+        let after = services.front().uids();
+        assert_eq!(after[..4], before[..4]);
+        assert!(!before.contains(&after[4]));
+        // Saved and read again: the same.
+        let again = Services::from_json(&services.to_json()).expect("read back");
+        assert_eq!(again.front().items, services.front().items);
+        assert_eq!(again.front().uids(), after);
+    }
+
+    /// The file keeps a playlist's items as they are, a song twice too, in the form older
+    /// builds write and read: `Item` and `Services` have the same shape as in dev.32 (and every
+    /// build since), so an older SoftPresenter opens such a file with both copies in their places,
+    /// and this one opens a file an older one wrote with a song twice (a playlist made from a
+    /// planner could have one) the same way.
+    #[test]
+    fn a_playlist_with_a_song_twice_is_written_and_read_with_both_in_their_places() {
+        let one = "00000000-0000-4000-8000-000000000001";
+        let two = "00000000-0000-4000-8000-000000000002";
+        let three = "00000000-0000-4000-8000-000000000003";
+        let older = format!(
+            r#"{{"format": "softpresenter-services", "version": 2, "current": 0, "list": [{{"name": "Concert",
+            "items": [{{"kind": "song", "key": "a", "title": "A"}}, {{"kind": "header", "name": "Closing"}},
+            {{"kind": "song", "key": "a", "title": "A"}}], "uids": ["{one}", "{two}", "{three}"]}}]}}"#
+        );
+        let read = Services::from_json(&older).expect("read");
+        assert_eq!(
+            read.front().items,
+            [song_titled("a", "A"), Item::Header { name: "Closing".to_owned() }, song_titled("a", "A")]
+        );
+        let uids: Vec<String> = read.front().uids().iter().map(Uuid::to_string).collect();
+        assert_eq!(uids, [one, two, three], "each copy keeps the id it was written with");
+        assert!(!read.changed, "nothing to write again");
+        // Written as before: version 2 (no new kind of item), both copies, and read back alike.
+        let written = read.to_json();
+        assert!(written.contains("\"version\": 2"), "{written}");
+        let value: serde_json::Value = serde_json::from_str(&written).expect("JSON");
+        let items = value["list"][0]["items"].as_array().expect("items");
+        assert_eq!(items.len(), 3);
+        assert_eq!((items[0]["key"].as_str(), items[2]["key"].as_str()), (Some("a"), Some("a")));
+        assert_eq!(Services::from_json(&written).expect("again").front().uids(), read.front().uids());
     }
 }

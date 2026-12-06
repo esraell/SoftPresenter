@@ -399,7 +399,10 @@ fn redo_items(state: &mut HomeState, removed: &RemovedItems, back: bool) -> bool
             return false;
         }
         if removed.playlist == state.services.current {
-            state.item_picks.places = removed.items.iter().map(|(at, _)| *at).collect();
+            // Each item put back pushes those from its place down, the earliest first.
+            let places: Vec<usize> = removed.items.iter().map(|(at, _)| *at).collect();
+            state.items_moved(|place| Some(place_after_putting_back(place, &places)));
+            state.item_picks.places = places;
             state.item_picks.anchor = state.item_picks.places.first().copied();
             state.item_picks.made_in(&state.services);
         }
@@ -410,9 +413,18 @@ fn redo_items(state: &mut HomeState, removed: &RemovedItems, back: bool) -> bool
         }
         let places: Vec<usize> = removed.items.iter().map(|(at, _)| *at).collect();
         state.services.remove_items(removed.playlist, &places);
+        if removed.playlist == state.services.current {
+            state.items_moved(|place| crate::service::place_after_taking_out(place, &places));
+        }
         state.item_picks = crate::home::ItemPicks::default();
     }
     true
+}
+
+/// Where an item at `place` is once items were put back at `put` (the places they have now, in
+/// order, as [`crate::service::Services::put_back`] puts them, the earliest first).
+fn place_after_putting_back(place: usize, put: &[usize]) -> usize {
+    put.iter().fold(place, |place, at| if place >= *at { place + 1 } else { place })
 }
 
 /// The deletes Undo covers, each keeping what went for the app's history. The window's menus,
@@ -430,6 +442,10 @@ impl HomeState {
         self.removed.push(Removed::Items(RemovedItems { playlist, name, items: items.clone() }));
         if playlist == self.services.current {
             self.item_picks = crate::home::ItemPicks::default();
+            // What names an item by its place follows it (the other copy of a song taken out
+            // is still known as itself); what named one taken out names none.
+            let taken: Vec<usize> = items.iter().map(|(at, _)| *at).collect();
+            self.items_moved(|place| crate::service::place_after_taking_out(place, &taken));
         }
         items
     }
@@ -694,5 +710,57 @@ mod tests {
         }
         assert_eq!(state.messages[0].name, "One");
         assert!(state.message_live.is_none() && state.props_live.is_empty(), "back in the list, not on screen");
+    }
+
+    /// A song in the playlist twice (Alpha, Beta, Alpha), on screen from its second copy, with a
+    /// theme version on for it: the first copy taken out, put back by Undo, taken out again by
+    /// Redo, and the items moved about, the second stays the one on screen and the one the version
+    /// is on for. The copy on screen taken out itself is on screen from no item; the other copy is
+    /// then taken for it, as for a song put on screen from the library.
+    #[test]
+    fn the_copy_of_a_song_on_screen_stays_itself_as_the_other_is_taken_out_put_back_or_moved() {
+        use crate::versions::Showing;
+        let mut state = HomeState::default();
+        for (key, title) in [("a", "Alpha"), ("b", "Beta"), ("a", "Alpha")] {
+            state.services.add(Item::song(key, title));
+        }
+        (state.services.chosen, state.live_item) = (Some(1), Some(2));
+        let alphas = |state: &HomeState| -> Vec<usize> {
+            let items = &state.services.front().items;
+            (0..items.len()).filter(|at| matches!(&items[*at], Item::Song { key, .. } if key == "a")).collect()
+        };
+        let on_screen = |state: &HomeState| state.item_on_screen(&alphas(state));
+        let version = Uuid::from_u128(4);
+        let here = Showing { song: 0, item: Some(2) };
+        state.version_switch.use_version(Some(version), false, Some(here));
+        state.version_switch.slide_on(here, None);
+        // The first copy taken out: the second is at 1 now, and still on screen in the version.
+        state.take_out_items(0, &[0]);
+        assert_eq!((on_screen(&state), state.services.chosen), (Some(1), Some(0)));
+        assert!(state.version_switch.lights(1, version));
+        // Undo puts it back where it was; Redo takes it out again.
+        let step = state.removed.pop().expect("kept for Undo");
+        assert!(step.redo(&mut state, true));
+        assert_eq!((alphas(&state), on_screen(&state)), (vec![0, 2], Some(2)));
+        assert!(state.version_switch.lights(2, version));
+        assert!(step.redo(&mut state, false));
+        assert_eq!(on_screen(&state), Some(1));
+        // Moved: Alpha (on screen) up above Beta, and back down with Move Down.
+        assert!(state.move_items_with(|services| services.move_item(1, 0)));
+        assert_eq!((on_screen(&state), state.version_switch.lights(0, version)), (Some(0), true));
+        assert!(state.move_items_with(|services| services.nudge(0, false)));
+        assert_eq!((on_screen(&state), state.version_switch.lights(1, version)), (Some(1), true));
+        // Another copy put in above it, after Beta (the open item), as Add to Playlist does: the
+        // new one is open, and the one on screen is still itself, a place further down.
+        state.services.chosen = Some(0);
+        crate::studio::add_items(&mut state, 0, vec![Item::song("a", "Alpha")]);
+        assert_eq!((alphas(&state), state.services.chosen), (vec![1, 2], Some(1)));
+        assert_eq!(on_screen(&state), Some(2));
+        assert!(state.version_switch.lights(2, version));
+        assert_eq!(state.notices.take_newest().as_deref(), Some("Added Alpha to Service again."));
+        // The copy on screen taken out: on screen from no item now, and the open one (the other
+        // copy) is taken for it.
+        state.take_out_items(0, &[2]);
+        assert_eq!((state.live_item, on_screen(&state)), (None, Some(1)));
     }
 }

@@ -5319,6 +5319,71 @@ fn a_playlist_is_made_and_run_from_item_to_item() {
     assert!(saved.contains("Evening Test") && saved.contains("John 3:16-17"), "the playlist was saved: {saved}");
 }
 
+/// A song sung again later in the service: `sp playlist add` of a song the playlist has already
+/// adds it again, as an item of its own, and says where both are. Each copy is run as its own
+/// item: Next at the end of the first goes on to the song after it, not to the second copy, and
+/// `status` says which copy is on screen. Taking one copy out leaves the other, and the playlist
+/// is read back with both after a restart.
+#[test]
+fn a_song_added_twice_is_two_items_run_and_kept_each_in_its_place() {
+    let Some(run) = Run::new("a_song_added_twice_is_two_items_run_and_kept_each_in_its_place") else { return };
+    let alpha = run.file("Alpha.txt");
+    let beta = run.file("Beta.txt");
+    std::fs::write(&alpha, song_text(&[("Verse 1", "Alpha one"), ("Verse 2", "Alpha two")])).expect("Alpha");
+    std::fs::write(&beta, song_text(&[("Verse 1", "Beta one")])).expect("Beta");
+    let copy = run.start(&[]);
+    copy.ok(&["song", "import", &alpha.to_string_lossy(), &beta.to_string_lossy()]);
+    copy.ok(&["playlist", "new", "Concert"]);
+    let first = copy.ok(&["playlist", "add", "Alpha", "to", "Concert"]);
+    assert_eq!(first.text, "Added Alpha to Concert.");
+    copy.ok(&["playlist", "add", "Beta", "to", "Concert"]);
+    let again = copy.ok(&["playlist", "add", "Alpha", "to", "Concert"]);
+    assert_eq!(again.text, "Added Alpha to Concert again: it is items 1 and 3 now.");
+    let items = copy.ok(&["playlist", "Concert"]).data;
+    let titles: Vec<&str> = items.as_array().into_iter().flatten().filter_map(|item| item["title"].as_str()).collect();
+    assert_eq!(titles, ["Alpha", "Beta", "Alpha"], "{items}");
+    let uid = |items: &serde_json::Value, at: usize| items[at]["uid"].as_str().unwrap_or_default().to_owned();
+    assert_ne!(uid(&items, 0), uid(&items, 2), "two items, each its own: {items}");
+    copy.ok(&["playlist", "open", "Concert"]);
+    copy.ok(&["continuous", "on"]);
+    // A title names both: refused, with their numbers.
+    copy.refused(&["playlist", "go", "Alpha"], "Give its number instead");
+    // The first copy to its end: Next goes on to Beta, then to the second copy.
+    copy.ok(&["playlist", "go", "1", "1"]);
+    assert_eq!(copy.status()["live"]["item"], 1);
+    copy.ok(&["next"]);
+    copy.assert_live("Alpha", 2);
+    copy.ok(&["next"]);
+    copy.assert_live("Beta", 1);
+    assert_eq!(copy.status()["live"]["item"], 2);
+    copy.ok(&["next"]);
+    copy.assert_live("Alpha", 1);
+    assert_eq!(copy.status()["live"]["item"], 3, "the second copy, from its own place");
+    copy.ok(&["next"]);
+    let end = copy.ok(&["next"]);
+    assert_eq!(end.data["at_end"], true, "the second copy is the last item: {end:?}");
+    // Back from the second copy's first slide: into Beta, not into the first copy.
+    copy.ok(&["previous"]);
+    copy.ok(&["previous"]);
+    copy.assert_live("Beta", 1);
+    // The second copy, on screen again, stays it when the first is taken out (by its number).
+    copy.ok(&["playlist", "go", "3", "1"]);
+    copy.ok(&["playlist", "remove", "1", "from", "Concert"]);
+    let items = copy.ok(&["playlist", "Concert"]).data;
+    let titles: Vec<&str> = items.as_array().into_iter().flatten().filter_map(|item| item["title"].as_str()).collect();
+    assert_eq!(titles, ["Beta", "Alpha"], "{items}");
+    assert_eq!(copy.status()["live"]["item"], 2, "the copy on screen, where it is now");
+    copy.ok(&["undo"]);
+    assert_eq!(copy.status()["live"]["item"], 3, "put back above it, it is the third again");
+    copy.quit().assert_clean(&run);
+    // Both copies are read back, in their places.
+    let copy = run.start(&[]);
+    let items = copy.ok(&["playlist", "Concert"]).data;
+    let titles: Vec<&str> = items.as_array().into_iter().flatten().filter_map(|item| item["title"].as_str()).collect();
+    assert_eq!(titles, ["Alpha", "Beta", "Alpha"], "after a restart: {items}");
+    copy.quit().assert_clean(&run);
+}
+
 /// A playlist's items moved just before a quit come back in their new order at the next start,
 /// and the log says the same of the playlists written at the quit and read at the start.
 #[test]

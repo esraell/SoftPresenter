@@ -75,16 +75,14 @@ impl Switch {
         self.on = version.map(|version| On { version, from: showing, keep });
     }
 
-    /// An item went into the playlist in front at `at`: the item last on screen and the one the
-    /// version is on for move down with the items from there on, so they are still the same.
-    pub fn item_put_in(&mut self, at: usize) {
+    /// The items of the playlist in front changed places (put in, taken out, moved): `now` says
+    /// where the item at a place is now, `None` when it was taken out. The item last on screen
+    /// and the one the version is on for follow theirs, so a song the playlist has twice is still
+    /// told from its other copy; one taken out is known by its song alone.
+    pub fn items_moved(&mut self, now: impl Fn(usize) -> Option<usize>) {
         let from = self.on.as_mut().and_then(|on| on.from.as_mut());
         for showing in [self.last.as_mut(), from].into_iter().flatten() {
-            if let Some(item) = showing.item.as_mut()
-                && *item >= at
-            {
-                *item += 1;
-            }
+            showing.item = showing.item.and_then(&now);
         }
     }
 
@@ -589,14 +587,44 @@ mod tests {
         let mut switch = Switch::default();
         switch.use_version(Some(OFFERING), false, Some(item(1, 2)));
         switch.slide_on(item(1, 2), None);
+        let put_in = |at: usize| move |place: usize| Some(if place >= at { place + 1 } else { place });
         // Put in below: nothing moves.
-        switch.item_put_in(3);
+        switch.items_moved(put_in(3));
         assert!(switch.lights(2, OFFERING));
         // Put in above: both move down with the item.
-        switch.item_put_in(0);
+        switch.items_moved(put_in(0));
         assert!(switch.lights(3, OFFERING));
         assert!(!switch.slide_on(item(1, 3), None), "the same item: the version goes on");
         assert_eq!(switch.version(), Some(OFFERING));
+    }
+
+    /// The song is in the playlist twice (items 1 and 3), on screen in a version from item 3.
+    /// Moved, the version follows its item; the other copy, put on screen, ends it.
+    #[test]
+    fn a_version_on_for_one_copy_of_a_song_follows_it_as_the_items_move() {
+        let mut switch = Switch::default();
+        switch.use_version(Some(OFFERING), false, Some(item(1, 3)));
+        switch.slide_on(item(1, 3), None);
+        // Item 3 moved to the top: the others move down one.
+        switch.items_moved(|place| {
+            Some(if place == 3 {
+                0
+            } else if place < 3 {
+                place + 1
+            } else {
+                place
+            })
+        });
+        assert!(switch.lights(0, OFFERING) && !switch.lights(2, OFFERING));
+        assert!(!switch.slide_on(item(1, 0), None), "the same copy: the version stays");
+        assert_eq!(switch.version(), Some(OFFERING));
+        // An item under it taken out (at 1): it stays at the top, and the other copy (at 2) moves
+        // up to 1.
+        switch.items_moved(|place| if place == 1 { None } else { Some(if place > 1 { place - 1 } else { place }) });
+        assert!(switch.lights(0, OFFERING));
+        // The other copy goes on screen: another item, back to the usual look.
+        assert!(switch.slide_on(item(1, 1), None));
+        assert_eq!(switch.version(), None);
     }
 
     #[test]

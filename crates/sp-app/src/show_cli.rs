@@ -118,6 +118,8 @@ impl crate::App {
                 ));
             }
             commands.push(Command::GoTo(SlideRef { presentation: song, slide: number - 1 }));
+            // On screen from this item: of a song the playlist has twice, this copy.
+            self.with_state(|state| state.live_item = Some(at));
         }
         self.apply(commands);
         if slide.is_some() {

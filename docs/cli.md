@@ -519,7 +519,7 @@ deleted)".
 |---|---|
 | `bible REFERENCE` | Looks a passage up on the Bible page, with the translations and options chosen there |
 | `bible REFERENCE --show` | The same, and puts its first verse on screen; `next` and `previous` then go verse by verse (with a slide a verse, on through the passage's chapter) |
-| `bible REFERENCE --add [to PLAYLIST]` | Looks it up and keeps it in a playlist, as the page's + Add does; the same passage in the same translations goes in once ("John 3:16 is already in Sunday.") |
+| `bible REFERENCE --add [to PLAYLIST]` | Looks it up and keeps it in a playlist, as the page's + Add does; the same passage in the same translations, there already, goes in again and the reply says where both are ("Added John 3:16 to Sunday again: it is items 2 and 5 now.") |
 | `bible text REFERENCE` | The passage's verses, slide by slide, made with the Bible page's translations and options as looking it up would make them, but leaving the page as it is (what it shows, what is typed in it, and the view the window is in): for a script or an assistant reading a passage while the operator uses the page |
 | `bible search WORDS` | Verses with those words, in the Bibles in use written in their alphabet (in the first translation when none is), each named in its Bible's language with its numbers; each line names its Bible when more than one has them. The page's own Search and what it found stay as they are |
 | `bible rows [BIBLE…]` | The translations shown, first to last; with names (short or whole), sets them |
@@ -874,15 +874,15 @@ it and `slide frame` moves it, while `slide text` and `slide style` say "The sli
 | Command | Does |
 |---|---|
 | `playlist open NAME` | Puts a playlist in front |
-| `playlist add SONG [to PLAYLIST]` | Adds a song at the end (of the playlist in front if none is named); `VoxLive` adds the VoxLive item, once VoxLive is connected |
+| `playlist add SONG [to PLAYLIST]` | Adds a song at the end (of the playlist in front if none is named); `VoxLive` adds the VoxLive item, once VoxLive is connected. A song the playlist has already goes in again, as another item (a song sung again later), and the reply says where each is: "Added River Song to Sunday again: it is items 2 and 5 now." (so a script run twice adds it twice; `playlist` lists them, each with its own `uid`) |
 | `playlist new NAME`, `playlist rename OLD to NEW`, `playlist delete NAME` | Makes, renames or deletes a playlist (the last one stays; deleted at once, `sp undo` puts it back). The playlist in front stays in front with its open item; deleting the one in front brings the one before it (or the next) to the front |
 | `playlist remove ITEM [from PLAYLIST]`, `playlist move ITEM to N [in PLAYLIST]` | Takes out or moves an item, by number, title or `uid` (from `playlist --json`, which names it exactly wherever it has moved to); the open item of the playlist in front stays open (unless it is the one taken out) |
 | `playlist header TEXT [at N] [in PLAYLIST]` | A header that groups the items after it |
 | `playlist media ITEM [at N] [in PLAYLIST]` | A picture or video from the media bin (the countdown video) |
 | `playlist media-playlist NAME [at N] [in PLAYLIST]` | A media playlist (the announcement loop), to play from the playlist |
 | `playlist placeholder NAME [at N] [in PLAYLIST]` | A place kept for something to come (the sermon slides) |
-| `playlist passage REFERENCE [at N] [in PLAYLIST]` | A Bible passage, kept as `bible REFERENCE --add` keeps one (the Bible page's translations and options, named in the language typed; the same passage in the same translations goes in once), but leaving the Bible page as it is |
-| `playlist fill PLACEHOLDER with SONG`, `… with media ITEM` `[in PLAYLIST]` | Puts a song, or a picture or video, in a placeholder's place (a song the playlist has elsewhere already is refused, and stays where it is: "River Song is already in Sunday Evening (item 4); a playlist has a song once."); in the playlist in front it becomes the open item, in another the open item stays |
+| `playlist passage REFERENCE [at N] [in PLAYLIST]` | A Bible passage, kept as `bible REFERENCE --add` keeps one (the Bible page's translations and options, named in the language typed; the same passage in the same translations there already goes in again, and the reply says where the other is), but leaving the Bible page as it is; the open item stays open |
+| `playlist fill PLACEHOLDER with SONG`, `… with media ITEM` `[in PLAYLIST]` | Puts a song, or a picture or video, in a placeholder's place (a song the playlist has elsewhere already goes in too, and stays where it is: "Filled the placeholder Closing in Sunday Evening with River Song; it is at place 4 too."); in the playlist in front it becomes the open item, in another the open item stays |
 | `playlist item N show-with NAME\|usual [--keep] [in PLAYLIST]` | The theme version a song or passage goes on screen in (see [theme versions](#theme-versions)) |
 
 `playlist go` takes the item's `uid` too. In `playlist header|media|media-playlist|placeholder|passage`, a last `in` names a playlist only when

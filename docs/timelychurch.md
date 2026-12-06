@@ -152,7 +152,9 @@ songs are in the library.
   make one playlist: the plan's order, the setlist's songs in its `worship` places (by label) or
   its empty song places; the setlist is then no playlist of its own.
 - A song not in the library (not fetched yet, or deleted in TimelyChurch) keeps its place as a
-  placeholder with its title. A song comes once, as in any playlist.
+  placeholder with its title. A song the service sings twice is in the playlist twice, each at
+  its place, as in any playlist; checking the same service again changes nothing (the playlist is
+  made again only when its fingerprint changes).
 - Services with the same name get their date added: "Sunday Service (2026-12-06)".
 - Names the app gives (a placeholder with no title: Song, Reading, Sermon…) are in the language
   set.

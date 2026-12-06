@@ -1265,26 +1265,43 @@ pub(crate) fn shown_where_dropped(state: &home::HomeState, spot: &PlaylistSpot) 
 /// by its place moves down past them ([`home::HomeState::item_put_in`]), as Add to Playlist has
 /// it ([`studio::add_items`]), so the item on screen below, and the one a theme version is on
 /// for, are still known as themselves; the items picked out are let go once any went in. Not to
-/// be shown ([`shown_where_dropped`]), the open item stays the one it was. Returns the
-/// playlist's name, if it is still there and any went in.
+/// be shown ([`shown_where_dropped`]), the open item stays the one it was. A song the playlist
+/// has already goes in again (dropped again: sung again), and a quiet notice says so; the same
+/// song twice in one drop (two files of it) goes in once. Returns the playlist's name, if it is
+/// still there and any went in.
 pub(crate) fn put_in_playlist(
     state: &mut home::HomeState,
     spot: &PlaylistSpot,
-    items: Vec<service::Item>,
+    mut items: Vec<service::Item>,
 ) -> Option<String> {
+    let mut seen = Vec::new();
+    items.retain(|item| {
+        let first = !seen.iter().any(|have: &service::Item| have.same_as(item));
+        seen.push(item.clone());
+        first
+    });
     let at = spot.found_in(&state.services).filter(|_| !items.is_empty())?;
     let (shown, front) = (shown_where_dropped(state, spot), state.services.front_at());
-    let (open, count) = (state.services.chosen, state.services.front().items.len());
-    let went = state.services.put_in(at, spot.after, items);
+    let open = state.services.chosen;
+    let again: Vec<String> = items
+        .iter()
+        .filter(|item| state.services.place_of(at, item).is_some())
+        .map(|item| item.title().to_owned())
+        .collect();
+    let count = items.len();
+    let went = state.services.put_in(at, spot.after, items)?;
+    let again: Vec<&str> = again.iter().map(String::as_str).collect();
+    if let Some(said) = studio::said_again(&again, count, &state.services.list[at].name) {
+        state.notices.info(said);
+    }
     // Checked after, as Add to Playlist does: the last one put in is open now, so a pick made
-    // before is let go (Delete takes the item just added); none went in, the picks stay.
+    // before is let go (Delete takes the item just added).
     state.item_picks.check(&state.services);
     if at == front {
         // In front, they went in one after another from just after the item named (or at its end).
-        let first = spot.after.map_or(count, |after| (after + 1).min(count));
-        let put = went.iter().filter(|went| **went).count();
-        (first..first + put).for_each(|place| state.item_put_in(place));
+        went.clone().for_each(|place| state.item_put_in(place));
         if !shown {
+            let (first, put) = (went.start, went.len());
             state.services.chosen = open.map(|open| if open >= first { open + put } else { open });
         }
     }
@@ -1392,18 +1409,19 @@ pub(crate) fn place_made_song(
     item: service::Item,
 ) -> Option<String> {
     let (shown, front, open) = (shown_where_dropped(state, spot), state.services.front_at(), state.services.chosen);
-    let placed = deck_drops.place(&mut state.services, spot, item.clone())?;
+    let placed = deck_drops.place(&mut state.services, spot, item)?;
     // Checked after, as `put_in_playlist` and Add to Playlist do, whatever was dropped: once it
     // is in the playlist in front, a pick made before is let go, and Delete takes the open item
     // (the one just added, when it is shown).
     state.item_picks.check(&state.services);
-    if let Some(at) = state.services.place_of(front, &item) {
+    if placed.playlist == front {
+        let at = placed.at;
         state.item_put_in(at);
         if !shown {
             state.services.chosen = open.map(|open| if open >= at { open + 1 } else { open });
         }
     }
-    Some(placed)
+    Some(placed.name)
 }
 
 /// The copy Duplicate makes of the song at `index` (`SongRequest::Duplicate`, from a song's menu,
@@ -6014,32 +6032,34 @@ impl App {
 
     /// Which item of the playlist in front the slide on screen (or last on screen) is from. A
     /// song the playlist holds twice: the item it was put on screen from, then the open one,
-    /// then the first.
+    /// then the first ([`home::HomeState::item_on_screen`]).
     fn cursor_item(&self, stops: &[running::Stop]) -> running::Here {
         use running::Here;
         let Some(cursor) = self.show.cursor() else { return Here::Nothing };
         let Some(running) = self.running.as_ref() else { return Here::Nothing };
-        let state = &running.home_state;
-        let holds: Vec<usize> = if self.bible_slots.contains(&cursor.presentation) {
-            let title = self.show.presentations().get(cursor.presentation).map(|p| p.title.as_str());
+        let holds = self.items_holding(cursor.presentation, stops);
+        running.home_state.item_on_screen(&holds).map_or(Here::Elsewhere, Here::Item)
+    }
+
+    /// The items of the playlist in front that show this presentation: the items of its song,
+    /// or, for one of the Bible page's places, of the passage it holds (more than one when the
+    /// playlist has it twice).
+    fn items_holding(&self, presentation: usize, stops: &[running::Stop]) -> Vec<usize> {
+        let Some(state) = self.running.as_ref().map(|running| &running.home_state) else { return Vec::new() };
+        if self.bible_slots.contains(&presentation) {
+            let title = self.show.presentations().get(presentation).map(|p| p.title.as_str());
             let items = &state.services.front().items;
             (0..items.len())
                 .filter(|at| {
                     matches!(&items[*at], service::Item::Passage(saved)
-                        if title.is_some_and(|title| state.bible.holds_kept(cursor.presentation, title, &saved.lookup)))
+                        if title.is_some_and(|title| state.bible.holds_kept(presentation, title, &saved.lookup)))
                 })
                 .collect()
         } else {
             (0..stops.len())
-                .filter(|at| matches!(stops[*at], running::Stop::Song { at, .. } if at == cursor.presentation))
+                .filter(|at| matches!(stops[*at], running::Stop::Song { at, .. } if at == presentation))
                 .collect()
-        };
-        [state.live_item, state.services.chosen]
-            .into_iter()
-            .flatten()
-            .find(|item| holds.contains(item))
-            .or_else(|| holds.first().copied())
-            .map_or(Here::Elsewhere, Here::Item)
+        }
     }
 
     /// Next (`forward`) or Previous, from a key, the menu or the command line: the keys act on
@@ -6196,7 +6216,14 @@ impl App {
             _ => Vec::new(),
         };
         match running::enter(&stops, listed, picked) {
-            Some(running::Do::Show(command)) => self.apply(vec![picked_command.unwrap_or(command)]),
+            Some(running::Do::Show(command)) => {
+                if let Some(at) = picked
+                    && let Some(running) = self.running.as_mut()
+                {
+                    running.home_state.pick_taken(&self.show, at);
+                }
+                self.apply(vec![picked_command.unwrap_or(command)]);
+            }
             Some(running::Do::Start { item, last }) => self.start_item(item, last),
             Some(running::Do::Say(_) | running::Do::Stay(_)) | None => {}
         }
@@ -18344,27 +18371,37 @@ mod tests {
         let titles: Vec<&str> = songs.iter().map(|song| song.title.as_str()).collect();
         assert_eq!(titles, ["Evening Lantern", "Anchor Song", "Dawn Road"], "each song once");
         assert_eq!(landed, [1, 0, 1, 2]);
-        // Dropped on the playlist in front after its first item: in, in order, there; on
-        // another playlist's row: at its end, in order.
-        let item = |at: usize| service::Item::song(format!("song-{at}"), songs[at].title.clone());
-        let mut services = service::Services::default();
-        services.list[0].items = vec![
+        // Dropped on the playlist in front after its first item: in, in order, there, the song
+        // the bundle has twice once; on another playlist's row: at its end, in order.
+        let items = || -> Vec<service::Item> {
+            landed.iter().map(|&at| service::Item::song(format!("song-{at}"), songs[at].title.clone())).collect()
+        };
+        let mut state = home::HomeState::default();
+        state.services.list[0].items = vec![
             service::Item::Header { name: "Welcome".to_owned() },
             service::Item::Header { name: "Sermon".to_owned() },
         ];
-        services.list.push(service::Service {
+        state.services.list.push(service::Service {
             name: "Evening".to_owned(),
             items: Vec::new(),
             uids: Default::default(),
             origin: None,
         });
-        services.put_in(0, Some(0), landed.iter().map(|&at| item(at)).collect());
-        services.put_in(1, Some(0), landed.iter().map(|&at| item(at)).collect());
-        let names = |playlist: usize| -> Vec<String> {
-            services.list[playlist].items.iter().map(|item| item.title().to_owned()).collect()
+        let spot = |index: usize, name: &str| PlaylistSpot { index, name: name.to_owned(), after: Some(0), drop: None };
+        let front = state.services.list[0].name.clone();
+        assert!(put_in_playlist(&mut state, &spot(0, &front), items()).is_some());
+        assert!(put_in_playlist(&mut state, &spot(1, "Evening"), items()).is_some());
+        let names = |state: &home::HomeState, playlist: usize| -> Vec<String> {
+            state.services.list[playlist].items.iter().map(|item| item.title().to_owned()).collect()
         };
-        assert_eq!(names(0), ["Welcome", "Anchor Song", "Evening Lantern", "Dawn Road", "Sermon"]);
-        assert_eq!(names(1), ["Anchor Song", "Evening Lantern", "Dawn Road"]);
+        assert_eq!(names(&state, 0), ["Welcome", "Anchor Song", "Evening Lantern", "Dawn Road", "Sermon"]);
+        assert_eq!(names(&state, 1), ["Anchor Song", "Evening Lantern", "Dawn Road"]);
+        assert!(state.notices.newest().is_none(), "none was in either already");
+        // The bundle dropped again on Evening: its songs go in again (sung again), and a quiet
+        // notice says so.
+        put_in_playlist(&mut state, &spot(1, "Evening"), items());
+        assert_eq!(names(&state, 1).len(), 6);
+        assert_eq!(state.notices.newest(), Some("3 of those added were already in Evening."));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -62,8 +62,8 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   holds the graphics card long enough to risk the audience screens' pictures, the rest of that
   drag falls back to taking the size on once it has stopped changing for a moment.
 - **A refusal is a brief cue, not a notice.** When nothing happens and the operator should know
-  why ("That is the last slide of the playlist.", "Two is already in Sunday.", "There is no
-  song to edit yet…"), a small dark chip says so for about 2.4 seconds under the place of
+  why ("That is the last slide of the playlist.", "There is no song to edit yet…"), a small
+  dark chip says so for about 2.4 seconds under the place of
   action: under what was clicked, or under the preview's readout when it was a key. It never
   goes in the list (the log keeps it).
 - Songs shown as a grid of slides, a words-only view or a table (number, group, words, notes),
@@ -699,13 +699,21 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   **Adding is the same everywhere:** Add to playlist, a song's Add to the playlist in front,
   the find box's Command-Return and the Bible page's + Add put what they add just after the
   open item (at the end with none open), and it becomes the open item; another playlist takes
-  it at its end. A playlist has a song (or a passage) once: a song's pickers mark the songs it
-  has already ("In this playlist" at the right of the song, in Add to playlist ▸ A Song and Fill
-  with Song), and adding one again changes nothing but a brief cue says so ("Two is already in Sunday.").
-  Nothing is said for what was added where it is seen; an entry in the notices says where it went only when
-  that is out of sight (another playlist, or the playlist in front while a library, the
-  chooser or the Bible page is showing): "Added Harbour Lights to Evening.", "Added 2 songs to
-  Evening.".
+  it at its end. **A song sung again** (at the start and again at the end) can be in a playlist
+  twice, or more, each at its own place, and each is an item of its own: opened, gone through
+  with Next and Previous (Next at the end of the first goes on to the item after it, not to the
+  second copy), set to a theme version, moved and taken out by itself. The slide on screen is
+  from one of them: only that one's number is orange and its tiles lit (the one it was put on
+  screen from, else the open one, else the first), and a click on the other copy's slide puts it
+  on screen from there. A Bible passage read again is the same. A song's pickers mark the songs
+  the playlist has already ("In this playlist" at the right of the song, in Add to playlist ▸ A
+  Song and Fill with Song; "· in it already" after a playlist's name in Add to Playlist ▸), and
+  adding one again puts it in again, with a quiet entry in the notices, so a second click by
+  mistake is noticed (Remove from Playlist takes it out): "Added Two to Sunday again.". Nothing else is said
+  for what was added where it is seen; an entry in the notices says where it went only when that
+  is out of sight (another playlist, or the playlist in front while a library, the chooser or
+  the Bible page is showing): "Added Harbour Lights to Evening.", "Added 2 songs to Evening.".
+  Files dropped together that are the same song go in once.
 - **The dock** under the slides stays put while they scroll: a bar with the transition for all
   slides (Cut, Dissolve, or another from Advanced, in a switch of a fixed width), Continuous,
   the theme version button once a theme has a version (see Theme versions), Undo and Redo,
@@ -1800,9 +1808,10 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
 - One click keeps a passage: + Add puts it in the playlist in front (its tooltip names the
   playlist; the ▾ beside it lists the other playlists, then **New Playlist…**, which makes one
   with the passage in it, brings it to the front and opens the Service view with its name ready to
-  type), to be brought back with the same settings. A playlist takes the same passage in the
-  same translations once: adding it again says "John 3:16 is already in Sunday", as `sp bible
-  REFERENCE --add` does; the same verses in other translations go in as another item. It keeps the
+  type), to be brought back with the same settings. The same passage in the same translations
+  added again (read again later) goes in again, and the notice says so ("Added John 3:16 to
+  Sunday again."), as `sp bible REFERENCE --add` does; the same verses in other translations are
+  another passage. It keeps the
   passage asked for (John 3:16), never the chapter round it, named in the language it was typed
   in with that language's numbering, which is kept beside it, so it opens as the same verses
   whatever the Bibles' order or the language chosen (so does the find box's Command-Return, and

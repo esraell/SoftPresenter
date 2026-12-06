@@ -515,6 +515,13 @@ pub struct SlideDeck {
     /// The slides of the passage asked for, ringed, when the Bible page made them into its
     /// chapter's slides (see `bible::page_deck`).
     pub ringed: Option<std::ops::Range<usize>>,
+    /// The playlist has this song or passage more than once, and the slide on screen is from
+    /// another of its items: this one's slides aren't lit.
+    pub other_copy_live: bool,
+    /// Of the items that show this song (a song the playlist has twice), the one whose bar has
+    /// the strip asking about a change made outside SoftPresenter and the field its name is
+    /// retyped in: the open one, else the first. True for a song the playlist has once.
+    pub lead: bool,
 }
 
 impl Deck {
@@ -535,6 +542,9 @@ impl SlideDeck {
     /// The slide of this deck that is on screen, if one is. A playlist's Bible passage is on
     /// screen when one of the Bible page's two places holds it and a slide of that is up.
     fn live_slide(&self, show: &Show, state: &HomeState) -> Option<usize> {
+        if self.other_copy_live {
+            return None;
+        }
         let live = show.live()?;
         match self.at {
             Some(at) => (live.presentation == at).then_some(live.slide),
@@ -660,7 +670,7 @@ pub fn decks(show: &Show, state: &mut HomeState, commands: &mut Vec<Command>) ->
     }
     let items = state.services.front().items.clone();
     let mut budget = 2;
-    items
+    let mut decks: Vec<Deck> = items
         .into_iter()
         .zip(songs.iter().copied())
         .enumerate()
@@ -698,6 +708,8 @@ pub fn decks(show: &Show, state: &mut HomeState, commands: &mut Vec<Command>) ->
                         bible: true,
                         bar: true,
                         ringed: None,
+                        other_copy_live: false,
+                        lead: true,
                     }),
                     Some(Err(problem)) => Deck::Note { item, title, kind: "Bible", words: problem },
                     None => Deck::Note {
@@ -718,6 +730,8 @@ pub fn decks(show: &Show, state: &mut HomeState, commands: &mut Vec<Command>) ->
                     bible: false,
                     bar: true,
                     ringed: None,
+                    other_copy_live: false,
+                    lead: true,
                 }),
                 None => Deck::Note { item, title: String::new(), kind: "Missing", words: String::new() },
             },
@@ -728,7 +742,43 @@ pub fn decks(show: &Show, state: &mut HomeState, commands: &mut Vec<Command>) ->
                 words: t("slides.note.missing", "This presentation is not in the library any more.").to_owned(),
             },
         })
-        .collect()
+        .collect();
+    // A song or passage the playlist has more than once is on screen from one of its items only
+    // (`HomeState::item_on_screen`): the others' slides aren't lit, and a click on one of them
+    // is a click on another item's slide.
+    let holds: Vec<usize> = decks
+        .iter()
+        .filter_map(|deck| match deck {
+            Deck::Slides(slides) => slides.item.filter(|_| slides.live_slide(show, state).is_some()),
+            _ => None,
+        })
+        .collect();
+    if holds.len() > 1 {
+        let on = state.item_on_screen(&holds);
+        for deck in &mut decks {
+            if let Deck::Slides(slides) = deck
+                && slides.item.is_some_and(|item| holds.contains(&item) && Some(item) != on)
+            {
+                slides.other_copy_live = true;
+            }
+        }
+    }
+    // A song the playlist has twice: the strip asking about a change made outside SoftPresenter,
+    // and the field its name is retyped in, are under one of its bars only, the open item's,
+    // else the first's.
+    let open = state.services.chosen;
+    let open_song = open.and_then(|open| songs.get(open).copied().flatten());
+    let mut seen: Vec<usize> = Vec::new();
+    for deck in &mut decks {
+        if let Deck::Slides(slides) = deck
+            && let (Some(item), Some(at)) = (slides.item, slides.at)
+        {
+            let first = !seen.contains(&at);
+            seen.push(at);
+            slides.lead = if open_song == Some(at) { Some(item) == open } else { first };
+        }
+    }
+    decks
 }
 
 /// One song (or the Bible page's passage, or the VoxLive item) shown by itself.
@@ -745,6 +795,8 @@ fn song_alone(show: &Show, state: &HomeState, which: usize, bar: bool) -> Option
         bible,
         bar,
         ringed,
+        other_copy_live: false,
+        lead: true,
     }))
 }
 
@@ -895,7 +947,8 @@ impl Sheet<'_> {
 /// How tall the strip asking about a song changed outside SoftPresenter is, under its title bar
 /// (none while nothing is asked about it), for slides laid out `width` wide.
 fn ask_height(ui: &egui::Ui, state: &HomeState, slides: &SlideDeck, width: f32) -> f32 {
-    let asked = slides.at.filter(|_| !slides.made).is_some_and(|at| state.notices.asks_about(Waiting::Song(at)));
+    let asked =
+        slides.lead && slides.at.filter(|_| !slides.made).is_some_and(|at| state.notices.asks_about(Waiting::Song(at)));
     if asked { crate::notices::ask_strip_height(ui, width - 2.0 * INSET) } else { 0.0 }
 }
 
@@ -1748,7 +1801,7 @@ fn draw_slides(
                     ui.painter().galley(pos2(place.min.x + 4.0, middle - galley.size().y / 2.0), galley, ink);
                     if let Some(hover) = tag.hover {
                         // Only hovering: a click on the tag is still a click on the slide.
-                        let id = ui.scope_id().with(("tag", slide.id, tag.words.clone()));
+                        let id = ui.scope_id().with(("tag", deck.item, slide.id, tag.words.clone()));
                         ui.interact(place, id, Sense::hover()).full_name(hover);
                     }
                     right = place.min.x - 4.0;
@@ -2246,7 +2299,9 @@ fn item_bar(
     // The name; for the song chosen a double click turns it into a field to retype it.
     let mut name_response = None;
     let font = semibold(14.0);
-    let renaming = state.renaming_song.is_some() && song.is_some_and(|(at, _)| at == show.selected());
+    let renaming = state.renaming_song.is_some()
+        && song.is_some_and(|(at, _)| at == show.selected())
+        && slides.is_none_or(|slides| slides.lead);
     if renaming && let (Some(typed), Some((at, song))) = (state.renaming_song.as_mut(), song) {
         // The field takes the room the title had, so the tools after it stay where they were;
         // a longer title scrolls inside it.
@@ -2864,7 +2919,11 @@ fn arrangement_strip(
     let (Some(index), Some(arrangement)) = (deck.at, song.active_arrangement()) else { return };
     let Some(layout) = arrangement_layout(ui, song, width) else { return };
     let id = ui.scope_id().with(("arrangement", deck.item, index));
-    let live = show.live().filter(|live| live.presentation == index).and(show.position()).map(|(step, _)| step);
+    let live = show
+        .live()
+        .filter(|live| live.presentation == index && !deck.other_copy_live)
+        .and(show.position())
+        .map(|(step, _)| step);
     // The arrangement's name: the same menu as the tool on the bar.
     let name = layout.name.translate(origin.to_vec2());
     let pill_at = Rect::from_center_size(name.center(), vec2(name.width(), 21.0));
@@ -4220,6 +4279,36 @@ mod tests {
         assert!(show.live().is_none(), "none of this put anything on screen");
     }
 
+    /// A song in the playlist twice (sung again at the end) is two items, and the slide on
+    /// screen is from one of them: only that copy's tiles are lit. Which one: where it went on
+    /// screen from (a click on its slide, a key), else the open item, else the first.
+    #[test]
+    fn a_song_in_the_playlist_twice_is_lit_only_in_the_copy_it_went_on_screen_from() {
+        let (mut show, mut state) = playlist(&[("Alpha", 2), ("Beta", 1)]);
+        state.services.add(Item::song("title:Alpha", "Alpha"));
+        state.services.chosen = Some(0);
+        show.apply(Command::GoTo(SlideRef { presentation: 0, slide: 1 }));
+        let lit = |show: &Show, state: &mut HomeState| -> Vec<Option<usize>> {
+            let made = decks(show, state, &mut Vec::new());
+            made.iter()
+                .map(|deck| match deck {
+                    Deck::Slides(slides) => slides.live_slide(show, state),
+                    _ => None,
+                })
+                .collect()
+        };
+        state.live_item = Some(0);
+        assert_eq!(lit(&show, &mut state), [Some(1), None, None], "the first copy");
+        state.live_item = Some(2);
+        assert_eq!(lit(&show, &mut state), [None, None, Some(1)], "the second copy");
+        // Not put on screen from either (from the library, say): the open one, else the first.
+        state.live_item = None;
+        state.services.chosen = Some(2);
+        assert_eq!(lit(&show, &mut state), [None, None, Some(1)]);
+        state.services.chosen = Some(1);
+        assert_eq!(lit(&show, &mut state), [Some(1), None, None]);
+    }
+
     #[test]
     fn a_playlists_bible_passage_is_tiles_and_a_click_on_one_puts_that_verse_on_screen() {
         let (mut show, mut state) = playlist(&[("Alpha", 1)]);
@@ -4266,6 +4355,8 @@ mod tests {
             bible: true,
             bar: true,
             ringed: None,
+            other_copy_live: false,
+            lead: true,
         };
         broken.show_slide(&show, &mut state, 0, &mut Vec::new());
         assert!(state.bible.pending.is_none(), "{:?}", state.bible.pending.as_ref().map(|(_, deck)| &deck.title));

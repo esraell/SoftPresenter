@@ -2836,22 +2836,20 @@ fn add_to_library(state: &mut HomeState, id: sp_model::Uuid, keys: &[String]) ->
 }
 
 /// A result of the find box (`found`) has been dropped on a playlist in the chooser (`index`
-/// among the playlists) and added at its end (`added`), or found there already. The search
-/// stays, for the next one (its box has given the keyboard back), and nothing is opened: with the chooser over the list, the notices
-/// say where it went, or a cue that it was there already. A song of the song catalog that went
-/// in joins the library.
-fn found_added_to_playlist(state: &mut HomeState, index: usize, added: bool, found: &crate::home::FoundDrag) {
-    if added {
-        crate::home::found_placed(state, found);
-    }
+/// among the playlists) and added at its end, `again` when it was in it already. The search
+/// stays, for the next one (its box has given the keyboard back), and nothing is opened: with
+/// the chooser over the list, the notices say where it went ("Added Joy to Sunday again." when it
+/// was there already). A song of the song catalog that went in joins the library.
+fn found_added_to_playlist(state: &mut HomeState, index: usize, again: bool, found: &crate::home::FoundDrag) {
+    crate::home::found_placed(state, found);
     let name = found.name.as_str();
     let Some(playlist) = state.services.list.get(index) else { return };
     let list = playlist.name.clone();
-    if added {
-        state.notices.info(tf("left.added", "Added {item} to {list}.", &[("item", name), ("list", &list)]));
-    } else {
-        state.notices.refuse(tf("left.already_in", "{item} is already in {list}.", &[("item", name), ("list", &list)]));
-    }
+    let said = match said_again(&[name], 1, &list).filter(|_| again) {
+        Some(again) => again,
+        None => tf("left.added", "Added {item} to {list}.", &[("item", name), ("list", &list)]),
+    };
+    state.notices.info(said);
 }
 
 /// A song found with the find box (`found`) has been dropped on a library (`added` to it, or
@@ -3412,8 +3410,7 @@ fn add_to_playlist_menu(ui: &mut egui::Ui, show: &Show, state: &mut HomeState, c
     }
     let Some((item, rename)) = made else { return };
     let name = item.title().to_owned();
-    // As every add: after the open item, which it becomes (a song already in the playlist is
-    // not added twice, and a refusal's cue says so).
+    // As every add: after the open item, which it becomes.
     let added = add_items(state, state.services.front_at(), vec![item]) > 0;
     if added
         && rename
@@ -3564,12 +3561,23 @@ fn chooser(ui: &mut egui::Ui, show: &Show, state: &mut HomeState) {
         if let Some(carried) = dropped_on(&response, &target) {
             let items = carried.items(show, state);
             state.item_picks.check(&state.services);
-            let added: Vec<bool> = items.iter().map(|item| state.services.add_to(index, item.clone())).collect();
+            // One the playlist has already goes in again, and a quiet notice says so.
+            let again = there_already(state, index, &items);
+            let titles: Vec<String> = items.iter().map(|item| item.title().to_owned()).collect();
+            for item in items {
+                state.services.add_to(index, item);
+            }
             if let Some(found) = carried.found() {
                 // At the end, under every item picked out, which stay picked.
                 state.item_picks.kept_across(None, &state.services);
                 crate::home::rest_search(ui.ctx(), state);
-                found_added_to_playlist(state, index, added == [true], found);
+                found_added_to_playlist(state, index, again == [true], found);
+            } else {
+                let again: Vec<&str> =
+                    titles.iter().zip(&again).filter(|(_, again)| **again).map(|(t, _)| t.as_str()).collect();
+                if let Some(said) = said_again(&again, titles.len(), &state.services.list[index].name) {
+                    state.notices.info(said);
+                }
             }
         }
         let several = playlists.len() > 1;
@@ -3848,10 +3856,11 @@ pub fn playlist_in_sight(state: &HomeState, playlist: usize) -> bool {
 /// Adds items to a playlist (by its place), as every add does (a song's menu, the find box's
 /// Command-Return, the Bible page's Add): in the playlist in front just after the open item (or
 /// at the end, with none open), in their order, the last of them becoming the open one; in
-/// another playlist at its end. A song or passage the playlist has already isn't added again.
-/// A notice only when they went out of sight (another playlist, or the one in front while it
-/// isn't listed); when one was there already, a refusal's cue says so. Returns how many went
-/// in.
+/// another playlist at its end. A song or passage the playlist has already goes in again, as
+/// another item (a song sung again later in the service). A notice when they went out of sight
+/// (another playlist, or the one in front while it isn't listed), and a quiet one when any was
+/// in it already, so a second click by mistake is noticed ([`said_again`]). Returns how many
+/// went in.
 pub fn add_items(state: &mut HomeState, playlist: usize, items: Vec<crate::service::Item>) -> usize {
     use crate::service::Item;
     let Some(name) = state.services.list.get(playlist).map(|list| list.name.clone()) else { return 0 };
@@ -3860,37 +3869,23 @@ pub fn add_items(state: &mut HomeState, playlist: usize, items: Vec<crate::servi
     let after = front.then(|| state.services.chosen.or(count.checked_sub(1))).flatten();
     let songs = items.iter().all(|item| matches!(item, Item::Song { .. }));
     let titles: Vec<String> = items.iter().map(|item| item.title().to_owned()).collect();
-    let went = state.services.put_in(playlist, after, items);
+    let again = there_already(state, playlist, &items);
+    let Some(went) = state.services.put_in(playlist, after, items) else { return 0 };
     // Into the playlist in front after an item, those that went in went one after another just
     // after it: everything that names one of its items by its place moves down past each
     // ([`HomeState::item_put_in`]), so the item on screen below, and the one a theme version is
     // on for, are still known as themselves, and Next keeps the version. The last one put in is
     // open now, so the items picked out are let go first, as whenever the playlist changes
-    // under them ([`crate::home::ItemPicks::check`]); none went in, they stay.
-    if let (true, Some(after)) = (front, after) {
+    // under them ([`crate::home::ItemPicks::check`]).
+    if let (true, Some(_)) = (front, after) {
         state.item_picks.check(&state.services);
-        let first = (after + 1).min(count);
-        let put = went.iter().filter(|went| **went).count();
-        (first..first + put).for_each(|at| state.item_put_in(at));
+        went.clone().for_each(|at| state.item_put_in(at));
     }
     // Into an empty playlist in front, the last one put in is the open one too.
-    if front && after.is_none() && went.contains(&true) {
+    if front && after.is_none() && !went.is_empty() {
         state.services.chosen = state.services.front().items.len().checked_sub(1);
     }
-    let added: Vec<&str> = titles.iter().zip(&went).filter(|(_, went)| **went).map(|(t, _)| t.as_str()).collect();
-    let already: Vec<&str> = titles.iter().zip(&went).filter(|(_, went)| !**went).map(|(t, _)| t.as_str()).collect();
-    let there = match already.as_slice() {
-        [] => None,
-        [one] => Some(tf("left.already_in", "{item} is already in {list}.", &[("item", one), ("list", &name)])),
-        many => Some(tn(
-            "left.some_already_in",
-            many.len() as u64,
-            "{n} of them is already in {list}.",
-            "{n} of them are already in {list}.",
-            &[("list", &name)],
-        )),
-    };
-    let out_of_sight = match added.as_slice() {
+    let out_of_sight = match titles.as_slice() {
         [] => None,
         _ if playlist_in_sight(state, playlist) => None,
         [one] => Some(tf("left.added", "Added {item} to {list}.", &[("item", one), ("list", &name)])),
@@ -3909,12 +3904,46 @@ pub fn add_items(state: &mut HomeState, playlist: usize, items: Vec<crate::servi
             &[("list", &name)],
         )),
     };
-    match (out_of_sight, there) {
-        (Some(said), _) => state.notices.info(said),
-        (None, Some(there)) => state.notices.refuse(there),
+    let again: Vec<&str> = titles.iter().zip(&again).filter(|(_, again)| **again).map(|(t, _)| t.as_str()).collect();
+    match (said_again(&again, titles.len(), &name), out_of_sight) {
+        (Some(again), Some(added)) if titles.len() > 1 => state.notices.info(format!("{added} {again}")),
+        (Some(again), _) => state.notices.info(again),
+        (None, Some(added)) => state.notices.info(added),
         (None, None) => {}
     }
-    added.len()
+    went.len()
+}
+
+/// For each of `items`, whether the playlist (by its place) has it already: the same song, or the
+/// same passage in the same translations ([`crate::service::Services::place_of`]); and each also
+/// counts the ones before it in `items`, which go in first.
+fn there_already(state: &HomeState, playlist: usize, items: &[crate::service::Item]) -> Vec<bool> {
+    (0..items.len())
+        .map(|at| {
+            state.services.place_of(playlist, &items[at]).is_some()
+                || items[..at].iter().any(|before| before.same_as(&items[at]))
+        })
+        .collect()
+}
+
+/// What a quiet notice says when a song or passage a playlist (`list`) had already went in again,
+/// so a second click by mistake is noticed: "Added Amazing Grace to Sunday again." for the one
+/// item added, or how many of those added (`added` in all) it had already. `None` when none of
+/// them was there.
+pub fn said_again(again: &[&str], added: usize, list: &str) -> Option<String> {
+    match again {
+        [] => None,
+        [one] if added == 1 => {
+            Some(tf("left.added_again", "Added {item} to {list} again.", &[("item", one), ("list", list)]))
+        }
+        many => Some(tn(
+            "left.some_added_again",
+            many.len() as u64,
+            "{n} of those added was already in {list}.",
+            "{n} of those added were already in {list}.",
+            &[("list", list)],
+        )),
+    }
 }
 
 /// The songs the left column lists for the library chosen (or every song, with none chosen),
@@ -5143,8 +5172,8 @@ pub fn carry_out_item_ask(show: &Show, state: &mut HomeState, commands: &mut Vec
             let earlier = matches!(ask, ItemAsk::Earlier(_));
             let these = items_acted_on(state, index);
             if these.len() == 1 {
-                state.services.nudge(index, earlier);
-            } else if let Some(now) = state.services.nudge_many(&these, earlier) {
+                state.move_items_with(|services| services.nudge(index, earlier));
+            } else if let Some(now) = state.move_items_with(|services| services.nudge_many(&these, earlier)) {
                 state.item_picks.places = now;
                 state.item_picks.made_in(&state.services);
             }
@@ -5159,19 +5188,21 @@ pub fn carry_out_item_ask(show: &Show, state: &mut HomeState, commands: &mut Vec
 
 /// Fills a placeholder of the playlist in front (by its place) with an item, as its menu's Fill
 /// with Song, its tile and a drop onto it do; it becomes the open item. A song (or passage) the
-/// playlist has already, elsewhere, isn't moved into it: it stays where it is, and a refusal's cue
-/// says so ("Harbour Lights is already in Sunday."). True when it was filled.
+/// playlist has already, elsewhere, goes in all the same (sung again), the one there staying
+/// where it is, and a quiet notice says so ("Added Harbour Lights to Sunday again."). True when
+/// it was filled.
 pub fn fill_placeholder(state: &mut HomeState, index: usize, item: crate::service::Item) -> bool {
     let front = state.services.front_at();
-    if state.services.place_of(front, &item).is_some_and(|was| was != index) {
-        state.notices.refuse(tf(
-            "left.already_in",
-            "{item} is already in {list}.",
-            &[("item", item.title()), ("list", &state.services.front().name)],
-        ));
-        return false;
+    let title = item.title().to_owned();
+    let again = state.services.place_of(front, &item).is_some_and(|was| was != index);
+    let filled = state.services.fill(index, item);
+    if filled
+        && again
+        && let Some(said) = said_again(&[title.as_str()], 1, &state.services.front().name)
+    {
+        state.notices.info(said);
     }
-    state.services.fill(index, item)
+    filled
 }
 
 /// A result of the find box (`found`, as `item`) has been let go over the playlist in front:
@@ -5179,8 +5210,8 @@ pub fn fill_placeholder(state: &mut HomeState, index: usize, item: crate::servic
 /// without being opened, and the search stays for the next one, its box giving the keyboard
 /// back to the show: the open item stays open, what is picked stays picked, and the slides stay
 /// on what they show. Its row flashes, and is brought into view. A song or passage the playlist
-/// has already is refused with a cue. A song of the song catalog that went in joins the
-/// library.
+/// has already goes in again, and a quiet notice says so. A song of the song catalog that went
+/// in joins the library.
 fn found_dropped_in_playlist(
     ctx: &egui::Context,
     state: &mut HomeState,
@@ -5193,22 +5224,20 @@ fn found_dropped_in_playlist(
     state.item_picks.check(&state.services);
     let front = state.services.front_at();
     let top_before = state.slides_top.map(|(top, _)| top);
+    let again = state.services.place_of(front, &item).is_some();
     // Where it went, and where the items under it moved down from (none for a placeholder).
     let (went, pushed) = match onto {
         Some(onto) => (state.services.fill_in(front, onto, item), None),
         None => {
             let at = state.services.put_at(slot, item);
-            (at, at)
+            (Some(at), Some(at))
         }
     };
-    let Some(at) = went else {
-        state.notices.refuse(tf(
-            "left.already_in",
-            "{item} is already in {list}.",
-            &[("item", &found.name), ("list", &state.services.front().name)],
-        ));
-        return;
-    };
+    let Some(at) = went else { return };
+    // In the playlist already, it goes in again (sung again later), and a quiet notice says so.
+    if again && let Some(said) = said_again(&[found.name.as_str()], 1, &state.services.front().name) {
+        state.notices.info(said);
+    }
     match pushed {
         Some(pushed) => state.item_put_in(pushed),
         None => state.item_picks.kept_across(None, &state.services),
@@ -5313,6 +5342,16 @@ fn playlist_items(ui: &mut egui::Ui, show: &Show, state: &mut HomeState, command
     });
     let shows_passage =
         |lookup: &str| live_passage.as_ref().is_some_and(|(title, kept)| lookup == title || lookup == kept);
+    // The item the slide on screen is from: of a song or passage the playlist has twice, only
+    // the copy it went on screen from is marked ([`HomeState::item_on_screen`]).
+    let slide_holds: Vec<usize> = (0..items.len())
+        .filter(|index| match &items[*index] {
+            Item::Song { .. } => live_in.is_some() && looked_up.get(*index).and_then(|(found, _)| *found) == live_in,
+            Item::Passage(saved) => shows_passage(&saved.lookup),
+            _ => false,
+        })
+        .collect();
+    let slide_live = state.item_on_screen(&slide_holds);
     let filtering = !state.filter.trim().is_empty();
     // Items picked out let go once the playlist has changed under them.
     state.item_picks.check(&state.services);
@@ -5352,8 +5391,7 @@ fn playlist_items(ui: &mut egui::Ui, show: &Show, state: &mut HomeState, command
     let mut rename_started = std::mem::take(&mut state.rename_started);
     // The row of the item on screen is brought into view when another item goes on screen.
     let on_screen = items.iter().enumerate().position(|(index, item)| match item {
-        Item::Song { .. } => live_in.is_some() && looked_up.get(index).and_then(|(found, _)| *found) == live_in,
-        Item::Passage(saved) => shows_passage(&saved.lookup),
+        Item::Song { .. } | Item::Passage(_) => Some(index) == slide_live,
         Item::Media { id, .. } => {
             show.live_media().and_then(|at| show.media().get(at)).is_some_and(|m| m.id == *id)
                 || crate::announcements::shows_item(state, *id)
@@ -5446,7 +5484,7 @@ fn playlist_items(ui: &mut egui::Ui, show: &Show, state: &mut HomeState, command
             // Each kind's mark; whether what it names is still here, and on screen now.
             let (icon, missing, live, gone) = match item {
                 Item::Song { .. } => {
-                    let live = song.is_some() && song == live_in;
+                    let live = Some(index) == slide_live;
                     (
                         None,
                         song.is_none(),
@@ -5454,8 +5492,8 @@ fn playlist_items(ui: &mut egui::Ui, show: &Show, state: &mut HomeState, command
                         t("left.item.gone.song", "This presentation is not open in the library"),
                     )
                 }
-                Item::Passage(saved) => {
-                    let live = shows_passage(&saved.lookup);
+                Item::Passage(_) => {
+                    let live = Some(index) == slide_live;
                     (Some(Icon::Book), false, live, "")
                 }
                 Item::Media { id, .. } => {
@@ -5667,8 +5705,8 @@ fn playlist_items(ui: &mut egui::Ui, show: &Show, state: &mut HomeState, command
                         fill_placeholder(state, onto, item.clone());
                     }
                     None => {
-                        state.services.insert(place, item.clone());
-                        state.item_put_in(place);
+                        let at = state.services.insert(place, item.clone());
+                        state.item_put_in(at);
                     }
                 },
             }
@@ -5691,7 +5729,7 @@ fn playlist_items(ui: &mut egui::Ui, show: &Show, state: &mut HomeState, command
     if let (Some(index), Some(slot)) = (dropped, slot) {
         if let [_, _, ..] = moving.as_slice() {
             // Still picked out where they have gone.
-            if let Some(now) = state.services.move_items(&moving, slot) {
+            if let Some(now) = state.move_items_with(|services| services.move_items(&moving, slot)) {
                 let count = state.services.front().items.len();
                 let to = now.get(moving[0]).copied().unwrap_or_default();
                 crate::applog::event("playlist", &crate::service::moved_words(&moving, to, count));
@@ -5700,7 +5738,7 @@ fn playlist_items(ui: &mut egui::Ui, show: &Show, state: &mut HomeState, command
                 picks.anchor = picks.anchor.and_then(|at| now.get(at).copied());
                 picks.made_in(&state.services);
             }
-        } else if state.services.move_item(index, slot) {
+        } else if state.move_items_with(|services| services.move_item(index, slot)) {
             let (count, to) = (state.services.front().items.len(), state.services.chosen.unwrap_or_default());
             crate::applog::event("playlist", &crate::service::moved_words(&[index], to, count));
             state.item_picks.places = state.services.chosen.into_iter().collect();
@@ -9293,7 +9331,7 @@ pub mod tests {
     }
 
     #[test]
-    fn the_song_picker_marks_songs_in_this_playlist_and_a_placeholder_never_moves_one() {
+    fn the_song_picker_marks_songs_in_this_playlist_and_a_placeholder_takes_one_again() {
         use crate::service::Item;
         let titles = ["One", "Two", "Three"];
         let show =
@@ -9322,16 +9360,21 @@ pub mod tests {
         assert_eq!(said.iter().filter(|words| *words == "In this playlist").count(), 1, "{said:?}");
         let two = said.iter().position(|words| words == "Two").expect("Two is offered");
         assert_eq!(said[two + 1], "In this playlist", "beside Two: {said:?}");
-        // Fill from the Library: Two isn't moved into the placeholder; it stays, and a refusal's cue says so.
-        carry_out_item_ask(&show, &mut state, &mut Vec::new(), ItemAsk::Fill(1, 1));
-        assert_eq!(state.services.front().items[0], Item::song("two", "Two"));
-        assert!(matches!(state.services.front().items[1], Item::Placeholder { .. }));
-        assert_eq!(state.notices.take_refused().as_deref(), Some("Two is already in Service."));
-        // Another song fills it, and is opened.
+        // Fill from the Library: Two, which the playlist has already, goes into the placeholder all
+        // the same (sung again), and is opened; the one there stays, and a quiet notice says so.
         let mut commands = Vec::new();
-        carry_out_item_ask(&show, &mut state, &mut commands, ItemAsk::Fill(1, 2));
-        assert_eq!(state.services.front().items[1], Item::song("three", "Three"));
-        assert_eq!((state.services.chosen, commands), (Some(1), vec![Command::Select(2)]));
+        carry_out_item_ask(&show, &mut state, &mut commands, ItemAsk::Fill(1, 1));
+        assert_eq!(state.services.front().items, [Item::song("two", "Two"), Item::song("two", "Two")]);
+        assert_eq!((state.services.chosen, commands), (Some(1), vec![Command::Select(1)]));
+        assert!(state.notices.refused().is_none());
+        assert_eq!(state.notices.take_newest().as_deref(), Some("Added Two to Service again."));
+        // Another song fills a placeholder, and is opened, with nothing said.
+        state.services.list[0].items.push(Item::Placeholder { name: "Closing".to_owned() });
+        let mut commands = Vec::new();
+        carry_out_item_ask(&show, &mut state, &mut commands, ItemAsk::Fill(2, 2));
+        assert_eq!(state.services.front().items[2], Item::song("three", "Three"));
+        assert_eq!((state.services.chosen, commands), (Some(2), vec![Command::Select(2)]));
+        assert!(state.notices.newest().is_none());
     }
 
     #[test]
@@ -9357,7 +9400,10 @@ pub mod tests {
             *show_with = Some(lower);
         }
         state.song_keys.push("two copy".to_owned());
+        // Three on screen, from its item, under the new one.
+        state.live_item = Some(2);
         assert!(state.copy_beside(1, 3, "two copy", Some(1), "Two copy", false), "not on screen: it opens");
+        assert_eq!(state.live_item, Some(3), "Three, on screen, is known where it is now");
         // Next in the song list, as long as it is in its own order.
         assert_eq!(song_list(&show, &state, None).shown, [0, 1, 3, 2]);
         state.song_order = crate::kept::SongOrder::AZ;
@@ -9376,8 +9422,10 @@ pub mod tests {
         // From the item on screen (Two's again): its copy goes in just after it, unopened, and
         // Two's item stays the open one.
         state.services.chosen = Some(1);
+        state.live_item = Some(1);
         state.song_keys.push("two copy 2".to_owned());
         assert!(!state.copy_beside(1, 4, "two copy 2", Some(1), "Two copy", true), "on screen: it doesn't open");
+        assert_eq!(state.live_item, Some(1), "Two's item, on screen above its copy, is still itself");
         let names: Vec<&str> = state.services.front().items.iter().map(Item::title).collect();
         assert_eq!(names, ["One", "Two", "Two copy", "Two copy", "Three"]);
         assert_eq!(state.services.chosen, Some(1));
@@ -9433,10 +9481,20 @@ pub mod tests {
             state.notices.refused().is_none() && state.notices.newest().is_none(),
             "added where it is seen: nothing said"
         );
-        // Out of sight (the library listed), it says where they went; one there already says so.
+        // Out of sight (the library listed), one there already goes in again, after the open
+        // item, and a quiet notice says so: never a refusal.
         state.playlist_open = false;
         SongAsks { add: vec![1], ..SongAsks::default() }.carry_out(&show, &mut state);
-        assert_eq!(state.notices.take_refused().as_deref(), Some("Two is already in Evening."));
+        assert_eq!(names(&state, 1), ["Four", "Three", "One", "Two", "Two"]);
+        assert!(state.notices.refused().is_none());
+        assert_eq!(state.notices.take_newest().as_deref(), Some("Added Two to Evening again."));
+        // Several, some of them there already: where they went, and how many were there.
+        SongAsks { add: vec![0, 2], ..SongAsks::default() }.carry_out(&show, &mut state);
+        assert_eq!(names(&state, 1), ["Four", "Three", "One", "Two", "One", "Three", "Two"]);
+        assert_eq!(
+            state.notices.take_newest().as_deref(),
+            Some("Added 2 songs to Evening. 2 of those added were already in Evening.")
+        );
     }
 
     fn press(at: egui::Pos2, pressed: bool) -> Event {

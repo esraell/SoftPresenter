@@ -337,7 +337,7 @@ fn a_setlist_becomes_a_playlist_in_its_order() {
     assert_eq!(planned.name, "Test Sunday & Communion");
     assert_eq!(planned.date.as_deref(), Some("2026-12-06"));
     let songs = planned.items.iter().filter(|item| matches!(item, Planned::Song { .. })).count();
-    assert_eq!(songs, 4, "as the setlist sings them; the playlist takes each once");
+    assert_eq!(songs, 4, "as the setlist sings them");
     let service = to_service(&planned, library);
     assert_eq!(
         service.items,
@@ -347,8 +347,9 @@ fn a_setlist_becomes_a_playlist_in_its_order() {
             PlaylistItem::Placeholder { name: "Second Test Song".to_owned() },
             PlaylistItem::Header { name: "Communion".to_owned() },
             PlaylistItem::song("id-103", "Third Test Song"),
+            PlaylistItem::song("id-101", "First Test Song"),
         ],
-        "in order; a song not in the library yet keeps its place; a song comes once"
+        "in order; a song not in the library yet keeps its place; a song sung again is there again"
     );
 }
 
@@ -390,8 +391,10 @@ fn a_plan_takes_its_setlists_songs_into_its_places_for_worship() {
                 PlaylistItem::Placeholder { name: "Message".to_owned() },
                 PlaylistItem::Header { name: "communion".to_owned() },
                 PlaylistItem::song("id-103", "Third Test Song"),
+                PlaylistItem::song("id-101", "First Test Song"),
                 PlaylistItem::Placeholder { name: "Prayer".to_owned() },
-            ]
+            ],
+            "the first song sung again at communion is there again"
         );
     });
 }

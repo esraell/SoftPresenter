@@ -164,7 +164,8 @@ pub fn distinct_names(services: &mut [PlannedService]) {
 /// The playlist itself. `find` gives the library key of the song made from a TimelyChurch song
 /// in an arrangement (none: its default), or `None` when it isn't in the library. A reading is
 /// a placeholder named with its passage until TimelyChurch's way of writing a passage is
-/// known. A song comes once, as in any playlist.
+/// known. A song the service sings twice (at the start and again at the end) is in the playlist
+/// twice, each at its place, as in any playlist.
 pub fn to_service(planned: &PlannedService, mut find: impl FnMut(&Id, Option<&Id>) -> Option<String>) -> Service {
     let mut items: Vec<Item> = Vec::new();
     for wanted in &planned.items {
@@ -186,9 +187,7 @@ pub fn to_service(planned: &PlannedService, mut find: impl FnMut(&Id, Option<&Id
             }
             Planned::Scripture { title, .. } => Item::Placeholder { name: title.clone() },
         };
-        if !items.iter().any(|have| have.same_as(&item)) {
-            items.push(item);
-        }
+        items.push(item);
     }
     Service { name: planned.name.clone(), items, uids: Default::default(), origin: None }
 }

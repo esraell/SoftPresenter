@@ -392,6 +392,35 @@ mod tests {
         Situation { stops, titles, open, here, at_end, at_start, continuous: true, picked: None, showing: true }
     }
 
+    /// A song sung again at the end: Alpha at 0 and again at 2, Beta between. Each copy is an
+    /// item of its own: Next at the end of the first goes on to Beta, not to the second Alpha;
+    /// Previous from the second goes back to Beta; the second copy opened while the first is on
+    /// screen is started, as any other item is.
+    #[test]
+    fn a_song_in_the_playlist_twice_is_gone_through_as_two_items() {
+        let stops = vec![
+            Stop::Song { at: 0, slides: true },
+            Stop::Song { at: 1, slides: true },
+            Stop::Song { at: 0, slides: true },
+        ];
+        let playlist = (stops, ["Alpha", "Beta", "Alpha"].map(str::to_owned).to_vec());
+        let s = situation(&playlist, Here::Item(0), Some(0), true, false);
+        assert_eq!(step(&s, true), Do::Start { item: 1, last: false });
+        let s = situation(&playlist, Here::Item(2), Some(2), true, true);
+        assert_eq!(step(&s, true), Do::Stay(End::Playlist { last: true }), "the second copy is the last item");
+        assert_eq!(step(&s, false), Do::Start { item: 1, last: true });
+        let s = situation(&playlist, Here::Item(0), Some(2), false, false);
+        assert_eq!(step(&s, true), Do::Start { item: 2, last: false }, "the other copy is another item");
+        assert_eq!(go_on(&playlist.0, Here::Item(0), true), Some(1));
+        let up = next_up(
+            &step(&situation(&playlist, Here::Item(1), Some(1), true, false), true),
+            &playlist.0,
+            &playlist.1,
+            |_| NextUp::Nothing,
+        );
+        assert_eq!(up, NextUp::Item { title: "Alpha".to_owned(), slides: true });
+    }
+
     #[test]
     fn with_the_item_on_screen_open_the_keys_step_through_it() {
         let playlist = service();
