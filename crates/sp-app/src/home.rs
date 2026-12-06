@@ -19763,7 +19763,7 @@ mod tests {
                     drop: None,
                 };
                 let gamma = vec![Item::song("gamma".to_owned(), "Gamma".to_owned())];
-                assert_eq!(crate::put_in_playlist(&mut state.services, &spot, gamma), Some(spot.name.clone()));
+                assert_eq!(crate::put_in_playlist(&mut state, &spot, gamma), Some(spot.name.clone()));
             }
             show.apply(Command::Select(2));
             found_step(&ctx, &mut show, &mut state, vec![], 0.5, &mut commands);
@@ -19779,6 +19779,136 @@ mod tests {
         // Chosen without it, as the slides of a dropped presentation were: the column went to
         // the library.
         assert!(!made(false).playlist_open);
+    }
+
+    /// What the operator is looking at: the left column (a playlist or which library), the
+    /// playlist in front and its open item, the song shown, the slide on screen and the item it
+    /// is from, the editor and the Bible page.
+    fn in_view(show: &Show, state: &HomeState) -> impl PartialEq + std::fmt::Debug + use<> {
+        (
+            (state.playlist_open, state.library_shown, state.chooser_open),
+            (state.services.current, state.services.chosen, show.selected()),
+            (show.live(), state.live_item, state.editing.is_some(), state.bible_open),
+        )
+    }
+
+    /// Songs or slides from files dropped on a playlist as `App::take_songs` and
+    /// `App::add_song_to` take them in: Gamma (a song file, `put_in_playlist`) or Delta (slides
+    /// made from a presentation, `place_made_song`) goes into the playlist `spot` names, then is
+    /// chosen if `shown_where_dropped` says it is shown, and a frame is drawn. Returns whether
+    /// it was shown, and the titles in the playlist dropped on.
+    fn dropped_into(
+        ctx: &egui::Context,
+        show: &mut Show,
+        state: &mut HomeState,
+        spot: &crate::PlaylistSpot,
+        slides: bool,
+        commands: &mut Vec<Command>,
+    ) -> (bool, Vec<String>) {
+        use crate::service::Item;
+        let shown = crate::shown_where_dropped(state, spot);
+        let (song, placed) = if slides {
+            let delta = show.add_presentation(Arc::new(parse_song_text("Delta", "[Verse 1]\nMade lines\n")));
+            state.song_keys.push("delta".to_owned());
+            let item = Item::song("delta".to_owned(), "Delta".to_owned());
+            (delta, crate::place_made_song(&mut crate::file_drop::DeckDrops::default(), state, spot, item))
+        } else {
+            let gamma = vec![Item::song("gamma".to_owned(), "Gamma".to_owned())];
+            (2, crate::put_in_playlist(state, spot, gamma))
+        };
+        assert_eq!(placed, Some(spot.name.clone()), "it went into the playlist dropped on");
+        if shown {
+            show.apply(Command::Select(song));
+        }
+        found_step(ctx, show, state, vec![], 0.5, commands);
+        let titles = state.services.list[spot.index].items.iter().map(|item| item.title().to_owned()).collect();
+        (shown, titles)
+    }
+
+    #[test]
+    fn songs_and_slides_dropped_on_a_playlist_not_open_go_into_it_and_nothing_moves() {
+        let evening = |state: &HomeState| crate::PlaylistSpot {
+            index: 1,
+            name: state.services.list[1].name.clone(),
+            after: None,
+            drop: None,
+        };
+        let front = |state: &HomeState, after| crate::PlaylistSpot {
+            index: 0,
+            name: state.services.list[0].name.clone(),
+            after,
+            drop: None,
+        };
+        for slides in [false, true] {
+            let new = if slides { "Delta" } else { "Gamma" };
+            // The playlist in front listed, Alpha open and on screen; dropped on Evening's row in
+            // the chooser.
+            let (mut show, mut state) = find_drag_setting();
+            let (ctx, mut commands) = (egui::Context::default(), Vec::new());
+            for time in [0.0, 0.1] {
+                found_step(&ctx, &mut show, &mut state, vec![], time, &mut commands);
+            }
+            assert_eq!((state.services.chosen, show.selected(), state.playlist_open), (Some(0), 0, true));
+            let before = in_view(&show, &state);
+            let spot = evening(&state);
+            let (shown, titles) = dropped_into(&ctx, &mut show, &mut state, &spot, slides, &mut commands);
+            assert!(!shown, "Evening isn't the playlist open");
+            assert_eq!(titles, [new], "it is in Evening");
+            assert_eq!(in_view(&show, &state), before, "nothing the operator looks at moved");
+            let front_titles: Vec<&str> = state.services.front().items.iter().map(|item| item.title()).collect();
+            assert_eq!(front_titles, ["Alpha", "Beta"], "the playlist in front is as it was");
+            nothing_went_live(&show, &commands);
+
+            // A library listed, Beta open in the playlist in front: dropped on Evening's row, and
+            // on the front playlist's row.
+            for on_front in [false, true] {
+                let (mut show, mut state) = find_drag_setting();
+                let (ctx, mut commands) = (egui::Context::default(), Vec::new());
+                state.playlist_open = false;
+                state.library_shown = Some(state.libraries[0].id);
+                state.services.chosen = Some(1);
+                for time in [0.0, 0.1] {
+                    found_step(&ctx, &mut show, &mut state, vec![], time, &mut commands);
+                }
+                let before = in_view(&show, &state);
+                let spot = if on_front { front(&state, None) } else { evening(&state) };
+                let (shown, titles) = dropped_into(&ctx, &mut show, &mut state, &spot, slides, &mut commands);
+                assert!(!shown, "a library is listed: no playlist is open");
+                let want: &[&str] = if on_front { &["Alpha", "Beta", new] } else { &[new] };
+                assert_eq!(titles, want, "it is in the playlist dropped on");
+                assert_eq!(in_view(&show, &state), before, "nothing the operator looks at moved");
+            }
+
+            // Dropped after Alpha while the playlist was listed, and in only once a library is
+            // (a large bundle read, slides made): Beta, open, is still the open item.
+            let (mut show, mut state) = find_drag_setting();
+            let (ctx, mut commands) = (egui::Context::default(), Vec::new());
+            state.playlist_open = false;
+            state.services.chosen = Some(1);
+            found_step(&ctx, &mut show, &mut state, vec![], 0.0, &mut commands);
+            let spot = front(&state, Some(0));
+            let (shown, titles) = dropped_into(&ctx, &mut show, &mut state, &spot, slides, &mut commands);
+            assert!(!shown);
+            assert_eq!(titles, ["Alpha", new, "Beta"], "after Alpha, as dropped");
+            assert_eq!(state.services.chosen, Some(2), "Beta is still the open item, where it is now");
+            assert!(!state.playlist_open, "the left column stays on the library");
+
+            // Dropped on the playlist open, it is shown there, as it always was; on a playlist
+            // since deleted, it is shown as any import is.
+            let (mut show, mut state) = find_drag_setting();
+            let (ctx, mut commands) = (egui::Context::default(), Vec::new());
+            for time in [0.0, 0.1] {
+                found_step(&ctx, &mut show, &mut state, vec![], time, &mut commands);
+            }
+            let spot = front(&state, Some(0));
+            let (shown, titles) = dropped_into(&ctx, &mut show, &mut state, &spot, slides, &mut commands);
+            assert!(shown, "dropped on the playlist open");
+            assert_eq!(titles, ["Alpha", new, "Beta"]);
+            assert_eq!(state.services.chosen, Some(1), "the new item is the open one");
+            assert!(state.playlist_open, "the left column stays on the playlist");
+            let gone = crate::PlaylistSpot { name: "Gone".to_owned(), ..evening(&state) };
+            assert!(crate::shown_where_dropped(&state, &gone));
+        }
     }
 
     /// Command-N, then the title typed over and Enter (Create) in the New Song sheet, from the

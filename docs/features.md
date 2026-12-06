@@ -575,7 +575,11 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   go into the media bin, and into a playlist they are dropped on; in the Edit view, onto the
   slide. A presentation, a PDF or a folder of pictures dropped on a playlist is made into slides
   in the library and goes into that playlist where it was dropped, opened there once made, the
-  left column staying on the playlist. Several files dropped together each go their own way. While files are over the
+  left column staying on the playlist. Dropped on a playlist that isn't the one open in the left
+  column (another playlist's row in the chooser, or any playlist's while a library is listed),
+  songs and slides go in at its end and nothing else changes: the left column, the open
+  playlist and its open item, and the song shown stay as they were, and the notice says which
+  playlist they went into. Several files dropped together each go their own way. While files are over the
   window, the place they would land has an ink outline (and the open playlist a line where
   they go in); while song files are over it the chooser shows above the list, as it does while
   songs are dragged in the window, and with nothing in particular under the pointer the library

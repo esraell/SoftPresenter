@@ -1223,40 +1223,72 @@ pub struct PlaylistSpot {
     pub drop: Option<file_drop::DropSlot>,
 }
 
+impl PlaylistSpot {
+    /// The playlist's place among the playlists now: where it was, if it still has its name,
+    /// else wherever one has that name (the list may have changed since); `None` once it's gone.
+    pub(crate) fn found_in(&self, services: &service::Services) -> Option<usize> {
+        if services.list.get(self.index).is_some_and(|playlist| playlist.name == self.name) {
+            Some(self.index)
+        } else {
+            services.list.iter().position(|playlist| playlist.name == self.name)
+        }
+    }
+}
+
+/// Whether songs or slides from files dropped on the playlist `spot` are shown once they are in
+/// it: only when it is the playlist open in the left column (the one in front, listed: its row in
+/// the chooser has the tick). Dropped on another playlist, or on the one in front while a library
+/// is listed, they go in and the window stays as the operator has it: the left column, the
+/// playlist in front and its open item, the song shown, the editor and the Bible page; the notice
+/// says where they went. A playlist gone since took nothing, so what came in is shown as after
+/// any import.
+pub(crate) fn shown_where_dropped(state: &home::HomeState, spot: &PlaylistSpot) -> bool {
+    spot.found_in(&state.services).is_none_or(|at| at == state.services.front_at() && state.playlist_open)
+}
+
 /// Puts `items` into the playlist `spot` names, found again by its name if the list has changed
 /// since: after the item it names in the playlist in front (which becomes the open item), else
-/// at the playlist's end. Returns the playlist's name, if it is still there and any went in.
+/// at the playlist's end. Not to be shown ([`shown_where_dropped`]), the open item of the
+/// playlist in front stays the one it was. Returns the playlist's name, if it is still there and
+/// any went in.
 pub(crate) fn put_in_playlist(
-    services: &mut service::Services,
+    state: &mut home::HomeState,
     spot: &PlaylistSpot,
     items: Vec<service::Item>,
 ) -> Option<String> {
-    let found = if services.list.get(spot.index).is_some_and(|playlist| playlist.name == spot.name) {
-        Some(spot.index)
-    } else {
-        services.list.iter().position(|playlist| playlist.name == spot.name)
-    };
-    let at = found.filter(|_| !items.is_empty())?;
-    services.put_in(at, spot.after, items);
-    Some(services.list[at].name.clone())
+    let at = spot.found_in(&state.services).filter(|_| !items.is_empty())?;
+    let (shown, front) = (shown_where_dropped(state, spot), state.services.front_at());
+    let (open, count) = (state.services.chosen, state.services.front().items.len());
+    let went = state.services.put_in(at, spot.after, items);
+    if at == front && !shown {
+        // In front, they went in one after another from just after the item named (or at its end).
+        let first = spot.after.map_or(count, |after| (after + 1).min(count));
+        let put = went.iter().filter(|went| **went).count();
+        state.services.chosen = open.map(|open| if open >= first { open + put } else { open });
+    }
+    Some(state.services.list[at].name.clone())
 }
 
 /// Puts a song just made (`item`) into the playlist `spot` names, where `deck_drops` places it
 /// ([`file_drop::DeckDrops::place`]). Put into the playlist in front, everything that names one
 /// of its items by its place moves down past it ([`home::HomeState::item_put_in`]), so the item
 /// on screen, and the one a theme version is on for, are still known as themselves when it is
-/// below: Next then keeps the version. Returns the playlist's name if it went in.
+/// below: Next then keeps the version. Not to be shown ([`shown_where_dropped`]), the open item
+/// stays the one it was too. Returns the playlist's name if it went in.
 pub(crate) fn place_made_song(
     deck_drops: &mut file_drop::DeckDrops,
     state: &mut home::HomeState,
     spot: &PlaylistSpot,
     item: service::Item,
 ) -> Option<String> {
-    let front = state.services.front_at();
+    let (shown, front, open) = (shown_where_dropped(state, spot), state.services.front_at(), state.services.chosen);
     state.item_picks.check(&state.services);
     let placed = deck_drops.place(&mut state.services, spot, item.clone())?;
     if let Some(at) = state.services.place_of(front, &item) {
         state.item_put_in(at);
+        if !shown {
+            state.services.chosen = open.map(|open| if open >= at { open + 1 } else { open });
+        }
     }
     Some(placed)
 }
@@ -1311,7 +1343,8 @@ struct Imported {
     notes: Vec<String>,
     /// The libraries named after folders the songs went into.
     libraries_used: Vec<String>,
-    /// The first song imported (or found here already), whose slides are shown.
+    /// The first song imported (or found here already), whose slides are shown (see
+    /// [`shown_where_dropped`]).
     first: Option<usize>,
     /// Every song imported or found here already, by its place, in order.
     landed: Vec<usize>,
@@ -9404,9 +9437,10 @@ impl App {
     /// added to. Each song in a song bundle comes in, in the bundle's order, and the pictures
     /// and videos they show into the library's Media folder and the media bin; a large bundle is
     /// read on a thread of its own, and its songs come in when it has been. The first song's
-    /// slides are shown. A song the library already has, word for word under the same title,
-    /// isn't added again (it still goes into the library or playlist named). The window's
-    /// notice says what happened.
+    /// slides are shown, unless they were dropped on a playlist that isn't the one open in the
+    /// left column ([`shown_where_dropped`]). A song the library already has, word for word
+    /// under the same title, isn't added again (it still goes into the library or playlist
+    /// named). The window's notice says what happened.
     fn import_songs_to(&mut self, paths: &[PathBuf], to: &SongsTo) -> Imported {
         let _stall = stall::inside(stall::Doing::Importing);
         let started = Instant::now();
@@ -9680,9 +9714,11 @@ impl App {
                 }
             }
         }
-        self.add_imported_to_playlist(to, done);
-        // A download that ended in the background leaves the window as the operator has it.
-        if to.quiet {
+        let shown = self.add_imported_to_playlist(to, done);
+        // A download that ended in the background leaves the window as the operator has it, and
+        // so do songs dropped on a playlist that isn't the one open in the left column: they are
+        // in it now, and the notice says so.
+        if to.quiet || !shown {
             return;
         }
         if let Some(at) = done.first {
@@ -9850,20 +9886,24 @@ impl App {
 
     /// Adds the songs an import brought in (or found here already) to the playlist `to` names,
     /// if any: after the item it names in the playlist in front, else at the playlist's end. The
-    /// playlist is found again by its name if the list has changed since the drop.
-    fn add_imported_to_playlist(&mut self, to: &SongsTo, done: &mut Imported) {
-        let Some(spot) = &to.playlist else { return };
-        let Some(running) = self.running.as_mut() else { return };
+    /// playlist is found again by its name if the list has changed since the drop. Returns
+    /// whether the window shows them: always, unless they were dropped on a playlist that isn't
+    /// the one open in the left column ([`shown_where_dropped`]).
+    fn add_imported_to_playlist(&mut self, to: &SongsTo, done: &mut Imported) -> bool {
+        let Some(spot) = &to.playlist else { return true };
+        let Some(running) = self.running.as_mut() else { return true };
         let state = &mut running.home_state;
+        let shown = shown_where_dropped(state, spot);
         let songs = self.show.presentations();
         let items: Vec<service::Item> = done
             .landed
             .iter()
             .filter_map(|&at| Some(service::Item::song(state.song_keys.get(at)?.clone(), songs.get(at)?.title.clone())))
             .collect();
-        if let Some(name) = put_in_playlist(&mut state.services, spot, items) {
+        if let Some(name) = put_in_playlist(state, spot, items) {
             done.playlist = Some(name);
         }
+        shown
     }
 
     /// Says in the notices what an import did (trouble when a file couldn't be read, else information:
@@ -10426,8 +10466,11 @@ impl App {
     }
 
     /// As [`App::add_song`], and into the playlist `playlist` names too, if any (slides made
-    /// from a file dropped on it): it goes in before it is chosen, so the left column stays on
-    /// the playlist, with the new item open in it. Returns the playlist's name if it went in.
+    /// from a file dropped on it, or a new song made with it listed): it goes in before it is
+    /// chosen, so the left column stays on the playlist, with the new item open in it. Slides
+    /// made from a file dropped on a playlist that isn't the one open in the left column go into
+    /// it, and the window stays as the operator has it ([`shown_where_dropped`]). Returns the
+    /// playlist's name if it went in.
     fn add_song_to(
         &mut self,
         song: sp_model::Presentation,
@@ -10436,13 +10479,16 @@ impl App {
     ) -> Option<String> {
         let title = song.title.clone();
         let (index, key) = self.store_song(song);
-        let placed = if let (Some(spot), Some(running)) = (playlist, self.running.as_mut()) {
+        let (placed, shown) = if let (Some(spot), Some(running)) = (playlist, self.running.as_mut()) {
+            let shown = shown_where_dropped(&running.home_state, spot);
             let item = service::Item::song(key.clone(), title);
-            place_made_song(&mut self.deck_drops, &mut running.home_state, spot, item)
+            (place_made_song(&mut self.deck_drops, &mut running.home_state, spot, item), shown)
         } else {
-            None
+            (None, true)
         };
-        self.apply(vec![Command::Select(index)]);
+        if shown {
+            self.apply(vec![Command::Select(index)]);
+        }
         if let Some(running) = self.running.as_mut() {
             let state = &mut running.home_state;
             // A song made while a library is shown goes into that library.
@@ -10451,9 +10497,11 @@ impl App {
                 state.libraries_changed = true;
             }
             // Back to the slides of the new song.
-            state.editing = None;
-            state.bible_open = false;
-            state.rename_started = rename;
+            if shown {
+                state.editing = None;
+                state.bible_open = false;
+                state.rename_started = rename;
+            }
             running.home_window.request_redraw();
         }
         placed
