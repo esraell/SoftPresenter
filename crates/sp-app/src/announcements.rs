@@ -61,6 +61,8 @@ pub struct Announcing {
     pub first_picture: Option<crate::video_wait::FirstPicture>,
     /// False once a slide has gone on screen (see the module's notes).
     pub on_slide_screens: bool,
+    /// How long the video has played toward a time of its own in its media playlist.
+    pub video_time: crate::media::VideoTime,
 }
 
 /// The picture or video the layer shows, as the window shows it.
@@ -357,6 +359,7 @@ impl crate::App {
             video: None,
             first_picture: None,
             on_slide_screens,
+            video_time: crate::media::VideoTime::default(),
         });
         self.refresh_preview(false);
     }
@@ -439,6 +442,7 @@ impl crate::App {
             video,
             first_picture,
             on_slide_screens,
+            video_time: crate::media::VideoTime::default(),
         });
         self.refresh_preview(false);
         self.read_ahead_on_layer();
@@ -634,7 +638,17 @@ impl crate::App {
                 // A video with a time of its own in the playlist gives way after it, or at its
                 // end if that comes first; without one it plays to its end.
                 let video_seconds = index.filter(|_| is_video).and_then(|index| self.playlist_video_seconds(id, index));
-                let timed = crate::media::video_timed(since.elapsed(), video_seconds);
+                // Its time counts while it is seen playing: from its first picture on the
+                // screens, not while paused, and only with another item to go on to.
+                let has_others = round.is_some_and(|round| round.others());
+                let played = self.announcing.as_mut().map_or(Duration::ZERO, |on| {
+                    let plays = on
+                        .video
+                        .as_ref()
+                        .is_some_and(|video| video.ready() && video.playing() && video.problem().is_none());
+                    on.video_time.look(Instant::now(), is_video && plays && has_others)
+                });
+                let timed = crate::media::video_timed(played, video_seconds);
                 // The item shown has gone from the playlist, or has had its time: the next one.
                 let done = match round {
                     // Taken out of the playlist (or gone missing) while it is up: at once.
@@ -659,8 +673,8 @@ impl crate::App {
                 let video_due = self.tick_announcement_video();
                 let others = round.is_some_and(|round| round.others());
                 let picture_due = (!is_video && others).then(|| since + Duration::from_secs(u64::from(seconds)));
-                let timed_due =
-                    video_seconds.filter(|_| others).map(|seconds| since + Duration::from_secs(u64::from(seconds)));
+                // A video with a time of its own is looked at often enough to count it.
+                let timed_due = video_seconds.filter(|_| others).map(|_| Instant::now() + Duration::from_millis(200));
                 [video_due, picture_due, timed_due].into_iter().flatten().min()
             }
         }
@@ -876,6 +890,12 @@ impl crate::App {
         let (Some(player), Some(shown)) = (player, shown) else { return };
         crate::ask_of_video(player, shown, request);
         running.home_window.request_redraw();
+        // Started over in a media playlist going round: the time it has of its own starts again.
+        if request == crate::home::VideoRequest::Restart
+            && let Some(on) = self.announcing.as_mut()
+        {
+            on.video_time.start_over();
+        }
     }
 
     /// The video of a media bin item playing on the layer has a new file: it is opened now and

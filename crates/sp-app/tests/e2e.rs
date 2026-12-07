@@ -2798,10 +2798,26 @@ fn a_media_playlist_playing_passes_over_items_off_and_shows_each_picture_for_its
     assert_eq!(on_media(&copy.status()), "Red.png", "a picture shown on its own stays up{}", run.context());
     copy.ok(&["clear", "media"]);
 
+    // The playlist played on the Announcements layer earlier, and a song's slide is on screen
+    // now: Play still puts it behind the words, on the media layer, and the slide stays up
+    // with nothing over it.
+    copy.ok(&["announce", "media-playlist", "Loop"]);
+    copy.ok(&["announce", "stop"]);
+    copy.ok(&["go", "Sample song", "1"]);
+    let slide = copy.status()["live"].clone();
+    assert!(!slide.is_null(), "a slide is on screen{}", run.context());
+
     // Timed from before it was asked for, so a slow reply can't make Red's time look short.
     let began = Instant::now();
     copy.ok(&["media-playlist", "play", "Loop"]);
-    assert_eq!(on_media(&copy.status()), "Red.png", "it starts with its first item{}", run.context());
+    let playing = copy.status();
+    assert_eq!(on_media(&playing), "Red.png", "it starts with its first item{}", run.context());
+    assert_eq!(playing["live"], slide, "the slide's words stay up{}", run.context());
+    assert!(
+        playing["announcements"].as_str().unwrap_or("").is_empty(),
+        "nothing went on the Announcements layer, over the words: {playing}{}",
+        run.context()
+    );
     let next = copy.wait_for("the playlist to go on from Red", Duration::from_secs(30), |s| on_media(s) != "Red.png");
     let red_for = began.elapsed();
     assert_eq!(on_media(&next), "Blue.png", "Green is off, so Blue follows Red{}", run.context());
@@ -2924,6 +2940,110 @@ fn a_video_of_a_media_playlist_gives_way_after_its_time_or_at_its_end_if_that_co
     assert_eq!(own.len(), 1, "only Short has anything kept: {own:?}");
     assert!(own[0]["file"].as_str().is_some_and(|path| path.ends_with("Short.mkv")), "{own:?}");
     assert_eq!((own[0]["video_seconds"].as_u64(), own[0].get("seconds")), (Some(30), None), "{own:?}");
+}
+
+/// A video's time in a media playlist is the time it is seen playing. One that takes four
+/// seconds to open (FFmpeg held back for it), given three seconds, is not gone on from before
+/// it has reached the screens: it is up for its four seconds of opening and then its three, on
+/// the media layer and on the Announcements layer. Paused, its time stands still, however
+/// long; played again, it has the rest of it.
+#[test]
+fn a_videos_time_in_a_media_playlist_counts_from_its_first_picture_and_not_while_paused() {
+    let name = "a_videos_time_in_a_media_playlist_counts_from_its_first_picture_and_not_while_paused";
+    let Some(run) = Run::new(name) else { return };
+    let Some(slow) = video_of_length(&run, name, "Slow.mkv", 40) else { return };
+    let Some(long) = video_of_length(&run, name, "Long.mkv", 40) else { return };
+    let picture = run.file("Blue.png");
+    write_png(&picture, [30, 90, 200]);
+    // Testing aid: FFmpeg held back four seconds for the file whose name says Slow.
+    let copy = run.start(&[("SOFTPRESENTER_VIDEO_OPEN_SLOW", "4000@Slow")]);
+    copy.ok(&["media", "add", &slow.to_string_lossy(), &long.to_string_lossy(), &picture.to_string_lossy()]);
+    copy.ok(&["media-playlist", "new", "Loop"]);
+    copy.ok(&["media-playlist", "add", "slow", "blue", "to", "Loop"]);
+    copy.ok(&["media-playlist", "seconds", "Loop", "2"]);
+    copy.ok(&["media-playlist", "item-seconds", "slow", "in", "Loop", "3"]);
+    let on_media = |status: &Value| status["media"].as_str().unwrap_or("").to_owned();
+    let on_layer = |status: &Value| status["announcements"].as_str().unwrap_or("").to_owned();
+
+    let slow_for = |layer: &str, start: &[&str], shows: &dyn Fn(&Value) -> String, says: &dyn Fn(&str) -> String| {
+        let began = Instant::now();
+        copy.ok(start);
+        assert_eq!(shows(&copy.status()), says("Slow.mkv"), "{layer}: it starts with the video{}", run.context());
+        let next =
+            copy.wait_for("the playlist to go on from Slow", Duration::from_secs(60), |s| shows(s) != says("Slow.mkv"));
+        let up = began.elapsed();
+        assert_eq!(shows(&next), says("Blue.png"), "{layer}{}", run.context());
+        // Four seconds to open and three of its own: never gone on from at three, unseen.
+        assert!(up >= Duration::from_millis(6500), "{layer}: Slow was gone on from after {up:?}{}", run.context());
+        assert!(up < Duration::from_secs(30), "{layer}: Slow was up {up:?}, not its 3 s{}", run.context());
+    };
+    slow_for("the media layer", &["media-playlist", "play", "Loop"], &on_media, &|file| file.to_owned());
+    copy.ok(&["media-playlist", "stop"]);
+    copy.ok(&["clear", "media"]);
+    slow_for("the Announcements layer", &["announce", "media-playlist", "Loop"], &on_layer, &|file| {
+        format!("Loop ({file})")
+    });
+    copy.ok(&["announce", "stop"]);
+
+    // Paused a second in, Long stays up well past its three seconds; played again, it has the
+    // rest of its time, a second at the least, and then gives way.
+    copy.ok(&["media-playlist", "new", "Held"]);
+    copy.ok(&["media-playlist", "add", "long", "blue", "to", "Held"]);
+    copy.ok(&["media-playlist", "item-seconds", "long", "in", "Held", "3"]);
+    copy.ok(&["media-playlist", "play", "Held"]);
+    let asked = Instant::now();
+    while !run.log().contains("the first picture of Long.mkv") {
+        assert!(asked.elapsed() < Duration::from_secs(30), "Long never gave a picture{}", run.context());
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    std::thread::sleep(Duration::from_secs(1));
+    copy.ok(&["video", "pause"]);
+    std::thread::sleep(Duration::from_secs(6));
+    assert_eq!(on_media(&copy.status()), "Long.mkv", "paused, it stays up past its time{}", run.context());
+    let resumed = Instant::now();
+    copy.ok(&["video", "play"]);
+    let next = copy.wait_for("the playlist to go on from Long", Duration::from_secs(30), |s| on_media(s) != "Long.mkv");
+    let rest = resumed.elapsed();
+    assert_eq!(on_media(&next), "Blue.png", "{}", run.context());
+    assert!(rest >= Duration::from_secs(1), "it went on {rest:?} after playing again{}", run.context());
+    copy.ok(&["media-playlist", "stop"]);
+    copy.ok(&["clear", "media"]);
+    copy.quit().assert_clean(&run);
+}
+
+/// Videos of a media playlist that never give a picture are not gone on from as if they had
+/// played because they have a time of their own: each stays up as long as a picture, counts as
+/// one that wouldn't play, and after a whole round of them the playlist stops and says so.
+#[test]
+fn videos_with_a_time_that_never_start_still_stop_the_media_playlist_after_a_round() {
+    let name = "videos_with_a_time_that_never_start_still_stop_the_media_playlist_after_a_round";
+    let Some(run) = Run::new(name) else { return };
+    let Some(made) = video_for_ffmpeg(&run, name) else { return };
+    let (first, second) = (run.file("Stuck one.mkv"), run.file("Stuck two.mkv"));
+    std::fs::copy(&made, &first).expect("the first video");
+    std::fs::copy(&made, &second).expect("the second video");
+    // Testing aids: FFmpeg held back ten minutes for both, and the most a video's first
+    // picture is waited for 1 s, not 10.
+    let copy = run.start(&[("SOFTPRESENTER_VIDEO_OPEN_SLOW", "600000@Stuck"), ("SOFTPRESENTER_VIDEO_WAIT", "1000")]);
+    copy.ok(&["media", "add", &first.to_string_lossy(), &second.to_string_lossy()]);
+    copy.ok(&["media-playlist", "new", "Loop"]);
+    copy.ok(&["media-playlist", "add", "stuck one", "stuck two", "to", "Loop"]);
+    copy.ok(&["media-playlist", "item-seconds", "stuck one", "stuck two", "in", "Loop", "3"]);
+    let began = Instant::now();
+    copy.ok(&["media-playlist", "play", "Loop"]);
+    // Five seconds in, past its three: the first is still up (it has played none of them).
+    std::thread::sleep(Duration::from_secs(5));
+    assert_eq!(copy.status()["media"], "Stuck one.mkv", "never seen, it has had none of its time{}", run.context());
+    let stop = "None of the videos in \u{201c}Loop\u{201d} would play, so it stopped going round.";
+    let said =
+        |copy: &Copy| copy.ok(&["notices"]).data.as_array().into_iter().flatten().filter(|n| n["text"] == stop).count();
+    while said(&copy) == 0 {
+        assert!(began.elapsed() < Duration::from_secs(60), "it never stopped going round{}", run.context());
+        std::thread::sleep(Duration::from_millis(300));
+    }
+    assert!(copy.status()["media_playlist"].is_null(), "the playlist stopped{}", run.context());
+    copy.ok(&["clear", "media"]);
+    copy.quit().assert_clean(&run);
 }
 
 /// A media playlist on the Announcements layer whose last item that is on is switched off while

@@ -3,7 +3,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use crate::i18n::{t, tf};
 use sp_model::Uuid;
@@ -359,10 +359,41 @@ pub fn video_done(others: bool, ended: bool, timed: bool, wont_play: bool, dwelt
     others && (ended || timed || (wont_play && dwelt))
 }
 
-/// Whether a video that has been up for `up` has had the time it has of its own in its
-/// playlist (`seconds`; none: it plays to its end, and is never timed out).
-pub fn video_timed(up: Duration, seconds: Option<u32>) -> bool {
-    seconds.is_some_and(|seconds| up >= Duration::from_secs(u64::from(seconds)))
+/// Whether a video that has played for `played` (see [`VideoTime`]) has had the time it has
+/// of its own in its playlist (`seconds`; none: it plays to its end, and is never timed out).
+pub fn video_timed(played: Duration, seconds: Option<u32>) -> bool {
+    seconds.is_some_and(|seconds| played >= Duration::from_secs(u64::from(seconds)))
+}
+
+/// How long the video a playing media playlist shows has played toward the time it has of its
+/// own there. Only time it is seen playing counts: from its first picture on the screens (a
+/// video slow to open loses none of its time, and one that never gives a picture has none, so
+/// it is never gone on from as if it had played), not while it is paused, and only while the
+/// playlist has another item to go on to (one alone loops; when another is switched on, its
+/// time starts then, so it is never cut the moment that happens). Start Over starts it again.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct VideoTime {
+    played: Duration,
+    /// When it was last looked at, if it counted then.
+    counted: Option<Instant>,
+}
+
+impl VideoTime {
+    /// Looked at `now`: the time since the last look counts if the video counted at both
+    /// (`counts`: its pictures are on the screens, it plays, and there is another item to go on
+    /// to). Returns how long it has played.
+    pub fn look(&mut self, now: Instant, counts: bool) -> Duration {
+        if let Some(before) = self.counted.filter(|_| counts) {
+            self.played += now.saturating_duration_since(before);
+        }
+        self.counted = counts.then_some(now);
+        self.played
+    }
+
+    /// The video starts over: so does its time.
+    pub fn start_over(&mut self) {
+        *self = VideoTime::default();
+    }
 }
 
 /// A name no media playlist has: "New Media Playlist", "New Media Playlist 2", and so on
@@ -881,6 +912,21 @@ mod tests {
         assert!(video_done(true, false, true, false, false), "its time is up before its end");
         assert!(video_done(true, true, false, false, false), "its end comes before its time");
         assert!(!video_done(false, false, true, false, false), "alone, it loops past its time");
+        // Its time is the time it is seen playing: none before its first picture or while it is
+        // paused or alone, and it starts again with Start Over.
+        let (start, second) = (Instant::now(), Duration::from_secs(1));
+        let mut time = VideoTime::default();
+        assert_eq!(time.look(start, false), Duration::ZERO, "opening");
+        assert_eq!(time.look(start + 4 * second, false), Duration::ZERO, "four seconds to open count for nothing");
+        assert_eq!(time.look(start + 5 * second, true), Duration::ZERO, "its first picture: counted from here");
+        assert_eq!(time.look(start + 7 * second, true), 2 * second);
+        assert_eq!(time.look(start + 8 * second, false), 2 * second, "found paused: only what it was seen playing");
+        assert_eq!(time.look(start + 60 * second, false), 2 * second, "paused, it has no more");
+        assert_eq!(time.look(start + 61 * second, true), 2 * second, "playing again from here");
+        assert_eq!(time.look(start + 62 * second, true), 3 * second);
+        time.start_over();
+        assert_eq!(time.look(start + 63 * second, true), Duration::ZERO, "started over");
+        assert_eq!(time.look(start + 64 * second, true), second);
         let (five, six) = (Duration::from_secs(5), Duration::from_secs(6));
         assert!(!video_timed(five - Duration::from_millis(1), Some(5)) && video_timed(five, Some(5)));
         assert!(video_timed(six, Some(5)) && !video_timed(Duration::from_secs(3600), None), "none: to its end");

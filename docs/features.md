@@ -952,16 +952,23 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   playlist's time), and a video one too: **To Its End** (as it comes), or a time from the same
   list, after which the playlist goes on, or at the video's end if that comes first, on the
   media layer and the Announcements layer alike (its tile then says the time before its
-  length, "30 s · 1:12"; one video alone in a playlist still loops). Its menu says the time
+  length, "30 s · 1:12"; one video alone in a playlist still loops, and when another item is
+  switched on its time starts then). A video's time is the time it plays: it starts at its
+  first picture on the screens, so a video slow to open loses none of it; it stands still
+  while the video is paused; and Start Over starts it again. When its time is up before its
+  end, on the media layer, its sound stops at once and its last picture stays until the next
+  item is ready. Its menu says the time
   counts while the playlist plays. Show For works on every item picked out with the one
   clicked that is of its kind, and in a playlist that follows a folder. A video's time is kept
   in `media.json` under a word of its own (`video_seconds`), so an older version reads the
   file and plays the video to its end. The
   view has a line of its own under the heading: **Play**, which plays the playlist round and
-  round on the media layer (the key is lit and says **Stop** while it does; greyed, with the
+  round on the media layer, behind the words, always there, even for a playlist that last
+  played on the Announcements layer (the key is lit and says **Stop** while it does; greyed, with the
   reason, while nothing in it is on), then **Each Picture: 8 s**, a menu that sets the
   playlist's time for all its pictures, and, where there is room, "Goes round until you stop
-  it". While the playlist plays, on either layer, every picture's tile says the time it
+  it". The section is taller for the line only as far as the slides keep their least room;
+  in a shorter window the line takes its room from the tiles. While the playlist plays, on either layer, every picture's tile says the time it
   gets. A picture clicked on its own stays up, whatever its time: only a playlist playing goes
   on by itself, so a picture put behind a song's words never changes mid-song. A change made while the playlist plays
   counts from its next step: an item switched off while it is on screen has its time first,

@@ -216,6 +216,8 @@ struct MediaCycle {
     /// `None`), so that a video is told to loop or to end only when that changes, and what
     /// the operator chose with the video's Loop meanwhile is left alone.
     had_others: Option<bool>,
+    /// How long the video shown has played toward a time of its own in the playlist.
+    video_time: media::VideoTime,
 }
 
 /// How long a video that won't play stays up in a playing media playlist before it is gone on
@@ -4012,8 +4014,14 @@ impl App {
             }
             return;
         };
-        self.media_cycle =
-            Some(MediaCycle { playlist: id, at: 0, since: Instant::now(), shown: first, had_others: None });
+        self.media_cycle = Some(MediaCycle {
+            playlist: id,
+            at: 0,
+            since: Instant::now(),
+            shown: first,
+            had_others: None,
+            video_time: media::VideoTime::default(),
+        });
         self.cycle_failed = 0;
         if let Some(running) = self.running.as_mut() {
             running.home_state.media_playing = Some(id);
@@ -4338,7 +4346,25 @@ impl App {
                 && self.video_wait.as_ref().is_some_and(video_wait::FirstPicture::overdue);
             let refused = shown_id.is_some() && self.video_refused == shown_id;
             let wont_play = !ended && (overdue || refused);
-            let timed = media::video_timed(since.elapsed(), self.playlist_video_seconds(id, shown));
+            // Its own time counts while it is seen playing: from its first picture on the
+            // screens, not while paused, and only with another item to go on to.
+            let plays = self.video.as_ref().is_some_and(|(id, player)| {
+                Some(*id) == shown_id && player.ready() && player.playing() && player.problem().is_none()
+            });
+            let played = self
+                .media_cycle
+                .as_mut()
+                .map_or(Duration::ZERO, |cycle| cycle.video_time.look(Instant::now(), plays && others && !wont_play));
+            let timed = media::video_timed(played, self.playlist_video_seconds(id, shown));
+            // Gone on from before its end: its sound stops now. Its last pictures stay on the
+            // screens until the next item's first picture is ready, as for any change of video.
+            if timed
+                && others
+                && !ended
+                && let Some((_, player)) = self.video.as_mut()
+            {
+                player.set_volume(0.0);
+            }
             (media::video_done(others, ended, timed, wont_play, dwelt), wont_play)
         } else {
             (round.picture_done(since.elapsed(), self.playlist_picture_seconds(id, shown)), false)
@@ -4356,8 +4382,14 @@ impl App {
             // or had things taken out, while it played.
             let next_at = round.next();
             let next = items[next_at];
-            self.media_cycle =
-                Some(MediaCycle { playlist: id, at: next_at, since: Instant::now(), shown: next, had_others: None });
+            self.media_cycle = Some(MediaCycle {
+                playlist: id,
+                at: next_at,
+                since: Instant::now(),
+                shown: next,
+                had_others: None,
+                video_time: media::VideoTime::default(),
+            });
             self.apply(vec![Command::ShowMedia(next)]);
             self.read_ahead_in_cycle();
         } else {
@@ -5686,6 +5718,12 @@ impl App {
         };
         ask_of_video(player, live, request);
         running.home_window.request_redraw();
+        // Started over in a media playlist playing: the time it has of its own starts again.
+        if request == home::VideoRequest::Restart
+            && let Some(cycle) = self.media_cycle.as_mut()
+        {
+            cycle.video_time.start_over();
+        }
     }
 
     /// Carries out what the Audio tab asked of the player, and tells the tab what is playing.

@@ -414,6 +414,7 @@ impl crate::App {
                         since: Instant::now(),
                         shown: index,
                         had_others: None,
+                        video_time: crate::media::VideoTime::default(),
                     };
                 }
                 self.apply(vec![Command::ShowMedia(index)]);
@@ -443,8 +444,14 @@ impl crate::App {
                 let cycle = self.media_cycle.as_ref().filter(|cycle| Some(cycle.shown) == self.show.live_media());
                 let at = cycle.and_then(|cycle| self.playlist_media(cycle.playlist).iter().position(|i| *i == index));
                 if let (Some(cycle), Some(at)) = (self.media_cycle.as_mut(), at) {
-                    *cycle =
-                        crate::MediaCycle { playlist: cycle.playlist, at, since: now, shown: index, had_others: None };
+                    *cycle = crate::MediaCycle {
+                        playlist: cycle.playlist,
+                        at,
+                        since: now,
+                        shown: index,
+                        had_others: None,
+                        video_time: crate::media::VideoTime::default(),
+                    };
                 }
                 // The player stays as it is: it is this item's now.
                 if let Some((playing, _)) = self.video.as_mut() {
