@@ -26,7 +26,7 @@
   "media.add_to_playlist": "Añadir a la lista {name}",
   "media.add_to_playlist.play": "Ponerla en el orden de la lista que está delante, para reproducirla desde allí",
   "media.add_to_playlist.show": "Ponerlo en el orden de la lista que está delante, para mostrarlo desde allí",
-  "media.play_playlist.hint": "Sus imágenes (cada una su tiempo) y vídeos (hasta el final, o su propio tiempo) por turno, una y otra vez",
+  "media.play_playlist.hint": "La reproduce detrás de la letra, en la capa multimedia: sus imágenes (cada una su tiempo) y vídeos (hasta el final, o su propio tiempo) por turno, una y otra vez",
   "media.playlist.play": "Reproducir",
   "media.playlist.stop": "Detener",
   "media.playlist.stop.hint": "Deja de dar vueltas: lo que está en pantalla se queda",

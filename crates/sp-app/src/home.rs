@@ -15131,6 +15131,63 @@ mod tests {
         assert_eq!(state.media_rows, 3);
     }
 
+    /// A media playlist's own view is taller than All Media by its line of keys only where the
+    /// slides keep their least room over the bar; in a shorter window the section's top edge
+    /// stays where All Media has it (the line takes its room from the tiles), so the slides
+    /// are never shorter for it than they are with All Media. At 1100 by 700 it has all its room.
+    #[test]
+    fn a_media_playlists_line_never_takes_the_slides_below_their_least_room() {
+        use crate::studio::{MEDIA_SLIDES_KEEP, PLAYLIST_BAR, playlist_bar_room};
+        assert_eq!(playlist_bar_room(9000.0, 1), PLAYLIST_BAR);
+        assert_eq!(playlist_bar_room(0.0, 1), 0.0);
+        let show = show_with_pictures(60);
+        let mut playlist = crate::media::Playlist::new("Loop".to_owned());
+        playlist.files = show.media().iter().map(|item| item.path.clone()).collect();
+        let top = |high: f32, shown: bool| {
+            let mut state = HomeState {
+                media_playlist_shown: shown.then_some(playlist.id),
+                media_playlists: vec![playlist.clone()],
+                ..HomeState::default()
+            };
+            let mut run = MediaRun::sized(1100.0, high);
+            run.settle(&show, &mut state);
+            (state.media_grip_place.expect("the grip").min.y, state.media_rows.min(state.media_rows_fit))
+        };
+        // Where the section's top edge is when the line has all its room, part of it, none.
+        let (mut whole, mut part, mut none) = (Vec::new(), Vec::new(), Vec::new());
+        for high in (480..=1000).rev().step_by(10).map(|high| high as f32) {
+            let ((all, all_rows), (list, rows)) = (top(high, false), top(high, true));
+            if rows != all_rows {
+                // A row fewer than All Media, to make room for the line: never taller than it.
+                assert!(rows < all_rows && list >= all - 0.01, "{rows} rows against {all_rows} at {high}");
+                continue;
+            }
+            // The same rows shown: the playlist's section is taller by the line, or by less.
+            let taller = all - list;
+            assert!((-0.01..=PLAYLIST_BAR + 0.01).contains(&taller), "{taller} taller at {high}");
+            if taller > PLAYLIST_BAR - 0.01 {
+                whole.push(list);
+            } else if taller > 0.01 {
+                part.push(list);
+            } else {
+                none.push(list);
+            }
+        }
+        assert!(!whole.is_empty() && !part.is_empty() && !none.is_empty(), "the scan saw every case");
+        // With part of its room, the top edge is where the slides have exactly their least
+        // room: the same place at every such height. With all of it the edge is no higher than
+        // that (the slides have at least their least room), and with none it is lower (the
+        // slides had less than that already, with All Media too, and lose nothing more).
+        let least = part[0];
+        assert!(part.iter().all(|top| (top - least).abs() < 0.01), "{part:?}");
+        assert!(whole.iter().all(|top| *top >= least - 0.01), "the slides keep their room: {whole:?} {least}");
+        assert!(none.iter().all(|top| *top <= least + 0.01), "{none:?} {least}");
+        assert!(least - 49.0 >= MEDIA_SLIDES_KEEP, "{least}");
+        // The smallest window has room for the whole line.
+        let ((all, _), (list, _)) = (top(700.0, false), top(700.0, true));
+        assert!((all - list - PLAYLIST_BAR).abs() < 0.01, "at 1100 by 700 the line has its room: {}", all - list);
+    }
+
     #[test]
     fn the_drop_place_among_rows_is_by_the_tile_the_pointer_is_over() {
         use crate::studio::drop_slot_in_rows;

@@ -26,7 +26,7 @@
   "media.add_to_playlist": "Zum Ablauf {name} hinzufügen",
   "media.add_to_playlist.play": "In den geöffneten Ablauf aufnehmen, um sie von dort abzuspielen",
   "media.add_to_playlist.show": "In den geöffneten Ablauf aufnehmen, um es von dort zu zeigen",
-  "media.play_playlist.hint": "Die Bilder (jedes für seine Zeit) und Videos (bis zum Ende oder für ihre eigene Zeit) nacheinander, in Schleife",
+  "media.play_playlist.hint": "Spielt sie hinter dem Text ab, auf der Medienebene: die Bilder (jedes für seine Zeit) und Videos (bis zum Ende oder für ihre eigene Zeit) nacheinander, in Schleife",
   "media.playlist.play": "Abspielen",
   "media.playlist.stop": "Stopp",
   "media.playlist.stop.hint": "Stoppt die Schleife: Was auf dem Bildschirm ist, bleibt stehen",

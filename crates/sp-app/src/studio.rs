@@ -6401,6 +6401,16 @@ pub fn media_rows_that_fit(column: f32) -> u8 {
         .unwrap_or(*MEDIA_ROWS.start())
 }
 
+/// How much taller the media section is for a media playlist's own line of keys
+/// ([`PLAYLIST_BAR`]) when it shows `rows` rows in a middle column `column` high: all of the
+/// line's height where the slides still keep their room over the bar ([`MEDIA_SLIDES_KEEP`],
+/// the least [`media_rows_that_fit`] leaves them), and otherwise only what leaves them that,
+/// down to nothing. The slides are never shorter for the line than they could already be.
+pub fn playlist_bar_room(column: f32, rows: u8) -> f32 {
+    let spare = column - media_strip_height(rows) - GAP - DOCK_BAR - MEDIA_SLIDES_KEEP;
+    spare.clamp(0.0, PLAYLIST_BAR)
+}
+
 /// How many tiles go in a row `width` wide (never none), each its own size, with the room
 /// round the row that keeps a ring from being cut off.
 pub fn media_columns(width: f32) -> usize {
@@ -6857,15 +6867,19 @@ pub fn media_strip(
     // window: a choice the window can't afford is shown as what fits, and comes back in a taller
     // window.
     // A media playlist's own view has a line of its own keys under the heading (Play, and its
-    // pictures' time): the section is that much taller for it, so the tiles keep their room.
+    // pictures' time): the section is that much taller for it, so the tiles keep their room,
+    // as far as the slides keep theirs (`playlist_bar_room`); in a window with less, the line
+    // takes the rest from the part of the next row of tiles that shows.
     let playlist_at = state
         .media_playlist_shown
         .and_then(|id| state.media_playlists.iter().position(|playlist| playlist.id == id))
         .filter(|_| !folded && !empty);
     let bar = if playlist_at.is_some() { PLAYLIST_BAR } else { 0.0 };
-    state.media_rows_fit = media_rows_that_fit(ui.available_height() - bar);
+    let column = ui.available_height();
+    state.media_rows_fit = media_rows_that_fit(column - bar);
     let rows = state.media_rows.min(state.media_rows_fit);
-    let height = if folded { 30.0 } else { media_strip_height(rows) + bar } + GAP;
+    let taller = if playlist_at.is_some() { playlist_bar_room(column, rows) } else { 0.0 };
+    let height = if folded { 30.0 } else { media_strip_height(rows) + taller } + GAP;
     let margin =
         if folded { egui::Margin::symmetric(20, 0) } else { egui::Margin { left: 20, right: 20, top: 4, bottom: 14 } };
     // The foot of the middle column: its lower corners are the column's.
@@ -7910,7 +7924,7 @@ fn seconds_words(seconds: u32) -> String {
 }
 
 /// How tall the line of a media playlist's own keys is, with the room under it.
-const PLAYLIST_BAR: f32 = 32.0;
+pub const PLAYLIST_BAR: f32 = 32.0;
 
 /// The line of its own a media playlist's view has under the section's heading: Play, which
 /// plays it round and round on the media layer (Stop, lit, while it does), then how long it
@@ -7961,13 +7975,13 @@ fn media_playlist_play_id(ui: &egui::Ui) -> egui::Id {
     ui.scope_id().with("play media playlist")
 }
 
-/// Play, in a media playlist's own line: plays it item after item, round and round, where a
-/// click on one of its tiles would put that item: on the media layer, or on the Announcements
-/// layer when the playlist belongs to the announcements ([`play_media_playlist`]). While it
-/// plays on either layer the key is lit and says Stop, which stops it there: on the media layer
-/// it stops going round and what is on screen stays, and the Announcements layer is cleared, as
-/// Stop Announcements does. Greyed, with the reason, while it has nothing in it to play. One
-/// width whichever it says, its left edge at `at.x` and its middle at `at.y`.
+/// Play, in a media playlist's own line: plays it on the media layer, behind the words, item
+/// after item, round and round: always there, whatever the playlist was last played on (a click
+/// on one of its tiles may go to the Announcements layer; this key never does, so a slide's
+/// words are never covered by pressing it; Play on Announcements Layer is in the menu beside
+/// MEDIA). While it plays there the key is lit and says Stop, which stops it going round (what
+/// is on screen stays). Greyed, with the reason, while it has nothing in it to play. One width
+/// whichever it says, its left edge at `at.x` and its middle at `at.y`.
 fn media_playlist_play_key(
     ui: &egui::Ui,
     state: &mut HomeState,
@@ -7977,8 +7991,7 @@ fn media_playlist_play_key(
 ) -> Rect {
     const TALL: f32 = 24.0;
     const MARK: f32 = 9.0;
-    let (on_media, announced) = (state.media_playing == Some(id), crate::announcements::plays_playlist(state, id));
-    let playing = on_media || announced;
+    let playing = state.media_playing == Some(id);
     let (play, stop) = (t("media.playlist.play", "Play"), t("media.playlist.stop", "Stop"));
     let font = FontId::proportional(12.5);
     let wide = flat_button_width(ui, &[play, stop], &font, 12.0) + MARK + 7.0;
@@ -8005,30 +8018,20 @@ fn media_playlist_play_key(
         icons::paint(painter, Icon::Play, mark.expand(1.5), ink);
     }
     painter.galley(pos2(mark.max.x + 7.0, rect.center().y - words.size().y / 2.0), words, ink);
-    let response = if announced {
-        response.hint(t("media.announce.stop.hint", "Take it off the Announcements layer"))
-    } else if playing {
+    let response = if playing {
         response.hint(t("media.playlist.stop.hint", "Stop going round: what is on screen stays up"))
     } else {
         response.hint_or_greyed(
             t(
                 "media.play_playlist.hint",
-                "Its pictures (each for its time) and videos (to their end, or for a time of their own) in turn, round and round",
+                "Plays it behind the words, on the media layer: its pictures (each for its time) and videos (to their end, or for a time of their own) in turn, round and round",
             ),
             empty.then_some(nothing_to_play()),
         )
     };
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, if playing { stop } else { play }));
     if clicked_by_pointer(&response) {
-        if announced {
-            state.announcement_request = Some(None);
-        }
-        if on_media {
-            state.media_request = Some(crate::home::MediaRequest::PlayPlaylist(None));
-        }
-        if !playing {
-            play_media_playlist(state, id);
-        }
+        state.media_request = Some(crate::home::MediaRequest::PlayPlaylist((!playing).then_some(id)));
     }
     rect
 }
@@ -9881,21 +9884,19 @@ pub mod tests {
             let stop = at(&mut state, "Stop");
             click(&mut state, stop);
             assert_eq!(state.media_request.take(), Some(MediaRequest::PlayPlaylist(None)));
-            // Playing on the Announcements layer, the key says Stop too, and stops it there.
+            // A playlist that belongs to the announcements (it played there last, or plays there
+            // now) still plays behind the words from this key, never over them: the key says
+            // Play, and asks for the media layer.
             state.media_playing = None;
-            state.announcement_live = Some((crate::announcements::Announce::MediaPlaylist(id), "Loop".to_owned()));
-            let stop = at(&mut state, "Stop");
-            click(&mut state, stop);
-            assert_eq!((state.announcement_request.take(), state.media_request.take()), (Some(None), None));
-            // A playlist that belongs to the announcements (it played there last) plays there
-            // again, as a click on one of its tiles does.
-            state.announcement_live = None;
             state.announced_last = Some(crate::announcements::Announce::MediaPlaylist(id));
-            let play = at(&mut state, "Play");
-            click(&mut state, play);
-            let asked = Some((crate::announcements::Announce::MediaPlaylist(id), None));
-            assert_eq!((state.announcement_click.take(), state.media_request.take()), (asked, None));
-            state.announced_last = None;
+            for live in [None, Some((crate::announcements::Announce::MediaPlaylist(id), "Loop".to_owned()))] {
+                state.announcement_live = live;
+                let play = at(&mut state, "Play");
+                click(&mut state, play);
+                assert_eq!(state.media_request.take(), Some(MediaRequest::PlayPlaylist(Some(id))));
+                assert_eq!((state.announcement_click.take(), state.announcement_request.take()), (None, None));
+            }
+            (state.announced_last, state.announcement_live) = (None, None);
             // Every item off: nothing to play, and the key takes no click.
             for file in ["a.png", "b.png"] {
                 state.media_playlists[0].set_off(std::path::Path::new(file), true);
