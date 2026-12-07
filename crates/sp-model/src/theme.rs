@@ -964,8 +964,10 @@ impl ThemeTemplate {
     /// into a box other words have ([`ThemeTemplate::box_for`]). Words go in the box made for
     /// them, never over another's. Words with no box of their own whose box is free are drawn
     /// there, the main words first: under a template whose Main box was replaced, they go in
-    /// the box that took its place. A template with a box for none of them (one with no boxes,
-    /// or a plain one whose only box has a name of its own) leaves nothing out as before.
+    /// the box that took its place, and so under a plain one whose only box has a name of its
+    /// own (a lower third made with a text box of the person's own, GitHub #3): the main words
+    /// go there and their translation, which would fall in the same box over them, is left out.
+    /// A template with no boxes at all leaves nothing out, as before (it draws no such words).
     /// Blank has no fallback box for role-based words, so it leaves all those roles out.
     pub fn roles_left_out<'a>(&self, in_use: impl IntoIterator<Item = &'a Role>) -> Vec<Role> {
         let in_use: Vec<&Role> = in_use.into_iter().collect();
@@ -978,7 +980,7 @@ impl ThemeTemplate {
             }
             return left_out;
         }
-        if !in_use.iter().any(|role| self.style_for(role).is_some()) {
+        if self.boxes.is_empty() {
             return Vec::new();
         }
         let place = |style: &BoxStyle| self.boxes.iter().position(|have| std::ptr::eq(have, style));
@@ -2646,6 +2648,47 @@ mod tests {
         assert!(matches!(Theme::builtin().shown(&song), Cow::Borrowed(_)));
     }
 
+    /// GitHub #3: a lower third for NDI made from a copy of the main theme, its song templates'
+    /// boxes deleted and a text box of the person's own added in their place (named "Main", as
+    /// the Objects list then shows it, though its role is its own). The translation fell in the
+    /// same box as the main words and was drawn over them, and the Theme Editor said nothing.
+    #[test]
+    fn a_songs_translation_is_not_drawn_over_the_main_words_in_a_box_of_the_templates_own() {
+        let song = song_slide();
+        let mut lower = Theme::builtin();
+        lower.id = Uuid::from_u128(33);
+        let place = SlideRect { x: 120.0, y: 980.0, w: 1680.0, h: 100.0 };
+        for (at, template) in lower.templates.iter_mut().enumerate().filter(|(_, template)| template.songs) {
+            let mut own = template.style_for(&Role::primary()).unwrap().clone();
+            own.role = template.unused_role("Text 2", &[]);
+            own.name = Some("Main".to_owned());
+            own.rect = place;
+            // The first keeps its Reference box, the other has the box alone.
+            template.boxes.retain(|style| at == 0 && style.role == Role::reference());
+            template.boxes.push(own);
+        }
+        for template in lower.templates.iter().filter(|template| template.songs) {
+            let mut named = song.clone();
+            named.template = Some(template.id);
+            for slide in [&song, &named] {
+                // The main words go in the box, and the translation is left out, on the screens
+                // and in what the Theme Editor says.
+                assert_eq!(roles_of(&lower.shown(slide)), ["primary"], "{}", template.name);
+                assert_eq!(lower.place_on(slide, Some(&Role::primary())), place);
+                assert_eq!(lower.left_out_of(slide).unwrap().1, [Role::translation()]);
+            }
+        }
+        // Words in one language go in the box as ever.
+        let alone = crate::parse_song_text("S", "Words alone\n");
+        assert!(matches!(lower.shown(&alone.groups[0].slides[0]), Cow::Borrowed(_)));
+        // A translation moved to a place of its own on the slide still shows there.
+        let mut moved = song.clone();
+        moved.objects[1].frame = Some(SlideRect { x: 120.0, y: 610.0, w: 1680.0, h: 320.0 });
+        assert!(matches!(lower.shown(&moved), Cow::Borrowed(_)));
+        // The main screen, with the built-in theme, shows both as before.
+        assert!(matches!(Theme::builtin().shown(&song), Cow::Borrowed(_)));
+    }
+
     #[test]
     fn words_with_no_role_always_show_as_they_did() {
         // A text box a person added to the slide, among words that are left out.
@@ -2672,20 +2715,20 @@ mod tests {
     fn a_template_with_a_box_for_none_of_the_slides_roles_draws_it_as_it_always_did() {
         let song = song_slide();
         let passage = three_languages();
-        // A template with no boxes at all, and a plain one whose only box has a name of its own
-        // (no Main box): their words go where they always went, nothing left out.
+        // A template with no boxes at all: nothing is left out, as before.
         let mut empty = Theme::builtin();
         empty.templates = vec![ThemeTemplate { boxes: Vec::new(), ..empty.templates[0].clone() }];
+        for slide in [&song, &passage] {
+            let template = empty.template_for(slide).unwrap();
+            assert!(template.roles_left_out(roles_in(slide)).is_empty());
+            assert!(matches!(empty.shown(slide), Cow::Borrowed(_)));
+        }
+        // A plain one whose only box has a name of its own (no Main box): words in one language
+        // go in it, as before (GitHub #3 has the same with two languages).
         let mut plain = main_only();
         plain.templates[0].boxes[0].role = Role("lyrics".to_owned());
-        for theme in [&empty, &plain] {
-            for slide in [&song, &passage] {
-                let template = theme.template_for(slide).unwrap();
-                assert!(template.roles_left_out(roles_in(slide)).is_empty());
-                assert!(matches!(theme.shown(slide), Cow::Borrowed(_)));
-            }
-        }
-        // The plain one's box holds the words, as before.
+        let in_one = crate::parse_song_text("S", "Words alone\n");
+        assert!(matches!(plain.shown(&in_one.groups[0].slides[0]), Cow::Borrowed(_)));
         assert_eq!(plain.place_on(&song, Some(&Role::primary())), plain.templates[0].boxes[0].rect);
         // A theme from a file written before free templates draws every song slide as before.
         let boxes = serde_json::to_value(&Theme::builtin().templates[0].boxes).unwrap();
@@ -2825,7 +2868,8 @@ mod tests {
         let in_use = [Role::primary(), words.clone(), Role::reference(), reference.clone(), words.clone()];
         assert_eq!(template.roles_left_out(&in_use), [words.clone(), reference]);
         assert!(template.roles_left_out(&[Role::primary(), Role::translation()]).is_empty());
-        // With a box for none of them, nothing is left out: the words go where they always went.
+        // Words alone with no box of their own go in the Main box, which no other words have:
+        // nothing is left out.
         assert!(template.roles_left_out(&[words]).is_empty());
         assert!(template.roles_left_out(std::iter::empty()).is_empty());
     }

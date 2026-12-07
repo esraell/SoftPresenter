@@ -290,6 +290,27 @@ mod tests {
         });
     }
 
+    /// GitHub #3: a song template whose only box is one of its own (its Main box deleted and a
+    /// text box added, a lower third for NDI) holds the main words. With a song in two
+    /// languages it says it leaves the translation out, as the screens do, rather than nothing
+    /// while the screens drew the translation over the main words.
+    #[test]
+    fn a_template_whose_only_box_is_its_own_says_it_leaves_the_translation_out() {
+        crate::i18n::with_language(crate::i18n::Language::English, || {
+            let mut theme = Theme::builtin();
+            theme.templates.remove(0);
+            let template = &mut theme.templates[0];
+            let mut own = template.style_for(&Role::primary()).expect("a Main box").clone();
+            own.role = template.unused_role("Text 2", &[]);
+            template.boxes = vec![own];
+            let song = [Role::primary(), Role::translation()];
+            assert_eq!(screens_leave_off(&theme, &song, false), [Role::translation()]);
+            assert!(screens_leave_off(&theme, &song[..1], false).is_empty());
+            let state = HomeState { theme_edit: Some(ThemeEdit::of(0, theme)), ..HomeState::default() };
+            assert_eq!(names(&of(&state, &translated())), ["Translation"]);
+        });
+    }
+
     #[test]
     fn what_is_said_is_what_the_screens_leave_off() {
         // The same rule the screens draw by: every role said to be left out is one the template

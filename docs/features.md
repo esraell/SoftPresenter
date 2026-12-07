@@ -2074,11 +2074,12 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   screen, rather than drawn in the Main box over its words (a third Bible translation on a
   lower third made for two; a song's translation under a template with only a Main box). A
   text box added to a slide (one with no role) and a box moved to a place of its own show as
-  ever, in the Main box's look; so does everything under a template with a box for none of the
-  slide's words (a plain one whose only box has a name of its own), which goes where it always
-  went. Under a template whose Main box was deleted and replaced by one of your own, words with
-  no box of their own go in that box, the main words first, if no other words have it; never
-  over the translation or the reference. Nothing is saved for it: it works on every theme as it is (`ThemeTemplate::shown`,
+  ever, in the Main box's look. Under a template whose Main box was deleted and replaced by one
+  of your own, words with no box of their own go in that box, the main words first, if no other
+  words have it; never over the translation or the reference. So a template whose only box is
+  one of your own (a lower third made with a text box added in the Theme Editor, even one named
+  Main) shows the main words in it and leaves a song's translation off, rather than drawing it
+  over them (GitHub #3); a template with no boxes at all leaves nothing out. Nothing is saved for it: it works on every theme as it is (`ThemeTemplate::shown`,
   drawn by `sp-render`'s `draw_objects`). The Theme Editor says what a template leaves out: with
   nothing picked, the theme's own rows have Not shown with this template, naming each kind of
   words in use that the template has no box for (as the main theme calls its box: "Spanish
