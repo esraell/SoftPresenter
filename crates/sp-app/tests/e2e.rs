@@ -4138,6 +4138,70 @@ fn a_song_made_from_the_command_line_goes_into_no_playlist() {
     copy.quit().assert_clean(&run);
 }
 
+/// Command-D on a song picked in a playlist (here Edit › Duplicate, which hands the window
+/// Command-D): the copy goes into the playlist just after the item, a song of its own with the
+/// same slides, and into the library; the left column stays on the playlist. A click on an
+/// item's row can't be made with `sp`, so a capture run picks the second item with its testing
+/// aids (`SOFTPRESENTER_OPEN_ITEM`, `SOFTPRESENTER_PICK`) and chooses the menu item
+/// (`SOFTPRESENTER_MENU`); its quit saves as the app's own Quit does, and the next start reads
+/// what it saved.
+#[test]
+fn command_d_on_a_song_picked_in_a_playlist_puts_its_copy_just_after_it() {
+    let Some(run) = Run::new("command_d_on_a_song_picked_in_a_playlist_puts_its_copy_just_after_it") else { return };
+    let mut files = Vec::new();
+    for title in ["Alpha", "Beta", "Gamma"] {
+        let file = run.file(&format!("{title}.txt"));
+        let words = song_text(&[("Verse 1", &format!("{title} one")), ("Chorus", &format!("{title} two"))]);
+        std::fs::write(&file, words).expect("a song");
+        files.push(file.to_string_lossy().into_owned());
+    }
+    let items = |copy: &Copy| copy.ok(&["playlist", "Sunday"]).data;
+    let titles = |items: &Value| -> Vec<String> {
+        items.as_array().into_iter().flatten().filter_map(|item| item["title"].as_str().map(str::to_owned)).collect()
+    };
+    let song_count = |copy: &Copy| copy.ok(&["songs"]).data.as_array().map_or(0, Vec::len);
+    let copy = run.start(&[]);
+    let mut import = vec!["song", "import"];
+    import.extend(files.iter().map(String::as_str));
+    copy.ok(&import);
+    copy.ok(&["playlist", "new", "Sunday"]);
+    for title in ["Alpha", "Beta", "Gamma"] {
+        copy.ok(&["playlist", "add", title, "to", "Sunday"]);
+    }
+    copy.ok(&["playlist", "open", "Sunday"]);
+    let songs_before = song_count(&copy);
+    copy.quit().assert_clean(&run);
+
+    // The second item opened and picked, as a click on its row leaves it, then Command-D.
+    let picture = run.file("home.png");
+    let mut command = run.program();
+    command
+        .arg("--capture-home")
+        .arg(&picture)
+        .env("SOFTPRESENTER_OPEN_ITEM", "1")
+        .env("SOFTPRESENTER_PICK", "items:1")
+        .env("SOFTPRESENTER_MENU", "ShowView,Duplicate");
+    let (status, _, stderr, _) = run_to_end(command, None, START_WITHIN);
+    let Some(status) = status else { panic!("the capture run didn't finish within {START_WITHIN:?}{}", run.context()) };
+    assert!(status.success(), "the capture run exited with {status}: {stderr}{}", run.context());
+    assert!(stderr.contains("menu Duplicate"), "Duplicate was chosen: {stderr}{}", run.context());
+
+    let copy = run.start(&[]);
+    let after = items(&copy);
+    assert_eq!(titles(&after), ["Alpha", "Beta", "Beta copy", "Gamma"], "{after}{}", run.context());
+    assert_ne!(after[2]["id"], after[1]["id"], "a song of its own: {after}");
+    assert_eq!(after[2]["missing"], false, "{after}");
+    let words = |song: &str| -> Vec<Value> {
+        let slides = copy.ok(&["slides", song]).data;
+        slides.as_array().into_iter().flatten().map(|slide| slide["words"].clone()).collect()
+    };
+    assert_eq!(words("Beta copy"), words("Beta"), "the same slides");
+    assert_eq!(song_count(&copy), songs_before + 1, "one more song in the library");
+    let status = copy.status();
+    assert_eq!(status["playlist"]["listed"], true, "the left column stayed on the playlist: {status}");
+    copy.quit().assert_clean(&run);
+}
+
 /// Words typed in Edit Words, with the app quit before Done, are the song's at the next start:
 /// the quit keeps them as Done does.
 #[test]

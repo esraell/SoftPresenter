@@ -2625,7 +2625,12 @@ impl HomeState {
     /// Puts a song's copy (Duplicate) beside it: next in the song list, just after it in each
     /// library it is in, and, made from a playlist's item (`item`, its place in the playlist in
     /// front), as a new item just after it, which becomes the open one, so the left column stays
-    /// on the playlist. `copy` and `key` are the copy's place in the show and the name a
+    /// on the playlist. Put in as every add puts an item in ([`crate::studio::add_items`]): the
+    /// items picked out are let go, so Delete takes the copy's item, and everything that names
+    /// an item by its place moves down past it ([`HomeState::item_put_in`]), so the item on
+    /// screen below is still known as itself. Made from a library (no item), the copy is the
+    /// song picked out there, alone, as a click on its row leaves it, so Delete and Command-D
+    /// act on the copy. `copy` and `key` are the copy's place in the show and the name a
     /// playlist knows it by.
     pub fn copy_beside(&mut self, original: usize, copy: usize, key: &str, item: Option<usize>, title: &str) {
         self.copies.push((copy, original));
@@ -2637,9 +2642,20 @@ impl HomeState {
                 }
             }
         }
-        if let Some(item) = item {
-            let front = self.services.front_at();
-            self.services.put_in(front, Some(item), vec![crate::service::Item::song(key, title)]);
+        match item {
+            Some(item) => {
+                let front = self.services.front_at();
+                let at = (item + 1).min(self.services.front().items.len());
+                let went = self.services.put_in(front, Some(item), vec![crate::service::Item::song(key, title)]);
+                self.item_picks.check(&self.services);
+                if went == [true] {
+                    self.item_put_in(at);
+                }
+            }
+            None => {
+                self.picked_songs = vec![copy];
+                self.song_anchor = Some(copy);
+            }
         }
     }
 
@@ -7979,10 +7995,14 @@ fn delete_slides_or_say(show: &Show, state: &mut HomeState, song: usize, slides:
 ///   `sp song duplicate` make it (`SongRequest::Duplicate`); with several picked out, still the
 ///   song chosen, the one whose slides are shown, as the menu's Duplicate copies only the song
 ///   it is the menu of.
-/// - The playlist's item open, when it is a song: the song is copied in the library the same
-///   way, and no item is added to the playlist (the item's own menu does that).
+/// - The playlist's item open, when it is a song: as its menu's Duplicate (Song ▸ Duplicate)
+///   makes it, the copy goes into the library beside the song and into the playlist as a new
+///   item just after the item, which opens, so the left column stays on the playlist
+///   (`SongRequest::Duplicate` with the item's place; see [`HomeState::copy_beside`]). With
+///   several items picked out, still the one open, as the menu copies only its own.
 ///
-/// Media and themes have nothing here. Nothing goes on screen, and what is on screen stays.
+/// Media, Bible passages, headers, placeholders and themes have nothing here. Nothing goes on
+/// screen, and what is on screen stays.
 fn duplicate_key(show: &Show, state: &mut HomeState) {
     let slides = match state.picking {
         Picking::Slides => picks_of_one_song(&state.picked_slides),
@@ -7999,24 +8019,28 @@ fn duplicate_key(show: &Show, state: &mut HomeState) {
         state.slide_request = Some(asked);
         return;
     }
+    // The song, and the playlist item it was copied from (none from a library).
     let song = match state.picking {
-        Picking::Songs if !state.playlist_open && !state.chooser_open => Some(show.selected()),
+        Picking::Songs if !state.playlist_open && !state.chooser_open => Some((show.selected(), None)),
         Picking::Items if state.playlist_open && !state.chooser_open => {
-            match state.services.chosen.and_then(|at| state.services.front().items.get(at)) {
-                Some(crate::service::Item::Song { key, .. }) => crate::studio::playlist_song(show, state, key),
+            let open = state.services.chosen;
+            match open.and_then(|at| state.services.front().items.get(at)) {
+                Some(crate::service::Item::Song { key, .. }) => {
+                    crate::studio::playlist_song(show, state, key).map(|song| (song, open))
+                }
                 _ => None,
             }
         }
         _ => None,
     };
-    let listed = |song: &usize| {
+    let listed = |(song, _): &(usize, Option<usize>)| {
         *song < show.presentations().len()
             && !state.app_made(*song)
             && !state.hidden_slots().contains(song)
             && !state.removed_songs.contains(song)
     };
-    if let Some(song) = song.filter(listed) {
-        state.song_request = Some((song, SongRequest::Duplicate { item: None }));
+    if let Some((song, item)) = song.filter(listed) {
+        state.song_request = Some((song, SongRequest::Duplicate { item }));
     }
 }
 
@@ -12349,8 +12373,8 @@ mod tests {
         state.picked_songs = vec![0, 1, 2];
         frame_commands(&ctx, &show, &mut state, command_d(), 0.2);
         assert_eq!(state.song_request.take(), Some((1, SongRequest::Duplicate { item: None })));
-        // The playlist in front, Two's item open: the song is copied in the library, and no
-        // item is asked for in the playlist.
+        // The playlist in front, Two's item open: the song is copied as the item's menu copies
+        // it, with a new item just after the item's place.
         let mut state = HomeState {
             playlist_open: true,
             song_keys: ["One", "Two", "Three"].iter().map(|title| format!("title:{title}")).collect(),
@@ -12361,25 +12385,30 @@ mod tests {
         state.picking = Picking::Items;
         frame_commands(&ctx, &show, &mut state, vec![], 0.3);
         frame_commands(&ctx, &show, &mut state, command_d(), 0.4);
-        assert_eq!(state.song_request.take(), Some((1, SongRequest::Duplicate { item: None })));
+        assert_eq!(state.song_request.take(), Some((1, SongRequest::Duplicate { item: Some(0) })));
         // The chooser over the list: what was picked isn't in sight, so nothing is copied.
         state.chooser_open = true;
         frame_commands(&ctx, &show, &mut state, command_d(), 0.5);
         assert_eq!(state.song_request, None);
-        // The copy made as the app makes it (`handle_one_song_request`): the copy is chosen, and
-        // as the playlist doesn't have it, the left column shows it in the library.
+        // The copy made as the app makes it (`handle_one_song_request`): its item is the open
+        // one, so the left column stays on the playlist.
         state.chooser_open = false;
-        let mut copy = (*show.presentations()[1]).clone();
-        copy.id = sp_model::Uuid::new_v4();
-        copy.title = "Two copy".to_owned();
-        let key = "title:Two copy".to_owned();
-        let at = show.add_presentation(Arc::new(copy));
-        state.song_keys.push(key.clone());
-        state.copy_beside(1, at, &key, None, "Two copy");
+        let at = crate::duplicate_song(&mut show, Some(&mut state), 1, Some(0)).expect("copied");
         show.apply(Command::Select(at));
         frame_commands(&ctx, &show, &mut state, vec![], 0.6);
-        assert!(!state.playlist_open, "the library, with the copy open");
-        assert_eq!(state.services.front().items.len(), 1, "no item added to the playlist");
+        frame_commands(&ctx, &show, &mut state, vec![], 0.7);
+        assert!(state.playlist_open, "the playlist, with the copy's item open");
+        let names: Vec<&str> = state.services.front().items.iter().map(crate::service::Item::title).collect();
+        assert_eq!(names, ["Two", "Two copy"]);
+        assert_eq!((state.services.chosen, show.selected()), (Some(1), at));
+        // A media item open: Command-D copies nothing.
+        let front = state.services.front_at();
+        state.services.list[front]
+            .items
+            .push(crate::service::Item::Media { id: sp_model::Uuid::new_v4(), name: "Bars.mp4".to_owned() });
+        state.services.chosen = Some(2);
+        frame_commands(&ctx, &show, &mut state, command_d(), 0.8);
+        assert_eq!(state.song_request, None);
     }
 
     #[test]

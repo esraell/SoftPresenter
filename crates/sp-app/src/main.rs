@@ -1403,6 +1403,41 @@ pub(crate) fn place_made_song(
     Some(placed)
 }
 
+/// The copy Duplicate makes of the song at `index` (`SongRequest::Duplicate`, from a song's menu,
+/// Command-D or `sp song duplicate`): a song of its own, with new ids for it and its groups,
+/// slides and objects, named "{name} copy", put into the show after the rest and, in the window
+/// (`state`, when it is open), beside its original ([`home::HomeState::copy_beside`]): from a
+/// playlist's item (`item`, its place in the playlist in front), as a new item just after it,
+/// open. Returns the copy's place in the show; the app gives it its file and opens it.
+pub(crate) fn duplicate_song(
+    show: &mut Show,
+    state: Option<&mut home::HomeState>,
+    index: usize,
+    item: Option<usize>,
+) -> Option<usize> {
+    let song = show.presentations().get(index)?;
+    let mut copy = (**song).clone();
+    copy.id = Uuid::new_v4();
+    copy.title = crate::i18n::tf("notices.copy_name", "{name} copy", &[("name", &song.title)]);
+    for group in &mut copy.groups {
+        group.id = Uuid::new_v4();
+        for slide in &mut group.slides {
+            slide.id = Uuid::new_v4();
+            for object in &mut slide.objects {
+                object.id = Uuid::new_v4();
+            }
+        }
+    }
+    let (id, title) = (copy.id, copy.title.clone());
+    let at = show.add_presentation(Arc::new(copy));
+    if let Some(state) = state {
+        let key = song_ids::library_key(id, &title);
+        state.song_keys.push(key.clone());
+        state.copy_beside(index, at, &key, item, &title);
+    }
+    Some(at)
+}
+
 /// What was read for an import from `path`, with the library named after its folder (or
 /// songbook): a song, a song document of pictures (whose pictures and videos are brought in with
 /// it), or a song bundle's songs (whose pictures and videos are brought in with them).
@@ -13684,35 +13719,23 @@ impl App {
         let Some((index, request)) = self.running.as_mut().and_then(|r| r.home_state.song_request.take()) else {
             return;
         };
-        let Some(song) = self.show.presentations().get(index).cloned() else { return };
+        if index >= self.show.presentations().len() {
+            return;
+        }
         match request {
             SongRequest::Duplicate { item } => {
-                let mut copy = (*song).clone();
-                copy.id = Uuid::new_v4();
-                copy.title = crate::i18n::tf("notices.copy_name", "{name} copy", &[("name", &song.title)]);
-                for group in &mut copy.groups {
-                    group.id = Uuid::new_v4();
-                    for slide in &mut group.slides {
-                        slide.id = Uuid::new_v4();
-                        for object in &mut slide.objects {
-                            object.id = Uuid::new_v4();
-                        }
-                    }
-                }
-                let path = song_ids::library_path(copy.id);
+                // The copy, in the show and beside its original in the window; then its own
+                // file (handed to the library's writer before the libraries and playlists that
+                // name it are written), and it opens.
+                let state = self.running.as_mut().map(|running| &mut running.home_state);
+                let Some(at) = duplicate_song(&mut self.show, state, index, item) else { return };
+                let path = song_ids::library_path(self.show.presentations()[at].id);
                 if let Some(folder) = path.as_ref().and_then(|path| path.parent()) {
                     let _ = std::fs::create_dir_all(folder);
                 }
-                let (id, title) = (copy.id, copy.title.clone());
-                let at = self.show.add_presentation(Arc::new(copy));
                 self.sources.push(path);
                 self.unsaved.push(at);
                 self.save_unsaved();
-                if let Some(running) = self.running.as_mut() {
-                    let key = song_ids::library_key(id, &title);
-                    running.home_state.song_keys.push(key.clone());
-                    running.home_state.copy_beside(index, at, &key, item, &title);
-                }
                 self.apply(vec![Command::Select(at)]);
             }
             SongRequest::Delete => {
@@ -18743,6 +18766,142 @@ mod tests {
         }
         assert_eq!(keyboard.live(), Some((0, 2)));
         assert_eq!(keyboard.show.presentations()[0].slide(2).map(|(_, slide)| slide.id), on_screen);
+    }
+
+    /// Command-D (Control-D off a Mac) pressed as the window gets it, and let go of.
+    fn press_command_d(keyboard: &mut Keyboard) {
+        use winit::keyboard::ModifiersState;
+        let held = if cfg!(target_os = "macos") { ModifiersState::SUPER } else { ModifiersState::CONTROL };
+        keyboard.press_key(Pressed { held, ..Pressed::from(Key::Character("d".into())) }, false);
+        keyboard.draw();
+        let command = egui::Modifiers::COMMAND;
+        keyboard.waiting.push(egui::Event::Key {
+            key: egui::Key::D,
+            physical_key: Some(egui::Key::D),
+            pressed: false,
+            repeat: false,
+            modifiers: command,
+        });
+        keyboard.draw();
+    }
+
+    /// The song Duplicate was asked for, copied as the app copies it (`handle_one_song_request`:
+    /// `duplicate_song`, then the copy opened), and the window drawn after. Returns the copy's
+    /// place among the songs.
+    fn carry_out_duplicate(keyboard: &mut Keyboard) -> usize {
+        let asked = keyboard.state.song_request.take();
+        let Some((index, home::SongRequest::Duplicate { item })) = asked else {
+            panic!("no Duplicate asked for: {asked:?}");
+        };
+        let at = duplicate_song(&mut keyboard.show, Some(&mut keyboard.state), index, item).expect("copied");
+        keyboard.show.apply(Command::Select(at));
+        keyboard.draw();
+        keyboard.draw();
+        at
+    }
+
+    /// The words of a song's slides, in order.
+    fn song_words(song: &sp_model::Presentation) -> Vec<String> {
+        song.slides().map(|(_, slide)| slide.texts().into_iter().map(|(_, words)| words).collect()).collect()
+    }
+
+    /// A playlist of three songs, the second item picked (opened by a click on its row), and
+    /// Command-D: the copy goes into the playlist just after it, as a song of its own with the
+    /// same slides, and is the open item, the left column staying on the playlist; it is in the
+    /// library too, beside the song. The item on screen below is still known as itself.
+    #[test]
+    fn command_d_on_a_playlist_item_puts_the_copy_just_after_it_open_in_the_playlist() {
+        let mut state = home::HomeState { playlist_open: true, ..home::HomeState::default() };
+        for title in ["Alpha", "Beta", "Gamma"] {
+            state.services.add(crate::service::Item::song(format!("title:{title}"), title.to_owned()));
+        }
+        let mut keyboard = Keyboard::new(state);
+        // Gamma after the Bible view's two places, its key at its own place.
+        let gamma = keyboard.show.add_presentation(Arc::new(parse_song_text("Gamma", "[Verse 1]\nGamma lines\n")));
+        keyboard.state.song_keys.extend([String::new(), String::new(), "title:Gamma".to_owned()]);
+        assert_eq!((gamma, keyboard.state.song_keys.len()), (4, 5));
+        // Gamma's item on screen, as during a service.
+        keyboard.show.apply(Command::GoTo(sp_engine::SlideRef { presentation: gamma, slide: 0 }));
+        keyboard.draw();
+        assert_eq!(keyboard.state.live_item, Some(2), "Gamma's item is the one on screen");
+        // Beta's item clicked: opened and picked.
+        open_and_pick(&mut keyboard.state, 1);
+        keyboard.show.apply(Command::Select(1));
+        keyboard.draw();
+        let listed_before = crate::studio::listed_songs(&keyboard.show, &mut keyboard.state).shown.clone();
+        assert_eq!(listed_before, [0, 1, gamma]);
+        keyboard.state.services.changed = false;
+        press_command_d(&mut keyboard);
+        assert_eq!(keyboard.live(), Some((gamma, 0)), "nothing else went on screen");
+        let copy = carry_out_duplicate(&mut keyboard);
+        // Four items, the third a song of its own with Beta's slides.
+        assert_eq!(playlist_items(&keyboard), ["Alpha", "Beta", "Beta copy", "Gamma"]);
+        let crate::service::Item::Song { key, .. } = &keyboard.state.services.front().items[2] else {
+            panic!("not a song: {:?}", keyboard.state.services.front().items[2]);
+        };
+        assert_eq!(crate::studio::playlist_song(&keyboard.show, &keyboard.state, key), Some(copy));
+        let (beta, made) = (&keyboard.show.presentations()[1], &keyboard.show.presentations()[copy]);
+        assert_ne!(made.id, beta.id, "a song of its own");
+        assert_eq!(song_words(made), song_words(beta), "the same slides");
+        let ids = |song: &sp_model::Presentation| song.slides().map(|(_, slide)| slide.id).collect::<Vec<_>>();
+        assert!(ids(made).iter().all(|id| !ids(beta).contains(id)), "slides of its own");
+        // The left column still lists the playlist, with the copy's item open and the copy the
+        // song open; Delete would take the copy's item out.
+        assert!(keyboard.state.playlist_open, "the left column stays on the playlist");
+        assert_eq!((keyboard.state.services.chosen, keyboard.show.selected()), (Some(2), copy));
+        assert_eq!(crate::studio::items_to_take_out(&mut keyboard.state), [2]);
+        // The playlist is to be saved; Gamma, on screen, is still known as itself, a place down.
+        assert!(keyboard.state.services.changed, "the playlists are saved");
+        assert_eq!((keyboard.state.live_item, keyboard.live()), (Some(3), Some((gamma, 0))));
+        // In the library too: one more song, just after Beta.
+        let listed = crate::studio::listed_songs(&keyboard.show, &mut keyboard.state).shown.clone();
+        assert_eq!(listed, [0, 1, copy, gamma]);
+    }
+
+    /// Command-D on the song open in a library (All Songs): the copy goes beside it in the
+    /// library, and is the song open and the one picked out, alone, so Delete asks about the
+    /// copy; with several picked out, the same.
+    #[test]
+    fn command_d_in_a_library_picks_the_copy_as_well_as_opening_it() {
+        let mut keyboard = Keyboard::new(home::HomeState::default());
+        // Beta clicked in All Songs: opened and picked.
+        keyboard.state.picked_songs = vec![1];
+        keyboard.state.song_anchor = Some(1);
+        keyboard.state.picking = home::Picking::Songs;
+        keyboard.show.apply(Command::Select(1));
+        keyboard.draw();
+        press_command_d(&mut keyboard);
+        let copy = carry_out_duplicate(&mut keyboard);
+        assert_eq!(keyboard.show.presentations()[copy].title, "Beta copy");
+        assert!(!keyboard.state.playlist_open, "still the library");
+        let listed = crate::studio::listed_songs(&keyboard.show, &mut keyboard.state).shown.clone();
+        assert_eq!(listed, [0, 1, copy], "just after Beta");
+        assert_eq!(keyboard.show.selected(), copy, "the copy is open");
+        assert_eq!(
+            (&keyboard.state.picked_songs, keyboard.state.song_anchor),
+            (&vec![copy], Some(copy)),
+            "and picked, alone"
+        );
+        assert_eq!(keyboard.state.services.front().items.len(), 0, "no playlist item made");
+        // Delete (as Edit › Delete hands it on) asks about the copy, not Beta.
+        keyboard.waiting.push(egui::Event::Key {
+            key: egui::Key::Delete,
+            physical_key: Some(egui::Key::Delete),
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        });
+        keyboard.draw();
+        assert_eq!(keyboard.state.confirm_delete_songs, [copy]);
+        keyboard.state.confirm_delete_songs.clear();
+        // Alpha and Beta picked out, Beta open: Beta is copied, and the copy alone is picked.
+        keyboard.state.picked_songs = vec![0, 1];
+        keyboard.show.apply(Command::Select(1));
+        keyboard.draw();
+        press_command_d(&mut keyboard);
+        let second = carry_out_duplicate(&mut keyboard);
+        assert_eq!(keyboard.show.presentations()[second].title, "Beta copy");
+        assert_eq!((&keyboard.state.picked_songs, keyboard.show.selected()), (&vec![second], second));
     }
 
     #[test]

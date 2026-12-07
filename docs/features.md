@@ -1070,11 +1070,13 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   Command-D (Ctrl-D off a Mac) duplicates what Delete would delete, in the list clicked last: the
   slides picked out of a song shown (or the slide whose menu was opened) get copies just after
   the last of them, as Duplicate does, one step for Undo; the song open in a library or All Songs
-  gets a copy beside it, as its menu's Duplicate does; the song of the playlist's item open gets a
-  copy in the library the same way, with no item added to the playlist (the left column then
-  shows the library with the copy open, as it does for any song the playlist doesn't have).
-  Nothing goes on screen, and what is on screen stays. One press makes one copy, however long the
-  key is held. Not while a field is being typed in.
+  gets a copy beside it, as its menu's Duplicate does, and the copy is then the song open and the
+  one picked out there; the song of the playlist's item open is copied as the item's Song ▸
+  Duplicate copies it: into the library beside it, and into the playlist as a new item just after
+  the item, open, the left column staying on the playlist (with several items picked out, still
+  the one open; a picture, video, media playlist, Bible passage, header or placeholder has
+  nothing to copy). Nothing goes on screen, and what is on screen stays. One press makes one
+  copy, however long the key is held. Not while a field is being typed in.
   A song's menu has Loop to First Slide, for a loop of announcements. Undo and Redo (Command-Z, Shift-Command-Z) step back through
   these changes in the Service view and on the Bible page, and the audience stays on the same slide;
   what was deleted takes its turn in the same order.
@@ -1105,8 +1107,8 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   playlist it is in isn't offered; with no other playlist, **Add to New Playlist…** in its
   place), Libraries, Rename, Duplicate (a copy beside it: next in the song list, just after it in
   the libraries it is in, and from a playlist's item a new item just after it, opened, the left
-  column staying on the playlist; after a restart the list is in its usual order; in a library
-  it shows Command-D, which copies the song open), Theme (a
+  column staying on the playlist; after a restart the list is in its usual order; it shows
+  Command-D, which copies the song open in a library, or the playlist's item open), Theme (a
   theme of its own, or
   the songs theme), Transition (its own, or Usual: the one under the slides, named), Edit Words, and Delete… (a song made in the app goes to the Trash). In a library,
   Export… and Delete… take the songs picked out with it when it is one of them, and so do Add to
