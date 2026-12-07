@@ -12,16 +12,38 @@ during the week, never overwrites a change the church made in SoftPresenter, and
 TimelyChurch which songs were shown in each service, for the church's song use report (which
 feeds its CCLI report).
 
-**Where it stands (4 December 2026):** TimelyChurch built a read-only **Worship API, version 1**,
-for presentation apps, at `https://app.timelychurch.com/api/v1/worship`, switched on for churches
-on its plans that include it (Growth and Pro, 3 December 2026). Its behaviour is in
-[issue #6](https://github.com/esraell/SoftPresenter/issues/6), with its OpenAPI 3.1 file (3
-December), and this page follows them. SoftPresenter's side is checked against that file
-([the names](#the-names-in-timelychurchs-file)) and tested against a stand-in of our own
-(`crates/sp-app/src/timelychurch/mock.rs`), not against TimelyChurch's servers. Since 0.9.0-dev.33
-it is **open to every church**: the address is built in, Settings › Integrations › TimelyChurch
-is always there and asks only for a pairing code, and `sp timelychurch connect` takes only the
-code. Until a church pairs, nothing is asked of the network or the secure store.
+**Where it stands (7 December 2026):** TimelyChurch's read-only **Worship API, version 1**, for
+presentation apps, is at `https://app.timelychurch.com/api/v1/worship`, switched on on 4
+December 2026 for churches on its plans that include it (Growth and Pro). Its behaviour is in
+[issue #6](https://github.com/esraell/SoftPresenter/issues/6), with its OpenAPI 3.1 file (4
+December), and this page follows them. SoftPresenter's side is checked against that file, field
+by field and answer by answer ([the names](#the-names-in-timelychurchs-file)), and tested against
+a stand-in of our own (`crates/sp-app/src/timelychurch/mock.rs`). TimelyChurch's own servers were
+asked once, with no token: `GET /services` answered 401 `unauthenticated` with
+`WWW-Authenticate: Bearer`, as the file says (7 December 2026). Pairing, the services, songs and
+song uses haven't been tried with a real church yet. From 0.9.0-dev.34 it is **open to every
+church**: the address is built in, Settings › Integrations › TimelyChurch is always there and
+asks only for a pairing code, and `sp timelychurch connect` takes only the code. Until a church
+pairs, nothing is asked of the network or the secure store. (0.9.0-dev.33 still offered it only
+for trying, behind a testing switch.)
+
+## What a church does
+
+1. **Check the plan.** The Worship API comes with TimelyChurch's Growth and Pro plans. On
+   another plan, connecting says so, in TimelyChurch's words.
+2. **Make a pairing code in TimelyChurch.** An administrator opens Worship › Setlists ›
+   Devices (the Devices button at the top right of Setlists) and makes a code in the
+   Presentation apps card. It works once, within 15 minutes.
+3. **Type it in SoftPresenter.** Settings › Integrations › TimelyChurch, the Pairing code
+   field, then Connect (or `echo "$CODE" | sp timelychurch connect`). There is nothing else to
+   set: TimelyChurch's address is built in.
+4. **Wait a moment.** The services of the next four weeks come in as playlists, and their songs
+   into a library named TimelyChurch; after that SoftPresenter keeps them in step by itself.
+   Check Now asks at once.
+5. **To stop:** Disconnect in SoftPresenter forgets the connection on this computer (the songs
+   and playlists stay). Disconnect in TimelyChurch's Presentation apps card, or 90 days without
+   use, disconnects it there, and SoftPresenter says so. A church can have five paired apps at
+   once.
 
 ## Pairing, in TimelyChurch
 
@@ -35,7 +57,10 @@ makes the pairing code:
   "Disconnects on", 90 days after it was last used, with **Disconnect** and **Disconnect all**.
 
 SoftPresenter pairs with the computer's name, `SoftPresenter` and the package's version
-(`0.9.0`; a development build's own number isn't sent).
+(`0.9.0`; a development build's own number isn't sent). A code that isn't 8 to 12 characters
+(TimelyChurch's `minLength` and `maxLength`) is refused before anything is sent, with "Type the
+pairing code from TimelyChurch (Worship › Setlists › Devices).", so a slip of the keyboard
+doesn't use up one of the five wrong codes TimelyChurch takes from an address in an hour.
 
 ## The Worship API
 
@@ -52,7 +77,7 @@ lists what it reads and sends.
 
 The paths are under `https://app.timelychurch.com/api/v1/worship`. TimelyChurch also has a
 read for one service (`GET /services/{id}`), with the same `Cache-Control`. SoftPresenter
-doesn't use it: every service in the list carries its items (issue #6, 3 December 2026).
+doesn't use it: every service in the list carries its items (issue #6, 4 December 2026).
 
 The token goes only in the `Authorization: Bearer` header, never in an address (a token in an
 address or a query is refused with 400). Song and arrangement ids may be sent as numbers or
@@ -62,7 +87,7 @@ digit strings.
 
 | Answer | Meaning | SoftPresenter |
 |---|---|---|
-| 401 `unauthenticated`, 401 `device_revoked` | No token or one TimelyChurch doesn't know; or the computer was disconnected in TimelyChurch (or idle for 90 days). | Either: forgets the token, says "This computer was disconnected from TimelyChurch", asks nothing more until paired again. |
+| 401 `unauthenticated`, 401 `device_revoked` | No token or one TimelyChurch doesn't know; or the computer was disconnected in TimelyChurch (or idle for 90 days). | Either: forgets the token, says "This computer was disconnected from TimelyChurch", asks nothing more until paired again. The file says only `device_revoked` means pair again; SoftPresenter always sends the token it was given, so `unauthenticated` can only mean TimelyChurch no longer knows it, and TimelyChurch's own message for it says to pair again (a question to ask on issue #6: see [What waits](#what-waits-on-timelychurch)). |
 | 403 `church_inactive`, `subscription_inactive`, `plan_feature_missing`, `device_limit` | Paused: the church, its subscription or its plan (or, to a pairing code, its five paired apps). The same token works again once it is back. | Keeps the token; the card says Paused, in TimelyChurch's words; asks again after the 403's `Retry-After` or `max-age`, else every 15 minutes, and resumes on the first answer (see [Keeping in step](#keeping-in-step)). |
 | 403 `insufficient_scope` | To a song use: the device wasn't given `song-use:write`. | The use is let go (said in the log); nothing is paused. A device paired without the scope counts no song uses at all. |
 | 404 `not_found` | An id that is missing, or another church's. | A song: noted as gone. The services list (which TimelyChurch's file doesn't list a 404 for; earlier, every request while the API is switched off for a church): shown, asked again with the backoff below, and song uses wait. A song use: kept until a 404 comes again after a list was answered. A pairing code: said as TimelyChurch's answer, not as the code. |
@@ -70,14 +95,16 @@ digit strings.
 | 413 | A request body over 8 KB. | Never sent: the pairing request and a song use are a few hundred bytes. |
 | 422 `invalid_pairing_code` | The pairing code was unknown, malformed, used or expired (the only answer that is the code). | "TimelyChurch didn't take that pairing code. Make a new one in TimelyChurch (Worship › Setlists › Devices) and type it here." |
 | 422 `invalid_request`, `range_too_large` | A field it doesn't take; more than 92 days or 200 services asked for. | Never asked: SoftPresenter asks for 28 days, and leaves out a song use's key when it is longer than the 8 letters TimelyChurch takes. A song use refused so is let go (said in the log). |
-| 429 `rate_limited` | Too many requests: wait `Retry-After`. | Waited out (in seconds; 60 s when it gives none). |
+| 429 `rate_limited` | Too many requests: wait `Retry-After`. | Waited out by the whole computer: until it is over, no check, no song use and no Check Now asks anything. `Retry-After` in seconds, else the body's `retry_after`, else 60 s; a second at least, an hour at most. |
 | 5xx, no network | | Asked again after 30 s, then 60, 120, 240, 480, then every 10 minutes, back to the usual once TimelyChurch answers. |
 
 **The live limits** (issue #6): 60 requests a minute per computer, every answer counted (304s
 too); 300 a minute per network address; 500 song uses a day per computer; pairing, 10 tries a
 minute and 5 wrong codes an hour per address. SoftPresenter makes one request at a time and
 begins no more than 50 in any minute (`client::Pace`), waiting on its own thread when it has
-more to ask.
+more to ask, so a first check with many songs stays under the limit instead of meeting 429s. A
+429 that comes anyway holds every request of the computer until its wait is over
+(`sync::Connection::wait_until`).
 
 TimelyChurch asked that songs be kept for that church's use only (never shared between
 churches or sent anywhere else), the token be kept in the system's secure store (never in a
@@ -232,7 +259,7 @@ assistants' card), at most 200 letters with "…" at a cut, and never made a lin
 4,000 letters are looked at. Its code is used only when it is letters, figures, `_`, `-` and `.`
 (64 at most), in lower case. The church's name from pairing is cleaned the same way (100
 letters at most). A 429 (or 503 with Retry-After) is waited
-out. No network, or a 5xx: the playlists and songs already made work as they are (they are ordinary
+out, by checks, song uses and Check Now alike. No network, or a 5xx: the playlists and songs already made work as they are (they are ordinary
 songs and playlists, saved as every other is), the card says TimelyChurch can't be reached (or
 the problem it answered), and it asks again after 30 seconds, then 60, 120, 240, 480 and every
 ten minutes after that (one count for checks and song uses, back to the start once TimelyChurch
@@ -320,9 +347,15 @@ argument), `check`, `services`, `newer`, `use-newer SONG|PLAYLIST`, `keep-mine S
 
 **Testing aid:** `SOFTPRESENTER_TIMELYCHURCH_URL=<base address>` makes a test copy (only one
 started with `SOFTPRESENTER_DATA`) ask there in place of TimelyChurch's address: the whole base,
-as the built-in one is, https with a certificate the computer trusts, or plain http to 127.0.0.1
-or localhost only (`client::base`; anything else is refused when Connect is pressed, in a
-sentence naming the switch). It is for the stand-in and for TimelyChurch's own test servers.
+as the built-in one is, https, or plain http to 127.0.0.1 or localhost only (`client::base`;
+anything else is refused when Connect is pressed, in a sentence naming the switch, and a
+connection kept for such an address is never taken up). It is for the stand-in and for
+TimelyChurch's own test servers.
+
+Every request goes over HTTPS (plain http only to a stand-in on this computer), with redirects
+off. The certificate is checked against the list of public authorities built into SoftPresenter
+(ureq's, from Mozilla), not the system's, so a network that answers with a certificate of its
+own (a school's or an office's filter) is refused.
 
 ## The stand-in
 
@@ -370,18 +403,21 @@ and a reading `scripture` (`heading`, `reading`), and a service's id is a string
 | Song | `id`, `title`, `authors`, `ccli_number`, `copyright_info`, `key`, `arrangement` (`id`, `name`, `key`, `is_default`), `sections` (`name`, `lines`), `sequence`, `translations`, `updated_at` | `artist` and `composer` (both in `authors`), `default_key`, `bpm`, `arrangements` |
 | Translation | `language`, `title`, `sections` (`name`, `lines` with `null`) | `status` (always `published`) |
 | Song use | `song_id`, `arrangement_id` (JSON numbers when whole numbers up to 2^53 − 1; strings otherwise, which it takes too), `used_at`, `service_id`, `service_type`, `key` (8 letters at most); header `Idempotency-Key` | — |
-| Errors | `error` (the code) and `message` (words for a person); `Retry-After` on a 429 or a 403 | `retry_after` in a 429's body (the header says the same) |
+| Errors | `error` (the code) and `message` (words for a person); `Retry-After` on a 429 or a 403; a 429's `retry_after` in its body when it has no `Retry-After` | — |
 | Ids | songs, arrangements and churches as integers; services as `setlist-N` or `plan-N` (letters, figures, `-`, `_`, `.` only go into an address) | — |
 
 ## What waits on TimelyChurch
 
 - **Questions on issue #6:** whether a 401 `unauthenticated` to a token TimelyChurch gave
   should also mean pair again (SoftPresenter takes every 401 so; the file says only
-  `device_revoked` does, and also that `unauthenticated` asks to pair again); whether a 404 to
+  `device_revoked` does, while the message TimelyChurch's servers send with `unauthenticated`
+  says to pair again, as their answer to a request without a token showed on 7 December);
+  whether a 404 to
   the services list can still come (the Worship API switched off for a church) now that the
   file gives a 403 `plan_feature_missing`; and whether pairing's `church.id` is always sent
   (the file's schema doesn't mark it required; SoftPresenter refuses a pairing without it).
-- **A test with TimelyChurch's demo church** and a development build, before churches use it.
+- **A test with a real church's account** and a development build: pairing, the services and
+  their songs, a change seen at the next check, a song use, a 403, Disconnect there.
 - **Lines:** whether section lines can carry chords (they are taken out if they do).
 - **A choice of translation**, if churches publish more than one.
 - **Later:** stands following the screens (which song and section is on screen).
@@ -393,7 +429,7 @@ and a reading `scripture` (`heading`, `reading`), and a service's id is a string
 | 1 | The mapping: songs (sections, order sung, translation lined up, details, mark) and playlists | Done, checked against TimelyChurch's file |
 | 2 | The client: pairing, the token in the system's store, the reads, errors, the stand-in | Done |
 | 3 | Keeping in step: the background check, fetching only what changed, the update rules, the TimelyChurch library, the playlists' mark, notices | Done |
-| 4 | Settings › Integrations › TimelyChurch and `sp timelychurch` | Done, open to every church since 0.9.0-dev.33 |
+| 4 | Settings › Integrations › TimelyChurch and `sp timelychurch` | Done, open to every church from 0.9.0-dev.34 |
 | 5 | Song use, queued offline | Done |
 | 6 | Readings as Bible passages | Waits on how a passage is written |
 | 7 | Stands following the screens | After version 1 is in use |

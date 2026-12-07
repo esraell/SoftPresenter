@@ -159,11 +159,16 @@ fn lines<'de, D: Deserializer<'de>>(from: D) -> Result<Vec<Option<String>>, D::E
 /// version.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct PairRequest {
+    /// [`PAIRING_CODE`] letters long.
     pub pairing_code: String,
     pub device_name: String,
     pub app_name: String,
     pub app_version: String,
 }
+
+/// How many characters a pairing code has (its `minLength` and `maxLength`): TimelyChurch
+/// answers any other with a 422.
+pub const PAIRING_CODE: std::ops::RangeInclusive<usize> = 8..=12;
 
 /// What pairing gives back (201): the device's token (`tcw_…`, shown once), the church, and
 /// what the token may do. Its `token_type` (`Bearer`), `device` and `expires_after_idle_days`
@@ -423,6 +428,8 @@ pub struct Refusal {
     pub error: Option<serde_json::Value>,
     pub code: Option<serde_json::Value>,
     pub message: Option<serde_json::Value>,
+    /// A 429's wait, in whole seconds (its `Retry-After` header says the same).
+    pub retry_after: Option<serde_json::Value>,
 }
 
 /// The most letters of a refusal's words shown, "…" included.
@@ -457,6 +464,12 @@ impl Refusal {
                 && code.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
         };
         [in_error, text(self.code.as_ref())].into_iter().flatten().filter(fit).map(str::to_ascii_lowercase).collect()
+    }
+
+    /// The wait a 429 asked for in its body (`retry_after`), in seconds, when it is a whole
+    /// number.
+    pub fn retry_after(&self) -> Option<u64> {
+        self.retry_after.as_ref().and_then(serde_json::Value::as_u64)
     }
 
     /// The device was revoked: `device_revoked` in any of the places a code may be, whatever

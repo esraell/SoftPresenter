@@ -51,8 +51,8 @@ pub const BUILT_IN: &str = "https://app.timelychurch.com/api/v1/worship";
 /// its place. Read once, as the app starts.
 pub fn base() -> String {
     // Testing aid: SOFTPRESENTER_TIMELYCHURCH_URL=<base address> asks the stand-in (`mock`) or
-    // TimelyChurch's own test servers in place of TimelyChurch: https with a certificate the
-    // computer trusts, or plain http to this computer (`client::base` says which it takes).
+    // TimelyChurch's own test servers in place of TimelyChurch: https with a certificate a public
+    // authority signed, or plain http to this computer (`client::base` says which it takes).
     base_from(crate::testing_aids::var("SOFTPRESENTER_TIMELYCHURCH_URL").as_deref())
 }
 

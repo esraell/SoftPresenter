@@ -3172,8 +3172,9 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   its Worship API). Its address is built in (`https://app.timelychurch.com/api/v1/worship`), so
   Connect to TimelyChurch takes only a pairing code an administrator makes there (Worship ›
   Setlists › Devices, the Presentation apps card; 8 to 12 characters, once, within 15 minutes),
-  or `sp timelychurch connect` with the code on its standard input. Nothing is asked of the
-  network or the secure store until a code is given. The device token goes into the system's
+  or `sp timelychurch connect` with the code on its standard input; a code of another length is
+  refused before anything is sent. Nothing is asked of the network or the secure store until a
+  code is given. The device token goes into the system's
   store for secrets (the Keychain, Credential Manager or the Secret Service; a test copy keeps
   its own in its own folder), only ever in the `Authorization` header, only to the address it
   was paired at, over HTTPS. The church is known by the id TimelyChurch gives it at pairing, so
@@ -3187,7 +3188,8 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   can't be used any more. Connect again with a new pairing code."). The services of the next four weeks are asked for soon
   after the start and then whenever TimelyChurch's answer is stale (its `max-age`: 30 seconds on
   a day with a service today or tomorrow, else five minutes, plus up to a tenth), with the last
-  list's ETag, one request at a time and no more than 50 a minute; a song is fetched again when
+  list's ETag, one request at a time and no more than 50 a minute, and nothing at all (a check, a
+  song use, Check Now) before a 429's `Retry-After` is over; a song is fetched again when
   the list's `song_updated_at` for it moves; each service becomes a playlist
   (headings, placeholders for readings and other items) and its songs library songs (in a
   library named TimelyChurch), in groups in the order sung, with the published translation

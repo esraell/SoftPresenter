@@ -11,8 +11,9 @@
 //! - What went wrong is one of a few [`Problem`]s the caller acts on: disconnected (401, either
 //!   `unauthenticated` or `device_revoked`, or a 403 that says `device_revoked` anywhere), refused
 //!   for now (any other 403: the church, its subscription or its plan; the token is kept), asked
-//!   to wait (429), not reached (the network is down: keep working offline), the services list
-//!   not there (404), or another.
+//!   to wait (429: its `Retry-After`, or its body's `retry_after`; the device then asks nothing
+//!   until the wait is over, see `sync`), not reached (the network is down: keep working
+//!   offline), the services list not there (404), or another.
 
 use std::collections::VecDeque;
 use std::sync::{Mutex, MutexGuard};
@@ -163,7 +164,8 @@ struct Reply {
 }
 
 /// The address TimelyChurch is asked at, as the app keeps it: [`super::BUILT_IN`], or the
-/// testing aid's in its place, which must be https (its certificate trusted as any site's is) or
+/// testing aid's in its place, which must be https (its certificate signed by a public authority:
+/// ureq checks it against the list of authorities built into the app, not the system's) or
 /// plain http to this computer (`127.0.0.1`, `localhost`), where the stand-in runs; `https://`
 /// is added when it gives no scheme. A path may follow the host (`/api/v1/worship`); a query, a
 /// fragment, or a name or password before the host may not. The error is a sentence.
@@ -243,13 +245,16 @@ fn call(
     let mut response = sent.map_err(|error| Problem::Unreachable(unreachable_words(&error)))?;
     let status = response.status().as_u16();
     let header = |name: &str| response.headers().get(name).and_then(|value| value.to_str().ok()).map(str::to_owned);
-    let wait = header("retry-after")
-        .and_then(|value| value.trim().parse::<u64>().ok())
-        .map(|seconds| Duration::from_secs(seconds.clamp(1, 3600)));
+    let wait = header("retry-after").and_then(|value| value.trim().parse::<u64>().ok()).map(seconds_to_wait);
     let etag = header("etag").filter(|etag| etag.len() <= 200 && !etag.chars().any(char::is_control));
     let max_age = header("cache-control").as_deref().and_then(max_age);
     let body = response.body_mut().with_config().limit(LARGEST_REPLY).read_to_string().unwrap_or_default();
     Ok(Reply { status, body, wait, etag, max_age })
+}
+
+/// A wait asked for, in seconds, as the app waits it: a second at least, an hour at most.
+fn seconds_to_wait(seconds: u64) -> Duration {
+    Duration::from_secs(seconds.clamp(1, 3600))
 }
 
 /// Why a request didn't get an answer, in a sentence.
@@ -276,7 +281,12 @@ fn trouble(status: u16, body: &str, wait: Option<Duration>, max_age: Option<Dura
             let words = refused_words(code.as_deref(), refusal.message());
             Problem::Refused { code, words, retry_after: wait, max_age }
         }
-        429 => Problem::Wait(wait.unwrap_or(Duration::from_secs(60))),
+        // The header says how long; else the body's `retry_after` (TimelyChurch sends both);
+        // else a minute.
+        429 => {
+            let said = || wire::Refusal::read(body).retry_after().map(seconds_to_wait);
+            Problem::Wait(wait.or_else(said).unwrap_or(Duration::from_secs(60)))
+        }
         503 if wait.is_some() => Problem::Wait(wait.unwrap_or(Duration::from_secs(60))),
         _ => {
             let said = wire::Refusal::words(body).map(|words| format!(": {words}")).unwrap_or_default();

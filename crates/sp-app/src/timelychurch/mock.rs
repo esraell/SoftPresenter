@@ -20,7 +20,8 @@
 //!   subscription isn't active), the token still taken; the request's body, if it has one, is
 //!   the 403's body (`{"error": "plan_feature_missing", "message": "…"}`), else
 //!   `subscription_inactive` with a message; `POST /_mock/allow` ends it;
-//! - `POST /_mock/wait`: the next request is asked to wait (429);
+//! - `POST /_mock/wait`: the next request is asked to wait (429, a second unless a test says
+//!   otherwise);
 //! - `Demo::off` (tests only): the Worship API switched off for the church, every request a 404;
 //! - `GET /_mock/uses`: the song uses recorded, and how many were sent in all.
 //!
@@ -61,6 +62,10 @@ pub struct Demo {
     pub requests: Vec<String>,
     /// The next this many requests are asked to wait.
     pub wait_next: u32,
+    /// How long a 429 asks to wait, in seconds (its `Retry-After`, and `retry_after` in its body).
+    pub wait_secs: u64,
+    /// A 429 says how long only in its body, with no `Retry-After` header.
+    pub wait_in_body_only: bool,
     /// Every request refused for now (403) with this body, the token still taken.
     pub refuse: Option<String>,
     /// The day the services are dated from.
@@ -109,6 +114,8 @@ impl MockChurch {
             use_posts: 0,
             requests: Vec::new(),
             wait_next: 0,
+            wait_secs: 1,
+            wait_in_body_only: false,
             refuse: None,
             today: chrono::Local::now().date_naive(),
             off: false,
@@ -265,7 +272,7 @@ fn answer(state: &Mutex<Demo>, request: &Request) -> Vec<u8> {
     }
     if demo.wait_next > 0 {
         demo.wait_next -= 1;
-        return rate_limited();
+        return rate_limited(&demo);
     }
     if demo.off && request.path.starts_with(api) {
         return not_found();
@@ -344,7 +351,7 @@ fn answer(state: &Mutex<Demo>, request: &Request) -> Vec<u8> {
         }
         if demo.wait_song.as_deref() == Some(id) {
             demo.wait_song = None;
-            return rate_limited();
+            return rate_limited(&demo);
         }
         return match song(id, demo.version) {
             Some(song) => json("200 OK", &song),
@@ -395,9 +402,13 @@ fn not_found() -> Vec<u8> {
     json("404 Not Found", &serde_json::json!({"error": "not_found", "message": "Not found."}))
 }
 
-fn rate_limited() -> Vec<u8> {
-    let body = serde_json::json!({"error": "rate_limited", "message": "Wait a moment.", "retry_after": 1});
-    reply("429 Too Many Requests", &[("Retry-After", "1".to_owned())], &body.to_string())
+/// A 429, as TimelyChurch's `RateLimited`: how long to wait in `Retry-After` and in the body.
+fn rate_limited(demo: &Demo) -> Vec<u8> {
+    let secs = demo.wait_secs;
+    let body = serde_json::json!({"error": "rate_limited", "message": "Wait a moment.", "retry_after": secs});
+    let header: Vec<(&str, String)> =
+        (!demo.wait_in_body_only).then(|| ("Retry-After", secs.to_string())).into_iter().collect();
+    reply("429 Too Many Requests", &header, &body.to_string())
 }
 
 fn invalid(why: &str) -> Vec<u8> {

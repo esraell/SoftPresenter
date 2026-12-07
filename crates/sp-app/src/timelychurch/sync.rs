@@ -26,9 +26,10 @@
 //!   or `max-age` when the 403 gives one, else every 15 minutes, up to a tenth more), on Try Again
 //!   and at the next start; the first answer ends the pause. Songs shown are still counted, and
 //!   sent once it answers.
-//!   "Wait" (429) is waited out; met while fetching songs, the songs fetched so far are kept. No
-//!   network, or an answer that is a problem (5xx): the playlists and songs already made work as
-//!   they are, and it asks again after 30 s, then 60, 120… up to 10 minutes (one clock for
+//!   "Wait" (429) is waited out, by the whole device: until its `Retry-After` is over, no check,
+//!   no song use and no Check Now asks anything; met while fetching songs, the songs fetched so
+//!   far are kept. No network, or an answer that is a problem (5xx): the playlists and songs
+//!   already made work as they are, and it asks again after 30 s, then 60, 120… up to 10 minutes (one clock for
 //!   checks and sends, back to 30 s once TimelyChurch answers). A services list that isn't there
 //!   (404) is the Worship API switched off for the church: song uses wait until a list is
 //!   answered again.
@@ -220,6 +221,9 @@ pub struct Connection {
     pace: Arc<Pace>,
     /// Checks and sends that failed in a row (no network, a problem answered), for the backoff.
     failures: u32,
+    /// TimelyChurch asked to wait (a 429's `Retry-After`) until then: its limit is the
+    /// device's, so no check, no song use and no Check Now asks before it, whichever was told.
+    wait_until: Option<Instant>,
     /// Since when the Worship API seems switched off (the services list, or a song use, was a
     /// 404): song uses wait until a check that began after it is answered.
     api_off: Option<Instant>,
@@ -274,6 +278,7 @@ impl Connection {
             alive: Arc::new(AtomicU64::new(0)),
             pace: Arc::new(Pace::default()),
             failures: 0,
+            wait_until: None,
             api_off: None,
             said: Vec::new(),
             tx,
@@ -288,7 +293,10 @@ impl Connection {
         // address was built in, or started without the testing aid since), or before the church's
         // id was kept: that connection is let go, as another church's would be, its token never
         // sent here, and the card asks for a new code.
-        let here = connection.settings.address == connection.base && !connection.church().is_empty();
+        // An address `client::base` refuses (a testing aid over plain http to another computer)
+        // never gets the token, even if the settings name it.
+        let usable = client::base(&connection.base).is_ok();
+        let here = usable && connection.settings.address == connection.base && !connection.church().is_empty();
         if !here && !connection.settings.address.is_empty() {
             let was_connected = connection.settings.connected;
             connection.settings = Settings::default();
@@ -364,7 +372,10 @@ impl Connection {
     pub fn pair(&mut self, code: &str) -> Result<(), String> {
         let address = client::base(&self.base)?;
         let code = code.trim().to_owned();
-        if code.is_empty() || code.len() > 200 || code.chars().any(char::is_control) {
+        // TimelyChurch's codes are 8 to 12 characters: anything else is refused here, never sent,
+        // as each wrong code sent counts against the computer's 5 an hour.
+        let fits = wire::PAIRING_CODE.contains(&code.chars().count());
+        if !fits || code.chars().any(char::is_control) {
             return Err(crate::i18n::t(
                 "integrations.timelychurch.no_code",
                 "Type the pairing code from TimelyChurch (Worship › Setlists › Devices).",
@@ -412,6 +423,7 @@ impl Connection {
         self.status = Status::NotConnected;
         self.trouble = None;
         self.waiting = None;
+        self.wait_until = None;
     }
 
     /// Asks for the services now (Check Now; Try Again after a refusal). Says why not, in a
@@ -447,13 +459,27 @@ impl Connection {
     /// True when a check is due and may start: none under way, and nothing waiting to be
     /// applied (unless Check Now asked), so a long time on screen doesn't fetch the same songs
     /// again and again. Refused for now, a check is due on the paused clock or when Try Again
-    /// asks for one (see `trouble_with`).
+    /// asks for one (see `trouble_with`). Never while TimelyChurch asked to wait, Check Now or
+    /// not.
     pub fn check_due(&self) -> bool {
         matches!(self.status, Status::Connected | Status::Refused)
             && self.token.is_some()
             && !self.checking
             && (self.waiting.is_none() || self.forced)
             && self.next_check.is_some_and(|at| at <= Instant::now())
+            && !self.asked_to_wait()
+    }
+
+    /// TimelyChurch asked to wait (429), and the wait isn't over.
+    fn asked_to_wait(&self) -> bool {
+        self.wait_until.is_some_and(|until| until > Instant::now())
+    }
+
+    /// Nothing is asked before the end of a wait TimelyChurch asked for: from now on, the device
+    /// waits at least this long (a later wait never shortens an earlier one).
+    fn wait_at_least(&mut self, wait: Duration) {
+        let until = Instant::now() + wait;
+        self.wait_until = Some(self.wait_until.map_or(until, |was| was.max(until)));
     }
 
     /// Starts a check on a thread of its own. `in_library` are the keys of the TimelyChurch
@@ -534,6 +560,7 @@ impl Connection {
             && self.api_off.is_none()
             && !self.uses.queued.is_empty()
             && self.next_send.is_none_or(|at| at <= Instant::now())
+            && !self.asked_to_wait()
             && let Some(token) = self.token.clone()
         {
             self.sending = true;
@@ -584,8 +611,11 @@ impl Connection {
         // Refused for now, only a check Try Again asked for is waited for, and nothing is sent.
         let asking = matches!(self.status, Status::Connected | Status::Refused);
         let sending = self.status == Status::Connected && self.api_off.is_none() && !self.uses.queued.is_empty();
-        let due = [self.next_check.filter(|_| asking), self.next_send.filter(|_| sending)];
-        let due = due.into_iter().flatten().min();
+        // Song uses held back only by a wait TimelyChurch asked for are due when it ends.
+        let send_at = self.next_send.or(self.wait_until.filter(|_| self.asked_to_wait()));
+        let due = [self.next_check.filter(|_| asking), send_at.filter(|_| sending)];
+        // Nothing is due before a wait TimelyChurch asked for ends.
+        let due = due.into_iter().flatten().min().map(|at| self.wait_until.map_or(at, |until| at.max(until)));
         if busy { Some(Instant::now() + Duration::from_millis(250)) } else { due }
     }
 
@@ -634,6 +664,8 @@ impl Connection {
                 self.status = Status::Connected;
                 self.trouble = None;
                 self.failures = 0;
+                // Another device now: a wait asked of the last one isn't this one's.
+                self.wait_until = None;
                 // A song use answered with a 404 waits until this connection's first list.
                 self.api_off = self.uses.queued.iter().any(|queued| queued.not_found).then(Instant::now);
                 self.next_check = Some(Instant::now());
@@ -669,6 +701,9 @@ impl Connection {
                             crate::applog::problem("timelychurch", problem);
                         }
                         let wait = fetched.wait;
+                        if let Some(wait) = wait {
+                            self.wait_at_least(wait);
+                        }
                         let next = if fetched.backed_off {
                             backoff(self.failures)
                         } else {
@@ -788,7 +823,9 @@ impl Connection {
             }
             Problem::Wait(wait) => {
                 // Paused, nothing is sent, and a check asked to wait waits at least as long as
-                // asked, on the paused clock.
+                // asked, on the paused clock. Whichever was asked to wait, nothing else asks
+                // before the wait ends either (`wait_until`).
+                self.wait_at_least(wait);
                 let paused = self.status == Status::Refused;
                 if checking {
                     let after = if paused { paused_interval(Some(wait), None, roll()) } else { wait };

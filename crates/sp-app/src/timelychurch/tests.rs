@@ -1313,10 +1313,22 @@ mod with_the_demo_church {
         let mut connection = Connection::new(church.base.clone(), Some(files.clone()));
         assert_eq!(connection.status, Status::NotConnected);
         assert!(connection.pair("  ").is_err(), "no code");
-        connection.pair("WRONG").expect("started");
+        // TimelyChurch's codes are 8 to 12 characters: any other is refused here and never sent,
+        // as each wrong code sent counts against the computer's 5 an hour.
+        for wrong_length in ["WRONG", "K7QM-2WXD-9ABC", "K7QM\u{0}2WX"] {
+            assert!(connection.pair(wrong_length).is_err(), "{wrong_length:?}");
+            assert_eq!(connection.status, Status::NotConnected);
+        }
+        assert!(church.with(|demo| demo.requests.is_empty()), "nothing sent for them");
+        // A wrong code of the right length: TimelyChurch's 422, said in a sentence.
+        connection.pair(" WRNG-0000 ").expect("started");
         until(&mut connection, |c| c.status != Status::Pairing);
         assert_eq!(connection.status, Status::NotConnected);
         assert!(connection.trouble.is_some(), "why, in a sentence (in the language set)");
+        church.with(|demo| {
+            assert_eq!(demo.requests.len(), 1, "{:?}", demo.requests);
+            assert!(demo.requests[0].starts_with("POST /api/v1/worship/devices/pair"), "{:?}", demo.requests);
+        });
         connection.pair(CODE).expect("started");
         until(&mut connection, |c| c.status != Status::Pairing);
         assert_eq!(connection.status, Status::Connected);
@@ -1727,11 +1739,11 @@ mod with_the_demo_church {
         assert_eq!(connection.trouble.as_deref(), Some(trouble.as_str()), "the pause's words stay");
         let due = due_in(&mut connection);
         assert!(paused_clock(due), "{due}");
-        connection.trouble_with(Problem::Wait(Duration::from_secs(90)), true);
+        connection.trouble_with(Problem::Wait(Duration::from_secs(2)), true);
         assert_eq!(connection.status, Status::Refused);
         assert!(!connection.check_due());
         let due = due_in(&mut connection);
-        assert!(due > 85.0 && due <= 99.0, "{due}");
+        assert!(due <= 2.3, "the wait asked for, up to a tenth more: {due}");
         // Renewed: Try Again brings it back, and the song shown is sent.
         church.with(|demo| demo.refuse = None);
         connection.check_now().expect("asked");
@@ -1767,6 +1779,7 @@ mod with_the_demo_church {
             until(&mut connection, |c| c.status != Status::Pairing);
             assert_eq!(connection.status, Status::Connected);
             assert!(token_after_a_moment(&church.base).is_some());
+            connection.said.clear();
             church.with(|demo| match revoke {
                 // 401 unauthenticated: a token TimelyChurch doesn't know.
                 "unknown token" => demo.tokens.clear(),
@@ -1783,6 +1796,7 @@ mod with_the_demo_church {
             until(&mut connection, |c| c.status != Status::Connected);
             assert_eq!(connection.status, Status::Disconnected, "{revoke:?}");
             assert_eq!(connection.trouble, Some(super::super::sync::disconnected_words()));
+            assert_eq!(connection.said, [Said::Disconnected], "said once in the notices: {revoke:?}");
             assert!(files.settings().disconnected_there && !files.settings().connected);
             assert_eq!(token_after_a_moment(&church.base), None, "the token is forgotten: {revoke:?}");
             church.with(|demo| demo.refuse = None);
@@ -1985,5 +1999,200 @@ mod with_the_demo_church {
         ));
         assert!(words.starts_with("TimelyChurch"), "{words}");
         assert!(!words.contains("io:") && !words.contains("lookup") && !words.contains('('), "{words}");
+    }
+
+    #[test]
+    fn a_services_items_come_in_their_order() {
+        let church = MockChurch::start();
+        let token = client::pair(&church.base, &pairing(CODE)).expect("paired").token;
+        let (from, to) = dates();
+        let Services::Fresh { list, .. } = client::services(&church.base, &token, &from, &to, None).expect("listed")
+        else {
+            panic!("a list")
+        };
+        let plan = list.services.iter().find(|service| service.id.as_str() == "plan-601").expect("the plan");
+        let sent: Vec<(u32, &str, &str)> =
+            plan.items.iter().map(|item| (item.position, item.kind.as_str(), item.title.as_str())).collect();
+        assert_eq!(
+            sent,
+            [
+                (1, "section", "Welcome"),
+                (2, "song", "Quiet Evening"),
+                (3, "scripture", "Reading"),
+                (4, "sermon", "Message"),
+                (5, "song", "Morning Light")
+            ]
+        );
+        assert_eq!(plan.items[1].song_id, Some(Id::new("102")));
+        assert_eq!(plan.items[2].reference.as_deref(), Some("Psalm 23"));
+        // The playlist made from it, in the same order; sent in another order, the items still
+        // take their places by `order`.
+        let found = |song: &Id, _: Option<&Id>| Some(format!("key-{song}"));
+        let expected = [
+            PlaylistItem::Header { name: "Welcome".to_owned() },
+            PlaylistItem::song("key-102", "Quiet Evening"),
+            PlaylistItem::Placeholder { name: "Reading: Psalm 23".to_owned() },
+            PlaylistItem::Placeholder { name: "Message".to_owned() },
+            PlaylistItem::song("key-101", "Morning Light"),
+        ];
+        crate::i18n::with_language(crate::i18n::Language::English, || {
+            assert_eq!(to_service(&from_service(plan, None), found).items, expected);
+            let mut shuffled = plan.clone();
+            shuffled.items.reverse();
+            assert_eq!(to_service(&from_service(&shuffled, None), found).items, expected);
+        });
+    }
+
+    #[test]
+    fn a_song_changed_in_timelychurch_is_fetched_again_and_an_unchanged_one_isnt() {
+        let church = MockChurch::start();
+        let (mut connection, _files, root) = paired(&church, "song-changed");
+        check_once(&mut connection);
+        let fetched = connection.waiting.clone().expect("found");
+        connection.applied(&fetched);
+        let in_library = seen_as_applied(&mut connection, &fetched);
+        // TimelyChurch's next version: song 102's words changed, so its `song_updated_at` in the
+        // list moves; 101's stays; 103 is still deleted. The setlist itself changed too.
+        church.with(|demo| {
+            demo.version = 1;
+            demo.requests.clear();
+        });
+        connection.check_now().expect("asked");
+        assert!(connection.check_due());
+        connection.start_check(in_library, chrono::Local::now().date_naive(), chrono::Utc::now().timestamp());
+        until(&mut connection, |c| !c.checking());
+        let fetched = connection.waiting.clone().expect("a changed song");
+        let songs: Vec<&str> = fetched.songs.iter().map(|((song, _), _)| song.as_str()).collect();
+        assert_eq!(songs, ["102"], "only the song whose time moved");
+        assert!(fetched.failed.is_empty() && fetched.gone.is_empty(), "{fetched:?}");
+        church.with(|demo| {
+            let asked: Vec<&String> = demo.requests.iter().filter(|line| line.contains("/songs/")).collect();
+            assert_eq!(asked.len(), 1, "{asked:?}");
+            assert!(asked[0].starts_with("GET /api/v1/worship/songs/102 "), "{asked:?}");
+        });
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_429_is_waited_out_by_checks_song_uses_and_check_now_alike() {
+        let church = MockChurch::start();
+        // How long to wait is in the header, or, without it, in the body's `retry_after`.
+        let token = client::pair(&church.base, &pairing(CODE)).expect("paired").token;
+        let (from, to) = dates();
+        church.with(|demo| {
+            demo.wait_next = 1;
+            demo.wait_secs = 7;
+        });
+        assert_eq!(
+            client::services(&church.base, &token, &from, &to, None),
+            Err(Problem::Wait(Duration::from_secs(7)))
+        );
+        church.with(|demo| {
+            demo.wait_next = 1;
+            demo.wait_in_body_only = true;
+        });
+        assert_eq!(
+            client::services(&church.base, &token, &from, &to, None),
+            Err(Problem::Wait(Duration::from_secs(7)))
+        );
+        church.with(|demo| {
+            demo.wait_in_body_only = false;
+            demo.wait_secs = 2;
+        });
+        // A connection told to wait 2 s by the services list.
+        let (mut connection, _files, root) = paired(&church, "wait-429");
+        check_once(&mut connection);
+        let fetched = connection.waiting.clone().expect("found");
+        connection.applied(&fetched);
+        church.with(|demo| demo.wait_next = 1);
+        let told_at = Instant::now();
+        check_once(&mut connection);
+        assert_eq!(connection.status, Status::Connected, "a wait is no problem");
+        assert_eq!(connection.trouble, None);
+        let asked = church.with(|demo| demo.requests.len());
+        // Meanwhile a song is shown and Check Now is pressed: neither asks before the wait is
+        // over, and nothing is due before it.
+        assert!(connection.count_use("s|101", shown("101")));
+        connection.check_now().expect("taken");
+        let due = connection.tick().expect("something is due");
+        assert!(due >= told_at + Duration::from_secs(2), "nothing due before the wait is over");
+        let today = chrono::Local::now().date_naive();
+        let next_asked = loop {
+            assert!(told_at.elapsed() < Duration::from_secs(10), "it never asked again");
+            connection.tick();
+            if connection.check_due() {
+                connection.start_check(HashSet::new(), today, chrono::Utc::now().timestamp());
+            }
+            if church.with(|demo| demo.requests.len()) > asked {
+                break told_at.elapsed();
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        assert!(next_asked >= Duration::from_secs(2), "no sooner than Retry-After: {next_asked:?}");
+        // Then both go on.
+        until(&mut connection, |c| c.uses.queued.is_empty() && !c.checking());
+        assert_eq!(connection.status, Status::Connected);
+        church.with(|demo| assert_eq!(demo.uses.len(), 1));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn each_gate_pauses_with_timelychurchs_own_words_and_keeps_the_token() {
+        // The 403s TimelyChurch's file gives (`GateRefusal`), with its own example words. None
+        // disconnects: the same token works once the church, its subscription or its plan is back.
+        for (code, message) in [
+            ("plan_feature_missing", "Your church's plan doesn't include the Worship API."),
+            (
+                "subscription_inactive",
+                "Your subscription is not active. The Worship API is paused until it is restored.",
+            ),
+            ("church_inactive", "This church account is not active. The Worship API is paused until it is restored."),
+        ] {
+            let church = MockChurch::start();
+            let (mut connection, files, root) = paired(&church, code);
+            check_once(&mut connection);
+            let fetched = connection.waiting.clone().expect("found");
+            connection.applied(&fetched);
+            connection.said.clear();
+            church.with(|demo| demo.refuse = Some(serde_json::json!({"error": code, "message": message}).to_string()));
+            check_once(&mut connection);
+            assert_eq!(connection.status, Status::Refused, "{code}: paused");
+            let trouble = connection.trouble.clone().expect("said in the card");
+            assert!(trouble.contains(message), "{code}: {trouble}");
+            assert_eq!(connection.said, [Said::Refused(trouble)], "{code}: said once in the notices");
+            assert!(token_after_a_moment(&church.base).is_some(), "{code}: the token is kept");
+            let kept = files.settings();
+            assert!(kept.connected && !kept.disconnected_there, "{code}: {kept:?}");
+            // Back: the first answer ends the pause, with the same token.
+            church.with(|demo| demo.refuse = None);
+            check_once(&mut connection);
+            assert_eq!(connection.status, Status::Connected, "{code}");
+            assert_eq!(connection.trouble, None, "{code}");
+            let _ = std::fs::remove_dir_all(root);
+        }
+    }
+
+    #[test]
+    fn a_connection_kept_for_an_address_that_cant_be_used_is_never_taken_up() {
+        // Settings naming a testing address the app refuses (plain http to another computer):
+        // its token is never read, nor sent, and a new code is asked for.
+        let root = folder("unusable-address");
+        let files = Files::at(root.clone());
+        let address = "http://grace.example.org/api/v1/worship";
+        let kept = Settings {
+            address: address.to_owned(),
+            church: "Grace".to_owned(),
+            church_id: Some(Id::new("7")),
+            connected: true,
+            ..Settings::default()
+        };
+        files.save_settings(&kept).expect("saved");
+        let mut connection = Connection::new(address.to_owned(), Some(files.clone()));
+        assert_eq!(connection.status, Status::NotConnected, "not Reading: no token is looked for");
+        assert!(connection.trouble.is_some(), "a new code is asked for");
+        assert_eq!(files.settings(), Settings::default());
+        assert!(connection.check_now().is_err());
+        assert_eq!(connection.tick(), None);
+        let _ = std::fs::remove_dir_all(root);
     }
 }
