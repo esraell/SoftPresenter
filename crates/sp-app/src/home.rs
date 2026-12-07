@@ -2624,15 +2624,31 @@ impl HomeState {
 
     /// Puts a song's copy (Duplicate) beside it: next in the song list, just after it in each
     /// library it is in, and, made from a playlist's item (`item`, its place in the playlist in
-    /// front), as a new item just after it, which becomes the open one, so the left column stays
-    /// on the playlist. Put in as every add puts an item in ([`crate::studio::add_items`]): the
-    /// items picked out are let go, so Delete takes the copy's item, and everything that names
-    /// an item by its place moves down past it ([`HomeState::item_put_in`]), so the item on
-    /// screen below is still known as itself. Made from a library (no item), the copy is the
-    /// song picked out there, alone, as a click on its row leaves it, so Delete and Command-D
-    /// act on the copy. `copy` and `key` are the copy's place in the show and the name a
-    /// playlist knows it by.
-    pub fn copy_beside(&mut self, original: usize, copy: usize, key: &str, item: Option<usize>, title: &str) {
+    /// front), as a new item just after it, in the same theme version as the item. Returns
+    /// whether the copy is to be opened.
+    ///
+    /// - From an item that isn't on screen, the copy's item becomes the open one, so the left
+    ///   column stays on the playlist and the copy's slides are the ones worked on.
+    /// - From the item on screen (`on_screen`: its song is), the item stays the open one, and
+    ///   the copy goes in after it unopened: Next then goes on in the song on screen, never
+    ///   jumping to the copy's first slide.
+    ///
+    /// Put in as every add puts an item in ([`crate::studio::add_items`]): the items picked out
+    /// are let go, so Delete takes the open item, and everything that names an item by its place
+    /// moves down past it ([`HomeState::item_put_in`]), so the item on screen below is still
+    /// known as itself. Made from a library (no item), the copy opens and is the song picked out
+    /// there, alone, the songs being the list last clicked, as a click on its row leaves it, so
+    /// Delete and Command-D act on the copy. `copy` and `key` are the copy's place in the show
+    /// and the name a playlist knows it by.
+    pub fn copy_beside(
+        &mut self,
+        original: usize,
+        copy: usize,
+        key: &str,
+        item: Option<usize>,
+        title: &str,
+        on_screen: bool,
+    ) -> bool {
         self.copies.push((copy, original));
         if let Some(of) = self.song_keys.get(original).cloned() {
             for library in &mut self.libraries {
@@ -2642,21 +2658,26 @@ impl HomeState {
                 }
             }
         }
-        match item {
-            Some(item) => {
-                let front = self.services.front_at();
-                let at = (item + 1).min(self.services.front().items.len());
-                let went = self.services.put_in(front, Some(item), vec![crate::service::Item::song(key, title)]);
-                self.item_picks.check(&self.services);
-                if went == [true] {
-                    self.item_put_in(at);
-                }
-            }
-            None => {
-                self.picked_songs = vec![copy];
-                self.song_anchor = Some(copy);
-            }
+        let Some(item) = item else {
+            self.picked_songs = vec![copy];
+            self.song_anchor = Some(copy);
+            self.picking = Picking::Songs;
+            return true;
+        };
+        let at = (item + 1).min(self.services.front().items.len());
+        let show_with = self.services.front().items.get(item).and_then(crate::service::Item::show_with);
+        let made = crate::service::Item::Song { key: key.to_owned(), title: title.to_owned(), show_with };
+        let went = if on_screen {
+            self.services.put_at(at, made).is_some()
+        } else {
+            let front = self.services.front_at();
+            self.services.put_in(front, Some(item), vec![made]) == [true]
+        };
+        self.item_picks.check(&self.services);
+        if went {
+            self.item_put_in(at);
         }
+        !on_screen
     }
 
     /// The presentations kept out of the song lists: the Bible page's two, the VoxLive item
@@ -12393,7 +12414,8 @@ mod tests {
         // The copy made as the app makes it (`handle_one_song_request`): its item is the open
         // one, so the left column stays on the playlist.
         state.chooser_open = false;
-        let at = crate::duplicate_song(&mut show, Some(&mut state), 1, Some(0)).expect("copied");
+        let (at, opens) = crate::duplicate_song(&mut show, Some(&mut state), 1, Some(0)).expect("copied");
+        assert!(opens, "Two isn't on screen, so its copy opens");
         show.apply(Command::Select(at));
         frame_commands(&ctx, &show, &mut state, vec![], 0.6);
         frame_commands(&ctx, &show, &mut state, vec![], 0.7);

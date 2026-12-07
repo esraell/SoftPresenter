@@ -1405,22 +1405,28 @@ pub(crate) fn place_made_song(
 
 /// The copy Duplicate makes of the song at `index` (`SongRequest::Duplicate`, from a song's menu,
 /// Command-D or `sp song duplicate`): a song of its own, with new ids for it and its groups,
-/// slides and objects, named "{name} copy", put into the show after the rest and, in the window
-/// (`state`, when it is open), beside its original ([`home::HomeState::copy_beside`]): from a
-/// playlist's item (`item`, its place in the playlist in front), as a new item just after it,
-/// open. Returns the copy's place in the show; the app gives it its file and opens it.
+/// slides and objects (its arrangements naming its own groups, so it is sung in the same order),
+/// named "{name} copy", put into the show after the rest and, in the window (`state`, when it
+/// is open), beside its original ([`home::HomeState::copy_beside`]): from a playlist's item
+/// (`item`, its place in the playlist in front), as a new item just after it. Returns the
+/// copy's place in the show, and whether it is to be opened: not when it went into the
+/// playlist after the item on screen, which stays the open one, so Next goes on in the song on
+/// screen. The app gives it its file, and opens it then.
 pub(crate) fn duplicate_song(
     show: &mut Show,
     state: Option<&mut home::HomeState>,
     index: usize,
     item: Option<usize>,
-) -> Option<usize> {
+) -> Option<(usize, bool)> {
     let song = show.presentations().get(index)?;
     let mut copy = (**song).clone();
     copy.id = Uuid::new_v4();
     copy.title = crate::i18n::tf("notices.copy_name", "{name} copy", &[("name", &song.title)]);
+    let mut renamed = HashMap::new();
     for group in &mut copy.groups {
-        group.id = Uuid::new_v4();
+        let fresh = Uuid::new_v4();
+        renamed.insert(group.id, fresh);
+        group.id = fresh;
         for slide in &mut group.slides {
             slide.id = Uuid::new_v4();
             for object in &mut slide.objects {
@@ -1428,14 +1434,26 @@ pub(crate) fn duplicate_song(
             }
         }
     }
+    // The arrangements name the groups by their ids: the copy's name its own.
+    for arrangement in &mut copy.arrangements {
+        for group in &mut arrangement.groups {
+            if let Some(fresh) = renamed.get(group) {
+                *group = *fresh;
+            }
+        }
+    }
+    let on_screen = show.live().is_some_and(|live| live.presentation == index);
     let (id, title) = (copy.id, copy.title.clone());
     let at = show.add_presentation(Arc::new(copy));
-    if let Some(state) = state {
-        let key = song_ids::library_key(id, &title);
-        state.song_keys.push(key.clone());
-        state.copy_beside(index, at, &key, item, &title);
-    }
-    Some(at)
+    let opens = match state {
+        Some(state) => {
+            let key = song_ids::library_key(id, &title);
+            state.song_keys.push(key.clone());
+            state.copy_beside(index, at, &key, item, &title, on_screen)
+        }
+        None => true,
+    };
+    Some((at, opens))
 }
 
 /// What was read for an import from `path`, with the library named after its folder (or
@@ -13726,9 +13744,9 @@ impl App {
             SongRequest::Duplicate { item } => {
                 // The copy, in the show and beside its original in the window; then its own
                 // file (handed to the library's writer before the libraries and playlists that
-                // name it are written), and it opens.
+                // name it are written), and it opens, unless the song on screen stays open.
                 let state = self.running.as_mut().map(|running| &mut running.home_state);
-                let Some(at) = duplicate_song(&mut self.show, state, index, item) else { return };
+                let Some((at, opens)) = duplicate_song(&mut self.show, state, index, item) else { return };
                 let path = song_ids::library_path(self.show.presentations()[at].id);
                 if let Some(folder) = path.as_ref().and_then(|path| path.parent()) {
                     let _ = std::fs::create_dir_all(folder);
@@ -13736,7 +13754,9 @@ impl App {
                 self.sources.push(path);
                 self.unsaved.push(at);
                 self.save_unsaved();
-                self.apply(vec![Command::Select(at)]);
+                if opens {
+                    self.apply(vec![Command::Select(at)]);
+                }
             }
             SongRequest::Delete => {
                 // A song made in the app goes to the Trash; one opened from elsewhere stays put.
@@ -18786,17 +18806,26 @@ mod tests {
     }
 
     /// The song Duplicate was asked for, copied as the app copies it (`handle_one_song_request`:
-    /// `duplicate_song`, then the copy opened), and the window drawn after. Returns the copy's
-    /// place among the songs.
-    fn carry_out_duplicate(keyboard: &mut Keyboard) -> usize {
+    /// `duplicate_song`, then the copy opened when it is to be), and the window drawn after.
+    /// Returns the copy's place among the songs, and whether it was opened.
+    fn duplicate_asked(keyboard: &mut Keyboard) -> (usize, bool) {
         let asked = keyboard.state.song_request.take();
         let Some((index, home::SongRequest::Duplicate { item })) = asked else {
             panic!("no Duplicate asked for: {asked:?}");
         };
-        let at = duplicate_song(&mut keyboard.show, Some(&mut keyboard.state), index, item).expect("copied");
-        keyboard.show.apply(Command::Select(at));
+        let (at, opens) = duplicate_song(&mut keyboard.show, Some(&mut keyboard.state), index, item).expect("copied");
+        if opens {
+            keyboard.show.apply(Command::Select(at));
+        }
         keyboard.draw();
         keyboard.draw();
+        (at, opens)
+    }
+
+    /// As [`duplicate_asked`], for a copy that opens: its place among the songs.
+    fn carry_out_duplicate(keyboard: &mut Keyboard) -> usize {
+        let (at, opens) = duplicate_asked(keyboard);
+        assert!(opens, "the copy opens");
         at
     }
 
@@ -18902,6 +18931,84 @@ mod tests {
         let second = carry_out_duplicate(&mut keyboard);
         assert_eq!(keyboard.show.presentations()[second].title, "Beta copy");
         assert_eq!((&keyboard.state.picked_songs, keyboard.show.selected()), (&vec![second], second));
+        // Slides clicked last, then a song row's Duplicate (a right-click menu, which picks
+        // nothing): the songs are the list picked from now, so Delete asks about the copy and
+        // leaves the slides alone.
+        keyboard.state.picked_slides = vec![sp_engine::SlideRef { presentation: second, slide: 0 }];
+        keyboard.state.picking = home::Picking::Slides;
+        keyboard.state.song_request = Some((0, home::SongRequest::Duplicate { item: None }));
+        let third = carry_out_duplicate(&mut keyboard);
+        assert_eq!(keyboard.show.presentations()[third].title, "Alpha copy");
+        assert_eq!(keyboard.state.picking, home::Picking::Songs);
+        keyboard.waiting.push(egui::Event::Key {
+            key: egui::Key::Delete,
+            physical_key: Some(egui::Key::Delete),
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        });
+        keyboard.draw();
+        assert_eq!(keyboard.state.confirm_delete_songs, [third]);
+        assert_eq!(keyboard.state.slide_request, None, "no slide deleted");
+    }
+
+    /// Command-D on the playlist's item whose song is on screen: the copy goes in just after it
+    /// but isn't opened. The item on screen stays the open one and its song the one chosen, so
+    /// Next goes on in it (`running::step`: the open item is where the show is) rather than
+    /// starting the copy at its first slide; the audience sees nothing change.
+    #[test]
+    fn command_d_on_the_item_on_screen_leaves_it_open_with_its_copy_after_it() {
+        let mut keyboard = Keyboard::new(alpha_and_beta_listed());
+        // Beta's second slide on screen, its item open and picked, as during a service.
+        open_and_pick(&mut keyboard.state, 1);
+        keyboard.show.apply(Command::Select(1));
+        keyboard.show.apply(Command::GoTo(sp_engine::SlideRef { presentation: 1, slide: 1 }));
+        keyboard.draw();
+        keyboard.draw();
+        assert_eq!((keyboard.state.services.chosen, keyboard.state.live_item), (Some(1), Some(1)));
+        press_command_d(&mut keyboard);
+        let (copy, opens) = duplicate_asked(&mut keyboard);
+        assert!(!opens, "the copy isn't opened");
+        assert_eq!(playlist_items(&keyboard), ["Alpha", "Beta", "Beta copy"]);
+        assert_eq!(keyboard.show.presentations()[copy].title, "Beta copy");
+        assert!(keyboard.state.playlist_open, "the left column stays on the playlist");
+        assert_eq!((keyboard.state.services.chosen, keyboard.show.selected()), (Some(1), 1), "Beta stays open");
+        assert_eq!((keyboard.live(), keyboard.state.live_item), (Some((1, 1)), Some(1)), "and on screen");
+        // Next steps on in Beta, as the show's own Next does with the open item on screen.
+        keyboard.show.apply(Command::Next);
+        assert_eq!(keyboard.live(), Some((1, 2)));
+        // Not on screen any more: Command-D on Beta's item opens its copy, as before.
+        keyboard.show.apply(Command::Clear(sp_engine::Layer::Slides));
+        keyboard.draw();
+        assert_eq!(keyboard.live(), None);
+        press_command_d(&mut keyboard);
+        let (second, opens) = duplicate_asked(&mut keyboard);
+        assert!(opens);
+        assert_eq!(playlist_items(&keyboard), ["Alpha", "Beta", "Beta copy", "Beta copy"]);
+        assert_eq!((keyboard.state.services.chosen, keyboard.show.selected()), (Some(2), second));
+    }
+
+    /// A copy of a song played in an arrangement is played in the same order: its arrangements
+    /// name its own groups, which have new ids.
+    #[test]
+    fn a_copy_of_an_arranged_song_is_sung_in_the_same_order() {
+        let mut song = parse_song_text("Arranged", "[Verse 1]\nFirst\n\n[Chorus]\nAgain\n\n[Verse 2]\nSecond\n");
+        let (verse, chorus, second) = (song.groups[0].id, song.groups[1].id, song.groups[2].id);
+        let mut arrangement = song.new_arrangement(|n| format!("Arrangement {n}"));
+        arrangement.groups = vec![verse, chorus, second, chorus];
+        song.arrangement = Some(arrangement.id);
+        song.arrangements = vec![arrangement];
+        assert_eq!(song.order(), [0, 1, 2, 1], "verse, chorus, verse, chorus");
+        let mut show = Show::new(vec![Arc::new(song)]);
+        let (at, opens) = duplicate_song(&mut show, None, 0, None).expect("copied");
+        assert!(opens);
+        let (original, copy) = (&show.presentations()[0], &show.presentations()[at]);
+        assert_eq!(copy.order(), original.order());
+        let groups: Vec<sp_model::Uuid> = copy.groups.iter().map(|group| group.id).collect();
+        assert!(groups.iter().all(|id| !original.groups.iter().any(|group| group.id == *id)), "groups of its own");
+        let named = &copy.arrangements[0].groups;
+        assert_eq!(*named, [groups[0], groups[1], groups[2], groups[1]], "its arrangement names its own groups");
+        assert_eq!(copy.arrangement, original.arrangement, "and is the one played");
     }
 
     #[test]

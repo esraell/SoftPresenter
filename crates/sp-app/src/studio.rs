@@ -4599,9 +4599,14 @@ pub fn song_menu(
         ui.close();
     }
     // A copy beside it: from a playlist's item, a new item just after it too. Command-D does
-    // the same to the song open in a library, or to the playlist's item open.
-    let duplicate =
-        egui::Button::new(t("left.song.duplicate", "Duplicate")).shortcut_text(crate::keys::with_modifier("D"));
+    // the same to the song open in a library, or to the playlist's item open, so the key is
+    // written only on the menu of the one it copies.
+    let keyed = match item {
+        Some(item) => state.services.chosen == Some(item),
+        None => index == show.selected(),
+    };
+    let duplicate = egui::Button::new(t("left.song.duplicate", "Duplicate"));
+    let duplicate = if keyed { duplicate.shortcut_text(crate::keys::with_modifier("D")) } else { duplicate };
     if ui.add(duplicate).clicked() {
         state.song_request = Some((index, crate::home::SongRequest::Duplicate { item }));
         ui.close();
@@ -8927,6 +8932,23 @@ pub mod tests {
         output.shapes.iter().for_each(|clipped| words(&clipped.shape, &mut drawn_words));
         output.drop_without_applying_deltas();
         assert!(drawn_words.iter().any(|words| words == "Add to Playlist"), "another playlist: {drawn_words:?}");
+        // Command-D's key is written beside Duplicate only on the menu of what it copies: the
+        // playlist's item open, or in a library the song open.
+        let key = crate::keys::with_modifier("D");
+        let keyed = |state: &mut HomeState, item: Option<usize>| {
+            let mut drawn_words = Vec::new();
+            let output = drawn(&ctx, vec![], |ui| {
+                song_menu(ui, &show, state, &mut Vec::new(), 0, &mut SongAsks::default(), item);
+            });
+            output.shapes.iter().for_each(|clipped| words(&clipped.shape, &mut drawn_words));
+            output.drop_without_applying_deltas();
+            drawn_words.contains(&key)
+        };
+        state.services.chosen = Some(0);
+        assert!(keyed(&mut state, Some(0)), "the item open");
+        state.services.chosen = Some(1);
+        assert!(!keyed(&mut state, Some(0)), "another item open: Command-D wouldn't copy this one");
+        assert!(keyed(&mut state, None), "in a library, the song open");
     }
 
     #[test]
@@ -9052,8 +9074,13 @@ pub mod tests {
         state.libraries = vec![library, crate::libraries::Library::new("Other".to_owned())];
         state.services.list[0].items =
             vec![Item::song("one", "One"), Item::song("two", "Two"), Item::song("three", "Three")];
+        // Two's item is shown in a theme version: so is its copy's.
+        let lower = crate::service::ShowWith { version: sp_model::Uuid::new_v4(), keep: false };
+        if let Some(show_with) = state.services.list[0].items[1].show_with_mut() {
+            *show_with = Some(lower);
+        }
         state.song_keys.push("two copy".to_owned());
-        state.copy_beside(1, 3, "two copy", Some(1), "Two copy");
+        assert!(state.copy_beside(1, 3, "two copy", Some(1), "Two copy", false), "not on screen: it opens");
         // Next in the song list, as long as it is in its own order.
         assert_eq!(song_list(&show, &state, None).shown, [0, 1, 3, 2]);
         state.song_order = crate::kept::SongOrder::AZ;
@@ -9068,6 +9095,16 @@ pub mod tests {
         let names: Vec<&str> = state.services.front().items.iter().map(Item::title).collect();
         assert_eq!(names, ["One", "Two", "Two copy", "Three"]);
         assert_eq!(state.services.chosen, Some(2));
+        assert_eq!(state.services.front().items[2].show_with(), Some(lower), "in the same version");
+        // From the item on screen (Two's again): its copy goes in just after it, unopened, and
+        // Two's item stays the open one.
+        state.services.chosen = Some(1);
+        state.song_keys.push("two copy 2".to_owned());
+        assert!(!state.copy_beside(1, 4, "two copy 2", Some(1), "Two copy", true), "on screen: it doesn't open");
+        let names: Vec<&str> = state.services.front().items.iter().map(Item::title).collect();
+        assert_eq!(names, ["One", "Two", "Two copy", "Two copy", "Three"]);
+        assert_eq!(state.services.chosen, Some(1));
+        assert_eq!(state.services.front().items[2].show_with(), Some(lower));
     }
 
     #[test]

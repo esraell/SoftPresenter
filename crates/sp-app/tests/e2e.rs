@@ -4202,6 +4202,58 @@ fn command_d_on_a_song_picked_in_a_playlist_puts_its_copy_just_after_it() {
     copy.quit().assert_clean(&run);
 }
 
+/// Command-D (Edit › Duplicate) on the playlist's item whose song is on screen, at its third
+/// slide: the copy goes into the playlist just after it without being opened, so Next goes on
+/// to the song's fourth slide instead of starting the copy at its first. A capture run puts the
+/// sample song's third slide on screen (as every capture run does), opens and picks its item
+/// with its testing aids, then chooses Duplicate and Next Slide; the log says what went on
+/// screen.
+#[test]
+fn command_d_on_the_song_on_screen_in_a_playlist_leaves_next_going_on_in_it() {
+    let Some(run) = Run::new("command_d_on_the_song_on_screen_in_a_playlist_leaves_next_going_on_in_it") else {
+        return;
+    };
+    let titles = |copy: &Copy| -> Vec<String> {
+        let items = copy.ok(&["playlist", "Sunday"]).data;
+        items.as_array().into_iter().flatten().filter_map(|item| item["title"].as_str().map(str::to_owned)).collect()
+    };
+    let copy = run.start(&[]);
+    copy.ok(&["song", "new", "Alpha"]);
+    copy.ok(&["song", "new", "Gamma"]);
+    copy.ok(&["playlist", "new", "Sunday"]);
+    for title in ["Alpha", "Sample song", "Gamma"] {
+        copy.ok(&["playlist", "add", title, "to", "Sunday"]);
+    }
+    copy.ok(&["playlist", "open", "Sunday"]);
+    copy.quit().assert_clean(&run);
+
+    let picture = run.file("home.png");
+    let mut command = run.program();
+    command
+        .arg("--capture-home")
+        .arg(&picture)
+        .env("SOFTPRESENTER_OPEN_ITEM", "1")
+        .env("SOFTPRESENTER_PICK", "items:1")
+        .env("SOFTPRESENTER_MENU", "ShowView,Duplicate,NextSlide");
+    let (status, _, stderr, _) = run_to_end(command, None, START_WITHIN);
+    let Some(status) = status else { panic!("the capture run didn't finish within {START_WITHIN:?}{}", run.context()) };
+    assert!(status.success(), "the capture run exited with {status}: {stderr}{}", run.context());
+    assert!(stderr.contains("menu Duplicate") && stderr.contains("menu NextSlide"), "{stderr}{}", run.context());
+    let log = run.log();
+    let went: Vec<&str> = log
+        .lines()
+        .filter_map(|line| line.split_once("[live] ").map(|(_, what)| what))
+        .filter(|what| *what != "cleared")
+        .collect();
+    assert_eq!(went.first(), Some(&"Sample song slide 3 (Chorus)"), "{went:?}{}", run.context());
+    assert_eq!(went.last(), Some(&"Sample song slide 4 (Chorus)"), "Next went on in the song: {went:?}");
+    assert!(!went.iter().any(|what| what.contains("copy")), "the copy never went on screen: {went:?}");
+
+    let copy = run.start(&[]);
+    assert_eq!(titles(&copy), ["Alpha", "Sample song", "Sample song copy", "Gamma"], "{}", run.context());
+    copy.quit().assert_clean(&run);
+}
+
 /// Words typed in Edit Words, with the app quit before Done, are the song's at the next start:
 /// the quit keeps them as Done does.
 #[test]
