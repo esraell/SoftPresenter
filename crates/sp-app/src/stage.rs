@@ -723,10 +723,46 @@ pub fn shows_a_timer(object: &Object) -> bool {
     item_of(object) == Some(TIMER) || matches!(object.link, Some(sp_model::TextLink::Timer { .. }))
 }
 
-/// A stage's picture ([`slide`]) as a picture that is not kept up to date draws it (the Stage
-/// tab's): each timer item shows the time its timer starts from, in the form the item always
-/// draws a time, and words linked to a timer show it as a slide's picture does
-/// ([`crate::links::at_rest`]). Never a timer's name; an item with nothing to show stays hidden.
+/// A stage's picture that is not kept up to date (the Stage tab's): as [`slide`] draws it, with
+/// every timer showing the time it starts from ([`at_rest`]), in the words on screen now and the
+/// next too, so it changes when something else does, not as a timer runs.
+pub fn still(
+    now: Option<&Slide>,
+    next: Option<&Slide>,
+    overlay: &crate::output::Overlay,
+    about: &About,
+    layout: &ThemeTemplate,
+) -> Slide {
+    let now = now.map(|now| words_at_rest(now, &overlay.timers));
+    let next = next.map(|next| words_at_rest(next, &overlay.timers));
+    at_rest(&slide(now.as_deref(), next.as_deref(), overlay, about, layout), &overlay.timers)
+}
+
+/// The words on screen now or next as [`still`] shows them: a box showing a timer says the time
+/// it starts from, or nothing for a timer deleted (as on the stage), and is no longer linked, so
+/// [`slide`] leaves those words as they are.
+fn words_at_rest<'s>(slide: &'s Slide, timers: &[crate::timers::Timer]) -> Cow<'s, Slide> {
+    if !crate::links::shows_a_timer(slide) {
+        return Cow::Borrowed(slide);
+    }
+    let mut rest = slide.clone();
+    for object in &mut rest.objects {
+        if let Some(sp_model::TextLink::Timer { id, format }) = object.link {
+            let words = match timers.iter().any(|timer| timer.id == id) {
+                true => crate::links::timer_at_rest(id, format, timers),
+                false => String::new(),
+            };
+            object.set_text(&words);
+            object.link = None;
+        }
+    }
+    Cow::Owned(rest)
+}
+
+/// A stage's picture ([`slide`]) as a picture that is not kept up to date draws it: each timer
+/// item shows the time its timer starts from, in the form the item always draws a time, and
+/// words linked to a timer show it as a slide's picture does ([`crate::links::at_rest`]). Never
+/// a timer's name; an item with nothing to show stays hidden.
 pub fn at_rest(stage: &Slide, timers: &[crate::timers::Timer]) -> Slide {
     let mut still = crate::links::at_rest(stage, timers).into_owned();
     for object in &mut still.objects {
@@ -793,7 +829,9 @@ fn item_value(
 /// slide's notes, the song's title and group, the stage message); an item with nothing to show
 /// is hidden, box and fill and all (it is still on the slide, so the layout's copy of it, drawn
 /// behind a slide's objects, is not drawn either). Words in two languages are drawn apart, a
-/// block for each ([`apart`]). Linked words of the layout's own (the date, say) are filled in too.
+/// block for each ([`apart`]). Linked words of the layout's own (the date, say) are filled in too,
+/// and a box showing a timer, in the words on screen now and the next, shows its time now
+/// ([`crate::links::timers_now`]), never the words it keeps (`[Timer: name]` in an older box).
 pub fn slide(
     now: Option<&Slide>,
     next: Option<&Slide>,
@@ -801,6 +839,9 @@ pub fn slide(
     about: &About,
     layout: &ThemeTemplate,
 ) -> Slide {
+    let now_filled = now.map(|now| crate::links::timers_now(now, &overlay.timers));
+    let next_filled = next.map(|next| crate::links::timers_now(next, &overlay.timers));
+    let (now, next) = (now_filled.as_deref(), next_filled.as_deref());
     let values = crate::links::Values {
         timers: &overlay.timers,
         title: about.title.as_deref(),
@@ -1405,6 +1446,46 @@ Band: clock=TIME/None | timer=Some("TIMER")/None | stage-message=Some("Wrap up")
         let overlay = crate::output::Overlay { timers: stopped.clone(), ..Default::default() };
         let still = at_rest(&slide(None, None, &overlay, &About::default(), &layout), &stopped);
         assert!(still.objects.iter().find(|o| item_of(o) == Some(TIMER)).is_some_and(|o| o.hidden));
+    }
+
+    #[test]
+    fn the_words_on_the_stage_show_a_timers_time_never_its_name() {
+        let layout = &builtin_layouts()[0];
+        let mut sermon = crate::timers::Timer::new("Sermon".to_owned());
+        sermon.kind = crate::timers::Kind::Countdown { seconds: 30 * 60 };
+        sermon.start(std::time::Instant::now() - std::time::Duration::from_secs(95));
+        // Boxes showing a timer, with the words a box linked before keeps.
+        let timer_box = |id: Uuid| {
+            let mut object = Object::text(Role::primary(), "[Timer: Sermon]");
+            object.link = Some(sp_model::TextLink::Timer { id, format: sp_model::TimerFormat::Automatic });
+            object
+        };
+        let now = Slide::new(vec![Object::text(Role::primary(), "One"), timer_box(sermon.id)]);
+        let next =
+            Slide::new(vec![Object::text(Role::primary(), "Two"), timer_box(sermon.id), timer_box(Uuid::new_v4())]);
+        let overlay = crate::output::Overlay { timers: vec![sermon], ..Default::default() };
+        let words = |shown: &Slide, item: &str| {
+            let words: Vec<&str> = shown
+                .objects
+                .iter()
+                .filter(|o| item_of(o) == Some(item) && !o.hidden)
+                .filter_map(Object::as_text)
+                .collect();
+            words.join("|")
+        };
+        // On the stage screens: its time now (a timer deleted shows nothing).
+        let live = slide(Some(&now), Some(&next), &overlay, &About::default(), layout);
+        assert!(matches!(words(&live, NOW).as_str(), "One\n28:25" | "One\n28:24"), "{}", words(&live, NOW));
+        assert!(matches!(words(&live, NEXT).as_str(), "Two\n28:25" | "Two\n28:24"), "{}", words(&live, NEXT));
+        // In the Stage tab's picture: the time it starts from.
+        let pictured = still(Some(&now), Some(&next), &overlay, &About::default(), layout);
+        assert_eq!(words(&pictured, NOW), "One\n30:00");
+        assert_eq!(words(&pictured, NEXT), "Two\n30:00");
+        for shown in [&live, &pictured] {
+            assert!(
+                !shown.objects.iter().any(|o| o.as_text().is_some_and(|t| t.contains("Sermon") || t.contains('[')))
+            );
+        }
     }
 
     #[test]

@@ -2750,8 +2750,7 @@ impl<'a> StagePictures<'a> {
     /// itself. A timer shows the time it starts from, never its name, and not its time now, so
     /// the pictures are not drawn again every second.
     pub fn paint(&self, ui: &egui::Ui, thumb: &mut Thumb, rect: Rect, corner: f32, layout: &sp_model::ThemeTemplate) {
-        let stage = crate::stage::slide(self.now, self.next, &self.overlay, &self.about, layout);
-        let stage = crate::stage::at_rest(&stage, &self.overlay.timers);
+        let stage = crate::stage::still(self.now, self.next, &self.overlay, &self.about, layout);
         // What a timer shows is left out of what says the picture changed, as a countdown to a
         // time of day starts from what is left until then; the timers' settings are in it, and
         // which of them run (a timer item shows the first that runs).

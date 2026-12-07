@@ -35,8 +35,10 @@ pub fn value(link: TextLink, slide: &Slide, values: &Values) -> String {
         TextLink::SongTitle => owned(values.title),
         TextLink::Group => owned(values.group),
         TextLink::SlideLabel => owned(slide.label.as_deref()),
+        // A box showing a timer on the next slide says its time, as it will there.
         TextLink::NextSlide => values.next.map_or_else(String::new, |next| {
-            next.texts()
+            timers_now(next, values.timers)
+                .texts()
                 .into_iter()
                 .map(|(_, text)| text)
                 .filter(|text| !text.trim().is_empty())
@@ -59,6 +61,23 @@ pub fn fill<'s>(slide: &'s Slide, values: &Values) -> Cow<'s, Slide> {
     for object in &mut filled.objects {
         if let Some(link) = object.link {
             object.set_text(&value(link, slide, values));
+        }
+    }
+    Cow::Owned(filled)
+}
+
+/// The slide with each box linked to a timer showing its time now, in the box's format, as the
+/// screens show it (nothing for a timer that no longer exists), in place of the words it keeps
+/// (`[Timer: name]` in an older box): for a slide's words drawn in another box (the stage's
+/// words on screen now and next, a box showing the next slide). Other links keep their words.
+pub fn timers_now<'s>(slide: &'s Slide, timers: &[Timer]) -> Cow<'s, Slide> {
+    if !shows_a_timer(slide) {
+        return Cow::Borrowed(slide);
+    }
+    let mut filled = slide.clone();
+    for object in &mut filled.objects {
+        if let Some(TextLink::Timer { id, format }) = object.link {
+            object.set_text(&timer_value(id, format, timers).unwrap_or_default());
         }
     }
     Cow::Owned(filled)
@@ -226,6 +245,16 @@ mod tests {
         assert_eq!(filled.objects[0].as_text(), Some("30:00"));
         // A timer deleted shows nothing on the screens, not a placeholder.
         assert_eq!(filled.objects[1].as_text(), Some(""));
+        // A box showing the next slide, which has a box showing a timer: its time, not its name.
+        let mut next = Slide::new(vec![Object::text(Role::primary(), "Welcome")]);
+        next.objects.push(timer_box(timers[0].id, TimerFormat::Automatic));
+        let mut showing_next = Object::text(Role::primary(), "[Next Slide]");
+        showing_next.link = Some(TextLink::NextSlide);
+        let slide = Slide::new(vec![showing_next]);
+        let filled = fill(&slide, &Values { timers: &timers, next: Some(&next), ..Values::default() });
+        assert_eq!(filled.objects[0].as_text(), Some("Welcome\n30:00"));
+        let filled = fill(&slide, &Values { timers: &[], next: Some(&next), ..Values::default() });
+        assert_eq!(filled.objects[0].as_text(), Some("Welcome"), "a timer deleted: nothing");
     }
 
     #[test]
