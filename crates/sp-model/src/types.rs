@@ -813,6 +813,13 @@ pub struct Slide {
 }
 
 impl Slide {
+    /// Whether the slide is a picture or video of the media bin and nothing else: it has no
+    /// objects of its own, and puts media on screen when it goes on (Add to Song as Slide, a
+    /// video dragged from the bin into a song).
+    pub fn media_alone(&self) -> bool {
+        self.objects.is_empty() && self.actions.iter().any(|action| matches!(action, crate::ShowAction::Media { .. }))
+    }
+
     /// Whether the slide starts this timer when it goes on screen: it has a Start action for it.
     pub fn starts_timer(&self, timer: Uuid) -> bool {
         self.actions.contains(&crate::ShowAction::Timer { id: timer, act: crate::TimerDo::Start })

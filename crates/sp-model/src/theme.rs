@@ -1226,19 +1226,38 @@ impl Theme {
 
     /// Templates a slide can name, with Blank first in the picker.
     pub fn slide_templates(&self) -> impl Iterator<Item = &ThemeTemplate> {
-        let blank = self
-            .templates
+        std::iter::once(self.blank()).chain(self.templates.iter().filter(|template| template.id != BLANK_TEMPLATE_ID))
+    }
+
+    /// The theme's Blank template: its own, or the one every theme has.
+    fn blank(&self) -> &ThemeTemplate {
+        self.templates
             .iter()
             .find(|template| template.id == BLANK_TEMPLATE_ID)
-            .unwrap_or_else(|| LazyLock::force(&BLANK_TEMPLATE));
-        std::iter::once(blank).chain(self.templates.iter().filter(|template| template.id != BLANK_TEMPLATE_ID))
+            .unwrap_or_else(|| LazyLock::force(&BLANK_TEMPLATE))
     }
 
     /// The template a slide is drawn with. A slide that names a template gets it. Otherwise
     /// the template that suits it best: the first that has a box for every role on the slide
     /// and no language box the slide leaves empty. So with the built-in theme a slide with a
     /// translation uses "Two languages" and one without uses "One language".
+    ///
+    /// A slide that is only a picture or video of the media bin ([`Slide::media_alone`]) and
+    /// names no template gets Blank: it is that media by itself, as the bin shows it. The
+    /// templates for words would lay their shapes over it (a shade behind the words dimmed a
+    /// video dragged into a song), with no words there to read.
     pub fn template_for(&self, slide: &Slide) -> Option<&ThemeTemplate> {
+        if slide.template.is_none() && slide.media_alone() {
+            return Some(self.blank());
+        }
+        self.template_for_words(slide)
+    }
+
+    /// The template a slide is drawn with as a slide of words, whatever it shows: the one it
+    /// names, else the one that suits what is on it, as [`Theme::template_for`] chooses for
+    /// every slide but one that is only media. For where such a slide is drawn without its
+    /// media, and so as the empty slide it then is (the Announcements layer).
+    pub fn template_for_words(&self, slide: &Slide) -> Option<&ThemeTemplate> {
         if let Some(id) = slide.template {
             // A slide shown in a version names that version's template (see `slide_in_version`).
             if let Some(named) = self.all_templates().find(|t| t.id == id) {
@@ -1262,9 +1281,13 @@ impl Theme {
     /// The template a slide is drawn with while a version is on, if the theme has one of that
     /// version for its kind: the version's Bible template for a Bible slide, and for a song's,
     /// among the version's templates for songs, the one that suits it. A version's template
-    /// wins over one the slide names. `None` when the slide keeps the usual look.
+    /// wins over one the slide names. `None` when the slide keeps the usual look, as a slide
+    /// that is only media and names no template does (see [`Theme::template_for`]).
     pub fn version_template_for(&self, slide: &Slide, version: Uuid) -> Option<&ThemeTemplate> {
         let templates = &self.versions.iter().find(|have| have.id == version)?.templates;
+        if slide.template.is_none() && slide.media_alone() {
+            return None;
+        }
         if slide.template == Some(BIBLE_TEMPLATE) {
             return templates.iter().find(|template| template.bible);
         }
@@ -1726,6 +1749,55 @@ pub fn missing_fonts(used: &[String], installed: &[String]) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A slide that is only a video of the media bin (a video dragged into a song, Add to Song
+    /// as Slide) is drawn with Blank, in a version too: a theme whose templates for songs lay a
+    /// shade behind the words laid it over the video, which looked faint beside the same video
+    /// shown from the bin. With words on it, or a template named by hand, it is laid out as
+    /// any slide.
+    #[test]
+    fn a_slide_that_is_only_media_gets_blank_and_none_of_the_layouts_for_words() {
+        let mut theme = Theme::builtin();
+        let mut shade = Object::shape(crate::Shape::Rectangle);
+        (shade.frame, shade.opacity, shade.fill) = (Some(crate::WHOLE_SLIDE), 0.55, Some(Rgba::BLACK));
+        let for_songs: Vec<usize> = (0..theme.templates.len()).filter(|at| theme.templates[*at].songs).collect();
+        assert!(!for_songs.is_empty());
+        for at in &for_songs {
+            theme.templates[*at].objects.push(shade.clone());
+        }
+        let version = Version { id: Uuid::new_v4(), name: "Stream".to_owned() };
+        assert!(theme.add_version(&version, &for_songs));
+        let shaded = |template: Option<&ThemeTemplate>| template.is_some_and(|template| !template.objects.is_empty());
+
+        let video = Slide { actions: vec![crate::ShowAction::Media { id: Uuid::new_v4() }], ..Slide::new(Vec::new()) };
+        assert!(video.media_alone());
+        let drawn_with = theme.template_for(&video).expect("a template");
+        assert_eq!(drawn_with.id, BLANK_TEMPLATE_ID, "drawn with {}", drawn_with.name);
+        assert!(drawn_with.objects.is_empty() && drawn_with.free_form);
+        assert!(theme.version_template_for(&video, version.id).is_none());
+        assert!(theme.slide_in_version(&video, version.id).is_none(), "the version leaves it as it is");
+        // Where it is drawn without its media, it is the empty slide of words it then is.
+        assert!(shaded(theme.template_for_words(&video)));
+        assert_eq!(
+            theme.template_for_words(&video).map(|t| t.id),
+            theme.template_for(&Slide::new(Vec::new())).map(|t| t.id)
+        );
+
+        // An empty slide that shows no media, and one with words over its media, keep the
+        // layout for words, shade and all, as before.
+        let empty = Slide::new(Vec::new());
+        let mut words = video.clone();
+        words.objects.push(Object::text(Role::primary(), "Words"));
+        for slide in [&empty, &words] {
+            assert!(!slide.media_alone());
+            assert!(shaded(theme.template_for(slide)));
+            assert!(shaded(theme.version_template_for(slide, version.id)));
+        }
+        // A template named by hand is kept, and a version's still takes its place.
+        let named = Slide { template: Some(theme.templates[for_songs[0]].id), ..video.clone() };
+        assert!(shaded(theme.template_for(&named)));
+        assert!(shaded(theme.version_template_for(&named, version.id)));
+    }
 
     #[test]
     fn the_end_marks_look_is_the_themes_and_as_it_comes_it_is_three_stars_at_80_percent() {

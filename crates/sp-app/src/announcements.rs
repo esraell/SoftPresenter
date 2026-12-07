@@ -201,6 +201,19 @@ static OFF_SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::
 
 /// The theme pictures and videos are drawn with on the layer: black behind them, so a picture
 /// fitted inside the screen has black bars, not the slides showing through.
+/// A song's slide as the layer shows it: the slide itself, never the media it puts on screen
+/// (the layer runs no slide's actions). One that is only media (`Slide::media_alone`) is here
+/// the empty slide it is without it, so it names the layout its theme gives a slide of words:
+/// the theme's background still covers what is under the layer, as an announcement takes the
+/// screen. (Left to the theme, it would get Blank, which is for where its media is shown.)
+fn song_slide(slide: &Slide, theme: &Theme) -> Slide {
+    let mut shown = slide.clone();
+    if shown.template.is_none() && shown.media_alone() {
+        shown.template = theme.template_for_words(slide).map(|template| template.id);
+    }
+    shown
+}
+
 fn media_theme() -> Arc<Theme> {
     Arc::new(Theme { background: Some(sp_model::Rgba::BLACK), background_picture: None, ..Theme::builtin() })
 }
@@ -329,7 +342,7 @@ impl crate::App {
         };
         let theme = self.theme_of(song).clone();
         let on_slide_screens = self.still_on_slide_screens(Announce::Song(song));
-        let shown = Announcement { slide: Arc::new(shown.clone()), theme, video: None, on_slide_screens };
+        let shown = Announcement { slide: Arc::new(song_slide(shown, &theme)), theme, video: None, on_slide_screens };
         let title = self.show.presentations().get(song).map_or_else(String::new, |s| s.title.clone());
         if self.announcing.as_ref().is_none_or(|was| was.what != Announce::Song(song)) {
             crate::applog::event("announcements", &format!("playing {title}"));
@@ -921,6 +934,25 @@ impl crate::App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A song's slide that is only media (a video dragged into the song) is drawn with Blank
+    /// where its media is shown, but the layer shows the slide without it: there it stays the
+    /// empty slide of its theme it always was, with the theme's layout for words, whose
+    /// background covers what is under the layer. Any other slide is shown as it is.
+    #[test]
+    fn a_songs_slide_that_is_only_media_stays_an_empty_slide_of_its_theme_on_the_layer() {
+        let theme = Theme::builtin();
+        let video =
+            Slide { actions: vec![sp_model::ShowAction::Media { id: Uuid::new_v4() }], ..Slide::new(Vec::new()) };
+        assert!(theme.template_for(&video).is_some_and(|template| template.free_form), "Blank, with its media");
+        let shown = song_slide(&video, &theme);
+        let on_layer = theme.template_for(&shown).expect("a layout");
+        assert!(!on_layer.free_form, "drawn with {}", on_layer.name);
+        assert_eq!(Some(on_layer.id), theme.template_for(&Slide::new(Vec::new())).map(|template| template.id));
+        assert_eq!(Slide { template: None, ..shown }, video, "nothing else of it changes");
+        let words = Slide::new(vec![sp_model::Object::text(sp_model::Role::primary(), "Welcome")]);
+        assert_eq!(song_slide(&words, &theme), words);
+    }
 
     #[test]
     fn a_picture_or_video_on_the_layer_is_one_box_filling_the_screen_as_its_item_is_set() {

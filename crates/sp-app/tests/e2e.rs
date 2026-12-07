@@ -3927,6 +3927,136 @@ fn an_installer_asking_the_app_to_close_gets_everything_saved_and_the_app_stays_
     copy.quit().assert_clean(&run);
 }
 
+/// What an audience screen on NDI was sent, picture by picture, from the log of a copy started
+/// with `SOFTPRESENTER_NDI_SAMPLE` naming one part of the picture: how bright that part was.
+fn audience_pictures(log: &str) -> Vec<f64> {
+    log.lines()
+        .filter_map(|line| {
+            line.split_once("Testing aid: the NDI picture of the audience screen ")?.1.split_once(" is ")
+        })
+        .filter_map(|(_, means)| means.split_whitespace().next()?.parse::<f64>().ok())
+        .collect()
+}
+
+/// A video a song's slide shows by itself (a video dragged from the media bin into a song, Add
+/// to Song as Slide) looks on the screens as it does shown from the bin. The theme here lays a
+/// shade behind the words, as many do (a black box over the whole slide, 55% solid): it was
+/// laid over the video on such a slide too, which had no words, so the video was sent at under
+/// half its brightness. Under words the shade stays. Told from the pictures an audience screen
+/// on NDI was handed: how bright a corner clear of any words is, once it rests.
+#[test]
+fn a_video_a_songs_slide_shows_by_itself_is_as_bright_as_from_the_media_bin() {
+    let name = "a_video_a_songs_slide_shows_by_itself_is_as_bright_as_from_the_media_bin";
+    let Some(run) = Run::new(name) else { return };
+    let Some(ffmpeg) = sp_video::ffmpeg_program() else {
+        say_skipped(name, "FFmpeg isn't on this computer");
+        return;
+    };
+    // A light grey video, which FFmpeg plays on every system.
+    let video = run.file("Bright.mkv");
+    let made = Command::new(ffmpeg)
+        .args(["-v", "error", "-y", "-f", "lavfi", "-i", "color=c=0xC8C8C8:s=64x36:r=30:d=2", "-c:v", "ffv1"])
+        .arg(&video)
+        .stdin(Stdio::null())
+        .status();
+    if !made.is_ok_and(|status| status.success()) {
+        say_skipped(name, "this computer's FFmpeg can't make a test video");
+        return;
+    }
+    // The main theme, with the shade behind the words in each of its layouts for songs.
+    let mut theme = sp_model::Theme::builtin();
+    let mut shade = sp_model::Object::shape(sp_model::Shape::Rectangle);
+    (shade.frame, shade.opacity, shade.fill) = (Some(sp_model::WHOLE_SLIDE), 0.55, Some(sp_model::Rgba::BLACK));
+    for template in theme.templates.iter_mut().filter(|template| template.songs) {
+        template.objects.push(shade.clone());
+    }
+    let themes = run.data.join("Themes");
+    std::fs::create_dir_all(&themes).expect("the themes' folder");
+    std::fs::write(themes.join(format!("{}.sptheme", theme.id)), theme.to_json()).expect("the theme's file");
+    let words = run.file("Plain.txt");
+    std::fs::write(&words, song_text(&[("Verse 1", "I"), ("Verse 2", "I")])).expect("the song's file");
+    // A first run brings the song and the video in; its files are then changed as a video
+    // dragged from the bin between the song's slides changes them, which `sp` has no command
+    // for: the second slide keeps nothing of its own, and shows the bin's item.
+    let copy = run.start(&[]);
+    copy.ok(&["song", "import", &words.to_string_lossy()]);
+    copy.ok(&["media", "add", &video.to_string_lossy()]);
+    copy.quit().assert_clean(&run);
+    let read = |file: &Path| -> Value {
+        serde_json::from_str(&std::fs::read_to_string(file).unwrap_or_default()).unwrap_or(Value::Null)
+    };
+    let in_bin = read(&run.data.join("media.json"))["entries"][0]["id"].clone();
+    assert!(in_bin.is_string(), "the video is in the media bin's file{}", run.context());
+    let (file, mut song) = std::fs::read_dir(run.data.join("Songs"))
+        .expect("the songs' folder")
+        .flatten()
+        .map(|entry| (entry.path(), read(&entry.path())))
+        .find(|(_, song)| song["title"] == "Plain")
+        .unwrap_or_else(|| panic!("the song was saved{}", run.context()));
+    let slide = &mut song["groups"][1]["slides"][0];
+    assert!(slide["objects"].is_array(), "the song's second slide: {slide}");
+    slide["objects"] = serde_json::json!([]);
+    slide["actions"] = serde_json::json!([{ "do": "media", "id": in_bin }]);
+    std::fs::write(&file, song.to_string()).expect("the song's file");
+    let copy = run.start(&[
+        ("SOFTPRESENTER_PRETEND_NDI", "2"),
+        ("SOFTPRESENTER_NDI", "Stream"),
+        ("SOFTPRESENTER_NDI_SAMPLE", "40,40,300,150"),
+    ]);
+    // How bright the corner is once it rests on something other than black, and other than
+    // what it showed before (`was`): the video goes on sending pictures, so the last several
+    // the same is the screen at rest.
+    let rests_on = |what: &str, was: Option<f64>| {
+        let from = run.log().len();
+        let began = Instant::now();
+        loop {
+            let log = run.log();
+            let since = audience_pictures(log.get(from..).unwrap_or_default());
+            if let [.., a, b, c, d, e, f] = since.as_slice()
+                && *f > 1.0
+                && was.is_none_or(|was| (*f - was).abs() > 3.0)
+                && [a, b, c, d, e].iter().all(|mean| (**mean - f).abs() < 0.5)
+            {
+                return *f;
+            }
+            assert!(
+                began.elapsed() < Duration::from_secs(40),
+                "{what}: the audience screen's picture never came to rest: {since:.1?}{}",
+                run.context()
+            );
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    };
+    // From the bin, with nothing else on screen.
+    copy.ok(&["media", "show", "Bright.mkv"]);
+    let from_bin = rests_on("the video shown from the media bin", None);
+    assert!(from_bin > 150.0, "the video from the bin is sent light grey, not {from_bin:.1}{}", run.context());
+    // Behind a slide's words, the theme's shade lies over it, as it is there to.
+    copy.ok(&["go", "Plain", "1"]);
+    let under_words = rests_on("the video behind a slide's words", Some(from_bin));
+    assert!(
+        under_words < from_bin * 0.6,
+        "the shade behind the words lies over the video: {under_words:.1} beside {from_bin:.1}{}",
+        run.context()
+    );
+    copy.ok(&["clear", "all"]);
+    // The slide that is only the video.
+    let slide = copy.ok(&["slide", "Plain", "2"]).data;
+    assert_eq!(slide["objects"], serde_json::json!([]), "the slide has nothing of its own: {slide}");
+    assert_eq!(slide["actions"], serde_json::json!(["Show Media: Bright.mkv"]), "{slide}");
+    copy.ok(&["go", "Plain", "2"]);
+    assert_eq!(copy.status()["media"], "Bright.mkv");
+    let by_slide = rests_on("the video a slide shows by itself", None);
+    assert!(
+        (by_slide - from_bin).abs() < 3.0,
+        "the video a song's slide shows by itself was sent at {by_slide:.1}, and from the media bin at \
+         {from_bin:.1}{}",
+        run.context()
+    );
+    println!("e2e: {name}: from the bin {from_bin:.1}, behind words {under_words:.1}, by a slide alone {by_slide:.1}");
+    copy.quit().assert_clean(&run);
+}
+
 #[test]
 fn a_picture_from_the_media_bin_shows_behind_the_words_and_clears() {
     let Some(run) = Run::new("a_picture_from_the_media_bin_shows_behind_the_words_and_clears") else { return };
