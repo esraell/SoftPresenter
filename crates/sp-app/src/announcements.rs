@@ -199,8 +199,6 @@ pub fn lobby_screen(screens: &[crate::screens::Screen]) -> bool {
 /// Said once a run, the first time a slide takes the announcements off.
 static OFF_SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// The theme pictures and videos are drawn with on the layer: black behind them, so a picture
-/// fitted inside the screen has black bars, not the slides showing through.
 /// A song's slide as the layer shows it: the slide itself, never the media it puts on screen
 /// (the layer runs no slide's actions). One that is only media (`Slide::media_alone`) is here
 /// the empty slide it is without it, so it names the layout its theme gives a slide of words:
@@ -214,6 +212,8 @@ fn song_slide(slide: &Slide, theme: &Theme) -> Slide {
     shown
 }
 
+/// The theme pictures and videos are drawn with on the layer: black behind them, so a picture
+/// fitted inside the screen has black bars, not the slides showing through.
 fn media_theme() -> Arc<Theme> {
     Arc::new(Theme { background: Some(sp_model::Rgba::BLACK), background_picture: None, ..Theme::builtin() })
 }

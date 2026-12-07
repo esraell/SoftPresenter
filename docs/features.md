@@ -1044,10 +1044,12 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
 - **Media slides**: drag pictures or videos from Media into a song's slide grid. An ink line
   shows where they will go, and each item makes a new slide, in the order shown in Media: a
   picture fills the slide, and a video's slide puts the video on screen as its Media item
-  plays it, looping or not and fitted as it is set to there. A slide that is only such a video
-  (it has nothing of its own, and names no layout) is drawn with the theme's Blank layout, in a
-  theme version too, so the video looks as it does shown from Media: a theme's shade behind
-  the words is not laid over it. (A song going round on the Announcements layer shows its
+  plays it, looping or not and fitted as it is set to there. A slide that only shows a
+  picture or video from Media (dragged in as a video, added with Add to Song as Slide, or
+  imported with no words: it has nothing of its own, and names no template) is drawn with the
+  theme's Blank template, in a theme version too, so it looks as it does shown from Media:
+  the theme's shade behind the words, its logo and its background don't cover it. Choosing a
+  template for the slide by name brings the theme's look back. (A song going round on the Announcements layer shows its
   slides without their media: there such a slide stays the empty slide of the theme it was.)
   One that can't be added is said in the notices, and the others go in.
   Drop them on a song's row in the playlist or library, its bar above the slides, or the space

@@ -13597,10 +13597,12 @@ impl App {
             }
             SlideRequest::InsertMedia { items, after } => {
                 if self.app_made(at.presentation) || items.is_empty() {
-                    applog::event(
-                        "slides",
-                        &format!("{} from the media bin dropped on slides the app makes: nothing added", items.len()),
-                    );
+                    let why = if items.is_empty() {
+                        "a drop from the media bin into a song carried nothing".to_owned()
+                    } else {
+                        format!("{} from the media bin dropped on slides the app makes", items.len())
+                    };
+                    applog::event("slides", &format!("{why}: nothing added"));
                     return;
                 }
                 // Pictures are brought into the library; a video is only linked to its bin item,
