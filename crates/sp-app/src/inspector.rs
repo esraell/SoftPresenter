@@ -584,6 +584,47 @@ fn word_key(ui: &mut egui::Ui, words: &str, on: bool, enabled: bool) -> egui::Re
     crate::studio::flat_button(ui, rect, id, words, word_key_font(), look, enabled && ui.is_enabled())
 }
 
+/// The size of a [`switch_with_words`]' switch, and the room between it and its words.
+const SWITCH: egui::Vec2 = vec2(34.0, 20.0);
+const SWITCH_GAP: f32 = 8.0;
+
+/// The face of the words beside a [`switch_with_words`].
+fn switch_words_font() -> FontId {
+    FontId::proportional(12.5)
+}
+
+/// How wide a [`switch_with_words`] saying `words` in full is.
+fn switch_with_words_width(ui: &egui::Ui, words: &str) -> f32 {
+    SWITCH.x + SWITCH_GAP + crate::studio::widest(ui, &[words], &switch_words_font())
+}
+
+/// A switch with a few words beside it, at most `room` wide: the green switch of the Settings
+/// window, and `words` in ink while it is on, faint while it is off (cut short with "…" where
+/// there is no room for them), after the switch or (`words_first`) before it. A click on the
+/// switch or on the words switches it; `name` is what it is called to a screen reader.
+fn switch_with_words(
+    ui: &mut egui::Ui,
+    room: f32,
+    (name, words): (&str, &str),
+    on: bool,
+    words_first: bool,
+) -> egui::Response {
+    let ink = if on { INK } else { DIM };
+    let said = crate::studio::spaced_within(ui, words, switch_words_font(), ink, 0.0, room - SWITCH.x - SWITCH_GAP);
+    let wide = said.size().x;
+    let (rect, response) = ui.allocate_exact_size(vec2(SWITCH.x + SWITCH_GAP + wide, KEY), Sense::click());
+    let (track_left, words_left) = if words_first {
+        (rect.min.x + wide + SWITCH_GAP, rect.min.x)
+    } else {
+        (rect.min.x, rect.min.x + SWITCH.x + SWITCH_GAP)
+    };
+    let track = Rect::from_min_size(pos2(track_left, rect.center().y - SWITCH.y / 2.0), SWITCH);
+    crate::home::paint_switch(ui, track, response.id, on);
+    ui.painter().galley(pos2(words_left, rect.center().y - said.size().y / 2.0), said, ink);
+    response.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, on, name));
+    response
+}
+
 /// A number in a field `width` wide and [`KEY`] tall.
 fn number(
     ui: &mut egui::Ui,
@@ -2646,6 +2687,12 @@ pub(crate) fn timer_format_menu(ui: &mut egui::Ui, width: f32, format: &mut Time
     .hint(t("inspector.timer_format.hint", "Choose which parts of the timer to show."))
 }
 
+/// The room under the top of the Format row that Auto-start needs for a row of its own: the
+/// Format row, its own, and the row of keys after them (Copy style, Paste style), each with the
+/// room under it. In a window with less in sight there, it goes at the end of the Format row,
+/// so those keys stay in sight without scrolling.
+const AUTO_START_OWN_ROW: f32 = 3.0 * (KEY + TEXT_ROWS_APART) + BOTTOM;
+
 fn timer_format_options() -> [(TimerFormat, &'static str); 5] {
     [
         (TimerFormat::Automatic, t("inspector.timer_format.automatic", "Automatic")),
@@ -2692,6 +2739,7 @@ fn text_tab(ui: &mut egui::Ui, state: &mut HomeState, theme: &Theme) {
     let role = object.role.clone();
     let object_id = object.id;
     let linked = object.link.is_some();
+    let auto_start = on_song_slide && matches!(object.link, Some(sp_model::TextLink::Timer { .. }));
     let ObjectKind::Text { text, style, spans } = &mut object.kind else { return };
     let Some(base) = template.and_then(|template| template.text_style(role.as_ref(), &TextStyle::default())) else {
         return;
@@ -2738,6 +2786,13 @@ fn text_tab(ui: &mut egui::Ui, state: &mut HomeState, theme: &Theme) {
     }
     if for_theme && boxes == 1 {
         captions.push(t("inspector.row.holds", "Holds"));
+    }
+    // Auto-start's caption counts only while it has its row (decided where the Format row is
+    // drawn, so known from the frame before): in the Format row it has no caption to make room for.
+    let auto_start_row = egui::Id::unique("auto-start in the format row");
+    let had_own_row = !ui.data(|data| data.get_temp::<bool>(auto_start_row)).unwrap_or(false);
+    if auto_start && had_own_row {
+        captions.push(t("inspector.timer_start", "Auto-start"));
     }
     let column = caption_column(ui, &captions);
 
@@ -2912,28 +2967,35 @@ fn text_tab(ui: &mut egui::Ui, state: &mut HomeState, theme: &Theme) {
         }
         if let Some(sp_model::TextLink::Timer { id, format }) = &mut object.link {
             let before = *format;
+            // Auto-start, on a song's slide: a switch, green while the slide starts this box's
+            // timer. It has a row of its own under Format, with a few words saying when, where
+            // the window has room for the row and the keys after it; in a window too short for
+            // that (the smallest), it is at the end of the Format row instead, named, and the
+            // format's list names a format too long for the room left by its pattern (the list
+            // itself has the words).
+            let name = t("inspector.timer_start", "Auto-start");
+            let hint = t(
+                "inspector.timer_start.hint",
+                "Start this timer when this slide goes on screen, so nobody has to press Start: it is the slide's own Start Timer action for this box's timer. A timer counting is left alone and a stopped one goes on from where it stopped; one that has finished starts again from the top, unless the slide went on by itself. A slide on the Announcements layer starts nothing.",
+            );
+            let on = started.contains(id);
+            let in_format_row = auto_start && ui.clip_rect().max.y - ui.cursor().min.y < AUTO_START_OWN_ROW;
+            ui.data_mut(|data| data.insert_temp(auto_start_row, in_format_row));
             row(ui, column, t("inspector.row.timer_format", "Format"), |ui| {
-                // Auto-start, on a song's slide: a key at the end of the row, so the tab is no
-                // taller for it; the format's list takes the room that is left, and names a
-                // format too long for it by its pattern (the list itself has the words).
-                let auto = t("inspector.timer_start", "Auto-start");
-                let key_wide = if on_song_slide {
-                    crate::studio::flat_button_width(ui, &[auto], &word_key_font(), 13.0) + BETWEEN
-                } else {
-                    0.0
-                };
-                timer_format_menu(ui, room - key_wide, format, "linked timer format");
-                if on_song_slide {
-                    let on = started.contains(id);
-                    let hint = t(
-                        "inspector.timer_start.hint",
-                        "Start this timer when this slide goes on screen, so nobody has to press Start: it is the slide's own Start Timer action for this box's timer. A timer counting is left alone and a stopped one goes on from where it stopped; one that has finished starts again from the top, unless the slide went on by itself. A slide on the Announcements layer starts nothing.",
-                    );
-                    if word_key(ui, auto, on, true).hint(hint).clicked() {
-                        start_asked = Some((*id, !on));
-                    }
+                let beside = if in_format_row { switch_with_words_width(ui, name) + BETWEEN } else { 0.0 };
+                timer_format_menu(ui, room - beside, format, "linked timer format");
+                if in_format_row && switch_with_words(ui, f32::INFINITY, (name, name), on, true).hint(hint).clicked() {
+                    start_asked = Some((*id, !on));
                 }
             });
+            if auto_start && !in_format_row {
+                row(ui, column, name, |ui| {
+                    let when = t("inspector.timer_start.when", "When the slide is shown");
+                    if switch_with_words(ui, room, (name, when), on, false).hint(hint).clicked() {
+                        start_asked = Some((*id, !on));
+                    }
+                });
+            }
             inspector.new_step |= *format != before;
         }
     }
@@ -5119,7 +5181,8 @@ mod tests {
         crate::i18n::with_language(crate::i18n::Language::English, || {
             use sp_model::{ClearWhat, ShowAction, TextLink, TimerDo};
             let theme = Theme::builtin();
-            let label = "Auto-start";
+            // The switch, by the words beside it (a click on them switches it too).
+            let label = "When the slide is shown";
             let mut state = editing_text(InspectorTab::Own, false, false);
             let (timer, second) =
                 (crate::timers::Timer::new("Countdown".to_owned()), crate::timers::Timer::new("Sermon".to_owned()));
@@ -5136,32 +5199,30 @@ mod tests {
             draft.slide.actions.clone_from(&had);
             let (ctx, mut time) = (crate::studio::tests::styled(), 0.0);
             let actions = |state: &HomeState| state.editing.as_ref().unwrap().slide.actions.clone();
-            // The key, by its words.
+            // The switch, by its words.
             let switch = |state: &mut HomeState, ctx: &egui::Context, time: &mut f64| {
                 word_rects_in(ctx, time, state, &theme)
                     .into_iter()
                     .find(|(words, _)| words == label)
-                    .expect("the key's words")
+                    .expect("the switch's words")
                     .1
-                    .center()
             };
-            // It is on the Format row and makes the tab no taller: the words drawn reach as far
-            // down with it (a song's slide) as without it (a prop's box, which has no such key).
-            let bottom = |state: &mut HomeState, ctx: &egui::Context, time: &mut f64| {
-                word_rects_in(ctx, time, state, &theme).iter().map(|(_, place)| place.max.y).fold(0.0, f32::max)
+            // It has a row of its own, named, under the Format row, whose list has the row's
+            // whole width again.
+            let row_of = |state: &mut HomeState, ctx: &egui::Context, time: &mut f64, caption: &str| {
+                word_rects_in(ctx, time, state, &theme)
+                    .into_iter()
+                    .find(|(words, _)| words == caption)
+                    .unwrap_or_else(|| panic!("the {caption} row"))
+                    .1
             };
-            let with_key = bottom(&mut state, &ctx, &mut time);
-            let format_row = word_rects_in(&ctx, &mut time, &mut state, &theme)
-                .into_iter()
-                .find(|(words, _)| words == "FORMAT")
-                .expect("the Format row")
-                .1;
-            let key = switch(&mut state, &ctx, &mut time);
-            assert!((key.y - format_row.center().y).abs() < 6.0, "the key is on the Format row");
-            let song = state.editing.as_ref().unwrap().at.presentation;
-            state.editing.as_mut().unwrap().at.presentation = crate::props::PROP_SLOT;
-            assert_eq!(bottom(&mut state, &ctx, &mut time), with_key, "no taller for the key");
-            state.editing.as_mut().unwrap().at.presentation = song;
+            let format_row = row_of(&mut state, &ctx, &mut time, "FORMAT");
+            let own_row = row_of(&mut state, &ctx, &mut time, "AUTO-START");
+            let words = switch(&mut state, &ctx, &mut time);
+            assert!(own_row.min.y >= format_row.max.y, "under the Format row: {own_row:?} {format_row:?}");
+            assert!((words.center().y - own_row.center().y).abs() < 6.0, "the switch is on the row named for it");
+            assert!(words.min.x > own_row.max.x + 34.0, "the switch has its room between the name and its words");
+            let switch = |state: &mut HomeState, ctx: &egui::Context, time: &mut f64| switch(state, ctx, time).center();
             let at = switch(&mut state, &ctx, &mut time);
             click_point(&ctx, &mut time, &mut state, &theme, at);
             let start = ShowAction::Timer { id, act: TimerDo::Start };
@@ -5854,6 +5915,136 @@ mod tests {
         });
     }
 
+    /// Auto-start's row says its name and when the timer starts in full, in every language: the
+    /// caption isn't cut short, and neither are the words beside the switch.
+    #[test]
+    fn auto_start_names_itself_and_says_when_in_full_in_every_language() {
+        let theme = Theme::builtin();
+        for language in LANGUAGES {
+            crate::i18n::with_language(language, || {
+                let (ctx, mut time) = (crate::studio::tests::styled(), 0.0);
+                let mut state = editing_text(InspectorTab::Own, false, false);
+                let timer = crate::timers::Timer::new("Countdown".to_owned());
+                let id = timer.id;
+                state.timers.push(timer);
+                let object = state.editing.as_mut().unwrap().selected_object_mut().unwrap();
+                object.link = Some(sp_model::TextLink::Timer { id, format: sp_model::TimerFormat::Automatic });
+                for _ in 0..2 {
+                    time += 0.1;
+                    words_at(&ctx, &mut state, &theme, time, Vec::new());
+                }
+                time += 0.1;
+                let drawn = words_at(&ctx, &mut state, &theme, time, Vec::new());
+                for words in [
+                    t("inspector.timer_start", "Auto-start").to_uppercase(),
+                    t("inspector.timer_start.when", "When the slide is shown").to_owned(),
+                ] {
+                    let said = drawn
+                        .iter()
+                        .find(|have| have.words == words)
+                        .unwrap_or_else(|| panic!("{language:?}: {words:?} isn't drawn"));
+                    assert!(!said.elided, "{language:?}: {words:?} was cut");
+                }
+            });
+        }
+    }
+
+    /// In a column too short for Auto-start's own row and the keys after it (the smallest
+    /// window), the switch is at the end of the Format row, named, so the tab is no taller for
+    /// it and those keys stay in sight; a format too long for the list beside it is named by its
+    /// pattern. Nothing is cut short in any language, and a click there switches it as well.
+    #[test]
+    fn in_a_short_window_auto_start_is_at_the_end_of_the_format_row() {
+        let theme = Theme::builtin();
+        for language in LANGUAGES {
+            crate::i18n::with_language(language, || {
+                let (ctx, mut time) = (crate::studio::tests::styled(), 0.0);
+                let mut state = editing_text(InspectorTab::Own, false, false);
+                let timer = crate::timers::Timer::new("Countdown".to_owned());
+                let id = timer.id;
+                state.timers.push(timer);
+                let format = sp_model::TimerFormat::MinutesSeconds;
+                let object = state.editing.as_mut().unwrap().selected_object_mut().unwrap();
+                object.link = Some(sp_model::TextLink::Timer { id, format });
+                let mut draw = |state: &mut HomeState, high: f32, events: Vec<egui::Event>| {
+                    time += 0.1;
+                    words_at_high(&ctx, state, &theme, (time, high), events)
+                };
+                let (name, when) = (
+                    t("inspector.timer_start", "Auto-start"),
+                    t("inspector.timer_start.when", "When the slide is shown"),
+                );
+                let caption = t("inspector.row.timer_format", "Format").to_uppercase();
+                let copy = t("inspector.text.copy_style", "Copy style");
+                // Where words were drawn, whether in sight (inside their clipped area) and cut short.
+                let find = |drawn: &[Drawn], words: &str| {
+                    let have = drawn.iter().find(|have| have.words == words)?;
+                    Some((have.at, have.clip.shrink(6.0).contains(have.at), have.elided))
+                };
+                // From a tall column down to one that no longer shows the Format row: it has
+                // its own row while the keys after it are in sight with it, then goes to the
+                // Format row, and never back.
+                let (mut short, mut own_rows, mut keys_under) = (None, 0, 0.0);
+                for high in (300..=900).rev().step_by(6).map(|high| high as f32) {
+                    draw(&mut state, high, Vec::new());
+                    let drawn = draw(&mut state, high, Vec::new());
+                    let Some((format_row, true, _)) = find(&drawn, &caption) else { break };
+                    let (keys, keys_in_sight, _) = find(&drawn, copy).expect("Copy style");
+                    match find(&drawn, when) {
+                        Some((at, ..)) => {
+                            assert!(short.is_none(), "{language:?}: its own row again at {high}");
+                            assert!(at.y > format_row.y + KEY, "{language:?}: under the Format row");
+                            assert!(keys_in_sight, "{language:?}: its own row at {high} hides Copy style");
+                            own_rows += 1;
+                            keys_under = keys.y - format_row.y;
+                        }
+                        None if short.is_none() => short = Some((high, keys_in_sight)),
+                        None => {}
+                    }
+                }
+                assert!(own_rows > 0, "{language:?}: its own row in a tall column");
+                let (high, keys_in_sight) = short.unwrap_or_else(|| panic!("{language:?}: never on the Format row"));
+                assert!(keys_in_sight, "{language:?}: Copy style is still in sight at {high}");
+                draw(&mut state, high, Vec::new());
+                let drawn = draw(&mut state, high, Vec::new());
+                let (format_row, ..) = find(&drawn, &caption).expect("the Format row");
+                let (said, _, cut) = find(&drawn, name).unwrap_or_else(|| panic!("{language:?}: {name:?} isn't drawn"));
+                assert!((said.y - format_row.y).abs() < 6.0, "{language:?}: on the Format row");
+                assert!(!cut, "{language:?}: {name:?} was cut");
+                let pattern = timer_format_pattern(format).unwrap();
+                let listed = timer_format_options().iter().find(|(have, _)| *have == format).unwrap().1;
+                let (shown, _, cut) = find(&drawn, listed).or_else(|| find(&drawn, pattern)).expect("the format");
+                assert!(!cut && shown.x < said.x, "{language:?}: the format, whole, before it");
+                let (keys, ..) = find(&drawn, copy).expect("Copy style");
+                let row = KEY + TEXT_ROWS_APART;
+                assert!((keys_under - (keys.y - format_row.y) - row).abs() < 0.5, "{language:?}: no taller for it");
+                // Nor is the column of captions wider for a caption that isn't drawn: the rows'
+                // controls start where they do for a box of a prop, which has no Auto-start.
+                let shows = tf("inspector.link.timer", "Timer: {name}", &[("name", "Countdown")]);
+                let (with, ..) = find(&drawn, &shows).expect("the Shows row's value");
+                let song = state.editing.as_ref().unwrap().at.presentation;
+                state.editing.as_mut().unwrap().at.presentation = crate::props::PROP_SLOT;
+                draw(&mut state, high, Vec::new());
+                let (without, ..) = find(&draw(&mut state, high, Vec::new()), &shows).expect("the Shows row's value");
+                state.editing.as_mut().unwrap().at.presentation = song;
+                draw(&mut state, high, Vec::new());
+                assert!((with.x - without.x).abs() < 0.5, "{language:?}: the captions' column is no wider");
+                // A click on its name switches it: the slide starts the timer.
+                let press = |pressed| egui::Event::PointerButton {
+                    pos: said,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                };
+                for events in [vec![egui::Event::PointerMoved(said)], vec![press(true)], vec![press(false)], Vec::new()]
+                {
+                    draw(&mut state, high, events);
+                }
+                assert!(state.editing.as_ref().unwrap().slide.starts_timer(id), "{language:?}: switched on");
+            });
+        }
+    }
+
     #[test]
     fn every_timer_format_fits_the_inspector_in_every_language() {
         let theme = Theme::builtin();
@@ -5870,11 +6061,7 @@ mod tests {
                     object.link = Some(sp_model::TextLink::Timer { id, format });
                     time += 0.1;
                     let drawn = words_at(&ctx, &mut state, &theme, time, Vec::new());
-                    // Beside Auto-start, a format too long for its list is named by its pattern.
-                    let selected = drawn
-                        .iter()
-                        .find(|have| have.words == words || Some(have.words.as_str()) == timer_format_pattern(format))
-                        .expect(words);
+                    let selected = drawn.iter().find(|have| have.words == words).expect(words);
                     assert!(!selected.elided, "{language:?}: selected format {words:?} was cut");
                 }
 
@@ -5911,6 +6098,17 @@ mod tests {
         time: f64,
         events: Vec<egui::Event>,
     ) -> Vec<Drawn> {
+        words_at_high(ctx, state, theme, (time, 900.0), events)
+    }
+
+    /// As [`words_at`], in a column `high` points high.
+    fn words_at_high(
+        ctx: &egui::Context,
+        state: &mut HomeState,
+        theme: &Theme,
+        (time, high): (f64, f32),
+        events: Vec<egui::Event>,
+    ) -> Vec<Drawn> {
         fn walk(clip: Rect, shape: &egui::Shape, into: &mut Vec<Drawn>) {
             match shape {
                 egui::Shape::Text(text) => {
@@ -5922,7 +6120,7 @@ mod tests {
             }
         }
         let raw = RawInput {
-            screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(PANEL_WIDTH, 900.0))),
+            screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(PANEL_WIDTH, high))),
             time: Some(time),
             events,
             ..RawInput::default()

@@ -137,6 +137,18 @@ fn cases() -> Vec<(String, Vec<Silent>)> {
     let mut state = HomeState { editing, ..HomeState::default() };
     state.inspector.tab = InspectorTab::Own;
     case("Edit, a rounded rectangle picked", home(&show, &mut state));
+    // Edit: a box that shows a timer, with its Format row and Auto-start's switch.
+    let mut editing = crate::editor::EditDraft::of(&show, SlideRef { presentation: 0, slide: 0 });
+    let timer = crate::timers::Timer::new("Countdown".to_owned());
+    if let Some(draft) = editing.as_mut() {
+        draft.select_only(draft.slide.objects.first().map(|object| object.id));
+        if let Some(object) = draft.selected_object_mut() {
+            object.link = Some(sp_model::TextLink::Timer { id: timer.id, format: sp_model::TimerFormat::Automatic });
+        }
+    }
+    let mut state = HomeState { editing, timers: vec![timer], ..HomeState::default() };
+    state.inspector.tab = InspectorTab::Own;
+    case("Edit, a box that shows a timer", home(&show, &mut state));
     // Edit › Themes.
     let mut state = HomeState {
         theme_edit: Some(crate::home::ThemeEdit::of(0, sp_model::Theme::builtin())),

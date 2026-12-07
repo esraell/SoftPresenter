@@ -1263,9 +1263,12 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   land on, and the card's name follows the pointer; a slide that has it already takes nothing
   more. The slide's "N ACT" tag counts its macros with its actions, and its menu's Actions lists
   each with Remove, and has Run a Macro, which lists the macros (ticked when the slide runs
-  them). In the editor, a text box that shows a timer has **Auto-start**, a key at the end of
-  its Format row (so the tab is no taller, and fits the smallest window; a format whose name is
-  too long for the list beside it is shown as its pattern, "H:MM:SS" or "M:SS"): it is the
+  them). In the editor, a text box that shows a timer has **Auto-start**, a switch on a
+  row of its own under Format, green while it is on, with "When the slide is shown" beside it
+  (a click on the words switches it too). In a window too short to show that row and the keys
+  after it (Copy style, Paste style) without scrolling, the smallest, the switch is at the end
+  of the Format row instead, named Auto-start, and a format whose name is too long for the list
+  beside it is shown as its pattern, "H:MM:SS" or "M:SS". It is the
   slide's Start action for that timer and nothing more, so it
   is on exactly when the slide has that action, however it got it. When the box is changed to
   another timer the action follows it, and when the box is deleted (or shows its own words

@@ -7381,12 +7381,18 @@ pub fn language_choice_name(choice: crate::i18n::Choice) -> String {
 
 pub(crate) fn switch(ui: &mut egui::Ui, on: bool, hint: &str) -> bool {
     let (rect, response) = ui.allocate_exact_size(vec2(34.0, 20.0), Sense::click());
-    let how_far = ui.ctx().animate_bool(response.id, on);
+    paint_switch(ui, rect, response.id, on);
+    response.hint(hint).clicked()
+}
+
+/// Paints a switch in `rect` (34 by 20): its track grey while it is off and green while it is
+/// `on`, the knob sliding across as it changes (`id` keeps how far it has gone).
+pub(crate) fn paint_switch(ui: &egui::Ui, rect: Rect, id: egui::Id, on: bool) {
+    let how_far = ui.ctx().animate_bool(id, on);
     let track = Color32::from_gray(70).lerp_to_gamma(ON, how_far);
     ui.painter().rect_filled(rect, 10.0, track);
     let knob = pos2(egui::lerp(rect.left() + 10.0..=rect.right() - 10.0, how_far), rect.center().y);
     ui.painter().circle_filled(knob, 8.0, Color32::WHITE);
-    response.hint(hint).clicked()
 }
 
 /// Where the Screens window keeps the screen its − asked to remove, while the question is open.
