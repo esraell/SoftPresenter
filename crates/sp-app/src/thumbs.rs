@@ -42,6 +42,9 @@ struct Thumb {
     /// The addresses of the web page boxes it shows (its slide's and its layout's), so it can be
     /// drawn again when one of those pages has its first picture.
     pages: Vec<String>,
+    /// It has a box showing a timer, so it is drawn again when the timers change (see
+    /// [`Thumbs::set_timers`]).
+    timer: bool,
     /// When drawing it failed: it is left blank, and tried again a while later rather than on
     /// every frame.
     failed: Option<std::time::Instant>,
@@ -94,6 +97,10 @@ pub struct Thumbs {
     /// A thumbnail of the size before was shown in this frame: the window is drawn again, so
     /// it is drawn at the new size soon.
     stale_shown: bool,
+    /// The timers a thumbnail's boxes show the time of ([`crate::links::at_rest`]), and what
+    /// that time was worked out from ([`crate::links::timers_said`]).
+    timers: Vec<crate::timers::Timer>,
+    timers_said: Option<u64>,
 }
 
 impl Thumbs {
@@ -119,7 +126,26 @@ impl Thumbs {
             preview_size: (PREVIEW_W, PREVIEW_H),
             max_cached: MAX_CACHED,
             stale_shown: false,
+            timers: Vec::new(),
+            timers_said: None,
         })
+    }
+
+    /// The timers, once a frame: a box showing one draws, in a thumbnail, the time it starts
+    /// from, never its name (see [`crate::links::at_rest`]). When a timer is made, deleted or
+    /// set to count another way, the thumbnails that show one are drawn again; as they run,
+    /// nothing is.
+    pub fn set_timers(&mut self, timers: &[crate::timers::Timer], egui_renderer: &mut egui_wgpu::Renderer) {
+        let said = crate::links::timers_said(timers);
+        if self.timers_said == Some(said) {
+            return;
+        }
+        self.timers_said = Some(said);
+        self.timers = timers.to_vec();
+        let gone: Vec<Uuid> = self.cache.iter().filter(|(_, thumb)| thumb.timer).map(|(id, _)| *id).collect();
+        for id in gone {
+            self.forget(id, egui_renderer);
+        }
     }
 
     /// Draws the window's thumbnails and preview `scale` times their usual size (1 to 2: see
@@ -344,6 +370,10 @@ impl Thumbs {
         self.drawn_this_frame += 1;
         let drawing = Instant::now();
         let (w, h) = self.thumb_size;
+        // A box showing a timer shows the time it starts from, not the words it keeps.
+        let still = layers.slide.map(|slide| crate::links::at_rest(slide, &self.timers));
+        let timer = layers.slide.is_some_and(crate::links::shows_a_timer);
+        let layers = &Layers { slide: still.as_deref(), ..*layers };
         let built = build_layers(&mut self.fonts, layers, theme, w, h);
         let texture = target_texture(&gpu.device, w, h);
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
@@ -367,7 +397,8 @@ impl Thumbs {
         let overflow = built.overflow && failed.is_none();
         let id = egui_renderer.register_native_texture(&gpu.device, &view, wgpu::FilterMode::Linear);
         let pages = web_pages(layers.slide, theme);
-        let thumb = Thumb { id, of, size: (w, h), overflow, last_used: self.frame, pages, failed, _texture: texture };
+        let thumb =
+            Thumb { id, of, size: (w, h), overflow, last_used: self.frame, pages, timer, failed, _texture: texture };
         self.cache.insert(key, thumb);
         let ages: Vec<(Uuid, u64)> = self.cache.iter().map(|(id, thumb)| (*id, thumb.last_used)).collect();
         for old in to_evict(&ages, self.max_cached, self.frame) {

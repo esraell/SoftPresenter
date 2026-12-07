@@ -9,7 +9,7 @@ use sp_model::{TimerFormat, Uuid};
 use crate::i18n::{t, tf};
 
 /// What a timer counts.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Kind {
     /// Down from this many seconds.
@@ -118,6 +118,14 @@ impl Timer {
     /// The value as the timer shows it: `00:05:00`, or `-00:00:12` once run over.
     pub fn text(&self, now: Instant, seconds_into_day: u32) -> String {
         clock_text(self.value(now, seconds_into_day))
+    }
+
+    /// The value it starts from, as if it had never been started: a countdown's length, a count
+    /// up's start. A countdown to a time of day counts the same started or not: what is left
+    /// until then. For a picture that is not kept up to date, which then shows the same time
+    /// however long the timer has run.
+    pub fn start_value(&self, seconds_into_day: u32) -> i64 {
+        Timer { run: Run::default(), ..self.clone() }.value(Instant::now(), seconds_into_day)
     }
 
     /// Time left before a countdown reaches zero, if it is still approaching zero.

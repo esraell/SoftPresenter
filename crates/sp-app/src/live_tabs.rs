@@ -2712,13 +2712,9 @@ fn paint_tick(painter: &egui::Painter, rect: Rect, ink: Color32) {
     painter.add(egui::Shape::line(points, egui::Stroke::new(1.8, ink)));
 }
 
-/// The role of the timer's box in a stage layout.
-const STAGE_TIMER: &str = "timer";
-
 /// What the stage would show now, to draw a picture of each stage layout with: the slide on
-/// screen and the next, the song's title and the group, the stage message and a timer that
-/// runs. The Stage tab and the Edit view's list of layouts draw them the same way, and share
-/// them.
+/// screen and the next, the song's title and the group, the stage message and the timers. The
+/// Stage tab and the Edit view's list of layouts draw them the same way, and share them.
 #[derive(Default)]
 pub struct StagePictures<'a> {
     now: Option<&'a sp_model::Slide>,
@@ -2743,7 +2739,7 @@ impl<'a> StagePictures<'a> {
         };
         let overlay = crate::output::Overlay {
             stage_message: state.stage_message_live.then(|| state.stage_message.clone()),
-            timers: state.timers.iter().filter(|timer| timer.running()).take(1).cloned().collect(),
+            timers: state.timers.clone(),
             ..Default::default()
         };
         StagePictures { now, next, about, overlay }
@@ -2751,20 +2747,23 @@ impl<'a> StagePictures<'a> {
 
     /// The stage's picture in `layout`, in `rect` with corners of `corner`, drawn again when
     /// what it shows changes: a new slide, the stage message, the clock's minute, the layout
-    /// itself. A running timer is named but its time is left out, so the pictures are not drawn
-    /// again every second.
+    /// itself. A timer shows the time it starts from, never its name, and not its time now, so
+    /// the pictures are not drawn again every second.
     pub fn paint(&self, ui: &egui::Ui, thumb: &mut Thumb, rect: Rect, corner: f32, layout: &sp_model::ThemeTemplate) {
-        let mut stage = crate::stage::slide(self.now, self.next, &self.overlay, &self.about, layout);
-        let timer_name = self.overlay.timers.first().map(|timer| timer.name.clone());
-        for object in &mut stage.objects {
-            if object.role.as_ref().is_some_and(|role| role.0 == STAGE_TIMER)
-                && let Some(name) = &timer_name
-            {
-                *object = sp_model::Object::text(sp_model::Role(STAGE_TIMER.to_owned()), name.clone());
-            }
-        }
-        let texts = format!("{:?}", stage.texts());
-        let said = signature(&[&texts, &serde_json::to_string(layout).unwrap_or_default()]);
+        let stage = crate::stage::slide(self.now, self.next, &self.overlay, &self.about, layout);
+        let stage = crate::stage::at_rest(&stage, &self.overlay.timers);
+        // What a timer shows is left out of what says the picture changed, as a countdown to a
+        // time of day starts from what is left until then; the timers' settings are in it, and
+        // which of them run (a timer item shows the first that runs).
+        let shown: Vec<(bool, Option<&str>)> = stage
+            .objects
+            .iter()
+            .map(|object| (object.hidden, if crate::stage::shows_a_timer(object) { None } else { object.as_text() }))
+            .collect();
+        let running: Vec<_> =
+            self.overlay.timers.iter().filter(|timer| timer.running()).map(|timer| timer.id).collect();
+        let timers = format!("{} {running:?}", crate::links::timers_said(&self.overlay.timers));
+        let said = signature(&[&format!("{shown:?}"), &timers, &serde_json::to_string(layout).unwrap_or_default()]);
         let key = sp_model::Uuid::from_u128(layout.id.as_u128() ^ 0x7374_6167_6570_6963_7475_7265_0000_0000);
         own_picture(ui, thumb, rect, corner, key, &stage, &crate::stage::theme_for(layout), said);
     }

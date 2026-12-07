@@ -354,7 +354,14 @@ impl RowHeights {
         }
     }
 
-    fn get(&mut self, ui: &egui::Ui, deck: &Arc<Presentation>, view: SlideView, columns: &ListColumns) -> Rc<Rows> {
+    fn get(
+        &mut self,
+        ui: &egui::Ui,
+        deck: &Arc<Presentation>,
+        view: SlideView,
+        columns: &ListColumns,
+        timers: &[crate::timers::Timer],
+    ) -> Rc<Rows> {
         let key = Arc::as_ptr(deck) as usize;
         let width = columns.words.span();
         if let Some(kept) = self.kept.get_mut(&key)
@@ -373,7 +380,7 @@ impl RowHeights {
                 rows.left_out = Some(top);
                 top += LEFT_OUT_HEAD;
             }
-            let words = ui.painter().layout(slide_words(slide), font.clone(), TEXT, width.max(20.0));
+            let words = ui.painter().layout(slide_words(slide, timers), font.clone(), TEXT, width.max(20.0));
             let height = (words.size().y + 8.0).max(LIST_ROW).round();
             rows.tops.push(top);
             rows.heights.push(height);
@@ -419,9 +426,11 @@ pub fn live_entry(entries: &[Entry], slide: usize, step: Option<usize>) -> Optio
         .or_else(|| entries.iter().position(|entry| entry.slide == slide))
 }
 
-/// A slide's words on one line, its own lines set apart by a stroke.
-fn slide_words(slide: &Slide) -> String {
-    slide.texts().into_iter().map(|(_, text)| text).collect::<Vec<_>>().join("\n").replace('\n', " / ")
+/// A slide's words on one line, its own lines set apart by a stroke; a box showing a timer says
+/// the time it starts from, as the slide's picture does (never the timer's name).
+fn slide_words(slide: &Slide, timers: &[crate::timers::Timer]) -> String {
+    let words = crate::links::at_rest(slide, timers).texts();
+    words.into_iter().map(|(_, text)| text).collect::<Vec<_>>().join("\n").replace('\n', " / ")
 }
 
 /// Where the columns of a row are in the words-only and table views.
@@ -918,7 +927,7 @@ fn shape_of(ui: &egui::Ui, state: &mut HomeState, deck: &Deck, sheet_grid: &Grid
                     None => Body::Tiles(count),
                 }
             } else {
-                Body::Rows(state.rows.get(ui, &slides.deck, sheet_grid.view, columns))
+                Body::Rows(state.rows.get(ui, &slides.deck, sheet_grid.view, columns, &state.timers))
             };
             Shape { bar, strip, body }
         }
@@ -1789,7 +1798,7 @@ fn draw_slides(
                 ui.painter().circle_filled(pos2(columns.dot, middle), 4.0, dot.gamma_multiply(strength));
                 let dim = if slide.enabled { 1.0 } else { 0.45 };
                 let words = ui.painter().layout(
-                    slide_words(slide),
+                    slide_words(slide, &state.timers),
                     columns.font.clone(),
                     TEXT.gamma_multiply(dim),
                     columns.words.span().max(20.0),
@@ -3555,6 +3564,20 @@ mod tests {
     use sp_model::parse_song_text;
 
     use super::*;
+
+    #[test]
+    fn the_words_views_say_a_timers_time_never_its_name() {
+        let mut song = parse_song_text("S", "[Verse 1]\nWelcome\n");
+        let mut timer = crate::timers::Timer::new("Sermon".to_owned());
+        timer.kind = crate::timers::Kind::Countdown { seconds: 25 * 60 };
+        // A box linked before keeps the timer's name as its words.
+        let mut linked = sp_model::Object::text(sp_model::Role("timer".to_owned()), "[Timer: Sermon]");
+        linked.link = Some(sp_model::TextLink::Timer { id: timer.id, format: sp_model::TimerFormat::Automatic });
+        song.groups[0].slides[0].objects.push(linked);
+        let slide = song.slide(0).expect("a slide").1;
+        assert_eq!(slide_words(slide, &[timer]), "Welcome / 25:00");
+        assert_eq!(slide_words(slide, &[]), "Welcome / [Timer]", "a timer deleted");
+    }
 
     #[test]
     fn a_slides_strip_says_the_apps_own_labels_in_the_language_set() {

@@ -43,7 +43,7 @@ pub const ITEMS: [(&str, &str, &str); 9] = [
     (NEXT, "Next Slide", "The next slide's words"),
     (NEXT_LABEL, "Next Label", "NEXT"),
     (CLOCK, "Clock", "10:42"),
-    (TIMER, "Timer", "Sermon  00:24:10"),
+    (TIMER, "Timer", "00:24:10"),
     (NOTES, "Slide Notes", "Notes for the slide on screen"),
     (TITLE, "Song Title", "Song Title"),
     (GROUP, "Group", "Chorus"),
@@ -72,12 +72,12 @@ pub fn item_sample(role: &Role) -> &'static str {
         NOW => t("tools.stage.sample.now", "The words on screen now"),
         NEXT => t("tools.stage.sample.next", "The next slide's words"),
         NEXT_LABEL => t("tools.stage.next_word", "NEXT"),
-        TIMER => t("tools.stage.sample.timer", "Sermon  00:24:10"),
         NOTES => t("tools.stage.sample.notes", "Notes for the slide on screen"),
         TITLE => t("tools.stage.sample.title", "Song Title"),
         GROUP => t("tools.stage.sample.group", "Chorus"),
         MESSAGE => t("tools.stage.sample.message", "A note for the stage"),
-        // The clock's stand-in is a time, the same in every language.
+        // The clock's and the timer's stand-ins are times, the same in every language: a timer
+        // shows its time alone, never its name.
         _ => ITEMS.iter().find(|(have, _, _)| *have == role.0).map_or("", |(_, _, sample)| sample),
     }
 }
@@ -718,6 +718,28 @@ pub(crate) fn timer_for(timers: &[crate::timers::Timer], id: Option<Uuid>) -> Op
     }
 }
 
+/// Whether an object of a stage's picture shows a timer: a timer item, or words linked to one.
+pub fn shows_a_timer(object: &Object) -> bool {
+    item_of(object) == Some(TIMER) || matches!(object.link, Some(sp_model::TextLink::Timer { .. }))
+}
+
+/// A stage's picture ([`slide`]) as a picture that is not kept up to date draws it (the Stage
+/// tab's): each timer item shows the time its timer starts from, in the form the item always
+/// draws a time, and words linked to a timer show it as a slide's picture does
+/// ([`crate::links::at_rest`]). Never a timer's name; an item with nothing to show stays hidden.
+pub fn at_rest(stage: &Slide, timers: &[crate::timers::Timer]) -> Slide {
+    let mut still = crate::links::at_rest(stage, timers).into_owned();
+    for object in &mut still.objects {
+        if object.hidden || item_of(object) != Some(TIMER) {
+            continue;
+        }
+        if let Some(timer) = timer_for(timers, object.shows.timer) {
+            object.set_text(&crate::timers::clock_text(timer.start_value(crate::timers::seconds_into_day())));
+        }
+    }
+    still
+}
+
 /// What an item shows now, as blocks of words drawn apart: one for every item but the words now
 /// and the next words, which have one for each language they show ([`word_blocks`]; none for a
 /// slide without words). `None` when it has nothing to show (no timer running, no next slide…):
@@ -750,9 +772,9 @@ fn item_value(
     match item {
         CLOCK => Some(clock_text(shows)),
         TIMER => {
+            // Its time alone: the timer is chosen in the editor, and its name is not drawn.
             let timer = timer_for(&overlay.timers, shows.timer)?;
-            let value = timer.text(std::time::Instant::now(), crate::timers::seconds_into_day());
-            Some(format!("{}  {value}", timer.name))
+            Some(timer.text(std::time::Instant::now(), crate::timers::seconds_into_day()))
         }
         NOTES => now
             .and_then(|now| now.notes.as_deref())
@@ -1014,7 +1036,9 @@ mod tests {
             ..crate::output::Overlay::default()
         };
         let with = slide(None, None, &overlay, &none, layout);
-        assert!(with.objects.iter().any(|o| o.as_text().is_some_and(|t| t.starts_with("Sermon  00:0"))));
+        let timer_words = with.objects.iter().find(|o| item_of(o) == Some(TIMER)).and_then(Object::as_text);
+        assert!(matches!(timer_words, Some("00:05:00" | "00:04:59")), "its time alone, no name: {timer_words:?}");
+        assert!(!with.objects.iter().any(|o| o.as_text().is_some_and(|t| t.contains("Sermon"))));
         assert!(with.objects.iter().any(|o| o.as_text() == Some("Wrap up") && o.fill.is_some()));
         // Every box the slide uses is in the first layout.
         let theme = theme_for(&builtin_layouts()[0]);
@@ -1090,17 +1114,18 @@ mod object_tests {
     /// What that version's stage screens were given for each of those layouts, with a slide on
     /// screen and one next, then with neither: each item's role, words and fill, in the order
     /// drawn. Taken from that version's `slide`; the time and the timer's count stand as TIME
-    /// and TIMER.
-    const SHOWN_BEFORE: &str = r#"Words and Next: clock=TIME/None | timer=Some("Sermon  TIMER")/None | now=Some("One\nОдин")/None | next-label=Some("NEXT")/None | next=Some("Two")/None | stage-message=Some("Wrap up")/Some(Rgba { r: 190, g: 30, b: 30, a: 255 })
-Words and Next: clock=TIME/None | timer=Some("Sermon  TIMER")/None | stage-message=Some("Wrap up")/Some(Rgba { r: 190, g: 30, b: 30, a: 255 })
+    /// and TIMER. That version drew the timer's name before its time ("Sermon  TIMER"); a timer
+    /// item now draws its time alone, and that is all that differs.
+    const SHOWN_BEFORE: &str = r#"Words and Next: clock=TIME/None | timer=Some("TIMER")/None | now=Some("One\nОдин")/None | next-label=Some("NEXT")/None | next=Some("Two")/None | stage-message=Some("Wrap up")/Some(Rgba { r: 190, g: 30, b: 30, a: 255 })
+Words and Next: clock=TIME/None | timer=Some("TIMER")/None | stage-message=Some("Wrap up")/Some(Rgba { r: 190, g: 30, b: 30, a: 255 })
 Words Only: clock=TIME/None | now=Some("One\nОдин")/None | stage-message=Some("Wrap up")/Some(Rgba { r: 190, g: 30, b: 30, a: 255 })
 Words Only: clock=TIME/None | stage-message=Some("Wrap up")/Some(Rgba { r: 190, g: 30, b: 30, a: 255 })
 Words and Notes: clock=TIME/None | now=Some("One\nОдин")/None | notes=Some("Key change")/None | group=Some("Chorus")/None | stage-message=Some("Wrap up")/Some(Rgba { r: 190, g: 30, b: 30, a: 255 })
 Words and Notes: clock=TIME/None | group=Some("Chorus")/None | stage-message=Some("Wrap up")/Some(Rgba { r: 190, g: 30, b: 30, a: 255 })
-Clock and Timer: clock=TIME/None | timer=Some("Sermon  TIMER")/None | song-title=Some("Song")/None | stage-message=Some("Wrap up")/Some(Rgba { r: 190, g: 30, b: 30, a: 255 })
-Clock and Timer: clock=TIME/None | timer=Some("Sermon  TIMER")/None | song-title=Some("Song")/None | stage-message=Some("Wrap up")/Some(Rgba { r: 190, g: 30, b: 30, a: 255 })
-Band: clock=TIME/None | timer=Some("Sermon  TIMER")/None | now=Some("One\nОдин")/None | notes=Some("Key change")/None | next-label=Some("NEXT")/None | next=Some("Two")/None | stage-message=Some("Wrap up")/Some(Rgba { r: 190, g: 30, b: 30, a: 255 })
-Band: clock=TIME/None | timer=Some("Sermon  TIMER")/None | stage-message=Some("Wrap up")/Some(Rgba { r: 190, g: 30, b: 30, a: 255 })"#;
+Clock and Timer: clock=TIME/None | timer=Some("TIMER")/None | song-title=Some("Song")/None | stage-message=Some("Wrap up")/Some(Rgba { r: 190, g: 30, b: 30, a: 255 })
+Clock and Timer: clock=TIME/None | timer=Some("TIMER")/None | song-title=Some("Song")/None | stage-message=Some("Wrap up")/Some(Rgba { r: 190, g: 30, b: 30, a: 255 })
+Band: clock=TIME/None | timer=Some("TIMER")/None | now=Some("One\nОдин")/None | notes=Some("Key change")/None | next-label=Some("NEXT")/None | next=Some("Two")/None | stage-message=Some("Wrap up")/Some(Rgba { r: 190, g: 30, b: 30, a: 255 })
+Band: clock=TIME/None | timer=Some("TIMER")/None | stage-message=Some("Wrap up")/Some(Rgba { r: 190, g: 30, b: 30, a: 255 })"#;
 
     fn song() -> sp_model::Presentation {
         let mut song = sp_model::parse_song_text("S", "[Chorus]\nOne\n--\nОдин\n\nTwo\n");
@@ -1304,7 +1329,8 @@ Band: clock=TIME/None | timer=Some("Sermon  TIMER")/None | stage-message=Some("W
     #[test]
     fn items_show_the_timer_clock_and_notes_they_are_set_to() {
         let mut layout = builtin_layouts().remove(2);
-        let sermon = crate::timers::Timer::new("Sermon".to_owned());
+        let mut sermon = crate::timers::Timer::new("Sermon".to_owned());
+        sermon.kind = crate::timers::Kind::Countdown { seconds: 30 * 60 };
         let mut walk_in = crate::timers::Timer::new("Walk in".to_owned());
         walk_in.start(std::time::Instant::now());
         let overlay = crate::output::Overlay { timers: vec![walk_in.clone(), sermon.clone()], ..Default::default() };
@@ -1318,11 +1344,18 @@ Band: clock=TIME/None | timer=Some("Sermon  TIMER")/None | stage-message=Some("W
                 .find(|o| o.role == Some(Role(role.to_owned())))
                 .and_then(|o| o.as_text().map(str::to_owned))
         };
-        // A timer item: the first running one, or the one it names, running or not.
+        // A timer item: the first running one, or the one it names, running or not; its time
+        // alone, never its name.
         layout.objects.push(crate::stage_editor::item_object(TIMER));
-        assert!(text(&layout, TIMER).is_some_and(|t| t.starts_with("Walk in  ")));
+        assert!(text(&layout, TIMER).is_some_and(|t| t == "00:05:00" || t == "00:04:59"));
         layout.objects.last_mut().unwrap().shows.timer = Some(sermon.id);
-        assert!(text(&layout, TIMER).is_some_and(|t| t.starts_with("Sermon  ")));
+        assert_eq!(text(&layout, TIMER).as_deref(), Some("00:30:00"));
+        assert!(
+            !slide(Some(now), None, &overlay, &About::default(), &layout)
+                .objects
+                .iter()
+                .any(|o| o.as_text().is_some_and(|t| t.contains("Sermon") || t.contains("Walk in")))
+        );
         // Notes: all of them, or the first lines.
         assert_eq!(text(&layout, NOTES).as_deref(), Some("First\nSecond\nThird"));
         layout.objects.iter_mut().find(|o| o.role == Some(Role(NOTES.to_owned()))).unwrap().shows.lines = 2;
@@ -1339,6 +1372,39 @@ Band: clock=TIME/None | timer=Some("Sermon  TIMER")/None | stage-message=Some("W
         let read: ThemeTemplate = serde_json::from_str(&serde_json::to_string(&layout).unwrap()).unwrap();
         assert_eq!(read, layout);
         assert!(!serde_json::to_string(&builtin_layouts()).unwrap().contains("\"shows\""));
+    }
+
+    #[test]
+    fn the_stage_tabs_picture_shows_the_time_a_timer_starts_from_and_never_its_name() {
+        let mut layout = builtin_layouts().remove(2);
+        let mut sermon = crate::timers::Timer::new("Sermon".to_owned());
+        sermon.kind = crate::timers::Kind::Countdown { seconds: 30 * 60 };
+        let now = std::time::Instant::now();
+        sermon.start(now - std::time::Duration::from_secs(95));
+        let mut walk_in = crate::timers::Timer::new("Walk in".to_owned());
+        walk_in.kind = crate::timers::Kind::Elapsed { start: 90, end: None };
+        layout.objects.push(crate::stage_editor::item_object(TIMER));
+        // Words of the layout's own linked to a timer, as a box linked before keeps them.
+        let mut linked = Object::text(Role("words".to_owned()), "[Timer: Walk in]");
+        linked.link = Some(sp_model::TextLink::Timer { id: walk_in.id, format: sp_model::TimerFormat::Automatic });
+        layout.objects.push(linked);
+        let timers = vec![sermon, walk_in];
+        let overlay = crate::output::Overlay { timers: timers.clone(), ..Default::default() };
+        let live = slide(None, None, &overlay, &About::default(), &layout);
+        let still = at_rest(&live, &timers);
+        let item = still.objects.iter().find(|o| item_of(o) == Some(TIMER)).expect("the timer item");
+        assert!(!item.hidden);
+        assert_eq!(item.as_text(), Some("00:30:00"), "the time it starts from, not 00:28:25");
+        let words = still.objects.iter().find(|o| o.link.is_some()).and_then(Object::as_text);
+        assert_eq!(words, Some("01:30"), "in the box's own format");
+        assert_eq!(still.objects.iter().filter(|o| shows_a_timer(o)).count(), 2);
+        assert!(!still.objects.iter().any(|o| o.as_text().is_some_and(|t| t.contains("Sermon") || t.contains("Walk"))));
+        // With no timer running the item has nothing to show, and stays hidden.
+        let mut stopped = timers.clone();
+        stopped.iter_mut().for_each(crate::timers::Timer::reset);
+        let overlay = crate::output::Overlay { timers: stopped.clone(), ..Default::default() };
+        let still = at_rest(&slide(None, None, &overlay, &About::default(), &layout), &stopped);
+        assert!(still.objects.iter().find(|o| item_of(o) == Some(TIMER)).is_some_and(|o| o.hidden));
     }
 
     #[test]

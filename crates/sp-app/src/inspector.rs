@@ -2843,11 +2843,7 @@ fn text_tab(ui: &mut egui::Ui, state: &mut HomeState, theme: &Theme) {
                 || (text.starts_with('[') && text.ends_with(']'));
             match link {
                 Some(chosen) if placeholder => {
-                    let name = match chosen {
-                        sp_model::TextLink::Timer { id, .. } => timer_name(id),
-                        _ => None,
-                    };
-                    sp_model::edit_text(text, spans, 0, usize::MAX, &crate::links::placeholder(chosen, name));
+                    sp_model::edit_text(text, spans, 0, usize::MAX, &crate::links::placeholder(chosen));
                 }
                 // Unlinked: the words the link put there go too, and the box says the sample
                 // words again ("Text", in the language set), as a new one does. Words of its own

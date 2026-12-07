@@ -1237,7 +1237,7 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
 - **Stage**: with more than one stage screen, a chooser of which (All stage screens to begin
   with); then every stage layout as a tile with a picture of what the stage would show in it
   now (drawn by the screens' renderer, again when the slide, the stage message or the clock's
-  minute changes; a running timer is named without its time), the one in use outlined with a
+  minute changes; a timer shows the time it starts from, never its name), the one in use outlined with a
   tick, and one click switches the screens chosen to it. A note says so when those screens are
   off. Under them the **Stage Message** for the people on stage: what is typed waits until Show
   on stage (or Return) sends it, Change it sends a change while one shows, and Clear takes it
@@ -2021,7 +2021,12 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   the timers sit together at the end under a Timers heading.
   For a box linked to a timer, Format under Shows selects Automatic, hours, minutes and seconds,
   minutes and seconds, minutes only or seconds only. Minutes only shows whole minutes, so a
-  timer less than a minute past zero still shows 0. Each box keeps its own choice.
+  timer less than a minute past zero still shows 0. Each box keeps its own choice. The box
+  shows the timer's time alone, never its name: on the screens its time now, and where nothing
+  is kept up to date (the slides' pictures and words, a prop's picture, the phone page's
+  pictures) the time it starts from, in the box's Format (a five-minute countdown shows 05:00);
+  a box whose timer has been deleted shows [Timer]. A stage layout's timer shows its time alone
+  too.
 - **The Add toolbar** over the slide, in every editor (a song's slides, props, templates and
   stage layouts): one rounded well floating over the slide, with the caption ADD and
   a flat key for each kind of thing the editor can add, its picture beside its name: Text,

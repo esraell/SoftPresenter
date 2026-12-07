@@ -12241,10 +12241,12 @@ impl App {
         };
         let editing = running.home_state.editing.as_ref().map(|draft| {
             let mut slide = draft.slide.clone();
+            // A box showing a timer: its time now, or for a timer deleted a plain `[Timer]`
+            // (never the `[Timer: name]` an older box keeps as its words).
             for object in &mut slide.objects {
-                if let Some(sp_model::TextLink::Timer { id, format }) = object.link
-                    && let Some(words) = links::timer_value(id, format, &running.home_state.timers)
-                {
+                if let Some(link @ sp_model::TextLink::Timer { id, format }) = object.link {
+                    let words = links::timer_value(id, format, &running.home_state.timers)
+                        .unwrap_or_else(|| links::placeholder(link));
                     object.set_text(&words);
                 }
             }
@@ -12563,6 +12565,7 @@ impl App {
             [(points.x * scale).round() as u32, (points.y * scale).round() as u32]
         });
         thumbs.begin_frame();
+        thumbs.set_timers(&running.home_state.timers, egui_renderer);
         running.home_state.bible.keep_read_ahead();
         // The output gone (not taken away for quitting) is trouble, said once.
         if running.output.as_ref().is_some_and(OutputHandle::is_finished) {

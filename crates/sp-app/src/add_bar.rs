@@ -480,34 +480,31 @@ fn linked_menu(ui: &mut egui::Ui, draft: Option<&mut EditDraft>, timers: &[(sp_m
     let mut chosen = None;
     for link in sp_model::TextLink::SIMPLE {
         if ui.button(crate::inspector::link_name(link)).clicked() {
-            chosen = Some((link, crate::inspector::link_name(link).to_owned(), None));
+            chosen = Some((link, crate::inspector::link_name(link).to_owned()));
         }
     }
     for (id, name) in timers {
         let words = crate::inspector::timer_link_name(name);
         if ui.button(words.as_str()).clicked() {
-            chosen = Some((
-                sp_model::TextLink::Timer { id: *id, format: sp_model::TimerFormat::Automatic },
-                words,
-                Some(name.as_str()),
-            ));
+            chosen = Some((sp_model::TextLink::Timer { id: *id, format: sp_model::TimerFormat::Automatic }, words));
         }
     }
-    if let Some((link, name, timer)) = chosen {
-        add_linked(draft, link, name, timer);
+    if let Some((link, name)) = chosen {
+        add_linked(draft, link, name);
         ui.close();
     }
 }
 
-/// Adds a text box linked to `link`, named `name` and saying what it is linked to, as the
-/// inspector's Linked Text does to a box, selected.
-fn add_linked(draft: &mut EditDraft, link: sp_model::TextLink, name: String, timer: Option<&str>) {
+/// Adds a text box linked to `link`, named `name` (a timer's box by the timer's name, in the
+/// list of objects) and saying what it is linked to, as the inspector's Linked Text does to a
+/// box, selected.
+fn add_linked(draft: &mut EditDraft, link: sp_model::TextLink, name: String) {
     draft.add_text();
     if let Some(object) = draft.selected_object_mut() {
         object.name = name;
         object.link = Some(link);
         if let sp_model::ObjectKind::Text { text, spans, .. } = &mut object.kind {
-            sp_model::edit_text(text, spans, 0, usize::MAX, &crate::links::placeholder(link, timer));
+            sp_model::edit_text(text, spans, 0, usize::MAX, &crate::links::placeholder(link));
         }
     }
 }

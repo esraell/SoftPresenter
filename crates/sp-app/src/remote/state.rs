@@ -240,7 +240,15 @@ impl crate::App {
             (id, self.bin_pictures.small(id).is_some(), fit)
         });
         let slide_json = serde_json::to_string(slide).unwrap_or_default();
-        format!("{:016x}", hash_of(&format!("{slide_json}|{theme_hash}|{version:?}|{media:?}")))
+        // A box showing a timer is drawn with the time it starts from: a new picture when a
+        // timer is made, deleted or set to count another way, not as it runs.
+        let timers = match &self.running {
+            Some(running) if crate::links::shows_a_timer(slide) => {
+                format!("|{:x}", crate::links::timers_said(&running.home_state.timers))
+            }
+            _ => String::new(),
+        };
+        format!("{:016x}", hash_of(&format!("{slide_json}|{theme_hash}|{version:?}|{media:?}{timers}")))
     }
 
     /// The address of a slide's picture for pages.
@@ -298,10 +306,12 @@ impl crate::App {
         };
         let running = self.running.as_mut()?;
         let picture = media.and_then(|(media, fit)| Some((self.bin_pictures.small(media)?, fit)));
+        // As the window's thumbnails: a box showing a timer shows the time it starts from.
+        let shown = shown.as_ref().map(|shown| crate::links::at_rest(shown, &running.home_state.timers));
         let layers = sp_render::Layers {
             media_fit: picture.map_or(sp_model::ImageFit::Fill, |(_, fit)| fit),
             media: picture.map(|(picture, _)| picture),
-            slide: shown.as_ref(),
+            slide: shown.as_deref(),
             overlay: None,
             time: 0.0,
             backdrop: None,
