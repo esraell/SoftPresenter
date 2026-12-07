@@ -924,7 +924,7 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   without it (to its still, if it has one), and its pictures go on screen if they come later,
   which takes the notice back; so does showing something else on the layer, or clearing it,
   after which it would no longer show. A media playlist playing goes on to its next item
-  instead (see Play This Playlist). A file FFmpeg can't play says so in the
+  instead (see Play, in a media playlist's own view). A file FFmpeg can't play says so in the
   notices a moment after it was shown. A video the Mac's player plays
   behind the words goes to the screens as the decoder's own picture memory, with no copy through
   the processor (a video whose format can carry clear parts, and a video in a box on a slide or
@@ -949,9 +949,15 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   (on the media layer and on the Announcements layer alike), and Turn On brings it back: its
   tile is dimmed and says OFF meanwhile. **Show For** gives a
   picture a time of its own in that playlist (3 to 60 seconds, shown on its tile, or the
-  playlist's time), and **Each Picture: 8 Seconds**, in the menu beside MEDIA, sets the
-  playlist's time for all its pictures. Both work on every item picked out with the one
-  clicked, and in a playlist that follows a folder. A change made while the playlist plays
+  playlist's time); its menu says the time counts while the playlist plays. Show For works on
+  every item picked out with the one clicked, and in a playlist that follows a folder. The
+  view has a line of its own under the heading: **Play**, which plays the playlist round and
+  round on the media layer (the key is lit and says **Stop** while it does; greyed, with the
+  reason, while nothing in it is on), then **Each Picture: 8 s**, a menu that sets the
+  playlist's time for all its pictures, and, where there is room, "Goes round until you stop
+  it". While the playlist plays, on either layer, every picture's tile says the time it
+  gets. A picture clicked on its own stays up, whatever its time: only a playlist playing goes
+  on by itself, so a picture put behind a song's words never changes mid-song. A change made while the playlist plays
   counts from its next step: an item switched off while it is on screen has its time first,
   and stays up while no other item is on (one clicked while every item is off too); a video
   switched off while it hasn't started isn't counted toward a round in which nothing played. A
@@ -998,7 +1004,7 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   just before its turn is passed over without a notice. A file that can't be
   read is tried again only once it changes, and a folder that can't be read (a drive not
   plugged in) leaves the playlist as it was. The folder is looked at every few seconds on a
-  thread of its own. **Play This Playlist** shows its items in turn on the
+  thread of its own. **Play**, in the playlist's own view, shows its items in turn on the
   media layer (each picture for its time, videos to their end), round and round, until other
   media is put on or cleared. A video of it that can't play, or whose first picture hasn't
   come ten seconds after it was shown, is passed over: once it has been up as long as a picture
@@ -1040,7 +1046,7 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   playlist plays that playlist round, from it. A click on what the layer shows already changes
   nothing (a video isn't started again); one that a slide took off goes back over the slides.
   While a picture or video plays there, it is ringed in orange in the media strip and its
-  playlist item is lit, as on the media layer. Play This Playlist, `sp media show` and a macro's
+  playlist item is lit, as on the media layer. A media playlist's Play, `sp media show` and a macro's
   Show a Picture or Video step still put it behind the words.
 - **Media slides**: drag pictures or videos from Media into a song's slide grid. An ink line
   shows where they will go, and each item makes a new slide, in the order shown in Media: a

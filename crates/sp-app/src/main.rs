@@ -13004,9 +13004,15 @@ impl App {
                 running.home_state.playlist_open = true;
             }
             // Testing aid: SOFTPRESENTER_CAPTURE_MEDIA_PLAYLIST=1 shows the first media playlist in
-            // the media strip.
-            if running.frames == GO_LIVE_AT + 2 && std::env::var_os("SOFTPRESENTER_CAPTURE_MEDIA_PLAYLIST").is_some() {
-                running.home_state.media_playlist_shown = running.home_state.media_playlists.first().map(|p| p.id);
+            // the media strip; `play` also plays it on the media layer, as its Play key does.
+            if running.frames == GO_LIVE_AT + 2
+                && let Some(asked) = std::env::var_os("SOFTPRESENTER_CAPTURE_MEDIA_PLAYLIST")
+            {
+                let first = running.home_state.media_playlists.first().map(|p| p.id);
+                running.home_state.media_playlist_shown = first;
+                if asked == "play" {
+                    running.home_state.media_request = first.map(|id| home::MediaRequest::PlayPlaylist(Some(id)));
+                }
             }
             // Testing aid: SOFTPRESENTER_CAPTURE_CHOOSER=1 opens the chooser of playlists and
             // libraries in the left column.

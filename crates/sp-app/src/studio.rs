@@ -6770,18 +6770,22 @@ fn corner_chip(painter: &egui::Painter, picture: Rect, words: String, left: bool
 /// What a media playlist's own view says on a tile of what the playlist keeps of it: one
 /// switched off is dimmed and says OFF (it is passed over when the playlist plays, and stays
 /// where it is, so nobody wonders where it went), and a picture with a time of its own says
-/// it where a video says its length.
+/// it where a video says its length. While the playlist plays (`playing`), every picture that
+/// is on says the time it gets, the playlist's too.
 fn playlist_marks(
     painter: &egui::Painter,
     picture: Rect,
     playlist: &crate::media::Playlist,
     item: &sp_model::MediaItem,
+    playing: bool,
 ) {
     let off = playlist.is_off(&item.path);
     if off {
         painter.rect_filled(picture, RADIUS, PANEL.gamma_multiply(0.65));
     }
-    if let Some(seconds) = playlist.own_seconds(&item.path).filter(|_| !crate::media::is_video(&item.path)) {
+    let shown = playing && !off;
+    let time = playlist.own_seconds(&item.path).or_else(|| shown.then(|| playlist.picture_seconds(&item.path)));
+    if let Some(seconds) = time.filter(|_| !crate::media::is_video(&item.path)) {
         corner_chip(painter, picture, seconds_chip(seconds), false);
     }
     if off {
@@ -6837,9 +6841,16 @@ pub fn media_strip(
     // As many rows as were chosen, but never more than leave the slides their room in this
     // window: a choice the window can't afford is shown as what fits, and comes back in a taller
     // window.
-    state.media_rows_fit = media_rows_that_fit(ui.available_height());
+    // A media playlist's own view has a line of its own keys under the heading (Play, and its
+    // pictures' time): the section is that much taller for it, so the tiles keep their room.
+    let playlist_at = state
+        .media_playlist_shown
+        .and_then(|id| state.media_playlists.iter().position(|playlist| playlist.id == id))
+        .filter(|_| !folded && !empty);
+    let bar = if playlist_at.is_some() { PLAYLIST_BAR } else { 0.0 };
+    state.media_rows_fit = media_rows_that_fit(ui.available_height() - bar);
     let rows = state.media_rows.min(state.media_rows_fit);
-    let height = if folded { 30.0 } else { media_strip_height(rows) } + GAP;
+    let height = if folded { 30.0 } else { media_strip_height(rows) + bar } + GAP;
     let margin =
         if folded { egui::Margin::symmetric(20, 0) } else { egui::Margin { left: 20, right: 20, top: 4, bottom: 14 } };
     // The foot of the middle column: its lower corners are the column's.
@@ -6923,6 +6934,9 @@ pub fn media_strip(
             empty_media_place(ui, show, state, add_hint);
         }
         if !empty {
+            if let Some(at) = playlist_at {
+                playlist_bar(ui, show, state, at);
+            }
             let image_size = vec2(MEDIA_TILE.x, 72.0);
             // The strip the items sit in: a drag that starts between them draws a box, and
             // picks out every item it touches, as in the Finder; a click there picks nothing.
@@ -6963,6 +6977,10 @@ pub fn media_strip(
             };
             let offers_add = shown.is_none();
             let reorders = shown.as_ref().is_none_or(crate::media::Playlist::arranged_by_hand);
+            // While the playlist shown plays (on either layer), every picture's tile says its time.
+            let playing = shown.as_ref().is_some_and(|playlist| {
+                state.media_playing == Some(playlist.id) || crate::announcements::plays_playlist(state, playlist.id)
+            });
             state.picked_media.retain(|at| order.contains(at));
             // Tiles keep their size and wrap into rows from the left (the right edge is ragged:
             // none is stretched). The section shows whole rows and some of the next, and scrolls
@@ -7083,7 +7101,7 @@ pub fn media_strip(
                             // In a media playlist's own view: one switched off in it is dimmed
                             // and says so, and a picture with a time of its own says it.
                             if let Some(playlist) = &shown {
-                                playlist_marks(ui.painter(), image, playlist, item);
+                                playlist_marks(ui.painter(), image, playlist, item, playing);
                             }
                             let live =
                                 show.live_media() == Some(index) || crate::announcements::shows_item(state, item.id);
@@ -7775,10 +7793,10 @@ fn media_playlist_menu(show: &Show, state: &mut HomeState, picker: &egui::Respon
                     state.services.add(crate::service::Item::MediaPlaylist { id, name });
                     ui.close();
                 }
-                // Played item after item on the media layer, round and round; greyed, with the
-                // reason, while it has nothing in it to play.
+                // Over the slides, round and round; greyed, with the reason, while it has nothing
+                // in it to play. (Play on the media layer, and its pictures' time, are in its
+                // view's own line: `playlist_bar`.)
                 let empty = nothing_on(&state.media_playlists[at], show.media());
-                media_playlist_play_button(ui, state, id, empty);
                 announce_button(
                     ui,
                     state,
@@ -7789,7 +7807,6 @@ fn media_playlist_menu(show: &Show, state: &mut HomeState, picker: &egui::Respon
                     ),
                     empty.then_some(nothing_to_play()),
                 );
-                each_picture_menu(ui, state, at);
                 // A folder it follows: what is in the folder is in the playlist.
                 match state.media_playlists[at].folder.clone() {
                     Some(folder) => {
@@ -7873,13 +7890,40 @@ fn seconds_words(seconds: u32) -> String {
     tf("media.seconds", "{n} Seconds", &[("n", &seconds.to_string())])
 }
 
-/// How long the media playlist shown shows each picture when it plays: a menu of times in the
-/// menu beside MEDIA, named with the time it has (8 seconds until one is chosen). A picture
-/// with a time of its own (its own menu's Show For) keeps that.
-fn each_picture_menu(ui: &mut egui::Ui, state: &mut HomeState, at: usize) {
+/// How tall the line of a media playlist's own keys is, with the room under it.
+const PLAYLIST_BAR: f32 = 32.0;
+
+/// The line of its own a media playlist's view has under the section's heading: Play, which
+/// plays it round and round on the media layer (Stop, lit, while it does), then how long it
+/// shows each picture, a menu of times, and where there is room a few faint words on what Play
+/// does. `at` is the playlist's place among the media playlists.
+fn playlist_bar(ui: &mut egui::Ui, show: &Show, state: &mut HomeState, at: usize) {
+    let (bar, _) = ui.allocate_exact_size(vec2(ui.available_width(), PLAYLIST_BAR), Sense::hover());
+    // The keys line up with the tiles under them, which keep 3 points for their rings.
+    let (left, middle) = (bar.min.x + 3.0, bar.min.y + 12.0);
+    let id = state.media_playlists[at].id;
+    let empty = nothing_on(&state.media_playlists[at], show.media());
+    let key = media_playlist_play_key(ui, state, id, empty, pos2(left, middle));
+    let pill = each_picture_pill(ui, state, at, key.max.x + 8.0, middle);
+    let words = t("media.playlist.round", "Goes round until you stop it");
+    let said = ui.painter().layout_no_wrap(words.to_owned(), FontId::proportional(11.5), TEXT_FAINT);
+    let from = pill.max.x + 12.0;
+    if from + said.size().x <= bar.max.x {
+        ui.painter().galley(pos2(from, middle - said.size().y / 2.0), said, TEXT_FAINT);
+    }
+}
+
+/// How long the media playlist shown shows each picture when it plays, in its view's own line:
+/// a pill named with the time it has (8 seconds until one is chosen) that opens the menu of
+/// times. A picture or video with a time of its own (its own menu's Show For) keeps that.
+fn each_picture_pill(ui: &mut egui::Ui, state: &mut HomeState, at: usize, left: f32, middle: f32) -> Rect {
     let now = state.media_playlists[at].seconds.unwrap_or(crate::media::PICTURE_SECONDS);
-    let name = tf("media.each_picture", "Each Picture: {time}", &[("time", &seconds_words(now))]);
-    ui.menu_button(name, |ui| {
+    let name = tf("media.each_picture", "Each Picture: {time}", &[("time", &seconds_chip(now))]);
+    let pill = menu_pill(ui, "media each picture", left, middle, &name, false).hint(t(
+        "media.each_picture.hint",
+        "How long this playlist shows each picture while it plays; a picture with a time of its own (Show For, in its menu) keeps that, and a video plays to its end",
+    ));
+    egui::Popup::menu(&pill).show(|ui| {
         for seconds in crate::media::PICTURE_TIMES {
             if ui.add(egui::Button::selectable(seconds == now, seconds_words(seconds))).clicked() {
                 // The usual time is kept as no time at all, as a playlist never given one.
@@ -7889,31 +7933,85 @@ fn each_picture_menu(ui: &mut egui::Ui, state: &mut HomeState, at: usize) {
                 ui.close();
             }
         }
-    })
-    .response
-    .hint(t(
-        "media.each_picture.hint",
-        "How long this playlist shows each picture when it plays; a video plays to its end",
-    ));
+    });
+    pill.rect
 }
 
-/// Play the chosen playlist on the media layer, or stop it if it is already playing there.
-fn media_playlist_play_button(ui: &mut egui::Ui, state: &mut HomeState, id: sp_model::Uuid, empty: bool) {
-    let playing = state.media_playing == Some(id);
-    let button = if playing {
-        ui.button(t("media.stop_playing", "Stop Playing"))
+/// What the Play key of a media playlist's own line goes by.
+fn media_playlist_play_id(ui: &egui::Ui) -> egui::Id {
+    ui.scope_id().with("play media playlist")
+}
+
+/// Play, in a media playlist's own line: plays it item after item, round and round, where a
+/// click on one of its tiles would put that item: on the media layer, or on the Announcements
+/// layer when the playlist belongs to the announcements ([`play_media_playlist`]). While it
+/// plays on either layer the key is lit and says Stop, which stops it there: on the media layer
+/// it stops going round and what is on screen stays, and the Announcements layer is cleared, as
+/// Stop Announcements does. Greyed, with the reason, while it has nothing in it to play. One
+/// width whichever it says, its left edge at `at.x` and its middle at `at.y`.
+fn media_playlist_play_key(
+    ui: &egui::Ui,
+    state: &mut HomeState,
+    id: sp_model::Uuid,
+    empty: bool,
+    at: egui::Pos2,
+) -> Rect {
+    const TALL: f32 = 24.0;
+    const MARK: f32 = 9.0;
+    let (on_media, announced) = (state.media_playing == Some(id), crate::announcements::plays_playlist(state, id));
+    let playing = on_media || announced;
+    let (play, stop) = (t("media.playlist.play", "Play"), t("media.playlist.stop", "Stop"));
+    let font = FontId::proportional(12.5);
+    let wide = flat_button_width(ui, &[play, stop], &font, 12.0) + MARK + 7.0;
+    let rect = Rect::from_min_size(pos2(at.x, at.y - TALL / 2.0), vec2(wide, TALL));
+    let enabled = playing || !empty;
+    let sense = if enabled { Sense::click() } else { Sense::hover() };
+    let response = ui.interact(rect, media_playlist_play_id(ui), sense);
+    let painter = ui.painter();
+    let ink = if enabled { TEXT } else { TEXT_FAINT };
+    if playing {
+        painter.rect_filled(rect, RADIUS, mixed(TALLY, BUTTON, if response.hovered() { 0.5 } else { 0.4 }));
+        painter.rect_stroke(rect, RADIUS, Stroke::new(1.0, TALLY), StrokeKind::Inside);
+    } else if enabled {
+        paint_flat(painter, rect, RADIUS, Flat::Plain, response.hovered());
     } else {
-        ui.add_enabled(!empty, egui::Button::new(t("media.play_playlist", "Play This Playlist")))
-            .hint(t(
+        painter.rect_filled(rect, RADIUS, BUTTON.gamma_multiply(0.5));
+    }
+    let words = painter.layout_no_wrap(if playing { stop } else { play }.to_owned(), font, ink);
+    let left = rect.center().x - (MARK + 7.0 + words.size().x) / 2.0;
+    let mark = Rect::from_min_size(pos2(left, rect.center().y - MARK / 2.0), egui::Vec2::splat(MARK));
+    if playing {
+        painter.rect_filled(mark.shrink(0.5), 1.5, ink);
+    } else {
+        icons::paint(painter, Icon::Play, mark.expand(1.5), ink);
+    }
+    painter.galley(pos2(mark.max.x + 7.0, rect.center().y - words.size().y / 2.0), words, ink);
+    let response = if announced {
+        response.hint(t("media.announce.stop.hint", "Take it off the Announcements layer"))
+    } else if playing {
+        response.hint(t("media.playlist.stop.hint", "Stop going round: what is on screen stays up"))
+    } else {
+        response.hint_or_greyed(
+            t(
                 "media.play_playlist.hint",
                 "Its pictures (each for its time) and videos (to their end) in turn, round and round",
-            ))
-            .reason(nothing_to_play())
+            ),
+            empty.then_some(nothing_to_play()),
+        )
     };
-    if clicked_by_pointer(&button) {
-        state.media_request = Some(crate::home::MediaRequest::PlayPlaylist((!playing).then_some(id)));
-        ui.close();
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, if playing { stop } else { play }));
+    if clicked_by_pointer(&response) {
+        if announced {
+            state.announcement_request = Some(None);
+        }
+        if on_media {
+            state.media_request = Some(crate::home::MediaRequest::PlayPlaylist(None));
+        }
+        if !playing {
+            play_media_playlist(state, id);
+        }
     }
+    rect
 }
 
 /// A media item's right-click menu: how it fills the screen, whether a video loops, the media
@@ -8111,6 +8209,11 @@ fn in_playlist_menu(
                     ui.close();
                 }
             }
+            // Where the time counts, for someone who has just set one: not for a picture clicked
+            // on its own, which stays up.
+            ui.separator();
+            let note = t("media.show_for.note", "Counts while the playlist plays");
+            ui.label(egui::RichText::new(note).size(11.5).color(TEXT_DIM));
         })
         .response
         .hint(t("media.show_for.hint", "How long this playlist shows this picture when it plays"));
@@ -9573,32 +9676,198 @@ pub mod tests {
         (show, state)
     }
 
-    /// Where the strip drew each item's name, left to right.
-    fn names_in_strip(show: &Show, state: &mut HomeState) -> Vec<(String, egui::Pos2)> {
-        fn walk(shape: &egui::Shape, into: &mut Vec<(String, egui::Pos2)>) {
+    /// Every piece of words the media strip draws in a window `wide` points wide, with its room.
+    fn words_in_strip(show: &Show, state: &mut HomeState, wide: f32) -> Vec<(String, Rect)> {
+        fn walk(shape: &egui::Shape, into: &mut Vec<(String, Rect)>) {
             match shape {
-                egui::Shape::Text(text) => into.push((text.galley.text().to_owned(), text.pos)),
+                egui::Shape::Text(text) => {
+                    into.push((text.galley.text().to_owned(), Rect::from_min_size(text.pos, text.galley.size())))
+                }
                 egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| walk(shape, into)),
                 _ => {}
             }
         }
         let ctx = egui::Context::default();
-        let mut names = Vec::new();
+        let mut words = Vec::new();
         for n in 0..2 {
             let input = RawInput {
-                screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1280.0, 800.0))),
+                screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(wide, 800.0))),
                 time: Some(f64::from(n) * 0.1),
                 ..RawInput::default()
             };
             let output = ctx.run_ui(input, |ui| media_strip(ui, show, state, &mut |_| None, &mut Vec::new()));
-            names.clear();
-            output.shapes.iter().for_each(|clipped| walk(&clipped.shape, &mut names));
+            words.clear();
+            output.shapes.iter().for_each(|clipped| walk(&clipped.shape, &mut words));
             output.drop_without_applying_deltas();
         }
-        let mut names: Vec<(String, egui::Pos2)> =
-            names.into_iter().filter(|(text, _)| matches!(text.as_str(), "A" | "B" | "C")).collect();
+        words
+    }
+
+    /// Where the strip drew each item's name, left to right.
+    fn names_in_strip(show: &Show, state: &mut HomeState) -> Vec<(String, egui::Pos2)> {
+        let mut names: Vec<(String, egui::Pos2)> = words_in_strip(show, state, 1280.0)
+            .into_iter()
+            .filter(|(text, _)| matches!(text.as_str(), "A" | "B" | "C"))
+            .map(|(text, place)| (text, place.min))
+            .collect();
         names.sort_by(|a, b| a.1.x.total_cmp(&b.1.x));
         names
+    }
+
+    /// A media playlist's own view has a line of its own under the heading: Play, then its
+    /// pictures' time, in every language side by side and inside a strip as narrow as the
+    /// smallest window's, over the tiles. All Media has no such line, and its tiles are that
+    /// much higher. While the playlist plays the key says Stop.
+    #[test]
+    fn a_media_playlists_view_has_play_and_its_pictures_time_on_a_line_of_its_own() {
+        use crate::i18n::Language;
+        for language in [Language::English, Language::Spanish, Language::Russian, Language::Ukrainian, Language::German]
+        {
+            crate::i18n::with_language(language, || {
+                let (show, mut state) = strip_with_a_playlist(&["c.png", "a.png"]);
+                let id = state.media_playlists[0].id;
+                let (play, stop) = (t("media.playlist.play", "Play"), t("media.playlist.stop", "Stop"));
+                let time = tf("media.each_picture", "Each Picture: {time}", &[("time", &seconds_chip(8))]);
+                let find = |words: &[(String, Rect)], said: &str| {
+                    words
+                        .iter()
+                        .find(|(text, _)| text == said || text.strip_suffix(" \u{25be}") == Some(said))
+                        .map(|w| w.1)
+                };
+                // As narrow as the middle column of the smallest window (1100 wide), and wider.
+                for wide in [456.0, 1280.0] {
+                    let words = words_in_strip(&show, &mut state, wide);
+                    let key = find(&words, play).unwrap_or_else(|| panic!("{language:?}: no {play} at {wide}"));
+                    let pill = find(&words, &time).unwrap_or_else(|| panic!("{language:?}: no {time} at {wide}"));
+                    assert!(key.max.x < pill.min.x, "{language:?} at {wide}: {play} and {time} overlap");
+                    assert!(pill.max.x <= wide - 20.0, "{language:?} at {wide}: {time} passes the strip's edge");
+                    assert!((key.center().y - pill.center().y).abs() < 3.0, "{language:?}: on one line");
+                    let tile = find(&words, "C").expect("the first tile's name");
+                    // A tile's name is under its picture, which is 72 high.
+                    assert!(key.max.y < tile.min.y - 80.0, "{language:?}: the line is over the tiles");
+                }
+                // Playing on the media layer, the key says Stop.
+                let tiles = find(&words_in_strip(&show, &mut state, 1280.0), "C").expect("a tile").min.y;
+                state.media_playing = Some(id);
+                let words = words_in_strip(&show, &mut state, 1280.0);
+                assert!(
+                    find(&words, stop).is_some() && find(&words, play).is_none(),
+                    "{language:?}: Stop while it plays"
+                );
+                // All Media has no line, and is that much less tall.
+                state.media_playing = None;
+                state.media_playlist_shown = None;
+                let words = words_in_strip(&show, &mut state, 1280.0);
+                assert!(
+                    find(&words, play).is_none() && find(&words, &time).is_none(),
+                    "{language:?}: All Media has none"
+                );
+                let all = find(&words, "C").expect("a tile").min.y;
+                assert!((all - tiles).abs() < 0.01, "{language:?}: the tiles keep their room: {all} {tiles}");
+            });
+        }
+    }
+
+    /// In a media playlist's own view a picture with a time of its own always says it, and
+    /// while the playlist plays every picture says the time it gets (the playlist's too); a
+    /// video says no time.
+    #[test]
+    fn while_a_media_playlist_plays_every_picture_says_its_time() {
+        crate::i18n::with_language(crate::i18n::Language::English, || {
+            let (mut show, mut state) = strip_with_a_playlist(&["a.png", "b.png", "c.png", "d.mp4"]);
+            show.add_media(sp_model::MediaItem::new("d.mp4".into(), "d.mp4".into()));
+            let id = state.media_playlists[0].id;
+            state.media_playlists[0].seconds = Some(10);
+            assert!(state.media_playlists[0].set_own_seconds(std::path::Path::new("b.png"), Some(5)));
+            let times = |state: &mut HomeState| {
+                let mut said: Vec<String> = words_in_strip(&show, state, 1280.0)
+                    .into_iter()
+                    .map(|(text, _)| text)
+                    .filter(|text| text.ends_with(" s") && text.len() <= 5)
+                    .collect();
+                said.sort();
+                said
+            };
+            assert_eq!(times(&mut state), ["5 s"], "only the one with a time of its own");
+            state.media_playing = Some(id);
+            assert_eq!(times(&mut state), ["10 s", "10 s", "5 s"], "each picture's time, and none for the video");
+            state.media_playing = None;
+            state.announcement_live = Some((crate::announcements::Announce::MediaPlaylist(id), "Loop".to_owned()));
+            assert_eq!(times(&mut state), ["10 s", "10 s", "5 s"], "on the Announcements layer too");
+            // One switched off is passed over, so it says no time it would get; its own it keeps.
+            assert!(state.media_playlists[0].set_off(std::path::Path::new("c.png"), true));
+            assert_eq!(times(&mut state), ["10 s", "5 s"]);
+            assert!(state.media_playlists[0].set_off(std::path::Path::new("b.png"), true));
+            assert_eq!(times(&mut state), ["10 s", "5 s"], "a time of its own is still said");
+        });
+    }
+
+    /// The Play key of a media playlist's line asks for it to play, and Stop for it to stop;
+    /// with nothing in it to play (every item off) the key takes no click.
+    #[test]
+    fn the_play_key_of_a_media_playlists_line_plays_it_and_stops_it() {
+        use crate::home::MediaRequest;
+        crate::i18n::with_language(crate::i18n::Language::English, || {
+            let (show, mut state) = strip_with_a_playlist(&["a.png", "b.png"]);
+            let id = state.media_playlists[0].id;
+            let ctx = egui::Context::default();
+            let mut clock = 0.0;
+            let mut frame = |state: &mut HomeState, events: Vec<Event>| {
+                clock += 0.1;
+                let input = RawInput {
+                    screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1280.0, 800.0))),
+                    time: Some(clock),
+                    events,
+                    ..RawInput::default()
+                };
+                ctx.run_ui(input, |ui| media_strip(ui, &show, state, &mut |_| None, &mut Vec::new()))
+                    .drop_without_applying_deltas();
+            };
+            let at = |state: &mut HomeState, said: &str| {
+                words_in_strip(&show, state, 1280.0).into_iter().find(|(text, _)| text == said).expect(said).1.center()
+            };
+            let mut click = |state: &mut HomeState, at: egui::Pos2| {
+                let press = |pressed| Event::PointerButton {
+                    pos: at,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                };
+                frame(state, vec![]);
+                for events in [vec![Event::PointerMoved(at)], vec![press(true)], vec![press(false)], vec![]] {
+                    frame(state, events);
+                }
+            };
+            let play = at(&mut state, "Play");
+            click(&mut state, play);
+            assert_eq!(state.media_request.take(), Some(MediaRequest::PlayPlaylist(Some(id))));
+            state.media_playing = Some(id);
+            let stop = at(&mut state, "Stop");
+            click(&mut state, stop);
+            assert_eq!(state.media_request.take(), Some(MediaRequest::PlayPlaylist(None)));
+            // Playing on the Announcements layer, the key says Stop too, and stops it there.
+            state.media_playing = None;
+            state.announcement_live = Some((crate::announcements::Announce::MediaPlaylist(id), "Loop".to_owned()));
+            let stop = at(&mut state, "Stop");
+            click(&mut state, stop);
+            assert_eq!((state.announcement_request.take(), state.media_request.take()), (Some(None), None));
+            // A playlist that belongs to the announcements (it played there last) plays there
+            // again, as a click on one of its tiles does.
+            state.announcement_live = None;
+            state.announced_last = Some(crate::announcements::Announce::MediaPlaylist(id));
+            let play = at(&mut state, "Play");
+            click(&mut state, play);
+            let asked = Some((crate::announcements::Announce::MediaPlaylist(id), None));
+            assert_eq!((state.announcement_click.take(), state.media_request.take()), (asked, None));
+            state.announced_last = None;
+            // Every item off: nothing to play, and the key takes no click.
+            for file in ["a.png", "b.png"] {
+                state.media_playlists[0].set_off(std::path::Path::new(file), true);
+            }
+            let play = at(&mut state, "Play");
+            click(&mut state, play);
+            assert_eq!(state.media_request, None, "greyed: nothing in it to play");
+        });
     }
 
     #[test]
@@ -10448,8 +10717,8 @@ pub mod tests {
                 ..RawInput::default()
             };
             let output = ctx.run_ui(raw, |ui| {
-                drawn.set(Some(ui.next_auto_id()));
-                media_playlist_play_button(ui, state, id, false);
+                drawn.set(Some(media_playlist_play_id(ui)));
+                media_playlist_play_key(ui, state, id, false, pos2(20.0, 40.0));
             });
             output.drop_without_applying_deltas();
             Vec::new()

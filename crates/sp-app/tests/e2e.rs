@@ -2756,6 +2756,56 @@ fn an_announcement_loop_passes_over_items_off_and_shows_each_picture_for_its_tim
     assert!(of("Blue.png").is_none(), "nothing is kept of an item that is as usual: {playlist}");
 }
 
+/// Play on the media layer (the Play key of a media playlist's own view, `sp media-playlist
+/// play`) keeps the times as the Announcements layer does: a picture given three seconds of its
+/// own is up for three, not the playlist's two or the usual eight, the next for the playlist's
+/// two, and an item switched off is passed over. A picture shown on its own (a click on it)
+/// stays up past its time: only a playlist playing goes on by itself.
+#[test]
+fn a_media_playlist_playing_passes_over_items_off_and_shows_each_picture_for_its_time() {
+    let name = "a_media_playlist_playing_passes_over_items_off_and_shows_each_picture_for_its_time";
+    let Some(run) = Run::new(name) else { return };
+    for (file, colour) in [("Red.png", [200, 40, 30]), ("Green.png", [30, 160, 60]), ("Blue.png", [30, 90, 200])] {
+        write_png(&run.file(file), colour);
+    }
+    let copy = run.start(&[]);
+    let files = ["Red.png", "Green.png", "Blue.png"].map(|file| run.file(file).to_string_lossy().into_owned());
+    copy.ok(&["media", "add", &files[0], &files[1], &files[2]]);
+    copy.ok(&["media-playlist", "new", "Loop"]);
+    copy.ok(&["media-playlist", "add", "red", "green", "blue", "to", "Loop"]);
+    copy.ok(&["media-playlist", "off", "green", "in", "Loop"]);
+    copy.ok(&["media-playlist", "seconds", "Loop", "2"]);
+    copy.ok(&["media-playlist", "item-seconds", "red", "in", "Loop", "3"]);
+    let on_media = |status: &Value| status["media"].as_str().unwrap_or("").to_owned();
+
+    // Shown on its own, Red stays: twice its three seconds later it is still up.
+    copy.ok(&["media", "show", "red"]);
+    std::thread::sleep(Duration::from_secs(6));
+    assert_eq!(on_media(&copy.status()), "Red.png", "a picture shown on its own stays up{}", run.context());
+    copy.ok(&["clear", "media"]);
+
+    // Timed from before it was asked for, so a slow reply can't make Red's time look short.
+    let began = Instant::now();
+    copy.ok(&["media-playlist", "play", "Loop"]);
+    assert_eq!(on_media(&copy.status()), "Red.png", "it starts with its first item{}", run.context());
+    let next = copy.wait_for("the playlist to go on from Red", Duration::from_secs(30), |s| on_media(s) != "Red.png");
+    let red_for = began.elapsed();
+    assert_eq!(on_media(&next), "Blue.png", "Green is off, so Blue follows Red{}", run.context());
+    assert!(red_for >= Duration::from_millis(2800), "Red was up only {red_for:?}, not its 3 s{}", run.context());
+    assert!(red_for < Duration::from_millis(7500), "Red was up {red_for:?}, as if for 8 s{}", run.context());
+    // Blue has the playlist's two seconds: Red is back five seconds after the start, give or
+    // take, and long before the eleven that Blue's usual eight would make it.
+    let round =
+        copy.wait_for("the playlist to come round to Red", Duration::from_secs(30), |s| on_media(s) != "Blue.png");
+    let round_for = began.elapsed();
+    assert_eq!(on_media(&round), "Red.png", "round to the first again, past Green{}", run.context());
+    assert!(round_for >= Duration::from_millis(4800), "a round took only {round_for:?}, not 5 s{}", run.context());
+    assert!(round_for < Duration::from_millis(10_000), "a round took {round_for:?}{}", run.context());
+    copy.ok(&["media-playlist", "stop"]);
+    copy.ok(&["clear", "media"]);
+    copy.quit().assert_clean(&run);
+}
+
 /// A media playlist on the Announcements layer whose last item that is on is switched off while
 /// it is up keeps it up, past its time, rather than the layer clearing at once; switched on
 /// again, another item goes on after it. With every item off, one clicked (from the playlist in

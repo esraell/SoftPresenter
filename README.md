@@ -140,7 +140,7 @@ under Settings › About › What's new. In short:
    verse; nothing goes on screen until you click a verse or press Enter on the one picked. Pick
    a second translation for the next row, and add the passage to the playlist with one click.
 5. **Add pictures and videos.** Drop them on the window to put them in the media bin. For a
-   loop before the service, group them in a media playlist and choose Play This Playlist, or
+   loop before the service, group them in a media playlist and press Play in its view, or
    right-click a song, picture or video and choose Play on Announcements Layer.
 6. **Choose what the stage sees.** In the Stage tab, give each stage screen a layout: Words and
    Next, Words Only, Words and Notes, Clock and Timer, or one you design.

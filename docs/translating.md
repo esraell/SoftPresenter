@@ -521,7 +521,7 @@ Glossary (the main window's tables, and every table after them, use these words)
 | notes · Slide Notes | Notizen · Foliennotizen |
 | How many times (a group in an arrangement) | Wie oft |
 | the Bible page | die Bibelseite |
-| Stop (a button) · Play · Stop Playing | Stopp · Abspielen · Wiedergabe stoppen |
+| Stop (a button) · Play | Stopp · Abspielen |
 | Show keys on buttons | Tasten an Schaltflächen anzeigen |
 | (press ?) · ({key}) in a hint | (drücke ?) · ({key}) |
 | Settings pages: Screens · AirPlay · Slides · Groups · Language · Integrations · AI assistants · Phone remote · Keys · Command line · Song files · About | Bildschirme · AirPlay · Folien · Liedteile · Sprache · Integrationen · KI-Assistenten · Fernbedienung · Tasten · Befehlszeile · Lieddateien · Info |
