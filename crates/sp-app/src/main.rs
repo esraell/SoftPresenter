@@ -12808,7 +12808,7 @@ impl App {
         }
         // A surface left alone because the window isn't being shown has the window drawn again
         // when it is next asked for a picture, so the window is up to date once it is shown.
-        if let Some(at) = home_set_up.next_ask() {
+        if let Some(at) = home_set_up.next_ask_after(Instant::now()) {
             repaints::wake_at(&mut running.next_repaint, at, repaints::Timer::NotShown);
         }
         repaints::painted(times);
@@ -13598,7 +13598,7 @@ impl App {
             panel.next_repaint = Some(panel.next_repaint.map_or(at, |next| next.min(at)));
         }
         // Or when a surface left alone, its window not being shown, is next asked for a picture.
-        if let Some(at) = panel.set_up.next_ask() {
+        if let Some(at) = panel.set_up.next_ask_after(Instant::now()) {
             panel.next_repaint = Some(panel.next_repaint.map_or(at, |next| next.min(at)));
         }
         panel.frames += 1;

@@ -234,8 +234,17 @@ impl SetUp {
 
     /// When the surface is next asked for a picture, while it is being left alone: for setting
     /// the window's next drawing by.
+    #[cfg(test)]
     pub(crate) fn next_ask(&self) -> Option<Instant> {
         self.ask_from
+    }
+
+    /// The same, when it is still to come at `now`. A time already past is not given: a
+    /// drawing that doesn't ask the surface (it isn't set up, or the window is drawn off it)
+    /// leaves that time as it was, and setting the window's next drawing by it would draw the
+    /// window again at once, drawing after drawing.
+    pub(crate) fn next_ask_after(&self, now: Instant) -> Option<Instant> {
+        self.ask_from.filter(|from| *from > now)
     }
 
     /// The surface kept the window's thread waiting for its next picture (it gave none in the
@@ -671,6 +680,11 @@ mod tests {
         assert_eq!(set_up.came_at_once(now), None, "said once");
         // And the next time it happens it begins from a second again.
         assert_eq!(set_up.kept_waiting(now), Some(second));
+        // The window's next drawing is set by a time still to come, never by one already
+        // past (which a drawing that doesn't ask leaves as it was).
+        assert_eq!(set_up.next_ask_after(now), Some(now + second));
+        assert_eq!(set_up.next_ask_after(now + second), None);
+        assert_eq!(set_up.next_ask_after(now + Duration::from_secs(5)), None);
     }
 
     #[test]
