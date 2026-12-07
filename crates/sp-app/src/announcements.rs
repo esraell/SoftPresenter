@@ -631,11 +631,15 @@ impl crate::App {
                 let round = index.map(|shown| crate::media::Round { items: &items, all: &all, at, shown });
                 let seconds =
                     index.map_or(crate::media::PICTURE_SECONDS, |index| self.playlist_picture_seconds(id, index));
+                // A video with a time of its own in the playlist gives way after it, or at its
+                // end if that comes first; without one it plays to its end.
+                let video_seconds = index.filter(|_| is_video).and_then(|index| self.playlist_video_seconds(id, index));
+                let timed = crate::media::video_timed(since.elapsed(), video_seconds);
                 // The item shown has gone from the playlist, or has had its time: the next one.
                 let done = match round {
                     // Taken out of the playlist (or gone missing) while it is up: at once.
                     Some(round) if !round.listed() => true,
-                    Some(round) if is_video => round.others() && ended,
+                    Some(round) if is_video => round.others() && (ended || timed),
                     Some(round) => round.picture_done(since.elapsed(), seconds),
                     None => true,
                 };
@@ -655,7 +659,9 @@ impl crate::App {
                 let video_due = self.tick_announcement_video();
                 let others = round.is_some_and(|round| round.others());
                 let picture_due = (!is_video && others).then(|| since + Duration::from_secs(u64::from(seconds)));
-                [video_due, picture_due].into_iter().flatten().min()
+                let timed_due =
+                    video_seconds.filter(|_| others).map(|seconds| since + Duration::from_secs(u64::from(seconds)));
+                [video_due, picture_due, timed_due].into_iter().flatten().min()
             }
         }
     }

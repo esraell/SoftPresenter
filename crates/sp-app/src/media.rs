@@ -125,8 +125,9 @@ pub struct Playlist {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub seconds: Option<u32>,
     /// What it keeps of single files of its own: one switched off (passed over when it plays,
-    /// and still listed), a picture with a time of its own. Only files with something to say
-    /// are here; missing from a playlist with none, and a build from before it takes no notice.
+    /// and still listed), a picture or video with a time of its own. Only files with something
+    /// to say are here; missing from a playlist with none, and a build from before it takes no
+    /// notice.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub own: Vec<Own>,
 }
@@ -141,6 +142,12 @@ pub struct Own {
     /// How long this picture is shown, in seconds, instead of the playlist's time.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub seconds: Option<u32>,
+    /// How long this video is shown, in seconds, when the playlist has something to go on to:
+    /// it gives way after that time, or at its end if that comes first. Without, it plays to
+    /// its end. A word of its own in the file, so a build from before it (which knows
+    /// `seconds` as a picture's) reads the file as ever and plays the video to its end.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub video_seconds: Option<u32>,
 }
 
 impl Playlist {
@@ -182,9 +189,11 @@ impl Playlist {
         self.own.iter().any(|own| own.off && own.file == path)
     }
 
-    /// The time a picture of it has of its own, in seconds.
+    /// The time a picture or video of it has of its own, in seconds. A video without one
+    /// plays to its end.
     pub fn own_seconds(&self, path: &Path) -> Option<u32> {
-        self.own.iter().find(|own| own.file == path).and_then(|own| own.seconds)
+        let own = self.own.iter().find(|own| own.file == path)?;
+        if is_video(path) { own.video_seconds } else { own.seconds }
     }
 
     /// How long it shows a picture, in seconds: the picture's own time, or else the
@@ -198,10 +207,13 @@ impl Playlist {
         self.set_own(path, |own| own.off = off)
     }
 
-    /// Gives a picture of it a time of its own, or (`None`) the playlist's again; whether that
-    /// changed anything.
+    /// Gives a picture or video of it a time of its own, or (`None`) takes it back: a picture
+    /// then has the playlist's time again, and a video plays to its end. Whether that changed
+    /// anything.
     pub fn set_own_seconds(&mut self, path: &Path, seconds: Option<u32>) -> bool {
-        self.set_own(path, |own| own.seconds = seconds.map(|seconds| seconds.clamp(1, LONGEST_PICTURE)))
+        let seconds = seconds.map(|seconds| seconds.clamp(1, LONGEST_PICTURE));
+        let video = is_video(path);
+        self.set_own(path, |own| if video { own.video_seconds = seconds } else { own.seconds = seconds })
     }
 
     /// Changes what it keeps of one of its files (nothing, for a file not in it), and keeps
@@ -212,11 +224,11 @@ impl Playlist {
         }
         let was = self.own.clone();
         let at = self.own.iter().position(|own| own.file == path).unwrap_or_else(|| {
-            self.own.push(Own { file: path.to_owned(), off: false, seconds: None });
+            self.own.push(Own { file: path.to_owned(), off: false, seconds: None, video_seconds: None });
             self.own.len() - 1
         });
         change(&mut self.own[at]);
-        self.own.retain(|own| own.off || own.seconds.is_some());
+        self.own.retain(|own| own.off || own.seconds.is_some() || own.video_seconds.is_some());
         self.own != was
     }
 
@@ -337,13 +349,20 @@ pub fn next_in_cycle(items: &[usize], at: usize, shown: usize) -> usize {
 }
 
 /// Whether a playing media playlist is done with the video it shows, and goes on to its next
-/// item: once the video has played to its end; or, for one that won't play (no picture of it
-/// came within the most a video's first picture is waited for, `video_wait`, or it is known it
-/// can't play), once it has been up as long as a picture is (`dwelt`), its still or nothing
-/// shown meanwhile, so a playlist of videos that won't play never races round. Only with
-/// `others` to go on to: one alone loops, and is never done.
-pub fn video_done(others: bool, ended: bool, wont_play: bool, dwelt: bool) -> bool {
-    others && (ended || (wont_play && dwelt))
+/// item: once the video has played to its end, or has been up for the time it has of its own
+/// in the playlist (`timed`, see [`video_timed`]), whichever comes first; or, for one that
+/// won't play (no picture of it came within the most a video's first picture is waited for,
+/// `video_wait`, or it is known it can't play), once it has been up as long as a picture is
+/// (`dwelt`), its still or nothing shown meanwhile, so a playlist of videos that won't play
+/// never races round. Only with `others` to go on to: one alone loops, and is never done.
+pub fn video_done(others: bool, ended: bool, timed: bool, wont_play: bool, dwelt: bool) -> bool {
+    others && (ended || timed || (wont_play && dwelt))
+}
+
+/// Whether a video that has been up for `up` has had the time it has of its own in its
+/// playlist (`seconds`; none: it plays to its end, and is never timed out).
+pub fn video_timed(up: Duration, seconds: Option<u32>) -> bool {
+    seconds.is_some_and(|seconds| up >= Duration::from_secs(u64::from(seconds)))
 }
 
 /// A name no media playlist has: "New Media Playlist", "New Media Playlist 2", and so on
@@ -853,11 +872,18 @@ mod tests {
     /// which loops.
     #[test]
     fn a_playlist_goes_on_from_a_video_that_ends_never_starts_or_cant_play() {
-        assert!(video_done(true, true, false, false), "played to its end");
-        assert!(!video_done(true, false, true, false), "won't play, but not up a picture's time yet");
-        assert!(video_done(true, false, true, true), "won't play, and up a picture's time");
-        assert!(!video_done(true, false, false, true), "playing, or still within its wait");
-        assert!(!video_done(false, true, true, true), "alone, it loops");
+        assert!(video_done(true, true, false, false, false), "played to its end");
+        assert!(!video_done(true, false, false, true, false), "won't play, but not up a picture's time yet");
+        assert!(video_done(true, false, false, true, true), "won't play, and up a picture's time");
+        assert!(!video_done(true, false, false, false, true), "playing, or still within its wait");
+        assert!(!video_done(false, true, true, true, true), "alone, it loops");
+        // A time of its own: it gives way then, or at its end if that comes first.
+        assert!(video_done(true, false, true, false, false), "its time is up before its end");
+        assert!(video_done(true, true, false, false, false), "its end comes before its time");
+        assert!(!video_done(false, false, true, false, false), "alone, it loops past its time");
+        let (five, six) = (Duration::from_secs(5), Duration::from_secs(6));
+        assert!(!video_timed(five - Duration::from_millis(1), Some(5)) && video_timed(five, Some(5)));
+        assert!(video_timed(six, Some(5)) && !video_timed(Duration::from_secs(3600), None), "none: to its end");
     }
 
     fn temp(name: &str) -> PathBuf {
@@ -960,6 +986,56 @@ mod tests {
         playlist.toggle(c);
         playlist.toggle(c);
         assert!(!playlist.is_off(c) && playlist.own.is_empty());
+    }
+
+    /// A video of a media playlist takes a time of its own as a picture does, kept apart from a
+    /// picture's (a build from before reads `seconds` as a picture's): the playlist's time for
+    /// pictures never applies to it, and without one it plays to its end.
+    #[test]
+    fn a_video_of_a_media_playlist_is_given_a_time_of_its_own() {
+        let (video, picture) = (Path::new("/m/a.mp4"), Path::new("/m/b.png"));
+        let mut playlist =
+            Playlist { files: vec![video.to_owned(), picture.to_owned()], ..Playlist::new("Loop".into()) };
+        playlist.seconds = Some(5);
+        assert_eq!(playlist.own_seconds(video), None, "to its end, whatever the pictures' time");
+        assert!(playlist.set_own_seconds(video, Some(30)));
+        assert!(!playlist.set_own_seconds(video, Some(30)), "nothing changed");
+        assert_eq!((playlist.own_seconds(video), playlist.own_seconds(picture)), (Some(30), None));
+        assert_eq!(playlist.own, [Own { file: video.to_owned(), off: false, seconds: None, video_seconds: Some(30) }]);
+        // A picture's time is its own word, and both are kept with a file switched off.
+        assert!(playlist.set_own_seconds(picture, Some(3)) && playlist.set_off(video, true));
+        assert_eq!((playlist.own_seconds(video), playlist.own_seconds(picture)), (Some(30), Some(3)));
+        assert!(
+            playlist.set_off(video, false) && playlist.own_seconds(video) == Some(30),
+            "on again, it keeps its time"
+        );
+        // Out of range is brought into it; taken back, nothing is kept of the video.
+        assert!(playlist.set_own_seconds(video, Some(0)) && playlist.own_seconds(video) == Some(1));
+        assert!(playlist.set_own_seconds(video, None) && playlist.own_seconds(video).is_none());
+        assert_eq!(playlist.own.len(), 1, "only the picture's is left: {:?}", playlist.own);
+        // Written and read back; a build from before reads the file and knows no time for it.
+        playlist.set_own_seconds(video, Some(30));
+        let list = List { entries: Vec::new(), playlists: vec![playlist.clone()] };
+        let text = serde_json::to_string(&list).unwrap();
+        assert!(text.contains(r#""video_seconds":30"#), "{text}");
+        assert_eq!(List::from_json(&text), Ok(list));
+        #[derive(serde::Deserialize)]
+        struct OwnBefore {
+            file: PathBuf,
+            #[serde(default)]
+            off: bool,
+            #[serde(default)]
+            seconds: Option<u32>,
+        }
+        let written = serde_json::to_value(&playlist.own).unwrap();
+        let before: Vec<OwnBefore> = serde_json::from_value(written).expect("a build from before reads it");
+        let of = |path: &Path| before.iter().find(|own| own.file == path).map(|own| (own.off, own.seconds));
+        assert_eq!(of(video), Some((false, None)), "the video plays to its end there");
+        assert_eq!(of(picture), Some((false, Some(3))));
+        // A file from before has no time for a video.
+        let old = r#"{"entries":[],"playlists":[{"id":"6f9619ff-8b86-d011-b42d-00c04fc964ff","name":"Loop","files":["/m/a.mp4"],"own":[{"file":"/m/a.mp4","off":true}]}]}"#;
+        let read = List::from_json(old).unwrap();
+        assert!(read.playlists[0].is_off(video) && read.playlists[0].own_seconds(video).is_none());
     }
 
     /// The loop, with the clock in the test's hands: what is on screen `seconds` after the

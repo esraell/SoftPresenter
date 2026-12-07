@@ -949,8 +949,14 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   (on the media layer and on the Announcements layer alike), and Turn On brings it back: its
   tile is dimmed and says OFF meanwhile. **Show For** gives a
   picture a time of its own in that playlist (3 to 60 seconds, shown on its tile, or the
-  playlist's time); its menu says the time counts while the playlist plays. Show For works on
-  every item picked out with the one clicked, and in a playlist that follows a folder. The
+  playlist's time), and a video one too: **To Its End** (as it comes), or a time from the same
+  list, after which the playlist goes on, or at the video's end if that comes first, on the
+  media layer and the Announcements layer alike (its tile then says the time before its
+  length, "30 s · 1:12"; one video alone in a playlist still loops). Its menu says the time
+  counts while the playlist plays. Show For works on every item picked out with the one
+  clicked that is of its kind, and in a playlist that follows a folder. A video's time is kept
+  in `media.json` under a word of its own (`video_seconds`), so an older version reads the
+  file and plays the video to its end. The
   view has a line of its own under the heading: **Play**, which plays the playlist round and
   round on the media layer (the key is lit and says **Stop** while it does; greyed, with the
   reason, while nothing in it is on), then **Each Picture: 8 s**, a menu that sets the
@@ -1005,7 +1011,7 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   read is tried again only once it changes, and a folder that can't be read (a drive not
   plugged in) leaves the playlist as it was. The folder is looked at every few seconds on a
   thread of its own. **Play**, in the playlist's own view, shows its items in turn on the
-  media layer (each picture for its time, videos to their end), round and round, until other
+  media layer (each picture for its time, videos to their end or for a time of their own), round and round, until other
   media is put on or cleared. A video of it that can't play, or whose first picture hasn't
   come ten seconds after it was shown, is passed over: once it has been up as long as a picture
   (its still, or nothing), the next item goes on, and the notices name it and the playlist,
@@ -1020,7 +1026,7 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   song's slides go round by themselves (each for its Go to Next time, or 8 seconds), dissolving
   from one to the next; a picture stays; a video loops (such as the church's one announcements
   video); a media playlist shows its pictures (each for its time: its own in the playlist, the
-  playlist's, or 8 seconds) and videos (to their end) in turn, round and round, past the items
+  playlist's, or 8 seconds) and videos (to their end, or for a time of their own) in turn, round and round, past the items
   switched off in it, and one video alone loops. To leave a song's slide out of the round
   without deleting it, Disable it; to change how long it is shown, set its Go to Next (with
   several slides picked, for all of them at once). A picture or video fills the screen as its

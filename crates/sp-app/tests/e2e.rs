@@ -1907,13 +1907,20 @@ fn play_or_skip(copy: &Copy, track: &str, what: &str) -> bool {
 /// this), made with the FFmpeg the app finds. `None`, said, when this computer has no FFmpeg or
 /// its FFmpeg makes no videos (the app's own only plays them).
 fn video_for_ffmpeg(run: &Run, what: &str) -> Option<PathBuf> {
+    video_of_length(run, what, "Grey.mkv", 2)
+}
+
+/// As [`video_for_ffmpeg`], named `file` and `seconds` long.
+fn video_of_length(run: &Run, what: &str, file: &str, seconds: u32) -> Option<PathBuf> {
     let Some(ffmpeg) = sp_video::ffmpeg_program() else {
         say_skipped(what, "FFmpeg isn't on this computer");
         return None;
     };
-    let path = run.file("Grey.mkv");
+    let path = run.file(file);
     let made = Command::new(ffmpeg)
-        .args(["-v", "error", "-y", "-f", "lavfi", "-i", "color=c=gray:s=64x36:r=30:d=2", "-c:v", "ffv1"])
+        .args(["-v", "error", "-y", "-f", "lavfi", "-i"])
+        .arg(format!("color=c=gray:s=64x36:r=30:d={seconds}"))
+        .args(["-c:v", "ffv1"])
         .arg(&path)
         .stdin(Stdio::null())
         .status();
@@ -2037,13 +2044,20 @@ fn a_video_slow_to_open_holds_up_neither_sp_nor_the_window() {
 /// A short MP4, which a Mac's own player is asked to play first (and FFmpeg when it is given up
 /// on), made with the FFmpeg the app finds. `None`, said, when it can't be made here.
 fn mp4_for_the_system(run: &Run, what: &str, file: &str) -> Option<PathBuf> {
+    mp4_of_length(run, what, file, 2)
+}
+
+/// As [`mp4_for_the_system`], `seconds` long.
+fn mp4_of_length(run: &Run, what: &str, file: &str, seconds: u32) -> Option<PathBuf> {
     let Some(ffmpeg) = sp_video::ffmpeg_program() else {
         say_skipped(what, "FFmpeg isn't on this computer");
         return None;
     };
     let video = run.file(file);
     let made = Command::new(ffmpeg)
-        .args(["-v", "error", "-y", "-f", "lavfi", "-i", "color=c=gray:s=64x36:r=30:d=2", "-c:v", "mpeg4"])
+        .args(["-v", "error", "-y", "-f", "lavfi", "-i"])
+        .arg(format!("color=c=gray:s=64x36:r=30:d={seconds}"))
+        .args(["-c:v", "mpeg4"])
         .arg(&video)
         .stdin(Stdio::null())
         .status();
@@ -2804,6 +2818,112 @@ fn a_media_playlist_playing_passes_over_items_off_and_shows_each_picture_for_its
     copy.ok(&["media-playlist", "stop"]);
     copy.ok(&["clear", "media"]);
     copy.quit().assert_clean(&run);
+}
+
+/// A video of a media playlist with a time of its own (its menu's Show For, `sp media-playlist
+/// item-seconds`) gives way after that time when the video is longer, and at its end when the
+/// video is shorter, on the media layer and on the Announcements layer alike; one without a
+/// time plays to its end as before. So does an MP4, which a Mac's own player plays. The time is
+/// kept in `media.json` under a word of its own.
+#[test]
+fn a_video_of_a_media_playlist_gives_way_after_its_time_or_at_its_end_if_that_comes_first() {
+    let name = "a_video_of_a_media_playlist_gives_way_after_its_time_or_at_its_end_if_that_comes_first";
+    let Some(run) = Run::new(name) else { return };
+    // Forty seconds long with three of its own; two seconds long with thirty of its own; and
+    // an MP4 forty seconds long with three of its own.
+    let Some(long) = video_of_length(&run, name, "Long.mkv", 40) else { return };
+    let Some(short) = video_of_length(&run, name, "Short.mkv", 2) else { return };
+    let Some(clip) = mp4_of_length(&run, name, "Clip.mp4", 40) else { return };
+    let picture = run.file("Blue.png");
+    write_png(&picture, [30, 90, 200]);
+    let copy = run.start(&[]);
+    let files = [&long, &picture, &short, &clip].map(|file| file.to_string_lossy().into_owned());
+    copy.ok(&["media", "add", &files[0], &files[1], &files[2], &files[3]]);
+    copy.ok(&["media-playlist", "new", "Loop"]);
+    copy.ok(&["media-playlist", "add", "long", "blue", "short", "clip", "to", "Loop"]);
+    copy.ok(&["media-playlist", "seconds", "Loop", "2"]);
+    let listed = copy.ok(&["media-playlist", "items", "Loop"]);
+    assert!(listed.text.contains("Long.mkv  to its end"), "as it comes, a video plays to its end: {}", listed.text);
+    let set = copy.ok(&["media-playlist", "item-seconds", "long", "clip", "in", "Loop", "3"]);
+    assert_eq!(set.text, "In Loop, shown for 3 seconds, or to its end if that comes first: Long.mkv, Clip.mp4.");
+    copy.ok(&["media-playlist", "item-seconds", "short", "in", "Loop", "30"]);
+    let listed = copy.ok(&["media-playlist", "items", "Loop"]);
+    assert!(listed.text.contains("Long.mkv  3 s, or to its end"), "{}", listed.text);
+    let times: Vec<(&str, Option<u64>)> = listed.data["items"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|item| (item["name"].as_str().unwrap_or(""), item["seconds"].as_u64()))
+        .collect();
+    let set = [("Long.mkv", Some(3)), ("Blue.png", Some(2)), ("Short.mkv", Some(30)), ("Clip.mp4", Some(3))];
+    assert_eq!(times, set, "{}", listed.data);
+
+    // One round on a layer, from before it is asked for: Long gives way after its three
+    // seconds (not at its end, forty seconds on) to Blue; Blue to Short after the playlist's
+    // two; Short at its end, two seconds on (not after its thirty), to Clip; and Clip after its
+    // three seconds to Long again.
+    let round = |layer: &str, start: &[&str], shows: &dyn Fn(&Value) -> String, says: &dyn Fn(&str) -> String| {
+        // What follows `file`, and how long `file` was up as far as the test saw.
+        let after = |file: &str, since: Instant| {
+            let gone =
+                copy.wait_for(&format!("the playlist to go on from {file}"), Duration::from_secs(60), |status| {
+                    shows(status) != says(file)
+                });
+            (shows(&gone), since.elapsed())
+        };
+        let began = Instant::now();
+        copy.ok(start);
+        assert_eq!(shows(&copy.status()), says("Long.mkv"), "{layer}: it starts with its first item{}", run.context());
+        let (next, long_for) = after("Long.mkv", began);
+        assert_eq!(next, says("Blue.png"), "{layer}: Blue follows Long{}", run.context());
+        assert!(long_for >= Duration::from_millis(2800), "{layer}: Long was up only {long_for:?}{}", run.context());
+        assert!(long_for < Duration::from_secs(25), "{layer}: Long was up {long_for:?}, not its 3 s{}", run.context());
+        let (next, _) = after("Blue.png", Instant::now());
+        assert_eq!(next, says("Short.mkv"), "{layer}: Short follows Blue{}", run.context());
+        let (next, short_for) = after("Short.mkv", Instant::now());
+        assert_eq!(next, says("Clip.mp4"), "{layer}: Clip follows Short{}", run.context());
+        assert!(
+            short_for < Duration::from_secs(20),
+            "{layer}: Short was up {short_for:?}, as if for 30 s{}",
+            run.context()
+        );
+        let (next, clip_for) = after("Clip.mp4", Instant::now());
+        assert_eq!(next, says("Long.mkv"), "{layer}: round to Long again{}", run.context());
+        assert!(clip_for < Duration::from_secs(25), "{layer}: Clip was up {clip_for:?}, not its 3 s{}", run.context());
+    };
+    let on_media = |status: &Value| status["media"].as_str().unwrap_or("").to_owned();
+    round("the media layer", &["media-playlist", "play", "Loop"], &on_media, &|file| file.to_owned());
+    copy.ok(&["media-playlist", "stop"]);
+    copy.ok(&["clear", "media"]);
+    let on_layer = |status: &Value| status["announcements"].as_str().unwrap_or("").to_owned();
+    round("the Announcements layer", &["announce", "media-playlist", "Loop"], &on_layer, &|file| {
+        format!("Loop ({file})")
+    });
+    copy.ok(&["announce", "stop"]);
+    // On a Mac it was the system's own player that played the MP4, on both layers.
+    if cfg!(target_os = "macos") {
+        let opened = run.log().matches("opened Clip.mp4 with the system's player in ").count();
+        assert!(
+            opened >= 2,
+            "the Mac's own player opened Clip.mp4 {opened} times, not on both layers{}",
+            run.context()
+        );
+    }
+
+    // Taken back, a video plays to its end again; a picture has the playlist's time again.
+    let back = copy.ok(&["media-playlist", "item-seconds", "long", "blue", "clip", "in", "Loop", "usual"]);
+    assert_eq!(
+        back.text,
+        "In Loop, shown for the playlist's 2 seconds again: Blue.png. In Loop, played to its end again: Long.mkv, Clip.mp4."
+    );
+    copy.quit().assert_clean(&run);
+    // Kept between runs under a word of its own, which a build from before takes no notice of.
+    let kept: Value = serde_json::from_str(&std::fs::read_to_string(run.data.join("media.json")).expect("media.json"))
+        .expect("media.json reads");
+    let own = kept["playlists"][0]["own"].as_array().cloned().unwrap_or_default();
+    assert_eq!(own.len(), 1, "only Short has anything kept: {own:?}");
+    assert!(own[0]["file"].as_str().is_some_and(|path| path.ends_with("Short.mkv")), "{own:?}");
+    assert_eq!((own[0]["video_seconds"].as_u64(), own[0].get("seconds")), (Some(30), None), "{own:?}");
 }
 
 /// A media playlist on the Announcements layer whose last item that is on is switched off while

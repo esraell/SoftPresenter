@@ -1118,11 +1118,11 @@ Layers and controls
   audio seek TIME              go to 1:23, 83 (seconds), +15 or -15 in the track playing or paused
   audio add FILE… [to PLAYLIST] | audio playlists | audio playlist new NAME | delete NAME
   media-playlist new NAME | media-playlist add ITEM… to NAME | remove ITEM… from NAME
-  media-playlist items NAME    what is in it, what is off and how long each picture is shown
+  media-playlist items NAME    what is in it, what is off and how long each item is shown
   media-playlist off ITEM… in NAME | media-playlist on ITEM… in NAME
                                an item switched off is passed over when the playlist plays
   media-playlist seconds NAME N|usual           how long it shows each picture (usual: 8)
-  media-playlist item-seconds ITEM… in NAME N|usual   a picture's own time in it
+  media-playlist item-seconds ITEM… in NAME N|usual   a picture's or video's own time in it
   media-playlist follow NAME FOLDER|off | media-playlist delete NAME --yes
   voxlive                      whether VoxLive is connected, and how many screens it has
   voxlive screens              the church's VoxLive screens

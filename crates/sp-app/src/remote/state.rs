@@ -480,13 +480,18 @@ impl crate::App {
             })
             .collect();
         // Each media playlist with how long it shows a picture, and what it keeps of single
-        // items by their ids: those switched off in it, and pictures with a time of their own.
+        // items by their ids: those switched off in it, and pictures and videos with a time of
+        // their own (a video's is the most it is shown: it gives way at its end if that comes
+        // first).
         let bin = self.show.media();
         let id_of = |file: &std::path::Path| bin.iter().find(|item| item.path == file).map(|item| item.id);
         let playlist = |p: &crate::media::Playlist| {
             let off: Vec<Uuid> = p.own.iter().filter(|own| own.off).filter_map(|own| id_of(&own.file)).collect();
-            let times: Map<String, Value> =
-                p.own.iter().filter_map(|own| Some((id_of(&own.file)?.to_string(), json!(own.seconds?)))).collect();
+            let times: Map<String, Value> = p
+                .own
+                .iter()
+                .filter_map(|own| Some((id_of(&own.file)?.to_string(), json!(p.own_seconds(&own.file)?))))
+                .collect();
             json!({"id": p.id, "name": p.name, "seconds": p.seconds.unwrap_or(crate::media::PICTURE_SECONDS),
                    "off": off, "times": times})
         };

@@ -968,7 +968,7 @@ impl crate::App {
     }
 
     /// `media-playlist items NAME`: what is in it, in the order it plays, with what is switched
-    /// off and how long each picture is shown.
+    /// off and how long each picture is shown, and each video with a time of its own.
     fn media_playlist_listed(&mut self, name: &str) -> Result<Reply, String> {
         let at = self.with_named("media playlist", name, |state| {
             state.media_playlists.iter().map(|p| p.name.clone()).collect()
@@ -979,9 +979,12 @@ impl crate::App {
         for place in crate::media::playlist_places(&playlist.files, self.show.media()) {
             let item = &self.show.media()[place];
             let (video, off) = (crate::media::is_video(&item.path), playlist.is_off(&item.path));
-            let seconds = (!video).then(|| playlist.picture_seconds(&item.path));
-            let own = playlist.own_seconds(&item.path).filter(|_| !video);
+            // A picture's time (its own, or the playlist's); a video's own, without which it
+            // plays to its end.
+            let own = playlist.own_seconds(&item.path);
+            let seconds = if video { own } else { Some(playlist.picture_seconds(&item.path)) };
             let time = match seconds {
+                Some(seconds) if video => format!("{seconds} s, or to its end"),
                 Some(seconds) => format!("{seconds} s"),
                 None => "to its end".to_owned(),
             };
@@ -1027,7 +1030,9 @@ impl crate::App {
     }
 
     /// `media-playlist seconds NAME N|usual` (how long the playlist shows each picture) and
-    /// `media-playlist item-seconds ITEM… in NAME N|usual` (pictures with a time of their own).
+    /// `media-playlist item-seconds ITEM… in NAME N|usual` (pictures and videos with a time of
+    /// their own; `usual` gives a picture the playlist's time again and has a video play to its
+    /// end).
     fn media_playlist_seconds(&mut self, list: &str, items: &[String], typed: &str) -> Result<Reply, String> {
         let longest = crate::media::LONGEST_PICTURE;
         let seconds = match typed.parse::<u32>() {
@@ -1035,7 +1040,7 @@ impl crate::App {
             Ok(seconds) if (1..=longest).contains(&seconds) => Some(seconds),
             _ => {
                 return Err(format!(
-                    "A picture's time is a whole number of seconds from 1 to {longest}, or usual, not {typed}."
+                    "An item's time is a whole number of seconds from 1 to {longest}, or usual, not {typed}."
                 ));
             }
         };
@@ -1046,9 +1051,6 @@ impl crate::App {
         for typed in items {
             let index = crate::control::find_media(self.show.media(), typed)?;
             let item = &self.show.media()[index];
-            if crate::media::is_video(&item.path) {
-                return Err(format!("{} is a video: it plays to its end.", item.name));
-            }
             picked.push((item.path.clone(), item.name.clone()));
         }
         let state = &mut self.running.as_mut().ok_or("The app isn't ready.")?.home_state;
@@ -1064,15 +1066,40 @@ impl crate::App {
             return Ok(Reply::done(format!("{list} shows each picture for {seconds} seconds.")));
         }
         let usual = playlist.seconds.unwrap_or(crate::media::PICTURE_SECONDS);
-        let names: Vec<String> = picked.iter().map(|(_, name)| name.clone()).collect();
+        let names = |video: bool| -> Vec<String> {
+            let of_kind = picked.iter().filter(|(path, _)| crate::media::is_video(path) == video);
+            of_kind.map(|(_, name)| name.clone()).collect()
+        };
+        let (pictures, videos) = (names(false), names(true));
         for (path, _) in &picked {
             playlist.set_own_seconds(path, seconds);
         }
         state.media_playlists_changed = true;
-        Ok(Reply::done(match seconds {
-            Some(seconds) => format!("In {list}, shown for {seconds} seconds: {}.", names.join(", ")),
-            None => format!("In {list}, shown for the playlist's {usual} seconds again: {}.", names.join(", ")),
-        }))
+        // Said for each kind picked: a video's time is the most it is shown.
+        let mut said = Vec::new();
+        match seconds {
+            Some(seconds) => {
+                if !pictures.is_empty() {
+                    said.push(format!("In {list}, shown for {seconds} seconds: {}.", pictures.join(", ")));
+                }
+                if !videos.is_empty() {
+                    let names = videos.join(", ");
+                    said.push(format!(
+                        "In {list}, shown for {seconds} seconds, or to its end if that comes first: {names}."
+                    ));
+                }
+            }
+            None => {
+                if !pictures.is_empty() {
+                    let names = pictures.join(", ");
+                    said.push(format!("In {list}, shown for the playlist's {usual} seconds again: {names}."));
+                }
+                if !videos.is_empty() {
+                    said.push(format!("In {list}, played to its end again: {}.", videos.join(", ")));
+                }
+            }
+        }
+        Ok(Reply::done(said.join(" ")))
     }
 
     fn media_playlist_follow(&mut self, name: &str, folder: &str) -> Result<Reply, String> {

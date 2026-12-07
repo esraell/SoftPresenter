@@ -6770,7 +6770,8 @@ fn corner_chip(painter: &egui::Painter, picture: Rect, words: String, left: bool
 /// What a media playlist's own view says on a tile of what the playlist keeps of it: one
 /// switched off is dimmed and says OFF (it is passed over when the playlist plays, and stays
 /// where it is, so nobody wonders where it went), and a picture with a time of its own says
-/// it where a video says its length. While the playlist plays (`playing`), every picture that
+/// it where a video says its length (a video with a time of its own says both there:
+/// [`video_chip`]). While the playlist plays (`playing`), every picture that
 /// is on says the time it gets, the playlist's too.
 fn playlist_marks(
     painter: &egui::Painter,
@@ -6783,13 +6784,27 @@ fn playlist_marks(
     if off {
         painter.rect_filled(picture, RADIUS, PANEL.gamma_multiply(0.65));
     }
-    let shown = playing && !off;
+    // A video's corner has its length: one with a time of its own says the time before it
+    // (`video_chip`), so the tile has one plate there.
+    let video = crate::media::is_video(&item.path);
+    let shown = playing && !off && !video;
     let time = playlist.own_seconds(&item.path).or_else(|| shown.then(|| playlist.picture_seconds(&item.path)));
-    if let Some(seconds) = time.filter(|_| !crate::media::is_video(&item.path)) {
+    if let Some(seconds) = time.filter(|_| !video) {
         corner_chip(painter, picture, seconds_chip(seconds), false);
     }
     if off {
         corner_chip(painter, picture, t("slides.tag.off", "Off").to_uppercase(), true);
+    }
+}
+
+/// What a video's tile says in its corner: its length ("1:12"), or nothing until that is known;
+/// in a media playlist's own view where it has a time of its own (`own`), that time first and
+/// then its length ("30 s · 1:12"), since the playlist goes on at whichever comes first.
+fn video_chip(length: Option<f64>, own: Option<u32>) -> Option<String> {
+    let length = length.map(crate::media::length_words);
+    match (own.map(seconds_chip), length) {
+        (Some(own), Some(length)) => Some(format!("{own} \u{b7} {length}")),
+        (own, length) => own.or(length),
     }
 }
 
@@ -7094,9 +7109,13 @@ pub fn media_strip(
                                 }
                                 (None, None) => ui.ctx().request_repaint(),
                             }
-                            // A video says how long it is in its corner; a picture says nothing.
-                            if let Some(seconds) = state.media_lengths.get(&item.id) {
-                                length_chip(ui.painter(), image, *seconds);
+                            // A video says how long it is in its corner (and before that, in a
+                            // media playlist's own view, the time it has of its own there); a
+                            // picture says nothing.
+                            let own = shown.as_ref().and_then(|playlist| playlist.own_seconds(&item.path));
+                            let own = own.filter(|_| crate::media::is_video(&item.path));
+                            if let Some(words) = video_chip(state.media_lengths.get(&item.id).copied(), own) {
+                                corner_chip(ui.painter(), image, words, false);
                             }
                             // In a media playlist's own view: one switched off in it is dimmed
                             // and says so, and a picture with a time of its own says it.
@@ -7921,7 +7940,7 @@ fn each_picture_pill(ui: &mut egui::Ui, state: &mut HomeState, at: usize, left: 
     let name = tf("media.each_picture", "Each Picture: {time}", &[("time", &seconds_chip(now))]);
     let pill = menu_pill(ui, "media each picture", left, middle, &name, false).hint(t(
         "media.each_picture.hint",
-        "How long this playlist shows each picture while it plays; a picture with a time of its own (Show For, in its menu) keeps that, and a video plays to its end",
+        "How long this playlist shows each picture while it plays; a picture with a time of its own (Show For, in its menu) keeps that, and a video plays to its end unless it has a time of its own",
     ));
     egui::Popup::menu(&pill).show(|ui| {
         for seconds in crate::media::PICTURE_TIMES {
@@ -7994,7 +8013,7 @@ fn media_playlist_play_key(
         response.hint_or_greyed(
             t(
                 "media.play_playlist.hint",
-                "Its pictures (each for its time) and videos (to their end) in turn, round and round",
+                "Its pictures (each for its time) and videos (to their end, or for a time of their own) in turn, round and round",
             ),
             empty.then_some(nothing_to_play()),
         )
@@ -8187,37 +8206,48 @@ fn in_playlist_menu(
         change(state, &|playlist, path| playlist.set_off(path, !off));
         ui.close();
     }
-    if !crate::media::is_video(&item.path) {
-        let own = playlist.own_seconds(&item.path);
-        let usual = playlist.seconds.unwrap_or(crate::media::PICTURE_SECONDS);
-        ui.menu_button(t("media.show_for", "Show For"), |ui| {
-            let as_playlist = tf(
-                "media.show_for.playlist",
-                "The Playlist\u{2019}s Time ({time})",
-                &[("time", &seconds_words(usual))],
-            );
-            if ui.add(egui::Button::selectable(own.is_none(), as_playlist)).clicked() {
-                change(state, &|playlist, path| playlist.set_own_seconds(path, None));
+    // Show For: a picture's time (the playlist's, or one of its own), and a video's (to its
+    // end, or a time after which the playlist goes on if the video's end hasn't come first).
+    // A time chosen is given to every item picked out that is of the clicked one's kind.
+    let video = crate::media::is_video(&item.path);
+    let own = playlist.own_seconds(&item.path);
+    let usual = playlist.seconds.unwrap_or(crate::media::PICTURE_SECONDS);
+    ui.menu_button(t("media.show_for", "Show For"), |ui| {
+        let unset = if video {
+            t("media.show_for.end", "To Its End").to_owned()
+        } else {
+            tf("media.show_for.playlist", "The Playlist\u{2019}s Time ({time})", &[("time", &seconds_words(usual))])
+        };
+        if ui.add(egui::Button::selectable(own.is_none(), unset)).clicked() {
+            change(state, &|playlist, path| {
+                crate::media::is_video(path) == video && playlist.set_own_seconds(path, None)
+            });
+            ui.close();
+        }
+        ui.separator();
+        for seconds in crate::media::PICTURE_TIMES {
+            if ui.add(egui::Button::selectable(own == Some(seconds), seconds_words(seconds))).clicked() {
+                change(state, &|playlist, path| {
+                    crate::media::is_video(path) == video && playlist.set_own_seconds(path, Some(seconds))
+                });
                 ui.close();
             }
-            ui.separator();
-            for seconds in crate::media::PICTURE_TIMES {
-                if ui.add(egui::Button::selectable(own == Some(seconds), seconds_words(seconds))).clicked() {
-                    change(state, &|playlist, path| {
-                        !crate::media::is_video(path) && playlist.set_own_seconds(path, Some(seconds))
-                    });
-                    ui.close();
-                }
-            }
-            // Where the time counts, for someone who has just set one: not for a picture clicked
-            // on its own, which stays up.
-            ui.separator();
-            let note = t("media.show_for.note", "Counts while the playlist plays");
-            ui.label(egui::RichText::new(note).size(11.5).color(TEXT_DIM));
-        })
-        .response
-        .hint(t("media.show_for.hint", "How long this playlist shows this picture when it plays"));
-    }
+        }
+        // Where the time counts, for someone who has just set one: not for an item clicked on
+        // its own, which stays up.
+        ui.separator();
+        let note = t("media.show_for.note", "Counts while the playlist plays");
+        ui.label(egui::RichText::new(note).size(11.5).color(TEXT_DIM));
+    })
+    .response
+    .hint(if video {
+        t(
+            "media.show_for.video.hint",
+            "How long this playlist shows this video when it plays: to its end, or a time after which the playlist goes on (at the video\u{2019}s end, if that comes first)",
+        )
+    } else {
+        t("media.show_for.hint", "How long this playlist shows this picture when it plays")
+    });
     ui.separator();
 }
 
@@ -9799,6 +9829,12 @@ pub mod tests {
             assert_eq!(times(&mut state), ["10 s", "5 s"]);
             assert!(state.media_playlists[0].set_off(std::path::Path::new("b.png"), true));
             assert_eq!(times(&mut state), ["10 s", "5 s"], "a time of its own is still said");
+            // A video given a time of its own says it too (before its length, once that is known).
+            assert!(state.media_playlists[0].set_own_seconds(std::path::Path::new("d.mp4"), Some(30)));
+            assert_eq!(times(&mut state), ["10 s", "30 s", "5 s"]);
+            assert_eq!(video_chip(Some(72.0), Some(30)).as_deref(), Some("30 s \u{b7} 1:12"));
+            assert_eq!(video_chip(Some(72.0), None).as_deref(), Some("1:12"), "as in All Media");
+            assert_eq!((video_chip(None, Some(30)).as_deref(), video_chip(None, None)), (Some("30 s"), None));
         });
     }
 

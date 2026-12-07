@@ -4091,6 +4091,15 @@ impl App {
         }
     }
 
+    /// The time the video at the bin place `index` has of its own in a media playlist, in
+    /// seconds: the most it is shown there. None: it plays to its end.
+    fn playlist_video_seconds(&self, id: Uuid, index: usize) -> Option<u32> {
+        let playlists = &self.running.as_ref()?.home_state.media_playlists;
+        let playlist = playlists.iter().find(|p| p.id == id)?;
+        let item = self.show.media().get(index).filter(|item| media::is_video(&item.path))?;
+        playlist.own_seconds(&item.path)
+    }
+
     /// Commands with any that would put a media bin item that can't be shown now (missing, or
     /// that can't be read) on screen left out, from wherever they came (a click, a slide's media,
     /// `sp`, the phone, an assistant, a macro): nothing on the screens changes for them, as for
@@ -4302,8 +4311,9 @@ impl App {
     }
 
     /// Moves a playing media playlist on: a picture after its time (its own in the playlist,
-    /// the playlist's, or 8 seconds), a video when it ends (or when it never starts or can't
-    /// play: `media::video_done`), past any item switched off. It stops if the operator puts
+    /// the playlist's, or 8 seconds), a video when it ends, or after the time it has of its own
+    /// in the playlist if that comes first (or when it never starts or can't play:
+    /// `media::video_done`), past any item switched off. It stops if the operator puts
     /// other media on, or clears it. Says when to look again.
     fn tick_media_cycle(&mut self) -> Option<Instant> {
         let cycle = self.media_cycle.as_ref()?;
@@ -4318,16 +4328,18 @@ impl App {
         let is_video = self.show.media().get(shown).is_some_and(|item| media::is_video(&item.path));
         let dwelt = since.elapsed() >= Duration::from_secs_f32(PICTURE_SECONDS);
         let (done, wont_play) = if is_video {
-            // One video on its own loops, so it never ends; with others, it plays to its end, or
-            // is gone on from when it never starts or can't play, once it has been up as long
-            // as a picture.
+            // One video on its own loops, so it never ends; with others, it plays to its end (or
+            // for the time it has of its own in the playlist, if that is up first), or is gone
+            // on from when it never starts or can't play, once it has been up as long as a
+            // picture.
             let shown_id = self.show.media().get(shown).map(|item| item.id);
             let ended = self.video.as_ref().is_some_and(|(_, player)| player.ended());
             let overdue = self.video.as_ref().is_some_and(|(id, _)| Some(*id) == shown_id)
                 && self.video_wait.as_ref().is_some_and(video_wait::FirstPicture::overdue);
             let refused = shown_id.is_some() && self.video_refused == shown_id;
             let wont_play = !ended && (overdue || refused);
-            (media::video_done(others, ended, wont_play, dwelt), wont_play)
+            let timed = media::video_timed(since.elapsed(), self.playlist_video_seconds(id, shown));
+            (media::video_done(others, ended, timed, wont_play, dwelt), wont_play)
         } else {
             (round.picture_done(since.elapsed(), self.playlist_picture_seconds(id, shown)), false)
         };
