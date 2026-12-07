@@ -1342,6 +1342,10 @@ pub fn inspector(ui: &mut egui::Ui, state: &mut HomeState, theme: &Theme, media:
             // that and the height they used, never what they measured: a control wider than
             // its room cannot widen the column and take the right margin with it.
             let room = ui.available_rect_before_wrap();
+            // Where the rows start, wherever they are scrolled to: a row that decides its form
+            // by the room the column has (Auto-start) measures from here, not from what is in
+            // sight, so it never changes as the column scrolls.
+            ui.data_mut(|data| data.insert_temp(body_top_id(), room.min.y));
             let inside =
                 Rect::from_min_max(pos2(room.min.x, room.min.y + TOP), pos2(room.max.x, room.min.y + TOP + 100_000.0));
             let mut content = ui.new_child(egui::UiBuilder::new().max_rect(inside));
@@ -2687,6 +2691,11 @@ pub(crate) fn timer_format_menu(ui: &mut egui::Ui, width: f32, format: &mut Time
     .hint(t("inspector.timer_format.hint", "Choose which parts of the timer to show."))
 }
 
+/// Where the inspector's scrolling body keeps the top of its rows, each frame.
+fn body_top_id() -> egui::Id {
+    egui::Id::unique("inspector body top")
+}
+
 /// The room under the top of the Format row that Auto-start needs for a row of its own: the
 /// Format row, its own, and the row of keys after them (Copy style, Paste style), each with the
 /// room under it. In a window with less in sight there, it goes at the end of the Format row,
@@ -2979,7 +2988,11 @@ fn text_tab(ui: &mut egui::Ui, state: &mut HomeState, theme: &Theme) {
                 "Start this timer when this slide goes on screen, so nobody has to press Start: it is the slide's own Start Timer action for this box's timer. A timer counting is left alone and a stopped one goes on from where it stopped; one that has finished starts again from the top, unless the slide went on by itself. A slide on the Announcements layer starts nothing.",
             );
             let on = started.contains(id);
-            let in_format_row = auto_start && ui.clip_rect().max.y - ui.cursor().min.y < AUTO_START_OWN_ROW;
+            // By the room the column has, not by how far it is scrolled: how far down the rows
+            // the Format row is, against how high the part of the column in sight is.
+            let body_top = ui.data(|data| data.get_temp::<f32>(body_top_id())).unwrap_or(ui.cursor().min.y);
+            let room_under = ui.clip_rect().height() - (ui.cursor().min.y - body_top);
+            let in_format_row = auto_start && room_under < AUTO_START_OWN_ROW;
             ui.data_mut(|data| data.insert_temp(auto_start_row, in_format_row));
             row(ui, column, t("inspector.row.timer_format", "Format"), |ui| {
                 let beside = if in_format_row { switch_with_words_width(ui, name) + BETWEEN } else { 0.0 };
@@ -6029,6 +6042,28 @@ mod tests {
                 state.editing.as_mut().unwrap().at.presentation = song;
                 draw(&mut state, high, Vec::new());
                 assert!((with.x - without.x).abs() < 0.5, "{language:?}: the captions' column is no wider");
+                // Scrolled, in a column shorter still (so there is something to scroll), it
+                // stays in the Format row: the row never comes and goes with the scrolling.
+                let lower = high - 80.0;
+                let over = pos2(PANEL_WIDTH / 2.0, format_row.y.min(lower - 120.0));
+                let wheel = |down: f32| egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: vec2(0.0, -down),
+                    modifiers: egui::Modifiers::NONE,
+                    phase: egui::TouchPhase::Move,
+                    source: egui::MouseWheelSource::Wheel,
+                };
+                draw(&mut state, lower, vec![egui::Event::PointerMoved(over)]);
+                let at_rest = find(&draw(&mut state, lower, Vec::new()), &caption).map(|(at, ..)| at.y);
+                for down in [30.0, 30.0, 40.0, 60.0, 0.0, 0.0] {
+                    let scrolled = draw(&mut state, lower, vec![wheel(down)]);
+                    assert!(find(&scrolled, when).is_none(), "{language:?}: its own row came with the scrolling");
+                }
+                let moved = find(&draw(&mut state, lower, Vec::new()), &caption).map(|(at, ..)| at.y);
+                assert!(moved != at_rest, "{language:?}: the column scrolled: {at_rest:?} {moved:?}");
+                for back in [-400.0, 0.0, 0.0] {
+                    draw(&mut state, lower, vec![wheel(back)]);
+                }
                 // A click on its name switches it: the slide starts the timer.
                 let press = |pressed| egui::Event::PointerButton {
                     pos: said,
