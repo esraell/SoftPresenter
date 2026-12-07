@@ -13597,6 +13597,10 @@ impl App {
             }
             SlideRequest::InsertMedia { items, after } => {
                 if self.app_made(at.presentation) || items.is_empty() {
+                    applog::event(
+                        "slides",
+                        &format!("{} from the media bin dropped on slides the app makes: nothing added", items.len()),
+                    );
                     return;
                 }
                 // Pictures are brought into the library; a video is only linked to its bin item,
@@ -13604,6 +13608,18 @@ impl App {
                 let media = self.show.media();
                 let dropped = items.iter().filter_map(|index| media.get(*index));
                 let (slides, problems) = images::dropped_media_slides(dropped, images::import_from_bin);
+                applog::event(
+                    "slides",
+                    &format!(
+                        "{} from the media bin dropped {} slide {} of a song of {}: {} slides made, {} could not be",
+                        items.len(),
+                        if *after { "after" } else { "before" },
+                        at.slide + 1,
+                        song.slide_count(),
+                        slides.len(),
+                        problems.len()
+                    ),
+                );
                 if !problems.is_empty()
                     && let Some(running) = self.running.as_mut()
                 {

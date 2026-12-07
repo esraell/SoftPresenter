@@ -3334,6 +3334,24 @@ pub fn home_ui(
     }
     crate::quick_help::set_on(ui.ctx(), state.quick_help);
     let commands = home_view(ui, show, state, theme, thumb, preview, canvas);
+    // Pictures or videos carried from the media strip and let go where nothing takes them
+    // (whatever takes them takes them off the pointer): said in the log, with where, so that a
+    // drop that seemed to do nothing can be told from one that went somewhere else.
+    if ui.input(|input| input.pointer.any_released())
+        && let Some(carried) = egui::DragAndDrop::payload::<MediaDrag>(ui.ctx())
+    {
+        let at = ui
+            .input(|input| input.pointer.interact_pos())
+            .map_or_else(String::new, |at| format!(" at {:.0}, {:.0} (window points)", at.x, at.y));
+        let listed = if state.playlist_open { "a playlist" } else { "a song by itself" };
+        crate::applog::event(
+            "media",
+            &format!(
+                "{} carried from the media strip let go{at} where nothing takes them; the middle shows {listed}",
+                carried.items.len()
+            ),
+        );
+    }
     // A key's ask that no field took (it went before it drew) is let go of, never carried out
     // later.
     state.typed_key = None;
@@ -14573,6 +14591,99 @@ mod tests {
             Some((SlideRef { presentation: 1, slide: 1 }, SlideRequest::InsertMedia { items: vec![0], after: true }))
         );
         assert_eq!(state.services.front().items.len(), 2, "no playlist item was added");
+    }
+
+    /// A playlist with a Bible passage between two songs: a picture dragged from the media strip
+    /// between a song's slides goes into that song, there, whichever side of the passage the
+    /// song is on, whichever item is the open one, and whether the passage is only listed, has
+    /// been put in the Bible page's place and chosen (as a click on one of its verses does), or
+    /// is on screen.
+    #[test]
+    fn media_dragged_between_a_songs_slides_goes_in_with_a_bible_passage_in_the_playlist() {
+        use crate::service::{Item, SavedPassage};
+        for passage in ["listed", "chosen", "on screen"] {
+            for (open, song) in [(0, 0), (0, 1), (1, 0), (1, 1), (2, 0), (2, 1)] {
+                let songs = ["First song", "Second song"].map(|title| Arc::new(parse_song_text(title, "One\n\nTwo\n")));
+                let mut show = Show::new(songs.to_vec());
+                show.add_media(sp_model::MediaItem::new("picture.png".into(), "picture.png".into()));
+                let mut state = HomeState { playlist_open: true, drop_hover: true, ..HomeState::default() };
+                let place = || Arc::new(parse_song_text("", ""));
+                state.bible.slots = Some([show.add_presentation(place()), show.add_presentation(place())]);
+                let saved = SavedPassage { lookup: "John 3:16-18".to_owned(), ..state.bible.settings() };
+                state.services.add(Item::song("title:First song".to_owned(), "First song".to_owned()));
+                state.services.add(Item::Passage(saved.clone()));
+                state.services.add(Item::song("title:Second song".to_owned(), "Second song".to_owned()));
+                state.services.chosen = Some(open);
+                let mut run = MediaRun::sized(1280.0, 1400.0);
+                run.settle(&show, &mut state);
+                // The song's row in the playlist, where files held over the window would land:
+                // the second song is the third item.
+                let row = crate::file_drop::DropTarget::Playlist { index: 0, after: Some([0, 2][song]) };
+                let row = state.file_drag.places.iter().find(|place| place.target == row).expect("its row").hit;
+                state.drop_hover = false;
+                run.settle(&show, &mut state);
+                if passage != "listed" {
+                    // As the app carries out a click on one of the passage's verses.
+                    state.bible.open_saved(&saved, None, SlidesOf::Passage);
+                    let (slot, made) = state.bible.pending.take().expect("the passage was looked up");
+                    let asked = state.bible.asked_slides(slot);
+                    crate::place_passage(&mut show, slot, made, asked);
+                    show.apply(Command::Select(slot));
+                    if passage == "on screen" {
+                        show.apply(Command::GoTo(SlideRef { presentation: slot, slide: 0 }));
+                    }
+                    run.settle(&show, &mut state);
+                }
+                let what = format!("the passage {passage}, item {open} open, into song {song}");
+                assert!(state.playlist_open, "{what}: the playlist stays in the middle");
+                let rects = state.slide_rects.clone();
+                let rect_of = |presentation: usize, slide: usize| {
+                    let here = SlideRef { presentation, slide };
+                    let found = rects.iter().find(|(at, _)| *at == here).map(|(_, rect)| *rect);
+                    found.unwrap_or_else(|| panic!("{what}: slide {slide} of song {presentation} is laid out"))
+                };
+                let (first, second) = (rect_of(song, 0), rect_of(song, 1));
+                // Just inside the second tile's half of the gap between the slides.
+                let to = pos2((first.max.x + second.min.x) / 2.0 + 1.0, second.center().y);
+                let from = state.media_tiles[0].center();
+                run.drag(&show, &mut state, from, to, 2, true);
+                let asked = (
+                    SlideRef { presentation: song, slide: 1 },
+                    SlideRequest::InsertMedia { items: vec![0], after: false },
+                );
+                assert_eq!(state.slide_request, Some(asked), "{what}");
+                assert_eq!(state.services.front().items.len(), 3, "{what}: no playlist item was added");
+                // Let go on the song's bar over its slides, and on its row in the playlist: at
+                // that song's end.
+                let at_end = (
+                    SlideRef { presentation: song, slide: 1 },
+                    SlideRequest::InsertMedia { items: vec![0], after: true },
+                );
+                for (place, to) in [("bar", pos2(first.center().x, first.min.y - 25.0)), ("row", row.center())] {
+                    state.slide_request = None;
+                    run.settle(&show, &mut state);
+                    let from = state.media_tiles[0].center();
+                    run.drag(&show, &mut state, from, to, 2, true);
+                    assert_eq!(state.slide_request, Some(at_end.clone()), "{what}, on its {place}");
+                    assert_eq!(state.services.front().items.len(), 3, "{what}, on its {place}");
+                }
+                // Let go on the passage's own bar and on one of its verses, which the app makes:
+                // nothing is asked for, and nothing goes into the playlist.
+                let (above, below) = (rect_of(0, 0), rect_of(1, 0));
+                for (place, to) in [
+                    ("bar", pos2(above.center().x, above.max.y + 25.0)),
+                    ("verse", pos2(above.center().x, (above.max.y + below.min.y) / 2.0)),
+                ] {
+                    state.slide_request = None;
+                    run.settle(&show, &mut state);
+                    let from = state.media_tiles[0].center();
+                    run.drag(&show, &mut state, from, to, 2, true);
+                    assert_eq!(state.slide_request, None, "{what}: let go on the passage's {place}");
+                    assert!(state.pending_edit.is_none() && state.media_request.is_none(), "{what}: {place}");
+                    assert_eq!(state.services.front().items.len(), 3, "{what}: let go on the passage's {place}");
+                }
+            }
+        }
     }
 
     /// The tiles as rows: each row's tiles, top to bottom (a row's tiles share their top).
