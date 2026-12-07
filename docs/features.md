@@ -2079,7 +2079,12 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   words have it; never over the translation or the reference. So a template whose only box is
   one of your own (a lower third made with a text box added in the Theme Editor, even one named
   Main) shows the main words in it and leaves a song's translation off, rather than drawing it
-  over them (GitHub #3); a template with no boxes at all leaves nothing out. Nothing is saved for it: it works on every theme as it is (`ThemeTemplate::shown`,
+  over them (GitHub #3); used for Bible slides, it shows a passage's first translation only,
+  without its reference or the other translations, and Not shown with this template's Add a
+  Box (below) brings each back. A template with no boxes at all leaves nothing out. The main
+  words keep their box (Main, or the one of your own that took its place) even on a slide
+  where they were moved to a place of their own, hidden or left empty, so other words never
+  fall into it, as under a template with only a Main box. Nothing is saved for it: it works on every theme as it is (`ThemeTemplate::shown`,
   drawn by `sp-render`'s `draw_objects`). The Theme Editor says what a template leaves out: with
   nothing picked, the theme's own rows have Not shown with this template, naming each kind of
   words in use that the template has no box for (as the main theme calls its box: "Spanish

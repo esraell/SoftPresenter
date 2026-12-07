@@ -293,7 +293,9 @@ mod tests {
     /// GitHub #3: a song template whose only box is one of its own (its Main box deleted and a
     /// text box added, a lower third for NDI) holds the main words. With a song in two
     /// languages it says it leaves the translation out, as the screens do, rather than nothing
-    /// while the screens drew the translation over the main words.
+    /// while the screens drew the translation over the main words. A Bible template like it
+    /// shows a passage's first translation only, without its reference or the other
+    /// translations, and names each of those, with Add a Box to bring it back.
     #[test]
     fn a_template_whose_only_box_is_its_own_says_it_leaves_the_translation_out() {
         crate::i18n::with_language(crate::i18n::Language::English, || {
@@ -308,6 +310,23 @@ mod tests {
             assert!(screens_leave_off(&theme, &song[..1], false).is_empty());
             let state = HomeState { theme_edit: Some(ThemeEdit::of(0, theme)), ..HomeState::default() };
             assert_eq!(names(&of(&state, &translated())), ["Translation"]);
+            // The Bible template so, with two Bibles on the Bible page, and with one.
+            let mut edit = editing(2, &[]);
+            let bible = &mut edit.theme.templates[2];
+            let mut own = bible.style_for(&Role::primary()).expect("a Main box").clone();
+            own.role = bible.unused_role("Text 2", &[]);
+            bible.boxes = vec![own];
+            let in_use: Vec<Role> =
+                TWO_BIBLES.iter().flat_map(|(verse, reference)| [role(verse), role(reference)]).collect();
+            let rest = [Role::reference(), Role::translation(), Role::translation_reference()];
+            assert_eq!(screens_leave_off(&edit.theme, &in_use, true), rest);
+            assert_eq!(screens_leave_off(&edit.theme, &in_use[..2], true), [Role::reference()]);
+            let mut state = HomeState { theme_edit: Some(edit), ..HomeState::default() };
+            state.bible.rows = rows(&TWO_BIBLES);
+            let show = Show::new(Vec::new());
+            assert_eq!(names(&of(&state, &show)), ["Reference", "Translation", "Translation reference"]);
+            state.bible.rows.truncate(1);
+            assert_eq!(names(&of(&state, &show)), ["Reference"]);
         });
     }
 

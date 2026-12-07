@@ -2685,6 +2685,18 @@ mod tests {
         let mut moved = song.clone();
         moved.objects[1].frame = Some(SlideRect { x: 120.0, y: 610.0, w: 1680.0, h: 320.0 });
         assert!(matches!(lower.shown(&moved), Cow::Borrowed(_)));
+        // The main words keep the box even moved away, hidden or empty on the slide, as they keep
+        // a Main box: the translation never falls into it.
+        let mut main_away = song.clone();
+        main_away.objects[0].frame = Some(SlideRect { x: 120.0, y: 100.0, w: 1680.0, h: 300.0 });
+        let mut main_hidden = song.clone();
+        main_hidden.objects[0].hidden = true;
+        let mut main_empty = song.clone();
+        main_empty.objects[0].set_text("");
+        for slide in [&main_away, &main_hidden, &main_empty] {
+            assert_eq!(roles_of(&lower.shown(slide)), ["primary"]);
+            assert_eq!(roles_of(&main_only().shown(slide)), ["primary"], "as under a Main box");
+        }
         // The main screen, with the built-in theme, shows both as before.
         assert!(matches!(Theme::builtin().shown(&song), Cow::Borrowed(_)));
     }
@@ -2712,7 +2724,7 @@ mod tests {
     }
 
     #[test]
-    fn a_template_with_a_box_for_none_of_the_slides_roles_draws_it_as_it_always_did() {
+    fn a_template_with_no_boxes_leaves_nothing_out_and_a_box_of_its_own_holds_the_main_words() {
         let song = song_slide();
         let passage = three_languages();
         // A template with no boxes at all: nothing is left out, as before.
@@ -2730,6 +2742,22 @@ mod tests {
         let in_one = crate::parse_song_text("S", "Words alone\n");
         assert!(matches!(plain.shown(&in_one.groups[0].slides[0]), Cow::Borrowed(_)));
         assert_eq!(plain.place_on(&song, Some(&Role::primary())), plain.templates[0].boxes[0].rect);
+        // A Bible passage drawn with it shows its first translation only: the other
+        // translations and every reference, which would fall in the same box, are left off.
+        let (words, reference) = spanish();
+        let left_off = [Role::translation(), words, Role::reference(), Role::translation_reference(), reference];
+        assert_eq!(roles_of(&plain.shown(&passage)), ["primary"]);
+        assert_eq!(plain.left_out_of(&passage).unwrap().1, left_off);
+        let mut verse = slide_with(&[Role::primary(), Role::reference()]);
+        verse.template = Some(BIBLE_TEMPLATE);
+        assert_eq!(roles_of(&plain.shown(&verse)), ["primary"], "one translation loses its reference");
+        assert_eq!(plain.left_out_of(&verse).unwrap().1, [Role::reference()]);
+        // A box added for words left off (the Theme Editor's Add a Box) brings them back.
+        let mut with_reference = plain.clone();
+        let lyrics = with_reference.templates[0].boxes[0].clone();
+        with_reference.templates[0].boxes.push(BoxStyle { role: Role::reference(), ..lyrics });
+        assert!(matches!(with_reference.shown(&verse), Cow::Borrowed(_)));
+        assert_eq!(roles_of(&with_reference.shown(&passage)), ["primary", "reference"]);
         // A theme from a file written before free templates draws every song slide as before.
         let boxes = serde_json::to_value(&Theme::builtin().templates[0].boxes).unwrap();
         let file = serde_json::json!({
