@@ -434,7 +434,8 @@ pub fn layout_panel(ui: &mut egui::Ui, state: &mut HomeState) {
 }
 
 /// The settings of the item a stage object shows, at the head of the inspector's Text tab:
-/// which timer, the clock's form, how many lines of the notes, which words of a slide.
+/// which timer and which parts of its time, the clock's form, how many lines of the notes,
+/// which words of a slide.
 pub fn item_settings(ui: &mut egui::Ui, object: &mut Object, timers: &[(sp_model::Uuid, String)]) {
     let Some(item) = crate::stage::item_of(object) else { return };
     let role = Role(item.to_owned());
@@ -476,12 +477,18 @@ pub fn item_settings(ui: &mut egui::Ui, object: &mut Object, timers: &[(sp_model
                 )
                 .hint(t("quickhelp.stage.timer", "Which timer this box shows."));
             });
+            // Which parts of its time: the same menu as a text box showing a timer has.
+            ui.horizontal(|ui| {
+                ui.label(egui::RichText::new(t("inspector.row.timer_format", "Format")).size(12.5).color(TEXT_DIM));
+                let width = ui.available_width();
+                crate::inspector::timer_format_menu(ui, width, &mut shows.timer_format, "stage timer format");
+            });
             let note = if shows.timer.is_some() {
-                t("editor.item.timer.this", "Shows this timer's name and time, running or not.")
+                t("editor.item.timer.this", "Shows this timer's time, running or not.")
             } else {
                 t(
                     "editor.item.timer.first.about",
-                    "Shows the name and time of the first timer that is running, and nothing while none is.",
+                    "Shows the time of the first timer that is running, and nothing while none is.",
                 )
             };
             ui.label(egui::RichText::new(note).size(11.5).color(TEXT_FAINT));

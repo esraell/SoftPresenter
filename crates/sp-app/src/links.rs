@@ -83,9 +83,14 @@ pub fn timers_now<'s>(slide: &'s Slide, timers: &[Timer]) -> Cow<'s, Slide> {
     Cow::Owned(filled)
 }
 
-/// True when a slide has linked text that changes as time passes.
-pub fn ticks(slide: &Slide) -> bool {
-    slide.objects.iter().any(|object| object.link.is_some_and(TextLink::ticks))
+/// True when a slide has linked text that changes as time passes: the time, a timer, or the
+/// next slide (`next`) where a box on it shows a timer.
+pub fn ticks(slide: &Slide, next: Option<&Slide>) -> bool {
+    slide.objects.iter().any(|object| match object.link {
+        Some(TextLink::NextSlide) => next.is_some_and(shows_a_timer),
+        Some(link) => link.ticks(),
+        None => false,
+    })
 }
 
 /// The words stored in a linked box before it is filled in: `[Clock]`, `[Timer]`. A box linked
@@ -162,11 +167,11 @@ mod tests {
         assert!(words[0].contains(':') && !words[0].contains('['), "{}", words[0]);
         assert!(words[1] == "05:00" || words[1] == "04:59", "minutes and seconds under an hour: {}", words[1]);
         assert_eq!(&words[2..], ["Amazing Grace", "Welcome"]);
-        assert!(ticks(&slide));
+        assert!(ticks(&slide, None));
         // A slide with no links is not copied.
         let unlinked = Slide::new(vec![Object::text(Role::primary(), "Hi")]);
         assert!(matches!(fill(&unlinked, &values), Cow::Borrowed(_)));
-        assert!(!ticks(&unlinked));
+        assert!(!ticks(&unlinked, None));
         // A new box linked to a timer keeps words that don't name it.
         assert_eq!(
             placeholder(TextLink::Timer { id: sp_model::Uuid::nil(), format: TimerFormat::Automatic }),
@@ -255,6 +260,11 @@ mod tests {
         assert_eq!(filled.objects[0].as_text(), Some("Welcome\n30:00"));
         let filled = fill(&slide, &Values { timers: &[], next: Some(&next), ..Values::default() });
         assert_eq!(filled.objects[0].as_text(), Some("Welcome"), "a timer deleted: nothing");
+        // So it is drawn again each second, as the timer's own box is; not for a next slide
+        // without one, or with none.
+        assert!(ticks(&slide, Some(&next)));
+        assert!(!ticks(&slide, Some(&Slide::new(vec![Object::text(Role::primary(), "Two")]))));
+        assert!(!ticks(&slide, None));
     }
 
     #[test]

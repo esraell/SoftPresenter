@@ -2751,18 +2751,14 @@ impl<'a> StagePictures<'a> {
     /// the pictures are not drawn again every second.
     pub fn paint(&self, ui: &egui::Ui, thumb: &mut Thumb, rect: Rect, corner: f32, layout: &sp_model::ThemeTemplate) {
         let stage = crate::stage::still(self.now, self.next, &self.overlay, &self.about, layout);
-        // What a timer shows is left out of what says the picture changed, as a countdown to a
-        // time of day starts from what is left until then; the timers' settings are in it, and
-        // which of them run (a timer item shows the first that runs).
-        let shown: Vec<(bool, Option<&str>)> = stage
-            .objects
-            .iter()
-            .map(|object| (object.hidden, if crate::stage::shows_a_timer(object) { None } else { object.as_text() }))
-            .collect();
+        // No timer's time is in what says the picture changed (a countdown to a time of day
+        // starts from what is left until then, which changes every second): the timers'
+        // settings are, and which of them run (a timer item shows the first that runs).
+        let shown = crate::stage::still_said(self.now, self.next, &self.overlay, &self.about, layout);
         let running: Vec<_> =
             self.overlay.timers.iter().filter(|timer| timer.running()).map(|timer| timer.id).collect();
         let timers = format!("{} {running:?}", crate::links::timers_said(&self.overlay.timers));
-        let said = signature(&[&format!("{shown:?}"), &timers, &serde_json::to_string(layout).unwrap_or_default()]);
+        let said = signature(&[&shown, &timers, &serde_json::to_string(layout).unwrap_or_default()]);
         let key = sp_model::Uuid::from_u128(layout.id.as_u128() ^ 0x7374_6167_6570_6963_7475_7265_0000_0000);
         own_picture(ui, thumb, rect, corner, key, &stage, &crate::stage::theme_for(layout), said);
     }

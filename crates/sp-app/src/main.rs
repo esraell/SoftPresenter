@@ -6482,6 +6482,9 @@ impl App {
             .and_then(|item| self.bin_pictures.small(item.id))
             .cloned();
         let state = &running.home_state;
+        // The Announcements layer with its linked text filled in, as on the screens.
+        let stage_message = state.stage_message_live.then_some(state.stage_message.as_str());
+        let announcement = announcement.map(|shown| output::filled_announcement(shown, &state.timers, stage_message));
         // The slide as far as its builds have got, with nothing moving, and its linked text filled in.
         let step = self.show.build_step();
         let next_slide = self.show.upcoming_slide();
@@ -6510,7 +6513,9 @@ impl App {
             let words = messages::fill_in(&message.text, &state.timers, Instant::now(), timers::seconds_into_day());
             messages::slide(&words, message.look)
         });
-        let mut live_props: Vec<Slide> = state.props_live.iter().map(|(prop, _)| prop.slide.clone()).collect();
+        // Each with its linked text filled in, as on the screens.
+        let mut live_props: Vec<Slide> =
+            state.props_live.iter().map(|(prop, _)| links::fill(&prop.slide, &values).into_owned()).collect();
         // The copyright line as last worked out (a change to it redraws the preview again),
         // gone with the words while they are hidden, as on the audience screens.
         let copyright = running.overlay_sent.as_ref().and_then(|sent| sent.copyright.as_deref());
@@ -13845,8 +13850,14 @@ impl App {
         if self.running.as_ref().is_some_and(|running| running.end_mark_sent != self.end_mark_now()) {
             self.refresh_output();
         }
-        // Linked text showing the time or a timer keeps the preview ticking.
-        let links_tick = self.show.live_slide().is_some_and(|(_, slide)| links::ticks(slide));
+        // Linked text showing the time or a timer keeps the preview ticking: on the slide, a prop
+        // or the Announcements layer (and a box showing the next slide, where it shows a timer).
+        let next = self.show.upcoming_slide();
+        let links_tick = self.show.live_slide().is_some_and(|(_, slide)| links::ticks(slide, next))
+            || self.running.as_ref().is_some_and(|running| {
+                running.home_state.props_live.iter().any(|(prop, _)| links::ticks(&prop.slide, next))
+            })
+            || self.announcing.as_ref().is_some_and(|announcing| links::ticks(&announcing.shown.slide, None));
         // The copyright line of the song on screen, on the slides Settings says.
         let copyright_line = self.running.as_ref().and_then(|running| self.copyright_line_now(&running.home_state));
         let Some(running) = self.running.as_mut() else {

@@ -2026,8 +2026,10 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   nothing is kept up to date (the slides' pictures and words, a prop's picture, the phone
   page's pictures) it shows the time the timer starts from, in the box's Format: a five-minute
   countdown shows 05:00. If the timer has been deleted, the screens show nothing there and
-  those pictures show [Timer]. On the stage, a layout's timer shows its time alone, and so do
-  timer boxes in the words of the slide on screen and the next one.
+  those pictures show [Timer]. On the stage, a layout's timer shows its time alone, in the
+  Format chosen for it in the layout's editor (the same menu, Automatic to begin with). The
+  words of the slide on screen and the next one show their linked text filled in, as the
+  screens do, and so does the Announcements layer.
 - **The Add toolbar** over the slide, in every editor (a song's slides, props, templates and
   stage layouts): one rounded well floating over the slide, with the caption ADD and
   a flat key for each kind of thing the editor can add, its picture beside its name: Text,

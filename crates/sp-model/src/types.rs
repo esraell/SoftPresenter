@@ -204,15 +204,19 @@ impl From<ObjectKindIn> for ObjectKind {
     }
 }
 
-/// How an item on a stage layout shows what it shows: which timer, the clock's form, how many
-/// lines of the notes. Each part is for the item it names; on any other object it is left as it
-/// is, which is how it starts.
+/// How an item on a stage layout shows what it shows: which timer and which parts of its time,
+/// the clock's form, how many lines of the notes. Each part is for the item it names; on any
+/// other object it is left as it is, which is how it starts.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StageShows {
     /// The timer a timer item shows, by its id, running or not. `None` shows the first timer
     /// that is running, and nothing while none is.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timer: Option<Uuid>,
+    /// Which parts of the timer's time a timer item shows, as a text box showing a timer has.
+    /// Automatic is written as nothing, so a layout saved with it reads as before anywhere.
+    #[serde(default, skip_serializing_if = "is_automatic")]
+    pub timer_format: crate::TimerFormat,
     /// The clock on a 24-hour clock, not a 12-hour one.
     #[serde(default, skip_serializing_if = "is_false")]
     pub hours_24: bool,
@@ -257,6 +261,10 @@ impl StageWords {
     pub fn is_all(&self) -> bool {
         *self == StageWords::All
     }
+}
+
+fn is_automatic(format: &crate::TimerFormat) -> bool {
+    *format == crate::TimerFormat::Automatic
 }
 
 fn is_zero_lines(value: &u8) -> bool {

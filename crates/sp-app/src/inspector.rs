@@ -2592,6 +2592,22 @@ fn timer_format_pattern(format: TimerFormat) -> Option<&'static str> {
     }
 }
 
+/// The Format menu of a text box showing a timer, and of a stage layout's Timer item: which
+/// parts of the timer's time it shows, `width` wide. A format whose words don't fit is named by
+/// its pattern (the list itself has the words).
+pub(crate) fn timer_format_menu(ui: &mut egui::Ui, width: f32, format: &mut TimerFormat, salt: &str) -> egui::Response {
+    let options = timer_format_options();
+    let full = options.iter().find(|(have, _)| have == format).map_or("", |(_, name)| name);
+    let fits = crate::studio::widest(ui, &[full], &FontId::proportional(13.5)) + FORMAT_LIST_EDGES <= width;
+    let shown = if fits { full } else { timer_format_pattern(*format).unwrap_or(full) };
+    dropdown(ui, width, egui::ComboBox::from_id_salt(salt).selected_text(shown), |ui| {
+        for (option, name) in options {
+            ui.selectable_value(format, option, name);
+        }
+    })
+    .hint(t("inspector.timer_format.hint", "Choose which parts of the timer to show."))
+}
+
 fn timer_format_options() -> [(TimerFormat, &'static str); 5] {
     [
         (TimerFormat::Automatic, t("inspector.timer_format.automatic", "Automatic")),
@@ -2868,17 +2884,7 @@ fn text_tab(ui: &mut egui::Ui, state: &mut HomeState, theme: &Theme) {
                 } else {
                     0.0
                 };
-                let width = room - key_wide;
-                let options = timer_format_options();
-                let full = options.iter().find(|(have, _)| have == format).map_or("", |(_, name)| name);
-                let fits = crate::studio::widest(ui, &[full], &FontId::proportional(13.5)) + FORMAT_LIST_EDGES <= width;
-                let shown = if fits { full } else { timer_format_pattern(*format).unwrap_or(full) };
-                dropdown(ui, width, egui::ComboBox::from_id_salt("linked timer format").selected_text(shown), |ui| {
-                    for (option, name) in options {
-                        ui.selectable_value(format, option, name);
-                    }
-                })
-                .hint(t("inspector.timer_format.hint", "Choose which parts of the timer to show."));
+                timer_format_menu(ui, room - key_wide, format, "linked timer format");
                 if on_song_slide {
                     let on = started.contains(id);
                     let hint = t(

@@ -178,6 +178,37 @@ fn words_look() -> sp_model::Transition {
     sp_model::Transition::default()
 }
 
+/// An announcement with its linked text filled in, as a slide's is: the time, the date, a
+/// timer's time, the stage message, its own label and notes. The song on screen's title, group
+/// and next slide are not the announcement's, so those show nothing; nor does a box's own
+/// placeholder (`[Clock]`, `[Timer]`).
+pub(crate) fn filled_announcement(
+    shown: Announcement,
+    timers: &[crate::timers::Timer],
+    stage_message: Option<&str>,
+) -> Announcement {
+    let values = crate::links::Values { timers, stage_message, ..crate::links::Values::default() };
+    match crate::links::fill(&shown.slide, &values) {
+        std::borrow::Cow::Borrowed(_) => shown,
+        std::borrow::Cow::Owned(filled) => Announcement { slide: Arc::new(filled), ..shown },
+    }
+}
+
+/// True when linked text on the slide (`slide`, with `next` after it), a prop or the
+/// Announcements layer shows the time or a timer, so the audience screens are drawn again each
+/// second (see `Output::links_tick`).
+fn audience_links_tick(
+    slide: Option<&Slide>,
+    next: Option<&Slide>,
+    props: &[Slide],
+    announcement: Option<&Slide>,
+) -> bool {
+    let ticks = |slide: &Slide| crate::links::ticks(slide, next);
+    slide.is_some_and(ticks)
+        || props.iter().any(ticks)
+        || announcement.is_some_and(|shown| crate::links::ticks(shown, None))
+}
+
 /// How a new announcement goes on over what is there: by the transition set for everything,
 /// as everything with none of its own does.
 fn announcement_look(frame: &Frame) -> sp_model::Transition {
@@ -2996,8 +3027,11 @@ impl Output {
             drawn_slide(slide, &theme, frame.version, clock, &values, frame.words_hidden, frame.end_mark)
         });
         let media = self.video_picture.clone().or_else(|| frame.media.clone());
-        let announcement =
-            self.announcement.clone().filter(|shown| look.announcements && (shown.on_slide_screens || !look.slides));
+        let announcement = self
+            .announcement
+            .clone()
+            .filter(|shown| look.announcements && (shown.on_slide_screens || !look.slides))
+            .map(|shown| filled_announcement(shown, &self.overlay.timers, self.overlay.stage_message.as_deref()));
         (media.filter(|_| look.media), slide, over, theme, announcement)
     }
 
@@ -4384,11 +4418,17 @@ impl Output {
                 || self.overlay.props.iter().any(|prop| sp_render::scrolls(prop, &self.frame.theme)))
     }
 
-    /// True when linked text on the audience screens shows the time or a timer.
+    /// True when linked text on the audience screens shows the time or a timer (a box showing
+    /// the next slide too, where that slide has a box showing a timer): on the slide, a prop or
+    /// the Announcements layer.
     fn links_tick(&self) -> bool {
         self.frame.enabled
-            && (self.frame.slide.as_deref().is_some_and(crate::links::ticks)
-                || self.overlay.props.iter().any(crate::links::ticks))
+            && audience_links_tick(
+                self.frame.slide.as_deref(),
+                self.frame.next.as_deref(),
+                &self.overlay.props,
+                self.announcement.as_ref().map(|shown| &*shown.slide),
+            )
     }
 
     /// True for a stage screen.
@@ -5425,6 +5465,75 @@ mod tests {
 
     fn no_values() -> crate::links::Values<'static> {
         crate::links::Values { timers: &[], title: None, group: None, next: None, stage_message: None, copyright: None }
+    }
+
+    /// A text box linked to `link`, with the words a box linked before keeps.
+    fn linked(link: sp_model::TextLink, words: &str) -> sp_model::Object {
+        let mut object = sp_model::Object::text(sp_model::Role::primary(), words);
+        object.link = Some(link);
+        object
+    }
+
+    #[test]
+    fn a_box_showing_the_next_slide_ticks_where_that_slide_shows_a_timer() {
+        let timer = crate::timers::Timer::new("Sermon".to_owned());
+        let shows_timer = sp_model::TextLink::Timer { id: timer.id, format: sp_model::TimerFormat::Automatic };
+        let next = Slide::new(vec![
+            sp_model::Object::text(sp_model::Role::primary(), "Two"),
+            linked(shows_timer, "[Timer: Sermon]"),
+        ]);
+        let plain_next = Slide::new(vec![sp_model::Object::text(sp_model::Role::primary(), "Two")]);
+        let showing_next = Slide::new(vec![linked(sp_model::TextLink::NextSlide, "[Next Slide]")]);
+        // On the slide, or on a prop.
+        assert!(audience_links_tick(Some(&showing_next), Some(&next), &[], None));
+        assert!(audience_links_tick(None, Some(&next), std::slice::from_ref(&showing_next), None));
+        assert!(!audience_links_tick(
+            Some(&showing_next),
+            Some(&plain_next),
+            std::slice::from_ref(&showing_next),
+            None
+        ));
+        assert!(!audience_links_tick(Some(&showing_next), None, &[], None));
+        // On the Announcements layer, the time or a timer.
+        let announced = Slide::new(vec![linked(shows_timer, "[Timer]")]);
+        assert!(audience_links_tick(None, None, &[], Some(&announced)));
+        assert!(!audience_links_tick(None, None, &[], Some(&plain_next)));
+    }
+
+    #[test]
+    fn the_announcements_layer_fills_in_its_linked_text() {
+        let mut timer = crate::timers::Timer::new("Sermon".to_owned());
+        timer.kind = crate::timers::Kind::Countdown { seconds: 25 * 60 };
+        let shows_timer = sp_model::TextLink::Timer { id: timer.id, format: sp_model::TimerFormat::Automatic };
+        let slide = Slide::new(vec![
+            sp_model::Object::text(sp_model::Role::primary(), "Welcome"),
+            linked(shows_timer, "[Timer: Sermon]"),
+            linked(sp_model::TextLink::Clock, "[Clock]"),
+            linked(sp_model::TextLink::SongTitle, "[Song Title]"),
+        ]);
+        let shown = Announcement {
+            slide: Arc::new(slide),
+            theme: Arc::new(Theme::builtin()),
+            video: None,
+            on_slide_screens: true,
+        };
+        let filled = filled_announcement(shown.clone(), &[timer], None);
+        let words: Vec<&str> = filled.slide.objects.iter().filter_map(sp_model::Object::as_text).collect();
+        assert_eq!(words[..2], ["Welcome", "25:00"]);
+        assert_eq!(words[2].matches(':').count(), 1, "the time of day: {words:?}");
+        assert_eq!(words[3], "", "not the song on screen's title");
+        assert!(Arc::ptr_eq(&filled.theme, &shown.theme));
+        // A timer deleted shows nothing, as on a slide.
+        let filled = filled_announcement(shown, &[], None);
+        assert_eq!(filled.slide.objects[1].as_text(), Some(""));
+        // One with nothing linked is handed back as it is.
+        let plain = Announcement {
+            slide: Arc::new(Slide::new(vec![sp_model::Object::text(sp_model::Role::primary(), "Hi")])),
+            theme: Arc::new(Theme::builtin()),
+            video: None,
+            on_slide_screens: true,
+        };
+        assert!(Arc::ptr_eq(&filled_announcement(plain.clone(), &[], None).slide, &plain.slide));
     }
 
     #[test]
