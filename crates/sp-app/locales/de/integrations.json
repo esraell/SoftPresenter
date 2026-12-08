@@ -338,6 +338,8 @@
   "integrations.timelychurch.refused.unknown": "TimelyChurch hat die Verbindung dieses Computers gerade nicht erkannt. SoftPresenter fragt von selbst erneut; bleibt es dabei, trenne sie hier und verbinde dich mit einem neuen Kopplungscode erneut.",
   "integrations.timelychurch.not_read": "Die auf diesem Computer gespeicherte Verbindung konnte nicht gelesen werden: {error}",
   "integrations.timelychurch.read_again": "Die Verbindung bleibt erhalten, und SoftPresenter versucht es in einer Weile erneut.",
+  "integrations.timelychurch.read_denied": "Die Verbindung bleibt erhalten. SoftPresenter fragt erneut danach, wenn du „Jetzt prüfen“ drückst, oder beim nächsten Start.",
+  "integrations.timelychurch.held": "{name} wartet, bis sein Lied nicht mehr auf dem Bildschirm ist; dann wird es aktualisiert.",
   "integrations.timelychurch.pair_wait": "TimelyChurch hat SoftPresenter gebeten zu warten, bevor ein weiterer Kopplungscode versucht wird. Versuche es nach {time} Uhr erneut.",
   "integrations.timelychurch.state.refused": "Pausiert",
   "integrations.timelychurch.refused.kept": "Die Verbindung bleibt erhalten. SoftPresenter fragt TimelyChurch von selbst etwa alle 15 Minuten erneut und macht weiter, sobald es antwortet. „Jetzt prüfen“ fragt sofort.",

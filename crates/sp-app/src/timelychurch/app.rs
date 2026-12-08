@@ -63,6 +63,8 @@ impl crate::App {
     /// counts songs shown. Called from the idle loop; says when it next wants to be called.
     pub(crate) fn tick_timelychurch(&mut self) -> Option<Instant> {
         self.timelychurch_requests();
+        // The kept token is read again by itself only while nothing is on screen.
+        self.timelychurch.on_screen = self.show.anything_live();
         let mut wake = self.timelychurch.tick();
         let said = std::mem::take(&mut self.timelychurch.said);
         if let Some(running) = self.running.as_mut() {
@@ -261,13 +263,14 @@ impl crate::App {
         let keys: Vec<String> =
             follow.iter().map(|(service, _)| super::service_key(&church, &super::Made::of(service))).collect();
         let seen_before: Vec<String> = self.timelychurch.settings.services.iter().map(|s| s.key.clone()).collect();
-        // What must not move under the operator: the song on screen, whichever playlist holds
-        // it, and the playlist in front while anything is on screen or Next has one of its items
-        // lined up.
+        // What must not move under the operator: a playlist holding the song on screen, whichever
+        // it is. (A chosen item with nothing on screen holds nothing: it is chosen again in the
+        // playlist made again.)
         let live_song = self.show.live().and_then(|live| {
             self.running.as_ref().and_then(|r| r.home_state.song_keys.get(live.presentation).cloned())
         });
-        let lined_up = self.timelychurch_lined_up().is_some();
+        // The playlists waiting for their song to leave the screen, for the card.
+        let mut held = Vec::new();
         let Some(running) = self.running.as_mut() else { return false };
         let services = &mut running.home_state.services;
         for (planned, key) in planned.iter().zip(&keys) {
@@ -282,7 +285,12 @@ impl crate::App {
                 Some(at) => {
                     let front = at == services.front_at();
                     let step = playlist_step(&services.list[at], &made);
-                    let waits = must_wait(&services.list[at], front, !full, lined_up, live_song.as_deref());
+                    let waits = must_wait(&services.list[at], live_song.as_deref());
+                    // The song chosen in the playlist in front, chosen again where it is after.
+                    let chosen = services
+                        .chosen
+                        .filter(|_| front)
+                        .and_then(|item| song_key_of(services.list[at].items.get(item)?).map(str::to_owned));
                     let playlist = &mut services.list[at];
                     let Some(origin) = playlist.origin.as_mut() else { continue };
                     let mut playlist_changed = false;
@@ -296,8 +304,12 @@ impl crate::App {
                     }
                     match step {
                         PlaylistStep::Nothing => {}
-                        // Never under the operator (`must_wait`): it waits, and is looked at again.
-                        PlaylistStep::Remake if waits => complete = false,
+                        // Never under the operator (`must_wait`): it waits, the card says so, and
+                        // it is looked at again (checks go on meanwhile, the newest kept).
+                        PlaylistStep::Remake if waits => {
+                            complete = false;
+                            held.push(playlist.name.clone());
+                        }
                         PlaylistStep::Remake => {
                             origin.made = made_fingerprint;
                             origin.newer = None;
@@ -305,7 +317,10 @@ impl crate::App {
                             playlist.items = made.items;
                             playlist_changed = true;
                             if front {
-                                services.chosen = None;
+                                let again = chosen.as_deref().and_then(|key| {
+                                    playlist.items.iter().position(|item| song_key_of(item) == Some(key))
+                                });
+                                services.chosen = again;
                             }
                         }
                         PlaylistStep::Offer(newer) => {
@@ -345,6 +360,7 @@ impl crate::App {
                 }
             }
         }
+        self.timelychurch.held = held;
         if complete {
             // A service no longer in a list answered now, while its date is still inside the
             // dates asked for, was removed in TimelyChurch. One whose date has passed has only
@@ -397,16 +413,6 @@ impl crate::App {
             running.home_window.request_redraw();
         }
         complete
-    }
-
-    /// The item of the playlist in front that Next would start now, if any (as `next_up` decides
-    /// it): what is lined up.
-    fn timelychurch_lined_up(&self) -> Option<usize> {
-        match self.decide_step(true, None)? {
-            crate::running::Do::Start { item, .. } => Some(item),
-            crate::running::Do::Show(sp_engine::Command::Next) => self.goes_on_into().map(|(item, _)| item),
-            _ => None,
-        }
     }
 
     /// Files a song made from TimelyChurch in the library, and in the library named
@@ -584,6 +590,7 @@ impl crate::App {
             problem: view.problem.clone(),
             services: rows,
             uses_waiting: connection.uses.queued.len(),
+            held: connection.held.clone(),
             request: view.request.clone(),
         };
         if *view != fresh {
@@ -697,14 +704,18 @@ fn joined_words(made: &super::song::MadeSong) -> String {
 }
 
 /// Whether a playlist made from a TimelyChurch service must wait before it is made again, so
-/// nothing moves under the operator: the playlist in front while anything is on screen
-/// (`on_screen`) or Next has one of its items lined up (`lined_up`), and any playlist that holds
-/// the song on screen (`live_song`, by its library key), in front or not.
-fn must_wait(playlist: &Service, front: bool, on_screen: bool, lined_up: bool, live_song: Option<&str>) -> bool {
-    let holds_live = live_song.is_some_and(|live| {
-        playlist.items.iter().any(|item| matches!(item, crate::service::Item::Song { key, .. } if key == live))
-    });
-    (front && (on_screen || lined_up)) || holds_live
+/// nothing moves under the operator: while it holds the song on screen (`live_song`, by its
+/// library key), in front or not. Only that playlist waits: the others, and the checks, go on.
+fn must_wait(playlist: &Service, live_song: Option<&str>) -> bool {
+    live_song.is_some_and(|live| playlist.items.iter().any(|item| song_key_of(item) == Some(live)))
+}
+
+/// The library key of the song a playlist item is, if it is one.
+fn song_key_of(item: &crate::service::Item) -> Option<&str> {
+    match item {
+        crate::service::Item::Song { key, .. } => Some(key),
+        _ => None,
+    }
 }
 
 /// What a check does about a playlist made from a TimelyChurch service.
@@ -816,18 +827,17 @@ mod checks {
     #[test]
     fn a_playlist_is_never_made_again_under_the_operator() {
         let sunday = playlist(&["a", "b"]);
-        // Nothing on screen, nothing lined up: made again, in front or not.
-        assert!(!must_wait(&sunday, true, false, false, None));
-        assert!(!must_wait(&sunday, false, false, false, None));
-        // The playlist in front waits while anything is on screen, or while Next has one of its
-        // items lined up.
-        assert!(must_wait(&sunday, true, true, false, Some("elsewhere")));
-        assert!(must_wait(&sunday, true, false, true, None));
-        // Any playlist holding the song on screen waits, in front or not.
-        assert!(must_wait(&sunday, false, true, false, Some("b")));
-        // One not in front that doesn't hold the song on screen goes on.
-        assert!(!must_wait(&sunday, false, true, false, Some("elsewhere")));
-        assert!(!must_wait(&sunday, false, false, true, None), "Next lines up only the playlist in front's items");
+        let midweek = playlist(&["c"]);
+        // Nothing on screen (an item chosen or not: it isn't an input): made again.
+        assert!(!must_wait(&sunday, None));
+        // A song on screen holds only a playlist that holds it; the others go on.
+        assert!(must_wait(&sunday, Some("b")));
+        assert!(!must_wait(&midweek, Some("b")));
+        assert!(!must_wait(&sunday, Some("elsewhere")), "something else on screen holds nothing");
+        // Off screen: made again.
+        assert!(!must_wait(&sunday, None));
+        assert_eq!(song_key_of(&sunday.items[1]), Some("b"));
+        assert_eq!(song_key_of(&crate::service::Item::Header { name: "Worship".to_owned() }), None);
     }
 
     /// A playlist as made from `items`, with its mark.

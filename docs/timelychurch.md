@@ -233,10 +233,14 @@ applied, saved or drawn for it.
 **Applying** happens on the window's thread. New songs and new playlists come at once. Changes
 to songs wait while anything is on screen (as the catalog's updates do), a song open in the
 editor waits until it is closed. Nothing moves under the operator: a playlist made again waits
-while it holds the song on screen, wherever it is in the list, and the playlist in front waits
-while anything is on screen or Next has one of its items lined up (`app::must_wait`); what waits is looked at again every 20 seconds, and
-no new check starts meanwhile (Check Now still does). Notices say what came, what was brought up to date, what is offered
-and what was removed.
+while it holds the song on screen, wherever it is in the list (`app::must_wait`); only that
+playlist waits, and the card's Upcoming services says so ("Sunday Morning waits until its song
+is off screen; then it is brought up to date."), as `sp timelychurch` does. An item chosen in
+it with nothing on screen holds nothing: it is chosen again where it is in the playlist made
+again. What waits is looked at again every 20 seconds, and checks go on meanwhile: what they
+find joins what waits, the newest list and the newest of each song winning, and a song already
+fetched and waiting isn't fetched again unless the list says it changed since. Notices say
+what came, what was brought up to date, what is offered and what was removed.
 
 **Problems:** `device_revoked`, in a 401 or a 403, in any place a code may be (`error`,
 `error.code` or `code`, whatever the others say), means the computer was
@@ -267,7 +271,11 @@ assistants' card), at most 200 letters with "…" at a cut, and never made a lin
 letters at most), and so is every name and title TimelyChurch sends, after its HTML escapes are
 undone (300 letters at most): an escape (`&#27;` or sent as it is) never reaches a terminal
 through `sp timelychurch services` or `newer`, which clean what they print once more. The log
-names no church, song or playlist (it goes into problem reports): keys and counts only. A 429 (or 503 with Retry-After) is waited
+names no church, song or playlist (it goes into problem reports): keys and counts only, and of
+TimelyChurch's answers only their status and code, never their words; the card's sentence for
+an answer other than a 401 or a 403 says its status and code too ("TimelyChurch answered with a
+problem (404: not_found)."). Only a 401's or a 403's own words are shown, in the card and the
+notices. A 429 (or 503 with Retry-After) is waited
 out, by checks, song uses and Check Now alike. No network, or a 5xx: the playlists and songs already made work as they are (they are ordinary
 songs and playlists, saved as every other is), the card says TimelyChurch can't be reached (or
 the problem it answered), and it asks again after 30 seconds, then 60, 120, 240, 480 and every
@@ -353,11 +361,17 @@ A store that can't be read (a locked keyring, the Keychain's question answered D
 taken for "no token": the connection is kept, the card (still "Reading the connection kept on
 this computer…") and the notices say "The connection kept on this computer couldn't be read:
 … The connection is kept, and SoftPresenter tries again in a while.", once, and it is read
-again after 30 s, 60, 120… up to ten minutes, or at once on `sp timelychurch check`. Before a
+again after 30 s, 60, 120… up to ten minutes, only while nothing is on screen (the system may
+put its question over the window), or at once on the card's Check Now or `sp timelychurch
+check`. When the person turned the system's question down (on a Mac, Deny or Cancel), it is
+said so ("… SoftPresenter asks for it again when you press Check Now, or at the next start.")
+and never asked again by itself. Before a
 pairing code is sent, the store is shown to work (something is written beside the token and
 taken away again): a code works once, so it is never spent on a token that couldn't then be
 kept. A connection let go because it was made at another address forgets its token there. A
-pairing that ends after Disconnect was pressed keeps its token nowhere.
+pairing that ends after Disconnect was pressed keeps its token nowhere: keeping the token and
+forgetting it take turns (`token::keep_if`, `forget_if`), each checking in its turn that it is
+still wanted.
 
 A 429 to a pairing code (TimelyChurch's pairing limits are per address, per minute and per
 hour) is held: no code is sent until it is over, and Connect says until when ("TimelyChurch

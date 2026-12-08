@@ -544,7 +544,10 @@ fn null_fields_read_and_what_doesnt_read_is_left_out() {
     let long = named("Church ".repeat(40));
     assert_eq!(long.chars().count(), 100, "{long}");
     assert!(long.ends_with('\u{2026}'));
-    assert_eq!(Refusal::words(r#"{"error": {"code": "x", "message": "Turned off"}}"#).as_deref(), Some("Turned off"));
+    assert_eq!(
+        Refusal::read(r#"{"error": {"code": "x", "message": "Turned off"}}"#).message().as_deref(),
+        Some("Turned off")
+    );
 }
 
 /// Replies in the shapes of the examples in TimelyChurch's OpenAPI file (its fields and kinds of
@@ -708,7 +711,7 @@ fn a_servers_words_are_shown_as_plain_text_on_one_line_and_short() {
     assert_eq!(wire::shown("   "), None);
     // The other refusals' words are cleaned the same way.
     let bad = serde_json::json!({"message": "Bad\u{202e}\nthing"}).to_string();
-    assert_eq!(Refusal::words(&bad).as_deref(), Some("Bad thing"));
+    assert_eq!(Refusal::read(&bad).message().as_deref(), Some("Bad thing"));
 }
 
 #[test]
@@ -1396,7 +1399,7 @@ mod with_the_demo_church {
         assert_eq!(fetched.gone, [(Id::new("103"), None)]);
         assert!(files.song(&connection.church(), &Id::new("101"), None).is_some(), "each song kept as sent");
         assert!(files.song("church-8", &Id::new("101"), None).is_none(), "for this church only");
-        assert!(!connection.check_due(), "no check while what was found waits");
+        assert!(!connection.check_due(), "the next check comes when the answer is stale");
         connection.applied(&fetched);
         assert_eq!(files.cached().and_then(|c| c.etag).as_deref(), Some("\"demo-v0\""), "kept once applied");
         // The next check: nothing changed, a short answer, and the list kept stands for it:
@@ -2298,7 +2301,7 @@ mod with_the_demo_church {
         let church_part = connection.church();
         drop(connection);
         // The keyring is locked (or the Keychain's question was answered Deny) at the next start.
-        super::super::token::store::failing(&church.base, true);
+        super::super::token::store::answers(&church.base, super::super::token::store::Answers::Locked);
         church.with(|demo| demo.requests.clear());
         let mut again = Connection::new(church.base.clone(), Some(files.clone()));
         assert_eq!(again.status, Status::Reading);
@@ -2311,7 +2314,7 @@ mod with_the_demo_church {
         assert!(due > Duration::from_secs(20), "on the backoff, not at once: {due:?}");
         assert!(church.with(|demo| demo.requests.is_empty()), "nothing asked without the token");
         // Unlocked: Check Now reads it again at once, and it connects as before.
-        super::super::token::store::failing(&church.base, false);
+        super::super::token::store::answers(&church.base, super::super::token::store::Answers::Works);
         again.check_now().expect("taken");
         until(&mut again, |c| c.status != Status::Reading);
         assert_eq!(again.status, Status::Connected);
@@ -2324,7 +2327,7 @@ mod with_the_demo_church {
     fn pairing_sends_no_code_when_the_token_couldnt_be_kept() {
         // A code works once: it isn't spent on a token the store for secrets can't keep.
         let church = MockChurch::start();
-        super::super::token::store::failing(&church.base, true);
+        super::super::token::store::answers(&church.base, super::super::token::store::Answers::Locked);
         let root = folder("store-cant-keep");
         let mut connection = Connection::new(church.base.clone(), Some(Files::at(root.clone())));
         connection.pair(CODE).expect("started");
@@ -2334,7 +2337,7 @@ mod with_the_demo_church {
         assert!(said.contains("locked"), "why, in a sentence: {said}");
         assert!(church.with(|demo| demo.requests.is_empty()), "the code was never sent");
         // The store works again: the same code connects.
-        super::super::token::store::failing(&church.base, false);
+        super::super::token::store::answers(&church.base, super::super::token::store::Answers::Works);
         connection.pair(CODE).expect("started");
         until(&mut connection, |c| c.status != Status::Pairing);
         assert_eq!(connection.status, Status::Connected);
@@ -2384,5 +2387,112 @@ mod with_the_demo_church {
         assert_eq!(connection.status, Status::NotConnected);
         assert_eq!(super::super::token::load(&church.base), Ok(None), "no token kept");
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn checks_go_on_while_what_was_found_waits_and_the_newest_is_kept() {
+        let church = MockChurch::start();
+        let (mut connection, _files, root) = paired(&church, "checks-go-on");
+        check_once(&mut connection);
+        // What it found waits (a playlist held by its song on screen): not applied.
+        assert!(connection.waiting.is_some());
+        // TimelyChurch changes meanwhile: one song's words, and a new setlist.
+        church.with(|demo| {
+            demo.version = 1;
+            demo.requests.clear();
+        });
+        connection.check_now().expect("asked");
+        assert!(connection.check_due(), "a check goes on while what was found waits");
+        connection.start_check(HashSet::new(), chrono::Local::now().date_naive(), chrono::Utc::now().timestamp());
+        until(&mut connection, |c| !c.checking());
+        let waiting = connection.waiting.clone().expect("still waiting, with the newest");
+        assert!(waiting.list.services.iter().any(|s| s.id.as_str() == "setlist-502"), "the newest list");
+        let mut songs: Vec<&str> = waiting.songs.iter().map(|((song, _), _)| song.as_str()).collect();
+        songs.sort_unstable();
+        assert_eq!(songs, ["101", "102"], "what waited, with what this check fetched");
+        assert_eq!(waiting.gone, [(Id::new("103"), None)]);
+        let quiet = waiting.songs.iter().find(|((song, _), _)| song.as_str() == "102").map(|(_, song)| song);
+        let first_line = quiet.and_then(|song| song.sections.first()).and_then(|s| s.lines.first().cloned().flatten());
+        assert_eq!(first_line.as_deref(), Some("Quiet evening, gentle light"), "the newest words");
+        // Only the song that changed since was asked for again.
+        church.with(|demo| {
+            let asked: Vec<&String> = demo.requests.iter().filter(|line| line.contains("/songs/")).collect();
+            assert_eq!(asked.len(), 1, "{asked:?}");
+            assert!(asked[0].starts_with("GET /api/v1/worship/songs/102 "), "{asked:?}");
+        });
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_store_whose_question_was_turned_down_isnt_asked_again_by_itself() {
+        use super::super::token::store::{self, Answers};
+        let church = MockChurch::start();
+        let (connection, files, root) = paired(&church, "store-denied");
+        drop(connection);
+        store::answers(&church.base, Answers::Denied);
+        let reads = store::reads(&church.base);
+        let mut again = Connection::new(church.base.clone(), Some(files.clone()));
+        until(&mut again, |c| c.trouble.is_some());
+        assert_eq!(store::reads(&church.base), reads + 1);
+        assert_eq!(again.status, Status::Reading, "the connection is kept");
+        assert!(matches!(&again.said[..], [Said::NotRead(_)]), "said once: {:?}", again.said);
+        // Never asked again by itself: nothing is due for it, however long.
+        assert_eq!(again.tick(), None);
+        for _ in 0..20 {
+            again.tick();
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(store::reads(&church.base), reads + 1, "no question raised again by itself");
+        // Check Now asks again.
+        store::answers(&church.base, Answers::Works);
+        again.check_now().expect("taken");
+        until(&mut again, |c| c.status != Status::Reading);
+        assert_eq!(again.status, Status::Connected);
+        assert_eq!(store::reads(&church.base), reads + 2);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_locked_store_is_read_again_only_while_nothing_is_on_screen() {
+        use super::super::token::store::{self, Answers};
+        let church = MockChurch::start();
+        let (connection, files, root) = paired(&church, "store-on-screen");
+        drop(connection);
+        store::answers(&church.base, Answers::Locked);
+        let reads = store::reads(&church.base);
+        let mut again = Connection::new(church.base.clone(), Some(files.clone()));
+        until(&mut again, |c| c.trouble.is_some());
+        assert_eq!(store::reads(&church.base), reads + 1);
+        // Its time to read again has come, but something is on screen: the system's question
+        // would come up over the operator's window, so it waits.
+        again.on_screen = true;
+        again.read_again = Some(Instant::now());
+        for _ in 0..20 {
+            again.tick();
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(store::reads(&church.base), reads + 1, "not read while something is on screen");
+        let due = again.tick().expect("looked at again later").saturating_duration_since(Instant::now());
+        assert!(due > Duration::from_secs(3), "{due:?}");
+        // Off screen, and unlocked: read again by itself.
+        store::answers(&church.base, Answers::Works);
+        again.on_screen = false;
+        until(&mut again, |c| c.status != Status::Reading);
+        assert_eq!(again.status, Status::Connected);
+        assert_eq!(store::reads(&church.base), reads + 2);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_token_is_kept_or_forgotten_only_while_still_wanted() {
+        use super::super::token;
+        let address = "https://keep-if.example.org/api/v1/worship";
+        assert_eq!(token::keep_if(address, "tcw_one", || false), Ok(false), "a pairing let go keeps nothing");
+        assert_eq!(token::load(address), Ok(None));
+        assert_eq!(token::keep_if(address, "tcw_one", || true), Ok(true));
+        token::forget_if(address, || false);
+        assert_eq!(token::load(address), Ok(Some("tcw_one".to_owned())), "a newer pairing's token stays");
+        token::forget_if(address, || true);
+        assert_eq!(token::load(address), Ok(None));
     }
 }

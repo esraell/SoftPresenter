@@ -32,6 +32,31 @@ pub fn get(service: &str, account: &str) -> Result<Option<String>, String> {
     Store::for_app().get(service, account)
 }
 
+/// As [`get`], saying too whether the person said no to the system's question about it (the
+/// Keychain's Deny), so a caller doesn't ask again by itself. (The unit tests keep tokens in a
+/// store of their own.)
+#[cfg(not(test))]
+pub fn read(service: &str, account: &str) -> Result<Option<String>, Unread> {
+    Store::for_app().read(service, account)
+}
+
+/// Why what is kept couldn't be read.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Unread {
+    /// In a sentence.
+    pub words: String,
+    /// The person turned the system's question down (on a Mac, Deny or Cancel when macOS asked
+    /// whether SoftPresenter may use the item), rather than the store being locked or failing.
+    /// Only a Mac tells the two apart; elsewhere this is always false.
+    pub denied: bool,
+}
+
+impl Unread {
+    fn failed(words: String) -> Unread {
+        Unread { words, denied: false }
+    }
+}
+
 /// Keeps `secret` under `service` and `account`, in place of what was there. The error is a
 /// sentence.
 pub fn set(service: &str, account: &str, secret: &str) -> Result<(), String> {
@@ -64,10 +89,15 @@ impl Store {
 
     /// What is kept under `service` and `account`, or `None` when nothing is.
     pub fn get(&self, service: &str, account: &str) -> Result<Option<String>, String> {
-        named(service, account)?;
+        self.read(service, account).map_err(|unread| unread.words)
+    }
+
+    /// The same, saying whether the person turned the system's question down ([`Unread`]).
+    pub fn read(&self, service: &str, account: &str) -> Result<Option<String>, Unread> {
+        named(service, account).map_err(Unread::failed)?;
         match self {
-            Store::System => system::get(service, account),
-            Store::TestCopy(folder) => test_copy::get(folder, service, account),
+            Store::System => system::read(service, account),
+            Store::TestCopy(folder) => test_copy::get(folder, service, account).map_err(Unread::failed),
         }
     }
 
@@ -206,16 +236,22 @@ mod system {
 
     /// The Keychain's answer when there is no such item (`errSecItemNotFound`).
     const NOT_FOUND: i32 = -25300;
+    /// Its answers when the person turned its question down: Cancel (`errSecUserCanceled`) and
+    /// Deny (`errSecAuthFailed`).
+    const TURNED_DOWN: [i32; 2] = [-128, -25293];
 
-    pub fn get(service: &str, account: &str) -> Result<Option<String>, String> {
+    pub fn read(service: &str, account: &str) -> Result<Option<String>, Unread> {
         match get_generic_password(service, account) {
-            Ok(bytes) => String::from_utf8(bytes).map(Some).map_err(|_| damaged()),
+            Ok(bytes) => String::from_utf8(bytes).map(Some).map_err(|_| Unread::failed(damaged())),
             Err(e) if e.code() == NOT_FOUND => Ok(None),
-            Err(e) => Err(tf(
-                "integrations.kept.mac.unreadable",
-                "The Keychain could not be read: {error}",
-                &[("error", &e.to_string())],
-            )),
+            Err(e) => Err(Unread {
+                words: tf(
+                    "integrations.kept.mac.unreadable",
+                    "The Keychain could not be read: {error}",
+                    &[("error", &e.to_string())],
+                ),
+                denied: TURNED_DOWN.contains(&e.code()),
+            }),
         }
     }
 
@@ -268,6 +304,10 @@ mod system {
         fn remove(&self, name: &str) -> Result<bool, String> {
             sp_winapi::credentials::remove(name)
         }
+    }
+
+    pub fn read(service: &str, account: &str) -> Result<Option<String>, Unread> {
+        get(service, account).map_err(Unread::failed)
     }
 
     pub fn get(service: &str, account: &str) -> Result<Option<String>, String> {
@@ -334,6 +374,10 @@ mod system {
             Failure::Damaged => damaged(),
             Failure::Refused(error) => refused(&error),
         }
+    }
+
+    pub fn read(service: &str, account: &str) -> Result<Option<String>, Unread> {
+        get(service, account).map_err(Unread::failed)
     }
 
     pub fn get(service: &str, account: &str) -> Result<Option<String>, String> {

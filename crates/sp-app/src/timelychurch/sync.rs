@@ -62,6 +62,9 @@ const LATEST_CHECK: Duration = Duration::from_secs(60 * 60);
 const SONG_EVERY: i64 = 24 * 60 * 60;
 /// How many days ahead services are asked for (TimelyChurch takes up to 92 days and 200 services).
 pub const DAYS_AHEAD: i64 = 28;
+/// A song as a check asks for it: its id, and its arrangement's (none: its default).
+type Asked = (Id, Option<Id>);
+
 /// The most songs one check fetches; any more wait for the next.
 const MOST_SONGS_A_CHECK: usize = 300;
 /// How long the first wait is after TimelyChurch couldn't be reached or answered with a problem;
@@ -167,13 +170,20 @@ impl Fetched {
     }
 }
 
+/// Why pairing didn't connect: for the card, how long TimelyChurch asked to wait (a 429), and
+/// for the log (its status and code only, never TimelyChurch's words).
+struct NotPaired {
+    words: String,
+    wait: Option<Duration>,
+    log: String,
+}
+
 /// What a finished thread found.
 enum Answer {
     /// The token kept, read at the start: none kept, or the store couldn't be read (why).
-    TokenRead(u64, Result<Option<String>, String>),
-    /// Pairing: the address it was made with and the token kept, or why not (and how long
-    /// TimelyChurch asked to wait, for a 429).
-    Paired(u64, String, Result<Paired, (String, Option<Duration>)>),
+    TokenRead(u64, Result<Option<String>, super::token::Unread>),
+    /// Pairing: the address it was made with and the token kept, or why not.
+    Paired(u64, String, Result<Paired, NotPaired>),
     /// A check's findings (boxed: they are large beside the others).
     Checked(u64, Box<Result<Fetched, Problem>>),
     /// Song uses sent or let go (their keys), those answered with a 404 and kept, and the
@@ -199,8 +209,6 @@ pub struct Connection {
     checking: bool,
     /// A check was asked for (Check Now) while one was under way.
     check_again: bool,
-    /// Check Now: a check starts even while what the last one found waits to be applied.
-    forced: bool,
     /// What the last check found, until the app has applied all of it.
     pub waiting: Option<Fetched>,
     /// When to try applying what waits again (it waited because something was on screen);
@@ -232,10 +240,16 @@ pub struct Connection {
     pair_wait_until: Option<Instant>,
     /// The kept token is being read on a thread of its own.
     reading: bool,
+    /// Something is on screen (the app says, before each `tick`): the kept token isn't read
+    /// again by itself meanwhile, as the system may put its question over the operator's window.
+    pub on_screen: bool,
+    /// The playlists whose remaking waits until their song is off screen (the app says), for
+    /// the card.
+    pub held: Vec<String>,
     /// The store for secrets couldn't be read (locked, or its question answered Deny): how many
     /// times in a row, and when it is asked again. The connection is kept meanwhile.
     read_failures: u32,
-    read_again: Option<Instant>,
+    pub(super) read_again: Option<Instant>,
     /// Since when the Worship API seems switched off (the services list, or a song use, was a
     /// 404): song uses wait until a check that began after it is answered.
     api_off: Option<Instant>,
@@ -281,7 +295,6 @@ impl Connection {
             next_check: None,
             checking: false,
             check_again: false,
-            forced: false,
             waiting: None,
             apply_at: None,
             list: ServicesReply::default(),
@@ -296,6 +309,8 @@ impl Connection {
             wait_until: None,
             pair_wait_until: None,
             reading: false,
+            on_screen: false,
+            held: Vec::new(),
             read_failures: 0,
             read_again: None,
             api_off: None,
@@ -434,21 +449,27 @@ impl Connection {
             };
             // A code works once: it is sent only once the store for secrets has shown it can keep
             // the token it brings.
+            let not_kept =
+                |why: String| NotPaired { log: "the token couldn't be kept".to_owned(), words: why, wait: None };
             let outcome = super::token::can_keep(&address)
-                .map_err(|why| (why, None))
+                .map_err(not_kept)
                 .and_then(|()| {
-                    client::pair(&address, &request).map_err(|problem| match problem {
-                        Problem::Wait(wait) => (String::new(), Some(wait)),
-                        problem => (problem_words(&problem), None),
+                    client::pair(&address, &request).map_err(|problem| NotPaired {
+                        log: problem_log(&problem),
+                        wait: if let Problem::Wait(wait) = problem { Some(wait) } else { None },
+                        words: problem_words(&problem),
                     })
                 })
                 .and_then(|paired| {
                     // Disconnected (or paired again) meanwhile: the token is kept nowhere, and
-                    // this answer is let go.
-                    if alive.load(Ordering::Relaxed) != generation {
-                        return Err((String::new(), None));
+                    // this answer is let go. Checked in the same turn as the keeping, which
+                    // Disconnect's forgetting waits for.
+                    let wanted = || alive.load(Ordering::Relaxed) == generation;
+                    match super::token::keep_if(&address, &paired.token, wanted) {
+                        Ok(true) => Ok(paired),
+                        Ok(false) => Err(NotPaired { words: String::new(), wait: None, log: String::new() }),
+                        Err(why) => Err(not_kept(why)),
                     }
-                    super::token::save(&address, &paired.token).map(|()| paired).map_err(|why| (why, None))
                 });
             let _ = tx.send(Answer::Paired(generation, address, outcome));
         });
@@ -458,10 +479,7 @@ impl Connection {
     /// Forgets the token here (TimelyChurch lists the computer until it is disconnected there)
     /// and stops following. The songs and playlists already made stay as they are.
     pub fn disconnect(&mut self) {
-        if !self.settings.address.is_empty() {
-            let address = self.settings.address.clone();
-            std::thread::spawn(move || super::token::forget(&address));
-        }
+        self.held.clear();
         self.token = None;
         self.settings.connected = false;
         self.settings.disconnected_there = false;
@@ -470,6 +488,7 @@ impl Connection {
         }
         self.save_settings();
         self.new_connection();
+        self.forget_token();
         self.status = Status::NotConnected;
         self.trouble = None;
         self.waiting = None;
@@ -486,7 +505,6 @@ impl Connection {
             }
             Status::Connected | Status::Refused => {
                 self.next_check = Some(Instant::now());
-                self.forced = true;
                 Ok(())
             }
             // The kept token couldn't be read: read again now.
@@ -503,6 +521,18 @@ impl Connection {
         }
     }
 
+    /// Forgets the kept token on a thread of its own, unless a newer pairing has begun by the time
+    /// its turn comes (it then keeps its own token at this address). Called once the connection
+    /// has started afresh (`new_connection`), so a pairing still under way can't keep its token
+    /// after this: see `token::keep_if`.
+    fn forget_token(&self) {
+        if self.settings.address.is_empty() {
+            return;
+        }
+        let (address, alive, generation) = (self.settings.address.clone(), self.alive.clone(), self.generation);
+        std::thread::spawn(move || super::token::forget_if(&address, || alive.load(Ordering::Relaxed) == generation));
+    }
+
     /// Starts afresh: answers still to come for the connection before are let go.
     fn new_connection(&mut self) {
         self.generation += 1;
@@ -516,16 +546,15 @@ impl Connection {
         self.read_failures = 0;
     }
 
-    /// True when a check is due and may start: none under way, and nothing waiting to be
-    /// applied (unless Check Now asked), so a long time on screen doesn't fetch the same songs
-    /// again and again. Refused for now, a check is due on the paused clock or when Try Again
-    /// asks for one (see `trouble_with`). Never while TimelyChurch asked to wait, Check Now or
-    /// not.
+    /// True when a check is due and may start: none under way. Checks go on while what an
+    /// earlier one found waits to be applied (something on screen): what they find joins it,
+    /// the newest list winning, and the songs waiting aren't fetched again unless they changed
+    /// since. Refused for now, a check is due on the paused clock or when Try Again asks for one
+    /// (see `trouble_with`). Never while TimelyChurch asked to wait, Check Now or not.
     pub fn check_due(&self) -> bool {
         matches!(self.status, Status::Connected | Status::Refused)
             && self.token.is_some()
             && !self.checking
-            && (self.waiting.is_none() || self.forced)
             && self.next_check.is_some_and(|at| at <= Instant::now())
             && !self.asked_to_wait()
     }
@@ -547,15 +576,25 @@ impl Connection {
     pub fn start_check(&mut self, in_library: HashSet<String>, today: chrono::NaiveDate, now: i64) {
         let Some(token) = self.token.clone() else { return };
         self.checking = true;
-        self.forced = false;
         self.next_check = None;
         let from = today.format("%Y-%m-%d").to_string();
         let to = (today + chrono::Duration::days(DAYS_AHEAD)).format("%Y-%m-%d").to_string();
+        // The songs already fetched and waiting to be applied, with what the list said of each
+        // when they were: not fetched again unless that has moved.
+        let held = self
+            .waiting
+            .as_ref()
+            .map(|waiting| {
+                let asked = waiting.songs.iter().map(|(asked, _)| asked).chain(&waiting.gone);
+                asked.map(|asked| (asked.clone(), listed_stamp(&waiting.list, &asked.0, asked.1.as_ref()))).collect()
+            })
+            .unwrap_or_default();
         let input = CheckInput {
             base: self.settings.address.clone(),
             token,
             from,
             to,
+            held,
             settings: self.settings.clone(),
             in_library,
             now,
@@ -664,8 +703,13 @@ impl Connection {
                 let _ = tx.send(Answer::Sent(generation, sent, not_found, stopped));
             });
         }
-        // The store for secrets couldn't be read: asked again once its wait is over.
-        if self.status == Status::Reading && !self.reading && self.read_again.is_some_and(|at| at <= Instant::now()) {
+        // The store for secrets couldn't be read: asked again once its wait is over, and only
+        // while nothing is on screen (the system may ask its question over the window).
+        if self.status == Status::Reading
+            && !self.reading
+            && !self.on_screen
+            && self.read_again.is_some_and(|at| at <= Instant::now())
+        {
             self.read_token();
         }
         let busy = self.checking || self.sending || self.reading || self.status == Status::Pairing;
@@ -674,7 +718,11 @@ impl Connection {
         let sending = self.status == Status::Connected && self.api_off.is_none() && !self.uses.queued.is_empty();
         // Song uses held back only by a wait TimelyChurch asked for are due when it ends.
         let send_at = self.next_send.or(self.wait_until.filter(|_| self.asked_to_wait()));
-        let read_again = self.read_again.filter(|_| self.status == Status::Reading);
+        // While something is on screen, looked at again now and then, not read.
+        let read_again = self
+            .read_again
+            .filter(|_| self.status == Status::Reading)
+            .map(|at| if self.on_screen { at.max(Instant::now() + Duration::from_secs(5)) } else { at });
         let due = [self.next_check.filter(|_| asking), send_at.filter(|_| sending), read_again];
         // Nothing is due before a wait TimelyChurch asked for ends.
         let due = due.into_iter().flatten().min().map(|at| self.wait_until.map_or(at, |until| at.max(until)));
@@ -707,17 +755,33 @@ impl Connection {
                         self.save_settings();
                     }
                     // Not "no token": the store couldn't be read (a locked keyring, the Keychain's
-                    // question answered Deny). The connection is kept, said once, and the token
-                    // is read again later (sooner on Check Now).
-                    Err(why) => {
-                        crate::applog::problem("timelychurch", &why);
+                    // question answered Deny). The connection is kept and said once. Locked, it
+                    // is read again later, while nothing is on screen; turned down, only on
+                    // Check Now or at the next start.
+                    Err(unread) => {
+                        let why = unread.words;
+                        crate::applog::problem(
+                            "timelychurch",
+                            if unread.denied {
+                                "the kept connection couldn't be read: the system's question was turned down"
+                            } else {
+                                "the kept connection couldn't be read"
+                            },
+                        );
                         let first = self.read_failures == 0;
                         self.read_failures = self.read_failures.saturating_add(1);
-                        self.read_again = Some(Instant::now() + backoff(self.read_failures));
-                        let again = crate::i18n::t(
-                            "integrations.timelychurch.read_again",
-                            "The connection is kept, and SoftPresenter tries again in a while.",
-                        );
+                        self.read_again = (!unread.denied).then(|| Instant::now() + backoff(self.read_failures));
+                        let again = if unread.denied {
+                            crate::i18n::t(
+                                "integrations.timelychurch.read_denied",
+                                "The connection is kept. SoftPresenter asks for it again when you press Check Now, or at the next start.",
+                            )
+                        } else {
+                            crate::i18n::t(
+                                "integrations.timelychurch.read_again",
+                                "The connection is kept, and SoftPresenter tries again in a while.",
+                            )
+                        };
                         let why = why.trim_end();
                         let stop = if why.ends_with(['.', '!', '?', '\u{2026}']) { "" } else { "." };
                         let words = format!("{why}{stop} {again}");
@@ -763,7 +827,7 @@ impl Connection {
                 crate::applog::event("timelychurch", &format!("connected to church {}", paired.church_id));
                 self.said.push(Said::Connected(paired.church));
             }
-            Answer::Paired(_, _, Err((why, wait))) => {
+            Answer::Paired(_, _, Err(NotPaired { words, wait, log })) => {
                 // Asked to wait: no code is sent until then, and the card says until when.
                 let why = match wait {
                     Some(wait) => {
@@ -771,9 +835,9 @@ impl Connection {
                         self.pair_wait_until = Some(self.pair_wait_until.map_or(until, |was| was.max(until)));
                         pair_wait_words(until)
                     }
-                    None => why,
+                    None => words,
                 };
-                crate::applog::problem("timelychurch", &why);
+                crate::applog::problem("timelychurch", &format!("pairing didn't connect: {log}"));
                 self.status = Status::NotConnected;
                 self.trouble = Some(why);
             }
@@ -883,8 +947,6 @@ impl Connection {
         match problem {
             Problem::Disconnected => {
                 crate::applog::problem("timelychurch", "the token was refused: disconnected in TimelyChurch");
-                let address = self.settings.address.clone();
-                std::thread::spawn(move || super::token::forget(&address));
                 self.token = None;
                 self.settings.connected = false;
                 self.settings.disconnected_there = true;
@@ -893,6 +955,7 @@ impl Connection {
                 }
                 self.save_settings();
                 self.new_connection();
+                self.forget_token();
                 self.status = Status::Disconnected;
                 self.trouble = Some(disconnected_words());
                 self.said.push(Said::Disconnected);
@@ -947,7 +1010,6 @@ impl Connection {
                         self.check_again = true;
                     } else {
                         self.next_check = Some(Instant::now());
-                        self.forced = true;
                     }
                 }
             }
@@ -1011,6 +1073,18 @@ fn pair_again_words() -> String {
     .to_owned()
 }
 
+/// A problem for the log: its kind, status and code, never TimelyChurch's own words (the log goes
+/// into problem reports). The sentences of `Other`, `NotFound` and `Server` hold only a status
+/// and a code (`client::trouble`); `Unreachable`'s, the network's error.
+fn problem_log(problem: &Problem) -> String {
+    match problem {
+        Problem::Disconnected => "device_revoked".to_owned(),
+        Problem::Refused { code, .. } => format!("refused for now ({})", code.as_deref().unwrap_or("403")),
+        Problem::Wait(wait) => format!("asked to wait {} s (429)", wait.as_secs()),
+        Problem::Unreachable(why) | Problem::Other(why) | Problem::NotFound(why) | Problem::Server(why) => why.clone(),
+    }
+}
+
 /// A problem in a sentence, for the card after connecting failed.
 pub(super) fn problem_words(problem: &Problem) -> String {
     match problem {
@@ -1052,6 +1126,9 @@ struct CheckInput {
     token: String,
     from: String,
     to: String,
+    /// Songs fetched by an earlier check and waiting to be applied, with what its list said of
+    /// when each last changed.
+    held: Vec<(Asked, Option<String>)>,
     settings: Settings,
     in_library: HashSet<String>,
     now: i64,
@@ -1103,6 +1180,10 @@ fn check(input: &CheckInput) -> Result<Fetched, Problem> {
         }
     };
     let mut wanted = songs_to_fetch(&list, &input.settings, &input.in_library, input.now);
+    // Already fetched and waiting, unchanged since: not asked for again.
+    wanted.retain(|asked| {
+        !input.held.iter().any(|(held, said)| held == asked && *said == listed_stamp(&list, &asked.0, asked.1.as_ref()))
+    });
     // So many at most in one check: the rest are asked for at the next (as songs not fetched).
     let later = if wanted.len() > MOST_SONGS_A_CHECK { wanted.split_off(MOST_SONGS_A_CHECK) } else { Vec::new() };
     let church = super::church_part(&input.settings.address, input.settings.church_id.as_ref());

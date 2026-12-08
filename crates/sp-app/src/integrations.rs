@@ -860,10 +860,14 @@ fn timelychurch_page(ui: &mut egui::Ui, view: &mut crate::timelychurch::View) {
     match &view.status {
         S::Reading => {
             parts::note(ui, t("integrations.timelychurch.reading", "Reading the connection kept on this computer…"));
-            // The store couldn't be read (locked, or its question answered Deny): why, and that
-            // the connection is kept and read again.
+            // The store couldn't be read (locked, or its question answered Deny): why, that the
+            // connection is kept, and Check Now to read it again at once.
             if let Some(trouble) = &view.trouble {
                 warn(ui, trouble);
+                let key = parts::Key::plain(t("integrations.timelychurch.check_now", "Check Now"));
+                if parts::keys_line(ui, "timelychurch read again", "", &[key]).is_some() {
+                    request = Some(R::CheckNow);
+                }
             }
         }
         S::NotConnected | S::Pairing | S::Disconnected => timelychurch_connect(ui, view, &mut request),
@@ -978,6 +982,15 @@ fn timelychurch_connected(
             parts::row(ui, &row.name, &line, state.size(), |ui, place| {
                 ui.painter().galley(pos2(place.max.x - state.size().x, place.min.y), state.clone(), colour);
             });
+        }
+        // A playlist TimelyChurch changed while its song is on screen: brought up to date after.
+        for name in &view.held {
+            let held = tf(
+                "integrations.timelychurch.held",
+                "{name} waits until its song is off screen; then it is brought up to date.",
+                &[("name", name)],
+            );
+            parts::note(ui, &held);
         }
     });
     let refused = view.status == crate::timelychurch::Status::Refused;

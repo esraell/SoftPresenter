@@ -27,6 +27,8 @@ pub struct View {
     pub services: Vec<ServiceRow>,
     /// Songs shown in services that TimelyChurch hasn't been told of yet.
     pub uses_waiting: usize,
+    /// The playlists TimelyChurch changed that wait until their song is off screen.
+    pub held: Vec<String>,
     pub request: Option<Request>,
 }
 

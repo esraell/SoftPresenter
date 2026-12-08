@@ -3199,9 +3199,10 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   changed is kept and the newer version offered (`sp timelychurch newer`, `use-newer`,
   `keep-mine`); a service removed in TimelyChurch leaves its playlist, noted as removed; changes
   to songs wait while anything is on screen, and a playlist isn't made again while it holds the
-  song on screen, or while it is in front and anything is on screen or Next has one of its items
-  lined up. A system store for secrets that can't be read (locked, or its question answered
-  Deny) keeps the connection, says so once and reads it again later. A TimelyChurch song put on screen from its service's
+  song on screen (the card says it waits; checks go on meanwhile, the newest kept). A system
+  store for secrets that can't be read (locked, or its question answered Deny) keeps the
+  connection, says so once, and reads it again later while nothing is on screen, or, when the
+  question was turned down, only on Check Now or at the next start. A TimelyChurch song put on screen from its service's
   playlist on the service's day is told to TimelyChurch once per service, queued on disk with
   its own idempotency key until sent (none for a computer whose pairing didn't allow it, and a
   key longer than TimelyChurch's 8 letters is left out of the use). A computer disconnected in

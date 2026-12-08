@@ -49,7 +49,9 @@ pub enum Problem {
     /// made work offline; it is asked again later.
     Unreachable(String),
     /// The services list isn't there (404): TimelyChurch's Worship API is switched off for the
-    /// church (every request is a 404 then), or the address isn't the church's. In a sentence.
+    /// church (every request is a 404 then), or the address isn't the church's. In a sentence
+    /// with its status and code (as `Server` and `Other` from an answer: never TimelyChurch's
+    /// own words, as these go into the log).
     NotFound(String),
     /// TimelyChurch answered with a problem of its own (5xx): asked again on the backoff, as
     /// when it can't be reached. In a sentence.
@@ -300,8 +302,10 @@ fn trouble(status: u16, body: &str, wait: Option<Duration>, max_age: Option<Dura
             Problem::Wait(wait.or_else(said).unwrap_or(Duration::from_secs(60)))
         }
         503 if wait.is_some() => Problem::Wait(wait.unwrap_or(Duration::from_secs(60))),
+        // Its status and its code, never its own words: this sentence goes into the log too, and
+        // the log goes into problem reports.
         _ => {
-            let said = wire::Refusal::words(body).map(|words| format!(": {words}")).unwrap_or_default();
+            let said = wire::Refusal::read(body).code().map(|code| format!(": {code}")).unwrap_or_default();
             let words = crate::i18n::tf(
                 "integrations.timelychurch.problem",
                 "TimelyChurch answered with a problem ({code}{said}).",
@@ -471,8 +475,7 @@ pub fn song_use(base: &str, token: &str, used: &SongUse, key: &str) -> Result<Se
         400 | 410 | 422 => Ok(Sent::Refused(words(status, &body))),
         // The device wasn't given the scope for song uses: never taken, and nothing to pause.
         403 if wire::Refusal::read(&body).codes().iter().any(|code| code == "insufficient_scope") => {
-            let said = wire::Refusal::read(&body).message().map(|words| format!(": {words}")).unwrap_or_default();
-            Ok(Sent::Refused(format!("403 insufficient_scope{said}")))
+            Ok(Sent::Refused("403 insufficient_scope".to_owned()))
         }
         _ => Err(trouble(status, &body, wait, max_age)),
     }

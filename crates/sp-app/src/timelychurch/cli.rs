@@ -120,6 +120,9 @@ impl crate::App {
             if rows.len() == 1 { "" } else { "s" },
             if waiting == 1 { "" } else { "s" }
         ));
+        for name in &connection.held {
+            text.push_str(&format!("; {} waits until its song is off screen", one_line(name)));
+        }
         if let Some(trouble) = &connection.trouble {
             text.push_str(&format!(". {}", trouble.trim_end_matches('.')));
         }
@@ -137,6 +140,7 @@ impl crate::App {
                 "uses_waiting": waiting,
                 "uses_counted": connection.uses.counted.len(),
                 "trouble": connection.trouble,
+                "waiting_for_screen": connection.held,
             }),
         )
     }

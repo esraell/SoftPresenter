@@ -338,6 +338,8 @@
   "integrations.timelychurch.refused.unknown": "TimelyChurch зараз не розпізнав підключення цього компʼютера. SoftPresenter сам запитає ще раз; якщо відповідь не зміниться, відʼєднайтеся тут і підключіться знову з новим кодом підключення.",
   "integrations.timelychurch.not_read": "Не вдалося прочитати підключення, збережене на цьому компʼютері: {error}",
   "integrations.timelychurch.read_again": "Підключення збережено, і SoftPresenter спробує ще раз трохи згодом.",
+  "integrations.timelychurch.read_denied": "Підключення збережено. SoftPresenter знову попросить його, коли ви натиснете «Перевірити зараз», або під час наступного запуску.",
+  "integrations.timelychurch.held": "«{name}» чекає, доки його пісня зійде з екрана; потім список оновиться.",
   "integrations.timelychurch.pair_wait": "TimelyChurch попросив SoftPresenter зачекати, перш ніж пробувати інший код підключення. Спробуйте знову після {time}.",
   "integrations.timelychurch.state.refused": "Призупинено",
   "integrations.timelychurch.refused.kept": "Підключення збережено. SoftPresenter сам знову запитує TimelyChurch приблизно кожні 15 хвилин і продовжує, щойно той відповість. «Перевірити зараз» запитує одразу.",

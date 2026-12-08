@@ -338,6 +338,8 @@
   "integrations.timelychurch.refused.unknown": "TimelyChurch сейчас не узнал подключение этого компьютера. SoftPresenter сам спросит ещё раз; если ответ не изменится, отключитесь здесь и подключитесь снова с новым кодом привязки.",
   "integrations.timelychurch.not_read": "Не удалось прочитать подключение, сохранённое на этом компьютере: {error}",
   "integrations.timelychurch.read_again": "Подключение сохранено, и SoftPresenter попробует ещё раз чуть позже.",
+  "integrations.timelychurch.read_denied": "Подключение сохранено. SoftPresenter снова запросит его, когда вы нажмёте «Проверить сейчас», или при следующем запуске.",
+  "integrations.timelychurch.held": "«{name}» ждёт, пока его песня уйдёт с экрана; потом список обновится.",
   "integrations.timelychurch.pair_wait": "TimelyChurch просит SoftPresenter подождать, прежде чем пробовать другой код привязки. Попробуйте снова после {time}.",
   "integrations.timelychurch.state.refused": "Приостановлено",
   "integrations.timelychurch.refused.kept": "Подключение сохранено. SoftPresenter сам снова спрашивает TimelyChurch примерно каждые 15 минут и продолжает, как только тот ответит. «Проверить сейчас» спрашивает сразу.",

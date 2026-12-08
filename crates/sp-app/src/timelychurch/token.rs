@@ -19,16 +19,29 @@ fn account(address: &str) -> String {
     address.trim_end_matches('/').to_lowercase().chars().take(100).collect()
 }
 
+/// Why the token couldn't be read: in a sentence, and whether the person turned the system's
+/// question down (`secrets::Unread`).
+pub use crate::secrets::Unread;
+
+/// One keeping or forgetting at a time, each with the check that says it is still wanted: so a
+/// pairing ended after Disconnect can never keep its token, whichever thread comes first.
+static KEEPING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn keeping() -> std::sync::MutexGuard<'static, ()> {
+    KEEPING.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 /// The token kept for this address, if there is one; `Ok(None)` only when the store answered
 /// that it has none. The error (the store couldn't be read: a locked keyring, the Keychain's
-/// question answered Deny) is a sentence, and is never taken for "no token".
-pub fn load(address: &str) -> Result<Option<String>, String> {
-    let kept = store::get(SERVICE, &account(address)).map_err(|error| {
-        crate::i18n::tf(
+/// question answered Deny) is never taken for "no token".
+pub fn load(address: &str) -> Result<Option<String>, Unread> {
+    let kept = store::read(SERVICE, &account(address)).map_err(|unread| Unread {
+        words: crate::i18n::tf(
             "integrations.timelychurch.not_read",
             "The connection kept on this computer couldn't be read: {error}",
-            &[("error", &error)],
-        )
+            &[("error", &unread.words)],
+        ),
+        denied: unread.denied,
     })?;
     Ok(kept.filter(|token| !token.is_empty()))
 }
@@ -40,30 +53,47 @@ pub fn load(address: &str) -> Result<Option<String>, String> {
 pub fn can_keep(address: &str) -> Result<(), String> {
     let beside = format!("{} (check)", account(address).chars().take(90).collect::<String>());
     let kept = store::set(SERVICE, &beside, "check").and_then(|()| store::delete(SERVICE, &beside));
-    kept.map_err(|error| {
-        crate::i18n::tf(
-            "integrations.timelychurch.not_kept",
-            "The connection could not be kept on this computer: {error}",
-            &[("error", &error)],
-        )
-    })
+    kept.map_err(|error| not_kept(&error))
+}
+
+fn not_kept(error: &str) -> String {
+    crate::i18n::tf(
+        "integrations.timelychurch.not_kept",
+        "The connection could not be kept on this computer: {error}",
+        &[("error", error)],
+    )
+}
+
+/// Keeps the token for this address, if `wanted` still says so when its turn comes (the pairing
+/// it came from wasn't let go meanwhile): true when kept. The error is a sentence.
+pub fn keep_if(address: &str, token: &str, wanted: impl Fn() -> bool) -> Result<bool, String> {
+    let _turn = keeping();
+    if !wanted() {
+        return Ok(false);
+    }
+    store::set(SERVICE, &account(address), token).map_err(|error| not_kept(&error))?;
+    Ok(true)
 }
 
 /// Keeps the token for this address. The error is a sentence.
+#[cfg(test)]
 pub fn save(address: &str, token: &str) -> Result<(), String> {
-    store::set(SERVICE, &account(address), token).map_err(|error| {
-        crate::i18n::tf(
-            "integrations.timelychurch.not_kept",
-            "The connection could not be kept on this computer: {error}",
-            &[("error", &error)],
-        )
-    })
+    keep_if(address, token, || true).map(|_| ())
 }
 
-/// Forgets the token for this address (here only: TimelyChurch lists the computer until it is
+/// Forgets the token for this address, if `wanted` still says so when its turn comes (no newer
+/// pairing has begun meanwhile; here only: TimelyChurch lists the computer until it is
 /// disconnected there).
+pub fn forget_if(address: &str, wanted: impl Fn() -> bool) {
+    let _turn = keeping();
+    if wanted() {
+        let _ = store::delete(SERVICE, &account(address));
+    }
+}
+
+/// Forgets the token for this address, whatever else is under way.
 pub fn forget(address: &str) {
-    let _ = store::delete(SERVICE, &account(address));
+    forget_if(address, || true);
 }
 
 #[cfg(not(test))]
@@ -74,35 +104,58 @@ use crate::secrets as store;
 #[cfg(test)]
 pub(super) mod store {
     static KEPT: std::sync::Mutex<Vec<(String, String, String)>> = std::sync::Mutex::new(Vec::new());
-    /// The accounts (addresses) whose reads and writes fail, as a locked store's do.
-    static FAILING: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+    /// The accounts (addresses) whose reads and writes fail, as a locked store's do, and whether
+    /// the person turned the question down; and how many reads each account had.
+    static FAILING: std::sync::Mutex<Vec<(String, bool)>> = std::sync::Mutex::new(Vec::new());
+    static READS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
 
-    /// The store fails (`true`) or works again for this address and what is kept beside it.
-    pub fn failing(address: &str, fails: bool) {
+    /// How the store answers for this address and what is kept beside it.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum Answers {
+        Works,
+        /// Locked: every read and write fails.
+        Locked,
+        /// The person turned the system's question down (the Keychain's Deny).
+        Denied,
+    }
+
+    pub fn answers(address: &str, answers: Answers) {
         let account = super::account(address);
         let mut failing = FAILING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        failing.retain(|have| *have != account);
-        if fails {
-            failing.push(account);
+        failing.retain(|(have, _)| *have != account);
+        if answers != Answers::Works {
+            failing.push((account, answers == Answers::Denied));
         }
     }
 
-    fn fails(account: &str) -> Result<(), String> {
+    /// How many times the token for this address was read.
+    pub fn reads(address: &str) -> usize {
+        let account = super::account(address);
+        READS.lock().unwrap_or_else(std::sync::PoisonError::into_inner).iter().filter(|a| **a == account).count()
+    }
+
+    fn fails(account: &str) -> Result<(), crate::secrets::Unread> {
         let failing = FAILING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        match failing.iter().any(|have| account.starts_with(have.as_str())) {
-            true => Err("the keyring is locked".to_owned()),
-            false => Ok(()),
+        match failing.iter().find(|(have, _)| account.starts_with(have.as_str())) {
+            Some((_, true)) => {
+                Err(crate::secrets::Unread { words: "the person said no to the question".to_owned(), denied: true })
+            }
+            Some((_, false)) => {
+                Err(crate::secrets::Unread { words: "the keyring is locked".to_owned(), denied: false })
+            }
+            None => Ok(()),
         }
     }
 
-    pub fn get(service: &str, account: &str) -> Result<Option<String>, String> {
+    pub fn read(service: &str, account: &str) -> Result<Option<String>, crate::secrets::Unread> {
+        READS.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(account.to_owned());
         fails(account)?;
         let kept = KEPT.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         Ok(kept.iter().find(|(s, a, _)| s == service && a == account).map(|(_, _, secret)| secret.clone()))
     }
 
     pub fn set(service: &str, account: &str, secret: &str) -> Result<(), String> {
-        fails(account)?;
+        fails(account).map_err(|unread| unread.words)?;
         delete(service, account)?;
         let mut kept = KEPT.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         kept.push((service.to_owned(), account.to_owned(), secret.to_owned()));

@@ -517,16 +517,6 @@ impl Refusal {
         };
         shown(message?)
     }
-
-    /// The refusal's own words, short and on one line, if it has any: its message, else what
-    /// "error" says.
-    pub fn words(body: &str) -> Option<String> {
-        let refusal = Refusal::read(body);
-        refusal.message().or_else(|| match &refusal.error {
-            Some(serde_json::Value::String(text)) => shown(text),
-            _ => None,
-        })
-    }
 }
 
 /// Words a server sent, as the window shows them: plain text on one line, without control
