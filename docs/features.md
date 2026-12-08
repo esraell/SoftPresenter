@@ -18,7 +18,9 @@ NDI source and touched nothing in the library. It holds even for starts made wit
 each other, and a copy that crashed or was ended from Task Manager holds nothing. A start made
 while the copy running is closing waits for it to close, then opens. One whose copy running
 doesn't answer within ten seconds ends, saying so in that copy's log (and on Windows in a
-message: wait, or end it in Task Manager). Files named to
+message: wait, or end it in Task Manager). That log says when its copy took hold of the data
+folder and how long its log then took to open, when a quit began, and when the program ended,
+so such a start can be placed beside them. Files named to
 open on such a start aren't opened (`sp song import`, `sp media add` add them). Copies with data
 folders of their own (`SOFTPRESENTER_DATA`) run side by side.
 

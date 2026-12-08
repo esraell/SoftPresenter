@@ -195,6 +195,32 @@ fn settle(
     }
 }
 
+/// What this copy's log says first, once it is open, of the hold it took on its data folder: when,
+/// by the clock, and how long after that the log opened. A start turned away that got no answer
+/// says so in this same log, with its own time (`at_start`): it came while this copy was still
+/// starting (before its log opened, or before its window answered), or while one was still
+/// ending ([`ending_words`]).
+pub fn held_words(at: chrono::DateTime<chrono::Local>, before_log: Duration) -> String {
+    format!(
+        "this copy took the hold on its data folder at {}; its log opened {} ms after that",
+        at.format("%H:%M:%S%.3f"),
+        before_log.as_millis()
+    )
+}
+
+/// What the log says last, as the program ends and its hold on the data folder goes with it: how
+/// long after the quit began (when it did, with the app's own Quit), and how long letting go of
+/// everything took once the window's loop had ended.
+pub fn ending_words(since_quit: Option<Duration>, letting_go: Duration) -> String {
+    let since =
+        since_quit.map_or(String::new(), |since| format!(", {:.1} s after the quit began", since.as_secs_f64()));
+    format!(
+        "the program ends{since}: letting go of everything took {} ms once its loop had ended, and its hold on the \
+         data folder goes now",
+        letting_go.as_millis()
+    )
+}
+
 /// The words a start that got no answer shows in a message of the system's own, when it shows one:
 /// only on Windows, where a start from its icon has no console to say anything in, and never in a
 /// quiet run (a test's), where nobody would close it.
@@ -267,6 +293,28 @@ fn mutex_name(folder: &str) -> String {
 mod tests {
     use super::*;
     use std::path::PathBuf;
+
+    /// A church's PC said a start found SoftPresenter "already running, or still closing", and
+    /// nothing in the log said which: it says when this copy took the folder and how long its
+    /// log took to open, and when the program let it go, so the turned-away start's own line can
+    /// be placed between them.
+    #[test]
+    fn the_log_says_when_the_hold_was_taken_and_when_the_program_lets_it_go() {
+        let at = chrono::NaiveDate::from_ymd_opt(2026, 12, 6)
+            .and_then(|day| day.and_hms_milli_opt(9, 41, 7, 52))
+            .and_then(|time| time.and_local_timezone(chrono::Local).single())
+            .expect("a time of day");
+        assert_eq!(
+            held_words(at, Duration::from_millis(4213)),
+            "this copy took the hold on its data folder at 09:41:07.052; its log opened 4213 ms after that"
+        );
+        assert_eq!(
+            ending_words(Some(Duration::from_millis(2500)), Duration::from_millis(1830)),
+            "the program ends, 2.5 s after the quit began: letting go of everything took 1830 ms once its loop had \
+             ended, and its hold on the data folder goes now"
+        );
+        assert!(ending_words(None, Duration::from_millis(40)).starts_with("the program ends: letting go"));
+    }
 
     fn folder(name: &str) -> PathBuf {
         let folder = std::env::temp_dir().join(format!("softpresenter-one-copy-{}-{name}", std::process::id()));

@@ -14636,6 +14636,7 @@ impl App {
     /// What a quit does at once, however it came: what was changed is handed to be saved, and
     /// the screens close (their NDI sources stopped, see `NdiOutput::stop`).
     fn begin_quit(&mut self) {
+        applog::event("quit", "quitting: saving, then letting go of everything");
         // Words typed in Edit Words and not yet finished with Done are kept, as Done keeps them,
         // and so is a playlist's or library's name typed and not yet confirmed; then they are
         // saved with the rest. Not in `hand_over_all`: Windows asking the app to close runs that
@@ -16289,6 +16290,8 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
+    // How long each step before the log opens took is said in the log too (`start_steps`).
+    start_steps::mark("options read");
     // Folders kept under the project's old name are renamed to the new one, once, before the
     // log opens in its new place.
     let moved = renamed::move_old_folders();
@@ -16297,7 +16300,7 @@ fn main() -> ExitCode {
     // nothing in the library. Taken after the renaming above, which making the hold's folder
     // first would stop, and before anything else; kept until the program ends, when the system
     // lets it go however it ends. A list of the displays only prints it and quits.
-    let (_one_copy, one_copy_said) = if options.list_displays {
+    let (hold, one_copy_said) = if options.list_displays {
         (None, None)
     } else {
         match one_copy::at_start(options.capture_home.is_some(), !options.paths.is_empty()) {
@@ -16305,15 +16308,14 @@ fn main() -> ExitCode {
             one_copy::Start::End(code) => return code,
         }
     };
-    // On a Mac the library moves to Documents, once. Songs named by path or title in files from
-    // before songs were found by id are named by id, once, in whichever library folder is in use.
-    // Neither for a list of the displays, which isn't held and may run beside the copy running.
-    let (to_documents, settled) = if options.list_displays {
-        (Vec::new(), Vec::new())
-    } else {
-        let to_documents = library_folder::move_to_documents();
-        (to_documents, bible_store::data_dir().map(|dir| song_ids::settle(&dir, true)).unwrap_or_default())
-    };
+    // When the hold was taken, by the clock too, for the log once it is open: a start turned away
+    // meanwhile says so in this copy's log, with its own time (`one_copy::held_words`).
+    let held_at = (Instant::now(), chrono::Local::now());
+    start_steps::mark("folder held");
+    // On a Mac the library moves to Documents, once. Not for a list of the displays, which isn't
+    // held and may run beside the copy running.
+    let to_documents = if options.list_displays { Vec::new() } else { library_folder::move_to_documents() };
+    start_steps::mark("library moved");
     applog::start();
     // The system's player (on a Mac) gets as long to read a video's file as the screens wait
     // for a video's first picture; then FFmpeg is asked instead (see `sp_video::set_open_limit`).
@@ -16325,9 +16327,22 @@ fn main() -> ExitCode {
     // running on this folder, leaves that copy's note alone.
     let _last_run = (!options.list_displays).then(applog::last_run::begin);
     start_steps::mark("log opened");
+    if hold.is_some() {
+        applog::event("start", &one_copy::held_words(held_at.1, held_at.0.elapsed()));
+    }
     if let Some(said) = &one_copy_said {
         applog::event("start", said);
     }
+    // Songs named by path or title in files from before songs were found by id are named by id,
+    // once, in whichever library folder is in use, and a song file copied in the Finder is given
+    // an id of its own: every song file is read for it, at every start, so it comes after the
+    // log has opened and its time is said (`start_steps`). Not for a list of the displays.
+    let settled = if options.list_displays {
+        Vec::new()
+    } else {
+        bible_store::data_dir().map(|dir| song_ids::settle(&dir, true)).unwrap_or_default()
+    };
+    start_steps::mark("song ids settled");
     reports::start(options.capture_home.is_some());
     // Whether this copy keeps the videos' FFmpeg in a folder of its own (Windows), worked out
     // before anything looks for FFmpeg.
@@ -16754,7 +16769,13 @@ fn main() -> ExitCode {
         }
         return ExitCode::FAILURE;
     }
-    if app.failed { ExitCode::FAILURE } else { ExitCode::SUCCESS }
+    let code = if app.failed { ExitCode::FAILURE } else { ExitCode::SUCCESS };
+    // Everything is let go, then the log says so last: until the program ends, its hold on the
+    // data folder turns another start away ("already running, or still closing").
+    let (loop_ended, quit_began) = (Instant::now(), app.quitting);
+    drop(app);
+    applog::event("quit", &one_copy::ending_words(quit_began.map(|at| at.elapsed()), loop_ended.elapsed()));
+    code
 }
 
 #[cfg(test)]
