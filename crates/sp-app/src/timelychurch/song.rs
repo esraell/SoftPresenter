@@ -123,7 +123,7 @@ pub fn make_song(church: &str, song: &Song, most_lines: usize, now: i64) -> Made
         catalog: None,
     };
     let made_hash = catalog::fingerprint(&made);
-    let arrangement = song.arrangement.as_ref().map(|a| &a.id).filter(|id| id.is_safe());
+    let arrangement = song.arrangement.as_ref().map(|a| &a.id).filter(|id| id.is_number());
     made.catalog = Some(Box::new(CatalogOrigin {
         source: super::SOURCE.to_owned(),
         key: super::song_key(church, &song.id, arrangement),

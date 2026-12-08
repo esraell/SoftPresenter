@@ -86,7 +86,14 @@ pub fn parse_song_key(key: &str) -> Option<(String, Id, Option<Id>)> {
         Some((song, arrangement)) => (Id::new(song), Some(Id::new(arrangement))),
         None => (Id::new(rest), None),
     };
-    (song.is_safe() && arrangement.as_ref().is_none_or(Id::is_safe)).then(|| (church.to_owned(), song, arrangement))
+    (song.is_number() && arrangement.as_ref().is_none_or(Id::is_number)).then(|| (church.to_owned(), song, arrangement))
+}
+
+/// The song and arrangement a song's key names, when it is a song of this church (`church`, its
+/// part of the keys): a song made for another church is never matched to this one's songs.
+pub fn song_of(key: &str, church: &str) -> Option<(Id, Option<Id>)> {
+    let (made_for, song, arrangement) = parse_song_key(key)?;
+    (!church.is_empty() && made_for == church).then_some((song, arrangement))
 }
 
 /// What a playlist was made from: a setlist or a service plan.
@@ -117,7 +124,7 @@ pub fn service_key(church: &str, from: &Made) -> String {
 /// (`127.0.0.1:4320/church-7`), so a stand-in's church never shares one with a real church.
 /// Empty without an id fit for a key.
 pub fn church_part(base: &str, church_id: Option<&Id>) -> String {
-    let Some(id) = church_id.filter(|id| id.is_safe()) else { return String::new() };
+    let Some(id) = church_id.filter(|id| id.is_number()) else { return String::new() };
     if base == BUILT_IN {
         return format!("church-{id}");
     }
@@ -133,11 +140,24 @@ fn fingerprint_of(value: &impl serde::Serialize) -> String {
     Sha256::digest(json.as_bytes())[..8].iter().map(|b| format!("{b:02x}")).collect()
 }
 
+/// The most letters of a name or title kept, "…" included.
+const LONGEST_NAME: usize = 300;
+
 /// A name or title as TimelyChurch sends it, with the few HTML escapes some of its titles carry
-/// (`&amp;` for `&`) turned back into their letters, and the spaces at the ends taken off.
+/// (`&amp;` for `&`) turned back into their letters, on one line: control characters (`&#27;`
+/// as much as one sent as it is) become spaces, the characters that change how text around them
+/// reads are taken out (`mcp::plain_line`), runs of spaces are one, and it is
+/// [`LONGEST_NAME`] letters at most. So nothing TimelyChurch names can steer a terminal or the
+/// log.
 fn plain(text: &str) -> String {
+    let start: String = text.chars().take(LONGEST_NAME * 20).collect();
+    crate::mcp::plain_line(&unescaped(&start), LONGEST_NAME - 1)
+}
+
+/// The text with its HTML escapes turned back into their letters.
+fn unescaped(text: &str) -> String {
     if !text.contains('&') {
-        return text.trim().to_owned();
+        return text.to_owned();
     }
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
@@ -173,7 +193,7 @@ fn plain(text: &str) -> String {
         }
     }
     out.push_str(rest);
-    out.trim().to_owned()
+    out
 }
 
 #[cfg(test)]

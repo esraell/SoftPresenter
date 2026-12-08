@@ -87,7 +87,8 @@ digit strings.
 
 | Answer | Meaning | SoftPresenter |
 |---|---|---|
-| 401 `unauthenticated`, 401 `device_revoked` | No token or one TimelyChurch doesn't know; or the computer was disconnected in TimelyChurch (or idle for 90 days). | Either: forgets the token, says "This computer was disconnected from TimelyChurch", asks nothing more until paired again. The file says only `device_revoked` means pair again; SoftPresenter always sends the token it was given, so `unauthenticated` can only mean TimelyChurch no longer knows it, and TimelyChurch's own message for it says to pair again (a question to ask on issue #6: see [What waits](#what-waits-on-timelychurch)). |
+| 401 `device_revoked` | The computer was disconnected in TimelyChurch (or idle for 90 days). The only answer the file says means pair again. | Forgets the token, says "This computer was disconnected from TimelyChurch", asks nothing more until paired again. |
+| 401 `unauthenticated`, or a 401 with no body | No token, or one TimelyChurch doesn't know; or a passing fault, or something in front of TimelyChurch answering. | Paused, as for a 403 below: the token stays, the card says Paused in TimelyChurch's words (or "TimelyChurch didn't recognise this computer's connection just now. SoftPresenter asks again by itself; if it keeps saying so, disconnect here and connect again with a new pairing code."), said once, asked again on the slow clock, and the first answer ends it. A 401 to a pairing code is the code. |
 | 403 `church_inactive`, `subscription_inactive`, `plan_feature_missing`, `device_limit` | Paused: the church, its subscription or its plan (or, to a pairing code, its five paired apps). The same token works again once it is back. | Keeps the token; the card says Paused, in TimelyChurch's words; asks again after the 403's `Retry-After` or `max-age`, else every 15 minutes, and resumes on the first answer (see [Keeping in step](#keeping-in-step)). |
 | 403 `insufficient_scope` | To a song use: the device wasn't given `song-use:write`. | The use is let go (said in the log); nothing is paused. A device paired without the scope counts no song uses at all. |
 | 404 `not_found` | An id that is missing, or another church's. | A song: noted as gone. The services list (which TimelyChurch's file doesn't list a 404 for; earlier, every request while the API is switched off for a church): shown, asked again with the backoff below, and song uses wait. A song use: kept until a 404 comes again after a list was answered. A pairing code: said as TimelyChurch's answer, not as the code. |
@@ -217,7 +218,9 @@ nothing more is asked with the old token.
    doesn't say when its song changed: every song of a service whose last-changed time changed,
    and each song about once a day. A song TimelyChurch deleted (404) is asked for again when
    its `song_updated_at` moves (or, without one, once a day). Each song's reply is kept as sent
-   (`TimelyChurch/songs/`), so a newer version offered can be taken later with no network.
+   (`TimelyChurch/songs/`, a folder for each church), so a newer version offered can be taken
+   later with no network, and never from another church's song with the same id. One check
+   fetches 300 songs at most; any more wait for the next.
 
 A song that couldn't be fetched (no network part way, a 5xx, an answer that wasn't a song)
 leaves its services not taken as seen, so the next check asks for their songs again. No
@@ -228,17 +231,20 @@ the songs fetched so far; the rest wait for the next check, which comes no soone
 applied, saved or drawn for it.
 
 **Applying** happens on the window's thread. New songs and new playlists come at once. Changes
-to songs and playlists wait while anything is on screen (as the catalog's updates do), a song
-open in the editor waits until it is closed; what waits is looked at again every 20 seconds, and
+to songs wait while anything is on screen (as the catalog's updates do), a song open in the
+editor waits until it is closed. Nothing moves under the operator: a playlist made again waits
+while it holds the song on screen, wherever it is in the list, and the playlist in front waits
+while anything is on screen or Next has one of its items lined up (`app::must_wait`); what waits is looked at again every 20 seconds, and
 no new check starts meanwhile (Check Now still does). Notices say what came, what was brought up to date, what is offered
 and what was removed.
 
-**Problems:** a 401, or a 403 that says `device_revoked` in any place a code may be (`error`,
+**Problems:** `device_revoked`, in a 401 or a 403, in any place a code may be (`error`,
 `error.code` or `code`, whatever the others say), means the computer was
 disconnected in TimelyChurch: the token is forgotten, the card and the notices say "This
 computer was disconnected from TimelyChurch", and nothing more is asked until it is connected
-again. Any other 403 (`subscription_inactive`, `plan_feature_missing`, a code not known yet, or
-no code at all) is a refusal for now (`Status::Refused`): the token, the connection and the list
+again. Any other 401 (`unauthenticated`, or no body at all) and any other 403
+(`subscription_inactive`, `plan_feature_missing`, a code not known yet, or no code at all) is a
+refusal for now (`Status::Refused`): the token, the connection and the list
 kept all stay; the card says Paused, with TimelyChurch's message ("TimelyChurch says: …") or,
 when it gives none, a sentence of ours for its code; the notices and the log say it once, and
 answers still to come from before are let go, so a check and a send refused together say it
@@ -258,7 +264,10 @@ letters) taken out (`wire::shown`, through the same cleaning as other programs' 
 assistants' card), at most 200 letters with "…" at a cut, and never made a link. Only its first
 4,000 letters are looked at. Its code is used only when it is letters, figures, `_`, `-` and `.`
 (64 at most), in lower case. The church's name from pairing is cleaned the same way (100
-letters at most). A 429 (or 503 with Retry-After) is waited
+letters at most), and so is every name and title TimelyChurch sends, after its HTML escapes are
+undone (300 letters at most): an escape (`&#27;` or sent as it is) never reaches a terminal
+through `sp timelychurch services` or `newer`, which clean what they print once more. The log
+names no church, song or playlist (it goes into problem reports): keys and counts only. A 429 (or 503 with Retry-After) is waited
 out, by checks, song uses and Check Now alike. No network, or a 5xx: the playlists and songs already made work as they are (they are ordinary
 songs and playlists, saved as every other is), the card says TimelyChurch can't be reached (or
 the problem it answered), and it asks again after 30 seconds, then 60, 120, 240, 480 and every
@@ -325,7 +334,7 @@ church planner"), always there, with its logo. Its page:
   lets that connection go as another church's would be (its token is never sent anywhere) and
   says over the connect form "This computer's earlier connection to TimelyChurch can't be used
   any more. Connect again with a new pairing code."
-- **Refused for now (403):** the connected page as it is, its light saying Paused, and in the
+- **Refused for now (a 403, or a 401 that isn't `device_revoked`):** the connected page as it is, its light saying Paused, and in the
   Connection card TimelyChurch's message (or ours for its code) in amber and "The connection is
   kept. SoftPresenter asks TimelyChurch again by itself, about every 15 minutes, and carries on
   as soon as it answers. Check Now asks at once." `sp timelychurch` says "refused for now" with
@@ -339,6 +348,20 @@ started with `SOFTPRESENTER_DATA` keeps its own in its own folder, and the unit 
 theirs in memory. The token is never written to a settings file, the log, a notice, a
 command's reply or a song pack. Nothing reads the store before a church pairs: the token is
 read at the start only when the settings say one was kept at this address.
+
+A store that can't be read (a locked keyring, the Keychain's question answered Deny) is never
+taken for "no token": the connection is kept, the card (still "Reading the connection kept on
+this computer…") and the notices say "The connection kept on this computer couldn't be read:
+… The connection is kept, and SoftPresenter tries again in a while.", once, and it is read
+again after 30 s, 60, 120… up to ten minutes, or at once on `sp timelychurch check`. Before a
+pairing code is sent, the store is shown to work (something is written beside the token and
+taken away again): a code works once, so it is never spent on a token that couldn't then be
+kept. A connection let go because it was made at another address forgets its token there. A
+pairing that ends after Disconnect was pressed keeps its token nowhere.
+
+A 429 to a pairing code (TimelyChurch's pairing limits are per address, per minute and per
+hour) is held: no code is sent until it is over, and Connect says until when ("TimelyChurch
+asked SoftPresenter to wait before another pairing code is tried. Try again after 3:42 PM.").
 
 `sp timelychurch` does the same from the command line: `sp timelychurch` (how it stands),
 `echo "$CODE" | sp timelychurch connect` (the code only on the standard input, never as an
@@ -404,15 +427,16 @@ and a reading `scripture` (`heading`, `reading`), and a service's id is a string
 | Translation | `language`, `title`, `sections` (`name`, `lines` with `null`) | `status` (always `published`) |
 | Song use | `song_id`, `arrangement_id` (JSON numbers when whole numbers up to 2^53 − 1; strings otherwise, which it takes too), `used_at`, `service_id`, `service_type`, `key` (8 letters at most); header `Idempotency-Key` | — |
 | Errors | `error` (the code) and `message` (words for a person); `Retry-After` on a 429 or a 403; a 429's `retry_after` in its body when it has no `Retry-After` | — |
-| Ids | songs, arrangements and churches as integers; services as `setlist-N` or `plan-N` (letters, figures, `-`, `_`, `.` only go into an address) | — |
+| Ids | songs, arrangements and churches as integers (figures only, 18 at most); services as `setlist-N` or `plan-N`, as the file's patterns say; any other id never goes into an address, a key or a file name, and a service with one is left out of the list | — |
+| Sizes | 200 services in a list at most (the file's page), 200 items in a service, 5,000 items in all: any more are left out (and the list isn't taken as whole) | — |
 
 ## What waits on TimelyChurch
 
-- **Questions on issue #6:** whether a 401 `unauthenticated` to a token TimelyChurch gave
-  should also mean pair again (SoftPresenter takes every 401 so; the file says only
-  `device_revoked` does, while the message TimelyChurch's servers send with `unauthenticated`
-  says to pair again, as their answer to a request without a token showed on 7 December);
-  whether a 404 to
+- **Questions on issue #6:** whether a 401 `unauthenticated` to a token TimelyChurch gave can
+  pass by itself (SoftPresenter now pauses on it, as the file says only `device_revoked` means
+  pair again, though the message TimelyChurch's servers send with `unauthenticated` says to
+  pair again, as their answer to a request without a token showed on 7 December); whether a
+  404 to
   the services list can still come (the Worship API switched off for a church) now that the
   file gives a 403 `plan_feature_missing`; and whether pairing's `church.id` is always sent
   (the file's schema doesn't mark it required; SoftPresenter refuses a pairing without it).

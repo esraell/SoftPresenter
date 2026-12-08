@@ -50,8 +50,8 @@ Website: [softpresenter.com](https://softpresenter.com)
   </tr>
 </table>
 
-**Works with:** NDI, Blackmagic DeckLink, AirPlay from an iPhone, iPad or Mac (unofficial), Canva Sync and
-VoxLive captions, each optional.
+**Works with:** NDI, Blackmagic DeckLink, AirPlay from an iPhone, iPad or Mac (unofficial), Canva Sync,
+VoxLive captions and TimelyChurch, each optional.
 
 ## Who it's for
 
@@ -97,6 +97,11 @@ under Settings › About › What's new. In short:
   on in Settings, the app serves a page over HTTPS behind a password
   ([docs/remote-api.md](docs/remote-api.md)). A program, such as a button panel's, can pair with
   a one-time code from `sp remote pair` and then only runs the show.
+- **TimelyChurch.** A church on TimelyChurch's Growth or Pro plan connects in Settings ›
+  Integrations › TimelyChurch with a pairing code an administrator makes there. The next four
+  weeks of setlists and service plans come in as playlists, with their songs and translations,
+  and follow the changes made in TimelyChurch; SoftPresenter tells TimelyChurch which songs were
+  shown, for its song use report.
 - **Quick Help.** The ? at the top right switches it on: then pointing at anything says what it
   does. Off, hover hints stay out of the way.
 - **Languages.** SoftPresenter itself speaks English, Spanish, Russian, Ukrainian and German,
@@ -324,9 +329,7 @@ complete enough for a large Sunday service, simple enough for a volunteer, light
 old laptop, and open to scripts and AI. First on the list: bringing playlists and media across
 from a church's existing software, and fixing a slide's words from the Service view. After that
 come the whole app in a browser (Remote Control's API is in place; its fuller page is still
-being designed) with a phone remote. Planned with
-[TimelyChurch](https://timelychurch.com): setlists planned there for a service arriving in
-SoftPresenter by themselves. Windows already runs Sunday services beside the Mac, and Linux is
+being designed) with a phone remote. Windows already runs Sunday services beside the Mac, and Linux is
 newer; a first release that isn't a pre-release, on all three, is the other big step.
 
 The full plan, about 170 features with their size and how much each matters on a Sunday, is in

@@ -860,6 +860,11 @@ fn timelychurch_page(ui: &mut egui::Ui, view: &mut crate::timelychurch::View) {
     match &view.status {
         S::Reading => {
             parts::note(ui, t("integrations.timelychurch.reading", "Reading the connection kept on this computer…"));
+            // The store couldn't be read (locked, or its question answered Deny): why, and that
+            // the connection is kept and read again.
+            if let Some(trouble) = &view.trouble {
+                warn(ui, trouble);
+            }
         }
         S::NotConnected | S::Pairing | S::Disconnected => timelychurch_connect(ui, view, &mut request),
         S::Connected | S::Refused => timelychurch_connected(ui, view, &mut request),

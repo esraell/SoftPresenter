@@ -203,9 +203,9 @@ fn in_order(items: &[WireItem]) -> Vec<&WireItem> {
 fn planned_song(item: &WireItem) -> Planned {
     let title = title_of(item);
     match &item.song_id {
-        Some(song) if song.is_safe() => Planned::Song {
+        Some(song) if song.is_number() => Planned::Song {
             song: song.clone(),
-            arrangement: item.arrangement_id.clone().filter(Id::is_safe),
+            arrangement: item.arrangement_id.clone().filter(Id::is_number),
             title,
             key: item.key.as_deref().map(super::plain).filter(|key| !key.is_empty()),
         },

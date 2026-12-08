@@ -6,7 +6,8 @@
 //! - `services.json`: the last services list, as sent, with its ETag, so a "nothing changed"
 //!   answer after a restart still has the list it means;
 //! - `songs/`: each song as last sent, so a newer version offered can be taken later with no
-//!   network;
+//!   network, in a folder for each church (named by a fingerprint of its part of the keys), so
+//!   one church's song is never taken for another's with the same id;
 //! - `song-uses.json`: the songs shown in services that TimelyChurch hasn't been told of yet,
 //!   each with its own idempotency key, and which have been recorded already.
 //!
@@ -197,25 +198,26 @@ impl Files {
         let _ = std::fs::remove_file(self.root.join("services.json"));
     }
 
-    fn song_file(&self, song: &Id, arrangement: Option<&Id>) -> Option<PathBuf> {
-        if !song.is_safe() || arrangement.is_some_and(|a| !a.is_safe()) {
+    /// `church` is the church's part of the keys (`super::church_part`); none, no file.
+    fn song_file(&self, church: &str, song: &Id, arrangement: Option<&Id>) -> Option<PathBuf> {
+        if church.is_empty() || !song.is_number() || arrangement.is_some_and(|a| !a.is_number()) {
             return None;
         }
         let name = match arrangement {
             Some(arrangement) => format!("{song}@{arrangement}.json"),
             None => format!("{song}.json"),
         };
-        Some(self.root.join("songs").join(name))
+        Some(self.root.join("songs").join(super::fingerprint_of(&church)).join(name))
     }
 
-    /// The song as last sent, if it was kept.
-    pub fn song(&self, song: &Id, arrangement: Option<&Id>) -> Option<super::wire::Song> {
-        read(&self.song_file(song, arrangement)?)
+    /// The church's song as last sent, if it was kept.
+    pub fn song(&self, church: &str, song: &Id, arrangement: Option<&Id>) -> Option<super::wire::Song> {
+        read(&self.song_file(church, song, arrangement)?)
     }
 
-    /// Keeps a song as sent (its body, as it came).
-    pub fn save_song(&self, song: &Id, arrangement: Option<&Id>, body: &str) {
-        if let Some(file) = self.song_file(song, arrangement) {
+    /// Keeps the church's song as sent (its body, as it came).
+    pub fn save_song(&self, church: &str, song: &Id, arrangement: Option<&Id>, body: &str) {
+        if let Some(file) = self.song_file(church, song, arrangement) {
             let _ = write_text(&file, body);
         }
     }

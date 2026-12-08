@@ -8,9 +8,10 @@
 //! - Each request gives up after a while, and a reply may be only so big.
 //! - One request at a time for the device, and no more than [`MOST_A_MINUTE`] begun in any minute
 //!   ([`Pace`]): TimelyChurch counts 60 a minute for each computer, every answer (304s too).
-//! - What went wrong is one of a few [`Problem`]s the caller acts on: disconnected (401, either
-//!   `unauthenticated` or `device_revoked`, or a 403 that says `device_revoked` anywhere), refused
-//!   for now (any other 403: the church, its subscription or its plan; the token is kept), asked
+//! - What went wrong is one of a few [`Problem`]s the caller acts on: disconnected (a 401 or a
+//!   403 that says `device_revoked`, the only answer TimelyChurch's file says means pair again),
+//!   refused for now (any other 401, with no body or `unauthenticated`, and any other 403: the
+//!   church, its subscription or its plan; the token is kept), asked
 //!   to wait (429: its `Retry-After`, or its body's `retry_after`; the device then asks nothing
 //!   until the wait is over, see `sync`), not reached (the network is down: keep working
 //!   offline), the services list not there (404), or another.
@@ -29,11 +30,13 @@ const LARGEST_REPLY: u64 = 8 * 1024 * 1024;
 /// What went wrong with a request.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Problem {
-    /// The computer was disconnected in TimelyChurch (401, or a 403 with `device_revoked` in any place a code may be): the
-    /// token is forgotten, and nothing more is asked until it is paired again.
+    /// The computer was disconnected in TimelyChurch (`device_revoked`, in a 401 or a 403, in any
+    /// place a code may be): the token is forgotten, and nothing more is asked until it is
+    /// paired again.
     Disconnected,
     /// TimelyChurch turned the request down for now (any other 403: `subscription_inactive`,
-    /// `plan_feature_missing`…): paused. The token is kept, and TimelyChurch is asked again on a
+    /// `plan_feature_missing`…; or a 401 that doesn't say `device_revoked`, which may pass, so the
+    /// token isn't thrown away for it): paused. The token is kept, and TimelyChurch is asked again on a
     /// slow clock (`sync::paused_interval`: its `Retry-After` or `max-age` when the 403 gave one,
     /// else every 15 minutes), on Check Now and at the next start; the same token works again
     /// once the church's subscription or plan is back. Its code, if it gave one that is a code,
@@ -266,12 +269,21 @@ fn unreachable_words(error: &ureq::Error) -> String {
     )
 }
 
-/// What an answer that isn't the one hoped for means. Only a 401, or a 403 that says the device
-/// was revoked, disconnects (TimelyChurch, November 2026); any other 403 is the church's
-/// subscription or plan, and the token stays.
+/// What an answer that isn't the one hoped for means. Only `device_revoked` disconnects (its file:
+/// "Only device_revoked means the app must pair again"). Any other 401 (`unauthenticated`, or no
+/// body at all, as a proxy or a passing fault may answer) and any other 403 (the church's
+/// subscription or plan) pause: the token stays, and TimelyChurch is asked again slowly.
 fn trouble(status: u16, body: &str, wait: Option<Duration>, max_age: Option<Duration>) -> Problem {
     match status {
-        401 => Problem::Disconnected,
+        401 => {
+            let refusal = wire::Refusal::read(body);
+            if refusal.revoked() {
+                return Problem::Disconnected;
+            }
+            let code = refusal.code().or_else(|| Some("unauthenticated".to_owned()));
+            let words = refused_words(code.as_deref(), refusal.message());
+            Problem::Refused { code, words, retry_after: wait, max_age }
+        }
         403 => {
             let refusal = wire::Refusal::read(body);
             if refusal.revoked() {
@@ -316,6 +328,10 @@ fn refused_words(code: Option<&str>, message: Option<String>) -> String {
             "integrations.timelychurch.refused.plan",
             "Your church's TimelyChurch plan doesn't include connecting SoftPresenter.",
         ),
+        Some("unauthenticated") => t(
+            "integrations.timelychurch.refused.unknown",
+            "TimelyChurch didn't recognise this computer's connection just now. SoftPresenter asks again by itself; if it keeps saying so, disconnect here and connect again with a new pairing code.",
+        ),
         _ => t("integrations.timelychurch.refused.other", "TimelyChurch turned this computer's requests down for now."),
     }
     .to_owned()
@@ -338,7 +354,7 @@ pub fn pair(base: &str, request: &PairRequest) -> Result<Paired, Problem> {
                 ));
             }
             // Every church's computers ask at one address: the church's id tells churches apart.
-            let Some(church_id) = reply.church.id.clone().filter(Id::is_safe) else {
+            let Some(church_id) = reply.church.id.clone().filter(Id::is_number) else {
                 return Err(Problem::Other(
                     crate::i18n::t(
                         "integrations.timelychurch.no_church",
@@ -349,20 +365,17 @@ pub fn pair(base: &str, request: &PairRequest) -> Result<Paired, Problem> {
             };
             Ok(Paired { token, church: reply.church_name(), church_id, scopes: reply.scopes })
         }
-        // The code is unknown, malformed, used or expired: one answer for all.
-        422 => Err(code_refused()),
+        // The code is unknown, malformed, used or expired: one answer for all. Pairing sends no
+        // token, so a 401 is the code too.
+        401 | 422 => Err(code_refused()),
         // The church, its subscription or plan, or its five paired apps (`device_limit`), not
         // the code: said as TimelyChurch says it.
         403 => match trouble(status, &body, wait, max_age) {
             refused @ Problem::Refused { .. } => Err(refused),
             _ => Err(code_refused()),
         },
-        // Anything else (a 404, a 5xx) in TimelyChurch's words; pairing asks for no token, so no
-        // answer to it disconnects.
-        _ => Err(match trouble(status, &body, wait, max_age) {
-            Problem::Disconnected => code_refused(),
-            other => other,
-        }),
+        // Anything else (a 404, a 429, a 5xx) in TimelyChurch's words.
+        _ => Err(trouble(status, &body, wait, max_age)),
     }
 }
 
@@ -404,7 +417,7 @@ pub fn services(base: &str, token: &str, from: &str, to: &str, etag: Option<&str
 /// A song in an arrangement (none: its default), and its body as sent (kept, so the song can
 /// be made again later with no network). `None` when TimelyChurch no longer has it (404).
 pub fn song(base: &str, token: &str, id: &Id, arrangement: Option<&Id>) -> Result<Option<(Song, String)>, Problem> {
-    if !id.is_safe() || arrangement.is_some_and(|a| !a.is_safe()) {
+    if !id.is_number() || arrangement.is_some_and(|a| !a.is_number()) {
         return Ok(None);
     }
     let Reply { status, body, wait, max_age, .. } =

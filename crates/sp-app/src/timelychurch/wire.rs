@@ -44,8 +44,8 @@ fn or_empty<'de, D: Deserializer<'de>, T: Deserialize<'de> + Default>(from: D) -
 }
 
 /// An id, as TimelyChurch sends it: a number (a song, an arrangement, a church) or a string (a
-/// service: `setlist-18`, `plan-41`). Only letters, figures, `-`, `_` and `.` ever go into an
-/// address ([`Id::is_safe`]).
+/// service: `setlist-18`, `plan-41`). Only an id of the shape TimelyChurch's file gives it ever
+/// goes into an address, a key or a file name ([`Id::is_number`], [`Id::is_service`]).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize)]
 #[serde(transparent)]
 pub struct Id(pub String);
@@ -64,11 +64,17 @@ impl Id {
         self.0.is_empty()
     }
 
-    /// Fit to go into an address and a key as it is.
-    pub fn is_safe(&self) -> bool {
-        !self.0.is_empty()
-            && self.0.len() <= 64
-            && self.0.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+    /// A song's, an arrangement's or a church's id as TimelyChurch's file gives it, an integer:
+    /// figures only (at most 18), so it goes into an address, a key and a file name as it is.
+    pub fn is_number(&self) -> bool {
+        (1..=18).contains(&self.0.len()) && self.0.bytes().all(|b| b.is_ascii_digit())
+    }
+
+    /// A service's id as TimelyChurch's file gives it: `setlist-N` or `plan-N`
+    /// (`^(setlist|plan)-[0-9]+$`).
+    pub fn is_service(&self) -> bool {
+        let number = self.0.strip_prefix("setlist-").or_else(|| self.0.strip_prefix("plan-"));
+        number.is_some_and(|number| Id::new(number).is_number())
     }
 
     /// The id as a whole number, when it is one as written: figures only, no sign and no 0 in
@@ -212,6 +218,13 @@ pub struct Church {
     pub name: String,
 }
 
+/// The most services read from a list: TimelyChurch's most for one page and for the dates asked.
+pub const MOST_SERVICES: usize = 200;
+/// The most items a service may have to be read.
+pub const MOST_ITEMS: usize = 200;
+/// The most items, all services together, read from a list.
+pub const MOST_ITEMS_IN_ALL: usize = 5000;
+
 /// The services list: an object with `services` (and the dates asked for, and `next_cursor`).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ServicesReply {
@@ -226,10 +239,26 @@ pub struct ServicesReply {
 
 impl ServicesReply {
     /// Reads the reply's body. A service that doesn't read is left out, not the whole list.
+    /// A service whose id isn't of the file's shape, or with more than [`MOST_ITEMS`] items, is
+    /// left out too, as are the services after [`MOST_SERVICES`] or once the items of those
+    /// taken reach [`MOST_ITEMS_IN_ALL`]: what is made of the list on the window's thread stays
+    /// small, whatever an answer holds.
     pub fn read(body: &str) -> Option<ServicesReply> {
         let value: serde_json::Value = serde_json::from_str(body).ok()?;
         let list = value.get("services")?.as_array()?;
-        let services: Vec<Service> = list.iter().filter_map(|service| Service::deserialize(service).ok()).collect();
+        let mut services: Vec<Service> = Vec::new();
+        let mut items = 0;
+        for service in list.iter().take(MOST_SERVICES) {
+            let Ok(service) = Service::deserialize(service) else { continue };
+            if !service.id.is_service() || service.items.len() > MOST_ITEMS {
+                continue;
+            }
+            if items + service.items.len() > MOST_ITEMS_IN_ALL {
+                break;
+            }
+            items += service.items.len();
+            services.push(service);
+        }
         let more = value.get("next_cursor").and_then(serde_json::Value::as_str).is_some_and(|next| !next.is_empty());
         Some(ServicesReply { dropped: list.len() - services.len(), services, more })
     }

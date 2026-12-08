@@ -3173,7 +3173,9 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   Connect to TimelyChurch takes only a pairing code an administrator makes there (Worship ›
   Setlists › Devices, the Presentation apps card; 8 to 12 characters, once, within 15 minutes),
   or `sp timelychurch connect` with the code on its standard input; a code of another length is
-  refused before anything is sent. Nothing is asked of the network or the secure store until a
+  refused before anything is sent, and so is any code while TimelyChurch's 429 to pairing lasts
+  (Connect says until when); the store for secrets is shown to work before a code is spent.
+  Nothing is asked of the network or the secure store until a
   code is given. The device token goes into the system's
   store for secrets (the Keychain, Credential Manager or the Secret Service; a test copy keeps
   its own in its own folder), only ever in the `Authorization` header, only to the address it
@@ -3196,13 +3198,17 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   under each slide. A song or playlist nobody touched is brought up to date; one the church
   changed is kept and the newer version offered (`sp timelychurch newer`, `use-newer`,
   `keep-mine`); a service removed in TimelyChurch leaves its playlist, noted as removed; changes
-  wait while anything is on screen. A TimelyChurch song put on screen from its service's
+  to songs wait while anything is on screen, and a playlist isn't made again while it holds the
+  song on screen, or while it is in front and anything is on screen or Next has one of its items
+  lined up. A system store for secrets that can't be read (locked, or its question answered
+  Deny) keeps the connection, says so once and reads it again later. A TimelyChurch song put on screen from its service's
   playlist on the service's day is told to TimelyChurch once per service, queued on disk with
   its own idempotency key until sent (none for a computer whose pairing didn't allow it, and a
   key longer than TimelyChurch's 8 letters is left out of the use). A computer disconnected in
-  TimelyChurch (any 401, or a 403 that says `device_revoked` in any place a code may be) forgets
+  TimelyChurch (`device_revoked`, in a 401 or a 403, in any place a code may be) forgets
   the token, says "This computer was disconnected from TimelyChurch" and stops asking. Any other
-  403 (the church, its subscription or its plan) keeps the token: the card says Paused with TimelyChurch's own message
+  401 (`unauthenticated`, or none at all) and any other 403 (the church, its subscription or its
+  plan) keeps the token: the card says Paused with TimelyChurch's own message
   ("TimelyChurch says: …", plain text on one line, at most 200 letters, control and
   right-to-left characters taken out, no link made live) or, without one, a sentence of ours for
   its code, and that the connection is kept; the notices and the log say it once. It asks again

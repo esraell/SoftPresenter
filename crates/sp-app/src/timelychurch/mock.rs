@@ -82,6 +82,9 @@ pub struct Demo {
     pub fail_song: Option<String>,
     /// A refusal for now (`refuse`) says when to ask again (`Retry-After`, seconds).
     pub refuse_retry_after: Option<u64>,
+    /// Every request with a token it gave is answered 401 with this body (empty: none), as a
+    /// passing fault or a proxy in front may answer.
+    pub answer_401: Option<String>,
 }
 
 /// The demo church, serving.
@@ -124,6 +127,7 @@ impl MockChurch {
             wait_song: None,
             fail_song: None,
             refuse_retry_after: None,
+            answer_401: None,
         }));
         let at_once = Arc::new((AtomicUsize::new(0), AtomicUsize::new(0)));
         let (serving, counting) = (state.clone(), at_once.clone());
@@ -316,6 +320,9 @@ fn answer(state: &Mutex<Demo>, request: &Request) -> Vec<u8> {
     }
     if !demo.tokens.iter().any(|have| have == token) {
         return unauthorized("unauthenticated", "This device isn't connected to the demo church. Pair it again.");
+    }
+    if let Some(body) = &demo.answer_401 {
+        return reply("401 Unauthorized", &[], body);
     }
     if let Some(body) = &demo.refuse {
         return refused(body);

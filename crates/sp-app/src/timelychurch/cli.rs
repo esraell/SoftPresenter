@@ -149,7 +149,7 @@ impl crate::App {
                 let date = row.date.as_deref().map(|d| format!("{d}  ")).unwrap_or_default();
                 format!(
                     "  {date}{} ({} song{}, {})",
-                    row.name,
+                    one_line(&row.name),
                     row.songs,
                     if row.songs == 1 { "" } else { "s" },
                     row_words(row.state)
@@ -180,6 +180,7 @@ impl crate::App {
         let mut lines: Vec<String> = songs
             .iter()
             .map(|(title, gone)| {
+                let title = one_line(title);
                 if *gone {
                     format!("  {title}  is no longer in TimelyChurch (yours stays)")
                 } else {
@@ -187,7 +188,9 @@ impl crate::App {
                 }
             })
             .collect();
-        lines.extend(playlists.iter().map(|row| format!("  playlist {}  {}", row.name, row_words(row.state))));
+        lines.extend(
+            playlists.iter().map(|row| format!("  playlist {}  {}", one_line(&row.name), row_words(row.state))),
+        );
         let text = if lines.is_empty() { "Nothing from TimelyChurch is waiting.".to_owned() } else { lines.join("\n") };
         Reply::with(
             text,
@@ -205,4 +208,10 @@ impl crate::App {
             .map(|r| r.home_state.services.list.iter().map(|playlist| playlist.name.clone()).collect())
             .unwrap_or_default()
     }
+}
+
+/// A name as a terminal is shown it: one line, no control characters (an escape can't steer the
+/// terminal) and none of the characters that change how text around them reads.
+fn one_line(name: &str) -> String {
+    crate::mcp::plain_line(name, 200)
 }

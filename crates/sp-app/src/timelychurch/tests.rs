@@ -245,11 +245,11 @@ fn the_songs_details_title_and_mark() {
     // An arrangement that isn't the song's default is a song of its own, named for it.
     let mut youth = two_languages();
     youth.arrangement =
-        serde_json::from_value(serde_json::json!({"id": "a-7", "name": "Youth", "is_default": false})).expect("reads");
+        serde_json::from_value(serde_json::json!({"id": 7, "name": "Youth", "is_default": false})).expect("reads");
     let made = make(&youth).song;
     assert_eq!(made.title, "Morning Test Song (Youth)");
     assert_eq!(made.active_arrangement().map(|a| a.name.as_str()), Some("Youth"));
-    assert!(made.catalog.as_ref().is_some_and(|m| m.key.ends_with("/song/101/arrangement/a-7")));
+    assert!(made.catalog.as_ref().is_some_and(|m| m.key.ends_with("/song/101/arrangement/7")));
     // No arrangement named at all: the song's own key.
     let mut plain_song = two_languages();
     plain_song.arrangement = None;
@@ -491,6 +491,14 @@ fn keys_name_the_church_by_timelychurchs_id_and_titles_lose_their_escapes() {
     assert_eq!(parse_song_key("x/song/1"), Some(("x".to_owned(), Id::new("1"), None)));
     assert_eq!(plain(" Faith &amp; Hope &#39;test&#x27; &lt;b&gt; "), "Faith & Hope 'test' <b>");
     assert_eq!(plain("Fish & Chips &unknown; &"), "Fish & Chips &unknown; &");
+    // Nothing a name holds can steer a terminal or the log: an escape, sent as it is or as
+    // `&#27;`, is a space; the characters that turn text around are taken out; one line.
+    assert_eq!(plain("Evil&#27;[2J\u{1b}[31mTitle\u{202e}\nNext&#x2066;"), "Evil [2J [31mTitle Next");
+    assert_eq!(plain(&"x".repeat(1000)).chars().count(), 300, "and short");
+    // A song only of this church: never matched to another's with the same id.
+    assert_eq!(song_of("church-7/song/5", "church-7"), Some((Id::new("5"), None)));
+    assert_eq!(song_of("church-7/song/5", "church-8"), None);
+    assert_eq!(song_of("church-7/song/5", ""), None);
 }
 
 #[test]
@@ -749,10 +757,37 @@ fn a_song_use_sends_whole_number_ids_as_numbers() {
 
 #[test]
 fn only_plain_ids_go_into_an_address() {
-    assert!(Id::new("1201").is_safe() && Id::new("a-b_c.9").is_safe());
-    for bad in ["", "../x", "a/b", "a?b=c", "a b", "é"] {
-        assert!(!Id::new(bad).is_safe(), "{bad}");
+    // As TimelyChurch's file gives them: songs, arrangements and churches as integers, services
+    // as setlist-N or plan-N. Nothing else goes into an address, a key or a file name.
+    assert!(Id::new("1201").is_number() && Id::new("setlist-18").is_service() && Id::new("plan-41").is_service());
+    for bad in ["", "..", ".", "../x", "a/b", "a?b=c", "a b", "é", "a-b_c.9", "-1", "1.5", "1234567890123456789"] {
+        assert!(!Id::new(bad).is_number() && !Id::new(bad).is_service(), "{bad}");
     }
+    for bad in ["setlist-", "plan-x", "setlist-1/..", "Setlist-1", "service-1", "plan-..", "1"] {
+        assert!(!Id::new(bad).is_service(), "{bad}");
+    }
+    // A service whose id isn't of the file's shape is left out, and counted (the list isn't
+    // whole); so are the services past the most, and those with too many items.
+    let read = ServicesReply::read(r#"{"services": [{"id": "plan-1"}, {"id": "../x"}, {"id": 5}]}"#).expect("a list");
+    assert_eq!((read.services.len(), read.dropped), (1, 2));
+    let many: Vec<serde_json::Value> =
+        (0..250).map(|n| serde_json::json!({"id": format!("plan-{n}"), "type": "plan"})).collect();
+    let read = ServicesReply::read(&serde_json::json!({"services": many}).to_string()).expect("a list");
+    assert_eq!((read.services.len(), read.whole()), (wire::MOST_SERVICES, false));
+    let items: Vec<serde_json::Value> = (0..=wire::MOST_ITEMS).map(|n| serde_json::json!({"order": n})).collect();
+    let crowded = serde_json::json!({"services": [{"id": "plan-1", "items": items}, {"id": "plan-2", "items": []}]});
+    let read = ServicesReply::read(&crowded.to_string()).expect("a list");
+    assert_eq!(read.services.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), ["plan-2"]);
+    let full: Vec<serde_json::Value> = (0..30)
+        .map(|n| {
+            let items: Vec<serde_json::Value> =
+                (0..wire::MOST_ITEMS).map(|m| serde_json::json!({"order": m})).collect();
+            serde_json::json!({"id": format!("plan-{n}"), "items": items})
+        })
+        .collect();
+    let read = ServicesReply::read(&serde_json::json!({"services": full}).to_string()).expect("a list");
+    let held: usize = read.services.iter().map(|s| s.items.len()).sum();
+    assert!(held <= wire::MOST_ITEMS_IN_ALL && !read.whole(), "{held}");
     let list =
         services(serde_json::json!([{"id": "setlist-1", "type": "setlist", "items": [song_item(1, 0, "x", None)]}]));
     let mut evil = list[0].clone();
@@ -937,7 +972,15 @@ mod with_the_demo_church {
         church.with(|demo| demo.wait_next = 1);
         let waited = client::services(&church.base, &token, &from, &to, None);
         assert_eq!(waited, Err(Problem::Wait(Duration::from_secs(1))));
+        // A token it doesn't know (401 unauthenticated): refused for now, the token kept.
         church.with(|demo| demo.tokens.clear());
+        let unknown = client::services(&church.base, &token, &from, &to, None);
+        assert!(
+            matches!(&unknown, Err(Problem::Refused { code: Some(code), .. }) if code == "unauthenticated"),
+            "{unknown:?}"
+        );
+        // Only device_revoked disconnects.
+        church.with(|demo| demo.revoked.push(token.clone()));
         assert_eq!(client::services(&church.base, &token, &from, &to, None), Err(Problem::Disconnected));
         assert_eq!(client::song(&church.base, &token, &Id::new("101"), None), Err(Problem::Disconnected));
         // Nothing listening there: the network is down, as far as the app can tell.
@@ -1021,7 +1064,7 @@ mod with_the_demo_church {
         );
         church.with(|demo| {
             demo.refuse = None;
-            demo.tokens.clear();
+            demo.revoked.push(token.clone());
         });
         assert_eq!(client::services(&church.base, &token, &from, &to, None), Err(Problem::Disconnected));
     }
@@ -1351,7 +1394,8 @@ mod with_the_demo_church {
         let songs: Vec<&str> = fetched.songs.iter().map(|((song, _), _)| song.as_str()).collect();
         assert_eq!(songs, ["101", "102"]);
         assert_eq!(fetched.gone, [(Id::new("103"), None)]);
-        assert!(files.song(&Id::new("101"), None).is_some(), "each song kept as sent");
+        assert!(files.song(&connection.church(), &Id::new("101"), None).is_some(), "each song kept as sent");
+        assert!(files.song("church-8", &Id::new("101"), None).is_none(), "for this church only");
         assert!(!connection.check_due(), "no check while what was found waits");
         connection.applied(&fetched);
         assert_eq!(files.cached().and_then(|c| c.etag).as_deref(), Some("\"demo-v0\""), "kept once applied");
@@ -1381,7 +1425,10 @@ mod with_the_demo_church {
         church.with(|demo| assert_eq!((demo.uses.len(), demo.use_posts), (1, 1)));
         assert!(files.uses().queued.is_empty() && files.uses().counted == ["s|101"]);
         // Disconnected in TimelyChurch: said, and nothing more is asked.
-        church.with(|demo| demo.tokens.clear());
+        church.with(|demo| {
+            let given = std::mem::take(&mut demo.tokens);
+            demo.revoked.extend(given);
+        });
         connection.waiting = None;
         connection.check_now().expect("asked");
         connection.start_check(HashSet::new(), today, chrono::Utc::now().timestamp());
@@ -1481,7 +1528,7 @@ mod with_the_demo_church {
         connection.applied(&fetched);
         // Switched off: the list is a 404, said in the card, and asked again later.
         church.with(|demo| demo.off = true);
-        let token = super::super::token::load(&church.base).expect("kept");
+        let token = super::super::token::load(&church.base).expect("read").expect("kept");
         let (from, to) = dates();
         assert!(matches!(client::services(&church.base, &token, &from, &to, None), Err(Problem::NotFound(_))));
         let used = shown("101");
@@ -1661,7 +1708,7 @@ mod with_the_demo_church {
     fn token_after_a_moment(address: &str) -> Option<String> {
         let started = Instant::now();
         loop {
-            let token = super::super::token::load(address);
+            let token = super::super::token::load(address).ok().flatten();
             if token.is_none() || started.elapsed() > Duration::from_millis(500) {
                 return token;
             }
@@ -1763,14 +1810,13 @@ mod with_the_demo_church {
     }
 
     #[test]
-    fn a_401_and_a_revoked_device_forget_the_token() {
+    fn a_revoked_device_forgets_the_token() {
         let church = MockChurch::start();
         let root = folder("revoked");
         let files = Files::at(root.clone());
         let mut connection = Connection::new(church.base.clone(), Some(files.clone()));
         let today = chrono::Local::now().date_naive();
         for revoke in [
-            "unknown token",
             "revoked",
             r#"{"error": "device_revoked", "message": "Disconnected by an administrator."}"#,
             r#"{"error": "forbidden", "code": "device_revoked"}"#,
@@ -1781,8 +1827,6 @@ mod with_the_demo_church {
             assert!(token_after_a_moment(&church.base).is_some());
             connection.said.clear();
             church.with(|demo| match revoke {
-                // 401 unauthenticated: a token TimelyChurch doesn't know.
-                "unknown token" => demo.tokens.clear(),
                 // 401 device_revoked: disconnected in TimelyChurch.
                 "revoked" => {
                     let given = std::mem::take(&mut demo.tokens);
@@ -1884,14 +1928,22 @@ mod with_the_demo_church {
         ] {
             let root = folder(name);
             let files = Files::at(root.clone());
+            let old_address = kept.address.clone();
+            if name == "old-address" {
+                super::super::token::save(&old_address, "tcw_kept_at_the_old_address").expect("kept");
+            }
             files
                 .save_settings(&Settings { church: "Demo Church".to_owned(), connected: true, ..kept })
                 .expect("saved");
             let mut connection = crate::i18n::with_language(crate::i18n::Language::English, || {
                 Connection::new(church.base.clone(), Some(files.clone()))
             });
-            // Not Reading: its token is never looked for, nor sent anywhere.
+            // Not Reading: its token is never looked for, nor sent anywhere, and at another
+            // address it is forgotten.
             assert_eq!(connection.status, Status::NotConnected, "{name}");
+            if name == "old-address" {
+                assert_eq!(token_after_a_moment(&old_address), None, "the old token is forgotten");
+            }
             let said = connection.trouble.clone().unwrap_or_default();
             assert!(said.contains("Connect again with a new pairing code"), "{name}: {said}");
             assert_eq!(files.settings(), Settings::default(), "{name}: let go, as another church's");
@@ -1924,7 +1976,7 @@ mod with_the_demo_church {
         until(&mut connection, |c| c.status != Status::Pairing);
         assert_eq!(connection.status, Status::NotConnected);
         assert!(connection.trouble.is_some());
-        assert_eq!(super::super::token::load(&church.base), None, "no token kept");
+        assert_eq!(super::super::token::load(&church.base), Ok(None), "no token kept");
         let _ = std::fs::remove_dir_all(root);
     }
 
@@ -2193,6 +2245,144 @@ mod with_the_demo_church {
         assert_eq!(files.settings(), Settings::default());
         assert!(connection.check_now().is_err());
         assert_eq!(connection.tick(), None);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_401_that_isnt_device_revoked_pauses_and_keeps_the_token() {
+        // TimelyChurch's file: only device_revoked means pair again. A 401 unauthenticated, or one
+        // with no body (a passing fault, a proxy), keeps the token, says so once and is asked
+        // again slowly; the first answer ends it.
+        for case in ["unauthenticated", "no body"] {
+            let church = MockChurch::start();
+            let (mut connection, files, root) = paired(&church, &format!("401-{case}"));
+            check_once(&mut connection);
+            let fetched = connection.waiting.clone().expect("found");
+            connection.applied(&fetched);
+            connection.said.clear();
+            let given = church.with(|demo| demo.tokens.clone());
+            church.with(|demo| match case {
+                "unauthenticated" => demo.tokens.clear(),
+                _ => demo.answer_401 = Some(String::new()),
+            });
+            check_once(&mut connection);
+            assert_eq!(connection.status, Status::Refused, "{case}: paused, not disconnected");
+            let trouble = connection.trouble.clone().expect("said in the card");
+            assert_eq!(connection.said, [Said::Refused(trouble.clone())], "{case}: said once in the notices");
+            if case == "unauthenticated" {
+                assert!(trouble.contains("Pair it again"), "TimelyChurch's own words: {trouble}");
+            }
+            assert!(token_after_a_moment(&church.base).is_some(), "{case}: the token is kept");
+            let kept = files.settings();
+            assert!(kept.connected && !kept.disconnected_there, "{case}: {kept:?}");
+            assert!(files.cached().is_some(), "{case}: the list kept stays");
+            // Asked again slowly, by itself: nothing sooner than the paused clock.
+            let due = connection.tick().expect("asked again later").saturating_duration_since(Instant::now());
+            assert!(due > Duration::from_secs(14 * 60), "{case}: {due:?}");
+            // TimelyChurch knows it again: the first answer ends the pause, with the same token.
+            church.with(|demo| {
+                demo.tokens = given;
+                demo.answer_401 = None;
+            });
+            check_once(&mut connection);
+            assert_eq!(connection.status, Status::Connected, "{case}");
+            assert_eq!(connection.trouble, None, "{case}");
+            let _ = std::fs::remove_dir_all(root);
+        }
+    }
+
+    #[test]
+    fn a_store_that_cant_be_read_keeps_the_connection_and_reads_it_again() {
+        let church = MockChurch::start();
+        let (connection, files, root) = paired(&church, "store-locked");
+        let church_part = connection.church();
+        drop(connection);
+        // The keyring is locked (or the Keychain's question was answered Deny) at the next start.
+        super::super::token::store::failing(&church.base, true);
+        church.with(|demo| demo.requests.clear());
+        let mut again = Connection::new(church.base.clone(), Some(files.clone()));
+        assert_eq!(again.status, Status::Reading);
+        until(&mut again, |c| c.trouble.is_some());
+        assert_eq!(again.status, Status::Reading, "not taken for no token");
+        assert!(files.settings().connected, "the connection is kept, on disk too");
+        assert_eq!(again.said.len(), 1, "said once in the notices: {:?}", again.said);
+        assert!(matches!(&again.said[0], Said::NotRead(words) if words.contains("locked")), "{:?}", again.said);
+        let due = again.tick().expect("read again later").saturating_duration_since(Instant::now());
+        assert!(due > Duration::from_secs(20), "on the backoff, not at once: {due:?}");
+        assert!(church.with(|demo| demo.requests.is_empty()), "nothing asked without the token");
+        // Unlocked: Check Now reads it again at once, and it connects as before.
+        super::super::token::store::failing(&church.base, false);
+        again.check_now().expect("taken");
+        until(&mut again, |c| c.status != Status::Reading);
+        assert_eq!(again.status, Status::Connected);
+        assert_eq!(again.trouble, None);
+        assert_eq!(again.church(), church_part);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn pairing_sends_no_code_when_the_token_couldnt_be_kept() {
+        // A code works once: it isn't spent on a token the store for secrets can't keep.
+        let church = MockChurch::start();
+        super::super::token::store::failing(&church.base, true);
+        let root = folder("store-cant-keep");
+        let mut connection = Connection::new(church.base.clone(), Some(Files::at(root.clone())));
+        connection.pair(CODE).expect("started");
+        until(&mut connection, |c| c.status != Status::Pairing);
+        assert_eq!(connection.status, Status::NotConnected);
+        let said = connection.trouble.clone().unwrap_or_default();
+        assert!(said.contains("locked"), "why, in a sentence: {said}");
+        assert!(church.with(|demo| demo.requests.is_empty()), "the code was never sent");
+        // The store works again: the same code connects.
+        super::super::token::store::failing(&church.base, false);
+        connection.pair(CODE).expect("started");
+        until(&mut connection, |c| c.status != Status::Pairing);
+        assert_eq!(connection.status, Status::Connected);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn pairing_asked_to_wait_says_until_when_and_sends_no_code_meanwhile() {
+        let church = MockChurch::start();
+        church.with(|demo| {
+            demo.wait_next = 1;
+            demo.wait_secs = 600;
+        });
+        let root = folder("pair-429");
+        let mut connection = Connection::new(church.base.clone(), Some(Files::at(root.clone())));
+        connection.pair(CODE).expect("started");
+        until(&mut connection, |c| c.status != Status::Pairing);
+        assert_eq!(connection.status, Status::NotConnected);
+        let said = connection.trouble.clone().unwrap_or_default();
+        assert!(said.contains("Try again after"), "until when: {said}");
+        // Another code meanwhile is refused here, saying the same; nothing is sent.
+        let again = connection.pair("K7QM-2WXD").expect_err("held");
+        assert!(again.contains("Try again after"), "{again}");
+        assert_eq!(church.with(|demo| demo.requests.len()), 1, "only the first code was sent");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_disconnect_while_pairing_keeps_no_token() {
+        let church = MockChurch::start();
+        church.with(|demo| demo.slow_ms = 300);
+        let root = folder("disconnect-while-pairing");
+        let mut connection = Connection::new(church.base.clone(), Some(Files::at(root.clone())));
+        connection.pair(CODE).expect("started");
+        connection.disconnect();
+        // The pairing ends on TimelyChurch's side after the disconnection: its token is kept
+        // nowhere here, and its answer is let go.
+        let started = Instant::now();
+        while church.with(|demo| demo.tokens.is_empty()) {
+            assert!(started.elapsed() < Duration::from_secs(10), "the pairing never ended");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        for _ in 0..30 {
+            connection.tick();
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(connection.status, Status::NotConnected);
+        assert_eq!(super::super::token::load(&church.base), Ok(None), "no token kept");
         let _ = std::fs::remove_dir_all(root);
     }
 }

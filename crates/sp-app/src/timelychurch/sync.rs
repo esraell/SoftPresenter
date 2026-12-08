@@ -62,6 +62,8 @@ const LATEST_CHECK: Duration = Duration::from_secs(60 * 60);
 const SONG_EVERY: i64 = 24 * 60 * 60;
 /// How many days ahead services are asked for (TimelyChurch takes up to 92 days and 200 services).
 pub const DAYS_AHEAD: i64 = 28;
+/// The most songs one check fetches; any more wait for the next.
+const MOST_SONGS_A_CHECK: usize = 300;
 /// How long the first wait is after TimelyChurch couldn't be reached or answered with a problem;
 /// it doubles with each failure in a row, up to the most (TimelyChurch: 30, 60, 120 s, up to 10
 /// minutes).
@@ -167,10 +169,11 @@ impl Fetched {
 
 /// What a finished thread found.
 enum Answer {
-    /// The token kept, read at the start.
-    TokenRead(u64, Option<String>),
-    /// Pairing: the address it was made with and the token kept, or why not.
-    Paired(u64, String, Result<Paired, String>),
+    /// The token kept, read at the start: none kept, or the store couldn't be read (why).
+    TokenRead(u64, Result<Option<String>, String>),
+    /// Pairing: the address it was made with and the token kept, or why not (and how long
+    /// TimelyChurch asked to wait, for a 429).
+    Paired(u64, String, Result<Paired, (String, Option<Duration>)>),
     /// A check's findings (boxed: they are large beside the others).
     Checked(u64, Box<Result<Fetched, Problem>>),
     /// Song uses sent or let go (their keys), those answered with a 404 and kept, and the
@@ -224,6 +227,15 @@ pub struct Connection {
     /// TimelyChurch asked to wait (a 429's `Retry-After`) until then: its limit is the
     /// device's, so no check, no song use and no Check Now asks before it, whichever was told.
     wait_until: Option<Instant>,
+    /// TimelyChurch asked to wait before another pairing code is tried (a 429 to pairing; its
+    /// limits are per address and per hour): Connect is refused until then, saying until when.
+    pair_wait_until: Option<Instant>,
+    /// The kept token is being read on a thread of its own.
+    reading: bool,
+    /// The store for secrets couldn't be read (locked, or its question answered Deny): how many
+    /// times in a row, and when it is asked again. The connection is kept meanwhile.
+    read_failures: u32,
+    read_again: Option<Instant>,
     /// Since when the Worship API seems switched off (the services list, or a song use, was a
     /// 404): song uses wait until a check that began after it is answered.
     api_off: Option<Instant>,
@@ -240,6 +252,9 @@ pub enum Said {
     Disconnected,
     /// Refused for now, in these words (TimelyChurch's own, cleaned, or ours).
     Refused(String),
+    /// The connection kept couldn't be read from the system's store (it is kept, and read again
+    /// later), in these words.
+    NotRead(String),
 }
 
 impl Connection {
@@ -279,6 +294,10 @@ impl Connection {
             pace: Arc::new(Pace::default()),
             failures: 0,
             wait_until: None,
+            pair_wait_until: None,
+            reading: false,
+            read_failures: 0,
+            read_again: None,
             api_off: None,
             said: Vec::new(),
             tx,
@@ -299,6 +318,12 @@ impl Connection {
         let here = usable && connection.settings.address == connection.base && !connection.church().is_empty();
         if !here && !connection.settings.address.is_empty() {
             let was_connected = connection.settings.connected;
+            // Its token goes too, at the address it was kept under: never sent anywhere again.
+            // (At this same address, a new pairing takes its place.)
+            if was_connected && connection.settings.address != connection.base {
+                let old = connection.settings.address.clone();
+                std::thread::spawn(move || super::token::forget(&old));
+            }
             connection.settings = Settings::default();
             connection.save_settings();
             if was_connected {
@@ -315,17 +340,23 @@ impl Connection {
             .and_then(|cached| ServicesReply::read(&cached.body))
             .unwrap_or_default();
         if connection.settings.connected {
-            // The token is read on a thread of its own: macOS may first ask whether the app may
-            // have it, and the window must not wait for that answer.
-            let (tx, address) = (connection.tx.clone(), connection.settings.address.clone());
-            let started = std::thread::Builder::new().name("timelychurch token".to_owned()).spawn(move || {
-                let _ = tx.send(Answer::TokenRead(0, super::token::load(&address)));
-            });
-            if started.is_ok() {
-                connection.status = Status::Reading;
-            }
+            connection.read_token();
         }
         connection
+    }
+
+    /// Reads the kept token on a thread of its own: macOS may first ask whether the app may have
+    /// it, and the window must not wait for that answer.
+    fn read_token(&mut self) {
+        let (tx, address, generation) = (self.tx.clone(), self.settings.address.clone(), self.generation);
+        let started = std::thread::Builder::new().name("timelychurch token".to_owned()).spawn(move || {
+            let _ = tx.send(Answer::TokenRead(generation, super::token::load(&address)));
+        });
+        if started.is_ok() {
+            self.status = Status::Reading;
+            self.reading = true;
+            self.read_again = None;
+        }
     }
 
     /// The address TimelyChurch is asked at, when it isn't TimelyChurch's own (the testing
@@ -363,8 +394,10 @@ impl Connection {
     }
 
     /// A song as TimelyChurch last sent it, kept on this computer.
-    pub fn kept_song(&self, song: &Id, arrangement: Option<&Id>) -> Option<Song> {
-        self.files.as_ref()?.song(song, arrangement)
+    /// `church` is the church's part of the keys (`super::church_part`): each church's songs
+    /// are kept apart.
+    pub fn kept_song(&self, church: &str, song: &Id, arrangement: Option<&Id>) -> Option<Song> {
+        self.files.as_ref()?.song(church, song, arrangement)
     }
 
     /// Exchanges a pairing code for a token, at the address TimelyChurch is asked at. The error
@@ -385,10 +418,13 @@ impl Connection {
         if self.status == Status::Pairing {
             return Err(crate::i18n::t("integrations.timelychurch.pairing_already", "Connecting already…").to_owned());
         }
+        if let Some(until) = self.pair_wait_until.filter(|until| *until > Instant::now()) {
+            return Err(pair_wait_words(until));
+        }
         self.new_connection();
         self.status = Status::Pairing;
         self.trouble = None;
-        let (tx, generation) = (self.tx.clone(), self.generation);
+        let (tx, generation, alive) = (self.tx.clone(), self.generation, self.alive.clone());
         std::thread::spawn(move || {
             let request = PairRequest {
                 pairing_code: code,
@@ -396,10 +432,24 @@ impl Connection {
                 app_name: "SoftPresenter".to_owned(),
                 app_version: env!("CARGO_PKG_VERSION").to_owned(),
             };
-            let outcome = match client::pair(&address, &request) {
-                Ok(paired) => super::token::save(&address, &paired.token).map(|()| paired),
-                Err(problem) => Err(problem_words(&problem)),
-            };
+            // A code works once: it is sent only once the store for secrets has shown it can keep
+            // the token it brings.
+            let outcome = super::token::can_keep(&address)
+                .map_err(|why| (why, None))
+                .and_then(|()| {
+                    client::pair(&address, &request).map_err(|problem| match problem {
+                        Problem::Wait(wait) => (String::new(), Some(wait)),
+                        problem => (problem_words(&problem), None),
+                    })
+                })
+                .and_then(|paired| {
+                    // Disconnected (or paired again) meanwhile: the token is kept nowhere, and
+                    // this answer is let go.
+                    if alive.load(Ordering::Relaxed) != generation {
+                        return Err((String::new(), None));
+                    }
+                    super::token::save(&address, &paired.token).map(|()| paired).map_err(|why| (why, None))
+                });
             let _ = tx.send(Answer::Paired(generation, address, outcome));
         });
         Ok(())
@@ -439,6 +489,13 @@ impl Connection {
                 self.forced = true;
                 Ok(())
             }
+            // The kept token couldn't be read: read again now.
+            Status::Reading => {
+                if !self.reading {
+                    self.read_token();
+                }
+                Ok(())
+            }
             _ => {
                 Err(crate::i18n::t("integrations.timelychurch.not_connected", "TimelyChurch isn't connected.")
                     .to_owned())
@@ -454,6 +511,9 @@ impl Connection {
         self.check_again = false;
         self.sending = false;
         self.next_check = None;
+        self.reading = false;
+        self.read_again = None;
+        self.read_failures = 0;
     }
 
     /// True when a check is due and may start: none under way, and nothing waiting to be
@@ -491,14 +551,11 @@ impl Connection {
         self.next_check = None;
         let from = today.format("%Y-%m-%d").to_string();
         let to = (today + chrono::Duration::days(DAYS_AHEAD)).format("%Y-%m-%d").to_string();
-        // The list kept is asked about only if it was for the same dates.
-        let cached = self.files.as_ref().and_then(Files::cached).filter(|c| c.from == from && c.to == to);
         let input = CheckInput {
             base: self.settings.address.clone(),
             token,
             from,
             to,
-            cached,
             settings: self.settings.clone(),
             in_library,
             now,
@@ -607,13 +664,18 @@ impl Connection {
                 let _ = tx.send(Answer::Sent(generation, sent, not_found, stopped));
             });
         }
-        let busy = self.checking || self.sending || matches!(self.status, Status::Pairing | Status::Reading);
+        // The store for secrets couldn't be read: asked again once its wait is over.
+        if self.status == Status::Reading && !self.reading && self.read_again.is_some_and(|at| at <= Instant::now()) {
+            self.read_token();
+        }
+        let busy = self.checking || self.sending || self.reading || self.status == Status::Pairing;
         // Refused for now, only a check Try Again asked for is waited for, and nothing is sent.
         let asking = matches!(self.status, Status::Connected | Status::Refused);
         let sending = self.status == Status::Connected && self.api_off.is_none() && !self.uses.queued.is_empty();
         // Song uses held back only by a wait TimelyChurch asked for are due when it ends.
         let send_at = self.next_send.or(self.wait_until.filter(|_| self.asked_to_wait()));
-        let due = [self.next_check.filter(|_| asking), send_at.filter(|_| sending)];
+        let read_again = self.read_again.filter(|_| self.status == Status::Reading);
+        let due = [self.next_check.filter(|_| asking), send_at.filter(|_| sending), read_again];
         // Nothing is due before a wait TimelyChurch asked for ends.
         let due = due.into_iter().flatten().min().map(|at| self.wait_until.map_or(at, |until| at.max(until)));
         if busy { Some(Instant::now() + Duration::from_millis(250)) } else { due }
@@ -627,18 +689,45 @@ impl Connection {
             return;
         }
         match answer {
-            Answer::TokenRead(_, token) => match token {
-                Some(token) => {
-                    self.token = Some(token);
-                    self.status = Status::Connected;
-                    self.next_check = Some(Instant::now() + FIRST_CHECK_AFTER);
+            Answer::TokenRead(_, read) => {
+                self.reading = false;
+                match read {
+                    Ok(Some(token)) => {
+                        self.token = Some(token);
+                        self.status = Status::Connected;
+                        self.next_check = Some(Instant::now() + FIRST_CHECK_AFTER);
+                        if self.read_failures > 0 {
+                            self.trouble = None;
+                        }
+                        self.read_failures = 0;
+                    }
+                    Ok(None) => {
+                        self.status = Status::NotConnected;
+                        self.settings.connected = false;
+                        self.save_settings();
+                    }
+                    // Not "no token": the store couldn't be read (a locked keyring, the Keychain's
+                    // question answered Deny). The connection is kept, said once, and the token
+                    // is read again later (sooner on Check Now).
+                    Err(why) => {
+                        crate::applog::problem("timelychurch", &why);
+                        let first = self.read_failures == 0;
+                        self.read_failures = self.read_failures.saturating_add(1);
+                        self.read_again = Some(Instant::now() + backoff(self.read_failures));
+                        let again = crate::i18n::t(
+                            "integrations.timelychurch.read_again",
+                            "The connection is kept, and SoftPresenter tries again in a while.",
+                        );
+                        let why = why.trim_end();
+                        let stop = if why.ends_with(['.', '!', '?', '\u{2026}']) { "" } else { "." };
+                        let words = format!("{why}{stop} {again}");
+                        self.trouble = Some(words.clone());
+                        if first {
+                            self.said.push(Said::NotRead(words));
+                        }
+                    }
                 }
-                None => {
-                    self.status = Status::NotConnected;
-                    self.settings.connected = false;
-                    self.save_settings();
-                }
-            },
+            }
             Answer::Paired(_, address, Ok(paired)) => {
                 let same_church = super::church_part(&address, Some(&paired.church_id)) == self.church();
                 if !same_church {
@@ -660,6 +749,7 @@ impl Connection {
                 self.settings.connected = true;
                 self.settings.disconnected_there = false;
                 self.save_settings();
+                self.pair_wait_until = None;
                 self.token = Some(paired.token);
                 self.status = Status::Connected;
                 self.trouble = None;
@@ -669,10 +759,20 @@ impl Connection {
                 // A song use answered with a 404 waits until this connection's first list.
                 self.api_off = self.uses.queued.iter().any(|queued| queued.not_found).then(Instant::now);
                 self.next_check = Some(Instant::now());
-                crate::applog::event("timelychurch", &format!("connected to {}", paired.church));
+                // The church by its id only: the log goes into problem reports.
+                crate::applog::event("timelychurch", &format!("connected to church {}", paired.church_id));
                 self.said.push(Said::Connected(paired.church));
             }
-            Answer::Paired(_, _, Err(why)) => {
+            Answer::Paired(_, _, Err((why, wait))) => {
+                // Asked to wait: no code is sent until then, and the card says until when.
+                let why = match wait {
+                    Some(wait) => {
+                        let until = Instant::now() + wait;
+                        self.pair_wait_until = Some(self.pair_wait_until.map_or(until, |was| was.max(until)));
+                        pair_wait_words(until)
+                    }
+                    None => why,
+                };
                 crate::applog::problem("timelychurch", &why);
                 self.status = Status::NotConnected;
                 self.trouble = Some(why);
@@ -803,10 +903,12 @@ impl Connection {
                 let first = self.status != Status::Refused;
                 if first || self.trouble.as_deref() != Some(words.as_str()) {
                     let code = code.unwrap_or_else(|| "403".to_owned());
+                    // Its code only: TimelyChurch's words may name the church, and the log goes
+                    // into problem reports.
                     crate::applog::problem(
                         "timelychurch",
                         &format!(
-                            "refused for now ({code}): {words} (paused: the connection is kept, and TimelyChurch is asked again in a while, on Try Again or at the next start)"
+                            "refused for now ({code}) (paused: the connection is kept, and TimelyChurch is asked again in a while, on Try Again or at the next start)"
                         ),
                     );
                 }
@@ -886,6 +988,20 @@ pub fn disconnected_words() -> String {
         .to_owned()
 }
 
+/// TimelyChurch asked to wait before another pairing code is tried: until when, by the clock.
+fn pair_wait_words(until: Instant) -> String {
+    let left = until.saturating_duration_since(Instant::now());
+    // Rounded up to the minute shown, so the time said is never before the wait ends.
+    let left = chrono::Duration::from_std(left).unwrap_or_else(|_| chrono::Duration::zero());
+    let at = chrono::Local::now() + left + chrono::Duration::seconds(59);
+    let clock = at.format(crate::i18n::t("integrations.timelychurch.checked.today_format", "%-I:%M %p")).to_string();
+    crate::i18n::tf(
+        "integrations.timelychurch.pair_wait",
+        "TimelyChurch asked SoftPresenter to wait before another pairing code is tried. Try again after {time}.",
+        &[("time", &clock)],
+    )
+}
+
 /// The connection kept was made at another address than TimelyChurch is asked at now.
 fn pair_again_words() -> String {
     crate::i18n::t(
@@ -936,7 +1052,6 @@ struct CheckInput {
     token: String,
     from: String,
     to: String,
-    cached: Option<Cached>,
     settings: Settings,
     in_library: HashSet<String>,
     now: i64,
@@ -963,11 +1078,14 @@ fn check(input: &CheckInput) -> Result<Fetched, Problem> {
         let _turn = input.pace.turn();
         client::services(&input.base, &input.token, &input.from, &input.to, etag)
     };
-    let etag = input.cached.as_ref().and_then(|cached| cached.etag.as_deref());
+    // The list kept, asked about only if it was for the same dates: read and parsed here, never
+    // on the window's thread.
+    let cached = input.files.as_ref().and_then(Files::cached).filter(|c| c.from == input.from && c.to == input.to);
+    let etag = cached.as_ref().and_then(|cached| cached.etag.as_deref());
     let answer = services(etag)?;
     let mut max_age = answer.max_age();
     let (list, keep, fresh) = match answer {
-        client::Services::Unchanged { .. } => match input.cached.as_ref().and_then(|c| ServicesReply::read(&c.body)) {
+        client::Services::Unchanged { .. } => match cached.as_ref().and_then(|c| ServicesReply::read(&c.body)) {
             Some(list) => (list, None, false),
             // "Nothing changed" with nothing kept to stand for it: ask for the whole list.
             None => match services(None)? {
@@ -984,7 +1102,10 @@ fn check(input: &CheckInput) -> Result<Fetched, Problem> {
             (list, Some(keep), true)
         }
     };
-    let wanted = songs_to_fetch(&list, &input.settings, &input.in_library, input.now);
+    let mut wanted = songs_to_fetch(&list, &input.settings, &input.in_library, input.now);
+    // So many at most in one check: the rest are asked for at the next (as songs not fetched).
+    let later = if wanted.len() > MOST_SONGS_A_CHECK { wanted.split_off(MOST_SONGS_A_CHECK) } else { Vec::new() };
+    let church = super::church_part(&input.settings.address, input.settings.church_id.as_ref());
     let mut fetched = Fetched {
         list,
         keep,
@@ -992,6 +1113,7 @@ fn check(input: &CheckInput) -> Result<Fetched, Problem> {
         from: input.from.clone(),
         max_age,
         asked_at: Some(asked_at),
+        failed: later,
         ..Fetched::default()
     };
     let mut wanted = wanted.into_iter();
@@ -1007,7 +1129,7 @@ fn check(input: &CheckInput) -> Result<Fetched, Problem> {
         match answer {
             Ok(Some((made, body))) => {
                 if let Some(files) = &input.files {
-                    files.save_song(&song, arrangement.as_ref(), &body);
+                    files.save_song(&church, &song, arrangement.as_ref(), &body);
                 }
                 fetched.songs.push(((song, arrangement), made));
             }
@@ -1067,8 +1189,8 @@ pub fn songs_to_fetch(
             setlist.into_iter().flat_map(|s| &s.items).filter(|item| item.is_song()).collect();
         joined.sort_by_key(|item| item.position);
         for item in items.into_iter().chain(joined) {
-            let Some(song) = item.song_id.clone().filter(Id::is_safe) else { continue };
-            let arrangement = item.arrangement_id.clone().filter(Id::is_safe);
+            let Some(song) = item.song_id.clone().filter(Id::is_number) else { continue };
+            let arrangement = item.arrangement_id.clone().filter(Id::is_number);
             let asked = (song, arrangement);
             if wanted.contains(&asked) {
                 continue;
@@ -1102,8 +1224,8 @@ pub fn songs_to_fetch(
 /// are compared with what the list said, not with the song's own answer.
 pub fn listed_stamp(list: &ServicesReply, song: &Id, arrangement: Option<&Id>) -> Option<String> {
     list.services.iter().flat_map(|service| &service.items).filter(|item| item.is_song()).find_map(|item| {
-        let same = item.song_id.as_ref().filter(|id| id.is_safe()) == Some(song)
-            && item.arrangement_id.as_ref().filter(|id| id.is_safe()) == arrangement;
+        let same = item.song_id.as_ref().filter(|id| id.is_number()) == Some(song)
+            && item.arrangement_id.as_ref().filter(|id| id.is_number()) == arrangement;
         if same { item.song_updated_at.clone() } else { None }
     })
 }

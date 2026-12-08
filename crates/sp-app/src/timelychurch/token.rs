@@ -19,9 +19,34 @@ fn account(address: &str) -> String {
     address.trim_end_matches('/').to_lowercase().chars().take(100).collect()
 }
 
-/// The token kept for this address, if there is one.
-pub fn load(address: &str) -> Option<String> {
-    store::get(SERVICE, &account(address)).ok().flatten().filter(|token| !token.is_empty())
+/// The token kept for this address, if there is one; `Ok(None)` only when the store answered
+/// that it has none. The error (the store couldn't be read: a locked keyring, the Keychain's
+/// question answered Deny) is a sentence, and is never taken for "no token".
+pub fn load(address: &str) -> Result<Option<String>, String> {
+    let kept = store::get(SERVICE, &account(address)).map_err(|error| {
+        crate::i18n::tf(
+            "integrations.timelychurch.not_read",
+            "The connection kept on this computer couldn't be read: {error}",
+            &[("error", &error)],
+        )
+    })?;
+    Ok(kept.filter(|token| !token.is_empty()))
+}
+
+/// Whether a token could be kept for this address now: something is written to the store
+/// beside it, and taken away again. Asked before a pairing code is sent, as a code works once:
+/// spent on a token that can't then be kept, the church would need a new one. The error is a
+/// sentence.
+pub fn can_keep(address: &str) -> Result<(), String> {
+    let beside = format!("{} (check)", account(address).chars().take(90).collect::<String>());
+    let kept = store::set(SERVICE, &beside, "check").and_then(|()| store::delete(SERVICE, &beside));
+    kept.map_err(|error| {
+        crate::i18n::tf(
+            "integrations.timelychurch.not_kept",
+            "The connection could not be kept on this computer: {error}",
+            &[("error", &error)],
+        )
+    })
 }
 
 /// Keeps the token for this address. The error is a sentence.
@@ -44,17 +69,40 @@ pub fn forget(address: &str) {
 #[cfg(not(test))]
 use crate::secrets as store;
 
-/// Tests keep tokens in memory: they never touch the computer's own store.
+/// Tests keep tokens in memory: they never touch the computer's own store. A test can make the
+/// store fail for one address, as a locked keyring does ([`failing`]).
 #[cfg(test)]
-mod store {
+pub(super) mod store {
     static KEPT: std::sync::Mutex<Vec<(String, String, String)>> = std::sync::Mutex::new(Vec::new());
+    /// The accounts (addresses) whose reads and writes fail, as a locked store's do.
+    static FAILING: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+    /// The store fails (`true`) or works again for this address and what is kept beside it.
+    pub fn failing(address: &str, fails: bool) {
+        let account = super::account(address);
+        let mut failing = FAILING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        failing.retain(|have| *have != account);
+        if fails {
+            failing.push(account);
+        }
+    }
+
+    fn fails(account: &str) -> Result<(), String> {
+        let failing = FAILING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        match failing.iter().any(|have| account.starts_with(have.as_str())) {
+            true => Err("the keyring is locked".to_owned()),
+            false => Ok(()),
+        }
+    }
 
     pub fn get(service: &str, account: &str) -> Result<Option<String>, String> {
+        fails(account)?;
         let kept = KEPT.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         Ok(kept.iter().find(|(s, a, _)| s == service && a == account).map(|(_, _, secret)| secret.clone()))
     }
 
     pub fn set(service: &str, account: &str, secret: &str) -> Result<(), String> {
+        fails(account)?;
         delete(service, account)?;
         let mut kept = KEPT.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         kept.push((service.to_owned(), account.to_owned(), secret.to_owned()));

@@ -76,6 +76,8 @@ impl crate::App {
                     Said::Disconnected => running.home_state.notices.trouble(super::sync::disconnected_words()),
                     // TimelyChurch's own words (cleaned, and said as its) or ours.
                     Said::Refused(words) => running.home_state.notices.trouble(words),
+                    // The system's store for secrets couldn't be read: the connection is kept.
+                    Said::NotRead(words) => running.home_state.notices.trouble(words),
                 }
             }
             // Checks that can't reach TimelyChurch: in the card at once, in the notices once an
@@ -259,6 +261,13 @@ impl crate::App {
         let keys: Vec<String> =
             follow.iter().map(|(service, _)| super::service_key(&church, &super::Made::of(service))).collect();
         let seen_before: Vec<String> = self.timelychurch.settings.services.iter().map(|s| s.key.clone()).collect();
+        // What must not move under the operator: the song on screen, whichever playlist holds
+        // it, and the playlist in front while anything is on screen or Next has one of its items
+        // lined up.
+        let live_song = self.show.live().and_then(|live| {
+            self.running.as_ref().and_then(|r| r.home_state.song_keys.get(live.presentation).cloned())
+        });
+        let lined_up = self.timelychurch_lined_up().is_some();
         let Some(running) = self.running.as_mut() else { return false };
         let services = &mut running.home_state.services;
         for (planned, key) in planned.iter().zip(&keys) {
@@ -273,6 +282,7 @@ impl crate::App {
                 Some(at) => {
                     let front = at == services.front_at();
                     let step = playlist_step(&services.list[at], &made);
+                    let waits = must_wait(&services.list[at], front, !full, lined_up, live_song.as_deref());
                     let playlist = &mut services.list[at];
                     let Some(origin) = playlist.origin.as_mut() else { continue };
                     let mut playlist_changed = false;
@@ -286,8 +296,8 @@ impl crate::App {
                     }
                     match step {
                         PlaylistStep::Nothing => {}
-                        // The playlist in front waits while something is on screen.
-                        PlaylistStep::Remake if front && !full => complete = false,
+                        // Never under the operator (`must_wait`): it waits, and is looked at again.
+                        PlaylistStep::Remake if waits => complete = false,
                         PlaylistStep::Remake => {
                             origin.made = made_fingerprint;
                             origin.newer = None;
@@ -387,6 +397,16 @@ impl crate::App {
             running.home_window.request_redraw();
         }
         complete
+    }
+
+    /// The item of the playlist in front that Next would start now, if any (as `next_up` decides
+    /// it): what is lined up.
+    fn timelychurch_lined_up(&self) -> Option<usize> {
+        match self.decide_step(true, None)? {
+            crate::running::Do::Start { item, .. } => Some(item),
+            crate::running::Do::Show(sp_engine::Command::Next) => self.goes_on_into().map(|(item, _)| item),
+            _ => None,
+        }
     }
 
     /// Files a song made from TimelyChurch in the library, and in the library named
@@ -510,10 +530,10 @@ impl crate::App {
         };
         let counted_as = format!("{}|{}", origin.key, mark.key);
         if self.timelychurch.count_use(&counted_as, used) {
-            let title = self.show.presentations().get(live.presentation).map(|s| s.title.clone()).unwrap_or_default();
+            // By keys only: the log goes into problem reports, and names never do.
             crate::applog::event(
                 "timelychurch",
-                &format!("{title} was shown in {}: one use to tell TimelyChurch", front.name),
+                &format!("{} was shown in {}: one use to tell TimelyChurch", mark.key, origin.key),
             );
         }
     }
@@ -584,7 +604,13 @@ impl crate::App {
         if mark.newer.is_none() {
             return Err(format!("{} has no newer version waiting.", old.title));
         }
-        let (_, song, arrangement) = super::parse_song_key(&mark.key).ok_or("That song's mark can't be read.")?;
+        super::parse_song_key(&mark.key).ok_or("That song's mark can't be read.")?;
+        // A song of a church paired before: never made again from another church's song with the
+        // same id.
+        let church = self.timelychurch.church();
+        let Some((song, arrangement)) = super::song_of(&mark.key, &church) else {
+            return Err(format!("{} came from another church's TimelyChurch, not the one connected now.", old.title));
+        };
         let asked = self
             .timelychurch
             .settings
@@ -592,12 +618,12 @@ impl crate::App {
             .iter()
             .find(|seen| seen.key == mark.key)
             .map_or((song.clone(), arrangement.clone()), |seen| (seen.song.clone(), seen.arrangement.clone()));
-        let sent = self.timelychurch.kept_song(&asked.0, asked.1.as_ref()).ok_or_else(|| {
+        let sent = self.timelychurch.kept_song(&church, &asked.0, asked.1.as_ref()).ok_or_else(|| {
             format!("{}: TimelyChurch's version isn't kept on this computer; check again first.", old.title)
         })?;
-        let made = super::make_song(&self.timelychurch.church(), &sent, sp_model::MOST_LINES, now());
+        let made = super::make_song(&church, &sent, sp_model::MOST_LINES, now());
         self.change_song(at, catalog::refreshed_song(&old, made.song));
-        crate::applog::event("timelychurch", &format!("{} took the newer version from TimelyChurch", old.title));
+        crate::applog::event("timelychurch", &format!("{} took the newer version from TimelyChurch", mark.key));
         Ok(format!("{} now has the newer version from TimelyChurch. Undo brings your version back.", old.title))
     }
 
@@ -651,11 +677,12 @@ impl crate::App {
     }
 }
 
-/// What the log says of a song that joined the library: its key, the translation under its
-/// words and the lines it lacks, and names in its order sung that name no section.
+/// What the log says of a song that joined the library: its key (never its title: the log goes
+/// into problem reports), the translation under its words and the lines it lacks, and how many
+/// names in its order sung name no section.
 fn joined_words(made: &super::song::MadeSong) -> String {
     let key = made.song.catalog.as_ref().map(|mark| mark.key.as_str()).unwrap_or("");
-    let mut said = format!("{} joined the library ({key})", made.song.title);
+    let mut said = format!("a song joined the library ({key})");
     if let Some(second) = &made.second {
         said.push_str(&format!(", with the {second} translation under the words"));
         if made.untranslated > 0 {
@@ -664,9 +691,20 @@ fn joined_words(made: &super::song::MadeSong) -> String {
         }
     }
     if !made.unmatched.is_empty() {
-        said.push_str(&format!("; sung but with no words: {}", made.unmatched.join(", ")));
+        said.push_str(&format!("; {} name(s) in its order sung with no words", made.unmatched.len()));
     }
     said
+}
+
+/// Whether a playlist made from a TimelyChurch service must wait before it is made again, so
+/// nothing moves under the operator: the playlist in front while anything is on screen
+/// (`on_screen`) or Next has one of its items lined up (`lined_up`), and any playlist that holds
+/// the song on screen (`live_song`, by its library key), in front or not.
+fn must_wait(playlist: &Service, front: bool, on_screen: bool, lined_up: bool, live_song: Option<&str>) -> bool {
+    let holds_live = live_song.is_some_and(|live| {
+        playlist.items.iter().any(|item| matches!(item, crate::service::Item::Song { key, .. } if key == live))
+    });
+    (front && (on_screen || lined_up)) || holds_live
 }
 
 /// What a check does about a playlist made from a TimelyChurch service.
@@ -714,7 +752,7 @@ fn service_of(key: &str) -> Option<(String, Id)> {
     let (rest, id) = key.rsplit_once('/')?;
     let kind = rest.rsplit('/').next()?;
     let id = Id::new(id);
-    (matches!(kind, "setlist" | "plan") && id.is_safe()).then(|| (kind.to_owned(), id))
+    (matches!(kind, "setlist" | "plan") && id.is_service()).then(|| (kind.to_owned(), id))
 }
 
 fn soonest(have: Option<Instant>, at: Instant) -> Option<Instant> {
@@ -773,6 +811,23 @@ mod checks {
             uids: Default::default(),
             origin: None,
         }
+    }
+
+    #[test]
+    fn a_playlist_is_never_made_again_under_the_operator() {
+        let sunday = playlist(&["a", "b"]);
+        // Nothing on screen, nothing lined up: made again, in front or not.
+        assert!(!must_wait(&sunday, true, false, false, None));
+        assert!(!must_wait(&sunday, false, false, false, None));
+        // The playlist in front waits while anything is on screen, or while Next has one of its
+        // items lined up.
+        assert!(must_wait(&sunday, true, true, false, Some("elsewhere")));
+        assert!(must_wait(&sunday, true, false, true, None));
+        // Any playlist holding the song on screen waits, in front or not.
+        assert!(must_wait(&sunday, false, true, false, Some("b")));
+        // One not in front that doesn't hold the song on screen goes on.
+        assert!(!must_wait(&sunday, false, true, false, Some("elsewhere")));
+        assert!(!must_wait(&sunday, false, false, true, None), "Next lines up only the playlist in front's items");
     }
 
     /// A playlist as made from `items`, with its mark.
