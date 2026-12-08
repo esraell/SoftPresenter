@@ -1085,7 +1085,7 @@ mod store {
     #[derive(Clone, Debug, PartialEq, Eq)]
     pub enum Kept {
         Key(String),
-        /// None is kept, or none can be: this computer has no store for it at all.
+        /// None is kept, or there is no store to ask in this session.
         Nothing,
         /// One may be kept, but it couldn't be read.
         Unread,
@@ -1098,10 +1098,10 @@ mod store {
             Ok(key) => {
                 key.map(|key| key.trim().to_owned()).filter(|key| !key.is_empty()).map_or(Kept::Nothing, Kept::Key)
             }
-            // A computer with no store at all (Linux without `secret-tool`) can't have a key
-            // kept: VoxLive is only not connected, as for a church that never set it up.
+            // There is no keyring to ask in this session. VoxLive stays disconnected without
+            // a notice, as for a church that never set it up.
             Err(secrets::Unread::NoStore(why)) => {
-                crate::applog::event("voxlive", &format!("no key can be kept on this computer: {why}"));
+                crate::applog::event("voxlive", &format!("no keyring is available: {why}"));
                 Kept::Nothing
             }
             Err(secrets::Unread::Denied(why) | secrets::Unread::Failed(why)) => {

@@ -44,8 +44,8 @@ pub fn read(service: &str, account: &str) -> Result<Option<String>, Unread> {
 /// Why what is kept couldn't be read. Each holds a sentence.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Unread {
-    /// This computer has no store the app can use (Linux without `secret-tool`): nothing can
-    /// have been kept in it, so nothing is.
+    /// There is no store to ask in this session (Linux without `secret-tool` or a running
+    /// Secret Service).
     #[cfg_attr(not(all(unix, not(target_os = "macos"))), allow(dead_code))]
     NoStore(String),
     /// The person turned the system's question down: on a Mac, Deny or Cancel when macOS asked
@@ -387,9 +387,25 @@ mod system {
     }
 
     pub fn read(service: &str, account: &str) -> Result<Option<String>, Unread> {
-        secret_tool::get(PROGRAM.as_ref(), service, account, secret_tool::PATIENCE).map_err(|failure| {
-            // With no `secret-tool`, nothing can have been kept here.
-            let no_store = failure == Failure::NoTool;
+        read_with(PROGRAM.as_ref(), service, account)
+    }
+
+    pub(super) fn read_with(program: &std::ffi::OsStr, service: &str, account: &str) -> Result<Option<String>, Unread> {
+        secret_tool::get(program, service, account, secret_tool::PATIENCE).map_err(|failure| {
+            let no_store = match &failure {
+                Failure::NoTool => true,
+                Failure::Refused(error) => {
+                    let error = error.strip_prefix("secret-tool: ").unwrap_or(error);
+                    error.contains("Cannot autolaunch D-Bus")
+                        || error.starts_with("Could not connect: No such file or directory")
+                        || error.starts_with("Could not connect: Connection refused")
+                        || error == "The name is not activatable"
+                        || error.ends_with(": The name is not activatable")
+                        || (error.contains("org.freedesktop.secrets")
+                            && error.contains("was not provided by any .service files"))
+                }
+                _ => false,
+            };
             let said = words(failure, |error| {
                 tf(
                     "integrations.kept.linux.unreadable",
@@ -600,6 +616,8 @@ mod secret_tool {
     fn run(program: &OsStr, arguments: &[&str], secret: Option<&str>, patience: Duration) -> Result<Ran, Failure> {
         let mut child = Command::new(program)
             .args(arguments)
+            // GLib's lookup diagnostics distinguish a missing service from a refusal.
+            .env("LC_ALL", "C")
             .stdin(if secret.is_some() { Stdio::piped() } else { Stdio::null() })
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -899,6 +917,12 @@ if [ "$action" = store ]; then shift; fi
 file="$here/kept-$(printf '%s' "$*" | tr -c 'A-Za-z0-9' '_')"
 case "$4" in
   *broken*) echo "secret-tool: The name org.freedesktop.secrets was not provided by any .service files" >&2; exit 1;;
+  *no-bus*) echo 'secret-tool: Cannot autolaunch D-Bus without X11 $DISPLAY' >&2; exit 1;;
+  *stale-bus*) echo 'secret-tool: Could not connect: No such file or directory' >&2; exit 1;;
+  *no-service*) echo 'secret-tool: GDBus.Error:org.freedesktop.DBus.Error.ServiceUnknown: The name is not activatable' >&2; exit 1;;
+  *locked*) if [ "$action" = lookup ] && [ -f "$file" ]; then
+    echo 'secret-tool: Cannot get secret of a locked object' >&2; exit 1
+  fi;;
   *slow*) sleep 30;;
 esac
 case "$action" in
@@ -974,6 +998,22 @@ esac
             let text = std::fs::read(file.path()).unwrap();
             assert!(!String::from_utf8_lossy(&text).contains("SENTINEL"), "{}", file.path().display());
         }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[cfg(all(unix, not(target_os = "macos")))]
+    #[test]
+    fn a_missing_secret_service_is_distinct_from_a_refused_lookup() {
+        let dir = folder("keyring-read");
+        let program = stand_in(&dir);
+        let program = program.as_os_str();
+        let read = |account| system::read_with(program, "SoftPresenter Test", account);
+        for account in ["broken", "no-bus", "stale-bus", "no-service"] {
+            assert!(matches!(read(account), Err(Unread::NoStore(_))), "{account}");
+        }
+        assert_eq!(read("locked"), Ok(None));
+        secret_tool::set(program, "SoftPresenter Test", "locked", "SENTINEL-7", secret_tool::PATIENCE).unwrap();
+        assert!(matches!(read("locked"), Err(Unread::Failed(_))));
         let _ = std::fs::remove_dir_all(dir);
     }
 

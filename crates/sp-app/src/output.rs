@@ -2012,6 +2012,92 @@ struct Output {
     blitters: Vec<(wgpu::TextureFormat, Arc<wgpu::util::TextureBlitter>)>,
 }
 
+/// The current picture and screen settings that determine which output pictures move.
+struct ScreenMotion<'a> {
+    frame: &'a Frame,
+    dark: &'a [Uuid],
+    stage: &'a [(Uuid, Arc<Theme>)],
+    stage_on: bool,
+    test_pattern: bool,
+    identify: &'a [(Uuid, Arc<Slide>, sp_model::Rgba)],
+    looks: &'a [(Uuid, crate::screens::Look)],
+    has_video_picture: bool,
+    announcement: Option<&'a Announcement>,
+    targets: &'a [Target],
+    ndi_fades: &'a [NdiFade],
+}
+
+impl ScreenMotion<'_> {
+    /// Whether a playing video or a web page's new picture changes the screen.
+    fn shows_video(&self, id: Uuid) -> bool {
+        self.shows_playing(id, true)
+    }
+
+    /// Whether the screen moves at a video's steady pace. Web pages such as VoxLive's captions
+    /// draw as their contents change.
+    fn shows_steady_video(&self, id: Uuid) -> bool {
+        self.shows_playing(id, false)
+    }
+
+    fn shows_playing(&self, id: Uuid, pages: bool) -> bool {
+        if self.dark.contains(&id) {
+            return false;
+        }
+        let boxes = boxes_play(self.frame.slide_video.iter().map(|(name, _)| name.as_str()), pages);
+        if let Some((_, layout)) = self.stage.iter().find(|(have, _)| *have == id) {
+            // A stage layout's own videos are among the slide's (see `sync_slide_video`).
+            return self.stage_on
+                && (boxes
+                    || !self.frame.ndi.is_empty()
+                    || layout.templates.first().is_some_and(|t| {
+                        crate::stage::sources(t).iter().any(|screen| self.shows_playing(*screen, pages))
+                    }));
+        }
+        let look = screen_look(self.looks, id);
+        // Black, a test pattern, or a key made from the picture of its fill (drawn with it).
+        if look.key_of.is_some() || self.test_pattern || !self.frame.enabled {
+            return false;
+        }
+        // A screen being identified is drawn whole.
+        if self.identify.iter().any(|(have, ..)| *have == id) {
+            return true;
+        }
+        let playing = Playing {
+            behind: self.frame.video.is_some() || self.has_video_picture,
+            in_boxes: (boxes || !self.frame.ndi.is_empty()) && slide_shown(&look, self.frame),
+            announced: self
+                .announcement
+                .is_some_and(|shown| shown.video.is_some() && (shown.on_slide_screens || !look.slides)),
+        };
+        changes_with_video(&look, look.see_through.is_some(), playing)
+    }
+
+    /// Whether a stage screen's layout shows a picture of a screen whose window is fading.
+    fn follows_fade(&self, id: Uuid) -> bool {
+        let fading = |screen: &Uuid| self.targets.iter().any(|target| target.id == *screen && target.fade.is_some());
+        let layout = self.stage.iter().find(|(have, _)| *have == id).filter(|_| self.stage_on);
+        layout
+            .and_then(|(_, layout)| layout.templates.first())
+            .is_some_and(|template| crate::stage::sources(template).iter().any(fading))
+    }
+
+    /// Whether to draw again when a playing video or web page gives a new picture, or a fade
+    /// takes a step.
+    fn ndi_moves(&self, id: Uuid) -> bool {
+        self.shows_video(id) || self.ndi_fades.iter().any(|fade| fade.of == id) || self.follows_fade(id)
+    }
+
+    /// Whether another picture is due at a steady pace. The NDI source uses this to judge
+    /// the wait for the next picture.
+    fn ndi_moves_steadily(&self, id: Uuid) -> bool {
+        self.shows_steady_video(id) || self.ndi_fades.iter().any(|fade| fade.of == id) || self.follows_fade(id)
+    }
+}
+
+fn screen_look(looks: &[(Uuid, crate::screens::Look)], id: Uuid) -> crate::screens::Look {
+    looks.iter().find(|(have, _)| *have == id).map_or_else(crate::screens::Look::default, |(_, look)| *look)
+}
+
 fn run(
     device: wgpu::Device,
     queue: wgpu::Queue,
@@ -3046,64 +3132,25 @@ impl Output {
         (media.filter(|_| look.media), slide, over, theme, announcement)
     }
 
-    /// Whether a screen's picture changes when a playing video gives a new picture: the video
-    /// is behind its words or in a box on its slide, in its announcements, or (for a stage
-    /// screen) in a screen's picture it shows. When unsure, true: a picture drawn that did not
-    /// change costs time, one not drawn that did is wrong on the screen. A web page box's page
-    /// counts as a video here: a new picture of it changes the screen.
-    fn shows_video(&self, id: Uuid) -> bool {
-        self.shows_playing(id, true)
-    }
-
-    /// Whether a screen's picture moves by itself at a video's steady pace: as `shows_video`,
-    /// but a web page box's page doesn't count. A page draws only when what it shows changes
-    /// (VoxLive's captions, as their words come), so the wait for its next picture is nobody's
-    /// hold-up.
-    fn shows_steady_video(&self, id: Uuid) -> bool {
-        self.shows_playing(id, false)
-    }
-
-    /// `shows_video`, with the pages of web page boxes counted as videos or not (`pages`).
-    fn shows_playing(&self, id: Uuid, pages: bool) -> bool {
-        if self.dark.contains(&id) {
-            return false;
+    fn screen_motion(&self) -> ScreenMotion<'_> {
+        ScreenMotion {
+            frame: &self.frame,
+            dark: &self.dark,
+            stage: &self.stage,
+            stage_on: self.stage_on,
+            test_pattern: self.overlay.test_pattern.is_some(),
+            identify: &self.identify,
+            looks: &self.looks,
+            has_video_picture: self.video_picture.is_some(),
+            announcement: self.announcement.as_ref(),
+            targets: &self.targets,
+            ndi_fades: &self.ndi_fades,
         }
-        let boxes = boxes_play(self.frame.slide_video.iter().map(|(name, _)| name.as_str()), pages);
-        if let Some((_, layout)) = self.stage.iter().find(|(have, _)| *have == id) {
-            // A stage layout's own videos are among the slide's (see `sync_slide_video`).
-            return self.stage_on
-                && (boxes
-                    || !self.frame.ndi.is_empty()
-                    || layout.templates.first().is_some_and(|t| {
-                        crate::stage::sources(t).iter().any(|screen| self.shows_playing(*screen, pages))
-                    }));
-        }
-        // Black, a test pattern, or a key made from the picture of its fill (drawn with it).
-        if self.key_of(id).is_some() || self.overlay.test_pattern.is_some() || !self.frame.enabled {
-            return false;
-        }
-        // A screen being identified is drawn whole.
-        if self.identify.iter().any(|(have, ..)| *have == id) {
-            return true;
-        }
-        let look = self.look_of(id);
-        let playing = Playing {
-            behind: self.frame.video.is_some() || self.video_picture.is_some(),
-            // The boxes are on the slide (or its layout): a screen that doesn't show it now (its
-            // layer left out, or VoxLive's captions while it leaves them out) doesn't change
-            // with them, so a live display's pictures aren't drawn again for it.
-            in_boxes: (boxes || !self.frame.ndi.is_empty()) && slide_shown(&look, &self.frame),
-            announced: self
-                .announcement
-                .as_ref()
-                .is_some_and(|shown| shown.video.is_some() && (shown.on_slide_screens || !look.slides)),
-        };
-        changes_with_video(&look, self.see_through(id).is_some(), playing)
     }
 
     /// How an audience screen shows the show: its own look, or every layer.
     fn look_of(&self, id: Uuid) -> crate::screens::Look {
-        self.looks.iter().find(|(have, _)| *have == id).map_or_else(crate::screens::Look::default, |(_, look)| *look)
+        screen_look(&self.looks, id)
     }
 
     /// How a screen is see-through, if it is: an audience screen that asks to be, and is not a
@@ -3376,7 +3423,7 @@ impl Output {
         // one it had is out of date. (Said for every such picture; the source acts on it once.)
         let mut forget = ndi_out_of_date(&seen, changed);
         if which != Which::All {
-            forget.retain(|id| which.takes(self.ndi_moves(*id), self.is_stage(*id)));
+            forget.retain(|id| which.takes(self.screen_motion().ndi_moves(*id), self.is_stage(*id)));
         }
         // A picture still on its way back from the GPU does not go to a source nobody is
         // watching any more, which would throw it away. It was newer than the one the source
@@ -3439,7 +3486,7 @@ impl Output {
                 break;
             }
             // Its picture is the one its sources are sending.
-            if !which.takes(self.ndi_moves(group.of), self.is_stage(group.of)) {
+            if !which.takes(self.screen_motion().ndi_moves(group.of), self.is_stage(group.of)) {
                 continue;
             }
             // A fade that is only beginning (the windows are still to be drawn, and its clock
@@ -3721,7 +3768,7 @@ impl Output {
                             // source, which then doesn't take the operator's rest on a slide
                             // (or a web page box waiting for its next words) for a picture that
                             // stood still.
-                            sources.push((ndi, sent, moving || self.ndi_moves_steadily(*id)));
+                            sources.push((ndi, sent, moving || self.screen_motion().ndi_moves_steadily(*id)));
                         } else {
                             ndi.forget_as(self.see_through(*id).is_some());
                         }
@@ -4032,7 +4079,8 @@ impl Output {
                 (target.shown, target.fade) = (None, None);
                 continue;
             }
-            if !which.takes(self.shows_video(id), self.is_stage(id)) && self.targets[index].up_to_date() {
+            if !which.takes(self.screen_motion().shows_video(id), self.is_stage(id)) && self.targets[index].up_to_date()
+            {
                 continue;
             }
             let steady = if which == Which::All { None } else { self.steady_scene(id, &frame, w, h) };
@@ -4070,7 +4118,7 @@ impl Output {
         }
         self.windows_behind = None;
         // The preview follows, fading if the screens do.
-        if which == Which::All || self.shows_video(self.preview_screen.unwrap_or(Uuid::nil())) {
+        if which == Which::All || self.screen_motion().shows_video(self.preview_screen.unwrap_or(Uuid::nil())) {
             self.draw_live_preview(&frame, new_picture);
         }
         if fading || ndi_fading {
@@ -4517,16 +4565,8 @@ impl Output {
 
     /// The stage screens' windows whose layouts show a picture of a screen that is fading.
     fn stage_following_fades(&self) -> Vec<usize> {
-        (0..self.targets.len()).filter(|&index| self.follows_fade(self.targets[index].id)).collect()
-    }
-
-    /// Whether a stage screen's layout shows a picture of a screen whose window is fading.
-    fn follows_fade(&self, id: Uuid) -> bool {
-        let fading = |screen: &Uuid| self.targets.iter().any(|target| target.id == *screen && target.fade.is_some());
-        let layout = self.stage.iter().find(|(have, _)| *have == id).filter(|_| self.stage_on);
-        layout
-            .and_then(|(_, layout)| layout.templates.first())
-            .is_some_and(|template| crate::stage::sources(template).iter().any(fading))
+        let motion = self.screen_motion();
+        (0..self.targets.len()).filter(|&index| motion.follows_fade(self.targets[index].id)).collect()
     }
 
     /// Whether a stage screen sent over NDI or DeckLink shows a picture of a screen whose window
@@ -4534,21 +4574,7 @@ impl Output {
     fn stage_follows_on_ndi(&self) -> bool {
         (self.ndi.iter().map(|(id, _)| *id))
             .chain(self.decklink.iter().map(|(id, _)| *id))
-            .any(|id| self.follows_fade(id))
-    }
-
-    /// Whether the picture drawn for a screen on NDI moves by itself: it shows a playing video,
-    /// it is fading, or (a stage screen) it shows a picture of a screen that is.
-    fn ndi_moves(&self, id: Uuid) -> bool {
-        self.shows_video(id) || self.ndi_fades.iter().any(|fade| fade.of == id) || self.follows_fade(id)
-    }
-
-    /// Whether another picture for a screen on NDI follows this one by itself, at a steady pace:
-    /// as `ndi_moves`, but a web page box's page doesn't count (`shows_steady_video`). Said to
-    /// the source, which judges the wait for the next picture only then: a page that draws only
-    /// when its words change was said to stand still between them.
-    fn ndi_moves_steadily(&self, id: Uuid) -> bool {
-        self.shows_steady_video(id) || self.ndi_fades.iter().any(|fade| fade.of == id) || self.follows_fade(id)
+            .any(|id| self.screen_motion().follows_fade(id))
     }
 
     /// Whether a window holds, at NDI's size, the very picture the NDI sources are sent for
@@ -6944,6 +6970,44 @@ mod tests {
         assert!(!boxes_play([page.as_str()], false));
         assert!(boxes_play([page.as_str(), video], false), "a video beside the page still moves");
         assert!(!boxes_play([], true) && !boxes_play([], false));
+    }
+
+    #[test]
+    fn ndi_draws_a_caption_page_and_only_expects_steady_pictures_when_video_plays() {
+        let id = Uuid::new_v4();
+        let show = sp_engine::Show::new(Vec::new());
+        let mut frame = frame_of(&show, sp_model::Transition::default());
+        frame.voxlive = true;
+        let page = sp_render::web_key("https://example.org/listen/a", 1920.0, 1080.0);
+        // The motion decision uses the box's key. No decoder or web view is needed.
+        let frames = sp_video::Frames::Web(Default::default());
+        frame.slide_video.push((page, frames.clone()));
+        let motion = ScreenMotion {
+            frame: &frame,
+            dark: &[],
+            stage: &[],
+            stage_on: true,
+            test_pattern: false,
+            identify: &[],
+            looks: &[],
+            has_video_picture: false,
+            announcement: None,
+            targets: &[],
+            ndi_fades: &[],
+        };
+        assert!(motion.ndi_moves(id), "draw when captions change");
+        assert!(!motion.shows_steady_video(id), "captions may wait between changes");
+        assert!(!motion.ndi_moves_steadily(id), "NDI needn't expect a caption's next picture");
+
+        let mut with_video = frame.clone();
+        with_video.slide_video.push(("Loop.mp4".to_owned(), frames));
+        let motion = ScreenMotion { frame: &with_video, ..motion };
+        assert!(motion.shows_steady_video(id));
+        assert!(motion.ndi_moves_steadily(id), "the video keeps moving alongside captions");
+
+        let looks = [(id, crate::screens::Look { voxlive: false, ..Default::default() })];
+        let motion = ScreenMotion { looks: &looks, ..motion };
+        assert!(!motion.ndi_moves(id) && !motion.ndi_moves_steadily(id), "this screen leaves the slide out");
     }
 
     #[test]

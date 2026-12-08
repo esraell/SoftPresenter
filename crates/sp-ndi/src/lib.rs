@@ -197,8 +197,8 @@ const MOVING_AFTER: u32 = 3;
 /// one, and a hitch is said a picture or three after it ends.
 const STILL_MOVING_UP_TO: Duration = Duration::from_millis(250);
 
-/// A gap longer than this is pictures having stopped, not one coming late: a video ended, a
-/// slide stayed. Nothing is counted for it.
+/// A gap longer than this is a stop. Count its duration separately when new pictures were
+/// moving and the source hadn't been told they were stopping.
 const STOPPED_AFTER: Duration = Duration::from_secs(2);
 
 /// A source's hitches are told to the log at most this often; the next line says how many
@@ -555,6 +555,8 @@ pub struct Minute {
     /// The longest time between two new pictures while pictures were moving; `None` when
     /// nothing moved.
     pub longest_gap: Option<Duration>,
+    /// The longest stop after pictures were moving, excluding intentional rests.
+    pub longest_stop: Option<Duration>,
     /// The longest one send took.
     pub longest_send: Duration,
     /// The fewest and the most receivers counted while somebody watched; `None` when NDI
@@ -586,6 +588,7 @@ impl Minute {
             ),
         };
         let gap = self.longest_gap.map_or("nothing moving".to_owned(), |gap| format!("longest gap {}", ms(gap)));
+        let stop = self.longest_stop.map_or(String::new(), |stop| format!(", longest stop {}", ms(stop)));
         let receivers = match self.receivers {
             None => "receivers not known".to_owned(),
             Some((fewest, most)) if fewest == most => format!("receivers {most}"),
@@ -605,7 +608,7 @@ impl Minute {
             wanted => format!("no new picture went out though {wanted} were wanted: "),
         };
         format!(
-            "NDI \"{name}\"{size}: {none}{} pictures sent ({rate:.1}/s), {} repeated, {} late, {skipped}, {gap}, {} not \
+            "NDI \"{name}\"{size}: {none}{} pictures sent ({rate:.1}/s), {} repeated, {} late, {skipped}, {gap}{stop}, {} not \
              drawn, {} lost on the way back from the GPU (back in up to {}), {receivers}, send took up to {} {when}",
             self.sent,
             self.repeated,
@@ -627,13 +630,12 @@ impl Minute {
     /// True when something went wrong that whoever watched could not miss, worth a problem's
     /// line: more of the pictures meant for the source failed to reach it (passed over, not
     /// drawn or lost) than went out, so it mostly stood still (all the more when none went out);
-    /// or one stood still for [`TROUBLE_FROM`] or longer while pictures were moving. A few
-    /// pictures late, skipped, not drawn or lost while the rest went out are in the line all the
-    /// same, as an event. (A stop longer than [`STOPPED_AFTER`] in a minute that went on sending
-    /// is taken for pictures having stopped, and judged by neither.)
+    /// or one stood still for [`TROUBLE_FROM`] or longer while pictures were moving, including
+    /// a stop longer than [`STOPPED_AFTER`]. A few pictures late, skipped, not drawn or lost
+    /// while the rest went out are in the line all the same, as an event.
     pub fn trouble(&self) -> bool {
         let missed = self.passed_over + self.not_drawn + self.lost;
-        missed > self.sent || self.longest_gap.is_some_and(|gap| gap >= TROUBLE_FROM)
+        missed > self.sent || self.longest_gap.max(self.longest_stop).is_some_and(|gap| gap >= TROUBLE_FROM)
     }
 }
 
@@ -1220,6 +1222,7 @@ struct Pace {
     skipped: u32,
     hitches: u32,
     longest_gap: Option<Duration>,
+    longest_stop: Option<Duration>,
     longest_send: Duration,
     size: Option<(u32, u32)>,
     /// When the last new picture's send returned, while somebody watches, how many gaps in a
@@ -1293,6 +1296,7 @@ impl Pace {
             skipped: 0,
             hitches: 0,
             longest_gap: None,
+            longest_stop: None,
             longest_send: Duration::ZERO,
             size: None,
             last_new: None,
@@ -1366,6 +1370,9 @@ impl Pace {
         self.longest_send = self.longest_send.max(ended.saturating_duration_since(began));
         let last = self.last_new.replace(ended)?;
         let gap = ended.saturating_duration_since(last);
+        if gap > STOPPED_AFTER && self.run >= MOVING_AFTER {
+            self.longest_stop = self.longest_stop.max(Some(gap));
+        }
         let this = Hitch {
             at: ended,
             gap,
@@ -1476,6 +1483,7 @@ impl Pace {
             late: self.late,
             skipped: self.skipped,
             longest_gap: self.longest_gap,
+            longest_stop: self.longest_stop,
             longest_send: self.longest_send,
             receivers: self.receivers.filter(|_| !self.count_unknown),
             hitches: self.hitches,
@@ -2576,6 +2584,45 @@ mod tests {
     }
 
     #[test]
+    fn a_ten_second_stop_is_trouble_even_when_most_pictures_went_out() {
+        let t = Instant::now();
+        let mut pace = Pace::new(t, MINUTE);
+        pace.counted(t, Some(1));
+        let before_shorter = video(&mut pace, t, 300);
+        let before_stop = video(&mut pace, before_shorter + Duration::from_secs(3), 300);
+        let stop = Duration::from_secs(10);
+        video(&mut pace, before_stop + stop, 780);
+        let mut minute = pace.minute_over(t + MINUTE).expect("a minute");
+        minute.not_drawn = 390;
+        assert_eq!((minute.sent, minute.hitches), (1380, 0));
+        assert_eq!(minute.longest_stop, Some(stop));
+        assert!(minute.trouble());
+        assert!(minute.words("Main").contains("longest stop 10000.0 ms"));
+        assert_eq!(pace.minute_over(t + 2 * MINUTE).unwrap().longest_stop, None);
+    }
+
+    #[test]
+    fn steady_sending_with_small_hitches_is_an_event() {
+        let t = Instant::now();
+        let mut pace = Pace::new(t, MINUTE);
+        pace.counted(t, Some(1));
+        let hitch = Duration::from_millis(120);
+        let mut at = video(&mut pace, t, 400);
+        for _ in 0..3 {
+            at += hitch;
+            assert_eq!(new_at(&mut pace, at), None);
+            at += FRAME;
+            assert!(new_at(&mut pace, at).is_some());
+            at = video(&mut pace, at + FRAME, 400);
+        }
+        let minute = pace.minute_over(t + MINUTE).expect("a minute");
+        assert_eq!(minute.hitches, 3);
+        assert_eq!(minute.longest_gap, Some(hitch));
+        assert_eq!(minute.longest_stop, None);
+        assert!(!minute.trouble());
+    }
+
+    #[test]
     fn a_slide_that_stays_is_sent_again_each_second_and_nothing_counts_as_moving() {
         let t = Instant::now();
         let mut pace = Pace::new(t, MINUTE);
@@ -2685,12 +2732,13 @@ mod tests {
         assert_eq!(new_at(&mut pace, at), None);
         assert_eq!(new_at(&mut pace, at + Duration::from_millis(20)), None);
         assert_eq!(new_at(&mut pace, at + Duration::from_secs(1)), None);
-        // A gap of more than two seconds counts nothing at all: the video stopped.
+        // A gap of more than two seconds counts as a stop.
         at = video(&mut pace, at + Duration::from_secs(2), 10);
         assert_eq!(new_at(&mut pace, at + Duration::from_millis(2500)), None);
         let minute = pace.minute_over(t + MINUTE).expect("a minute");
         assert_eq!((minute.late, minute.hitches), (6, 6));
         assert_eq!(minute.longest_gap, Some(Duration::from_millis(400)));
+        assert_eq!(minute.longest_stop, Some(Duration::from_millis(2500)));
     }
 
     #[test]
@@ -2899,6 +2947,7 @@ mod tests {
             late: 3,
             skipped: 2,
             longest_gap: Some(Duration::from_millis(412)),
+            longest_stop: None,
             longest_send: Duration::from_micros(34_120),
             receivers: Some((2, 2)),
             hitches: 1,
@@ -3149,9 +3198,12 @@ mod tests {
         at += Duration::from_millis(120);
         assert_eq!(new_at(&mut pace, at), None);
         assert!(new_at(&mut pace, at + FRAME).is_some(), "said as the fade goes on");
+        pace.rested();
+        video(&mut pace, at + Duration::from_secs(12), 12);
         let minute = pace.minute_over(t + MINUTE).expect("a minute");
         assert_eq!((minute.late, minute.hitches), (1, 1));
         assert_eq!(minute.longest_gap, Some(Duration::from_millis(120)), "the rests are not gaps");
+        assert_eq!(minute.longest_stop, None, "the rests are not stops");
     }
 
     #[test]

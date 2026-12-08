@@ -2655,8 +2655,10 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   as for each DeckLink output: the pictures sent (and how many a second, against the rate it
   says it sends), sent again, late, skipped, the longest gap between them while a video plays, not
   drawn, lost on the way back from the GPU (and how long they took to come back), the
-  receivers, and the longest send; or that nobody watched. A minute with no new picture sent
-  though some were wanted says that first. When a picture comes more than two
+  receivers, and the longest send; or that nobody watched. For NDI, the line also gives the
+  longest unexpected stop over two seconds and logs that minute as a problem even if most
+  pictures went out. A minute with no new picture sent though some were wanted says that
+  first. When a picture comes more than two
   pictures late while a video plays or a fade runs, which somebody watching could see as a
   stutter (the rest on a slide between two fades is not one, however soon the next fade
   comes), one line
@@ -3120,9 +3122,9 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   card says "Key not read", its page says so with Try Again (and Connect, to paste another),
   and the notices say it once. The key is read again only when the operator asks, with Try
   Again or a click on VoxLive's card in the list, never by itself (each read may have the
-  computer ask again); a key read at last takes the entry back. On Linux with no store for
-  secrets at all, nothing can have been kept: VoxLive is only not connected, and nothing is
-  said.
+  computer ask again); a key read at last takes the entry back. On Linux, VoxLive stays
+  disconnected without a notice if the session has no keyring service or `secret-tool`
+  is missing.
 - **Where keys and sign-ins are kept:** one store for every key and token the app holds
   (VoxLive's key, Canva Sync's secret and sign-in), on every system, never a plain file or the
   log. On a Mac it is the Keychain. On Windows it is the signed-in user's Credential Manager,

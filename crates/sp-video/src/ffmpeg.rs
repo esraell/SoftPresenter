@@ -1459,6 +1459,40 @@ mod tests {
     use super::*;
 
     #[test]
+    fn tick_backs_off_while_the_first_picture_is_still_missing() {
+        // A player whose worker has yet to publish a picture or report a problem.
+        let pace = Arc::default();
+        let (going, gone) = std::sync::mpsc::channel();
+        let engine = Player {
+            looping: false,
+            paused: true,
+            seeks: 0,
+            sought: 0.0,
+            told: Arc::default(),
+            slot: Arc::default(),
+            first: Arc::default(),
+            pace: Arc::clone(&pace),
+            asks: None,
+            gone,
+        };
+        let first = Arc::clone(&engine.first);
+        let mut player = crate::Player::with(
+            crate::Engine::Ffmpeg(Box::new(engine)),
+            Path::new("slow.mkv"),
+            crate::Lend::Rows,
+            pace,
+        );
+        assert!(!player.ready());
+        assert_eq!(player.tick(), Duration::from_millis(20));
+        player.opened -= crate::LOOK_OFTEN_FOR;
+        assert_eq!(player.tick(), crate::LOOK_SELDOM_EVERY);
+        first.set(Instant::now()).unwrap();
+        assert!(player.ready());
+        assert_eq!(player.tick(), Duration::from_millis(200), "back to the engine's interval");
+        drop(going);
+    }
+
+    #[test]
     fn rates_sizes_and_what_ffprobe_says_are_read() {
         assert_eq!(rate("30000/1001").map(|r| (r * 100.0).round()), Some(2997.0));
         assert_eq!(rate("0/0"), None);
