@@ -64,6 +64,7 @@
   "quickhelp.inspector.shadow_blur": "Насколько мягкий край у тени.",
   "quickhelp.inspector.shadow_offset": "Как далеко от блока падает тень.",
   "quickhelp.inspector.shadow_opacity": "Насколько тёмная тень. При 100% сквозь неё ничего не видно.",
+  "quickhelp.inspector.shape_corners": "Насколько скруглены углы прямоугольника. При 0% они острые; при 100% короткие стороны полностью круглые.",
   "quickhelp.inspector.shape_kind": "Сделать эту фигуру другой, сохранив её место, размер и цвета.",
   "quickhelp.inspector.stroke_width": "Толщина обводки в пунктах.",
   "quickhelp.inspector.swatch": "Использовать этот цвет.",

@@ -64,6 +64,7 @@
   "quickhelp.inspector.shadow_blur": "Наскільки мʼякий край тіні.",
   "quickhelp.inspector.shadow_offset": "Як далеко від рамки падає тінь.",
   "quickhelp.inspector.shadow_opacity": "Наскільки темна тінь. При 100% крізь неї нічого не видно.",
+  "quickhelp.inspector.shape_corners": "Наскільки заокруглені кути прямокутника. При 0% вони гострі; при 100% короткі сторони повністю круглі.",
   "quickhelp.inspector.shape_kind": "Зробити цю фігуру іншою, зберігши її місце, розмір і кольори.",
   "quickhelp.inspector.stroke_width": "Товщина контуру в пунктах.",
   "quickhelp.inspector.swatch": "Використати цей колір.",

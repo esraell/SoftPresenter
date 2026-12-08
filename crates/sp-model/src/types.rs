@@ -79,7 +79,17 @@ pub enum ObjectKind {
         spans: Vec<crate::TextSpan>,
     },
     /// A drawn shape filling the object's place, in the object's fill colour.
-    Shape { shape: Shape },
+    Shape {
+        shape: Shape,
+        /// How round a rounded rectangle's corners are: their radius as a share of the shape's
+        /// shorter side, from 0 (sharp) to [`Shape::CORNER_MOST`] (ends fully round), so the
+        /// shape looks the same at any size. `None` is the usual corner
+        /// ([`Shape::CORNER_USUAL`]), which is all a file from before this says, and what a
+        /// version from before it draws whatever is set. No other shape has it. Read it with
+        /// [`ObjectKind::corner`] and set it with [`ObjectKind::set_corner`].
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        corner: Option<f32>,
+    },
     /// A picture from a file, in the object's place. `file` is a name in the app's Images
     /// folder, or a whole path.
     Image {
@@ -149,6 +159,8 @@ enum ObjectKindIn {
     },
     Shape {
         shape: Shape,
+        #[serde(default)]
+        corner: Option<f32>,
     },
     Image {
         file: String,
@@ -192,7 +204,13 @@ impl From<ObjectKindIn> for ObjectKind {
                     if spans.is_empty() { spans } else { crate::TextSpan::normalize(spans, text.chars().count()) };
                 ObjectKind::Text { text, style, spans }
             }
-            ObjectKindIn::Shape { shape } => ObjectKind::Shape { shape },
+            // Only a rounded rectangle has a corner of its own, a number within its range.
+            ObjectKindIn::Shape { shape, corner } => ObjectKind::Shape {
+                shape,
+                corner: corner
+                    .filter(|corner| shape == Shape::RoundedRect && corner.is_finite())
+                    .map(|corner| corner.clamp(0.0, Shape::CORNER_MOST)),
+            },
             ObjectKindIn::Image { file, file_name, fit } => ObjectKind::Image { file, file_name, fit },
             ObjectKindIn::Web { url } => ObjectKind::Web { url },
             ObjectKindIn::Ndi { source, scaling, quality, sound } => {
@@ -200,6 +218,43 @@ impl From<ObjectKindIn> for ObjectKind {
             }
             ObjectKindIn::Mirror { scaling } => ObjectKind::Mirror { scaling },
             ObjectKindIn::Screen { screen, corner, label } => ObjectKind::Screen { screen, corner, label },
+        }
+    }
+}
+
+impl ObjectKind {
+    /// How round a rectangle's corners are, as a share of its shorter side (see the `corner` of
+    /// [`ObjectKind::Shape`]): 0 for a plain rectangle, the usual corner for a rounded one that
+    /// sets none. `None` for every other shape and kind, which have no corner to set.
+    pub fn corner(&self) -> Option<f32> {
+        match self {
+            ObjectKind::Shape { shape: Shape::Rectangle, .. } => Some(0.0),
+            ObjectKind::Shape { shape: Shape::RoundedRect, corner } => {
+                Some(corner.map_or(Shape::CORNER_USUAL, |corner| corner.clamp(0.0, Shape::CORNER_MOST)))
+            }
+            _ => None,
+        }
+    }
+
+    /// Sets how round a rectangle's corners are (a share of its shorter side, kept within 0 to
+    /// [`Shape::CORNER_MOST`]). Sharp is the plain rectangle and anything rounder the rounded
+    /// one, so a version from before corners could be set draws a sharp one sharp and a rounded
+    /// one with its usual corner. Nothing changes for another shape or kind.
+    pub fn set_corner(&mut self, share: f32) {
+        let ObjectKind::Shape { shape, corner } = self else { return };
+        if !shape.is_rectangle() || !share.is_finite() {
+            return;
+        }
+        let share = share.clamp(0.0, Shape::CORNER_MOST);
+        (*shape, *corner) = if share > 0.0 { (Shape::RoundedRect, Some(share)) } else { (Shape::Rectangle, None) };
+    }
+
+    /// Makes a shape another shape. A rounded rectangle chosen so starts with its usual corner;
+    /// one that already is keeps the corner it has.
+    pub fn set_shape(&mut self, to: Shape) {
+        let ObjectKind::Shape { shape, corner } = self else { return };
+        if *shape != to {
+            (*shape, *corner) = (to, None);
         }
     }
 }
@@ -353,9 +408,10 @@ pub enum Shape {
 }
 
 impl Shape {
+    /// Every shape, in the order the editor offers them: the plain rectangle first.
     pub const ALL: [Shape; 10] = [
-        Shape::RoundedRect,
         Shape::Rectangle,
+        Shape::RoundedRect,
         Shape::Ellipse,
         Shape::Triangle,
         Shape::RightTriangle,
@@ -365,6 +421,18 @@ impl Shape {
         Shape::DoubleArrow,
         Shape::Arrow,
     ];
+
+    /// The corner a rounded rectangle has when nothing is set: its radius as a share of the
+    /// shape's shorter side.
+    pub const CORNER_USUAL: f32 = 0.12;
+    /// The roundest corner: half the shorter side, so the short ends are half circles.
+    pub const CORNER_MOST: f32 = 0.5;
+
+    /// Whether the shape is a rectangle, sharp or rounded: the two are one shape with a corner
+    /// to set.
+    pub fn is_rectangle(self) -> bool {
+        matches!(self, Shape::Rectangle | Shape::RoundedRect)
+    }
 
     pub fn name(self) -> &'static str {
         match self {
@@ -563,7 +631,7 @@ impl Object {
             shows: StageShows::default(),
             gradient: None,
             shown_paragraphs: None,
-            kind: ObjectKind::Shape { shape },
+            kind: ObjectKind::Shape { shape, corner: None },
         }
     }
 
@@ -2164,5 +2232,101 @@ mod ndi_name_tests {
         assert!(!slide.add_macro(made));
         assert_eq!(slide.macros, [made]);
         assert!(slide.does_something());
+    }
+}
+
+#[cfg(test)]
+mod shape_corner_tests {
+    use super::*;
+
+    fn shape_json(kind: &str) -> String {
+        format!(r#"{{"id":"00000000-0000-0000-0000-000000000001","name":"Bar",{kind}}}"#)
+    }
+
+    fn read(kind: &str) -> Object {
+        serde_json::from_str(&shape_json(kind)).unwrap()
+    }
+
+    /// The owner, 7 December: "used the round rectangle but coudnt make the edges sharp". A
+    /// rounded rectangle's corner is saved with it, and a file from before it could be set says
+    /// nothing and has the usual corner.
+    #[test]
+    fn a_corner_is_saved_with_its_shape_and_an_older_file_has_the_usual_one() {
+        let old = read(r#""kind":"shape","shape":"rounded_rect""#);
+        assert_eq!(old.kind, ObjectKind::Shape { shape: Shape::RoundedRect, corner: None });
+        assert_eq!(old.kind.corner(), Some(Shape::CORNER_USUAL));
+        // Nothing set writes nothing, so a file that hasn't changed is saved as it was.
+        let saved = serde_json::to_value(&old).unwrap();
+        assert_eq!(saved["shape"], "rounded_rect");
+        assert!(saved.get("corner").is_none(), "{saved}");
+        // A corner set comes back as it was saved.
+        let mut round = old.clone();
+        round.kind.set_corner(0.3);
+        let saved = serde_json::to_string(&round).unwrap();
+        assert!(saved.contains(r#""shape":"rounded_rect","corner":0.3"#), "{saved}");
+        let back: Object = serde_json::from_str(&saved).unwrap();
+        assert_eq!(back, round);
+        assert_eq!(back.kind.corner(), Some(0.3));
+        // A plain rectangle from an older file is still one, sharp.
+        let plain = read(r#""kind":"shape","shape":"rectangle""#);
+        assert_eq!(plain.kind, ObjectKind::Shape { shape: Shape::Rectangle, corner: None });
+        assert_eq!(plain.kind.corner(), Some(0.0));
+    }
+
+    #[test]
+    fn sharp_is_the_plain_rectangle_and_rounder_the_rounded_one() {
+        let mut bar = Object::shape(Shape::RoundedRect);
+        // Sharp: the plain rectangle, which a version from before this draws sharp too.
+        bar.kind.set_corner(0.0);
+        assert_eq!(bar.kind, ObjectKind::Shape { shape: Shape::Rectangle, corner: None });
+        // Rounder again: the rounded one, with its corner.
+        bar.kind.set_corner(0.25);
+        assert_eq!(bar.kind, ObjectKind::Shape { shape: Shape::RoundedRect, corner: Some(0.25) });
+        // Never past ends fully round, never under sharp, and nothing that isn't a number.
+        bar.kind.set_corner(3.0);
+        assert_eq!(bar.kind.corner(), Some(Shape::CORNER_MOST));
+        bar.kind.set_corner(f32::NAN);
+        assert_eq!(bar.kind.corner(), Some(Shape::CORNER_MOST));
+        bar.kind.set_corner(-1.0);
+        assert_eq!(bar.kind, ObjectKind::Shape { shape: Shape::Rectangle, corner: None });
+        // No other shape has a corner, and no other kind.
+        let mut star = Object::shape(Shape::Star);
+        star.kind.set_corner(0.3);
+        assert_eq!(star.kind, ObjectKind::Shape { shape: Shape::Star, corner: None });
+        assert_eq!(star.kind.corner(), None);
+        assert_eq!(Object::text(Role::primary(), "Words").kind.corner(), None);
+        // Another shape chosen forgets the corner; the same shape chosen again keeps it.
+        let mut bar = Object::shape(Shape::RoundedRect);
+        bar.kind.set_corner(0.4);
+        bar.kind.set_shape(Shape::RoundedRect);
+        assert_eq!(bar.kind.corner(), Some(0.4));
+        bar.kind.set_shape(Shape::Ellipse);
+        bar.kind.set_shape(Shape::RoundedRect);
+        assert_eq!(bar.kind, ObjectKind::Shape { shape: Shape::RoundedRect, corner: None });
+    }
+
+    /// A file is not to be trusted: a corner out of range is brought within it, one that isn't
+    /// a number or is on a shape with none is dropped, and a sharp rounded rectangle stays one.
+    #[test]
+    fn a_file_s_corner_is_made_sound() {
+        let corner = |kind: &str| match read(kind).kind {
+            ObjectKind::Shape { corner, .. } => corner,
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(corner(r#""kind":"shape","shape":"rounded_rect","corner":9.0"#), Some(Shape::CORNER_MOST));
+        assert_eq!(corner(r#""kind":"shape","shape":"rounded_rect","corner":-2.0"#), Some(0.0));
+        assert_eq!(corner(r#""kind":"shape","shape":"rounded_rect","corner":0.0"#), Some(0.0));
+        assert_eq!(corner(r#""kind":"shape","shape":"rounded_rect","corner":null"#), None);
+        assert_eq!(corner(r#""kind":"shape","shape":"rectangle","corner":0.3"#), None);
+        assert_eq!(corner(r#""kind":"shape","shape":"star","corner":0.3"#), None);
+    }
+
+    /// The plain rectangle is offered first: it is the one most people want.
+    #[test]
+    fn the_plain_rectangle_is_the_first_shape() {
+        assert_eq!(Shape::ALL[..2], [Shape::Rectangle, Shape::RoundedRect]);
+        for shape in Shape::ALL {
+            assert_eq!(Shape::ALL.iter().filter(|other| **other == shape).count(), 1, "{shape:?}");
+        }
     }
 }

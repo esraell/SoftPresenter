@@ -1106,7 +1106,7 @@ impl<'a, 'p> SlideCx<'a, 'p> {
                     object.rotation = rotation;
                     object.flip_h = flip_h;
                     object.flip_v = flip_v;
-                    object.kind = ObjectKind::Shape { shape: kind };
+                    object.kind = ObjectKind::Shape { shape: kind, corner: None };
                     self.objects.push(object);
                 }
                 None => self.flag(t("notices.pptx.shape_not_drawn", "a shape couldn't be drawn")),
@@ -1800,7 +1800,7 @@ mod tests {
         let shape = &second.objects[2];
         assert_eq!(shape.fill, Some(Rgba::rgb(255, 0, 0)));
         assert_eq!(shape.stroke.map(|s| s.color), Some(Rgba::rgb(0, 255, 0)));
-        assert!(matches!(shape.kind, ObjectKind::Shape { shape: Shape::Rectangle }));
+        assert!(matches!(shape.kind, ObjectKind::Shape { shape: Shape::Rectangle, .. }));
         // The two sizes in the box are no longer a reason to check: the 36 point word is a span.
         assert!(read.check.iter().all(|(n, _)| *n != 2), "{:?}", read.check);
         let ObjectKind::Text { spans, .. } = &second.objects[1].kind else { unreachable!() };
@@ -2033,7 +2033,7 @@ mod tests {
                     ObjectKind::Image { .. } => {
                         format!("image {:?}", o.frame.map(|f| (f.x as i32, f.y as i32, f.w as i32, f.h as i32)))
                     }
-                    ObjectKind::Shape { shape } => format!("shape {shape:?}"),
+                    ObjectKind::Shape { shape, .. } => format!("shape {shape:?}"),
                     _ => "other".to_owned(),
                 })
                 .collect();

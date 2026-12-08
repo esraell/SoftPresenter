@@ -13266,12 +13266,22 @@ impl App {
                 }
                 // Testing aid: SOFTPRESENTER_CAPTURE_SHAPE=<shape> puts that shape on the slide,
                 // picked, as Shape in the tools does, by the name a file gives it (`rectangle`,
-                // `rounded_rect`, `star`…), for a picture of its own tab.
+                // `rounded_rect`, `star`…), for a picture of its own tab; `rounded_rect:40` with
+                // its corners set to that percentage, as the Corners slider sets them.
                 if let Ok(asked) = std::env::var("SOFTPRESENTER_CAPTURE_SHAPE")
                     && let Some(draft) = running.home_state.editing.as_mut()
-                    && let Ok(shape) = serde_json::from_value::<sp_model::Shape>(serde_json::Value::String(asked))
                 {
-                    draft.add_shape(shape);
+                    let (name, corners) = match asked.split_once(':') {
+                        Some((name, percent)) => (name, percent.parse::<f32>().ok()),
+                        None => (asked.as_str(), None),
+                    };
+                    if let Ok(shape) = serde_json::from_value::<sp_model::Shape>(serde_json::Value::from(name)) {
+                        draft.add_shape(shape);
+                        if let (Some(percent), Some(object)) = (corners, draft.selected_object_mut()) {
+                            object.kind.set_corner(percent / 100.0 * sp_model::Shape::CORNER_MOST);
+                            inspector::follow_shape_name(object, shape);
+                        }
+                    }
                 }
                 // Testing aid: give the selected object builds, to see the Animation tab filled in.
                 if std::env::var_os("SOFTPRESENTER_CAPTURE_BUILD").is_some()

@@ -857,7 +857,7 @@ fn draw_objects(
         }
         // The object's outline: its shape, or the box a text object sits in.
         let outline = match &object.kind {
-            ObjectKind::Shape { shape } => shape_path(*shape, rect),
+            ObjectKind::Shape { shape, corner } => shape_path(*shape, *corner, rect),
             ObjectKind::Screen { corner, .. } if *corner > 0.0 => {
                 let (x, y) = (f64::from(rect.x), f64::from(rect.y));
                 let radius = f64::from(corner.min(rect.w.min(rect.h) / 2.0));
@@ -1541,8 +1541,11 @@ fn fitted_container(fonts: &mut Fonts, text: &str, spans: &[TextSpan], style: &B
     SlideRect { y: rect.y + (rect.h - height) / 2.0, h: height.max(1.0), ..rect }
 }
 
-/// A shape filling a place on the slide, as a path in slide units.
-fn shape_path(shape: Shape, rect: SlideRect) -> BezPath {
+/// A shape filling a place on the slide, as a path in slide units. `corner` is what a rounded
+/// rectangle sets for its corners, a share of its shorter side (the `corner` of
+/// [`ObjectKind::Shape`]): with none set it has its usual corner, and set to 0 it is drawn as a
+/// plain rectangle.
+fn shape_path(shape: Shape, corner: Option<f32>, rect: SlideRect) -> BezPath {
     let (x, y, w, h) = (f64::from(rect.x), f64::from(rect.y), f64::from(rect.w), f64::from(rect.h));
     let bounds = Rect::new(x, y, x + w, y + h);
     match (shape, shape.corners()) {
@@ -1560,7 +1563,19 @@ fn shape_path(shape: Shape, rect: SlideRect) -> BezPath {
             path
         }
         (Shape::Ellipse, None) => Ellipse::from_rect(bounds).to_path(0.1),
-        (_, None) => RoundedRect::from_rect(bounds, w.min(h) * 0.12).to_path(0.1),
+        (_, None) => {
+            // The usual corner is written out, so a shape that sets none is drawn to the last
+            // bit as it always was.
+            let share = match corner {
+                None => 0.12,
+                Some(corner) => f64::from(corner.clamp(0.0, Shape::CORNER_MOST)),
+            };
+            if share > 0.0 {
+                RoundedRect::from_rect(bounds, w.min(h) * share).to_path(0.1)
+            } else {
+                bounds.to_path(0.1)
+            }
+        }
     }
 }
 
@@ -4034,11 +4049,49 @@ mod tests {
         }
     }
 
+    /// A rounded rectangle with its corner set to 0 is the plain rectangle's four straight
+    /// sides; with none set it has the corner it always had, 12% of its shorter side; set
+    /// rounder, the corner is that share of the shorter side at any size, to ends fully round.
+    #[test]
+    fn a_rounded_rectangle_is_drawn_with_the_corner_it_sets() {
+        use vello::kurbo::PathEl;
+        let rect = SlideRect { x: 100.0, y: 200.0, w: 400.0, h: 300.0 };
+        let bounds = Rect::new(100.0, 200.0, 500.0, 500.0);
+        let sharp = shape_path(Shape::RoundedRect, Some(0.0), rect);
+        assert!(
+            sharp.elements().iter().all(|el| matches!(el, PathEl::MoveTo(_) | PathEl::LineTo(_) | PathEl::ClosePath))
+        );
+        assert_eq!(sharp.bounding_box(), bounds);
+        assert!((sharp.area().abs() - 400.0 * 300.0).abs() < 1e-6, "{}", sharp.area());
+        // What it always was, to the last bit.
+        let usual = shape_path(Shape::RoundedRect, None, rect);
+        assert_eq!(usual.elements(), RoundedRect::from_rect(bounds, 300.0 * 0.12).to_path(0.1).elements());
+        // The very corner is inside the sharp one alone; the middle of a side is inside all.
+        let corner = vello::kurbo::Point::new(102.0, 202.0);
+        let half = shape_path(Shape::RoundedRect, Some(0.5), rect);
+        assert!(sharp.contains(corner) && !usual.contains(corner) && !half.contains(corner));
+        for path in [&sharp, &usual, &half] {
+            assert!(path.contains(vello::kurbo::Point::new(300.0, 201.0)));
+        }
+        // Fully round: the short ends are half circles, so the middle of one is its outermost point.
+        assert!(half.contains(vello::kurbo::Point::new(101.0, 350.0)));
+        assert!(!half.contains(vello::kurbo::Point::new(110.0, 215.0)));
+        // A share of the shorter side: twice the size, twice the corner.
+        let twice = shape_path(Shape::RoundedRect, Some(0.25), SlideRect { x: 0.0, y: 0.0, w: 800.0, h: 600.0 });
+        let once = shape_path(Shape::RoundedRect, Some(0.25), SlideRect { x: 0.0, y: 0.0, w: 400.0, h: 300.0 });
+        assert_eq!(twice.elements(), RoundedRect::new(0.0, 0.0, 800.0, 600.0, 150.0).to_path(0.1).elements());
+        assert_eq!(once.elements(), RoundedRect::new(0.0, 0.0, 400.0, 300.0, 75.0).to_path(0.1).elements());
+        // Past its range it is held there, and a plain rectangle takes no corner.
+        assert_eq!(shape_path(Shape::RoundedRect, Some(4.0), rect).elements(), half.elements());
+        assert_eq!(shape_path(Shape::Rectangle, Some(0.4), rect).bounding_box(), bounds);
+        assert!((shape_path(Shape::Rectangle, Some(0.4), rect).area().abs() - 120_000.0).abs() < 1e-6);
+    }
+
     #[test]
     fn every_shape_is_drawn_inside_its_place() {
         for shape in Shape::ALL {
             let rect = SlideRect { x: 100.0, y: 200.0, w: 400.0, h: 300.0 };
-            let bounds = shape_path(shape, rect).bounding_box();
+            let bounds = shape_path(shape, None, rect).bounding_box();
             assert!(bounds.width() > 300.0 && bounds.height() > 200.0, "{shape:?} is too small: {bounds:?}");
             assert!(bounds.x0 >= 99.9 && bounds.y0 >= 199.9 && bounds.x1 <= 500.1 && bounds.y1 <= 500.1, "{shape:?}");
         }

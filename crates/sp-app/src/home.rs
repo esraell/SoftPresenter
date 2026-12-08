@@ -7096,7 +7096,7 @@ pub fn rest_search(ctx: &egui::Context, state: &mut HomeState) {
 }
 
 /// The key that adds each shape in the editor, in the order of `Shape::ALL`.
-pub const SHAPE_KEYS: [char; 10] = ['O', 'R', 'E', 'G', 'L', 'H', 'P', 'S', 'D', 'A'];
+pub const SHAPE_KEYS: [char; 10] = ['R', 'O', 'E', 'G', 'L', 'H', 'P', 'S', 'D', 'A'];
 
 /// The web pages the app points to: from Settings › About and the Help menu.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -13277,6 +13277,53 @@ mod tests {
         }
     }
 
+    /// The owner, 7 December: "i tried adding a square rectangle but coundt find one". Shape ▾
+    /// lists every shape by name with the key that adds it, the plain rectangle first and the
+    /// rounded one after it, in every editor; the first choice adds a plain rectangle.
+    #[test]
+    fn the_shape_menu_lists_every_shape_with_its_key_the_plain_rectangle_first() {
+        use crate::add_bar::{Editor, Kind};
+        let (ctx, show) = (crate::studio::tests::styled(), three_songs());
+        let (window, mut time) = (vec2(1440.0, 900.0), 0.1);
+        for editor in [Editor::Slide, Editor::Template, Editor::Stage] {
+            time += 0.1;
+            let mut state = add_bar_state(&show, editor);
+            add_bar_frame(&ctx, &show, &mut state, window, vec![], time);
+            time += 0.1;
+            let frame = add_bar_frame(&ctx, &show, &mut state, window, vec![], time);
+            let before = drafted(&state).len();
+            let open = add_bar_click(&ctx, &show, &mut state, window, frame.key(Kind::Shape).center(), &mut time);
+            let rows: Vec<Rect> = sp_model::Shape::ALL
+                .into_iter()
+                .map(|shape| {
+                    open.place(crate::editor::shape_name(shape)).unwrap_or_else(|| panic!("{editor:?}: {shape:?}"))
+                })
+                .collect();
+            assert_eq!(sp_model::Shape::ALL[0], sp_model::Shape::Rectangle);
+            assert!(rows.windows(2).all(|pair| pair[0].max.y <= pair[1].min.y + 0.5), "{editor:?}: in order {rows:?}");
+            for (row, key) in rows.iter().zip(SHAPE_KEYS) {
+                // Its key, on its row, after its name; its picture has the room before the name.
+                let said = open.texts.iter().any(|(text, at)| {
+                    *text == key.to_string()
+                        && row.y_range().contains(at.center().y)
+                        && (row.max.x..row.max.x + 260.0).contains(&at.min.x)
+                });
+                assert!(said, "{editor:?}: {key} beside {row:?}");
+                assert!(row.min.x - rows[0].min.x < 0.5, "{editor:?}: the names line up");
+            }
+            assert_eq!(SHAPE_KEYS[..2], ['R', 'O'], "R is still the rectangle's key, O the rounded one's");
+            add_bar_click(&ctx, &show, &mut state, window, rows[0].center(), &mut time);
+            let added = drafted(&state);
+            assert_eq!(added.len(), before + 1, "{editor:?}");
+            // Picked, wherever it went (behind the words, in a template).
+            assert_eq!(
+                state.editing.as_ref().and_then(|draft| draft.selected_object()).map(|object| &object.kind),
+                Some(&sp_model::ObjectKind::Shape { shape: sp_model::Shape::Rectangle, corner: None }),
+                "{editor:?}"
+            );
+        }
+    }
+
     /// One click adds what needs no choice, selected, and Undo takes it away; a key marked ▾
     /// opens its choice under it, which adds what is chosen. Over a song's slide: Text, a
     /// shape, linked text; a picture or video asks for its file.
@@ -13306,7 +13353,7 @@ mod tests {
         add_bar_click(&ctx, &show, &mut state, window, star.center(), &mut time);
         assert!(matches!(
             drafted(&state).last().map(|o| &o.kind),
-            Some(sp_model::ObjectKind::Shape { shape: sp_model::Shape::Star })
+            Some(sp_model::ObjectKind::Shape { shape: sp_model::Shape::Star, corner: None })
         ));
         // Linked Text ▾: what it can show; the clock chosen is a text box linked to it.
         let open = add_bar_click(&ctx, &show, &mut state, window, frame.key(Kind::Linked).center(), &mut time);

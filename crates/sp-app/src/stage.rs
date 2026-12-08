@@ -420,7 +420,7 @@ pub fn describe(object: &Object, screens: &[crate::screens::Screen]) -> String {
             }
         }
         (ObjectKind::Text { text, .. }, None) => format!("the words \u{201c}{}\u{201d}", text.replace('\n', " / ")),
-        (ObjectKind::Shape { shape }, None) => format!("a shape ({})", shape.name().to_lowercase()),
+        (ObjectKind::Shape { shape, .. }, None) => format!("a shape ({})", shape.name().to_lowercase()),
         (ObjectKind::Image { file, .. }, None) => format!("a picture ({file})"),
         (ObjectKind::Web { url }, None) => format!("a web page ({url})"),
         (ObjectKind::Ndi { source, .. }, None) if source.is_empty() => "an NDI source (none chosen)".to_owned(),

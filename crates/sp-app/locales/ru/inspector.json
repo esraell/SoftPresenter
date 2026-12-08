@@ -203,6 +203,7 @@
   "inspector.row.gradient": "Градиент",
   "inspector.row.to": "Второй цвет",
   "inspector.row.outline": "Контур",
+  "inspector.row.corners": "Углы",
   "inspector.row.place": "Положение",
   "inspector.row.rotate": "Поворот",
   "inspector.row.effects": "Эффекты",

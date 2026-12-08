@@ -760,7 +760,7 @@ impl EditDraft {
             .slide
             .objects
             .iter()
-            .filter(|o| matches!(o.kind, ObjectKind::Shape { shape: s } if s == shape))
+            .filter(|o| matches!(o.kind, ObjectKind::Shape { shape: s, .. } if s == shape))
             .count();
         // Named in the language set, and kept: sp-model names it in English.
         let (key, english) = shape_words(shape);
@@ -1010,10 +1010,23 @@ impl EditDraft {
             // What makes each the kind it is, where they are of one kind: which shape, how a
             // picture fits, an NDI source's settings.
             match (&before.kind, &after.kind, &mut object.kind) {
-                (ObjectKind::Shape { shape: was }, ObjectKind::Shape { shape: now }, ObjectKind::Shape { shape })
-                    if was != now =>
-                {
-                    *shape = *now;
+                (
+                    ObjectKind::Shape { shape: was, corner: was_corner },
+                    ObjectKind::Shape { shape: now, corner: now_corner },
+                    ObjectKind::Shape { shape, corner },
+                ) if was != now || was_corner != now_corner => {
+                    // Another shape chosen from the list goes to every shape picked. A
+                    // rectangle's corner goes to the other rectangles only, so a star picked
+                    // with them stays a star: between the two rectangles, only the rounded one
+                    // with no corner of its own can have come from the list alone (sharp is the
+                    // plain rectangle whether the list or the corner made it so).
+                    use sp_model::Shape::{Rectangle, RoundedRect};
+                    let between_rectangles = was.is_rectangle() && now.is_rectangle();
+                    let listed =
+                        !between_rectangles || (*was == Rectangle && *now == RoundedRect && now_corner.is_none());
+                    if listed || shape.is_rectangle() {
+                        (*shape, *corner) = (*now, *now_corner);
+                    }
                 }
                 (
                     ObjectKind::Image { fit: was, .. },
@@ -2202,6 +2215,53 @@ mod tests {
         let song = draft();
         let back = song.slide.objects[0].id;
         assert_eq!(song.stack_slot(back, 1), 1);
+    }
+
+    /// A rectangle's corner set with several picked goes to the other rectangles, which become
+    /// sharp or rounded with it; a star picked with them stays a star. Another shape chosen from
+    /// the list still goes to every shape. And a corner alone is a step Undo takes back.
+    #[test]
+    fn a_corner_set_with_several_picked_goes_to_the_other_rectangles_only() {
+        use sp_model::Shape;
+        let theme = Theme::builtin();
+        let mut d = draft();
+        let mut ids = Vec::new();
+        for shape in [Shape::RoundedRect, Shape::Rectangle, Shape::RoundedRect, Shape::Star] {
+            d.add_shape(shape);
+            ids.push(d.selected.expect("added"));
+        }
+        d.select_only(Some(ids[0]));
+        ids[1..].iter().for_each(|id| d.toggle_selected(*id));
+        let kinds = |d: &EditDraft| -> Vec<ObjectKind> {
+            ids.iter().map(|id| d.slide.objects.iter().find(|o| o.id == *id).expect("there").kind.clone()).collect()
+        };
+        let shape = |shape, corner| ObjectKind::Shape { shape, corner };
+        let change = |d: &mut EditDraft, change: &dyn Fn(&mut ObjectKind)| {
+            let before = d.selected_object().cloned().expect("picked");
+            d.record();
+            change(&mut d.selected_object_mut().expect("picked").kind);
+            d.share_change(&theme, &before);
+        };
+        // Rounder: every rectangle, the plain one too.
+        change(&mut d, &|kind| kind.set_corner(0.4));
+        let round = shape(Shape::RoundedRect, Some(0.4));
+        assert_eq!(kinds(&d), [round.clone(), round.clone(), round.clone(), shape(Shape::Star, None)]);
+        // Sharp: every rectangle is the plain one.
+        let depth = d.undo_depth();
+        change(&mut d, &|kind| kind.set_corner(0.0));
+        let plain = shape(Shape::Rectangle, None);
+        assert_eq!(kinds(&d), [plain.clone(), plain.clone(), plain.clone(), shape(Shape::Star, None)]);
+        // The corner alone was a change: one step, which Undo takes back for them all.
+        assert_eq!(d.undo_depth(), depth + 1);
+        assert!(d.undo());
+        assert_eq!(kinds(&d), [round.clone(), round.clone(), round.clone(), shape(Shape::Star, None)]);
+        assert!(d.redo());
+        // The rounded rectangle chosen from the list has its usual corner, and goes to every shape.
+        change(&mut d, &|kind| kind.set_shape(Shape::RoundedRect));
+        assert!(kinds(&d).iter().all(|kind| *kind == shape(Shape::RoundedRect, None)), "{:?}", kinds(&d));
+        // So does any other shape.
+        change(&mut d, &|kind| kind.set_shape(Shape::Ellipse));
+        assert!(kinds(&d).iter().all(|kind| *kind == shape(Shape::Ellipse, None)), "{:?}", kinds(&d));
     }
 
     #[test]

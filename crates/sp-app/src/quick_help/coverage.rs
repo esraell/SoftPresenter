@@ -129,6 +129,14 @@ fn cases() -> Vec<(String, Vec<Silent>)> {
         state.inspector.tab = tab;
         case(&format!("Edit, a box picked, {tab:?}"), home(&show, &mut state));
     }
+    // Edit: a rounded rectangle picked, with its Shape tab's rows (Corners among them).
+    let mut editing = crate::editor::EditDraft::of(&show, SlideRef { presentation: 0, slide: 0 });
+    if let Some(draft) = editing.as_mut() {
+        draft.add_shape(sp_model::Shape::RoundedRect);
+    }
+    let mut state = HomeState { editing, ..HomeState::default() };
+    state.inspector.tab = InspectorTab::Own;
+    case("Edit, a rounded rectangle picked", home(&show, &mut state));
     // Edit › Themes.
     let mut state = HomeState {
         theme_edit: Some(crate::home::ThemeEdit::of(0, sp_model::Theme::builtin())),

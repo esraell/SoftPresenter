@@ -1835,7 +1835,10 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
 - Text and shape fills can be a colour or a linear (at any angle) or radial gradient to a second
   colour. Every colour well opens a grid of swatches with the full colour picker under it.
 - Shapes (rectangle, rounded rectangle, ellipse, triangles, rhombus, polygon, star, arrows) from
-  Shape in the Add toolbar or a single key; fill, stroke, shadow and flip for any object; spreading
+  Shape in the Add toolbar, each with a small picture of it before its name and the plain
+  rectangle first, or a single key. A rectangle's corners are set with Corners on its Shape tab,
+  from 0% (sharp, the plain rectangle) to 100% (the short ends fully round); the corner is a
+  share of the shape's shorter side, so it looks the same at any size. Fill, stroke, shadow and flip for any object; spreading
   objects out evenly. An object's Opacity slider says how solid it is beside it ("75%", "75 %"
   in Spanish, Russian and Ukrainian), and a percentage can be typed there; the shadows' Opacity
   is written the same way.
@@ -1997,7 +2000,7 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   swatches with a well for any other colour at its end; and a row that belongs to a switch
   (a shape's gradient, a build) stays in place, greyed, while the switch is off, so
   nothing moves when a key is clicked. Copy style and Paste style are at the foot of the Text
-  tab, with Back to theme and Clear word styles under the dots beside them. A shape's tab has a menu to change which shape it is. In a template, a
+  tab, with Back to theme and Clear word styles under the dots beside them. A shape's tab has a menu to change which shape it is, with each shape's picture, and Corners for a rectangle. In a template, a
   text box's tab has Holds: which of a slide's words it takes (the main language, the
   translation, a reference). With nothing picked on a song's slide, the column
   shows the group the slide is in, with its colour and Change… (which opens the groups to choose

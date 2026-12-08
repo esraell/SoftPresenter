@@ -203,6 +203,7 @@
   "inspector.row.gradient": "Градієнт",
   "inspector.row.to": "Другий колір",
   "inspector.row.outline": "Контур",
+  "inspector.row.corners": "Кути",
   "inspector.row.place": "Положення",
   "inspector.row.rotate": "Поворот",
   "inspector.row.effects": "Ефекти",

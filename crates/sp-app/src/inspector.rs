@@ -360,24 +360,13 @@ fn choice<T: PartialEq + Copy>(
     value: &mut T,
     options: &[(T, &str)],
 ) {
-    choice_list(ui, (salt, hint), width, value, options);
-}
-
-/// [`choice`], giving back the list's key (for a caller that opens it itself).
-fn choice_list<T: PartialEq + Copy>(
-    ui: &mut egui::Ui,
-    (salt, hint): (&str, &str),
-    width: f32,
-    value: &mut T,
-    options: &[(T, &str)],
-) -> egui::Response {
     let shown = options.iter().find(|(v, _)| v == value).map_or("", |(_, name)| name);
     dropdown(ui, width, egui::ComboBox::from_id_salt(salt).selected_text(shown), |ui| {
         for (option, name) in options {
             ui.selectable_value(value, *option, *name);
         }
     })
-    .hint(hint)
+    .hint(hint);
 }
 
 /// The colours in the grid at the top of every colour pop-up: greys,
@@ -424,6 +413,9 @@ const SWATCHES: [[u8; 3]; 40] = [
     [225, 190, 231],
     [255, 255, 200],
 ];
+
+/// The most room the list of shapes takes: enough for all ten, so none is scrolled out of view.
+const SHAPE_LIST_TALL: f32 = 420.0;
 
 /// How tall a key, a field and a menu are in an object's tabs.
 const KEY: f32 = 30.0;
@@ -2023,6 +2015,18 @@ fn fill_rows(ui: &mut egui::Ui, column: f32, object: &mut sp_model::Object, rows
     }
 }
 
+/// A shape still called what the shape it `was` is called takes the name of the shape it is now:
+/// another chosen from the list, or the plain rectangle and the rounded one as Corners reaches 0
+/// and leaves it. A name of its own stays.
+pub(crate) fn follow_shape_name(object: &mut sp_model::Object, was: sp_model::Shape) {
+    if let ObjectKind::Shape { shape: now, .. } = object.kind
+        && now != was
+        && object.name == crate::editor::shape_name(was)
+    {
+        crate::editor::shape_name(now).clone_into(&mut object.name);
+    }
+}
+
 /// The row for the line round a box or a shape: its width (none at 0), then its colour.
 fn outline_row(ui: &mut egui::Ui, column: f32, object: &mut sp_model::Object) {
     let room = control_room(column);
@@ -2119,33 +2123,34 @@ fn kind_tab(ui: &mut egui::Ui, state: &mut HomeState, media: &[MediaItem]) {
         let column = caption_column(ui, &also);
         return fill_rows(ui, column, object, behind);
     }
-    if let ObjectKind::Shape { shape } = &mut object.kind {
+    if let ObjectKind::Shape { shape: was, .. } = object.kind {
+        let corners = t("inspector.row.corners", "Corners");
         let captions = [
             t("inspector.tab.shape", "Shape"),
             t("inspector.shape.fill", "Fill"),
             t("inspector.row.gradient", "Gradient"),
             t("inspector.row.to", "To"),
             t("inspector.row.outline", "Outline"),
+            corners,
         ];
         let column = caption_column(ui, &captions);
-        // Which shape it is. One still called what it was takes the new shape's name.
-        let was = *shape;
+        // Which shape it is: each with its picture before its name, all in view at once.
         row(ui, column, captions[0], |ui| {
-            let shapes: Vec<(sp_model::Shape, &str)> =
-                sp_model::Shape::ALL.into_iter().map(|shape| (shape, crate::editor::shape_name(shape))).collect();
-            let list = choice_list(
+            let mut chosen = was;
+            let shown = (crate::icons::shape_atom(was), crate::editor::shape_name(was));
+            let list = dropdown(
                 ui,
-                (
-                    "which shape",
-                    t(
-                        "quickhelp.inspector.shape_kind",
-                        "Make this shape another, keeping its place, size and colours.",
-                    ),
-                ),
                 control_room(column),
-                shape,
-                &shapes,
-            );
+                egui::ComboBox::from_id_salt("which shape").selected_text(shown).height(SHAPE_LIST_TALL),
+                |ui| {
+                    for shape in sp_model::Shape::ALL {
+                        let named = (crate::icons::shape_atom(shape), crate::editor::shape_name(shape));
+                        ui.selectable_value(&mut chosen, shape, named);
+                    }
+                },
+            )
+            .hint(t("quickhelp.inspector.shape_kind", "Make this shape another, keeping its place, size and colours."));
+            object.kind.set_shape(chosen);
             // Testing aid: SOFTPRESENTER_CAPTURE_SHAPE_MENU=inspector opens this list once, for
             // a capture.
             static LIST_OPENED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -2155,10 +2160,24 @@ fn kind_tab(ui: &mut egui::Ui, state: &mut HomeState, media: &[MediaItem]) {
                 egui::Popup::open_id(ui.ctx(), list.id.with("popup"));
             }
         });
-        let now = *shape;
-        if now != was && object.name == crate::editor::shape_name(was) {
-            crate::editor::shape_name(now).clone_into(&mut object.name);
+        // A rectangle's corners, from sharp to ends fully round: the plain rectangle and the
+        // rounded one are one shape here, so the row stays while the slider crosses 0.
+        if let Some(share) = object.kind.corner() {
+            row(ui, column, corners, |ui| {
+                ui.spacing_mut().slider_width = control_room(column) - BETWEEN - PERCENT_BOX;
+                // It shows a whole percentage, and a corner in between is kept until it is changed.
+                let shown = (share / sp_model::Shape::CORNER_MOST * 100.0).round();
+                let mut percent = shown;
+                let hint = t(
+                    "quickhelp.inspector.shape_corners",
+                    "How round the rectangle\u{2019}s corners are. At 0% they are sharp; at 100% its short ends are fully round.",
+                );
+                if percent_slider(ui, &mut percent, hint) && percent != shown {
+                    object.kind.set_corner(percent / 100.0 * sp_model::Shape::CORNER_MOST);
+                }
+            });
         }
+        follow_shape_name(object, was);
         fill_rows(ui, column, object, FillRows { behind: false, gradient: true });
         outline_row(ui, column, object);
         return;
@@ -4460,6 +4479,63 @@ mod tests {
         });
     }
 
+    /// The owner, 7 December: "used the round rectangle but coudnt make the edges sharp". A
+    /// rectangle, plain or rounded, has Corners under Shape, saying how round it is now as a
+    /// percentage of fully round ends; no other shape has the row.
+    #[test]
+    fn a_rectangle_has_corners_to_set_and_no_other_shape_has() {
+        use sp_model::Shape;
+        let theme = Theme::builtin();
+        crate::i18n::with_language(crate::i18n::Language::English, || {
+            let drawn = |shape: Shape, corner: Option<f32>| {
+                let mut state = editing_shape(InspectorTab::Own, false);
+                if let Some(object) = state.editing.as_mut().and_then(|draft| draft.selected_object_mut()) {
+                    object.kind.set_shape(shape);
+                    if let Some(corner) = corner {
+                        object.kind.set_corner(corner);
+                    }
+                }
+                words_drawn(&mut state, &theme)
+            };
+            let has = |words: &[String], wanted: &str| words.iter().any(|said| said == wanted);
+            for (shape, corner, percent) in [
+                (Shape::Rectangle, None, "0%"),
+                // The usual corner, 12% of the shorter side, is 24% of the way to fully round.
+                (Shape::RoundedRect, None, "24%"),
+                (Shape::RoundedRect, Some(0.25), "50%"),
+                (Shape::RoundedRect, Some(Shape::CORNER_MOST), "100%"),
+            ] {
+                let words = drawn(shape, corner);
+                assert!(has(&words, "CORNERS"), "{shape:?} {corner:?}: {words:?}");
+                assert!(has(&words, percent), "{shape:?} {corner:?} says {percent}: {words:?}");
+            }
+            for shape in Shape::ALL.into_iter().filter(|shape| !shape.is_rectangle()) {
+                assert!(!has(&drawn(shape, None), "CORNERS"), "{shape:?}");
+            }
+        });
+    }
+
+    /// Corners at 0 makes a rounded rectangle the plain one, and it is then called so, as one
+    /// made another from the list is; a name of its own is kept.
+    #[test]
+    fn a_rectangle_is_named_for_its_corners_until_it_has_a_name_of_its_own() {
+        use sp_model::Shape;
+        crate::i18n::with_language(crate::i18n::Language::English, || {
+            let mut bar = sp_model::Object::shape(Shape::RoundedRect);
+            bar.name = crate::editor::shape_name(Shape::RoundedRect).to_owned();
+            bar.kind.set_corner(0.0);
+            follow_shape_name(&mut bar, Shape::RoundedRect);
+            assert_eq!(bar.name, "Rectangle");
+            bar.kind.set_corner(0.2);
+            follow_shape_name(&mut bar, Shape::Rectangle);
+            assert_eq!(bar.name, "Rounded Rect");
+            bar.name = "Lower third".to_owned();
+            bar.kind.set_corner(0.0);
+            follow_shape_name(&mut bar, Shape::RoundedRect);
+            assert_eq!(bar.name, "Lower third");
+        });
+    }
+
     #[test]
     fn a_shapes_own_tab_says_which_shape_and_a_slide_with_nothing_picked_has_its_panel() {
         let theme = Theme::builtin();
@@ -4877,12 +4953,16 @@ mod tests {
         let before = draft.selected_object().cloned().expect("picked");
         // The Shape menu's change, and a build chosen on Animation.
         if let Some(object) = draft.selected_object_mut() {
-            object.kind = ObjectKind::Shape { shape: sp_model::Shape::Triangle };
+            object.kind = ObjectKind::Shape { shape: sp_model::Shape::Triangle, corner: None };
             object.build_in = Some(sp_model::Build::of(sp_model::BuildEffect::Zoom));
         }
         draft.share_change(&theme, &before);
         for object in draft.slide.objects.iter().filter(|object| [first, second].contains(&object.id)) {
-            assert!(matches!(object.kind, ObjectKind::Shape { shape: sp_model::Shape::Triangle }), "{:?}", object.kind);
+            assert!(
+                matches!(object.kind, ObjectKind::Shape { shape: sp_model::Shape::Triangle, .. }),
+                "{:?}",
+                object.kind
+            );
             assert_eq!(object.build_in.map(|build| build.effect), Some(sp_model::BuildEffect::Zoom));
         }
         // With a shape among them, the Box tab has no Fill or Outline: they are the shape's own.

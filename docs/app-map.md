@@ -199,7 +199,7 @@ show from here. Only the keys that clear reach the screens (`home_key_command` i
   centred in the canvas, the well centred over the slide 34 points above it (`add_bar::fit`);
   zoomed, the well is pinned at the canvas's top left and takes presses (`add_bar::pinned`). A
   template's or a stage layout's name (and a layout's Undo and Redo) has a line of its own over
-  it. Kinds: Text, Shape (the shapes with their keys), Media (a picture or a video from a file, which plays in its box when the
+  it. Kinds: Text, Shape (the shapes with their pictures and keys, the plain rectangle first), Media (a picture or a video from a file, which plays in its box when the
   slide is on screen), Web Page (a box showing a live web page; its address is typed in the
   inspector's Web Page tab), NDI Source (a box over the whole slide showing a live NDI source, chosen in the inspector's NDI Source tab: Source menu, Look again, a line saying what is so, Fits, Quality, Sound; `ndi_in.rs`, `inspector::ndi_source`; the picture is received on a thread of its own and put where every drawing thread finds it, `sp_render::show_ndi`, and the screens only look for news in `Output::take_video_picture`); pictures and videos can be dropped on it from the Finder. Double-click a
   text box to type in it, on the slide itself (`type_on_slide.rs`; the caret and the selection
@@ -216,7 +216,7 @@ show from here. Only the keys that clear reach the screens (`home_key_command` i
   THE WHOLE BOX, or SELECTED WORDS and the words quoted while words are selected in a box being
   typed in, and font, size, B I U S and colour then change only those words, a half-lit key or
   "Mixed" showing where they differ; Copy style and Paste style are keys at its foot, with Back
-  to theme and Clear word styles under the dots beside them; in a template, Holds says which of a slide's words the box takes), Shape (which shape, fill, gradient, outline), Picture and Video (the file's name and how it
+  to theme and Clear word styles under the dots beside them; in a template, Holds says which of a slide's words the box takes), Shape (which shape, a rectangle's corners from sharp to fully round, fill, gradient, outline), Picture and Video (the file's name and how it
   fits; a video's line says it plays from the start while the slide is on screen), Web Page, NDI Source, AirPlay, Screen (each of these that shows a picture ends with Behind, the object's `fill`; `fill_rows`). Then Box, the same seven rows for every kind (Place,
   Align with the six line-up keys and, for three or more, the two that spread, Rotate with the two flips after the angle, Opacity, Effects: Outline (not for a shape) and Shadow, each a switch with dots that open its panel (`switch_with_more`, `Panel::BoxOutline`, `Panel::BoxShadow`),
   Order, Object: Rename (which retypes the name in the Objects list), Duplicate and Delete (their names where the three fit one line, else all three as picture keys: `object_keys_named`), Undo, Redo, Reset to theme), and Animation (two rows, Comes on and Goes off, each an effect, the dots to its panel (`Panel::BuildIn`, `Panel::BuildOut`) and a line saying what will happen (`build_says`), then Click order;

@@ -64,6 +64,7 @@
   "quickhelp.inspector.shadow_blur": "Lo suave que es el borde de la sombra.",
   "quickhelp.inspector.shadow_offset": "A qué distancia del cuadro cae la sombra.",
   "quickhelp.inspector.shadow_opacity": "Lo oscura que es la sombra. Al 100% no se ve nada a través de ella.",
+  "quickhelp.inspector.shape_corners": "Lo redondeadas que son las esquinas del rectángulo. Al 0% son rectas; al 100% los lados cortos quedan redondos del todo.",
   "quickhelp.inspector.shape_kind": "Convertir esta forma en otra, con el mismo lugar, tamaño y colores.",
   "quickhelp.inspector.stroke_width": "El grosor del contorno, en puntos.",
   "quickhelp.inspector.swatch": "Usar este color.",

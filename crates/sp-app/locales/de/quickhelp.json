@@ -64,6 +64,7 @@
   "quickhelp.inspector.shadow_blur": "Wie weich der Rand des Schattens ist.",
   "quickhelp.inspector.shadow_offset": "Wie weit der Schatten vom Feld versetzt ist.",
   "quickhelp.inspector.shadow_opacity": "Wie dunkel der Schatten ist. Bei 100\u00a0% scheint nichts hindurch.",
+  "quickhelp.inspector.shape_corners": "Wie rund die Ecken des Rechtecks sind. Bei 0\u00a0% sind sie eckig; bei 100\u00a0% sind die kurzen Seiten ganz rund.",
   "quickhelp.inspector.shape_kind": "Diese Form in eine andere ändern; Position, Größe und Farben bleiben.",
   "quickhelp.inspector.stroke_width": "Die Stärke der Kontur, in Punkt.",
   "quickhelp.inspector.swatch": "Diese Farbe verwenden.",

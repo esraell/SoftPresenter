@@ -198,6 +198,7 @@
   "inspector.row.gradient": "Verlauf",
   "inspector.row.to": "Endfarbe",
   "inspector.row.outline": "Kontur",
+  "inspector.row.corners": "Ecken",
   "inspector.row.place": "Position",
   "inspector.row.rotate": "Drehung",
   "inspector.row.effects": "Effekte",

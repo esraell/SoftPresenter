@@ -3192,3 +3192,44 @@ fn a_slide_too_heavy_for_the_processor_stages_is_refused_and_the_next_one_is_dra
     // log hears of each time.
     assert!(at_once < worked_out / 2, "refused at once by then: {at_once:?} after {worked_out:?}");
 }
+
+/// The owner, 7 December: "used the round rectangle but coudnt make the edges sharp, can you make
+/// them sharp?" A rectangle with its corners at 0 is painted to its very corner; the rounded one
+/// as it always was leaves the corner to what is behind; fully round leaves more.
+#[test]
+fn a_rectangle_with_its_corners_at_0_is_painted_sharp_to_the_corner() {
+    use sp_model::{Rgba, Shape, SlideRect};
+    let (w, h) = (640, 360);
+    // 900 × 600 on the slide: from (100, 100) to (400, 300) in the picture.
+    let drawn = |kind: ObjectKind| {
+        let mut bar = Object::shape(Shape::RoundedRect);
+        bar.kind = kind;
+        bar.frame = Some(SlideRect { x: 300.0, y: 300.0, w: 900.0, h: 600.0 });
+        bar.fill = Some(Rgba::rgb(255, 0, 0));
+        bar.stroke = None;
+        render(Some(&Slide::new(vec![bar])), w, h)
+    };
+    let red = |p: [u8; 4]| p[0] > 200 && p[1] < 60 && p[2] < 60;
+    let behind = |p: [u8; 4]| p[0] < 100;
+    let rounded = |corner| ObjectKind::Shape { shape: Shape::RoundedRect, corner };
+    // Set to 0 with the slider (the plain rectangle), and a file's rounded one at 0.
+    let mut by_slider = rounded(None);
+    by_slider.set_corner(0.0);
+    for (name, kind) in [("the slider's", by_slider), ("a file's", rounded(Some(0.0)))] {
+        let sharp = drawn(kind);
+        for (x, y) in [(101, 101), (398, 101), (101, 298), (398, 298)] {
+            assert!(red(pixel(&sharp, w, x, y)), "{name}: the corner at ({x}, {y}) is {:?}", pixel(&sharp, w, x, y));
+        }
+        assert!(behind(pixel(&sharp, w, 98, 98)), "{name}: outside it {:?}", pixel(&sharp, w, 98, 98));
+    }
+    // The usual corner (24 pixels here): the same pixels show what is behind.
+    let usual = drawn(rounded(None));
+    for (x, y) in [(101, 101), (398, 101), (101, 298), (398, 298)] {
+        assert!(behind(pixel(&usual, w, x, y)), "the usual corner at ({x}, {y}) is {:?}", pixel(&usual, w, x, y));
+    }
+    assert!(red(pixel(&usual, w, 112, 112)) && red(pixel(&usual, w, 250, 101)));
+    // Ends fully round (100 pixels): further in is still behind, the end's middle is red.
+    let round = drawn(rounded(Some(Shape::CORNER_MOST)));
+    assert!(behind(pixel(&round, w, 112, 112)) && behind(pixel(&round, w, 125, 125)));
+    assert!(red(pixel(&round, w, 102, 200)) && red(pixel(&round, w, 250, 101)));
+}

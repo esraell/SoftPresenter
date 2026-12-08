@@ -185,6 +185,44 @@ pub const ALL: [Icon; 73] = [
 ];
 
 /// Draws inside a square using coordinates from 0 to 1.
+/// How big the small picture of a shape is beside its name: wider than tall, as a new shape is.
+pub const SHAPE_PICTURE: egui::Vec2 = egui::vec2(18.0, 13.0);
+
+/// A small picture of one of the editor's shapes, filling `rect`: its outline, from the same
+/// points the slide's shape is drawn from, so each looks like what it adds. The rounded
+/// rectangle's corners are rounder than a new one's, so they still show at this size.
+pub fn paint_shape(painter: &Painter, shape: sp_model::Shape, rect: Rect, color: Color32) {
+    let stroke = Stroke::new(1.3, color);
+    // Inside the cell by half the line, so the line itself stays within it.
+    let rect = rect.shrink(0.65);
+    match shape.corners() {
+        Some(points) if shape != sp_model::Shape::Rectangle => {
+            let points = points
+                .into_iter()
+                .map(|(x, y)| pos2(rect.min.x + x as f32 * rect.width(), rect.min.y + y as f32 * rect.height()))
+                .collect();
+            painter.add(Shape::closed_line(points, stroke));
+        }
+        Some(_) => {
+            painter.rect_stroke(rect, 0.0, stroke, StrokeKind::Middle);
+        }
+        None if shape == sp_model::Shape::Ellipse => {
+            painter.add(egui::epaint::EllipseShape::stroke(rect.center(), rect.size() / 2.0, stroke));
+        }
+        None => {
+            painter.rect_stroke(rect, rect.height() * 0.36, stroke, StrokeKind::Middle);
+        }
+    }
+}
+
+/// The picture of `shape` ([`paint_shape`]) as a part of a button or a list's row, before its
+/// name, in the colour the name is drawn in.
+pub fn shape_atom<'a>(shape: sp_model::Shape) -> egui::Atom<'a> {
+    egui::Atom::paint(SHAPE_PICTURE, move |ui, cell| {
+        paint_shape(ui.painter(), shape, cell.rect, cell.fallback_text_color);
+    })
+}
+
 struct Pen<'a> {
     painter: &'a Painter,
     square: Rect,
@@ -620,6 +658,47 @@ pub fn paint(painter: &Painter, icon: Icon, rect: Rect, color: Color32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Each shape's small picture is drawn inside its cell, no two alike; the plain rectangle's
+    /// corners are sharp and the rounded one's are round enough to see at that size.
+    #[test]
+    fn every_shape_has_a_picture_of_its_own_inside_its_cell() {
+        fn outline(shape: &Shape, into: &mut Vec<String>, bounds: &mut Rect) {
+            match shape {
+                Shape::Vec(shapes) => shapes.iter().for_each(|shape| outline(shape, into, bounds)),
+                Shape::Noop => {}
+                other => {
+                    *bounds = bounds.union(other.visual_bounding_rect());
+                    into.push(match other {
+                        Shape::Rect(rect) => format!("rect {:?}", rect.corner_radius),
+                        Shape::Ellipse(ellipse) => format!("ellipse {:?}", ellipse.radius),
+                        Shape::Path(path) => format!("path {:?}", path.points),
+                        other => format!("{other:?}"),
+                    });
+                }
+            }
+        }
+        let cell = Rect::from_min_size(pos2(40.0, 30.0), SHAPE_PICTURE);
+        let mut pictures: Vec<(sp_model::Shape, Vec<String>)> = Vec::new();
+        for shape in sp_model::Shape::ALL {
+            let ctx = egui::Context::default();
+            let output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                paint_shape(ui.painter(), shape, cell, Color32::WHITE);
+            });
+            let (mut drawn, mut bounds) = (Vec::new(), Rect::NOTHING);
+            output.shapes.iter().for_each(|clipped| outline(&clipped.shape, &mut drawn, &mut bounds));
+            output.drop_without_applying_deltas();
+            assert!(!drawn.is_empty(), "{shape:?} draws nothing");
+            assert!(cell.expand(0.01).contains_rect(bounds), "{shape:?} leaves its cell: {bounds:?}");
+            assert!(bounds.width() > cell.width() * 0.6 && bounds.height() > cell.height() * 0.6, "{shape:?}");
+            assert!(pictures.iter().all(|(_, other)| *other != drawn), "{shape:?} looks like another");
+            pictures.push((shape, drawn));
+        }
+        let of = |shape| pictures.iter().find(|(have, _)| *have == shape).map(|(_, drawn)| drawn[0].clone());
+        assert_eq!(of(sp_model::Shape::Rectangle), Some(format!("rect {:?}", egui::CornerRadius::ZERO)));
+        let rounded = of(sp_model::Shape::RoundedRect).expect("drawn");
+        assert!(rounded.starts_with("rect ") && rounded != format!("rect {:?}", egui::CornerRadius::ZERO), "{rounded}");
+    }
 
     /// Every icon can be drawn at small and large sizes, and in a square of no size at all.
     #[test]

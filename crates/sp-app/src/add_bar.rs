@@ -469,12 +469,14 @@ fn add(ui: &egui::Ui, state: &mut HomeState, kind: Kind) {
     }
 }
 
-/// Which shape: each with the key that adds it.
+/// Which shape: each with a small picture of it before its name, and the key that adds it. The
+/// plain rectangle is first; its corners, like the rounded one's, are set in the inspector.
 fn shape_menu(ui: &mut egui::Ui, draft: Option<&mut EditDraft>) {
     let Some(draft) = draft else { return };
     for (shape, key) in sp_model::Shape::ALL.into_iter().zip(crate::home::SHAPE_KEYS) {
         let name = crate::editor::shape_name(shape);
-        if ui.add(egui::Button::new(name).shortcut_text(key.to_string())).clicked() {
+        let choice = egui::Button::new((crate::icons::shape_atom(shape), name)).shortcut_text(key.to_string());
+        if ui.add(choice).clicked() {
             draft.add_shape(shape);
             ui.close();
         }

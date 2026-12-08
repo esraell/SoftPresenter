@@ -202,6 +202,7 @@
   "inspector.row.gradient": "Degradado",
   "inspector.row.to": "Hasta",
   "inspector.row.outline": "Contorno",
+  "inspector.row.corners": "Esquinas",
   "inspector.row.place": "Posición",
   "inspector.row.rotate": "Rotar",
   "inspector.row.effects": "Efectos",
