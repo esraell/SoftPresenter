@@ -12,7 +12,7 @@
 //! - `paused-403`: the church's subscription isn't active;
 //! - `pairing`: a pairing code is being exchanged;
 //! - `pair-wait`: TimelyChurch asked to wait before another code is tried;
-//! - `code-length`: a code of the wrong length was given;
+//! - `code-length`: a code too short to be one is in the field;
 //! - `code-refused`: TimelyChurch didn't take the code;
 //! - `disconnected`: the computer was disconnected in TimelyChurch.
 //!
@@ -27,6 +27,13 @@ use super::view::{RowState, ServiceRow, View};
 /// The card's state the testing aid asks for, if it asks for one.
 pub(super) fn staged() -> Option<View> {
     stage(&crate::testing_aids::var("SOFTPRESENTER_TIMELYCHURCH_SHOW")?)
+}
+
+/// True the first time it is asked: a code the state comes with is put in the field then, and
+/// what is typed after is left alone.
+pub(super) fn first_time() -> bool {
+    static SEEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    !SEEN.swap(true, std::sync::atomic::Ordering::Relaxed)
 }
 
 /// The demo church, connected and checked at seven minutes past two today.
@@ -64,31 +71,31 @@ fn stage(word: &str) -> Option<View> {
         trouble: Some(super::client::refused_words(Some(code), None)),
         ..connected()
     };
-    // What a Mac's Keychain answers: locked with nobody to ask, and its question answered Deny.
-    let unread = |error: &str, by_itself: bool| {
-        let why = crate::i18n::tf(
-            "integrations.kept.mac.unreadable",
-            "The Keychain could not be read: {error}",
-            &[("error", error)],
-        );
-        let why = super::token::not_read_words(&why);
-        View { status: Status::Reading, trouble: Some(super::sync::unread_words(&why, by_itself)), ..View::default() }
+    let unread = |why: String, by_itself: bool, denied: bool| View {
+        status: Status::Reading,
+        trouble: Some(super::sync::unread_words(&why, by_itself)),
+        unread: Some(super::view::Unread { why, by_itself, denied }),
+        ..View::default()
     };
+    // What a Mac's Keychain answers when it is locked with nobody to ask.
+    let locked = super::token::not_read_words(&crate::i18n::tf(
+        "integrations.kept.mac.unreadable",
+        "The Keychain could not be read: {error}",
+        &[("error", "User interaction is not allowed.")],
+    ));
+    let wait = super::sync::pair_wait_words(Instant::now() + Duration::from_secs(25 * 60));
     Some(match word {
         "connected" => connected(),
         "held" => View { held: vec!["Sunday Morning".to_owned()], ..connected() },
         "held-two" => View { held: vec!["Sunday Morning".to_owned(), "Sunday Evening".to_owned()], ..connected() },
         "unreachable" => View { trouble: Some(crate::notices::unreachable(super::SOURCE_NAME)), ..connected() },
-        "unread" => unread("User interaction is not allowed.", true),
-        "unread-denied" => unread("The user name or passphrase you entered is not correct.", false),
+        "unread" => unread(locked, true, false),
+        "unread-denied" => unread(super::sync::turned_down_words(), false, true),
         "paused-401" => refused("unauthenticated"),
         "paused-403" => refused("subscription_inactive"),
         "pairing" => View { status: Status::Pairing, ..not_connected() },
-        "pair-wait" => View {
-            trouble: Some(super::sync::pair_wait_words(Instant::now() + Duration::from_secs(25 * 60))),
-            ..not_connected()
-        },
-        "code-length" => View { problem: Some(super::sync::no_code_words()), ..not_connected() },
+        "pair-wait" => View { trouble: Some(wait.clone()), pair_wait: Some(wait), ..not_connected() },
+        "code-length" => View { typed_code: "DEMO-20".to_owned(), ..not_connected() },
         "code-refused" => {
             View { trouble: Some(super::sync::problem_words(&super::client::code_refused())), ..not_connected() }
         }
@@ -126,7 +133,9 @@ mod tests {
             assert_eq!(stage("no-such-state"), None);
             assert_eq!(stage("held").map(|view| view.held), Some(vec!["Sunday Morning".to_owned()]));
             let denied = stage("unread-denied").and_then(|view| view.trouble).unwrap_or_default();
+            assert!(denied.starts_with("macOS asked whether SoftPresenter may use"), "{denied}");
             assert!(denied.ends_with("when you press Check Now, or at the next start."), "{denied}");
+            assert_eq!(stage("code-length").map(|view| view.typed_code), Some("DEMO-20".to_owned()));
             let wait = stage("pair-wait").and_then(|view| view.trouble).unwrap_or_default();
             assert!(wait.contains("Try again after "), "{wait}");
         });

@@ -1,6 +1,7 @@
 //! What Settings › Integrations › TimelyChurch shows (a copy of the connection's state, made
-//! again only when it changes) and asks for. The pairing code typed is never kept here past
-//! Connect.
+//! again only when it changes) and asks for. The pairing code typed is never kept here once
+//! it is sent: Connect takes it, and so does leaving the page. One that can't be a code (too
+//! short or too long) is never sent, and stays in its field to be put right.
 
 use super::sync::Status;
 
@@ -21,6 +22,11 @@ pub struct View {
     pub checking: bool,
     /// The last problem, in a sentence.
     pub trouble: Option<String>,
+    /// The kept connection couldn't be read (while `status` is `Reading`).
+    pub unread: Option<Unread>,
+    /// TimelyChurch asked to wait before another pairing code is tried, and the wait isn't over:
+    /// the sentence that says until when.
+    pub pair_wait: Option<String>,
     /// Why the last Connect wasn't started (no code, a testing address that can't be used).
     pub problem: Option<String>,
     /// The playlists made from TimelyChurch's services, soonest first.
@@ -30,6 +36,19 @@ pub struct View {
     /// The playlists TimelyChurch changed that wait until their song is off screen.
     pub held: Vec<String>,
     pub request: Option<Request>,
+}
+
+/// Why the kept connection couldn't be read, and what reads it again.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Unread {
+    /// Why, in a sentence.
+    pub why: String,
+    /// SoftPresenter reads it again by itself in a while; otherwise only Check Now or the next
+    /// start does.
+    pub by_itself: bool,
+    /// The person turned the system's question down (a Mac's Deny or Cancel): Check Now asks it
+    /// again.
+    pub denied: bool,
 }
 
 /// A playlist made from a TimelyChurch service, as the card lists it.

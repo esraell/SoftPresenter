@@ -802,7 +802,15 @@ fn account_card(ui: &mut egui::Ui, view: &crate::canva::View) {
 fn timelychurch_state(view: &crate::timelychurch::View) -> (Color32, String) {
     use crate::timelychurch::Status as S;
     match &view.status {
-        S::Reading => (TEXT_FAINT, "…".to_owned()),
+        // Kept but not read: amber only where it waits for the person (Check Now), faint where
+        // SoftPresenter reads it again by itself.
+        S::Reading => match &view.unread {
+            Some(unread) => (
+                if unread.by_itself { TEXT_FAINT } else { CARE },
+                t("integrations.timelychurch.state.unread", "Not read yet").to_owned(),
+            ),
+            None => (TEXT_FAINT, "…".to_owned()),
+        },
         S::NotConnected => (TEXT_FAINT, t("integrations.state.not_connected", "Not connected").to_owned()),
         S::Pairing => (TEXT_FAINT, t("integrations.state.connecting", "Connecting…").to_owned()),
         S::Disconnected => {
@@ -839,7 +847,9 @@ fn service_date(date: &str) -> String {
 
 /// Settings › Integrations › TimelyChurch: Connect to TimelyChurch (a pairing code: TimelyChurch's
 /// address is built in); once connected, the playlists made from its upcoming services, then the
-/// connection (the church, when it was last checked, Check Now and Disconnect).
+/// connection (the church, when it was last checked, Check Now and Disconnect); a connection
+/// kept that the computer's store wouldn't give, the Connection card alone
+/// ([`timelychurch_unread`]).
 fn timelychurch_page(ui: &mut egui::Ui, view: &mut crate::timelychurch::View) {
     use crate::timelychurch::{Request as R, Status as S};
     let what = t("integrations.timelychurch.about.short", "Service plans and set lists from your church planner");
@@ -858,18 +868,15 @@ fn timelychurch_page(ui: &mut egui::Ui, view: &mut crate::timelychurch::View) {
     );
     let mut request = None;
     match &view.status {
-        S::Reading => {
-            parts::note(ui, t("integrations.timelychurch.reading", "Reading the connection kept on this computer…"));
-            // The store couldn't be read (locked, or its question answered Deny): why, that the
-            // connection is kept, and Check Now to read it again at once.
-            if let Some(trouble) = &view.trouble {
-                warn(ui, trouble);
-                let key = parts::Key::plain(t("integrations.timelychurch.check_now", "Check Now"));
-                if parts::keys_line(ui, "timelychurch read again", "", &[key]).is_some() {
-                    request = Some(R::CheckNow);
-                }
+        S::Reading => match &view.unread {
+            Some(unread) => timelychurch_unread(ui, unread, view.checking, &mut request),
+            None => {
+                parts::note(
+                    ui,
+                    t("integrations.timelychurch.reading", "Reading the connection kept on this computer…"),
+                );
             }
-        }
+        },
         S::NotConnected | S::Pairing | S::Disconnected => timelychurch_connect(ui, view, &mut request),
         S::Connected | S::Refused => timelychurch_connected(ui, view, &mut request),
     }
@@ -887,7 +894,9 @@ fn timelychurch_page(ui: &mut egui::Ui, view: &mut crate::timelychurch::View) {
 }
 
 /// Connect to TimelyChurch: the pairing code an administrator made (TimelyChurch's address is
-/// built in); Return in the code connects too.
+/// built in); Return in the code connects too. What there is to say is said in one place, over
+/// the code; Connect is greyed until what is typed is as long as a code, and through a wait
+/// TimelyChurch asked for.
 fn timelychurch_connect(
     ui: &mut egui::Ui,
     view: &mut crate::timelychurch::View,
@@ -895,13 +904,20 @@ fn timelychurch_connect(
 ) {
     let title = t("integrations.timelychurch.connect.title", "Connect to TimelyChurch");
     parts::card(ui, title, t("integrations.timelychurch.connect.with", "With a pairing code"), None, |ui| {
-        // Disconnected in TimelyChurch: said as TimelyChurch asked, in the language set now.
-        let said = match &view.status {
-            crate::timelychurch::Status::Disconnected => Some(crate::timelychurch::disconnected_words()),
-            _ => view.trouble.clone(),
-        };
-        if let Some(said) = said {
-            warn(ui, &said);
+        // One place for what there is to say, over everything else. A wait before another code
+        // is said calmly, as there is nothing to do but wait; the rest is to be taken care of:
+        // why the last Connect wasn't started, else how the last one ended (disconnected in
+        // TimelyChurch: said as TimelyChurch asked, in the language set now).
+        if let Some(wait) = &view.pair_wait {
+            parts::coloured_note(ui, wait, TEXT);
+        } else {
+            let said = view.problem.clone().or_else(|| match &view.status {
+                crate::timelychurch::Status::Disconnected => Some(crate::timelychurch::disconnected_words()),
+                _ => view.trouble.clone(),
+            });
+            if let Some(said) = said {
+                warn(ui, &said);
+            }
         }
         parts::note(
             ui,
@@ -912,32 +928,81 @@ fn timelychurch_connect(
         );
         let pairing = view.status == crate::timelychurch::Status::Pairing;
         let code = t("integrations.timelychurch.code", "Pairing code");
+        // How long a code is, under the field's name before anything is typed: Connect stays
+        // greyed until what is typed is that long, so a slip is put right in the field and never
+        // sent (each wrong code sent counts against the computer's few tries an hour).
+        let (least, most) = (crate::timelychurch::CODE_LENGTH.start(), crate::timelychurch::CODE_LENGTH.end());
+        let rule = tf(
+            "integrations.timelychurch.code.note",
+            "{least} to {most} characters. It works once, within 15 minutes of being made",
+            &[("least", &least.to_string()), ("most", &most.to_string())],
+        );
         let (field, _) =
-            parts::field_row(ui, "timelychurch code", code, "", &mut view.typed_code, (false, ""), 240.0, None);
-        let field = field.hint(t(
-            "quickhelp.timelychurch.code",
-            "The pairing code an administrator made in TimelyChurch, under Worship \u{203a} Setlists \u{203a} Devices. It works once, within 15 minutes.",
-        ));
+            parts::field_row(ui, "timelychurch code", code, &rule, &mut view.typed_code, (false, ""), 240.0, None);
         let mut connect = field.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
-        let filled = !view.typed_code.trim().is_empty();
+        let ready = crate::timelychurch::code_fits(&view.typed_code) && !pairing && view.pair_wait.is_none();
         let lead = if pairing { t("integrations.state.connecting", "Connecting…") } else { "" };
         let key = parts::Key::main(t("integrations.timelychurch.connect", "Connect"))
-            .enabled(filled && !pairing)
+            .enabled(ready)
             .hint(t("quickhelp.timelychurch.connect", "Connect to your church\u{2019}s TimelyChurch with this code."));
         connect |= parts::keys_line(ui, "timelychurch connect", lead, &[key]).is_some();
-        if connect && filled && !pairing {
+        if connect && ready {
             *request = Some(crate::timelychurch::Request::Connect { code: std::mem::take(&mut view.typed_code) });
         }
-        if let Some(problem) = &view.problem {
-            warn(ui, problem);
+    });
+}
+
+/// The connection is kept, but the computer's store for secrets wouldn't give it: why, then that
+/// it is kept, what reads it again, Check Now and Disconnect. Where only the person can have it
+/// read again (the system's question was turned down), why is in amber and Check Now is the lit
+/// key; where SoftPresenter reads it again by itself, it is said calmly.
+fn timelychurch_unread(
+    ui: &mut egui::Ui,
+    unread: &crate::timelychurch::Unread,
+    reading: bool,
+    request: &mut Option<crate::timelychurch::Request>,
+) {
+    let about = t("integrations.timelychurch.state.unread", "Not read yet");
+    parts::card(ui, t("integrations.connection.title", "Connection"), about, None, |ui| {
+        parts::coloured_note(ui, &unread.why, if unread.by_itself { TEXT_DIM } else { CARE });
+        let said = if reading {
+            t("integrations.timelychurch.reading.again", "Reading it again…")
+        } else {
+            t("integrations.timelychurch.unread.kept", "The connection is kept")
+        };
+        let hints = if unread.denied {
+            t(
+                "integrations.timelychurch.unread.denied",
+                "Check Now has macOS ask again: choose Always Allow there, and the services come in as before. Disconnect forgets the connection on this computer",
+            )
+        } else if unread.by_itself {
+            t(
+                "integrations.timelychurch.unread.by_itself",
+                "SoftPresenter reads it again by itself in a while, when nothing is on screen. Check Now reads it again at once. Disconnect forgets the connection on this computer",
+            )
+        } else {
+            t(
+                "integrations.timelychurch.unread.asked",
+                "Check Now reads it again, and so does the next start. Disconnect forgets the connection on this computer",
+            )
+        };
+        let check = t("integrations.timelychurch.check_now", "Check Now");
+        let check = if unread.by_itself { parts::Key::plain(check) } else { parts::Key::main(check) };
+        let keys = [check.enabled(!reading), parts::Key::plain(t("integrations.disconnect", "Disconnect"))];
+        match parts::keys_row(ui, "timelychurch unread", said, hints, None, &keys) {
+            Some(0) => *request = Some(crate::timelychurch::Request::CheckNow),
+            Some(_) => ask_to_disconnect(ui, "timelychurch"),
+            None => {}
         }
     });
 }
 
 /// Connected: the playlists made from TimelyChurch's upcoming services, each with how it stands
 /// against its service; then the church and when it was last checked (and, asking a testing
-/// address, that address), Check Now and Disconnect, and the songs shown that are still to be told. Refused for now (403), the same,
-/// with TimelyChurch's words (plain text, already cleaned) and that the connection is kept.
+/// address, that address), Check Now and Disconnect, and the songs shown that are still to be
+/// told. A playlist waiting for its song to leave the screen says so in its row. Refused for now
+/// (a 403, or a 401 that isn't a revoked token), the same, with why (TimelyChurch's words, plain
+/// text, already cleaned, or ours) and, under the church, that the connection is kept.
 fn timelychurch_connected(
     ui: &mut egui::Ui,
     view: &crate::timelychurch::View,
@@ -966,7 +1031,11 @@ fn timelychurch_connected(
             let date = row.date.as_deref().map(service_date).unwrap_or_default();
             let songs = tn("integrations.timelychurch.songs", row.songs as u64, "{n} song", "{n} songs", &[]);
             let line = if date.is_empty() { songs } else { format!("{date} · {songs}") };
+            // A playlist TimelyChurch changed while its song is on screen says only that it
+            // waits, calmly: it is brought up to date by itself.
+            let held = view.held.contains(&row.name);
             let (colour, state) = match row.state {
+                _ if held => (TEXT_DIM, t("integrations.timelychurch.row.held", "Waiting for its song")),
                 RowState::InStep => (GOOD, t("integrations.timelychurch.row.in_step", "Up to date")),
                 RowState::ChangedHere => (TEXT_FAINT, t("integrations.timelychurch.row.changed", "Changed here")),
                 RowState::NewerWaiting => {
@@ -983,14 +1052,15 @@ fn timelychurch_connected(
                 ui.painter().galley(pos2(place.max.x - state.size().x, place.min.y), state.clone(), colour);
             });
         }
-        // A playlist TimelyChurch changed while its song is on screen: brought up to date after.
-        for name in &view.held {
-            let held = tf(
-                "integrations.timelychurch.held",
-                "{name} waits until its song is off screen; then it is brought up to date.",
-                &[("name", name)],
+        // What a waiting row waits for, once, under the rows.
+        if !view.held.is_empty() {
+            parts::note(
+                ui,
+                t(
+                    "integrations.timelychurch.held.note",
+                    "TimelyChurch changed a playlist whose song is on screen. It is brought up to date as soon as that song is off screen.",
+                ),
             );
-            parts::note(ui, &held);
         }
     });
     let refused = view.status == crate::timelychurch::Status::Refused;
@@ -1005,15 +1075,6 @@ fn timelychurch_connected(
         if let Some(trouble) = &view.trouble {
             warn(ui, trouble);
         }
-        if refused {
-            parts::note(
-                ui,
-                t(
-                    "integrations.timelychurch.refused.kept",
-                    "The connection is kept. SoftPresenter asks TimelyChurch again by itself, about every 15 minutes, and carries on as soon as it answers. Check Now asks at once.",
-                ),
-            );
-        }
         let when = if view.checking {
             t("integrations.timelychurch.checking", "checking now").to_owned()
         } else {
@@ -1024,15 +1085,32 @@ fn timelychurch_connected(
                 None => t("integrations.timelychurch.not_checked", "not checked yet").to_owned(),
             }
         };
-        let said = tf(
-            "integrations.timelychurch.connected_to",
-            "Connected to {church} · {when}",
-            &[("church", &view.church), ("when", &when)],
-        );
-        let hints = t(
-            "integrations.timelychurch.connection.line",
-            "Check Now asks TimelyChurch for changes now (it is asked every few minutes anyway). Disconnect forgets the connection on this computer; the songs and playlists it made stay",
-        );
+        // Paused, the row names the church without "Connected to", and says under it that the
+        // connection is kept and what asks again, in place of the usual line about the keys.
+        let said = if refused {
+            tf(
+                "integrations.timelychurch.church_when",
+                "{church} · {when}",
+                &[("church", &view.church), ("when", &when)],
+            )
+        } else {
+            tf(
+                "integrations.timelychurch.connected_to",
+                "Connected to {church} · {when}",
+                &[("church", &view.church), ("when", &when)],
+            )
+        };
+        let hints = if refused {
+            t(
+                "integrations.timelychurch.refused.kept",
+                "The connection is kept. SoftPresenter asks TimelyChurch again by itself, about every 15 minutes, and carries on as soon as it answers. Check Now asks at once.",
+            )
+        } else {
+            t(
+                "integrations.timelychurch.connection.line",
+                "Check Now asks TimelyChurch for changes now (it is asked every few minutes anyway). Disconnect forgets the connection on this computer; the songs and playlists it made stay",
+            )
+        };
         let keys = [
             parts::Key::plain(t("integrations.timelychurch.check_now", "Check Now")).enabled(!view.checking),
             parts::Key::plain(t("integrations.disconnect", "Disconnect")),
@@ -2283,6 +2361,7 @@ mod tests {
                 "Sunday Morning",
                 "PAUSED",
                 "TimelyChurch says: Subscription inactive.",
+                "Demo Church · not checked yet",
                 "The connection is kept. SoftPresenter asks TimelyChurch again by itself, about every 15 minutes, and carries on as soon as it answers. Check Now asks at once.",
                 "Check Now",
                 "Disconnect",
@@ -2290,6 +2369,14 @@ mod tests {
                 assert!(has(&words, wanted), "{wanted}: {:?}", words.iter().map(|(w, _)| w).collect::<Vec<_>>());
             }
             assert!(!has(&words, "Pairing code"), "the token is kept: no pairing again");
+            // Paused isn't "Connected to", and the line about the keys gives way to what asks again.
+            assert!(!words.iter().any(|(said, _)| said.starts_with("Connected to")), "paused, not connected");
+            assert!(!words.iter().any(|(said, _)| said.contains("every few minutes")), "one sentence on asking");
+            // Why first, then the church and the keys.
+            assert!(
+                at(&words, "TimelyChurch says: Subscription inactive.").max.y
+                    < at(&words, "Demo Church · not checked yet").min.y
+            );
             click(&ctx, &mut services, "Check Now");
             assert_eq!(services.timelychurch.request.take(), Some(crate::timelychurch::Request::CheckNow));
         });
@@ -2306,6 +2393,22 @@ mod tests {
             assert!(!has(&words, "Address") && !has(&words, "yourchurch.timelychurch.com"), "no address asked for");
             click(&ctx, &mut services, "Connect");
             assert_eq!(services.timelychurch.request.take(), None, "greyed until the code is typed");
+            // How long a code is, said before anything is typed.
+            assert!(has(&words, "8 to 12 characters. It works once, within 15 minutes of being made"));
+            // Too short to be a code: never asked for, by the key or by Return, and it stays in
+            // its field to be put right.
+            type_into(&ctx, &mut services, "Pairing code", "DEMO-20");
+            press_return(&ctx, &mut services);
+            assert_eq!(services.timelychurch.request.take(), None, "seven characters aren't sent");
+            assert_eq!(services.timelychurch.typed_code, "DEMO-20", "kept, to be put right");
+            click(&ctx, &mut services, "Connect");
+            assert_eq!(services.timelychurch.request.take(), None, "greyed until it is as long as a code");
+            assert_eq!(services.timelychurch.typed_code, "DEMO-20");
+            // Too long, the same.
+            services.timelychurch.typed_code = "DEMO-2026-XYZ".to_owned();
+            click(&ctx, &mut services, "Connect");
+            assert_eq!(services.timelychurch.request.take(), None, "thirteen characters aren't sent");
+            services.timelychurch.typed_code.clear();
             type_into(&ctx, &mut services, "Pairing code", "DEMO-2026");
             press_return(&ctx, &mut services);
             let connect = R::Connect { code: "DEMO-2026".to_owned() };
@@ -2321,6 +2424,166 @@ mod tests {
             assert!(has(&words, "Connecting…"));
             click(&ctx, &mut services, "Connect");
             assert_eq!(services.timelychurch.request.take(), None);
+        });
+    }
+
+    /// TimelyChurch asked to wait before another pairing code is tried.
+    fn timelychurch_asked_to_wait() -> Services {
+        let mut services = timelychurch_signed_out();
+        let wait =
+            "TimelyChurch asked SoftPresenter to wait before another pairing code is tried. Try again after 2:32 PM.";
+        services.timelychurch.trouble = Some(wait.to_owned());
+        services.timelychurch.pair_wait = Some(wait.to_owned());
+        services
+    }
+
+    #[test]
+    fn timelychurch_says_one_thing_over_the_code_and_greys_connect_through_a_wait() {
+        use crate::timelychurch::Request as R;
+        crate::i18n::with_language(crate::i18n::Language::English, || {
+            let ctx = crate::studio::tests::styled();
+            // Asked to wait: said once, over the code, and Connect is greyed until it ends.
+            let mut services = timelychurch_asked_to_wait();
+            let wait = services.timelychurch.pair_wait.clone().unwrap_or_default();
+            services.timelychurch.typed_code = "DEMO-2026".to_owned();
+            let words = drawn(&ctx, &mut services, 740.0, vec![]);
+            assert_eq!(words.iter().filter(|(said, _)| *said == wait).count(), 1, "said once");
+            assert!(at(&words, &wait).max.y < at(&words, "Pairing code").min.y, "over the code");
+            click(&ctx, &mut services, "Connect");
+            assert_eq!(services.timelychurch.request.take(), None, "greyed while TimelyChurch asks to wait");
+            assert_eq!(services.timelychurch.typed_code, "DEMO-2026", "the code typed is kept for after");
+            // The wait over: the same code connects.
+            services.timelychurch.pair_wait = None;
+            click(&ctx, &mut services, "Connect");
+            assert_eq!(services.timelychurch.request.take(), Some(R::Connect { code: "DEMO-2026".to_owned() }));
+            // Why a Connect wasn't started is said in the same place, in place of how the last
+            // one ended; nothing is said under the key.
+            let mut services = timelychurch_signed_out();
+            services.timelychurch.trouble = Some("TimelyChurch didn't take that pairing code.".to_owned());
+            services.timelychurch.problem = Some("Connecting already…".to_owned());
+            let words = drawn(&ctx, &mut services, 740.0, vec![]);
+            assert!(!has(&words, "TimelyChurch didn't take that pairing code."), "the newer is said");
+            assert!(at(&words, "Connecting already…").max.y < at(&words, "Pairing code").min.y);
+            assert!(at(&words, "Connecting already…").max.y < at(&words, "Connect").min.y);
+            // Disconnected in TimelyChurch: said there too.
+            let mut services = timelychurch_signed_out();
+            services.timelychurch.status = crate::timelychurch::Status::Disconnected;
+            let words = drawn(&ctx, &mut services, 740.0, vec![]);
+            let said = "This computer was disconnected from TimelyChurch.";
+            assert!(at(&words, said).max.y < at(&words, "Pairing code").min.y);
+        });
+    }
+
+    /// The kept connection couldn't be read: locked (read again by itself), its question turned
+    /// down on a Mac, or failing where the two can't be told apart.
+    fn timelychurch_unread(by_itself: bool, denied: bool) -> Services {
+        let mut services = Services::default();
+        let card = &mut services.timelychurch;
+        card.open = true;
+        card.status = crate::timelychurch::Status::Reading;
+        let why = if denied {
+            "macOS asked whether SoftPresenter may use the TimelyChurch connection kept in the Keychain, and the answer was Deny."
+        } else {
+            "The connection kept on this computer couldn't be read: The Keychain could not be read: User interaction is not allowed."
+        };
+        card.unread = Some(crate::timelychurch::Unread { why: why.to_owned(), by_itself, denied });
+        card.trouble = Some(format!("{why} The connection is kept."));
+        services
+    }
+
+    #[test]
+    fn timelychurch_unread_says_why_once_that_it_is_kept_and_what_reads_it_again() {
+        use crate::timelychurch::Request as R;
+        crate::i18n::with_language(crate::i18n::Language::English, || {
+            let ctx = crate::studio::tests::styled();
+            // Still reading, with nothing wrong: only that it is being read, and no keys.
+            let mut services = timelychurch_unread(true, false);
+            services.timelychurch.unread = None;
+            services.timelychurch.trouble = None;
+            let words = drawn(&ctx, &mut services, 740.0, vec![]);
+            assert!(has(&words, "Reading the connection kept on this computer…"));
+            assert!(!has(&words, "Check Now") && !has(&words, "Disconnect"));
+            // Turned down: why, that it is kept, what asks again, and the two keys.
+            let mut services = timelychurch_unread(false, true);
+            let words = drawn(&ctx, &mut services, 740.0, vec![]);
+            let why = services.timelychurch.unread.clone().map(|unread| unread.why).unwrap_or_default();
+            for wanted in [
+                "Connection",
+                "NOT READ YET",
+                why.as_str(),
+                "The connection is kept",
+                "Check Now has macOS ask again: choose Always Allow there, and the services come in as before. Disconnect forgets the connection on this computer",
+                "Check Now",
+                "Disconnect",
+            ] {
+                assert!(has(&words, wanted), "{wanted}: {:?}", words.iter().map(|(w, _)| w).collect::<Vec<_>>());
+            }
+            assert_eq!(words.iter().filter(|(said, _)| said.contains("macOS asked")).count(), 1, "why, once");
+            assert!(!has(&words, "Pairing code"), "the connection is kept: no pairing again");
+            assert!(at(&words, &why).max.y < at(&words, "The connection is kept").min.y, "why first");
+            click(&ctx, &mut services, "Check Now");
+            assert_eq!(services.timelychurch.request.take(), Some(R::CheckNow));
+            click(&ctx, &mut services, "Disconnect");
+            assert_eq!(services.timelychurch.request, None, "it asks first");
+            assert!(asked_to_disconnect(&ctx, "timelychurch"));
+            // Being read again: said in the row, and Check Now is greyed meanwhile.
+            services.timelychurch.checking = true;
+            let words = drawn(&ctx, &mut services, 740.0, vec![]);
+            assert!(has(&words, "Reading it again…") && !has(&words, "The connection is kept"));
+            click(&ctx, &mut services, "Check Now");
+            assert_eq!(services.timelychurch.request.take(), None);
+            // Locked: read again by itself, and said so.
+            let mut services = timelychurch_unread(true, false);
+            let words = drawn(&ctx, &mut services, 740.0, vec![]);
+            assert!(
+                words.iter().any(|(said, _)| said.starts_with("SoftPresenter reads it again by itself in a while"))
+            );
+            // Failing where a question turned down can't be told apart: only Check Now or a start.
+            let mut services = timelychurch_unread(false, false);
+            let words = drawn(&ctx, &mut services, 740.0, vec![]);
+            assert!(
+                words.iter().any(|(said, _)| said.starts_with("Check Now reads it again, and so does the next start"))
+            );
+            assert!(!words.iter().any(|(said, _)| said.contains("macOS")), "no Mac's names off a Mac");
+        });
+    }
+
+    /// TimelyChurch connected, and it changed two playlists whose song is on screen.
+    fn timelychurch_held() -> Services {
+        let mut services = timelychurch_connected();
+        services.timelychurch.held = vec!["Sunday Morning".to_owned(), "Sunday Evening".to_owned()];
+        services
+    }
+
+    #[test]
+    fn timelychurch_marks_a_playlist_waiting_for_its_song_and_says_once_what_it_waits_for() {
+        crate::i18n::with_language(crate::i18n::Language::English, || {
+            let ctx = crate::studio::tests::styled();
+            let mut services = timelychurch_held();
+            let words = drawn(&ctx, &mut services, 740.0, vec![]);
+            let waiting = |words: &[(String, Rect)]| {
+                words
+                    .iter()
+                    .filter(|(said, _)| said == "WAITING FOR ITS SONG")
+                    .map(|(_, rect)| *rect)
+                    .collect::<Vec<_>>()
+            };
+            let rows = waiting(&words);
+            assert_eq!(rows.len(), 2, "each waiting row says so");
+            // In its own row, in place of how it stood (up to date; changed here and newer there).
+            for (row, name) in rows.iter().zip(["Sunday Morning", "Sunday Evening"]) {
+                let label = at(&words, name);
+                assert!(row.min.y < label.max.y + 20.0 && row.max.y > label.min.y - 4.0, "{name}: {row:?} {label:?}");
+            }
+            assert!(!has(&words, "UP TO DATE") && !has(&words, "CHANGED HERE; NEWER IN TIMELYCHURCH"));
+            assert!(has(&words, "CHANGED HERE") && has(&words, "REMOVED IN TIMELYCHURCH"), "the others as they stand");
+            let note = "TimelyChurch changed a playlist whose song is on screen. It is brought up to date as soon as that song is off screen.";
+            assert_eq!(words.iter().filter(|(said, _)| said == note).count(), 1, "said once, however many wait");
+            assert!(at(&words, note).min.y > rows[1].max.y && at(&words, note).max.y < at(&words, "Connection").min.y);
+            // None waiting: neither is drawn.
+            services.timelychurch.held.clear();
+            let words = drawn(&ctx, &mut services, 740.0, vec![]);
+            assert!(waiting(&words).is_empty() && !has(&words, note));
         });
     }
 
@@ -2353,6 +2616,45 @@ mod tests {
             )
             .to_owned(),
         );
+        let mut refused_unknown = timelychurch_refused();
+        refused_unknown.timelychurch.trouble = Some(
+            crate::i18n::t(
+                "integrations.timelychurch.refused.unknown",
+                "TimelyChurch didn't recognise this computer's connection just now. If it keeps saying so, disconnect here and connect again with a new pairing code.",
+            )
+            .to_owned(),
+        );
+        // In the language set, as the app says them.
+        let mut unread_turned_down = timelychurch_unread(false, true);
+        if let Some(unread) = unread_turned_down.timelychurch.unread.as_mut() {
+            unread.why = crate::i18n::t(
+                "integrations.timelychurch.read_turned_down",
+                "macOS asked whether SoftPresenter may use the TimelyChurch connection kept in the Keychain, and the answer was Deny.",
+            )
+            .to_owned();
+        }
+        let mut being_read = timelychurch_unread(false, true);
+        being_read.timelychurch.checking = true;
+        let mut asked_to_wait = timelychurch_asked_to_wait();
+        let wait = crate::i18n::tf(
+            "integrations.timelychurch.pair_wait",
+            "TimelyChurch asked SoftPresenter to wait before another pairing code is tried. Try again after {time}.",
+            &[("time", "12:32 PM")],
+        );
+        asked_to_wait.timelychurch.trouble = Some(wait.clone());
+        asked_to_wait.timelychurch.pair_wait = Some(wait);
+        asked_to_wait.timelychurch.typed_code = "DEMO-2026".to_owned();
+        let mut code_refused = timelychurch_signed_out();
+        code_refused.timelychurch.trouble = Some(
+            crate::i18n::t(
+                "integrations.timelychurch.code_refused",
+                "TimelyChurch didn't take that pairing code. Make a new one in TimelyChurch (Worship › Setlists › Devices) and type it here.",
+            )
+            .to_owned(),
+        );
+        code_refused.timelychurch.typed_code = "DEMO-20".to_owned();
+        let mut disconnected_there = timelychurch_signed_out();
+        disconnected_there.timelychurch.status = crate::timelychurch::Status::Disconnected;
         vec![
             ("voxlive", voxlive_connected()),
             ("voxlive refused", refused),
@@ -2368,7 +2670,16 @@ mod tests {
             ("timelychurch refused", timelychurch_refused()),
             ("timelychurch refused, one long word", refused_unbroken),
             ("timelychurch refused, our words", refused_ours),
+            ("timelychurch refused, not recognised", refused_unknown),
             ("timelychurch signed out", timelychurch_signed_out()),
+            ("timelychurch held", timelychurch_held()),
+            ("timelychurch unread, read again by itself", timelychurch_unread(true, false)),
+            ("timelychurch unread, turned down", unread_turned_down),
+            ("timelychurch unread, asked", timelychurch_unread(false, false)),
+            ("timelychurch unread, being read", being_read),
+            ("timelychurch asked to wait", asked_to_wait),
+            ("timelychurch code refused", code_refused),
+            ("timelychurch disconnected there", disconnected_there),
         ]
     }
 

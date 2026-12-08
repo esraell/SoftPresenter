@@ -229,6 +229,8 @@ pub struct Connection {
     pub status: Status,
     /// The last problem, in a sentence, for the card (cleared by the next good answer).
     pub trouble: Option<String>,
+    /// The kept token couldn't be read, and hasn't been since: why, and what reads it again.
+    pub unread: Option<super::view::Unread>,
     /// When the last check failed (it counts while connected with trouble), and what the
     /// notices have said of it (`tell_outage`).
     pub failed_at: Option<Instant>,
@@ -265,7 +267,7 @@ pub struct Connection {
     wait_until: Option<Instant>,
     /// TimelyChurch asked to wait before another pairing code is tried (a 429 to pairing; its
     /// limits are per address and per hour): Connect is refused until then, saying until when.
-    pair_wait_until: Option<Instant>,
+    pub(super) pair_wait_until: Option<Instant>,
     /// The kept token is being read on a thread of its own.
     reading: bool,
     /// Something is on screen (the app says, before each `tick`): the kept token isn't read
@@ -318,6 +320,7 @@ impl Connection {
             token: None,
             status: Status::NotConnected,
             trouble: None,
+            unread: None,
             failed_at: None,
             outage: Outage::asked_every(MOST_BACKOFF),
             next_check: None,
@@ -422,6 +425,11 @@ impl Connection {
         self.checking
     }
 
+    /// The kept token is being read just now.
+    pub fn reading(&self) -> bool {
+        self.reading
+    }
+
     /// What the notices say of checks that can't reach TimelyChurch (`notices::Outage`): once an
     /// outage, after a while (nothing of TimelyChurch's on screen needs it, so never at once).
     /// A pairing code given meanwhile goes on with the same outage; it ends, its entry taken
@@ -450,8 +458,7 @@ impl Connection {
         let code = code.trim().to_owned();
         // TimelyChurch's codes are 8 to 12 characters: anything else is refused here, never sent,
         // as each wrong code sent counts against the computer's 5 an hour.
-        let fits = wire::PAIRING_CODE.contains(&code.chars().count());
-        if !fits || code.chars().any(char::is_control) {
+        if !super::code_fits(&code) || code.chars().any(char::is_control) {
             return Err(no_code_words());
         }
         if self.status == Status::Pairing {
@@ -515,8 +522,15 @@ impl Connection {
         self.forget_token();
         self.status = Status::NotConnected;
         self.trouble = None;
+        self.unread = None;
         self.waiting = None;
         self.wait_until = None;
+    }
+
+    /// While TimelyChurch's wait before another pairing code isn't over: the sentence that says
+    /// until when.
+    pub fn pair_wait(&self) -> Option<String> {
+        self.pair_wait_until.filter(|until| *until > Instant::now()).map(pair_wait_words)
     }
 
     /// Asks for the services now (Check Now; Try Again after a refusal). Says why not, in a
@@ -750,6 +764,9 @@ impl Connection {
         let due = [self.next_check.filter(|_| asking), send_at.filter(|_| sending), read_again];
         // Nothing is due before a wait TimelyChurch asked for ends.
         let due = due.into_iter().flatten().min().map(|at| self.wait_until.map_or(at, |until| at.max(until)));
+        // The card says a wait before another pairing code until it ends.
+        let pair_wait = self.pair_wait_until.filter(|until| *until > Instant::now());
+        let due = [due, pair_wait].into_iter().flatten().min();
         if busy { Some(Instant::now() + Duration::from_millis(250)) } else { due }
     }
 
@@ -772,8 +789,10 @@ impl Connection {
                             self.trouble = None;
                         }
                         self.read_failures = 0;
+                        self.unread = None;
                     }
                     Ok(None) => {
+                        self.unread = None;
                         self.status = Status::NotConnected;
                         self.settings.connected = false;
                         self.save_settings();
@@ -783,7 +802,9 @@ impl Connection {
                     // is read again later, while nothing is on screen; turned down, only on
                     // Check Now or at the next start.
                     Err(unread) => {
-                        let why = unread.words;
+                        // Turned down: said plainly, not in the system's words for it (a Mac's
+                        // are "The user name or passphrase you entered is not correct").
+                        let why = if unread.denied { turned_down_words() } else { unread.words };
                         crate::applog::problem(
                             "timelychurch",
                             if unread.denied {
@@ -797,6 +818,7 @@ impl Connection {
                         let by_itself = reads_again_by_itself(unread.denied, self.read_failures, ASKS_EACH_TIME);
                         self.read_again = by_itself.then(|| Instant::now() + backoff(self.read_failures));
                         let words = unread_words(&why, by_itself);
+                        self.unread = Some(super::view::Unread { why, by_itself, denied: unread.denied });
                         self.trouble = Some(words.clone());
                         if first {
                             self.said.push(Said::NotRead(words));
@@ -1073,6 +1095,16 @@ pub(super) fn no_code_words() -> String {
     crate::i18n::t(
         "integrations.timelychurch.no_code",
         "Type the pairing code from TimelyChurch (Worship › Setlists › Devices).",
+    )
+    .to_owned()
+}
+
+/// That the system asked whether SoftPresenter may use the kept connection, and was answered
+/// no. Only a Mac says so (`secrets::Unread::denied`), so its names are used.
+pub(super) fn turned_down_words() -> String {
+    crate::i18n::t(
+        "integrations.timelychurch.read_turned_down",
+        "macOS asked whether SoftPresenter may use the TimelyChurch connection kept in the Keychain, and the answer was Deny.",
     )
     .to_owned()
 }

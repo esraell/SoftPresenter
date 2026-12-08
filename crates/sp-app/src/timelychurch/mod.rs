@@ -41,7 +41,7 @@ pub use store::Files;
 pub use sync::{Connection, Status, disconnected_words};
 #[cfg(test)]
 pub use view::ServiceRow;
-pub use view::{Request, RowState, View};
+pub use view::{Request, RowState, Unread, View};
 pub use wire::{Id, Service};
 
 use sha2::{Digest, Sha256};
@@ -64,6 +64,15 @@ pub fn base_from(aid: Option<&str>) -> String {
         Some(aid) => aid.to_owned(),
         None => BUILT_IN.to_owned(),
     }
+}
+
+/// How many characters a pairing code has.
+pub const CODE_LENGTH: std::ops::RangeInclusive<usize> = wire::PAIRING_CODE;
+
+/// Whether what was typed is as long as a pairing code is. One that isn't is never sent: each
+/// wrong code sent counts against the computer's few tries an hour.
+pub fn code_fits(typed: &str) -> bool {
+    CODE_LENGTH.contains(&typed.trim().chars().count())
 }
 
 /// The source's name in a song's mark and in the keys.

@@ -585,8 +585,10 @@ impl crate::App {
             church: connection.settings.church.clone(),
             address: connection.testing_address().unwrap_or_default().to_owned(),
             last_checked: connection.settings.last_checked,
-            checking: connection.checking(),
+            checking: connection.checking() || connection.reading(),
             trouble: connection.trouble.clone(),
+            unread: connection.unread.clone().filter(|_| connection.status == Status::Reading),
+            pair_wait: connection.pair_wait().filter(|_| connection.status == Status::NotConnected),
             problem: view.problem.clone(),
             services: rows,
             uses_waiting: connection.uses.queued.len(),
@@ -598,7 +600,8 @@ impl crate::App {
         let fresh = match super::show::staged() {
             Some(staged) => super::view::View {
                 open: view.open,
-                typed_code: view.typed_code.clone(),
+                // A code the state comes with is typed once, as the page first shows.
+                typed_code: if super::show::first_time() { staged.typed_code.clone() } else { view.typed_code.clone() },
                 problem: staged.problem.clone().or_else(|| view.problem.clone()),
                 request: view.request.clone(),
                 ..staged

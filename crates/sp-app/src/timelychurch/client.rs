@@ -334,7 +334,7 @@ pub(super) fn refused_words(code: Option<&str>, message: Option<String>) -> Stri
         ),
         Some("unauthenticated") => t(
             "integrations.timelychurch.refused.unknown",
-            "TimelyChurch didn't recognise this computer's connection just now. SoftPresenter asks again by itself; if it keeps saying so, disconnect here and connect again with a new pairing code.",
+            "TimelyChurch didn't recognise this computer's connection just now. If it keeps saying so, disconnect here and connect again with a new pairing code.",
         ),
         _ => t("integrations.timelychurch.refused.other", "TimelyChurch turned this computer's requests down for now."),
     }

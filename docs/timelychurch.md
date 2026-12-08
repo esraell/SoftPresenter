@@ -58,9 +58,14 @@ makes the pairing code:
 
 SoftPresenter pairs with the computer's name, `SoftPresenter` and the package's version
 (`0.9.0`; a development build's own number isn't sent). A code that isn't 8 to 12 characters
-(TimelyChurch's `minLength` and `maxLength`) is refused before anything is sent, with "Type the
-pairing code from TimelyChurch (Worship › Setlists › Devices).", so a slip of the keyboard
-doesn't use up one of the five wrong codes TimelyChurch takes from an address in an hour.
+(TimelyChurch's `minLength` and `maxLength`) is never sent, so a slip of the keyboard doesn't
+use up one of the five wrong codes TimelyChurch takes from an address in an hour. The card says
+how long a code is under the field's name ("8 to 12 characters. It works once, within 15
+minutes of being made") and greys Connect until what is typed is that long; what was typed
+stays in its field to be put right. `sp timelychurch connect` refuses such a code with "Type
+the pairing code from TimelyChurch (Worship › Setlists › Devices).". Whatever the card has to
+say about connecting (why a Connect wasn't started, else how the last one ended) is said in
+one place, over the code.
 
 ## The Worship API
 
@@ -88,7 +93,7 @@ digit strings.
 | Answer | Meaning | SoftPresenter |
 |---|---|---|
 | 401 `device_revoked` | The computer was disconnected in TimelyChurch (or idle for 90 days). The only answer the file says means pair again. | Forgets the token, says "This computer was disconnected from TimelyChurch", asks nothing more until paired again. |
-| 401 `unauthenticated`, or a 401 with no body | No token, or one TimelyChurch doesn't know; or a passing fault, or something in front of TimelyChurch answering. | Paused, as for a 403 below: the token stays, the card says Paused in TimelyChurch's words (or "TimelyChurch didn't recognise this computer's connection just now. SoftPresenter asks again by itself; if it keeps saying so, disconnect here and connect again with a new pairing code."), said once, asked again on the slow clock, and the first answer ends it. A 401 to a pairing code is the code. |
+| 401 `unauthenticated`, or a 401 with no body | No token, or one TimelyChurch doesn't know; or a passing fault, or something in front of TimelyChurch answering. | Paused, as for a 403 below: the token stays, the card says Paused in TimelyChurch's words (or "TimelyChurch didn't recognise this computer's connection just now. If it keeps saying so, disconnect here and connect again with a new pairing code."; under it the card names the church without "Connected to" and says, in place of its usual line about the keys, that the connection is kept and that SoftPresenter asks again by itself), said once, asked again on the slow clock, and the first answer ends it. A 401 to a pairing code is the code. |
 | 403 `church_inactive`, `subscription_inactive`, `plan_feature_missing`, `device_limit` | Paused: the church, its subscription or its plan (or, to a pairing code, its five paired apps). The same token works again once it is back. | Keeps the token; the card says Paused, in TimelyChurch's words; asks again after the 403's `Retry-After` or `max-age`, else every 15 minutes, and resumes on the first answer (see [Keeping in step](#keeping-in-step)). |
 | 403 `insufficient_scope` | To a song use: the device wasn't given `song-use:write`. | The use is let go (said in the log); nothing is paused. A device paired without the scope counts no song uses at all. |
 | 404 `not_found` | An id that is missing, or another church's. | A song: noted as gone. The services list (which TimelyChurch's file doesn't list a 404 for; earlier, every request while the API is switched off for a church): shown, asked again with the backoff below, and song uses wait. A song use: kept until a 404 comes again after a list was answered. A pairing code: said as TimelyChurch's answer, not as the code. |
@@ -234,8 +239,10 @@ applied, saved or drawn for it.
 to songs wait while anything is on screen (as the catalog's updates do), a song open in the
 editor waits until it is closed. Nothing moves under the operator: a playlist made again waits
 while it holds the song on screen, wherever it is in the list (`app::must_wait`); only that
-playlist waits, and the card's Upcoming services says so ("Sunday Morning waits until its song
-is off screen; then it is brought up to date."), as `sp timelychurch` does. An item chosen in
+playlist waits, and the card's Upcoming services says so: its row reads Waiting for its song,
+in the calm grey, in place of how it stood, and one line under the rows says what that means
+("TimelyChurch changed a playlist whose song is on screen. It is brought up to date as soon as
+that song is off screen."); `sp timelychurch` says "… waits until its song is off screen". An item chosen in
 it with nothing on screen holds nothing: it is chosen again where it is in the playlist made
 again (a song by its key, a heading or a place kept by its words, the nearest to where it
 was). What waits is looked at again every 20 seconds, and checks go on meanwhile: what they
@@ -362,14 +369,19 @@ command's reply or a song pack. Nothing reads the store before a church pairs: t
 read at the start only when the settings say one was kept at this address.
 
 A store that can't be read (a locked keyring, the Keychain's question answered Deny) is never
-taken for "no token": the connection is kept, the card (still "Reading the connection kept on
-this computer…") and the notices say "The connection kept on this computer couldn't be read:
-… The connection is kept, and SoftPresenter tries again in a while.", once, and it is read
-again after 30 s, 60, 120… up to ten minutes, only while nothing is on screen (the system may
-put its question over the window), or at once on the card's Check Now or `sp timelychurch
-check`. When the person turned the system's question down (on a Mac, Deny or Cancel), it is
-said so ("… SoftPresenter asks for it again when you press Check Now, or at the next start.")
-and never asked again by itself. On Linux, where `secret-tool` reports a dismissed unlock prompt
+taken for "no token": the connection is kept, and the notices say "The connection kept on this
+computer couldn't be read: … The connection is kept, and SoftPresenter tries again in a
+while.", once. The card stands at Not read yet and shows a Connection card: why, then "The
+connection is kept" with what reads it again, Check Now and Disconnect (the way out if the
+store never gives it back). It is read again after 30 s, 60, 120… up to ten minutes, only
+while nothing is on screen (the system may put its question over the window), or at once on
+the card's Check Now or `sp timelychurch check`. When the person turned the system's question
+down (on a Mac, Deny or Cancel), that is said plainly in place of the system's own words for
+it ("macOS asked whether SoftPresenter may use the TimelyChurch connection kept in the
+Keychain, and the answer was Deny. The connection is kept. SoftPresenter asks for it again
+when you press Check Now, or at the next start."), it is never asked again by itself, and on
+the card why is in amber and Check Now is the lit key, with "Check Now has macOS ask again:
+choose Always Allow there" under it. Read again by itself, the card says it in the calm grey. On Linux, where `secret-tool` reports a dismissed unlock prompt
 as it reports any failure, it is read again by itself once after the first failure, and after
 that only on Check Now or at the next start. Before a
 pairing code is sent, the store is shown to work (something is written beside the token and
@@ -380,8 +392,10 @@ forgetting it take turns (`token::keep_if`, `forget_if`), each checking in its t
 still wanted.
 
 A 429 to a pairing code (TimelyChurch's pairing limits are per address, per minute and per
-hour) is held: no code is sent until it is over, and Connect says until when ("TimelyChurch
-asked SoftPresenter to wait before another pairing code is tried. Try again after 3:42 PM.").
+hour) is held: no code is sent until it is over, and the card says until when ("TimelyChurch
+asked SoftPresenter to wait before another pairing code is tried. Try again after 3:42 PM."),
+calmly, over the code, with Connect greyed until then; a code typed meanwhile stays in its
+field.
 
 `sp timelychurch` does the same from the command line: `sp timelychurch` (how it stands),
 `echo "$CODE" | sp timelychurch connect` (the code only on the standard input, never as an

@@ -2309,6 +2309,9 @@ mod with_the_demo_church {
         assert!(files.settings().connected, "the connection is kept, on disk too");
         assert_eq!(again.said.len(), 1, "said once in the notices: {:?}", again.said);
         assert!(matches!(&again.said[0], Said::NotRead(words) if words.contains("locked")), "{:?}", again.said);
+        // The card is told why, and that it is read again by itself.
+        let unread = again.unread.clone().expect("the card is told");
+        assert!(unread.why.contains("locked") && unread.by_itself && !unread.denied, "{unread:?}");
         let due = again.tick().expect("read again later").saturating_duration_since(Instant::now());
         assert!(due > Duration::from_secs(20), "on the backoff, not at once: {due:?}");
         assert!(church.with(|demo| demo.requests.is_empty()), "nothing asked without the token");
@@ -2318,6 +2321,7 @@ mod with_the_demo_church {
         until(&mut again, |c| c.status != Status::Reading);
         assert_eq!(again.status, Status::Connected);
         assert_eq!(again.trouble, None);
+        assert_eq!(again.unread, None);
         assert_eq!(again.church(), church_part);
         let _ = std::fs::remove_dir_all(root);
     }
@@ -2361,6 +2365,13 @@ mod with_the_demo_church {
         let again = connection.pair("K7QM-2WXD").expect_err("held");
         assert!(again.contains("Try again after"), "{again}");
         assert_eq!(church.with(|demo| demo.requests.len()), 1, "only the first code was sent");
+        // The card is told the same while the wait lasts (it greys Connect), and is drawn again
+        // when it ends.
+        assert_eq!(connection.pair_wait(), Some(said));
+        let due = connection.tick().expect("woken when the wait ends").saturating_duration_since(Instant::now());
+        assert!(due > Duration::from_secs(500) && due <= Duration::from_secs(600), "{due:?}");
+        connection.pair_wait_until = Some(Instant::now());
+        assert_eq!(connection.pair_wait(), None, "over");
         let _ = std::fs::remove_dir_all(root);
     }
 
@@ -2435,6 +2446,13 @@ mod with_the_demo_church {
         assert_eq!(store::reads(&church.base), reads + 1);
         assert_eq!(again.status, Status::Reading, "the connection is kept");
         assert!(matches!(&again.said[..], [Said::NotRead(_)]), "said once: {:?}", again.said);
+        // Said plainly, never in the system's words for a question turned down, and the card is
+        // told that only the person can have it asked again.
+        let unread = again.unread.clone().expect("the card is told");
+        assert!(unread.denied && !unread.by_itself, "{unread:?}");
+        assert!(unread.why.starts_with("macOS asked whether SoftPresenter may use"), "{unread:?}");
+        let said = again.trouble.clone().unwrap_or_default();
+        assert!(said.starts_with(&unread.why) && said.ends_with("Check Now, or at the next start."), "{said}");
         // Never asked again by itself: nothing is due for it, however long.
         assert_eq!(again.tick(), None);
         for _ in 0..20 {

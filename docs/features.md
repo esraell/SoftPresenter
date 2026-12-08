@@ -3187,8 +3187,9 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   Connect to TimelyChurch takes only a pairing code an administrator makes there (Worship ›
   Setlists › Devices, the Presentation apps card; 8 to 12 characters, once, within 15 minutes),
   or `sp timelychurch connect` with the code on its standard input; a code of another length is
-  refused before anything is sent, and so is any code while TimelyChurch's 429 to pairing lasts
-  (Connect says until when); the store for secrets is shown to work before a code is spent.
+  never sent (Connect is greyed until what is typed is as long as a code, and it stays in its
+  field), and neither is any code while TimelyChurch's 429 to pairing lasts (the card says
+  until when, and Connect is greyed until then); the store for secrets is shown to work before a code is spent.
   Nothing is asked of the network or the secure store until a
   code is given. The device token goes into the system's
   store for secrets (the Keychain, Credential Manager or the Secret Service; a test copy keeps
@@ -3213,10 +3214,12 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   changed is kept and the newer version offered (`sp timelychurch newer`, `use-newer`,
   `keep-mine`); a service removed in TimelyChurch leaves its playlist, noted as removed; changes
   to songs wait while anything is on screen, and a playlist isn't made again while it holds the
-  song on screen (the card says it waits; checks go on meanwhile, the newest kept). A system
+  song on screen (its row on the card reads Waiting for its song; checks go on meanwhile, the
+  newest kept). A system
   store for secrets that can't be read (locked, or its question answered Deny) keeps the
   connection, says so once, and reads it again later while nothing is on screen, or, when the
-  question was turned down, only on Check Now or at the next start. A TimelyChurch song put on screen from its service's
+  question was turned down, only on Check Now or at the next start; meanwhile the card stands
+  at Not read yet, with why, Check Now and Disconnect. A TimelyChurch song put on screen from its service's
   playlist on the service's day is told to TimelyChurch once per service, queued on disk with
   its own idempotency key until sent (none for a computer whose pairing didn't allow it, and a
   key longer than TimelyChurch's 8 letters is left out of the use). A computer disconnected in
