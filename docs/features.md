@@ -883,7 +883,8 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   picked last, never slides of another song. In a song list or a media strip, Delete asks
   first ("This can't be undone."), then deletes what is picked.
 - Pictures and videos dropped on the window, or chosen with the media bin's +, go into the media
-  bin. In All Media, click the dashed **Add** tile after the last item or drop files on it.
+  bin. In All Media, click the dashed **Add** tile after the last item (as big as a picture,
+  16 by 9) or drop files on it.
   Files in the bin are kept between runs and can be shown behind the words. Delete, or Delete…
   on an item's right-click menu, takes it out of the bin after asking (the file stays where it is).
   The bin keeps a small copy of each picture for its thumbnail and the Program preview; the

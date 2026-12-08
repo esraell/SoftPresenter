@@ -6451,8 +6451,10 @@ fn video_row(ui: &mut egui::Ui, video: &crate::home::VideoLive, row: Rect) -> Op
 
 /// How tall the open media strip is: its top margin, its head, the room under that, a picture
 /// with the room round it for its ring, its name, and the room under them.
+/// A media tile's picture: 16 by 9.
+pub const MEDIA_PICTURE: egui::Vec2 = vec2(128.0, 72.0);
 /// A media tile: its picture, with its name under it.
-pub const MEDIA_TILE: egui::Vec2 = vec2(128.0, 72.0 + 22.2);
+pub const MEDIA_TILE: egui::Vec2 = vec2(MEDIA_PICTURE.x, MEDIA_PICTURE.y + 22.2);
 /// How far apart tiles are in a row, and from one row's top to the next row's.
 const MEDIA_TILE_APART: f32 = 10.0;
 pub const MEDIA_ROW: f32 = 104.0;
@@ -7056,7 +7058,7 @@ pub fn media_strip(
             if let Some(at) = playlist_at {
                 playlist_bar(ui, show, state, at);
             }
-            let image_size = vec2(MEDIA_TILE.x, 72.0);
+            let image_size = MEDIA_PICTURE;
             // The strip the items sit in: a drag that starts between them draws a box, and
             // picks out every item it touches, as in the Finder; a click there picks nothing.
             let bin = ui.available_rect_before_wrap();
@@ -7280,7 +7282,10 @@ pub fn media_strip(
                         }
                     }
                     if offers_add {
-                        media_add_tile(ui, state, tile_rect(order.len()), add_hint);
+                        // The Add tile is a picture's size and stands where the next one's
+                        // picture would: it has no name under it.
+                        let place = Rect::from_min_size(tile_rect(order.len()).min, MEDIA_PICTURE);
+                        media_add_tile(ui, state, place, add_hint);
                     }
                     if crate::keys::Numbers::showing(&state.numbers, crate::keys::NumbersOf::Media) {
                         for (place, (_, rect)) in placed.iter().take(9).enumerate() {
@@ -7345,21 +7350,24 @@ fn media_tile_id(item: sp_model::Uuid) -> egui::Id {
     egui::Id::unique(("media tile", item))
 }
 
-/// A rounded-looking dashed outline: short dashes along each side of `rect`.
-fn dashed_rect(painter: &egui::Painter, rect: Rect, stroke: Stroke) {
+/// Which dashes go round `rect` with corners of `radius`: the outline's points (closed, the
+/// corners' arcs among them), then how long a dash is and the gap after it. Near 7 and 5, made
+/// a little longer or shorter so that a whole number of them goes round: the dashes follow the
+/// corners, as far apart all the way round and where the outline closes.
+fn dashed_outline(rect: Rect, radius: f32) -> (Vec<egui::Pos2>, f32, f32) {
     let (dash, gap) = (7.0, 5.0);
-    let corners = [rect.left_top(), rect.right_top(), rect.right_bottom(), rect.left_bottom()];
-    for side in 0..4 {
-        let (from, to) = (corners[side], corners[(side + 1) % 4]);
-        let length = from.distance(to);
-        let along = (to - from) / length.max(1.0);
-        let mut at = 8.0;
-        while at < length - 8.0 {
-            let end = (at + dash).min(length - 8.0);
-            painter.line_segment([from + along * at, from + along * end], stroke);
-            at += dash + gap;
-        }
-    }
+    let mut outline = crate::home::settings::parts::rounded_outline(rect, radius);
+    outline.extend(outline.first().copied());
+    let round: f32 = outline.windows(2).map(|pair| pair[0].distance(pair[1])).sum();
+    let dashes = (round / (dash + gap)).round().max(1.0);
+    let fit = round / (dashes * (dash + gap));
+    (outline, dash * fit, gap * fit)
+}
+
+/// A dashed outline round `rect`, its dashes following corners of `radius`.
+fn dashed_rect(painter: &egui::Painter, rect: Rect, radius: f32, stroke: Stroke) {
+    let (outline, dash, gap) = dashed_outline(rect, radius);
+    painter.extend(egui::Shape::dashed_line(&outline, stroke, dash, gap));
 }
 
 /// Carries on a drag across the media bin (see `Sweep`): while the pointer is in the bin, a box
@@ -7710,23 +7718,25 @@ pub(crate) fn samples_button_id() -> egui::Id {
     egui::Id::unique("use the sample backgrounds")
 }
 
-fn media_add_tile_id() -> egui::Id {
+pub(crate) fn media_add_tile_id() -> egui::Id {
     egui::Id::unique("media add tile")
 }
 
-/// The outline, hint and file picker shared by both places to add media.
+/// The outline (with corners of `radius`), hint and file picker shared by both places to add
+/// media.
 fn add_media_place(
     ui: &egui::Ui,
     state: &mut HomeState,
     response: egui::Response,
+    radius: f32,
     label: &str,
     hint: &'static str,
 ) -> (egui::Painter, Color32) {
     let place = response.rect;
     let hot = response.hovered() || response.has_focus();
     let painter = ui.painter().with_clip_rect(place);
-    painter.rect_filled(place, RADIUS_CARD, if hot { CARD } else { PANEL });
-    dashed_rect(&painter, place.shrink(1.0), Stroke::new(1.5, if hot { TEXT_DIM } else { LINE }));
+    painter.rect_filled(place, radius, if hot { CARD } else { PANEL });
+    dashed_rect(&painter, place.shrink(1.0), radius - 1.0, Stroke::new(1.5, if hot { TEXT_DIM } else { LINE }));
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, response.enabled(), label));
     if response.hint(hint).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
         state.media_request = Some(crate::home::MediaRequest::Choose);
@@ -7734,6 +7744,8 @@ fn add_media_place(
     (painter, if hot { TEXT } else { TEXT_DIM })
 }
 
+/// The Add tile after the last item of All Media, in `place`: a picture's size and corners,
+/// with a dashed edge, a plus and "Add".
 fn media_add_tile(ui: &egui::Ui, state: &mut HomeState, place: Rect, hint: &'static str) {
     // Catch drags here so they don't start a selection box on the bin's background.
     let response = ui.interact(place, media_add_tile_id(), Sense::click_and_drag());
@@ -7741,11 +7753,11 @@ fn media_add_tile(ui: &egui::Ui, state: &mut HomeState, place: Rect, hint: &'sta
         response.scroll_to_me(None);
     }
     let label = t("media.add_tile", "Add");
-    let (painter, ink) = add_media_place(ui, state, response, label, hint);
+    let (painter, ink) = add_media_place(ui, state, response, RADIUS, label, hint);
     let middle = place.center();
-    let icon = Rect::from_center_size(middle - vec2(0.0, 8.0), egui::Vec2::splat(24.0));
+    let icon = Rect::from_center_size(middle - vec2(0.0, 9.0), egui::Vec2::splat(24.0));
     icons::paint(&painter, Icon::Plus, icon, ink);
-    painter.text(middle + vec2(0.0, 15.0), Align2::CENTER_CENTER, label, semibold(13.0), ink);
+    painter.text(middle + vec2(0.0, 14.0), Align2::CENTER_CENTER, label, semibold(13.0), ink);
 }
 
 /// The empty media bin: a big place to click for the file picker (or to drop files on), and, while
@@ -7761,7 +7773,8 @@ fn empty_media_place(ui: &mut egui::Ui, show: &Show, state: &mut HomeState, add_
     let beside = if samples { words_width + 2.0 * pad + apart } else { 0.0 };
     let place = Rect::from_min_max(whole.min, pos2((whole.max.x - beside).max(whole.min.x), whole.max.y));
     let response = ui.interact(place, ui.scope_id().with("add media place"), Sense::click());
-    let (painter, ink) = add_media_place(ui, state, response, t("media.add", "Add pictures or videos"), add_hint);
+    let (painter, ink) =
+        add_media_place(ui, state, response, RADIUS_CARD, t("media.add", "Add pictures or videos"), add_hint);
     // The icon, and beside it what to do and what comes after, centred together; in a narrow
     // place the icon goes and the words wrap, so none is cut off.
     let (icon_side, gap) = (28.0, 14.0);
@@ -7805,7 +7818,7 @@ fn empty_media_place(ui: &mut egui::Ui, show: &Show, state: &mut HomeState, add_
     let hot = response.hovered();
     let painter = ui.painter();
     painter.rect_filled(button, RADIUS_CARD, if hot { CARD } else { PANEL });
-    dashed_rect(painter, button.shrink(1.0), Stroke::new(1.5, if hot { TEXT_DIM } else { LINE }));
+    dashed_rect(painter, button.shrink(1.0), RADIUS_CARD - 1.0, Stroke::new(1.5, if hot { TEXT_DIM } else { LINE }));
     painter.text(button.center(), Align2::CENTER_CENTER, words, semibold(13.0), if hot { TEXT } else { TEXT_DIM });
     if response
         .hint(t(
@@ -10081,6 +10094,64 @@ pub mod tests {
     }
 
     #[test]
+    fn a_dashed_outline_follows_the_corners_with_even_dashes_all_the_way_round() {
+        fn segments(shape: &egui::Shape, into: &mut Vec<[egui::Pos2; 2]>) {
+            match shape {
+                egui::Shape::LineSegment { points, .. } => into.push(*points),
+                egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| segments(shape, into)),
+                _ => {}
+            }
+        }
+        // The Add tile's, the empty bin's place, and one smaller than its corners would be.
+        for (size, radius) in [(MEDIA_PICTURE, RADIUS), (vec2(900.0, 96.0), RADIUS_CARD), (vec2(10.0, 30.0), 11.0)] {
+            let rect = Rect::from_min_size(pos2(40.0, 20.0), size).shrink(1.0);
+            let (outline, dash, gap) = dashed_outline(rect, radius - 1.0);
+            assert_eq!(outline.first(), outline.last(), "the outline closes");
+            assert!(outline.iter().all(|point| rect.expand(0.01).contains(*point)), "inside {rect:?}");
+            // No point is at a corner of the rectangle: the outline goes round them.
+            let corner = (radius - 1.0).min(rect.width() / 2.0).min(rect.height() / 2.0);
+            for sharp in [rect.left_top(), rect.right_top(), rect.right_bottom(), rect.left_bottom()] {
+                let nearest = outline.iter().map(|point| point.distance(sharp)).fold(f32::MAX, f32::min);
+                assert!(nearest > 0.4 * corner, "{nearest} from a corner of {radius}");
+            }
+            // A whole number of dashes and gaps, near 7 and 5, goes round.
+            let round: f32 = outline.windows(2).map(|pair| pair[0].distance(pair[1])).sum();
+            let dashes = round / (dash + gap);
+            assert!((dashes - dashes.round()).abs() < 0.01, "{dashes} dashes round {round}");
+            assert!((dash / gap - 1.4).abs() < 0.001);
+            if round > 100.0 {
+                assert!((6.0..8.0).contains(&dash), "a dash of {dash}");
+            }
+            // Dashes are drawn within every corner, not only along the sides.
+            let mut drawn = Vec::new();
+            segments(
+                &egui::Shape::Vec(egui::Shape::dashed_line(&outline, Stroke::new(1.5, LINE), dash, gap)),
+                &mut drawn,
+            );
+            let inner = rect.shrink(corner);
+            let corners = [
+                |at: egui::Pos2, inner: Rect| at.x < inner.min.x && at.y < inner.min.y,
+                |at: egui::Pos2, inner: Rect| at.x > inner.max.x && at.y < inner.min.y,
+                |at: egui::Pos2, inner: Rect| at.x > inner.max.x && at.y > inner.max.y,
+                |at: egui::Pos2, inner: Rect| at.x < inner.min.x && at.y > inner.max.y,
+            ];
+            if size.x > 4.0 * radius && size.y > 4.0 * radius {
+                for (which, within) in corners.iter().enumerate() {
+                    let ink: f32 = drawn
+                        .iter()
+                        .filter(|ends| within(ends[0], inner) && within(ends[1], inner))
+                        .map(|ends| ends[0].distance(ends[1]))
+                        .sum();
+                    assert!(ink > 1.0, "corner {which} of {size:?} has dashes: {ink}");
+                }
+            }
+            // And as much is drawn as the dashes' share of the way round.
+            let ink: f32 = drawn.iter().map(|ends| ends[0].distance(ends[1])).sum();
+            assert!((ink - round * dash / (dash + gap)).abs() < 0.5, "{ink} drawn of {round}");
+        }
+    }
+
+    #[test]
     fn the_add_media_tile_follows_the_last_item_and_opens_the_file_picker() {
         use crate::home::MediaRequest;
 
@@ -10103,9 +10174,11 @@ pub mod tests {
         assert!(add.contains(label) && label.y > add.center().y);
         output.drop_without_applying_deltas();
         assert_eq!(state.media_tiles.len(), show.media().len());
-        let last = *state.media_tiles.last().expect("a media tile");
-        assert!((add.size() - last.size()).length() < 0.01, "the tiles have the same size");
-        assert_eq!(add.min, last.min + vec2(MEDIA_TILE.x + MEDIA_TILE_APART, 0.0));
+        // It is as big as the picture of the tile before it (16 by 9), and stands beside it.
+        let last = Rect::from_min_size(state.media_tiles.last().expect("a media tile").min, MEDIA_PICTURE);
+        let beside = last.translate(vec2(MEDIA_TILE.x + MEDIA_TILE_APART, 0.0));
+        assert!((add.min - beside.min).length() < 0.01 && (add.max - beside.max).length() < 0.01, "{add:?}");
+        assert!((add.width() * 9.0 - add.height() * 16.0).abs() < 0.01, "16 by 9: {add:?}");
 
         let at = add.center();
         for events in [vec![Event::PointerMoved(at)], vec![press(at, true)], vec![press(at, false)]] {

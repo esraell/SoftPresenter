@@ -15228,6 +15228,43 @@ mod tests {
     }
 
     #[test]
+    fn the_add_tile_is_as_big_as_a_picture_whatever_the_bin_shows() {
+        use crate::studio::{MEDIA_PICTURE, MEDIA_ROW, MEDIA_TILE, media_add_tile_id};
+        // One, two and three and a half rows, in windows that hold different numbers in a row,
+        // with the Add tile beside the last picture and starting a row of its own.
+        for chosen in crate::studio::MEDIA_ROWS {
+            for (wide, high) in [(1280.0, 1000.0), (1000.0, 800.0), (1600.0, 620.0)] {
+                let columns = {
+                    let show = show_with_pictures(40);
+                    let (mut run, mut state) = (MediaRun::sized(wide, high), HomeState::default());
+                    run.settle(&show, &mut state);
+                    rows_of(&state.media_tiles)[0].len()
+                };
+                for count in [1, columns - 1, columns, columns + 2] {
+                    let show = show_with_pictures(count);
+                    let (mut run, mut state) =
+                        (MediaRun::sized(wide, high), HomeState { media_rows: chosen, ..HomeState::default() });
+                    run.settle(&show, &mut state);
+                    let add = run.ctx.read_response(media_add_tile_id()).expect("an Add tile").rect;
+                    let said = format!("{count} pictures, {chosen} rows, {wide} by {high}");
+                    let pictures: Vec<Rect> =
+                        state.media_tiles.iter().map(|tile| Rect::from_min_size(tile.min, MEDIA_PICTURE)).collect();
+                    assert_eq!(pictures.len(), count, "{said}");
+                    assert!((add.size() - pictures[0].size()).length() < 0.01, "as big as a picture: {said}");
+                    assert!((add.width() * 9.0 - add.height() * 16.0).abs() < 0.01, "16 by 9: {said}");
+                    let (first, last) = (pictures[0], pictures[count - 1]);
+                    let place = if count % columns == 0 {
+                        pos2(first.min.x, last.min.y + MEDIA_ROW)
+                    } else {
+                        pos2(last.min.x + MEDIA_TILE.x + 10.0, last.min.y)
+                    };
+                    assert!((add.min - place).length() < 0.01, "{add:?}, not at {place:?}: {said}");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn media_tiles_keep_their_size_and_wrap_into_rows_from_the_left() {
         use crate::studio::{MEDIA_ROW, MEDIA_TILE};
         let show = show_with_pictures(22);
