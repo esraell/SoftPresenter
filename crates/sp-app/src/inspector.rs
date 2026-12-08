@@ -360,13 +360,24 @@ fn choice<T: PartialEq + Copy>(
     value: &mut T,
     options: &[(T, &str)],
 ) {
+    choice_list(ui, (salt, hint), width, value, options);
+}
+
+/// [`choice`], giving back the list's key (for a caller that opens it itself).
+fn choice_list<T: PartialEq + Copy>(
+    ui: &mut egui::Ui,
+    (salt, hint): (&str, &str),
+    width: f32,
+    value: &mut T,
+    options: &[(T, &str)],
+) -> egui::Response {
     let shown = options.iter().find(|(v, _)| v == value).map_or("", |(_, name)| name);
     dropdown(ui, width, egui::ComboBox::from_id_salt(salt).selected_text(shown), |ui| {
         for (option, name) in options {
             ui.selectable_value(value, *option, *name);
         }
     })
-    .hint(hint);
+    .hint(hint)
 }
 
 /// The colours in the grid at the top of every colour pop-up: greys,
@@ -2122,7 +2133,7 @@ fn kind_tab(ui: &mut egui::Ui, state: &mut HomeState, media: &[MediaItem]) {
         row(ui, column, captions[0], |ui| {
             let shapes: Vec<(sp_model::Shape, &str)> =
                 sp_model::Shape::ALL.into_iter().map(|shape| (shape, crate::editor::shape_name(shape))).collect();
-            choice(
+            let list = choice_list(
                 ui,
                 (
                     "which shape",
@@ -2135,6 +2146,14 @@ fn kind_tab(ui: &mut egui::Ui, state: &mut HomeState, media: &[MediaItem]) {
                 shape,
                 &shapes,
             );
+            // Testing aid: SOFTPRESENTER_CAPTURE_SHAPE_MENU=inspector opens this list once, for
+            // a capture.
+            static LIST_OPENED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+            if crate::testing_aids::capture_var("SOFTPRESENTER_CAPTURE_SHAPE_MENU").as_deref() == Some("inspector")
+                && !LIST_OPENED.swap(true, std::sync::atomic::Ordering::Relaxed)
+            {
+                egui::Popup::open_id(ui.ctx(), list.id.with("popup"));
+            }
         });
         let now = *shape;
         if now != was && object.name == crate::editor::shape_name(was) {

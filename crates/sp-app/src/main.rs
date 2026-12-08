@@ -13264,6 +13264,15 @@ impl App {
                     draft.add(object);
                     draft.select_only(Some(id));
                 }
+                // Testing aid: SOFTPRESENTER_CAPTURE_SHAPE=<shape> puts that shape on the slide,
+                // picked, as Shape in the tools does, by the name a file gives it (`rectangle`,
+                // `rounded_rect`, `star`…), for a picture of its own tab.
+                if let Ok(asked) = std::env::var("SOFTPRESENTER_CAPTURE_SHAPE")
+                    && let Some(draft) = running.home_state.editing.as_mut()
+                    && let Ok(shape) = serde_json::from_value::<sp_model::Shape>(serde_json::Value::String(asked))
+                {
+                    draft.add_shape(shape);
+                }
                 // Testing aid: give the selected object builds, to see the Animation tab filled in.
                 if std::env::var_os("SOFTPRESENTER_CAPTURE_BUILD").is_some()
                     && let Some(object) = running.home_state.editing.as_mut().and_then(|d| d.selected_object_mut())

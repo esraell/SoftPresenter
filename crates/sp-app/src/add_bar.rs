@@ -358,6 +358,14 @@ pub fn show(ui: &mut egui::Ui, state: &mut HomeState, editor: Editor, bar: &Bar,
         key.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, kind.name()));
         match kind {
             Kind::Shape => {
+                // Testing aid: SOFTPRESENTER_CAPTURE_SHAPE_MENU=1 opens this menu once, for a
+                // capture.
+                static MENU_OPENED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+                if crate::testing_aids::capture_var("SOFTPRESENTER_CAPTURE_SHAPE_MENU").as_deref() == Some("1")
+                    && !MENU_OPENED.swap(true, std::sync::atomic::Ordering::Relaxed)
+                {
+                    egui::Popup::open_id(ui.ctx(), egui::Popup::default_response_id(&key));
+                }
                 egui::Popup::menu(&key).show(|ui| shape_menu(ui, state.editing.as_mut()));
             }
             Kind::Linked if editor == Editor::Stage => {
