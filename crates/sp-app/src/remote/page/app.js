@@ -699,7 +699,7 @@ function linkedValue(o, ctx) {
   switch (o.linked) {
     case 'clock': return now.toLocaleTimeString('en-GB').slice(0, 5);
     case 'date': return now.toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long' });
-    case 'timer': return tm ? `${tm.name}  ${fmt(tm.left)}` : '';
+    case 'timer': return tm ? fmt(tm.left) : '';      // the time only, never the timer's name, as the app draws it
     case 'title': return ctx.title || (ctx.song ? ctx.song.title : 'Song title');
     case 'group': return ctx.slide ? ctx.slide.group || '' : '';
     case 'label': return ctx.slide ? ctx.slide.label || '' : '';
