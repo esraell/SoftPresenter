@@ -568,24 +568,37 @@ impl crate::App {
         })
     }
 
-    /// Each timer, with when it was last started and what it had counted before: the page works
-    /// out what it shows.
+    /// Each timer's state, with the app's local clock offset for a running time-of-day countdown.
     fn remote_timers(&self) -> Value {
+        use chrono::Timelike;
+
         let Some(state) = self.running.as_ref().map(|r| &r.home_state) else { return json!([]) };
         let clock = self.remote.clock;
+        let now = Instant::now();
+        let local = chrono::Local::now();
+        let day = local.num_seconds_from_midnight();
+        // The remote clock is monotonic. Allow for wall-clock adjustments since it was set.
+        let adjustment = (local.timestamp_millis() - clock.ms(now) as i64 + 500).div_euclid(1000);
+        let local_offset = i64::from(local.offset().local_minus_utc()) + adjustment;
+        let form = state.clock.known();
         let timers: Vec<Value> = state
             .timers
             .iter()
             .map(|timer| {
+                let countdown_to = matches!(timer.kind, crate::timers::Kind::CountdownTo { .. });
+                let running = timer.running();
                 json!({
                     "id": timer.id,
                     "name": timer.name,
                     "kind": timer.kind,
-                    "words": crate::make_cli::kind_words(&timer.kind),
+                    "words": crate::make_cli::kind_words(&timer.kind, form),
+                    "description": countdown_to.then(|| timer.describe(form)),
                     "overrun": timer.allow_overrun,
-                    "running": timer.run.started.is_some(),
+                    "running": running,
                     "counted_ms": timer.run.banked.as_millis() as u64,
                     "started_at": timer.run.started.map(|at| clock.ms(at)),
+                    "held_seconds": (countdown_to && !running).then(|| timer.value(now, day)),
+                    "local_offset_seconds": (countdown_to && running).then_some(local_offset),
                 })
             })
             .collect();

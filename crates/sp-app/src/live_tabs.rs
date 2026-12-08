@@ -262,23 +262,71 @@ fn more_key(ui: &egui::Ui, rect: Rect, id: egui::Id) -> egui::Response {
     quiet_icon(ui, rect, id, Icon::More, 16.0, 0.6, None).hint(t("tools.more", "More"))
 }
 
-/// A field for a length of time or a time of day as `HH:MM:SS`. What is typed is kept while the
-/// field has the keyboard and read when it is left. Returns `Some` once it is left with
-/// something that reads (`Some(None)` when it was emptied).
+/// A field for a length of time. Returns `Some` once it is left with something that reads
+/// (`Some(None)` when it was emptied).
 fn clock_field(ui: &mut egui::Ui, id: egui::Id, current: Option<u32>, empty: &str) -> Option<Option<u32>> {
     let shown = current.map(|seconds| timers::clock_text(i64::from(seconds))).unwrap_or_default();
-    let mut text = ui.data_mut(|data| data.get_temp::<String>(id)).unwrap_or(shown);
+    let text = clock_edit(ui, id, shown, empty)?;
+    if text.trim().is_empty() { Some(None) } else { timers::parse_clock(&text).map(Some) }
+}
+
+/// Keeps the draft while the field has the keyboard and returns it when the field is left.
+fn clock_edit(ui: &mut egui::Ui, id: egui::Id, shown: String, empty: &str) -> Option<String> {
+    let mut text = ui.data(|data| data.get_temp::<String>(id)).unwrap_or(shown);
     let response = ui
         .add(egui::TextEdit::singleline(&mut text).id(id).background_color(PANEL).desired_width(96.0).hint_text(empty))
         .hint(t("quickhelp.tools.timer.time", "The time, as minutes and seconds, or a time of day."));
-    if response.has_focus() {
-        ui.data_mut(|data| data.insert_temp(id, text.clone()));
-    }
     if response.lost_focus() {
         ui.data_mut(|data| data.remove::<String>(id));
-        return if text.trim().is_empty() { Some(None) } else { timers::parse_clock(&text).map(Some) };
+        return Some(text);
+    }
+    if response.has_focus() {
+        ui.data_mut(|data| data.insert_temp(id, text));
     }
     None
+}
+
+fn time_of_day_field(
+    ui: &mut egui::Ui,
+    id: egui::Id,
+    form: &crate::clock::TimeForm,
+    current: (u8, u8, u8),
+) -> Option<(u8, u8, u8)> {
+    let (hour, minute, second) = current;
+    let (h, m, s) = (u32::from(hour), u32::from(minute), u32::from(second));
+    let shown = if form.twelve && second == 0 { form.hours_minutes(h, m) } else { form.figures(h, m, s) };
+    let was_pm = hour >= 12;
+    let mut pm = was_pm;
+    let mut period = |ui: &mut egui::Ui| {
+        let font = egui::TextStyle::Button.resolve(ui.style());
+        let width = crate::studio::widest(ui, &[&form.am, &form.pm], &font) + 28.0;
+        let hint = t("quickhelp.tools.timer.period", "Choose whether the target time is AM or PM.");
+        egui::ComboBox::from_id_salt(id.with("period"))
+            .selected_text(if pm { form.pm.as_str() } else { form.am.as_str() })
+            .width(width)
+            .show_ui(ui, |ui| {
+                ui.selectable_value(&mut pm, false, form.am.as_str()).hint(hint);
+                ui.selectable_value(&mut pm, true, form.pm.as_str()).hint(hint);
+            })
+            .response
+            .hint(hint);
+    };
+    let typed = ui
+        .horizontal(|ui| {
+            if form.twelve && form.marker_first {
+                period(ui);
+            }
+            let typed = clock_edit(ui, id, shown, "");
+            if form.twelve && !form.marker_first {
+                period(ui);
+            }
+            typed
+        })
+        .inner;
+    let typed = typed.and_then(|text| form.parse_time_of_day(&text, form.twelve.then_some(pm)));
+    typed
+        .or_else(|| (pm != was_pm).then_some((hour % 12 + if pm { 12 } else { 0 }, minute, second)))
+        .filter(|&time| time != current)
 }
 
 /// How long until the clock's next whole second, when a running timer's readout is drawn again.
@@ -332,6 +380,7 @@ fn timers_tab(ui: &mut egui::Ui, state: &mut HomeState) {
     }
     let now = Instant::now();
     let day = timers::seconds_into_day();
+    let form = state.clock.known().clone();
     let mut asked: Option<(usize, TimerAsk)> = None;
     let next_tick = state.timers.iter().any(Timer::running).then(until_next_second);
     for index in 0..state.timers.len() {
@@ -345,24 +394,9 @@ fn timers_tab(ui: &mut egui::Ui, state: &mut HomeState) {
             // when the timer may run over), so the name beside it never moves.
             let time_font = fixed(17.0);
             let longest = if timer.allow_overrun { "-00:00:00" } else { "00:00:00" };
-            // A countdown to a time of day says when it ends until it is started, rather than
-            // counting while it is stopped; room is kept for that too.
-            let ends = match timer.kind {
-                timers::Kind::CountdownTo { hour, minute, .. } => {
-                    Some(tf("tools.timer.to", "to {time}", &[("time", &format!("{hour:02}:{minute:02}"))]))
-                }
-                _ => None,
-            };
-            let time_wide = [Some(longest), ends.as_deref()]
-                .into_iter()
-                .flatten()
-                .map(|words| spaced(ui, words, time_font.clone(), TEXT_DIM, -0.5).size().x)
-                .fold(0.0, f32::max);
-            let (time, ink) = match (running, ends) {
-                (true, _) => (timer.text(now, day), READY),
-                (false, Some(ends)) => (ends, TEXT_DIM),
-                (false, None) => (timer.text(now, day), TEXT_DIM),
-            };
+            let time_wide = spaced(ui, longest, time_font.clone(), TEXT_DIM, -0.5).size().x;
+            let time = timer.text(now, day);
+            let ink = if running { READY } else { TEXT_DIM };
             let name_wide = width - 3.0 * CARD_KEY - 4.0 * CARD_GAP - time_wide;
             let name = fitted(ui, &timer.name, name_font(), TEXT, name_wide, 2);
             let (row, _) = ui.allocate_exact_size(vec2(width, name.size().y.max(CARD_KEY)), Sense::hover());
@@ -439,14 +473,14 @@ fn timers_tab(ui: &mut egui::Ui, state: &mut HomeState) {
                 "quickhelp.tools.timer.card",
                 "Open this timer's settings under the card, or fold them away. Dragged onto a slide, the timer starts when that slide goes on screen.",
             ))
-                .status(timer.describe())
+                .status(timer.describe(&form))
                 .context_menu(|ui| {
                     if let Some(ask) = timer_menu(ui, open) {
                         asked = Some((index, ask));
                     }
                 });
             if open {
-                let (changed, renamed) = timer_settings(ui, &mut state.timers[index]);
+                let (changed, renamed) = timer_settings(ui, &mut state.timers[index], &form, day);
                 state.timers_changed |= changed;
                 if let Some(name) = renamed
                     && let Err(problem) = state.rename_timer(index, &name)
@@ -481,12 +515,12 @@ fn timers_tab(ui: &mut egui::Ui, state: &mut HomeState) {
         Some((index, TimerAsk::Toggle)) => {
             let timer = &mut state.timers[index];
             if timer.running() {
-                timer.stop(now);
+                timer.stop(now, day);
             } else {
                 timer.start(now);
             }
         }
-        Some((index, TimerAsk::Reset)) => state.timers[index].reset(),
+        Some((index, TimerAsk::Reset)) => state.timers[index].reset(day),
         Some((index, TimerAsk::Edit)) => {
             let id = state.timers[index].id;
             state.timer_open = if state.timer_open == Some(id) { None } else { Some(id) };
@@ -503,7 +537,12 @@ fn timers_tab(ui: &mut egui::Ui, state: &mut HomeState) {
 /// whether it runs over. Returns true when one changed, and a new name once one is typed: it is
 /// kept on Return or leaving the field (Escape puts the old one back), and then given to the
 /// timer and the messages that show it together (see `HomeState::rename_timer`).
-fn timer_settings(ui: &mut egui::Ui, timer: &mut Timer) -> (bool, Option<String>) {
+fn timer_settings(
+    ui: &mut egui::Ui,
+    timer: &mut Timer,
+    form: &crate::clock::TimeForm,
+    day: u32,
+) -> (bool, Option<String>) {
     ui.add_space(8.0);
     let mut changed = false;
     let mut renamed = None;
@@ -555,7 +594,7 @@ fn timer_settings(ui: &mut egui::Ui, timer: &mut Timer) -> (bool, Option<String>
                     let same = std::mem::discriminant(&kind) == std::mem::discriminant(&timer.kind);
                     if ui.add(egui::Button::selectable(same, name)).clicked() && !same {
                         timer.kind = kind;
-                        timer.reset();
+                        timer.reset(day);
                         changed = true;
                     }
                 }
@@ -579,21 +618,15 @@ fn timer_settings(ui: &mut egui::Ui, timer: &mut Timer) -> (bool, Option<String>
             }
             timers::Kind::CountdownTo { hour, minute, second } => {
                 ui.label(egui::RichText::new(t("tools.timer.time", "Time")).color(TEXT_DIM));
-                let current = u32::from(hour) * 3600 + u32::from(minute) * 60 + u32::from(second);
-                ui.horizontal(|ui| {
-                    if let Some(Some(at)) =
-                        clock_field(ui, ui.scope_id().with(("time", timer.id)), Some(current), "11:00:00")
-                    {
-                        let at = at % (24 * 3600);
-                        timer.kind = timers::Kind::CountdownTo {
-                            hour: u8::try_from(at / 3600).unwrap_or(0),
-                            minute: u8::try_from(at / 60 % 60).unwrap_or(0),
-                            second: u8::try_from(at % 60).unwrap_or(0),
-                        };
-                        changed = true;
+                if let Some((hour, minute, second)) =
+                    time_of_day_field(ui, ui.scope_id().with(("time", timer.id)), form, (hour, minute, second))
+                {
+                    timer.kind = timers::Kind::CountdownTo { hour, minute, second };
+                    if !timer.running() {
+                        timer.reset(day);
                     }
-                    ui.label(egui::RichText::new(t("tools.timer.24_hour", "24-hour")).size(11.0).color(TEXT_FAINT));
-                });
+                    changed = true;
+                }
                 ui.end_row();
             }
             timers::Kind::Elapsed { start, end } => {

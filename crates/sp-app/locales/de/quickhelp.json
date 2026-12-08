@@ -208,6 +208,7 @@
   "quickhelp.tools.timer.name": "Der Name dieses Timers, wie Nachrichten und die Bühne ihn verwenden.",
   "quickhelp.tools.timer.overrun": "Nach dem Ende weiterzählen, damit man sieht, um wie viel überzogen wurde.",
   "quickhelp.tools.timer.time": "Die Zeit in Minuten und Sekunden oder eine Uhrzeit.",
+  "quickhelp.tools.timer.period": "Wähle für die Zielzeit AM oder PM.",
   "quickhelp.transition.pick": "Folien auf diese Weise wechseln.",
   "quickhelp.transition.sheet": "Alle Arten von Folienwechseln, mit Dauer und Richtung."
 }

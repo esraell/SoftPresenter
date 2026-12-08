@@ -1136,8 +1136,8 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   to clear a layer, show or hide a message or prop, run a macro, start or stop announcements,
   or use the live video controls. The show's own shortcuts still work.
 - **Timers** count down, count down to a time of day, or count up. Each is a card with its
-  name, its time in the fixed-width face (green, on a green-tinted card, while it runs; a
-  countdown to a time of day says when it ends until it is started), Reset, Start or Stop, and
+  name, its time in the fixed-width face (green, on a green-tinted card, while it runs),
+  Reset, Start or Stop, and
   ⋯ with Edit… (its name, what it counts, whether it runs over) and Delete. A click on the card
   itself opens its settings under it, as Edit… does (the card is lighter under the pointer, with
   the pointing hand); a second click folds them away, and a click on another card opens that
@@ -1145,7 +1145,9 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   on Return or leaving the field (Escape puts the old one back; a name another timer has is
   refused, with a cue saying why), and every message that shows the timer takes the new name with it,
   so a message on the screens goes on showing its time; `sp timer rename OLD to NEW` and
-  `timer set NAME name NEW` do the same.
+  `timer set NAME name NEW` do the same. A time-of-day target follows the computer's 12- or
+  24-hour clock. Stop holds the time left on the card and the screens. Reset holds the time
+  left as of now, and Start updates it to the time left until the target.
 - **Messages** shown over the slides, with the time or a timer in them, an optional time to
   leave by themselves, and a look of their own such as a band, a box in the middle or a lower
   third. Each is a card with its name, its words on one line, Show or Hide (the card is tinted

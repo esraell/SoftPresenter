@@ -1481,7 +1481,7 @@ Band: clock=TIME/None | timer=Some("TIMER")/None | stage-message=Some("Wrap up")
         assert!(!still.objects.iter().any(|o| o.as_text().is_some_and(|t| t.contains("Sermon") || t.contains("Walk"))));
         // With no timer running the item has nothing to show, and stays hidden.
         let mut stopped = timers.clone();
-        stopped.iter_mut().for_each(crate::timers::Timer::reset);
+        stopped.iter_mut().for_each(|timer| timer.reset(0));
         let overlay = crate::output::Overlay { timers: stopped.clone(), ..Default::default() };
         let still = at_rest(&slide(None, None, &overlay, &About::default(), &layout), &stopped);
         assert!(still.objects.iter().find(|o| item_of(o) == Some(TIMER)).is_some_and(|o| o.hidden));
@@ -1538,8 +1538,7 @@ Band: clock=TIME/None | timer=Some("TIMER")/None | stage-message=Some("Wrap up")
     #[test]
     fn the_stage_tabs_pictures_are_not_drawn_again_as_a_timer_runs() {
         let layout = &builtin_layouts()[0];
-        // A countdown to a time of day starts from what is left until then, which changes every
-        // second; a countdown running changes too.
+        // A time-of-day countdown's starting value depends on when the picture is drawn.
         let mut walk_in = crate::timers::Timer::new("Walk in".to_owned());
         walk_in.kind = crate::timers::Kind::CountdownTo { hour: 23, minute: 59, second: 59 };
         let mut sermon = crate::timers::Timer::new("Sermon".to_owned());
@@ -1567,6 +1566,39 @@ Band: clock=TIME/None | timer=Some("TIMER")/None | stage-message=Some("Wrap up")
         let now_words: Vec<&str> =
             pictured.objects.iter().filter(|o| item_of(o) == Some(NOW)).filter_map(Object::as_text).collect();
         assert!(now_words[0].starts_with("One\n") && now_words[0].ends_with("\n300"), "{now_words:?}");
+    }
+
+    #[test]
+    fn a_stopped_time_of_day_countdown_matches_its_card_in_the_stage_and_linked_text() {
+        let mut layout = builtin_layouts().remove(2);
+        let mut timer = crate::timers::Timer {
+            kind: crate::timers::Kind::CountdownTo { hour: 23, minute: 0, second: 0 },
+            ..crate::timers::Timer::new("Service".into())
+        };
+        let now = std::time::Instant::now();
+        let day = 12 * 3600 + 59 * 60;
+        timer.start(now);
+        timer.stop(now, day);
+        let format = sp_model::TimerFormat::HoursMinutesSeconds;
+        let mut item = crate::stage_editor::item_object(TIMER);
+        item.shows.timer = Some(timer.id);
+        item.shows.timer_format = format;
+        layout.objects.push(item);
+        let mut text = Object::text(Role::primary(), "[Timer]");
+        text.link = Some(sp_model::TextLink::Timer { id: timer.id, format });
+        let linked = Slide::new(vec![text]);
+        let overlay = crate::output::Overlay { timers: vec![timer], ..Default::default() };
+
+        let card_now = overlay.timers[0].text(now, day);
+        let card_later = overlay.timers[0].text(now + std::time::Duration::from_secs(60), day + 60);
+        assert_eq!(card_now, "10:01:00");
+        assert_eq!(card_later, card_now);
+        let stage = slide(None, None, &overlay, &About::default(), &layout);
+        let shown = stage.objects.iter().find(|o| item_of(o) == Some(TIMER)).and_then(Object::as_text);
+        assert_eq!(shown, Some(card_later.as_str()));
+        let filled =
+            crate::links::fill(&linked, &crate::links::Values { timers: &overlay.timers, ..Default::default() });
+        assert_eq!(filled.objects[0].as_text(), Some(card_later.as_str()));
     }
 
     #[test]

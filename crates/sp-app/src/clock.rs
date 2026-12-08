@@ -61,6 +61,52 @@ impl TimeForm {
         let figures = self.figures(hour, minute, 0);
         figures.rsplit_once(self.separator.as_str()).map_or(figures.clone(), |(kept, _)| kept.to_owned())
     }
+
+    /// A time of day with a morning or afternoon marker when the clock uses one.
+    pub fn time_of_day(&self, hour: u8, minute: u8, second: u8) -> String {
+        let (h, m, s) = (u32::from(hour), u32::from(minute), u32::from(second));
+        let figures = if s == 0 { self.hours_minutes(h, m) } else { self.figures(h, m, s) };
+        if !self.twelve {
+            return figures;
+        }
+        let marker = if hour < 12 { &self.am } else { &self.pm };
+        if self.marker_first { format!("{marker} {figures}") } else { format!("{figures} {marker}") }
+    }
+
+    /// Reads the computer's time format, or a colon-separated time with optional AM/PM.
+    /// A 12-hour editor supplies the selected half of the day for an unmarked hour from 1 to 12.
+    pub fn parse_time_of_day(&self, typed: &str, selected_pm: Option<bool>) -> Option<(u8, u8, u8)> {
+        let lower = typed.trim().to_lowercase();
+        let mut figures = lower.as_str();
+        let mut marked_pm = None;
+        for (marker, pm) in [(&self.am[..], false), (&self.pm[..], true), ("AM", false), ("PM", true)] {
+            let marker = marker.to_lowercase();
+            if let Some(rest) = figures.strip_prefix(marker.as_str()).or_else(|| figures.strip_suffix(marker.as_str()))
+                && rest.trim().starts_with(|c: char| c.is_ascii_digit())
+            {
+                figures = rest.trim();
+                marked_pm = Some(pm);
+                break;
+            }
+        }
+        let separator = if figures.contains(':') { ":" } else { self.separator.as_str() };
+        let mut parts = figures.split(separator);
+        let mut read = || parts.next().map(|part| part.trim().parse::<u8>());
+        let mut hour = read()?.ok()?;
+        let minute = read().transpose().ok()?.unwrap_or(0);
+        let second = read().transpose().ok()?.unwrap_or(0);
+        if parts.next().is_some() || hour > 23 || minute > 59 || second > 59 {
+            return None;
+        }
+        let twelve_hour = (1..=12).contains(&hour);
+        if marked_pm.is_some() && !twelve_hour {
+            return None;
+        }
+        if let Some(pm) = marked_pm.or(selected_pm.filter(|_| twelve_hour)) {
+            hour = hour % 12 + if pm { 12 } else { 0 };
+        }
+        Some((hour, minute, second))
+    }
 }
 
 /// One time as the computer wrote it, taken apart: the words before its figures, the figures

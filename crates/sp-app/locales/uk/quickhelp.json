@@ -208,6 +208,7 @@
   "quickhelp.tools.timer.name": "Назва цього таймера — за нею його вибирають у повідомленнях і на сцені.",
   "quickhelp.tools.timer.overrun": "Рахувати далі після кінця, щоб було видно, на скільки перевищено час.",
   "quickhelp.tools.timer.time": "Час: хвилини й секунди або час доби.",
+  "quickhelp.tools.timer.period": "Виберіть, на який час налаштовано таймер: до полудня чи після.",
   "quickhelp.transition.pick": "Змінювати слайди так.",
   "quickhelp.transition.sheet": "Усі види зміни слайдів, із тривалістю й напрямом."
 }

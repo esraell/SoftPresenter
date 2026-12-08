@@ -673,10 +673,13 @@ changes or an item leaves it.
 false, the track playing plays again). `audio loop on|off` and `audio seek TIME` are open to
 the page like the rest of `audio`.
 
-**`timers`** — `[{"id", "name", "kind", "words", "overrun", "running", "counted_ms", "started_at"}]`.
+**`timers`** — `[{"id", "name", "kind", "words", "description", "overrun", "running",
+"counted_ms", "started_at", "held_seconds", "local_offset_seconds"}]`.
 `kind` is one of `{"type": "countdown", "seconds": 300}`, `{"type": "countdown_to", "hour": 10,
 "minute": 30, "second": 0}` (a time of day, the computer's), `{"type": "elapsed", "start": 0,
 "end": 600}` (`end` null for none); `words` is how `sp timers` says it ("counts down from 5:00").
+A countdown to a time of day also has a localised `description` with the target in the
+computer's 12- or 24-hour format.
 
 **`messages`**, **`props`**, **`macros`** — as `sp messages|props|macros --json` give them
 (which is on screen included).
@@ -762,8 +765,12 @@ every snapshot, change and beat carries the server's `now`. Keep
 
 - a **running timer**: `counted = counted_ms + (Date.now() + offset - started_at)`; then a
   countdown shows `seconds*1000 - counted` (below 0 only with `overrun`), a count up
-  `start*1000 + counted` (stopping at `end`), a countdown to a time of day the time left to it;
-  a stopped timer has `started_at: null` and shows `counted_ms`;
+  `start*1000 + counted` (stopping at `end`). A stopped timer has `started_at: null` and
+  calculates its value using only `counted_ms`;
+- a **countdown to a time of day** shows the target minus the app's local seconds since
+  midnight while running (below zero only with `overrun`). Add `local_offset_seconds` to the
+  server time in whole seconds and take it modulo 86,400 to get local seconds since midnight.
+  While stopped, show the signed `held_seconds` sampled by the app at Stop or Reset;
 - a **playing video or track**: position `= Date.now() + offset - started_at`; paused, it is
   `position_ms` (and `started_at` is null);
 - the slide going on by itself at `advance_at`; a media playlist's step began at `since`.

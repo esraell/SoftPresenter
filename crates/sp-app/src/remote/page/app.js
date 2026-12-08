@@ -436,7 +436,10 @@ const $ = id => document.getElementById(id);
 const BR = html`<br>`;
 const lines = s => html`${String(s == null ? '' : s).split('\n').map((l, n) => n ? [BR, l] : l)}`;
 const two = n => String(n).padStart(2, '0');
-const fmt = t => [Math.floor(t / 3600), Math.floor(t / 60) % 60, Math.floor(t % 60)].map(two).join(':');
+const fmt = t => {
+  const s = Math.abs(t);
+  return (t < 0 ? '-' : '') + [Math.floor(s / 3600), Math.floor(s / 60) % 60, Math.floor(s % 60)].map(two).join(':');
+};
 const mmss = t => `${Math.floor(t / 60)}:${two(Math.floor(t % 60))}`;
 const svg = (d, w = 1.4, s = 13) => html`<svg width="${s}" height="${s}" viewBox="0 0 13 13" fill="none" stroke="currentColor" stroke-width="${w}" stroke-linecap="round" stroke-linejoin="round"><path d="${d}"/></svg>`;
 // A label that swaps between two wordings keeps the width of the longer one, so nothing beside it moves when it changes.
@@ -1971,7 +1974,7 @@ const TAB = {};
 const head = (label, action, extra = '') => html`<div class="lv-h"><span class="cap">${label}</span>${extra}<button class="iconbtn" data-a="${action}" title="New">${I.plus}</button></div>`;
 const more = (kind, id) => html`<button class="iconbtn lv-more" data-a="menu:${kind},${id}" aria-label="More">${I.more}</button>`;
 
-const timerSays = t => t.kind === 'down' ? `Counts down from ${fmt(t.start).replace(/^00:/, '')}` : t.kind === 'to' ? `Counts down to ${t.at}` : 'Counts up';
+const timerSays = t => t.kind === 'down' ? `Counts down from ${fmt(t.start).replace(/^00:/, '')}` : t.kind === 'to' ? t.description || `Counts down to ${t.at}` : 'Counts up';
 TAB.Timers = () => html`${head('Timers', 'timerEdit')}${DOC.timers.map(t => html`<div class="card ${t.run ? 'run' : ''}"><div class="t" title="${timerSays(t)}"><b>${t.name}</b></div>
   <span class="time mono" data-time="${t.id}">${fmt(t.left)}</span><button class="iconbtn" data-a="timer:reset,${t.id}" aria-label="Reset">${I.reset}</button><button class="iconbtn" data-a="timer:run,${t.id}" aria-label="Start or stop">${t.run ? I.pause : I.play}</button>${more('timer', t.id)}</div>`)}`;
 A.timer = ([what, id]) => { const t = byId(DOC.timers, id); if (what === 'run') t.run = !t.run; else { t.left = t.kind === 'down' ? t.start : t.kind === 'to' ? secondsTo(t.at) : 0; t.run = false; } renderRight(); };
@@ -7118,7 +7121,7 @@ function remoteApply(all, changed = []) {
   }
   if (has('timers')) DOC.timers = (P.timers || []).filter(t => okId(t.id)).map(t => { const k = t.kind || {};
     return { id: t.id, name: t.name, kind: k.type === 'countdown' ? 'down' : k.type === 'countdown_to' ? 'to' : 'up', start: k.type === 'countdown' ? k.seconds || 0 : k.type === 'elapsed' ? k.start || 0 : 0,
-      at: k.type === 'countdown_to' ? `${two(k.hour)}:${two(k.minute)}` : '10:30', left: 0, run: !!t.running, words: t.words, app: t }; });
+      at: k.type === 'countdown_to' ? `${two(k.hour)}:${two(k.minute)}` : '10:30', left: 0, run: !!t.running, description: t.description, app: t }; });
   if (has('messages')) DOC.messages = (P.messages || []).map(m => ({ id: nameId('rm', m.name), name: m.name, text: m.text || '', leaves: m.leaves_after || 0, look: 'Band', showing: !!m.showing }));
   if (has('props')) DOC.props = (P.props || []).map(p => ({ id: nameId('rp', p.name), name: p.name, clears: p.clears_after || 0, objects: [], showing: !!p.showing }));
   if (has('macros')) DOC.macros = (P.macros || []).map((m, n) => ({ id: nameId('rc', m.name), name: m.name, color: SWATCHES[2 + n % 6], atStart: !!m.startup, steps: [], appSteps: m.steps || [] }));
@@ -7214,7 +7217,16 @@ function remoteTimes() {
     const a = t.app || {}, k = a.kind || {}, counted = (a.counted_ms || 0) + (a.started_at ? now - a.started_at : 0);
     if (k.type === 'countdown') t.left = Math.max(a.overrun ? -Infinity : 0, Math.round(((k.seconds || 0) * 1000 - counted) / 1000));
     else if (k.type === 'elapsed') t.left = Math.round(Math.min((k.start || 0) * 1000 + counted, k.end == null ? Infinity : k.end * 1000) / 1000);
-    else if (k.type === 'countdown_to') t.left = secondsTo(t.at);
+    else if (k.type === 'countdown_to') {
+      if (a.running) {
+        const local = Math.floor(now / 1000) + (a.local_offset_seconds || 0);
+        const day = ((local % 86400) + 86400) % 86400;
+        const left = k.hour * 3600 + k.minute * 60 + (k.second || 0) - day;
+        t.left = a.overrun ? left : Math.max(0, left);
+      } else {
+        t.left = a.held_seconds ?? 0;
+      }
+    }
     t.run = !!a.running;
   }
   const v = (REMOTE.parts.media || {}).video;

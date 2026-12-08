@@ -681,8 +681,8 @@ fn do_state_action(state: &mut home::HomeState, action: &sp_model::ShowAction, n
             if let Some(timer) = state.timers.iter_mut().find(|t| t.id == *id) {
                 match act {
                     TimerDo::Start => timer.start(now),
-                    TimerDo::Stop => timer.stop(now),
-                    TimerDo::Reset => timer.reset(),
+                    TimerDo::Stop => timer.stop(now, timers::seconds_into_day()),
+                    TimerDo::Reset => timer.reset(timers::seconds_into_day()),
                 }
             }
         }

@@ -208,6 +208,7 @@
   "quickhelp.tools.timer.name": "El nombre de este temporizador, tal como lo usan los mensajes y el escenario.",
   "quickhelp.tools.timer.overrun": "Seguir contando después del final, para que se vea cuánto se ha pasado del tiempo.",
   "quickhelp.tools.timer.time": "El tiempo, en minutos y segundos, o una hora del día.",
+  "quickhelp.tools.timer.period": "Elige si la hora de destino es a. m. o p. m.",
   "quickhelp.transition.pick": "Cambiar las diapositivas de esta forma.",
   "quickhelp.transition.sheet": "Todos los tipos de cambio entre diapositivas, con su duración y su dirección."
 }

@@ -2159,7 +2159,7 @@ impl crate::App {
             .timers
             .iter()
             .map(|timer| {
-                let kind = crate::make_cli::kind_words(&timer.kind);
+                let kind = crate::make_cli::kind_words(&timer.kind, state.clock.known());
                 serde_json::json!({
                     "name": timer.name,
                     "kind": kind,

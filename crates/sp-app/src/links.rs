@@ -220,11 +220,11 @@ mod tests {
         let now = Instant::now();
         timers[0].start(now - std::time::Duration::from_secs(70));
         timers[1].start(now - std::time::Duration::from_secs(9));
-        timers[1].stop(now);
+        timers[1].stop(now, 0);
         assert_eq!(words(&timers), expected);
         // What it shows changes with the timers' settings, and only with them.
         let said = timers_said(&timers);
-        timers[0].reset();
+        timers[0].reset(0);
         assert_eq!(timers_said(&timers), said, "starting and stopping are not a change");
         timers[0].kind = timers::Kind::Countdown { seconds: 10 * 60 };
         assert_ne!(timers_said(&timers), said);
