@@ -702,6 +702,24 @@ enum Source {
 /// starts a looping video again this close to its end too.
 const END_OF_PASS: f64 = 0.02;
 
+/// How long a video still without its first picture is looked at as often as its engine asks
+/// (fifty times a second): as long as the app's screens wait for that picture.
+const LOOK_OFTEN_FOR: Duration = Duration::from_secs(10);
+
+/// How often a video is looked at past [`LOOK_OFTEN_FOR`] while its first picture still hasn't
+/// come: the screens have gone on without it and take its pictures straight from it when they
+/// come, so looking only notices that later (the operator's notice taken back). On a Mac its
+/// file can wait minutes for an answer macOS is asking the person for, and fifty looks a second
+/// all that while kept the computer busy for nothing.
+const LOOK_SELDOM_EVERY: Duration = Duration::from_millis(200);
+
+/// When to look at a video again: as soon as its engine asks (`asked`), unless it has waited
+/// [`LOOK_OFTEN_FOR`] or more for its first picture (`waited`) and still isn't `ready`; then
+/// no sooner than [`LOOK_SELDOM_EVERY`].
+fn look_again(asked: Duration, ready: bool, waited: Duration) -> Duration {
+    if ready || waited < LOOK_OFTEN_FOR { asked } else { asked.max(LOOK_SELDOM_EVERY) }
+}
+
 /// A video playing, with its sound: through the system's player, or through FFmpeg.
 ///
 /// Another file can be lined up to follow it ([`Player::play_next`]): it is opened at once, so
@@ -740,6 +758,9 @@ pub struct Player {
     /// The pictures a second the pace was last told: FFmpeg says them a moment after a video
     /// is opened.
     fps_told: f64,
+    /// When the file playing was opened, or took over: how long its first picture has been
+    /// waited for ([`look_again`]).
+    opened: Instant,
 }
 
 impl Player {
@@ -788,6 +809,7 @@ impl Player {
             handed_over: None,
             pace,
             fps_told,
+            opened: Instant::now(),
         }
     }
 
@@ -1017,7 +1039,7 @@ impl Player {
         {
             return wait;
         }
-        self.engine.tick()
+        look_again(self.engine.tick(), self.engine.ready(), self.opened.elapsed())
     }
 
     /// The system's player, opening this video or the file lined up, takes its place once the
@@ -1096,6 +1118,7 @@ impl Player {
         self.pace.break_run();
         let old = std::mem::replace(&mut self.engine, next);
         *self.source.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = self.engine.source();
+        self.opened = Instant::now();
         self.path = path.clone();
         self.last_position = 0.0;
         self.handed_over = Some(Ok(path));
@@ -1202,6 +1225,24 @@ pub(crate) fn skipped(what: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A video whose first picture didn't come (on a Mac, its folder waiting for an answer
+    /// macOS asked the person for) was looked at fifty times a second for as long as it stayed
+    /// on screen. Past ten seconds it is looked at five times a second.
+    #[test]
+    fn a_video_slow_to_give_its_first_picture_is_looked_at_less_often_after_ten_seconds() {
+        let often = Duration::from_millis(20);
+        assert_eq!(look_again(often, false, Duration::ZERO), often);
+        assert_eq!(look_again(often, false, LOOK_OFTEN_FOR - Duration::from_millis(1)), often);
+        assert_eq!(look_again(often, false, LOOK_OFTEN_FOR), Duration::from_millis(200));
+        assert_eq!(look_again(often, false, Duration::from_secs(600)), Duration::from_millis(200));
+        // Once its picture has come (or it is known none will), as its engine asks, however long
+        // that took.
+        assert_eq!(look_again(often, true, Duration::from_secs(600)), often);
+        // An engine that asks for a longer wait anyway keeps it.
+        let seldom = Duration::from_millis(500);
+        assert_eq!(look_again(seldom, false, Duration::from_secs(600)), seldom);
+    }
 
     /// A video for the hand-over check: a second long at 30 pictures a second, every picture
     /// one colour (red, or blue) as bright as its number, so a picture says which video it is

@@ -143,6 +143,35 @@ pub fn web_page_going_on(has_picture: bool, now: Instant, limit: Duration) -> Op
     (!has_picture).then(|| FirstPicture::new(now, limit))
 }
 
+/// What the operator is told, naming the video, when its first picture hasn't come within
+/// `limit`: the screens went on without it. On a Mac it says too that macOS may be asking
+/// whether the app can open its folder: a file in a folder SoftPresenter hasn't been allowed
+/// into yet waits until that question is answered, and nothing else says why. The same words
+/// each time, so the notice can be taken back by them.
+pub fn not_started(name: &str, limit: Duration) -> String {
+    let seconds = limit.as_secs_f64().round().max(1.0) as u64;
+    let mut text = format!(
+        "{name}: {}",
+        crate::i18n::tn(
+            "notices.media.video_not_started",
+            seconds,
+            "this video hasn\u{2019}t started after {n} second, so the screens went on without it. It will \
+             show as soon as it starts.",
+            "this video hasn\u{2019}t started after {n} seconds, so the screens went on without it. It will \
+             show as soon as it starts.",
+            &[],
+        )
+    );
+    if cfg!(target_os = "macos") {
+        text.push(' ');
+        text.push_str(crate::i18n::t(
+            "notices.media.video_not_started_mac",
+            "If macOS is asking whether SoftPresenter can open this video\u{2019}s folder, choose OK.",
+        ));
+    }
+    text
+}
+
 /// Whether a web page box's wait is over before the limit: it has drawn, or it couldn't be
 /// loaded (no network, a refused address), so it never will.
 pub fn web_page_ready(has_picture: bool, failed: bool) -> bool {
@@ -208,6 +237,28 @@ impl LinedUp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A video that hadn't started said so, and nothing more, while on a Mac its folder was
+    /// waiting for an answer macOS was asking for.
+    #[test]
+    fn a_video_not_started_names_it_and_on_a_mac_says_macos_may_be_asking() {
+        let one = not_started("Loop.mp4", Duration::from_millis(800));
+        assert!(
+            one.starts_with(
+                "Loop.mp4: this video hasn\u{2019}t started after 1 second, so the screens went on without it. It \
+                 will show as soon as it starts."
+            ),
+            "{one}"
+        );
+        let ten = not_started("Loop.mp4", LIMIT);
+        assert!(ten.contains("after 10 seconds"), "{ten}");
+        assert_eq!(
+            ten.contains("If macOS is asking whether SoftPresenter can open"),
+            cfg!(target_os = "macos"),
+            "{ten}"
+        );
+        assert_eq!(not_started("Loop.mp4", LIMIT), ten, "the same words each time, to be taken back by");
+    }
 
     const SECOND: Duration = Duration::from_secs(1);
 

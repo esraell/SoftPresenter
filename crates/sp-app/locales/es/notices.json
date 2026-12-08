@@ -283,6 +283,7 @@
   "notices.media.unavailable": ["{n} imagen o vídeo de la mediateca no está en este ordenador o no se puede leer. Sigue en la mediateca, marcado, con Buscar… para encontrarlo.", "{n} imágenes o vídeos de la mediateca no están en este ordenador o no se pueden leer. Siguen en la mediateca, marcados, con Buscar… para encontrarlos."],
   "notices.media.locate_not_media": "Ese archivo no es una imagen ni un vídeo.",
   "notices.media.video_not_started": ["este vídeo no ha empezado en {n} segundo, así que las pantallas han seguido sin él. Aparecerá en cuanto empiece.", "este vídeo no ha empezado en {n} segundos, así que las pantallas han seguido sin él. Aparecerá en cuanto empiece."],
+  "notices.media.video_not_started_mac": "Si macOS está preguntando si SoftPresenter puede abrir la carpeta de este vídeo, elige Aceptar.",
   "notices.media.video_not_started_skipped": ["este vídeo no ha empezado en {n} segundo, así que la lista multimedia “{playlist}” pasa al siguiente elemento.", "este vídeo no ha empezado en {n} segundos, así que la lista multimedia “{playlist}” pasa al siguiente elemento."],
   "notices.media.next_not_started": ["este vídeo no ha empezado en {n} segundo, así que {playing} sigue reproduciéndose. Lo sustituirá en cuanto empiece.", "este vídeo no ha empezado en {n} segundos, así que {playing} sigue reproduciéndose. Lo sustituirá en cuanto empiece."],
   "notices.dialog.theme_picture": "Elige una imagen para el tema",

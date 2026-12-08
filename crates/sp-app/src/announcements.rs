@@ -785,19 +785,7 @@ impl crate::App {
                          layer goes on showing its still, and its pictures go on screen if they come"
                     ),
                 );
-                let seconds = wait.limit().as_secs_f64().round().max(1.0) as u64;
-                let text = format!(
-                    "{name}: {}",
-                    crate::i18n::tn(
-                        "notices.media.video_not_started",
-                        seconds,
-                        "this video hasn\u{2019}t started after {n} second, so the screens went on without it. It \
-                         will show as soon as it starts.",
-                        "this video hasn\u{2019}t started after {n} seconds, so the screens went on without it. It \
-                         will show as soon as it starts.",
-                        &[],
-                    )
-                );
+                let text = crate::video_wait::not_started(&name, wait.limit());
                 wait.notice = Some(text.clone());
                 self.announcement_not_started = Some(text.clone());
                 if let Some(running) = self.running.as_mut() {

@@ -2200,6 +2200,7 @@ fn an_announcements_video_slow_to_open_holds_up_neither_sp_nor_the_window() {
     }
     assert_eq!(told.len(), 1, "told once that the video hasn't started: {told:?}{}", run.context());
     assert!(told[0].starts_with("Welcome Loop.mp4: "), "{told:?}");
+    assert_eq!(told[0].contains("If macOS is asking"), cfg!(target_os = "macos"), "{told:?}");
     // Clear takes the notice back. The window's thread is looked at up to here: letting go of
     // the FFmpeg player held back (at Clear and at Quit) is no part of opening.
     let before_clear = run.log().len();
@@ -2235,6 +2236,16 @@ fn not_started_notices(copy: &Copy) -> Vec<String> {
         .filter(|text| text.contains("hasn\u{2019}t started after"))
         .map(str::to_owned)
         .collect()
+}
+
+/// A notice that a video hasn't started, as it reads on this system: on a Mac it says too that
+/// macOS may be asking whether SoftPresenter can open the video's folder (`video_wait`).
+fn as_said_here(words: &str) -> String {
+    if cfg!(target_os = "macos") {
+        format!("{words} If macOS is asking whether SoftPresenter can open this video\u{2019}s folder, choose OK.")
+    } else {
+        words.to_owned()
+    }
 }
 
 /// How many of a video's pictures the screens showed, as the log's last line of its pace says.
@@ -2287,8 +2298,10 @@ fn a_video_that_never_gives_a_picture_leaves_the_screens_free_after_the_limit() 
     assert!(began.elapsed() >= LIMIT, "told {:?} after the video was asked for, before the limit", began.elapsed());
     assert_eq!(
         told,
-        ["Grey.mkv: this video hasn\u{2019}t started after 2 seconds, so the screens went on without it. It will \
-          show as soon as it starts."],
+        [as_said_here(
+            "Grey.mkv: this video hasn\u{2019}t started after 2 seconds, so the screens went on without it. It will \
+             show as soon as it starts."
+        )],
         "{}",
         run.context()
     );
@@ -2367,8 +2380,10 @@ fn a_video_whose_first_picture_comes_after_the_limit_still_plays_and_the_notice_
     }
     assert_eq!(
         told,
-        ["Grey.mkv: this video hasn\u{2019}t started after 1 second, so the screens went on without it. It will \
-          show as soon as it starts."],
+        [as_said_here(
+            "Grey.mkv: this video hasn\u{2019}t started after 1 second, so the screens went on without it. It will \
+             show as soon as it starts."
+        )],
         "the notice while it opened{}",
         run.context()
     );

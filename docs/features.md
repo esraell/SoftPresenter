@@ -920,7 +920,8 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   once, and `sp media show` answers at once. Until the first picture of a video behind the words
   has come, the screens keep what they showed, the video that played before still playing; then
   they go to the new one by the media's transition. They keep it for ten seconds at most: a
-  video whose first picture hasn't come by then is named in the notices, the screens go on
+  video whose first picture hasn't come by then is named in the notices (on a Mac, which may be
+  asking whether SoftPresenter can open the video's folder, the notice says so), the screens go on
   without it (to its still, if it has one), and its pictures go on screen if they come later,
   which takes the notice back; so does showing something else on the layer, or clearing it,
   after which it would no longer show. A media playlist playing goes on to its next item
