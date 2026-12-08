@@ -5,6 +5,8 @@
   "find.keys.mac": "↵ Відкрити    ⌘↵ Додати до списку    esc Закрити",
   "find.looking": "Пошук у Бібліях…",
   "find.failed.library": "Не вдалося виконати пошук у бібліотеці пісень",
+  "find.failed.bibles": "Не вдалося виконати пошук у Бібліях",
+  "find.failed.songbooks": "Не вдалося виконати пошук у збірниках",
   "find.looking.library": "Пошук у бібліотеці пісень…",
   "find.looking.songbooks": "Пошук у збірниках…",
   "find.nothing": "Нічого не знайдено",

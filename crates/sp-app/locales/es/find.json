@@ -5,6 +5,8 @@
   "find.tag.song_group": "CANCIÓN · {group}",
   "find.nothing": "No se encontró nada",
   "find.failed.library": "No se pudo buscar en la biblioteca de canciones",
+  "find.failed.bibles": "No se pudo buscar en las Biblias",
+  "find.failed.songbooks": "No se pudo buscar en los cancioneros",
   "find.looking": "Buscando en las Biblias…",
   "find.looking.library": "Buscando en la biblioteca de canciones…",
   "find.looking.songbooks": "Buscando en los cancioneros…",

@@ -6,6 +6,8 @@
   "find.nothing": "Ничего не найдено",
   "find.looking": "Поиск в Библиях…",
   "find.failed.library": "Не удалось выполнить поиск в библиотеке песен",
+  "find.failed.bibles": "Не удалось выполнить поиск в Библиях",
+  "find.failed.songbooks": "Не удалось выполнить поиск в сборниках",
   "find.looking.library": "Поиск в библиотеке песен…",
   "find.looking.songbooks": "Поиск в сборниках…",
   "find.catalog.from": "Из Worship Leader App",
