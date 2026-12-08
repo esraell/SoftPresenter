@@ -202,9 +202,9 @@ impl crate::App {
                     }
                 }
             }
-            // When the list said the song last changed, as it said it (the next lists are
-            // compared with that); the song's own time when the list doesn't say.
-            let listed = super::sync::listed_stamp(&fetched.list, song, arrangement.as_ref());
+            // When the list of the check that fetched it said the song last changed, as it said it
+            // (the next lists are compared with that); the song's own time when it doesn't say.
+            let listed = fetched.stamp(song, arrangement.as_ref());
             self.timelychurch.settings.saw_song(SongSeen {
                 song: song.clone(),
                 arrangement: arrangement.clone(),
@@ -237,7 +237,7 @@ impl crate::App {
                 song: song.clone(),
                 arrangement: arrangement.clone(),
                 key,
-                updated_at: super::sync::listed_stamp(&fetched.list, song, arrangement.as_ref()),
+                updated_at: fetched.stamp(song, arrangement.as_ref()),
                 fetched_at: when,
                 gone: true,
             });
@@ -286,11 +286,12 @@ impl crate::App {
                     let front = at == services.front_at();
                     let step = playlist_step(&services.list[at], &made);
                     let waits = must_wait(&services.list[at], live_song.as_deref());
-                    // The song chosen in the playlist in front, chosen again where it is after.
+                    // The item chosen in the playlist in front (a song, a heading or a place kept),
+                    // and where: chosen again after, where it is then.
                     let chosen = services
                         .chosen
                         .filter(|_| front)
-                        .and_then(|item| song_key_of(services.list[at].items.get(item)?).map(str::to_owned));
+                        .and_then(|item| Some((item, services.list[at].items.get(item)?.clone())));
                     let playlist = &mut services.list[at];
                     let Some(origin) = playlist.origin.as_mut() else { continue };
                     let mut playlist_changed = false;
@@ -317,9 +318,8 @@ impl crate::App {
                             playlist.items = made.items;
                             playlist_changed = true;
                             if front {
-                                let again = chosen.as_deref().and_then(|key| {
-                                    playlist.items.iter().position(|item| song_key_of(item) == Some(key))
-                                });
+                                let again =
+                                    chosen.as_ref().and_then(|(was, item)| found_again(&playlist.items, item, *was));
                                 services.chosen = again;
                             }
                         }
@@ -710,6 +710,17 @@ fn must_wait(playlist: &Service, live_song: Option<&str>) -> bool {
     live_song.is_some_and(|live| playlist.items.iter().any(|item| song_key_of(item) == Some(live)))
 }
 
+/// Where an item chosen at `was` is in a playlist made again: the same song (by its key), or the
+/// same heading or place kept (by its words), the one nearest where it was when it comes more
+/// than once. `None` when it is no longer there.
+fn found_again(items: &[crate::service::Item], chosen: &crate::service::Item, was: usize) -> Option<usize> {
+    let same = |item: &crate::service::Item| match song_key_of(chosen) {
+        Some(key) => song_key_of(item) == Some(key),
+        None => item == chosen,
+    };
+    (0..items.len()).filter(|at| same(&items[*at])).min_by_key(|at| at.abs_diff(was))
+}
+
 /// The library key of the song a playlist item is, if it is one.
 fn song_key_of(item: &crate::service::Item) -> Option<&str> {
     match item {
@@ -837,6 +848,17 @@ mod checks {
         // Off screen: made again.
         assert!(!must_wait(&sunday, None));
         assert_eq!(song_key_of(&sunday.items[1]), Some("b"));
+        // A chosen item is found again in the playlist made again: a song by its key, a heading
+        // or a place kept by its words, the nearest to where it was.
+        use crate::service::Item;
+        let heading = |name: &str| Item::Header { name: name.to_owned() };
+        let place = |name: &str| Item::Placeholder { name: name.to_owned() };
+        let made = vec![heading("Welcome"), Item::song("a", "A"), place("Sermon"), heading("Worship"), place("Sermon")];
+        assert_eq!(found_again(&made, &Item::song("a", "A (old title)"), 0), Some(1));
+        assert_eq!(found_again(&made, &heading("Worship"), 1), Some(3));
+        assert_eq!(found_again(&made, &place("Sermon"), 4), Some(4), "the nearest of two");
+        assert_eq!(found_again(&made, &place("Sermon"), 1), Some(2));
+        assert_eq!(found_again(&made, &place("Offering"), 2), None, "gone: nothing chosen");
         assert_eq!(song_key_of(&crate::service::Item::Header { name: "Worship".to_owned() }), None);
     }
 

@@ -237,9 +237,13 @@ while it holds the song on screen, wherever it is in the list (`app::must_wait`)
 playlist waits, and the card's Upcoming services says so ("Sunday Morning waits until its song
 is off screen; then it is brought up to date."), as `sp timelychurch` does. An item chosen in
 it with nothing on screen holds nothing: it is chosen again where it is in the playlist made
-again. What waits is looked at again every 20 seconds, and checks go on meanwhile: what they
+again (a song by its key, a heading or a place kept by its words, the nearest to where it
+was). What waits is looked at again every 20 seconds, and checks go on meanwhile: what they
 find joins what waits, the newest list and the newest of each song winning, and a song already
-fetched and waiting isn't fetched again unless the list says it changed since. Notices say
+fetched and waiting isn't fetched again unless the list says it changed since. Each song keeps
+the `song_updated_at` of the check that fetched it (`sync::Fetched::stamp`), and that is what is
+recorded when it is applied: a song a later check wanted again but couldn't fetch (a 429, a
+fault, the 300 a check) is fetched again by the next. Notices say
 what came, what was brought up to date, what is offered and what was removed.
 
 **Problems:** `device_revoked`, in a 401 or a 403, in any place a code may be (`error`,
@@ -365,7 +369,9 @@ again after 30 s, 60, 120… up to ten minutes, only while nothing is on screen 
 put its question over the window), or at once on the card's Check Now or `sp timelychurch
 check`. When the person turned the system's question down (on a Mac, Deny or Cancel), it is
 said so ("… SoftPresenter asks for it again when you press Check Now, or at the next start.")
-and never asked again by itself. Before a
+and never asked again by itself. On Linux, where `secret-tool` reports a dismissed unlock prompt
+as it reports any failure, it is read again by itself once after the first failure, and after
+that only on Check Now or at the next start. Before a
 pairing code is sent, the store is shown to work (something is written beside the token and
 taken away again): a code works once, so it is never spent on a token that couldn't then be
 kept. A connection let go because it was made at another address forgets its token there. A

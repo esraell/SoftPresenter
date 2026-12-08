@@ -38,7 +38,7 @@
 //!   API switched off or a song TimelyChurch doesn't know: it is kept, a check is asked for, and
 //!   only a second 404, after TimelyChurch has answered that check's list, lets it go.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -63,7 +63,7 @@ const SONG_EVERY: i64 = 24 * 60 * 60;
 /// How many days ahead services are asked for (TimelyChurch takes up to 92 days and 200 services).
 pub const DAYS_AHEAD: i64 = 28;
 /// A song as a check asks for it: its id, and its arrangement's (none: its default).
-type Asked = (Id, Option<Id>);
+pub type Asked = (Id, Option<Id>);
 
 /// The most songs one check fetches; any more wait for the next.
 const MOST_SONGS_A_CHECK: usize = 300;
@@ -95,6 +95,20 @@ const LONGEST_PAUSE: Duration = Duration::from_secs(24 * 60 * 60);
 pub fn paused_interval(retry_after: Option<Duration>, max_age: Option<Duration>, roll: u64) -> Duration {
     let base = retry_after.or(max_age.map(|age| age.max(SOONEST_CHECK))).unwrap_or(PAUSED_EVERY).min(LONGEST_PAUSE);
     base + base * u32::try_from(roll % 101).unwrap_or(0) / 1000
+}
+
+/// Whether reading the system's store may put a question up each time, one whose dismissal it
+/// doesn't tell apart from other failures: on Linux, the keyring's unlock prompt, which
+/// `secret-tool` reports as it reports any other failure (`secrets::Unread::denied` is never set
+/// there).
+const ASKS_EACH_TIME: bool = cfg!(all(unix, not(target_os = "macos")));
+
+/// Whether the kept token is read again by itself after this many failures in a row (counting
+/// this one): never once the person turned the system's question down; where a dismissed
+/// question can't be told apart (`asks_each_time`), once after the first failure only; else on
+/// the backoff. Otherwise only on Check Now or at the next start.
+pub fn reads_again_by_itself(denied: bool, failures: u32, asks_each_time: bool) -> bool {
+    !denied && (!asks_each_time || failures <= 1)
 }
 
 /// How long to wait after this many failures in a row: 30 s, 60, 120, 240, 480, then 10 minutes.
@@ -160,9 +174,23 @@ pub struct Fetched {
     /// A song couldn't be fetched because TimelyChurch couldn't be reached or answered with a
     /// problem of its own (5xx): the check stopped there, and the next waits on the backoff.
     pub backed_off: bool,
+    /// For each song fetched or found gone, what the list of the check that did so said of when
+    /// it last changed: kept with the song when it is applied, so a song kept from an earlier
+    /// check (one a later check couldn't fetch again) is fetched again once the list says it
+    /// changed since.
+    pub stamps: HashMap<Asked, Option<String>>,
 }
 
 impl Fetched {
+    /// What the list of the check that fetched (or found gone) this song said of when it last
+    /// changed; the list's own when no check said.
+    pub fn stamp(&self, song: &Id, arrangement: Option<&Id>) -> Option<String> {
+        match self.stamps.get(&(song.clone(), arrangement.cloned())) {
+            Some(stamp) => stamp.clone(),
+            None => listed_stamp(&self.list, song, arrangement),
+        }
+    }
+
     /// Nothing to apply: the list kept stands (304), and no song was fetched, found gone or
     /// missed.
     pub fn nothing_new(&self) -> bool {
@@ -586,7 +614,7 @@ impl Connection {
             .as_ref()
             .map(|waiting| {
                 let asked = waiting.songs.iter().map(|(asked, _)| asked).chain(&waiting.gone);
-                asked.map(|asked| (asked.clone(), listed_stamp(&waiting.list, &asked.0, asked.1.as_ref()))).collect()
+                asked.map(|asked| (asked.clone(), waiting.stamp(&asked.0, asked.1.as_ref()))).collect()
             })
             .unwrap_or_default();
         let input = CheckInput {
@@ -770,8 +798,9 @@ impl Connection {
                         );
                         let first = self.read_failures == 0;
                         self.read_failures = self.read_failures.saturating_add(1);
-                        self.read_again = (!unread.denied).then(|| Instant::now() + backoff(self.read_failures));
-                        let again = if unread.denied {
+                        let by_itself = reads_again_by_itself(unread.denied, self.read_failures, ASKS_EACH_TIME);
+                        self.read_again = by_itself.then(|| Instant::now() + backoff(self.read_failures));
+                        let again = if !by_itself {
                             crate::i18n::t(
                                 "integrations.timelychurch.read_denied",
                                 "The connection is kept. SoftPresenter asks for it again when you press Check Now, or at the next start.",
@@ -886,19 +915,25 @@ impl Connection {
                         // What a check before found and isn't applied yet: its songs not
                         // fetched again this time are kept with this check's.
                         let mut fetched = fetched;
-                        if let Some(before) = self.waiting.take() {
-                            for (asked, song) in before.songs {
+                        if let Some(mut before) = self.waiting.take() {
+                            // Each kept with the stamp of the check that fetched it, not this
+                            // check's list's: one this check failed to fetch again is fetched
+                            // again by the next, if its song changed since.
+                            for (asked, song) in std::mem::take(&mut before.songs) {
                                 if !fetched.songs.iter().any(|(have, _)| *have == asked)
                                     && !fetched.gone.contains(&asked)
                                 {
+                                    let stamp = before.stamp(&asked.0, asked.1.as_ref());
+                                    fetched.stamps.insert(asked.clone(), stamp);
                                     fetched.songs.push((asked, song));
                                 }
                             }
-                            for asked in before.gone {
-                                if !fetched.gone.contains(&asked)
-                                    && !fetched.songs.iter().any(|(have, _)| *have == asked)
+                            for asked in before.gone.iter() {
+                                if !fetched.gone.contains(asked) && !fetched.songs.iter().any(|(have, _)| have == asked)
                                 {
-                                    fetched.gone.push(asked);
+                                    let stamp = before.stamp(&asked.0, asked.1.as_ref());
+                                    fetched.stamps.insert(asked.clone(), stamp);
+                                    fetched.gone.push(asked.clone());
                                 }
                             }
                         }
@@ -1212,9 +1247,15 @@ fn check(input: &CheckInput) -> Result<Fetched, Problem> {
                 if let Some(files) = &input.files {
                     files.save_song(&church, &song, arrangement.as_ref(), &body);
                 }
+                let stamp = listed_stamp(&fetched.list, &song, arrangement.as_ref());
+                fetched.stamps.insert((song.clone(), arrangement.clone()), stamp);
                 fetched.songs.push(((song, arrangement), made));
             }
-            Ok(None) => fetched.gone.push((song, arrangement)),
+            Ok(None) => {
+                let stamp = listed_stamp(&fetched.list, &song, arrangement.as_ref());
+                fetched.stamps.insert((song.clone(), arrangement.clone()), stamp);
+                fetched.gone.push((song, arrangement));
+            }
             // Asked to wait: the songs fetched so far are kept, the rest are asked for at the
             // next check, which waits as long as it was asked to.
             Err(Problem::Wait(wait)) => {

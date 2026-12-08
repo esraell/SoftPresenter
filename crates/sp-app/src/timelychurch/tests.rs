@@ -1460,8 +1460,7 @@ mod with_the_demo_church {
     fn seen_as_applied(connection: &mut Connection, fetched: &super::super::sync::Fetched) -> HashSet<String> {
         let church = connection.church();
         let now = chrono::Utc::now().timestamp();
-        let listed =
-            |song: &Id, arrangement: Option<&Id>| super::super::sync::listed_stamp(&fetched.list, song, arrangement);
+        let listed = |song: &Id, arrangement: Option<&Id>| fetched.stamp(song, arrangement);
         let mut keys = HashSet::new();
         for ((song, arrangement), _) in &fetched.songs {
             let key = crate::timelychurch::song_key(&church, song, arrangement.as_ref());
@@ -2494,5 +2493,67 @@ mod with_the_demo_church {
         assert_eq!(token::load(address), Ok(Some("tcw_one".to_owned())), "a newer pairing's token stays");
         token::forget_if(address, || true);
         assert_eq!(token::load(address), Ok(None));
+    }
+
+    #[test]
+    fn a_song_a_later_check_couldnt_fetch_again_keeps_the_stamp_it_was_fetched_with() {
+        use super::super::sync::listed_stamp;
+        let quiet = Id::new("102");
+        let first_line = |fetched: &super::super::sync::Fetched| {
+            let song = fetched.songs.iter().find(|((song, _), _)| *song == quiet).map(|(_, song)| song.clone());
+            song.and_then(|song| song.sections.first().and_then(|s| s.lines.first().cloned().flatten()))
+        };
+        let church = MockChurch::start();
+        let (mut connection, _files, root) = paired(&church, "stale-merge");
+        // Check 1, with something on screen: song 102 fetched as the list says (S1); it waits.
+        check_once(&mut connection);
+        let first = connection.waiting.clone().expect("found");
+        let s1 = first.stamp(&quiet, None);
+        assert!(s1.is_some());
+        // The church changes its words (the list now says S2); check 2 wants it again, but is
+        // asked to wait before it gets it.
+        church.with(|demo| {
+            demo.version = 1;
+            demo.wait_song = Some("102".to_owned());
+        });
+        check_once(&mut connection);
+        let merged = connection.waiting.clone().expect("still waiting");
+        let s2 = listed_stamp(&merged.list, &quiet, None);
+        assert!(s2.is_some() && s2 != s1, "{s1:?} {s2:?}");
+        assert!(merged.failed.contains(&(quiet.clone(), None)), "check 2 couldn't fetch it");
+        // Its old words are kept, with the stamp they were fetched with, not the newest list's.
+        assert_eq!(first_line(&merged).as_deref(), Some("Quiet evening, gentle rest"));
+        assert_eq!(merged.stamp(&quiet, None), s1);
+        // Applied once the screen is clear: recorded with that stamp, so the next check fetches
+        // it again, and gets the new words.
+        let in_library = seen_as_applied(&mut connection, &merged);
+        connection.applied(&merged);
+        assert_eq!(connection.settings.seen_song(&quiet, None).and_then(|seen| seen.updated_at.clone()), s1);
+        church.with(|demo| demo.requests.clear());
+        connection.start_check(in_library, chrono::Local::now().date_naive(), chrono::Utc::now().timestamp());
+        until(&mut connection, |c| !c.checking());
+        church.with(|demo| {
+            let asked: Vec<&String> = demo.requests.iter().filter(|line| line.contains("/songs/")).collect();
+            assert_eq!(asked.len(), 1, "{asked:?}");
+            assert!(asked[0].starts_with("GET /api/v1/worship/songs/102 "), "{asked:?}");
+        });
+        let third = connection.waiting.clone().expect("the newer song");
+        assert_eq!(first_line(&third).as_deref(), Some("Quiet evening, gentle light"));
+        assert_eq!(third.stamp(&quiet, None), s2);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_store_whose_question_cant_be_told_apart_is_read_again_by_itself_once() {
+        use super::super::sync::reads_again_by_itself;
+        // Where a turned-down question is told apart (a Mac), never again by itself after it;
+        // a store that is only locked, on the backoff.
+        assert!(!reads_again_by_itself(true, 1, false));
+        assert!(reads_again_by_itself(false, 1, false) && reads_again_by_itself(false, 6, false));
+        // Where it isn't (Linux: the keyring's prompt dismissed reads as any failure), once
+        // after the first failure, then only on Check Now or at the next start.
+        assert!(reads_again_by_itself(false, 1, true));
+        assert!(!reads_again_by_itself(false, 2, true));
+        assert!(!reads_again_by_itself(true, 1, true));
     }
 }
