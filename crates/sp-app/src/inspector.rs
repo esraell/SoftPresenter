@@ -4512,6 +4512,27 @@ mod tests {
             for shape in Shape::ALL.into_iter().filter(|shape| !shape.is_rectangle()) {
                 assert!(!has(&drawn(shape, None), "CORNERS"), "{shape:?}");
             }
+            // The same row in every editor: a prop, a stage layout and a theme's template.
+            let rounded = |state: &mut HomeState| {
+                let draft = state.editing.as_mut().expect("editing");
+                draft.add_shape(Shape::RoundedRect);
+            };
+            for (editor, slot) in [("a prop", crate::props::PROP_SLOT), ("a stage layout", crate::stage::STAGE_SLOT)] {
+                let mut state = editing_shape(InspectorTab::Own, false);
+                state.editing.as_mut().expect("editing").at.presentation = slot;
+                rounded(&mut state);
+                let words = words_drawn(&mut state, &theme);
+                assert!(has(&words, "CORNERS") && has(&words, "24%"), "{editor}: {words:?}");
+            }
+            let draft = EditDraft::of_template(&theme.templates[0], 0);
+            let mut state = HomeState {
+                theme_edit: Some(crate::home::ThemeEdit::of(0, theme.clone())),
+                editing: Some(draft),
+                ..HomeState::default()
+            };
+            rounded(&mut state);
+            let words = words_drawn(&mut state, &theme);
+            assert!(has(&words, "CORNERS") && has(&words, "24%"), "a template: {words:?}");
         });
     }
 
@@ -5576,7 +5597,19 @@ mod tests {
             let Some(well) = value_box(shape) else { continue };
             let values = shapes[index + 1..].iter().take_while(|shape| value_box(shape).is_none());
             let mut left = f32::INFINITY;
+            // A shape's small picture before its name (the Shape row): an outline with no fill.
+            let mut picture: Option<Rect> = None;
             for shape in values {
+                let outline = match shape {
+                    egui::Shape::Path(path) => path.closed && path.fill == Color32::TRANSPARENT,
+                    egui::Shape::Rect(rect) => rect.fill == Color32::TRANSPARENT && rect.stroke.width > 0.0,
+                    egui::Shape::Ellipse(ellipse) => ellipse.fill == Color32::TRANSPARENT,
+                    _ => false,
+                };
+                let bounds = shape.visual_bounding_rect();
+                if outline && well.contains_rect(bounds) && bounds.width() <= crate::icons::SHAPE_PICTURE.x + 2.0 {
+                    picture = Some(picture.map_or(bounds, |have| have.union(bounds)));
+                }
                 let egui::Shape::Text(text) = shape else { continue };
                 let bounds = text.galley.rect.translate(text.pos.to_vec2());
                 if well.contains(bounds.center()) {
@@ -5586,6 +5619,19 @@ mod tests {
                 }
             }
             let inset = left - well.left();
+            // A value that starts with a picture has the picture at the inset, in its cell, and
+            // its words just after it.
+            if let Some(picture) = picture.filter(|picture| picture.left() < left) {
+                let cell = Rect::from_min_size(
+                    pos2(well.left() + VALUE_INSET, well.center().y - crate::icons::SHAPE_PICTURE.y / 2.0),
+                    crate::icons::SHAPE_PICTURE,
+                );
+                assert!(cell.expand(0.75).contains_rect(picture), "{case}: the picture {picture:?} in {cell:?}");
+                let after = left - cell.right();
+                assert!((0.0..=8.0).contains(&after), "{case}: the words are {after} after their picture");
+                count += 1;
+                continue;
+            }
             assert!((inset - VALUE_INSET).abs() <= 0.5, "{case}: inset {inset} in {well:?}");
             count += 1;
         }
@@ -5641,6 +5687,9 @@ mod tests {
                     check("Linked timer", linked, 9);
 
                     check("Shape", editing_shape(InspectorTab::Own, false), 4);
+                    let mut rounded = editing_shape(InspectorTab::Own, false);
+                    rounded.editing.as_mut().unwrap().add_shape(sp_model::Shape::RoundedRect);
+                    check("Rounded rectangle", rounded, 5);
                     check("Picture", editing_picture("picture.png", None), 2);
                     check("Video", editing_picture("clip.mp4", None), 2);
                     let fit = sp_model::ImageFit::Fit;
