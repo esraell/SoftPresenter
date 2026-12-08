@@ -26,15 +26,8 @@ use crate::i18n::{t, tf};
 /// every system's store.
 const LONGEST: usize = 32 * 1024;
 
-/// What is kept under `service` and `account`, or `None` when nothing is. The error is a
-/// sentence. (TimelyChurch's token; its tests keep theirs in memory.)
-#[cfg_attr(test, allow(dead_code))]
-pub fn get(service: &str, account: &str) -> Result<Option<String>, String> {
-    Store::for_app().get(service, account)
-}
-
-/// What is kept under `service` and `account`, as [`get`] says, but saying why it couldn't be
-/// read in a way the caller can tell apart: whether there is no store here at all, the person
+/// What is kept under `service` and `account`, or `None` when nothing is, saying why it couldn't
+/// be read in a way the caller can tell apart: whether there is no store here at all, the person
 /// turned the system's question down (the Keychain's Deny), so a caller doesn't ask again by
 /// itself, or the store didn't give it.
 pub fn read(service: &str, account: &str) -> Result<Option<String>, Unread> {
