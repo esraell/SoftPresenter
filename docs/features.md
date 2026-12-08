@@ -861,9 +861,10 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   nothing, in one step Undo takes back whole (they come back picked); only the slides picked in one song, the song of the slide
   picked last, never slides of another song. In a song list or a media strip, Delete asks
   first ("This can't be undone."), then deletes what is picked.
-- Pictures and videos dropped on the window, or added with the media bin's +, go into the media
-  bin, are kept between runs, and can be shown behind the words; Delete, or Delete… on an item's
-  right-click menu, takes it out of the bin after asking (the file stays where it is).
+- Pictures and videos dropped on the window, or chosen with the media bin's +, go into the media
+  bin. In All Media, click the dashed **Add** tile after the last item or drop files on it.
+  Files in the bin are kept between runs and can be shown behind the words. Delete, or Delete…
+  on an item's right-click menu, takes it out of the bin after asking (the file stays where it is).
   The bin keeps a small copy of each picture for its thumbnail and the Program preview; the
   full-size picture is read when the item goes on screen (a few hundredths of a second, its
   small copy standing in meanwhile), or before, for the next item of a media playlist playing

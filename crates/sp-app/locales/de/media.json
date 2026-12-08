@@ -5,6 +5,7 @@
   "media.items": ["{n} Eintrag", "{n} Einträge"],
   "media.unfold": "Medienleiste anzeigen",
   "media.add": "Bilder oder Videos hinzufügen",
+  "media.add_tile": "Hinzufügen",
   "media.missing": "Fehlt",
   "media.unreadable": "Nicht lesbar",
   "media.locate": "Suchen…",

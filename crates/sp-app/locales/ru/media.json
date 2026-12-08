@@ -5,6 +5,7 @@
   "media.items": ["{n} пункт", "{n} пункта", "{n} пунктов"],
   "media.unfold": "Показать полосу медиа",
   "media.add": "Добавить картинки или видео",
+  "media.add_tile": "Добавить",
   "media.missing": "Нет файла",
   "media.unreadable": "Не читается",
   "media.locate": "Найти…",

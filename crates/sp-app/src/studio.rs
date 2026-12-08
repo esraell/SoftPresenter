@@ -6916,10 +6916,11 @@ pub fn media_strip(
         // From the left: the menu of media playlists.
         media_playlist_picker(ui, show, state, label.max.x + 12.0, middle);
         ui.add_space(6.0);
+        let add_hint = t("media.empty", "Click or drag pictures and videos here to add them");
         // Nothing in it yet: a big place to click, or to drop files on, and beside it a smaller
         // one that adds the sample backgrounds.
         if empty && !crate::file_drop::media_coming(state) {
-            empty_media_place(ui, show, state);
+            empty_media_place(ui, show, state, add_hint);
         }
         if !empty {
             let image_size = vec2(MEDIA_TILE.x, 72.0);
@@ -6960,6 +6961,7 @@ pub fn media_strip(
                 Some(playlist) => crate::media::playlist_places(&playlist.files, show.media()),
                 None => (0..show.media().len()).collect(),
             };
+            let offers_add = shown.is_none();
             let reorders = shown.as_ref().is_none_or(crate::media::Playlist::arranged_by_hand);
             state.picked_media.retain(|at| order.contains(at));
             // Tiles keep their size and wrap into rows from the left (the right edge is ragged:
@@ -6971,11 +6973,18 @@ pub fn media_strip(
                 |ui| {
                     let mut placed: Vec<(usize, Rect)> = Vec::new();
                     let columns = media_columns(ui.available_width());
-                    let rows = order.len().div_ceil(columns);
+                    let rows = (order.len() + usize::from(offers_add)).div_ceil(columns);
                     // Room round the rows, so the ring of an item on screen or picked out is
                     // not cut off at the edges.
                     let tall = 6.0 + rows as f32 * MEDIA_ROW - (MEDIA_ROW - MEDIA_TILE.y);
                     let (whole, _) = ui.allocate_exact_size(vec2(ui.available_width(), tall), Sense::hover());
+                    let tile_rect = |place: usize| {
+                        let at = vec2(
+                            3.0 + (place % columns) as f32 * (MEDIA_TILE.x + MEDIA_TILE_APART),
+                            3.0 + (place / columns) as f32 * MEDIA_ROW,
+                        );
+                        Rect::from_min_size(whole.min + at, MEDIA_TILE)
+                    };
                     {
                         let several = state.picked_media.len() > 1;
                         for (place, (index, item)) in order.iter().map(|at| (*at, &show.media()[*at])).enumerate() {
@@ -6983,11 +6992,7 @@ pub fn media_strip(
                             // place: a menu open while the bin is put in another order from
                             // elsewhere (the phone, `sp`, a folder followed) stays with its
                             // picture, and closes if the picture leaves the bin.
-                            let at = vec2(
-                                3.0 + (place % columns) as f32 * (MEDIA_TILE.x + MEDIA_TILE_APART),
-                                3.0 + (place / columns) as f32 * MEDIA_ROW,
-                            );
-                            let rect = Rect::from_min_size(whole.min + at, MEDIA_TILE);
+                            let rect = tile_rect(place);
                             let response = ui.interact(rect, media_tile_id(item.id), Sense::click_and_drag());
                             placed.push((index, rect));
                             // Its number, after Shift-modifier-M: the number shows it.
@@ -7132,6 +7137,9 @@ pub fn media_strip(
                                 media_item_menu(ui, show, state, index, item);
                             });
                         }
+                    }
+                    if offers_add {
+                        media_add_tile(ui, state, tile_rect(order.len()), add_hint);
                     }
                     if crate::keys::Numbers::showing(&state.numbers, crate::keys::NumbersOf::Media) {
                         for (place, (_, rect)) in placed.iter().take(9).enumerate() {
@@ -7561,9 +7569,47 @@ pub(crate) fn samples_button_id() -> egui::Id {
     egui::Id::unique("use the sample backgrounds")
 }
 
+fn media_add_tile_id() -> egui::Id {
+    egui::Id::unique("media add tile")
+}
+
+/// The outline, hint and file picker shared by both places to add media.
+fn add_media_place(
+    ui: &egui::Ui,
+    state: &mut HomeState,
+    response: egui::Response,
+    label: &str,
+    hint: &'static str,
+) -> (egui::Painter, Color32) {
+    let place = response.rect;
+    let hot = response.hovered() || response.has_focus();
+    let painter = ui.painter().with_clip_rect(place);
+    painter.rect_filled(place, RADIUS_CARD, if hot { CARD } else { PANEL });
+    dashed_rect(&painter, place.shrink(1.0), Stroke::new(1.5, if hot { TEXT_DIM } else { LINE }));
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, response.enabled(), label));
+    if response.hint(hint).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+        state.media_request = Some(crate::home::MediaRequest::Choose);
+    }
+    (painter, if hot { TEXT } else { TEXT_DIM })
+}
+
+fn media_add_tile(ui: &egui::Ui, state: &mut HomeState, place: Rect, hint: &'static str) {
+    // Catch drags here so they don't start a selection box on the bin's background.
+    let response = ui.interact(place, media_add_tile_id(), Sense::click_and_drag());
+    if response.gained_focus() && !ui.clip_rect().contains_rect(place) {
+        response.scroll_to_me(None);
+    }
+    let label = t("media.add_tile", "Add");
+    let (painter, ink) = add_media_place(ui, state, response, label, hint);
+    let middle = place.center();
+    let icon = Rect::from_center_size(middle - vec2(0.0, 8.0), egui::Vec2::splat(24.0));
+    icons::paint(&painter, Icon::Plus, icon, ink);
+    painter.text(middle + vec2(0.0, 15.0), Align2::CENTER_CENTER, label, semibold(13.0), ink);
+}
+
 /// The empty media bin: a big place to click for the file picker (or to drop files on), and, while
 /// the sample backgrounds are not in it, a smaller one beside it that adds them.
-fn empty_media_place(ui: &mut egui::Ui, show: &Show, state: &mut HomeState) {
+fn empty_media_place(ui: &mut egui::Ui, show: &Show, state: &mut HomeState, add_hint: &'static str) {
     let room = ui.available_size() - vec2(0.0, 2.0);
     let (whole, _) = ui.allocate_exact_size(room, Sense::hover());
     let samples = crate::samples::offered(show.media());
@@ -7574,16 +7620,12 @@ fn empty_media_place(ui: &mut egui::Ui, show: &Show, state: &mut HomeState) {
     let beside = if samples { words_width + 2.0 * pad + apart } else { 0.0 };
     let place = Rect::from_min_max(whole.min, pos2((whole.max.x - beside).max(whole.min.x), whole.max.y));
     let response = ui.interact(place, ui.scope_id().with("add media place"), Sense::click());
-    let hot = response.hovered();
-    let painter = ui.painter().with_clip_rect(place);
-    painter.rect_filled(place, RADIUS_CARD, if hot { CARD } else { PANEL });
-    dashed_rect(&painter, place.shrink(1.0), Stroke::new(1.5, if hot { TEXT_DIM } else { LINE }));
-    let ink = if hot { TEXT } else { TEXT_DIM };
+    let (painter, ink) = add_media_place(ui, state, response, t("media.add", "Add pictures or videos"), add_hint);
     // The icon, and beside it what to do and what comes after, centred together; in a narrow
     // place the icon goes and the words wrap, so none is cut off.
     let (icon_side, gap) = (28.0, 14.0);
     let (title_words, hint_words) = (
-        t("media.empty", "Click or drag pictures and videos here to add them").to_owned(),
+        add_hint.to_owned(),
         t("media.empty.then", "Then click one to put it behind the words, or drag it onto a slide").to_owned(),
     );
     let wide = |painter: &egui::Painter| {
@@ -7614,9 +7656,6 @@ fn empty_media_place(ui: &mut egui::Ui, show: &Show, state: &mut HomeState) {
     let title_height = title.size().y;
     painter.galley(pos2(text_left, top), title, ink);
     painter.galley(pos2(text_left, top + title_height + 3.0), hint, TEXT_FAINT);
-    if response.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-        state.media_request = Some(crate::home::MediaRequest::Choose);
-    }
     if !samples {
         return;
     }
@@ -9573,6 +9612,64 @@ pub mod tests {
         // What the menu offers there in place of Delete…, for one or several picked.
         assert_eq!(remove_words(&[2], "Loop"), "Remove from \u{201c}Loop\u{201d}");
         assert_eq!(remove_words(&[2, 0], "Loop"), "Remove 2 Items from \u{201c}Loop\u{201d}");
+    }
+
+    #[test]
+    fn the_add_media_tile_follows_the_last_item_and_opens_the_file_picker() {
+        use crate::home::MediaRequest;
+
+        let (show, mut state) = strip_with_a_playlist(&["b.png"]);
+        let playlist = state.media_playlist_shown.take();
+        state.picked_media = vec![1];
+        state.media_anchor = Some(1);
+        let ctx = styled();
+        let frame = |state: &mut HomeState, events| {
+            drawn(&ctx, events, |ui| {
+                let mut commands = Vec::new();
+                media_strip(ui, &show, state, &mut |_| None, &mut commands);
+                assert!(commands.is_empty(), "the Add tile never shows media");
+            })
+        };
+        frame(&mut state, vec![]).drop_without_applying_deltas();
+        let output = frame(&mut state, vec![]);
+        let add = ctx.read_response(media_add_tile_id()).expect("an Add tile after the media").rect;
+        let label = place_of(&output, t("media.add_tile", "Add")).expect("an Add label");
+        assert!(add.contains(label) && label.y > add.center().y);
+        output.drop_without_applying_deltas();
+        assert_eq!(state.media_tiles.len(), show.media().len());
+        let last = *state.media_tiles.last().expect("a media tile");
+        assert!((add.size() - last.size()).length() < 0.01, "the tiles have the same size");
+        assert_eq!(add.min, last.min + vec2(MEDIA_TILE.x + MEDIA_TILE_APART, 0.0));
+
+        let at = add.center();
+        for events in [vec![Event::PointerMoved(at)], vec![press(at, true)], vec![press(at, false)]] {
+            frame(&mut state, events).drop_without_applying_deltas();
+        }
+        assert_eq!(state.media_request.take(), Some(MediaRequest::Choose));
+        ctx.memory_mut(|memory| memory.request_focus(media_add_tile_id()));
+        frame(&mut state, vec![key(egui::Key::Enter)]).drop_without_applying_deltas();
+        assert_eq!(state.media_request.take(), Some(MediaRequest::Choose));
+
+        let to = state.media_tiles[0].center();
+        for events in [vec![press(at, true)], vec![Event::PointerMoved(to)], vec![press(to, false)]] {
+            frame(&mut state, events).drop_without_applying_deltas();
+        }
+        assert!(state.media_request.is_none() && state.sweep.is_none());
+        assert_eq!(state.picked_media, [1]);
+        assert_eq!(state.media_anchor, Some(1));
+
+        state.media_hidden = true;
+        let output = frame(&mut state, vec![]);
+        let count = tn("media.items", show.media().len() as u64, "{n} item", "{n} items", &[]);
+        assert!(place_of(&output, &count).is_some(), "the count only includes media items");
+        output.drop_without_applying_deltas();
+
+        state.media_hidden = false;
+        state.media_playlist_shown = playlist;
+        for _ in 0..2 {
+            frame(&mut state, vec![]).drop_without_applying_deltas();
+        }
+        assert!(ctx.read_response(media_add_tile_id()).is_none());
     }
 
     #[test]

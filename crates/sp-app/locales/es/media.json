@@ -5,6 +5,7 @@
   "media.items": ["{n} elemento", "{n} elementos"],
   "media.unfold": "Mostrar la tira multimedia",
   "media.add": "Añadir imágenes o vídeos",
+  "media.add_tile": "Añadir",
   "media.missing": "Falta",
   "media.unreadable": "No se puede leer",
   "media.locate": "Buscar…",
