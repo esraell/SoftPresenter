@@ -305,8 +305,8 @@ impl Finder {
         reading: &Reading,
         bibles: impl FnOnce() -> Vec<BibleReader>,
         wake: &egui::Context,
-    ) -> Option<&[BibleRow]> {
-        self.answer(typed, in_use, reading, bibles, wake).map(Vec::as_slice)
+    ) -> Result<Option<&[BibleRow]>, SearchFailed> {
+        self.answer(typed, in_use, reading, bibles, wake).map(|rows| rows.map(Vec::as_slice))
     }
 }
 
@@ -316,7 +316,7 @@ impl<T: Send + 'static> Finder<T> {
         Finder { asker: Asker::new("find"), search }
     }
 
-    /// The results for what is typed, or `None` while they are still being found. Asks for
+    /// The results for what is typed, `Ok(None)` while still looking, or `Err` on failure. Asks for
     /// them when the words, the Bibles in use or the operator's language have changed (`bibles`
     /// is called only then). Never waits.
     pub fn answer(
@@ -326,7 +326,7 @@ impl<T: Send + 'static> Finder<T> {
         reading: &Reading,
         bibles: impl FnOnce() -> Vec<BibleReader>,
         wake: &egui::Context,
-    ) -> Option<&T> {
+    ) -> Result<Option<&T>, SearchFailed> {
         let current = |asked: &Asked| asked.0 == typed && asked.1 == in_use && asked.2 == *reading;
         let search = self.search;
         let ask = || {
@@ -334,13 +334,21 @@ impl<T: Send + 'static> Finder<T> {
             let job = Job { asked: asked.clone(), bibles: bibles(), search };
             (asked, Box::new(move || answer(job)) as Work<Answer<T>>)
         };
-        self.asker.answer(current, ask, wake).map(|answer| &answer.rows)
+        self.asker.answer(current, ask, wake).map(|answer| answer.map(|answer| &answer.rows))
     }
 
     /// The Bibles read for the first time by the last answer, for the shelf to keep so they are
     /// not read again.
     pub fn take_read(&mut self) -> Vec<(String, Arc<Bible>)> {
         self.asker.have.as_mut().map(|answer| std::mem::take(&mut answer.read)).unwrap_or_default()
+    }
+}
+
+#[cfg(test)]
+impl<T: Send + 'static> Finder<T> {
+    pub(crate) fn hold_worker(&mut self) -> impl FnMut() + use<T> {
+        let mut reply = self.asker.hold_worker();
+        move || reply(None)
     }
 }
 
@@ -432,20 +440,10 @@ impl<Q, T: Send + 'static> Asker<Q, T> {
         self.failed = false;
     }
 
-    /// The answer to the question `current` recognises, or `None` while it is still being
-    /// worked out. When the question last asked is another, `ask` gives this one and the work
-    /// that answers it (it is called only then). Never waits.
+    /// The answer to the question `current` recognises, `Ok(None)` while still looking, or
+    /// `Err` on failure. When the question last asked is another, `ask` gives this one and the
+    /// work that answers it (it is called only then). Never waits.
     pub fn answer(
-        &mut self,
-        current: impl Fn(&Q) -> bool,
-        ask: impl FnOnce() -> (Q, Work<T>),
-        wake: &egui::Context,
-    ) -> Option<&mut T> {
-        self.reply(current, ask, wake).ok().flatten()
-    }
-
-    /// Like `answer`, with a failed question distinguished from one still being worked out.
-    pub fn reply(
         &mut self,
         current: impl Fn(&Q) -> bool,
         ask: impl FnOnce() -> (Q, Work<T>),
@@ -514,19 +512,42 @@ mod tests {
         let (questions, waiting) = channel();
         asker.questions = Some(questions);
         let ask = |typed| (typed, Box::new(|| "unused") as Work<&str>);
-        assert_eq!(asker.answer(|typed| *typed == "a", || ask("a"), &ctx), None);
+        assert_eq!(asker.answer(|typed| *typed == "a", || ask("a"), &ctx).unwrap(), None);
         let first = waiting.try_recv().unwrap().number;
-        assert_eq!(asker.answer(|typed| *typed == "ab", || ask("ab"), &ctx), None);
+        assert_eq!(asker.answer(|typed| *typed == "ab", || ask("ab"), &ctx).unwrap(), None);
         let second = waiting.try_recv().unwrap().number;
         *asker.arrived.lock().unwrap() = Some((first, Some("first")));
-        assert_eq!(asker.answer(|typed| *typed == "ab", || panic!("already asked"), &ctx), None);
+        assert_eq!(asker.answer(|typed| *typed == "ab", || panic!("already asked"), &ctx).unwrap(), None);
         *asker.arrived.lock().unwrap() = Some((second, Some("second")));
-        assert_eq!(asker.answer(|typed| *typed == "ab", || panic!("already asked"), &ctx).copied(), Some("second"));
+        assert_eq!(
+            asker.answer(|typed| *typed == "ab", || panic!("already asked"), &ctx).unwrap().copied(),
+            Some("second")
+        );
         *asker.arrived.lock().unwrap() = Some((first, Some("first")));
-        assert_eq!(asker.answer(|typed| *typed == "ab", || panic!("already asked"), &ctx).copied(), Some("second"));
+        assert_eq!(
+            asker.answer(|typed| *typed == "ab", || panic!("already asked"), &ctx).unwrap().copied(),
+            Some("second")
+        );
         // Backspacing to an earlier query still calls for a fresh reply.
         *asker.arrived.lock().unwrap() = Some((first, Some("first")));
-        assert_eq!(asker.answer(|typed| *typed == "a", || ask("a"), &ctx), None);
+        assert_eq!(asker.answer(|typed| *typed == "a", || ask("a"), &ctx).unwrap(), None);
+    }
+
+    #[test]
+    fn a_failed_answer_stops_waiting_and_the_next_question_can_succeed() {
+        let ctx = egui::Context::default();
+        let mut asker = Asker::new("test find");
+        let mut reply = asker.hold_worker();
+        let ask = |typed| (typed, Box::new(|| "found") as Work<&str>);
+        assert!(matches!(asker.answer(|typed| *typed == "a", || ask("a"), &ctx), Ok(None)));
+        reply(Some(Box::new(|| panic!("search failed"))));
+        assert!(matches!(asker.answer(|typed| *typed == "a", || panic!("already asked"), &ctx), Err(SearchFailed)));
+        assert!(matches!(asker.answer(|typed| *typed == "ab", || ask("ab"), &ctx), Ok(None)));
+        reply(None);
+        assert_eq!(
+            asker.answer(|typed| *typed == "ab", || panic!("already asked"), &ctx).unwrap().copied(),
+            Some("found")
+        );
     }
 
     /// The Bibles that come with the app, read.

@@ -1320,9 +1320,10 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   the item at their top. Its row in the playlist flashes orange for 1.2 seconds (held for 0.4,
   then fading) and is brought into view; a click on it opens it. One the playlist has already is refused with a cue under it, and a song dropped on a library
   is neither picked nor opened. Nothing goes on the screens. Dropped anywhere else,
-  nothing happens and the search stays open. The library search runs in the background and keeps
-  earlier matches visible until the song library answers for the new words. Bible and catalog
-  matches appear as they are ready. The find box does not search playlists or media), a
+  nothing happens and the search stays open. Songs, Bible matches and catalog songs each stay
+  visible until their own results are ready. If Return waits for a search, it opens the result
+  that was highlighted if it still matches. If that result is gone, the list stays open with
+  its first row highlighted. The find box does not search playlists or media), a
   running timer's name and time just before the clock (in room nothing else uses, so nothing
   moves when timers start or stop). It gives priority to timers on screen, then to the countdown
   with the least time left, then to the timer started first. A `+1`, `+2` and so on shows how

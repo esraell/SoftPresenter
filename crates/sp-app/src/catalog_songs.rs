@@ -24,7 +24,7 @@ use sp_engine::{Show, SlideRef};
 use sp_model::{Presentation, Uuid};
 
 use crate::catalog::{self, Catalog, Hit};
-use crate::find::{Asker, Work};
+use crate::find::{Asker, SearchFailed, Work};
 use crate::home::HomeState;
 use crate::i18n::tf;
 use crate::service::Item;
@@ -152,10 +152,10 @@ impl CatalogSongs {
         key_of(song)
     }
 
-    /// The catalog's songs for what is typed, best first, or `None` while they are still being
-    /// found: asked for when the words, the languages preferred, the songbooks here or the songs
+    /// The catalog's songs for what is typed, best first, `Ok(None)` while still looking, or
+    /// `Err` on failure. Asked for when the words, the languages preferred, the songbooks here or the songs
     /// (`epoch`) have changed. `skip` (the catalog's songs the library has, by key) is worked out
-    /// only then. None at all where the catalog isn't offered or no songbook is here. Never waits.
+    /// only then. The list is empty where the catalog isn't offered or no songbook is here. Never waits.
     pub fn found(
         &mut self,
         typed: &str,
@@ -163,9 +163,9 @@ impl CatalogSongs {
         epoch: u64,
         skip: impl FnOnce() -> HashSet<String>,
         wake: &egui::Context,
-    ) -> Option<&[Row]> {
+    ) -> Result<Option<&[Row]>, SearchFailed> {
         let Some(engine) = self.engine.clone().filter(|_| !typed.is_empty() && !installed.is_empty()) else {
-            return Some(&[]);
+            return Ok(Some(&[]));
         };
         let prefer = crate::songbooks::recommended_now();
         let current =
@@ -176,7 +176,12 @@ impl CatalogSongs {
             let prefer: Vec<String> = prefer.iter().map(|code| (*code).to_owned()).collect();
             (asked, Box::new(move || search(&engine, &typed, &prefer, &skip)) as Work<Vec<Row>>)
         };
-        self.finder.answer(current, ask, wake).map(|rows| rows.as_slice())
+        self.finder.answer(current, ask, wake).map(|rows| rows.map(|rows| rows.as_slice()))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn hold_worker(&mut self) -> impl FnMut(Option<Work<Vec<Row>>>) + use<> {
+        self.finder.hold_worker()
     }
 }
 
@@ -390,7 +395,11 @@ pub(crate) mod tests {
         let found = |language: Language, skip: HashSet<String>| -> Vec<Row> {
             with_language(language, || {
                 let mut songs = CatalogSongs::new(Some(engine.clone()), [0, 1]);
-                songs.found("zelora", &installed(), 1, || skip, &ctx).expect("answered at once in a test").to_vec()
+                songs
+                    .found("zelora", &installed(), 1, || skip, &ctx)
+                    .unwrap()
+                    .expect("answered at once in a test")
+                    .to_vec()
             })
         };
         let titles = |rows: &[Row]| rows.iter().map(|row| row.hit.title.clone()).collect::<Vec<_>>();
@@ -422,10 +431,10 @@ pub(crate) mod tests {
         let mut offered = CatalogSongs::new(Some(engine), [0, 1]);
         let mut not_offered = CatalogSongs::new(None, [0, 1]);
         let none: BTreeMap<String, usize> = BTreeMap::new();
-        assert!(not_offered.found("zelora", &installed(), 1, HashSet::new, &ctx).expect("at once").is_empty());
-        assert!(offered.found("zelora", &none, 1, HashSet::new, &ctx).expect("at once").is_empty());
-        assert!(offered.found("", &installed(), 1, HashSet::new, &ctx).expect("at once").is_empty());
-        assert_eq!(offered.found("lantern", &installed(), 1, HashSet::new, &ctx).map(<[Row]>::len), Some(1));
+        assert!(not_offered.found("zelora", &installed(), 1, HashSet::new, &ctx).unwrap().expect("at once").is_empty());
+        assert!(offered.found("zelora", &none, 1, HashSet::new, &ctx).unwrap().expect("at once").is_empty());
+        assert!(offered.found("", &installed(), 1, HashSet::new, &ctx).unwrap().expect("at once").is_empty());
+        assert_eq!(offered.found("lantern", &installed(), 1, HashSet::new, &ctx).unwrap().map(<[Row]>::len), Some(1));
     }
 
     #[test]
