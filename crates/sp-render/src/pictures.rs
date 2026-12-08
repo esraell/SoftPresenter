@@ -249,7 +249,16 @@ pub(crate) fn shown(name: &str) -> Option<Picture> {
 /// The name a web page box's frames are shown under: its address and its size in slide units
 /// (a page is laid out at its box's size, so two boxes of different sizes are two pages).
 pub fn web_key(url: &str, width: f32, height: f32) -> String {
-    format!("web:{}x{}:{url}", width.round() as i64, height.round() as i64)
+    format!("{WEB}{}x{}:{url}", width.round() as i64, height.round() as i64)
+}
+
+/// How every [`web_key`] starts. A video's frames are shown under its file's name, which never
+/// does: the two share the pictures kept here.
+const WEB: &str = "web:";
+
+/// True for a name a web page box's frames are shown under ([`web_key`]), not a video's file.
+pub fn is_web_key(name: &str) -> bool {
+    name.starts_with(WEB)
 }
 
 /// Puts a picture in place of a file's, until it is forgotten: how a video on a slide shows its
@@ -339,6 +348,14 @@ mod tests {
 
     fn wide_picture(file: &str) -> Option<Picture> {
         file.starts_with("wide").then(|| Picture::from_rgba(1280, 720, vec![255; 1280 * 720 * 4])).flatten()
+    }
+
+    #[test]
+    fn a_web_page_boxs_name_is_told_from_a_videos() {
+        assert!(is_web_key(&web_key("https://example.org/captions", 1920.0, 300.4)));
+        for video in ["Loop.mp4", "/Media/Announcements.mov", "C:\\Media\\web.mp4", "webcast.mp4", ""] {
+            assert!(!is_web_key(video), "{video}");
+        }
     }
 
     #[test]

@@ -27,8 +27,8 @@ pub use pictures::{
     NDI_FADE, NDI_HOLD, forget_ndi, ndi_changes, ndi_quiet, ndi_visibility, set_ndi_receiving, show_ndi,
 };
 pub use pictures::{
-    draw_kept_only, forget_picture, lock_waits, read_ahead, set_picture_loader, set_small_picture_loader, show_picture,
-    web_key,
+    draw_kept_only, forget_picture, is_web_key, lock_waits, read_ahead, set_picture_loader, set_small_picture_loader,
+    show_picture, web_key,
 };
 pub use scene::{
     Built, EditorBackdrop, Layers, MarkLeftOut, Parts, ScreenPicture, build_layer_parts, build_layers,

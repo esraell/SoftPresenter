@@ -517,7 +517,10 @@ then count nothing, and a hitch is known a picture or three after it ends. The s
 thread also says which picture is the last that moves (`NdiOutput::show_shared_last`: a slide
 that stays, a fade's last picture with no video playing), and the wait after it is not judged:
 the rest on a verse between two fades used to count as a picture that stood still, the next
-fade's pictures coming soon after it. With
+fade's pictures coming soon after it. A web page box's page doesn't count as moving by itself
+either (`Output::ndi_moves_steadily`): it draws only when what it shows changes (VoxLive's
+captions, as their words come), and the waits between its words were said to stand still,
+though a new picture of it still has the screens drawn again. With
 nobody watching all minute the line says only that. The screens' thread tells a source what
 became of its pictures before they reached it (`NdiOutput::note`); the minute's figures are
 kept for other code too (`sp_ndi::Watch::last_minute`, reached through the `NdiEntry` each
@@ -543,7 +546,11 @@ now, with what the thread was doing in place of the fade):
 
 A minute in which a watched source sent no new picture though some were meant for it (passed
 over, not drawn or lost) says so first on its line: "no new picture went out though 1800 were
-wanted". A DeckLink output's line each minute has the frames its card played, late and dropped,
+wanted". Only a minute in which more of the pictures meant for a source failed to reach it than
+went out (that one, all the more), or a picture that stood still half a second or more while
+pictures moved (`sp_ndi::TROUBLE_FROM`), makes a minute's line or a hitch's line a problem
+(`applog::problem`); the rest (a few pictures late, skipped, not drawn or lost while the rest
+went out, and shorter hitches) is written as an event. A DeckLink output's line each minute has the frames its card played, late and dropped,
 and the new pictures it was given (the card plays the one it has for as long as none comes).
 
 An NDI picture's copy back from the GPU that the graphics library never says is done is not

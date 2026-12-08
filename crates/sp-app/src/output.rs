@@ -2648,6 +2648,13 @@ struct Playing {
     announced: bool,
 }
 
+/// Whether the boxes on a slide play something, by the names their pictures are shown under
+/// (`Frame::slide_video`): a video always; a web page box's page (`sp_render::is_web_key`) only
+/// with `pages`, as a page draws only when what it shows changes, not at a steady pace.
+fn boxes_play<'a>(names: impl IntoIterator<Item = &'a str>, pages: bool) -> bool {
+    names.into_iter().any(|name| pages || !sp_render::is_web_key(name))
+}
+
 /// Whether an audience screen with this look (see-through or not) shows a playing video.
 fn changes_with_video(look: &crate::screens::Look, see_through: bool, playing: Playing) -> bool {
     // A see-through screen leaves out the media behind the words.
@@ -2733,7 +2740,8 @@ impl Output {
     /// Says in the log, for each NDI source that has had a hitch since this last looked (a new
     /// picture sent more than two pictures' times after the one before while pictures were
     /// moving, which somebody watching could see), what held it up: on the source's thread,
-    /// and on this one then. At most one line every few seconds for each source (see
+    /// and on this one then; as a problem when it stood still half a second or more, otherwise
+    /// as an event. At most one line every few seconds for each source (see
     /// `NdiOutput::hitch_to_tell`); otherwise one atomic load per source.
     fn tell_ndi_hitches(&self, now: Instant) {
         for (_, ndi) in &self.ndi {
@@ -2747,7 +2755,10 @@ impl Output {
             let then = self
                 .held
                 .then(hitch.at.checked_sub(hitch.gap).unwrap_or(hitch.at), hitch.at, |what| self.step_for(what));
-            crate::applog::problem(
+            // A freeze is a problem; a stutter shorter than that is an event
+            // (`sp_ndi::TROUBLE_FROM`).
+            let say = if hitch.trouble() { crate::applog::problem } else { crate::applog::event };
+            say(
                 "ndi",
                 &format!(
                     "NDI \"{}\" stood still: {} between two new pictures, up to {}, while pictures were moving and \
@@ -3038,20 +3049,34 @@ impl Output {
     /// Whether a screen's picture changes when a playing video gives a new picture: the video
     /// is behind its words or in a box on its slide, in its announcements, or (for a stage
     /// screen) in a screen's picture it shows. When unsure, true: a picture drawn that did not
-    /// change costs time, one not drawn that did is wrong on the screen.
+    /// change costs time, one not drawn that did is wrong on the screen. A web page box's page
+    /// counts as a video here: a new picture of it changes the screen.
     fn shows_video(&self, id: Uuid) -> bool {
+        self.shows_playing(id, true)
+    }
+
+    /// Whether a screen's picture moves by itself at a video's steady pace: as `shows_video`,
+    /// but a web page box's page doesn't count. A page draws only when what it shows changes
+    /// (VoxLive's captions, as their words come), so the wait for its next picture is nobody's
+    /// hold-up.
+    fn shows_steady_video(&self, id: Uuid) -> bool {
+        self.shows_playing(id, false)
+    }
+
+    /// `shows_video`, with the pages of web page boxes counted as videos or not (`pages`).
+    fn shows_playing(&self, id: Uuid, pages: bool) -> bool {
         if self.dark.contains(&id) {
             return false;
         }
+        let boxes = boxes_play(self.frame.slide_video.iter().map(|(name, _)| name.as_str()), pages);
         if let Some((_, layout)) = self.stage.iter().find(|(have, _)| *have == id) {
             // A stage layout's own videos are among the slide's (see `sync_slide_video`).
             return self.stage_on
-                && (!self.frame.slide_video.is_empty()
+                && (boxes
                     || !self.frame.ndi.is_empty()
-                    || layout
-                        .templates
-                        .first()
-                        .is_some_and(|t| crate::stage::sources(t).iter().any(|screen| self.shows_video(*screen))));
+                    || layout.templates.first().is_some_and(|t| {
+                        crate::stage::sources(t).iter().any(|screen| self.shows_playing(*screen, pages))
+                    }));
         }
         // Black, a test pattern, or a key made from the picture of its fill (drawn with it).
         if self.key_of(id).is_some() || self.overlay.test_pattern.is_some() || !self.frame.enabled {
@@ -3067,8 +3092,7 @@ impl Output {
             // The boxes are on the slide (or its layout): a screen that doesn't show it now (its
             // layer left out, or VoxLive's captions while it leaves them out) doesn't change
             // with them, so a live display's pictures aren't drawn again for it.
-            in_boxes: (!self.frame.slide_video.is_empty() || !self.frame.ndi.is_empty())
-                && slide_shown(&look, &self.frame),
+            in_boxes: (boxes || !self.frame.ndi.is_empty()) && slide_shown(&look, &self.frame),
             announced: self
                 .announcement
                 .as_ref()
@@ -3695,8 +3719,9 @@ impl Output {
                             ndi.note(came_back);
                             // Whether another picture follows this one by itself: said to the
                             // source, which then doesn't take the operator's rest on a slide
-                            // for a picture that stood still.
-                            sources.push((ndi, sent, moving || self.ndi_moves(*id)));
+                            // (or a web page box waiting for its next words) for a picture that
+                            // stood still.
+                            sources.push((ndi, sent, moving || self.ndi_moves_steadily(*id)));
                         } else {
                             ndi.forget_as(self.see_through(*id).is_some());
                         }
@@ -4516,6 +4541,14 @@ impl Output {
     /// it is fading, or (a stage screen) it shows a picture of a screen that is.
     fn ndi_moves(&self, id: Uuid) -> bool {
         self.shows_video(id) || self.ndi_fades.iter().any(|fade| fade.of == id) || self.follows_fade(id)
+    }
+
+    /// Whether another picture for a screen on NDI follows this one by itself, at a steady pace:
+    /// as `ndi_moves`, but a web page box's page doesn't count (`shows_steady_video`). Said to
+    /// the source, which judges the wait for the next picture only then: a page that draws only
+    /// when its words change was said to stand still between them.
+    fn ndi_moves_steadily(&self, id: Uuid) -> bool {
+        self.shows_steady_video(id) || self.ndi_fades.iter().any(|fade| fade.of == id) || self.follows_fade(id)
     }
 
     /// Whether a window holds, at NDI's size, the very picture the NDI sources are sent for
@@ -6894,6 +6927,23 @@ mod tests {
         let announced = Playing { announced: true, ..nothing };
         assert!(changes_with_video(&words_only, false, announced));
         assert!(!changes_with_video(&Look { announcements: false, ..words_only }, false, announced));
+    }
+
+    /// A church's log said NDI "stood still" for seconds, most often while VoxLive's captions
+    /// were on screen: a web page box draws only when its words change, and the wait for the
+    /// next was judged as a video's. A page's new picture still changes the screens, but it
+    /// isn't judged as moving at a steady pace.
+    #[test]
+    fn a_web_page_box_changes_the_screens_but_doesnt_move_at_a_videos_pace() {
+        let page = sp_render::web_key("https://example.org/listen/a", 1920.0, 1080.0);
+        let video = "Loop.mp4";
+        // For drawing: a page's new picture, as a video's, changes the screens.
+        assert!(boxes_play([page.as_str()], true));
+        assert!(boxes_play([video], true));
+        // For judging the wait for the next picture: a video only.
+        assert!(!boxes_play([page.as_str()], false));
+        assert!(boxes_play([page.as_str(), video], false), "a video beside the page still moves");
+        assert!(!boxes_play([], true) && !boxes_play([], false));
     }
 
     #[test]

@@ -205,6 +205,12 @@ const STOPPED_AFTER: Duration = Duration::from_secs(2);
 /// more there were.
 const TELL_EVERY: Duration = Duration::from_secs(5);
 
+/// A picture that stood still at least this long while pictures were moving is a freeze anyone
+/// watching saw, not a stutter: a problem for the log ([`Hitch::trouble`], [`Minute::trouble`]).
+/// A shorter hitch, or a picture late or skipped (a 60 fps video on a source that sends 30 a
+/// second skips one in two), is said as an event.
+pub const TROUBLE_FROM: Duration = Duration::from_millis(500);
+
 /// Said to the app's log, from a source's own thread: a line, and whether it is a problem.
 pub type Log = Arc<dyn Fn(&str, bool) + Send + Sync>;
 
@@ -512,6 +518,14 @@ pub struct Hitch {
     pub took: Duration,
 }
 
+impl Hitch {
+    /// True when the picture stood still long enough to be a problem, not an event
+    /// ([`TROUBLE_FROM`]).
+    pub fn trouble(&self) -> bool {
+        self.gap >= TROUBLE_FROM
+    }
+}
+
 /// How a source's pictures went out over one minute: the figures of its per-minute line
 /// ([`Minute::words`]), counted only while somebody watched (or the count of receivers wasn't
 /// known, when the source sends all the time).
@@ -610,9 +624,16 @@ impl Minute {
         if self.sent > 0 { 0 } else { self.passed_over + self.not_drawn + self.lost }
     }
 
-    /// True when something went wrong that a receiver may have seen: worth a problem's line.
+    /// True when something went wrong that whoever watched could not miss, worth a problem's
+    /// line: more of the pictures meant for the source failed to reach it (passed over, not
+    /// drawn or lost) than went out, so it mostly stood still (all the more when none went out);
+    /// or one stood still for [`TROUBLE_FROM`] or longer while pictures were moving. A few
+    /// pictures late, skipped, not drawn or lost while the rest went out are in the line all the
+    /// same, as an event. (A stop longer than [`STOPPED_AFTER`] in a minute that went on sending
+    /// is taken for pictures having stopped, and judged by neither.)
     pub fn trouble(&self) -> bool {
-        self.late + self.skipped + self.passed_over + self.not_drawn + self.lost > 0
+        let missed = self.passed_over + self.not_drawn + self.lost;
+        missed > self.sent || self.longest_gap.is_some_and(|gap| gap >= TROUBLE_FROM)
     }
 }
 
@@ -2626,7 +2647,7 @@ mod tests {
         assert_eq!((minute.late, minute.hitches), (2, 1));
         assert_eq!(minute.longest_gap, Some(Duration::from_millis(200)));
         assert_eq!(minute.longest_send, Duration::from_millis(9));
-        assert!(minute.trouble());
+        assert!(!minute.trouble(), "a stutter of 200 ms is an event, not a problem");
     }
 
     #[test]
@@ -2894,9 +2915,55 @@ mod tests {
              last minute"
         );
         let clean = Minute { late: 0, skipped: 0, hitches: 0, not_drawn: 0, passed_over: 0, lost: 0, ..minute };
-        assert!(minute.trouble() && !clean.trouble());
+        assert!(!minute.trouble() && !clean.trouble(), "nothing stood still 500 ms, and new pictures went out");
         assert!(clean.words("Main").contains(", 0 skipped, longest gap"));
         assert!(!minute.words("Main").contains("no new picture"), "it sent new pictures");
+    }
+
+    /// A church's log had a problem's line about every two and a half minutes for stutters
+    /// nobody could tell from a steady picture: pictures a little late, or a 60 fps video
+    /// skipping one in two. Only a freeze of half a second or more, or a source that sent nothing new though
+    /// pictures were wanted, is a problem now; the rest is said as an event.
+    #[test]
+    fn only_a_freeze_or_a_source_standing_still_is_a_problem() {
+        let watched = Minute {
+            length: MINUTE,
+            watched: MINUTE,
+            size: Some((1920, 1080)),
+            rate: Rate::R30,
+            sent: 1790,
+            receivers: Some((1, 1)),
+            ..Minute::default()
+        };
+        assert!(!watched.trouble());
+        let stutters = Minute {
+            late: 12,
+            skipped: 1800,
+            hitches: 2,
+            not_drawn: 3,
+            passed_over: 2,
+            lost: 1,
+            longest_gap: Some(TROUBLE_FROM - Duration::from_millis(1)),
+            ..watched
+        };
+        assert!(!stutters.trouble(), "{}", stutters.words("Main"));
+        let frozen = Minute { late: 1, hitches: 1, longest_gap: Some(TROUBLE_FROM), ..watched };
+        assert!(frozen.trouble());
+        let standing_still = Minute { sent: 0, not_drawn: 1, ..watched };
+        assert!(standing_still.trouble(), "no new picture went out though one was wanted");
+        assert!(!Minute { sent: 0, ..watched }.trouble(), "a slide that stays, with nothing new wanted");
+        // One picture went out, and the rest of the minute's were passed over: it stood still
+        // all the same, though no gap between new pictures was judged (it was too long).
+        let mostly_still = Minute { sent: 1, passed_over: 1800, ..watched };
+        assert!(mostly_still.trouble());
+        assert!(!Minute { sent: 900, passed_over: 600, not_drawn: 200, lost: 100, ..watched }.trouble());
+        assert!(Minute { sent: 900, passed_over: 601, not_drawn: 200, lost: 100, ..watched }.trouble());
+        // A hitch's own line, the same way.
+        let at = Instant::now();
+        let hitch = |gap: Duration| Hitch { at, gap, handed_after: gap, waited: Duration::ZERO, took: Duration::ZERO };
+        assert!(!hitch(Duration::from_millis(120)).trouble());
+        assert!(!hitch(TROUBLE_FROM - Duration::from_millis(1)).trouble());
+        assert!(hitch(TROUBLE_FROM).trouble() && hitch(Duration::from_secs(3)).trouble());
     }
 
     /// A Sunday's service: a copy back from the GPU was never said to be done, so every newer
@@ -2932,8 +2999,10 @@ mod tests {
         let still = Minute { passed_over: 0, ..stuck };
         assert!(!still.words("Stage").contains("no new picture"), "{}", still.words("Stage"));
         assert_eq!(still.wanted_in_vain(), 0);
-        // One new picture sent: the rest of the line says how the others went.
+        // One new picture sent: the rest of the line says how the others went, and it is still
+        // a problem (more were passed over than went out).
         let moving = Minute { sent: 1, ..stuck };
+        assert!(moving.trouble());
         assert!(!moving.words("Stage").contains("no new picture"), "{}", moving.words("Stage"));
     }
 
@@ -3007,7 +3076,9 @@ mod tests {
         };
         assert!(line.starts_with("NDI \"Main\" at 2x1 59.94fps: 1 pictures sent"), "{line}");
         assert!(line.contains("1 lost on the way back from the GPU (back in up to 7.0 ms), receivers 1"), "{line}");
-        assert!(problem, "a picture lost is a problem");
+        // A picture lost while another went out is an event: nothing stood still half a second
+        // (`Minute::trouble`).
+        assert!(!problem, "{line}");
         let kept = output.last_minute().expect("the figures are kept");
         assert_eq!((kept.sent, kept.lost, kept.receivers), (1, 1, Some((1, 1))));
         // Nobody watching: the next minutes say only that.
