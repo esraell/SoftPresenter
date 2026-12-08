@@ -16703,8 +16703,8 @@ fn main() -> ExitCode {
     }
     // Songs named by path or title in files from before songs were found by id are named by id,
     // once, in whichever library folder is in use, and a song file copied in the Finder is given
-    // an id of its own: every song file is read for it, at every start, so it comes after the
-    // log has opened and its time is said (`start_steps`). Not for a list of the displays.
+    // an id of its own. The index lets this step reuse ids for unchanged files. Its time is
+    // said in the log (`start_steps`). Not for a list of the displays.
     let settled = if options.list_displays {
         Vec::new()
     } else {
