@@ -4,6 +4,7 @@
   "find.tag.song_group": "CANCIÓN · {group}",
   "find.nothing": "No se encontró nada",
   "find.looking": "Buscando en las Biblias…",
+  "find.looking.library": "Buscando en la biblioteca de canciones…",
   "find.looking.songbooks": "Buscando en los cancioneros…",
   "find.catalog.from": "De Worship Leader App",
   "find.tag.catalog": "CANCIÓN · {language}",

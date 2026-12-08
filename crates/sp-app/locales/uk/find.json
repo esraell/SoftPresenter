@@ -4,6 +4,7 @@
   "find.keys": "Enter: Відкрити    Ctrl+Enter: Додати до списку    Esc: Закрити",
   "find.keys.mac": "↵ Відкрити    ⌘↵ Додати до списку    esc Закрити",
   "find.looking": "Пошук у Бібліях…",
+  "find.looking.library": "Пошук у бібліотеці пісень…",
   "find.looking.songbooks": "Пошук у збірниках…",
   "find.nothing": "Нічого не знайдено",
   "find.tag.catalog": "ПІСНЯ · {language}",

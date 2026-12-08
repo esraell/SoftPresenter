@@ -4,6 +4,7 @@
   "find.tag.song_group": "ПЕСНЯ · {group}",
   "find.nothing": "Ничего не найдено",
   "find.looking": "Поиск в Библиях…",
+  "find.looking.library": "Поиск в библиотеке песен…",
   "find.looking.songbooks": "Поиск в сборниках…",
   "find.catalog.from": "Из Worship Leader App",
   "find.tag.catalog": "ПЕСНЯ · {language}",

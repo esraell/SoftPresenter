@@ -150,8 +150,6 @@ pub type SongListFrom = (u64, Option<Vec<String>>, String, SongOrder);
 #[derive(Default)]
 pub struct Lists {
     pub songs: SongsSeen,
-    /// The library search (Command-F): the songs found for what was typed.
-    pub search: Kept<(u64, String), Found>,
     pub song_list: Kept<SongListFrom, SongList>,
     /// The playlist in front, in the left column: for each item, the song it names (by place)
     /// and the library that song is in.
@@ -164,12 +162,6 @@ pub struct Lists {
     /// songs listed use it (Settings › Groups), by the songs' epoch.
     pub group_uses: Kept<u64, Vec<usize>>,
 }
-
-/// The songs a library search finds, best first, each by its place with the line of its words
-/// that matched (none when its title did).
-/// Songs found: each by its place among the show's presentations, the slide found (its first
-/// for a title), and the line of its words that has what was typed (none for a title).
-pub type Found = Vec<(usize, usize, Option<String>)>;
 
 /// For each item of a playlist: the song it names, by its place, and the library that song is
 /// in.

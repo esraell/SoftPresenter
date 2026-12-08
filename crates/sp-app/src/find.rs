@@ -4,8 +4,8 @@
 //!
 //! Reading a Bible for the first time and searching all its verses take too long for the thread
 //! that draws the window, so both are done on a thread of the find box's own ([`Asker`], which
-//! the song catalog's part of the find box uses too). The window asks with what is typed and
-//! takes the answer when it comes; meanwhile it shows the songs found. The reference is read,
+//! the library and song catalog parts of the find box use too). The window asks with what is
+//! typed and takes the answer when it comes. The reference is read,
 //! and the verses searched, by `sp-bible`, as the Bible view does.
 
 use std::sync::mpsc::{Sender, channel};
@@ -340,7 +340,7 @@ impl<T: Send + 'static> Finder<T> {
     /// The Bibles read for the first time by the last answer, for the shelf to keep so they are
     /// not read again.
     pub fn take_read(&mut self) -> Vec<(String, Arc<Bible>)> {
-        self.asker.have.as_mut().map(|(_, answer)| std::mem::take(&mut answer.read)).unwrap_or_default()
+        self.asker.have.as_mut().map(|answer| std::mem::take(&mut answer.read)).unwrap_or_default()
     }
 }
 
@@ -349,32 +349,53 @@ pub type Work<T> = Box<dyn FnOnce() -> T + Send>;
 
 /// A question for an asker's thread: what is asked, the work that answers it, and the window
 /// to wake when it is answered.
-struct Question<Q, T> {
-    asked: Q,
+struct Question<T> {
+    number: u64,
     work: Work<T>,
     wake: egui::Context,
 }
 
 /// Answers worked out on a thread of their own, for a window that must never wait: asked for
 /// when the question changes and taken when they come. The thread sleeps between questions,
-/// answers only the newest of those waiting, and ends when the window does. The find box's
-/// Bible results ([`Finder`]) and the song catalog's songs (`catalog_songs`) are each found this
-/// way, each on a thread of its own.
+/// answers only the newest of those waiting, and ends when the window does.
 pub struct Asker<Q, T> {
     /// The thread's name.
     name: &'static str,
     /// What was last asked.
     asked: Option<Q>,
-    /// The latest answer, once the window has taken it, with the question it answers.
-    have: Option<(Q, T)>,
-    arrived: Arc<Mutex<Option<(Q, T)>>>,
-    questions: Option<Sender<Question<Q, T>>>,
+    number: u64,
+    /// The current question's answer, once the window has taken it.
+    have: Option<T>,
+    arrived: Arc<Mutex<Option<(u64, T)>>>,
+    questions: Option<Sender<Question<T>>>,
+    #[cfg(test)]
+    inline: bool,
 }
 
-impl<Q: Clone + Send + 'static, T: Send + 'static> Asker<Q, T> {
+impl<Q, T: Send + 'static> Asker<Q, T> {
     /// An asker whose thread, once started, is named `name`.
     pub fn new(name: &'static str) -> Asker<Q, T> {
-        Asker { name, asked: None, have: None, arrived: Arc::new(Mutex::new(None)), questions: None }
+        Asker {
+            name,
+            asked: None,
+            number: 0,
+            have: None,
+            arrived: Arc::new(Mutex::new(None)),
+            questions: None,
+            #[cfg(test)]
+            inline: true,
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn use_worker(&mut self) {
+        self.inline = false;
+    }
+
+    /// Forget the current question so asking it again requires a fresh reply.
+    pub fn clear(&mut self) {
+        self.asked = None;
+        self.have = None;
     }
 
     /// The answer to the question `current` recognises, or `None` while it is still being
@@ -388,24 +409,29 @@ impl<Q: Clone + Send + 'static, T: Send + 'static> Asker<Q, T> {
     ) -> Option<&mut T> {
         if !self.asked.as_ref().is_some_and(&current) {
             let (asked, work) = ask();
-            self.asked = Some(asked.clone());
-            if cfg!(test) {
-                // Tests have their answer at once, on their own thread.
-                self.have = Some((asked, work()));
-            } else {
-                self.send(Question { asked, work, wake: wake.clone() });
+            self.asked = Some(asked);
+            self.number += 1;
+            self.have = None;
+            #[cfg(test)]
+            if self.inline {
+                // Window tests have their answer at once by default.
+                self.have = Some(work());
+                return self.have.as_mut();
             }
+            self.send(Question { number: self.number, work, wake: wake.clone() });
         }
-        if let Some(answer) = self.arrived.lock().ok().and_then(|mut arrived| arrived.take()) {
+        if let Some((number, answer)) = self.arrived.lock().ok().and_then(|mut arrived| arrived.take())
+            && number == self.number
+        {
             self.have = Some(answer);
         }
-        self.have.as_mut().filter(|(asked, _)| current(asked)).map(|(_, answer)| answer)
+        self.have.as_mut()
     }
 
     /// Hands a question to the thread, starting it the first time.
-    fn send(&mut self, question: Question<Q, T>) {
+    fn send(&mut self, question: Question<T>) {
         if self.questions.is_none() {
-            let (questions, waiting) = channel::<Question<Q, T>>();
+            let (questions, waiting) = channel::<Question<T>>();
             let arrived = self.arrived.clone();
             let spawned = std::thread::Builder::new().name(self.name.to_owned()).spawn(move || {
                 while let Ok(mut question) = waiting.recv() {
@@ -413,10 +439,10 @@ impl<Q: Clone + Send + 'static, T: Send + 'static> Asker<Q, T> {
                     while let Ok(newer) = waiting.try_recv() {
                         question = newer;
                     }
-                    let Question { asked, work, wake } = question;
+                    let Question { number, work, wake } = question;
                     let found = work();
                     if let Ok(mut arrived) = arrived.lock() {
-                        *arrived = Some((asked, found));
+                        *arrived = Some((number, found));
                     }
                     wake.request_repaint();
                 }
@@ -434,6 +460,30 @@ impl<Q: Clone + Send + 'static, T: Send + 'static> Asker<Q, T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_older_reply_never_replaces_the_current_reply() {
+        let ctx = egui::Context::default();
+        let mut asker = Asker::new("test find");
+        asker.use_worker();
+        // Control the order in which the window sees replies without scheduling a thread.
+        let (questions, waiting) = channel();
+        asker.questions = Some(questions);
+        let ask = |typed| (typed, Box::new(|| "unused") as Work<&str>);
+        assert_eq!(asker.answer(|typed| *typed == "a", || ask("a"), &ctx), None);
+        let first = waiting.try_recv().unwrap().number;
+        assert_eq!(asker.answer(|typed| *typed == "ab", || ask("ab"), &ctx), None);
+        let second = waiting.try_recv().unwrap().number;
+        *asker.arrived.lock().unwrap() = Some((first, "first"));
+        assert_eq!(asker.answer(|typed| *typed == "ab", || panic!("already asked"), &ctx), None);
+        *asker.arrived.lock().unwrap() = Some((second, "second"));
+        assert_eq!(asker.answer(|typed| *typed == "ab", || panic!("already asked"), &ctx).copied(), Some("second"));
+        *asker.arrived.lock().unwrap() = Some((first, "first"));
+        assert_eq!(asker.answer(|typed| *typed == "ab", || panic!("already asked"), &ctx).copied(), Some("second"));
+        // Backspacing to an earlier query still calls for a fresh reply.
+        *asker.arrived.lock().unwrap() = Some((first, "first"));
+        assert_eq!(asker.answer(|typed| *typed == "a", || ask("a"), &ctx), None);
+    }
 
     /// The Bibles that come with the app, read.
     fn shipped() -> Vec<(String, Arc<Bible>)> {
