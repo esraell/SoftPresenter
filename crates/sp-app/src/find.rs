@@ -347,12 +347,28 @@ impl<T: Send + 'static> Finder<T> {
 /// What works out a question's answer, on the asker's thread.
 pub type Work<T> = Box<dyn FnOnce() -> T + Send>;
 
+type Reply<T> = (u64, Option<T>);
+
+#[derive(Debug)]
+pub struct SearchFailed;
+
 /// A question for an asker's thread: what is asked, the work that answers it, and the window
 /// to wake when it is answered.
 struct Question<T> {
     number: u64,
     work: Work<T>,
     wake: egui::Context,
+}
+
+impl<T> Question<T> {
+    fn run(self, arrived: &Mutex<Option<Reply<T>>>) {
+        let Self { number, work, wake } = self;
+        let found = std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)).ok();
+        if let Ok(mut arrived) = arrived.lock() {
+            *arrived = Some((number, found));
+        }
+        wake.request_repaint();
+    }
 }
 
 /// Answers worked out on a thread of their own, for a window that must never wait: asked for
@@ -366,7 +382,8 @@ pub struct Asker<Q, T> {
     number: u64,
     /// The current question's answer, once the window has taken it.
     have: Option<T>,
-    arrived: Arc<Mutex<Option<(u64, T)>>>,
+    failed: bool,
+    arrived: Arc<Mutex<Option<Reply<T>>>>,
     questions: Option<Sender<Question<T>>>,
     #[cfg(test)]
     inline: bool,
@@ -380,6 +397,7 @@ impl<Q, T: Send + 'static> Asker<Q, T> {
             asked: None,
             number: 0,
             have: None,
+            failed: false,
             arrived: Arc::new(Mutex::new(None)),
             questions: None,
             #[cfg(test)]
@@ -392,10 +410,26 @@ impl<Q, T: Send + 'static> Asker<Q, T> {
         self.inline = false;
     }
 
+    #[cfg(test)]
+    pub(crate) fn hold_worker(&mut self) -> impl FnMut(Option<Work<T>>) + use<Q, T> {
+        self.use_worker();
+        let (questions, waiting) = channel::<Question<T>>();
+        self.questions = Some(questions);
+        let arrived = self.arrived.clone();
+        move |work| {
+            let mut question = waiting.try_recv().expect("a question is waiting");
+            if let Some(work) = work {
+                question.work = work;
+            }
+            question.run(&arrived);
+        }
+    }
+
     /// Forget the current question so asking it again requires a fresh reply.
     pub fn clear(&mut self) {
         self.asked = None;
         self.have = None;
+        self.failed = false;
     }
 
     /// The answer to the question `current` recognises, or `None` while it is still being
@@ -407,29 +441,41 @@ impl<Q, T: Send + 'static> Asker<Q, T> {
         ask: impl FnOnce() -> (Q, Work<T>),
         wake: &egui::Context,
     ) -> Option<&mut T> {
+        self.reply(current, ask, wake).ok().flatten()
+    }
+
+    /// Like `answer`, with a failed question distinguished from one still being worked out.
+    pub fn reply(
+        &mut self,
+        current: impl Fn(&Q) -> bool,
+        ask: impl FnOnce() -> (Q, Work<T>),
+        wake: &egui::Context,
+    ) -> Result<Option<&mut T>, SearchFailed> {
         if !self.asked.as_ref().is_some_and(&current) {
             let (asked, work) = ask();
             self.asked = Some(asked);
             self.number += 1;
             self.have = None;
+            self.failed = false;
             #[cfg(test)]
             if self.inline {
                 // Window tests have their answer at once by default.
                 self.have = Some(work());
-                return self.have.as_mut();
+                return Ok(self.have.as_mut());
             }
-            self.send(Question { number: self.number, work, wake: wake.clone() });
+            self.failed = !self.send(Question { number: self.number, work, wake: wake.clone() });
         }
         if let Some((number, answer)) = self.arrived.lock().ok().and_then(|mut arrived| arrived.take())
             && number == self.number
         {
-            self.have = Some(answer);
+            self.failed = answer.is_none();
+            self.have = answer;
         }
-        self.have.as_mut()
+        if self.failed { Err(SearchFailed) } else { Ok(self.have.as_mut()) }
     }
 
-    /// Hands a question to the thread, starting it the first time.
-    fn send(&mut self, question: Question<T>) {
+    /// Hands a question to the thread, starting it when needed. Says whether it was sent.
+    fn send(&mut self, question: Question<T>) -> bool {
         if self.questions.is_none() {
             let (questions, waiting) = channel::<Question<T>>();
             let arrived = self.arrived.clone();
@@ -439,20 +485,18 @@ impl<Q, T: Send + 'static> Asker<Q, T> {
                     while let Ok(newer) = waiting.try_recv() {
                         question = newer;
                     }
-                    let Question { number, work, wake } = question;
-                    let found = work();
-                    if let Ok(mut arrived) = arrived.lock() {
-                        *arrived = Some((number, found));
-                    }
-                    wake.request_repaint();
+                    question.run(&arrived);
                 }
             });
             if spawned.is_ok() {
                 self.questions = Some(questions);
             }
         }
-        if let Some(questions) = &self.questions {
-            let _ = questions.send(question);
+        if self.questions.as_ref().is_some_and(|questions| questions.send(question).is_ok()) {
+            true
+        } else {
+            self.questions = None;
+            false
         }
     }
 }
@@ -474,14 +518,14 @@ mod tests {
         let first = waiting.try_recv().unwrap().number;
         assert_eq!(asker.answer(|typed| *typed == "ab", || ask("ab"), &ctx), None);
         let second = waiting.try_recv().unwrap().number;
-        *asker.arrived.lock().unwrap() = Some((first, "first"));
+        *asker.arrived.lock().unwrap() = Some((first, Some("first")));
         assert_eq!(asker.answer(|typed| *typed == "ab", || panic!("already asked"), &ctx), None);
-        *asker.arrived.lock().unwrap() = Some((second, "second"));
+        *asker.arrived.lock().unwrap() = Some((second, Some("second")));
         assert_eq!(asker.answer(|typed| *typed == "ab", || panic!("already asked"), &ctx).copied(), Some("second"));
-        *asker.arrived.lock().unwrap() = Some((first, "first"));
+        *asker.arrived.lock().unwrap() = Some((first, Some("first")));
         assert_eq!(asker.answer(|typed| *typed == "ab", || panic!("already asked"), &ctx).copied(), Some("second"));
         // Backspacing to an earlier query still calls for a fresh reply.
-        *asker.arrived.lock().unwrap() = Some((first, "first"));
+        *asker.arrived.lock().unwrap() = Some((first, Some("first")));
         assert_eq!(asker.answer(|typed| *typed == "a", || ask("a"), &ctx), None);
     }
 

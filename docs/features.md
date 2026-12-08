@@ -517,7 +517,7 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   section, in Cyrillic or Latin, whatever the case, with ё as е, stress marks and punctuation
   ignored, and leaves out songs already in the library. **In development builds, with a
   songbook on the computer, the find box looks in the songbooks too**, on a thread of its own
-  (results come as they are ready; "Looking in the songbooks…" until then): after the church's
+  (results come as they are ready, even while the song library is still searching): after the church's
   own songs, under a quiet heading "From Worship Leader App", up to as many as the church's own
   leave room for among six songs, and always two, the operator's and the church's languages
   first. Each has its title, its first line as its slide shows it, its songbook's language
@@ -1320,8 +1320,9 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   the item at their top. Its row in the playlist flashes orange for 1.2 seconds (held for 0.4,
   then fading) and is brought into view; a click on it opens it. One the playlist has already is refused with a cue under it, and a song dropped on a library
   is neither picked nor opened. Nothing goes on the screens. Dropped anywhere else,
-  nothing happens and the search stays open. The library search runs in the background so typing stays
-  responsive with large libraries. The find box does not search playlists or media), a
+  nothing happens and the search stays open. The library search runs in the background and keeps
+  earlier matches visible until the song library answers for the new words. Bible and catalog
+  matches appear as they are ready. The find box does not search playlists or media), a
   running timer's name and time just before the clock (in room nothing else uses, so nothing
   moves when timers start or stop). It gives priority to timers on screen, then to the countdown
   with the least time left, then to the timer started first. A `+1`, `+2` and so on shows how

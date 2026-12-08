@@ -3,6 +3,7 @@
   "find.tag.song": "LIED",
   "find.tag.song_group": "LIED · {group}",
   "find.nothing": "Nichts gefunden",
+  "find.failed.library": "Die Liedbibliothek konnte nicht durchsucht werden",
   "find.looking": "Suche in den Bibeln…",
   "find.looking.library": "Suche in der Liedbibliothek…",
   "find.looking.songbooks": "Suche in den Liederbüchern…",

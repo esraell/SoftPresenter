@@ -553,6 +553,7 @@ pub struct HomeState {
     /// picked out with the arrow keys.
     pub library_search: Option<(String, usize)>,
     pub song_finder: SongFinder,
+    pub find_results: FindResults,
     pub find_return: Option<FindReturn>,
     /// The search is open but its box has given the keyboard back (a result was dropped in the
     /// left column): its words and what they found stay, and the keys run the show, until a
@@ -2322,6 +2323,7 @@ impl Default for HomeState {
             media_request: None,
             library_search: None,
             song_finder: SongFinder::default(),
+            find_results: FindResults::default(),
             find_return: None,
             search_resting: false,
             find_rect: None,
@@ -6355,7 +6357,12 @@ fn search_songs(songs: &[Arc<sp_model::Presentation>], listed: impl Fn(usize) ->
     };
     let mut by_title = Vec::new();
     let mut by_words = Vec::new();
-    for (index, song) in songs.iter().enumerate().filter(|(index, _)| listed(*index)) {
+    for (index, song) in songs.iter().enumerate() {
+        #[cfg(test)]
+        SONGS_EXAMINED.with(|examined| examined.set(examined.get() + 1));
+        if !listed(index) {
+            continue;
+        }
         // A title found: the song once, at its first slide.
         if holds(&song.title) {
             by_title.push((index, 0, None));
@@ -6374,9 +6381,23 @@ fn search_songs(songs: &[Arc<sp_model::Presentation>], listed: impl Fn(usize) ->
     by_title
 }
 
+#[cfg(test)]
+thread_local! {
+    static SONGS_EXAMINED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// The place of each song and slide found, with the original line when it matched by its words.
 type SongMatch = (usize, usize, Option<String>);
 type SongMatches = Vec<SongMatch>;
+
+/// The rows last shown, which can stay on screen while the next song search runs.
+#[derive(Default)]
+pub struct FindResults {
+    epoch: u64,
+    songs: SongMatches,
+    bibles: Vec<crate::find::BibleRow>,
+    catalog: Vec<crate::catalog_songs::Row>,
+}
 
 struct SearchLibrary {
     songs: Vec<Arc<sp_model::Presentation>>,
@@ -6404,10 +6425,10 @@ impl SongFinder {
         hidden: [usize; 5],
         removed: &[usize],
         wake: &egui::Context,
-    ) -> Option<&[SongMatch]> {
+    ) -> Result<Option<&[SongMatch]>, crate::find::SearchFailed> {
         if typed.is_empty() {
             self.asker.clear();
-            return Some(&[]);
+            return Ok(Some(&[]));
         }
         let library = &mut self.library;
         let current = |asked: &(u64, String)| asked.0 == epoch && asked.1 == typed;
@@ -6426,7 +6447,7 @@ impl SongFinder {
             };
             ((epoch, typed.to_owned()), Box::new(work) as crate::find::Work<SongMatches>)
         };
-        self.asker.answer(current, ask, wake).map(|rows| rows.as_slice())
+        self.asker.reply(current, ask, wake).map(|rows| rows.map(|rows| rows.as_slice()))
     }
 }
 
@@ -6721,8 +6742,8 @@ fn library_search(
     let typed = query.trim();
     let removed = &state.removed_songs;
     let songs = state.song_finder.rows(typed, epoch, show, hidden, removed, ui.ctx());
-    let songs_answered = songs.is_some();
-    let songs = songs.unwrap_or(&[]);
+    let songs_waiting = matches!(songs, Ok(None));
+    let songs_failed = songs.is_err();
     // What the words say nothing of a language for is read in the session's (or the language
     // chosen on the Bible page).
     let reading = state.bible.reading();
@@ -6745,21 +6766,39 @@ fn library_search(
     };
     let catalog_rows = state.catalog.found(typed, &state.songbooks.known.installed, epoch, skip, ui.ctx());
     let (bibles_answered, catalog_answered) = (bible_rows.is_some(), catalog_rows.is_some());
-    let answered = songs_answered && bibles_answered && catalog_answered;
-    // When the library answers it can insert rows ahead of the catalog and verses.
+    let answered = !songs_waiting && !songs_failed && bibles_answered && catalog_answered;
+    let results = &mut state.find_results;
+    // Song places only refer to the library they were found in. When the songs settle, all
+    // displayed rows must come from the current search, including any Bible and catalog replies.
+    if results.epoch != epoch {
+        *results = FindResults { epoch, ..FindResults::default() };
+    }
     let bible_rows = bible_rows.unwrap_or(&[]);
+    let catalog_rows = catalog_rows.unwrap_or(&[]);
+    let current_bibles = !bible_rows.is_empty();
+    let current_catalog = !catalog_rows.is_empty();
+    if !songs_waiting {
+        songs.ok().flatten().unwrap_or(&[]).clone_into(&mut results.songs);
+    }
+    if !songs_waiting || current_bibles {
+        bible_rows.clone_into(&mut results.bibles);
+    }
+    if !songs_waiting || current_catalog {
+        catalog_rows.clone_into(&mut results.catalog);
+    }
+    let songs = results.songs.as_slice();
     // As many as there is room for under the church's own songs, and always a few.
-    let catalog_rows = if songs_answered { catalog_rows.unwrap_or(&[]) } else { &[] };
     let room = SONGS_LISTED.saturating_sub(songs.len()).max(CATALOG_LEAST);
-    let catalog_rows = &catalog_rows[..catalog_rows.len().min(room)];
+    let catalog_rows = &results.catalog[..results.catalog.len().min(room)];
     // A passage stands before the songs; verses found by their words after them.
-    let (passage, verses) = match bible_rows.first() {
-        Some(first) if first.passage => (bible_rows, &[][..]),
-        _ if songs_answered => (&[][..], bible_rows),
-        _ => (&[][..], &[][..]),
+    let bible_rows = results.bibles.as_slice();
+    let (passage, verses) = if bible_rows.first().is_some_and(|first| first.passage) {
+        (bible_rows, &[][..])
+    } else {
+        (&[][..], bible_rows)
     };
     let total = passage.len() + songs.len() + catalog_rows.len() + verses.len();
-    if songs_answered {
+    if !songs_waiting {
         *picked = (*picked).min(total.saturating_sub(1));
     }
     let (up, down, enter, fresh_enter, command, escape) = ui.input(|input| {
@@ -6792,7 +6831,7 @@ fn library_search(
     if up {
         *picked = picked.saturating_sub(1);
     }
-    if down && (!songs_answered || *picked + 1 < total) {
+    if down && (songs_waiting || *picked + 1 < total) {
         *picked += 1;
     }
     let picked = *picked;
@@ -6948,10 +6987,12 @@ fn library_search(
                     let faint = faint(Found::Bible(found.lookup.clone()));
                     row(ui, place, FoundKind::Bible, &found.title, &found.tag, Some(&found.line), faint);
                 }
-                if total == 0 {
-                    let words = if answered {
+                if total == 0 || songs_failed {
+                    let words = if songs_failed {
+                        t("find.failed.library", "Couldn't search the song library")
+                    } else if answered {
                         t("find.nothing", "Nothing found")
-                    } else if !songs_answered {
+                    } else if songs_waiting {
                         t("find.looking.library", "Looking in the song library…")
                     } else if bibles_answered {
                         t("find.looking.songbooks", "Looking in the songbooks…")
@@ -7050,7 +7091,9 @@ fn library_search(
         let inside = |rect: Option<Rect>| rect.is_some_and(|rect| rect.contains(at));
         Some(!inside(state.find_rect) && !inside(list))
     }) == Some(true);
-    let pending = state.find_return.take().filter(|pending| pending.epoch == epoch && pending.typed == typed);
+    let pending =
+        state.find_return.take().filter(|pending| !songs_failed && pending.epoch == epoch && pending.typed == typed);
+    let was_pending = pending.is_some();
     let requested_pick = pending.as_ref().map_or(picked, |pending| pending.picked);
     let action = if !typing || escape || pressed_outside || clicked.is_some() {
         None
@@ -7063,7 +7106,14 @@ fn library_search(
         }
     };
     let action = action.filter(|action| {
-        if songs_answered {
+        // Return can use a Bible or catalog row already found for these words. A Return
+        // parked earlier still waits for the song reply, and never opens a row from older words.
+        let current = match at(requested_pick) {
+            Some(Pick::Bible(_)) => current_bibles,
+            Some(Pick::Catalog(_)) => current_catalog,
+            _ => false,
+        };
+        if !songs_waiting || (!was_pending && current) {
             true
         } else {
             state.find_return =
@@ -7185,6 +7235,8 @@ pub fn end_search(ctx: &egui::Context, state: &mut HomeState) {
     state.library_search = None;
     state.find_return = None;
     state.song_finder.asker.clear();
+    state.song_finder.library = None;
+    state.find_results = FindResults::default();
     state.search_resting = false;
     state.find_rows.clear();
     ctx.memory_mut(|memory| memory.surrender_focus(crate::studio::find_box_id()));
@@ -22072,7 +22124,7 @@ mod tests {
         let ctx = egui::Context::default();
         let mut finder = SongFinder::default();
         let hidden = [4, usize::MAX, usize::MAX, usize::MAX, usize::MAX];
-        let mut rows = |query| finder.rows(query, 1, &show, hidden, &[5], &ctx).unwrap().to_vec();
+        let mut rows = |query| finder.rows(query, 1, &show, hidden, &[5], &ctx).unwrap().unwrap().to_vec();
         assert_eq!(
             rows("LIGHT"),
             [(1, 0, None), (0, 0, Some("First light at dawn".to_owned())), (0, 1, Some("Light at dusk".to_owned()))]
@@ -22082,7 +22134,7 @@ mod tests {
         assert_eq!(rows("елка"), [(3, 0, None)]);
         assert_eq!(rows("еще будет"), [(3, 0, Some("Всё, что ещё будет".to_owned()))]);
         assert_eq!(rows("!"), [(2, 0, Some("Canción de la mañana!".to_owned()))]);
-        assert_eq!(finder.rows("LIGHT", 2, &show, hidden, &[1, 5], &ctx).unwrap()[0].0, 0);
+        assert_eq!(finder.rows("LIGHT", 2, &show, hidden, &[1, 5], &ctx).unwrap().unwrap()[0].0, 0);
     }
 
     #[test]
@@ -22096,28 +22148,132 @@ mod tests {
         let hidden = [usize::MAX; 5];
         let mut finder = SongFinder::default();
         finder.asker.use_worker();
-        let baseline = Instant::now();
+        SONGS_EXAMINED.with(|examined| examined.set(0));
         assert!(search_songs(show.presentations(), |_| true, "q").is_empty());
-        let baseline = baseline.elapsed();
-        // Time only asking and taking a ready reply, including the first snapshot and thread start.
-        let started = Instant::now();
+        assert_eq!(SONGS_EXAMINED.with(|examined| examined.replace(0)), 10_000);
+        let mut snapshot = None;
         for typed in ["q", "qx", "qxz", "qxzx", "qxzxz"] {
-            if let Some(rows) = finder.rows(typed, 1, &show, hidden, &[], &ctx) {
+            if let Some(rows) = finder.rows(typed, 1, &show, hidden, &[], &ctx).unwrap() {
                 assert!(rows.is_empty());
             }
+            assert_eq!(SONGS_EXAMINED.with(std::cell::Cell::get), 0, "a scan ran on the window thread for {typed}");
+            let (_, library) = finder.library.as_ref().expect("a snapshot was made");
+            let current = Arc::downgrade(library);
+            if let Some(first) = &snapshot {
+                assert!(std::sync::Weak::ptr_eq(first, &current), "the snapshot was rebuilt for {typed}");
+            } else {
+                snapshot = Some(current);
+            }
         }
-        let window = started.elapsed();
-        assert!(window * 5 < baseline, "five keystrokes took {window:?}; one inline scan took {baseline:?}");
 
         let deadline = Instant::now() + Duration::from_secs(10);
         loop {
-            if let Some(rows) = finder.rows("qxzxz", 1, &show, hidden, &[], &ctx) {
+            if let Some(rows) = finder.rows("qxzxz", 1, &show, hidden, &[], &ctx).unwrap() {
                 assert!(rows.is_empty());
                 break;
             }
             assert!(Instant::now() < deadline, "the worker did not answer the latest query");
             std::thread::sleep(Duration::from_millis(1));
         }
+    }
+
+    #[test]
+    fn typing_a_second_letter_keeps_the_rows_until_the_new_reply() {
+        let ctx = egui::Context::default();
+        let show = Show::new(vec![
+            Arc::new(parse_song_text("Alpha", "Words\n")),
+            Arc::new(parse_song_text("Amen", "Words\n")),
+        ]);
+        let mut state = HomeState { library_search: Some((String::new(), 0)), ..HomeState::default() };
+        let mut reply = state.song_finder.asker.hold_worker();
+        frame_commands(&ctx, &show, &mut state, vec![], 0.0);
+        frame_commands(&ctx, &show, &mut state, vec![Event::Text("a".to_owned())], 0.1);
+        reply(None);
+        frame_commands(&ctx, &show, &mut state, vec![], 0.2);
+        let first = state.find_rows.clone();
+        assert_eq!(first.len(), 2);
+
+        frame_commands(&ctx, &show, &mut state, vec![Event::Text("l".to_owned())], 0.3);
+        assert_eq!(state.library_search.as_ref().map(|(words, _)| words.as_str()), Some("al"));
+        assert_eq!(state.find_rows, first);
+        assert_eq!(state.find_results.songs, [(0, 0, None), (1, 0, None)]);
+
+        reply(None);
+        frame_commands(&ctx, &show, &mut state, vec![], 0.4);
+        assert_eq!(state.find_rows.len(), 1);
+        assert_eq!(state.find_results.songs, [(0, 0, None)]);
+    }
+
+    #[test]
+    fn a_bible_passage_appears_before_the_songs_answer() {
+        let ctx = egui::Context::default();
+        let show = Show::new(vec![Arc::new(parse_song_text("John 3:16", "Words\n"))]);
+        let mut state = HomeState { library_search: Some(("John 3:16".to_owned(), 0)), ..HomeState::default() };
+        let mut reply = state.song_finder.asker.hold_worker();
+        frame_commands(&ctx, &show, &mut state, vec![], 0.0);
+        assert_eq!(state.find_rows.len(), 1);
+        assert!(state.find_results.bibles[0].passage);
+        assert!(state.find_results.songs.is_empty());
+
+        reply(None);
+        frame_commands(&ctx, &show, &mut state, vec![], 0.1);
+        assert_eq!(state.find_rows.len(), 2);
+        assert!(state.find_results.bibles[0].passage);
+        assert_eq!(state.find_results.songs, [(0, 0, None)]);
+    }
+
+    #[test]
+    fn a_catalog_row_appears_before_the_songs_answer() {
+        let ctx = egui::Context::default();
+        let (show, mut state) = catalog_setting("early");
+        state.library_search = Some(("lantern".to_owned(), 0));
+        let mut reply = state.song_finder.asker.hold_worker();
+        frame_commands(&ctx, &show, &mut state, vec![], 0.0);
+        assert!(state.find_results.songs.is_empty());
+        assert!(state.find_results.catalog.iter().any(|row| row.hit.title == "Lantern of the bay"));
+        assert!(!state.find_rows.is_empty());
+
+        reply(None);
+        frame_commands(&ctx, &show, &mut state, vec![], 0.1);
+        assert!(!state.find_results.songs.is_empty());
+    }
+
+    #[test]
+    fn ending_the_search_drops_the_library_snapshot() {
+        let ctx = egui::Context::default();
+        let show = Show::new(vec![Arc::new(parse_song_text("Alpha", "Words\n"))]);
+        let mut state = HomeState { library_search: Some(("a".to_owned(), 0)), ..HomeState::default() };
+        frame_commands(&ctx, &show, &mut state, vec![], 0.0);
+        let (_, library) = state.song_finder.library.as_ref().expect("a snapshot was made");
+        let snapshot = Arc::downgrade(library);
+        end_search(&ctx, &mut state);
+        assert!(snapshot.upgrade().is_none());
+        assert!(state.find_results.songs.is_empty());
+    }
+
+    #[test]
+    fn a_panicking_song_search_drops_waiting_return() {
+        let ctx = egui::Context::default();
+        let show = Show::new(vec![Arc::new(parse_song_text("Alpha", "Words\n"))]);
+        let mut state = HomeState { library_search: Some(("a".to_owned(), 0)), ..HomeState::default() };
+        let mut reply = state.song_finder.asker.hold_worker();
+        frame_commands(&ctx, &show, &mut state, vec![], 0.0);
+        let commands = frame_commands(&ctx, &show, &mut state, pressed(Key::Enter, Modifiers::NONE), 0.1);
+        assert!(state.find_return.is_some());
+        assert!(!commands.iter().any(|command| matches!(command, Command::Select(_))));
+
+        reply(Some(Box::new(|| panic!("song search failed"))));
+        let texts = frame_texts(&ctx, &show, &mut state, vec![], 0.2);
+        assert!(texts.iter().any(|(words, _)| words == "Couldn't search the song library"));
+        assert!(state.find_return.is_none());
+
+        state.library_search = Some(("al".to_owned(), 0));
+        frame_commands(&ctx, &show, &mut state, vec![], 0.3);
+        reply(None);
+        let commands = frame_commands(&ctx, &show, &mut state, vec![], 0.4);
+        assert_eq!(state.find_rows.len(), 1);
+        assert!(!commands.iter().any(|command| matches!(command, Command::Select(_))));
+        assert!(state.find_return.is_none());
     }
 
     #[test]
