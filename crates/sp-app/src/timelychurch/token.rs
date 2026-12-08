@@ -35,8 +35,11 @@ fn keeping() -> std::sync::MutexGuard<'static, ()> {
 /// that it has none. The error (the store couldn't be read: a locked keyring, the Keychain's
 /// question answered Deny) is never taken for "no token".
 pub fn load(address: &str) -> Result<Option<String>, Unread> {
-    let kept = store::read(SERVICE, &account(address))
-        .map_err(|unread| Unread { words: not_read_words(&unread.words), denied: unread.denied })?;
+    let kept = store::read(SERVICE, &account(address)).map_err(|unread| {
+        let denied = unread.denied();
+        let words = not_read_words(&unread.words());
+        if denied { Unread::Denied(words) } else { Unread::Failed(words) }
+    })?;
     Ok(kept.filter(|token| !token.is_empty()))
 }
 
@@ -140,12 +143,8 @@ pub(super) mod store {
     fn fails(account: &str) -> Result<(), crate::secrets::Unread> {
         let failing = FAILING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         match failing.iter().find(|(have, _)| account.starts_with(have.as_str())) {
-            Some((_, true)) => {
-                Err(crate::secrets::Unread { words: "the person said no to the question".to_owned(), denied: true })
-            }
-            Some((_, false)) => {
-                Err(crate::secrets::Unread { words: "the keyring is locked".to_owned(), denied: false })
-            }
+            Some((_, true)) => Err(crate::secrets::Unread::Denied("the person said no to the question".to_owned())),
+            Some((_, false)) => Err(crate::secrets::Unread::Failed("the keyring is locked".to_owned())),
             None => Ok(()),
         }
     }
@@ -158,7 +157,7 @@ pub(super) mod store {
     }
 
     pub fn set(service: &str, account: &str, secret: &str) -> Result<(), String> {
-        fails(account).map_err(|unread| unread.words)?;
+        fails(account).map_err(crate::secrets::Unread::words)?;
         delete(service, account)?;
         let mut kept = KEPT.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         kept.push((service.to_owned(), account.to_owned(), secret.to_owned()));

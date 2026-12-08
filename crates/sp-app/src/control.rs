@@ -2925,6 +2925,19 @@ impl crate::App {
         Ok(Reply::with(lines.join("\n"), data))
     }
 
+    /// Why `sp voxlive` has no key to use: none was given (how to give one), or the key kept on
+    /// this computer couldn't be read (where to read it again: never from here, as reading it
+    /// may have the computer ask the operator).
+    fn voxlive_not_connected(&self) -> String {
+        if self.voxlive.status == crate::voxlive::Status::Unread {
+            "VoxLive isn't connected: the key kept on this computer couldn't be read. Try Again in Settings › \
+             Integrations › VoxLive."
+                .to_owned()
+        } else {
+            "VoxLive isn't connected: echo \"$KEY\" | sp voxlive connect".to_owned()
+        }
+    }
+
     /// `voxlive [screens | connect KEY | refresh | disconnect --yes]`: the connection to the
     /// church's VoxLive account. The key comes from `sp voxlive connect`'s standard input, and
     /// no reply ever has more of it than its first characters, VoxLive's own handle for it.
@@ -2942,6 +2955,10 @@ impl crate::App {
                 let mut text = match &self.voxlive.status {
                     crate::voxlive::Status::Refused(why) | crate::voxlive::Status::Trouble(why) => {
                         why.trim_end_matches('.').to_owned()
+                    }
+                    // Read again only when the operator asks, at the computer.
+                    status @ crate::voxlive::Status::Unread => {
+                        format!("VoxLive: {} (Try Again in Settings › Integrations › VoxLive)", status.words())
                     }
                     status => format!("VoxLive: {}", status.words()),
                 };
@@ -2962,7 +2979,7 @@ impl crate::App {
             }
             Some("screens") => {
                 if !self.voxlive.has_key() {
-                    return Err("VoxLive isn't connected: echo \"$KEY\" | sp voxlive connect".to_owned());
+                    return Err(self.voxlive_not_connected());
                 }
                 let lines: Vec<String> = self
                     .voxlive
@@ -3018,7 +3035,7 @@ impl crate::App {
             Some("look") => self.voxlive_look(args.get(2..).unwrap_or_default()),
             Some("refresh") => {
                 if !self.voxlive.has_key() {
-                    return Err("VoxLive isn't connected.".to_owned());
+                    return Err(self.voxlive_not_connected());
                 }
                 self.voxlive.refresh();
                 Ok(Reply::done("Finding the VoxLive screens again."))

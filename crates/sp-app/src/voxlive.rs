@@ -10,6 +10,10 @@
 //! - The key is sent only to VoxLive's address (or, for tests, to a stand-in on this computer),
 //!   with redirects off, so it never follows one elsewhere.
 //! - Every request runs on a thread of its own, never on the thread that draws.
+//! - A key kept that couldn't be read (the operator said no when macOS asked whether the app
+//!   may have it, a keyring stayed locked) is said once, apart from no key at all, and read
+//!   again only when the operator asks (a click on VoxLive's card, or its Try Again): never by
+//!   itself, as each read may have the computer ask again, over whatever is on the screens.
 //! - The screens are asked for every 30 seconds while connected. A key VoxLive refuses stops
 //!   the asking until another is given (VoxLive locks out an address that keeps trying a bad
 //!   key, which would stop the church's other devices too); "wait" answers are waited out.
@@ -320,6 +324,11 @@ pub enum Status {
     /// No key given.
     #[default]
     NoKey,
+    /// A key may be kept on this computer, but it couldn't be read: the operator said no when
+    /// the computer asked whether SoftPresenter may have it, or a keyring stayed locked (why is
+    /// in the log). Nothing is asked of VoxLive, and the key is read again only when the
+    /// operator asks ([`Client::read_key_again`]).
+    Unread,
     /// A key given, its first answer awaited.
     Checking,
     Connected,
@@ -334,6 +343,7 @@ impl Status {
     pub fn words(&self) -> String {
         match self {
             Status::NoKey => "Not connected".to_owned(),
+            Status::Unread => "Not connected; the key kept on this computer couldn't be read".to_owned(),
             Status::Checking => "Connecting…".to_owned(),
             Status::Connected => "Connected".to_owned(),
             Status::Refused(why) | Status::Trouble(why) => why.clone(),
@@ -361,8 +371,9 @@ enum Answer {
     Schema(u64, Result<Vec<(String, serde_json::Value)>, Problem>),
     /// A look saved (the screen as VoxLive stored it), or why not.
     Saved(String, Result<Screen, Saving>),
-    /// The key kept in the system's store, read at start-up (for the connection numbered so).
-    KeyRead(u64, Option<String>),
+    /// The key kept in the system's store, read at start-up or when asked again (for the
+    /// connection numbered so).
+    KeyRead(u64, store::Kept),
 }
 
 /// Why a look wasn't saved.
@@ -426,6 +437,9 @@ const SETTING_ORDER: [&str; 22] = [
     "passage",
 ];
 
+/// Reads the key kept on this computer: `store::load`, or a test's stand-in.
+type Reader = std::sync::Arc<dyn Fn() -> store::Kept + Send + Sync>;
+
 /// The connection to VoxLive: the key, the screens last found, and requests under way.
 pub struct Client {
     key: Option<String>,
@@ -452,6 +466,10 @@ pub struct Client {
     generation: u64,
     /// The kept key is still being read from the system's store.
     key_reading: bool,
+    /// What reads it.
+    read: Reader,
+    /// What the notices were told when it couldn't be read, while that stands.
+    unread_told: Option<String>,
     /// A look being saved, by its screen.
     pub saving: Option<String>,
     /// The last look saved or refused: its screen, and how it went.
@@ -466,29 +484,25 @@ pub struct Client {
 impl Client {
     /// The connection as it was left: with the key kept, if there is one, being checked.
     pub fn new() -> Client {
-        let mut client = Client::unread();
-        // The key is read from the system's store on a thread of its own: macOS may first ask
-        // the operator whether the app may have it (it asks again for each new build until the
-        // app is signed) and a keyring on Linux may ask to be unlocked, and the window must not
-        // wait for that answer.
-        let reader = client.tx.clone();
-        let started = std::thread::Builder::new().name("voxlive key".to_owned()).spawn(move || {
-            let _ = reader.send(Answer::KeyRead(0, store::load()));
-        });
-        if started.is_ok() {
-            client.key_reading = true;
-            client.status = Status::Checking;
-        }
+        Client::reading_with(std::sync::Arc::new(store::load))
+    }
+
+    /// The connection as it was left, its key read with `read`.
+    fn reading_with(read: Reader) -> Client {
+        let mut client = Client::blank(read);
+        client.start_reading();
         client
     }
 
-    /// The connection with no key, and none being read.
-    fn unread() -> Client {
+    /// The connection with no key, and none being read; `read` reads the one kept, when asked.
+    fn blank(read: Reader) -> Client {
         let (tx, rx) = channel();
         Client {
             key: None,
             status: Status::NoKey,
             key_reading: false,
+            read,
+            unread_told: None,
             screens: Vec::new(),
             found_at: None,
             failed_at: None,
@@ -508,13 +522,41 @@ impl Client {
         }
     }
 
-    /// What the notices say of the connection, each time the app wakes. A key refused is said
+    /// Reads the key kept from the system's store, on a thread of its own: macOS may first ask
+    /// the operator whether the app may have it (it asks again for each new build until the
+    /// app is signed) and a keyring on Linux may ask to be unlocked, and the window must not
+    /// wait for that answer. An answer that comes after a key was given or forgotten is let go.
+    fn start_reading(&mut self) {
+        let (reader, read, generation) = (self.tx.clone(), self.read.clone(), self.generation);
+        let started = std::thread::Builder::new().name("voxlive key".to_owned()).spawn(move || {
+            let _ = reader.send(Answer::KeyRead(generation, read()));
+        });
+        if started.is_ok() {
+            self.key_reading = true;
+            self.status = Status::Checking;
+        }
+    }
+
+    /// Reads the key kept again, when it couldn't be read: only when the operator asks (a click
+    /// on VoxLive's card in Settings › Integrations, or its Try Again), never by itself, as each
+    /// read may have the computer ask the operator again. True when a read was started.
+    pub fn read_key_again(&mut self) -> bool {
+        if self.status != Status::Unread || self.key_reading {
+            return false;
+        }
+        self.start_reading();
+        self.key_reading
+    }
+
+    /// What the notices say of the connection, each time the app wakes. A key kept that
+    /// couldn't be read is said once (`tell_unread`). A key refused is said
     /// at once, once while it stays refused. Trouble (VoxLive out of reach, or answering with a
     /// problem) is said once an outage, in the card's words (`notices::Outage`): after a while,
     /// or at once while a VoxLive screen is `on_screen`; a new key tried meanwhile goes on with
     /// the same outage, and it ends, its entry taken away, when VoxLive answers or refuses the
     /// key, or the key is forgotten (nothing is asked then). True when the notices changed.
     pub fn tell(&mut self, on_screen: bool, notices: &mut Notices) -> bool {
+        let unread = self.tell_unread(notices);
         let refused = matches!(self.status, Status::Refused(_));
         let tell_refusal = refused && !self.refusal_told;
         self.refusal_told = refused;
@@ -523,10 +565,33 @@ impl Client {
         }
         let heard = match self.status {
             Status::Trouble(_) => self.failed_at.map_or(Heard::Nothing, Heard::Failed),
-            Status::Connected | Status::Refused(_) | Status::NoKey => Heard::Ended,
+            Status::Connected | Status::Refused(_) | Status::NoKey | Status::Unread => Heard::Ended,
             Status::Checking => Heard::Nothing,
         };
-        self.outage.follow(heard, on_screen, || self.status.words(), notices) || tell_refusal
+        self.outage.follow(heard, on_screen, || self.status.words(), notices) || tell_refusal || unread
+    }
+
+    /// A key kept that couldn't be read is trouble in the notices, in plain words, said once
+    /// however often it is tried again and still can't be; the entry is taken back once a read
+    /// gets the key (or finds none kept), or a key is given or forgotten. True when the notices
+    /// changed.
+    fn tell_unread(&mut self, notices: &mut Notices) -> bool {
+        match self.status {
+            Status::Unread if self.unread_told.is_none() => {
+                let text = unread_words().to_owned();
+                notices.trouble(text.clone());
+                self.unread_told = Some(text);
+                true
+            }
+            // Read again, or the key read being checked: what was said stands until it is known.
+            Status::Unread | Status::Checking => false,
+            Status::NoKey | Status::Connected | Status::Refused(_) | Status::Trouble(_) => {
+                self.unread_told.take().is_some_and(|text| {
+                    notices.withdraw(&text);
+                    true
+                })
+            }
+        }
     }
 
     /// The look of this screen was closed: how its last save went no longer applies.
@@ -639,15 +704,16 @@ impl Client {
             {
                 continue;
             }
-            if let Answer::KeyRead(_, key) = answer {
+            if let Answer::KeyRead(_, kept) = answer {
                 self.key_reading = false;
-                match key {
-                    Some(key) => {
+                match kept {
+                    store::Kept::Key(key) => {
                         self.key = Some(key);
                         self.status = Status::Checking;
                         self.next = Some(Instant::now());
                     }
-                    None => self.status = Status::NoKey,
+                    store::Kept::Nothing => self.status = Status::NoKey,
+                    store::Kept::Unread => self.status = Status::Unread,
                 }
                 continue;
             }
@@ -753,6 +819,15 @@ impl Client {
             [next, schema].into_iter().flatten().min()
         }
     }
+}
+
+/// What the notices say of a key kept that couldn't be read: plain words, and where to try
+/// again (why it couldn't is in the log).
+fn unread_words() -> &'static str {
+    t(
+        "notices.voxlive.key_unread",
+        "VoxLive isn't connected: its key, kept on this computer, couldn't be read. Try again in Settings › Integrations › VoxLive.",
+    )
 }
 
 /// How the connection stands after the screens couldn't be had, and how soon to ask again (never,
@@ -1006,14 +1081,32 @@ mod store {
     const SERVICE: &str = "SoftPresenter VoxLive";
     const ACCOUNT: &str = "church API key";
 
+    /// What reading the key kept found.
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    pub enum Kept {
+        Key(String),
+        /// None is kept, or none can be: this computer has no store for it at all.
+        Nothing,
+        /// One may be kept, but it couldn't be read.
+        Unread,
+    }
+
     /// The key kept, if one is and it can be read. Why it couldn't be read goes in the log
     /// (never the key).
-    pub fn load() -> Option<String> {
-        match secrets::get(SERVICE, ACCOUNT) {
-            Ok(key) => key.map(|key| key.trim().to_owned()).filter(|key| !key.is_empty()),
-            Err(why) => {
+    pub fn load() -> Kept {
+        match secrets::read(SERVICE, ACCOUNT) {
+            Ok(key) => {
+                key.map(|key| key.trim().to_owned()).filter(|key| !key.is_empty()).map_or(Kept::Nothing, Kept::Key)
+            }
+            // A computer with no store at all (Linux without `secret-tool`) can't have a key
+            // kept: VoxLive is only not connected, as for a church that never set it up.
+            Err(secrets::Unread::NoStore(why)) => {
+                crate::applog::event("voxlive", &format!("no key can be kept on this computer: {why}"));
+                Kept::Nothing
+            }
+            Err(secrets::Unread::Denied(why) | secrets::Unread::Failed(why)) => {
                 crate::applog::event("voxlive", &format!("the key kept could not be read: {why}"));
-                None
+                Kept::Unread
             }
         }
     }
@@ -1137,7 +1230,7 @@ mod tests {
     /// A connection with no key, as if connected (nothing here reads the system's store for
     /// secrets or asks the network), and an empty list of notices.
     fn connected() -> (Client, Notices) {
-        let mut client = Client::unread();
+        let mut client = Client::blank(std::sync::Arc::new(|| store::Kept::Nothing));
         client.status = Status::Connected;
         (client, Notices::default())
     }
@@ -1386,6 +1479,92 @@ mod tests {
         not_saved(&mut client, "abc2345", Saving::Failed("VoxLive didn't take size (out_of_range).".to_owned()));
         answer(&mut client, Ok(Vec::new()), Instant::now(), false, &mut notices);
         assert!(client.said.is_some_and(|said| said.words.contains("didn't take size")));
+    }
+
+    /// A connection whose key kept is read with a stand-in for the system's store, which answers
+    /// as listed (then "nothing kept"); and how many times it was read.
+    fn reading(answers: Vec<store::Kept>) -> (Client, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+        let reads = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let answers = std::sync::Mutex::new(std::collections::VecDeque::from(answers));
+        let counted = reads.clone();
+        let client = Client::reading_with(std::sync::Arc::new(move || {
+            counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            answers.lock().unwrap().pop_front().unwrap_or(store::Kept::Nothing)
+        }));
+        (client, reads)
+    }
+
+    /// Ticks until the read under way (on a thread of its own) has been taken in.
+    fn read_in(client: &mut Client) {
+        let began = Instant::now();
+        while client.key_reading {
+            assert!(began.elapsed() < Duration::from_secs(10), "the key was never read");
+            client.tick();
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    /// Testers said no when macOS asked whether SoftPresenter may have the key it kept, and
+    /// VoxLive was only "not connected", with nothing said and nothing read again. It is said
+    /// once, apart from no key, and read again only when the operator asks, however long
+    /// something is on screen.
+    #[test]
+    fn a_key_that_couldnt_be_read_is_said_once_and_read_again_only_when_asked() {
+        use std::sync::atomic::Ordering::SeqCst;
+        let key = "vxk_test_0123456789abcdef".to_owned();
+        let (mut client, reads) = reading(vec![store::Kept::Unread, store::Kept::Unread, store::Kept::Key(key)]);
+        let mut notices = Notices::default();
+        read_in(&mut client);
+        assert_eq!(client.status, Status::Unread, "not the same as no key");
+        assert_ne!(client.status.words(), Status::NoKey.words());
+        assert!(client.tell(true, &mut notices));
+        assert_eq!(troubles(&notices), [unread_words()]);
+        assert_plain(unread_words());
+        // Never read again by itself, with VoxLive's captions on screen or not.
+        for on_screen in [true, false, true] {
+            for _ in 0..50 {
+                client.tick();
+                client.tell(on_screen, &mut notices);
+            }
+        }
+        assert_eq!(reads.load(SeqCst), 1);
+        assert_eq!(troubles(&notices).len(), 1, "said once");
+        // Try Again: read again, once however often it is asked meanwhile. Still not read:
+        // nothing more is said.
+        assert!(client.read_key_again());
+        assert!(!client.read_key_again(), "one read at a time");
+        read_in(&mut client);
+        assert_eq!(client.status, Status::Unread);
+        assert!(!client.tell(true, &mut notices));
+        assert_eq!(reads.load(SeqCst), 2);
+        assert_eq!(troubles(&notices).len(), 1, "not said twice");
+        // Read at last: the key is checked with VoxLive (its answer given here: nothing is
+        // asked of the network), and once connected the entry is taken back.
+        client.busy = true;
+        client.schema_next = None;
+        assert!(client.read_key_again());
+        read_in(&mut client);
+        assert_eq!((client.status.clone(), client.has_key()), (Status::Checking, true));
+        assert!(!client.tell(true, &mut notices));
+        assert_eq!(troubles(&notices).len(), 1, "kept while the key is checked");
+        answer(&mut client, Ok(Vec::new()), Instant::now(), true, &mut notices);
+        assert_eq!(client.status, Status::Connected);
+        assert!(troubles(&notices).is_empty(), "{:?}", troubles(&notices));
+        assert_eq!(reads.load(SeqCst), 3);
+        assert!(!client.read_key_again(), "connected: nothing to read again");
+    }
+
+    /// No key kept, or no store for one on this computer: not connected, and nothing said.
+    #[test]
+    fn no_key_kept_says_nothing() {
+        let (mut client, reads) = reading(vec![store::Kept::Nothing]);
+        let mut notices = Notices::default();
+        read_in(&mut client);
+        assert_eq!(client.status, Status::NoKey);
+        assert!(!client.tell(true, &mut notices));
+        assert!(notices.to_vec().is_empty());
+        assert!(!client.read_key_again());
+        assert_eq!(reads.load(std::sync::atomic::Ordering::SeqCst), 1);
     }
 
     #[test]

@@ -99,7 +99,7 @@ pub fn paused_interval(retry_after: Option<Duration>, max_age: Option<Duration>,
 
 /// Whether reading the system's store may put a question up each time, one whose dismissal it
 /// doesn't tell apart from other failures: on Linux, the keyring's unlock prompt, which
-/// `secret-tool` reports as it reports any other failure (`secrets::Unread::denied` is never set
+/// `secret-tool` reports as it reports any other failure (`secrets::Unread::Denied` is never given
 /// there).
 const ASKS_EACH_TIME: bool = cfg!(all(unix, not(target_os = "macos")));
 
@@ -804,10 +804,11 @@ impl Connection {
                     Err(unread) => {
                         // Turned down: said plainly, not in the system's words for it (a Mac's
                         // are "The user name or passphrase you entered is not correct").
-                        let why = if unread.denied { turned_down_words() } else { unread.words };
+                        let denied = unread.denied();
+                        let why = if denied { turned_down_words() } else { unread.words() };
                         crate::applog::problem(
                             "timelychurch",
-                            if unread.denied {
+                            if denied {
                                 "the kept connection couldn't be read: the system's question was turned down"
                             } else {
                                 "the kept connection couldn't be read"
@@ -815,10 +816,10 @@ impl Connection {
                         );
                         let first = self.read_failures == 0;
                         self.read_failures = self.read_failures.saturating_add(1);
-                        let by_itself = reads_again_by_itself(unread.denied, self.read_failures, ASKS_EACH_TIME);
+                        let by_itself = reads_again_by_itself(denied, self.read_failures, ASKS_EACH_TIME);
                         self.read_again = by_itself.then(|| Instant::now() + backoff(self.read_failures));
                         let words = unread_words(&why, by_itself);
-                        self.unread = Some(super::view::Unread { why, by_itself, denied: unread.denied });
+                        self.unread = Some(super::view::Unread { why, by_itself, denied });
                         self.trouble = Some(words.clone());
                         if first {
                             self.said.push(Said::NotRead(words));

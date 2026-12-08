@@ -5184,6 +5184,12 @@ impl App {
                     applog::event("voxlive", "the key was forgotten on this computer");
                 }
                 integrations::Request::Refresh => self.voxlive.refresh(),
+                // Asked by the operator (a click on VoxLive's card, or Try Again): never by itself.
+                integrations::Request::ReadKey => {
+                    if self.voxlive.read_key_again() {
+                        applog::event("voxlive", "reading the key kept on this computer again, as asked");
+                    }
+                }
                 // A screen's look opens with a preview: its display page in the preview mode for
                 // an app, which connects to nothing and costs nothing.
                 integrations::Request::OpenLook(screen) => {

@@ -27,33 +27,46 @@ use crate::i18n::{t, tf};
 const LONGEST: usize = 32 * 1024;
 
 /// What is kept under `service` and `account`, or `None` when nothing is. The error is a
-/// sentence.
+/// sentence. (TimelyChurch's token; its tests keep theirs in memory.)
+#[cfg_attr(test, allow(dead_code))]
 pub fn get(service: &str, account: &str) -> Result<Option<String>, String> {
     Store::for_app().get(service, account)
 }
 
-/// As [`get`], saying too whether the person said no to the system's question about it (the
-/// Keychain's Deny), so a caller doesn't ask again by itself. (The unit tests keep tokens in a
-/// store of their own.)
-#[cfg(not(test))]
+/// What is kept under `service` and `account`, as [`get`] says, but saying why it couldn't be
+/// read in a way the caller can tell apart: whether there is no store here at all, the person
+/// turned the system's question down (the Keychain's Deny), so a caller doesn't ask again by
+/// itself, or the store didn't give it.
 pub fn read(service: &str, account: &str) -> Result<Option<String>, Unread> {
     Store::for_app().read(service, account)
 }
 
-/// Why what is kept couldn't be read.
+/// Why what is kept couldn't be read. Each holds a sentence.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Unread {
-    /// In a sentence.
-    pub words: String,
-    /// The person turned the system's question down (on a Mac, Deny or Cancel when macOS asked
-    /// whether SoftPresenter may use the item), rather than the store being locked or failing.
-    /// Only a Mac tells the two apart; elsewhere this is always false.
-    pub denied: bool,
+pub enum Unread {
+    /// This computer has no store the app can use (Linux without `secret-tool`): nothing can
+    /// have been kept in it, so nothing is.
+    #[cfg_attr(not(all(unix, not(target_os = "macos"))), allow(dead_code))]
+    NoStore(String),
+    /// The person turned the system's question down: on a Mac, Deny or Cancel when macOS asked
+    /// whether SoftPresenter may use the item. Only a Mac tells this apart from [`Unread::Failed`].
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    Denied(String),
+    /// The store didn't give it: the keyring stayed locked, the store failed, or it is damaged.
+    Failed(String),
 }
 
 impl Unread {
-    fn failed(words: String) -> Unread {
-        Unread { words, denied: false }
+    /// Why, in words.
+    pub fn words(self) -> String {
+        match self {
+            Unread::NoStore(words) | Unread::Denied(words) | Unread::Failed(words) => words,
+        }
+    }
+
+    /// Whether the person turned the system's question down ([`Unread::Denied`]).
+    pub fn denied(&self) -> bool {
+        matches!(self, Unread::Denied(_))
     }
 }
 
@@ -89,15 +102,16 @@ impl Store {
 
     /// What is kept under `service` and `account`, or `None` when nothing is.
     pub fn get(&self, service: &str, account: &str) -> Result<Option<String>, String> {
-        self.read(service, account).map_err(|unread| unread.words)
+        self.read(service, account).map_err(Unread::words)
     }
 
-    /// The same, saying whether the person turned the system's question down ([`Unread`]).
+    /// What is kept under `service` and `account`, as `get` says, with why it couldn't be read
+    /// told apart ([`Unread`]).
     pub fn read(&self, service: &str, account: &str) -> Result<Option<String>, Unread> {
-        named(service, account).map_err(Unread::failed)?;
+        named(service, account).map_err(Unread::Failed)?;
         match self {
             Store::System => system::read(service, account),
-            Store::TestCopy(folder) => test_copy::get(folder, service, account).map_err(Unread::failed),
+            Store::TestCopy(folder) => test_copy::get(folder, service, account).map_err(Unread::Failed),
         }
     }
 
@@ -242,16 +256,16 @@ mod system {
 
     pub fn read(service: &str, account: &str) -> Result<Option<String>, Unread> {
         match get_generic_password(service, account) {
-            Ok(bytes) => String::from_utf8(bytes).map(Some).map_err(|_| Unread::failed(damaged())),
+            Ok(bytes) => String::from_utf8(bytes).map(Some).map_err(|_| Unread::Failed(damaged())),
             Err(e) if e.code() == NOT_FOUND => Ok(None),
-            Err(e) => Err(Unread {
-                words: tf(
+            Err(e) => {
+                let words = tf(
                     "integrations.kept.mac.unreadable",
                     "The Keychain could not be read: {error}",
                     &[("error", &e.to_string())],
-                ),
-                denied: TURNED_DOWN.contains(&e.code()),
-            }),
+                );
+                Err(if TURNED_DOWN.contains(&e.code()) { Unread::Denied(words) } else { Unread::Failed(words) })
+            }
         }
     }
 
@@ -307,19 +321,15 @@ mod system {
     }
 
     pub fn read(service: &str, account: &str) -> Result<Option<String>, Unread> {
-        get(service, account).map_err(Unread::failed)
-    }
-
-    pub fn get(service: &str, account: &str) -> Result<Option<String>, String> {
         match split::get(&Manager { account }, &entry_name(service, account)) {
-            Ok(Some(bytes)) => String::from_utf8(bytes).map(Some).map_err(|_| damaged()),
+            Ok(Some(bytes)) => String::from_utf8(bytes).map(Some).map_err(|_| Unread::Failed(damaged())),
             Ok(None) => Ok(None),
-            Err(Failure::Damaged) => Err(damaged()),
-            Err(Failure::Store(error)) => Err(tf(
+            Err(Failure::Damaged) => Err(Unread::Failed(damaged())),
+            Err(Failure::Store(error)) => Err(Unread::Failed(tf(
                 "integrations.kept.windows.unreadable",
                 "Windows' Credential Manager could not be read: {error}",
                 &[("error", &error)],
-            )),
+            ))),
         }
     }
 
@@ -377,18 +387,17 @@ mod system {
     }
 
     pub fn read(service: &str, account: &str) -> Result<Option<String>, Unread> {
-        get(service, account).map_err(Unread::failed)
-    }
-
-    pub fn get(service: &str, account: &str) -> Result<Option<String>, String> {
         secret_tool::get(PROGRAM.as_ref(), service, account, secret_tool::PATIENCE).map_err(|failure| {
-            words(failure, |error| {
+            // With no `secret-tool`, nothing can have been kept here.
+            let no_store = failure == Failure::NoTool;
+            let said = words(failure, |error| {
                 tf(
                     "integrations.kept.linux.unreadable",
                     "The system keyring could not be read: {error}",
                     &[("error", error)],
                 )
-            })
+            });
+            if no_store { Unread::NoStore(said) } else { Unread::Failed(said) }
         })
     }
 

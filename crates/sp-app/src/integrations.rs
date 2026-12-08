@@ -34,6 +34,8 @@ pub enum Request {
     Disconnect,
     /// Find the screens again now.
     Refresh,
+    /// Read the key kept on this computer again: it couldn't be read.
+    ReadKey,
     /// Open a screen's look to change it, by the screen's id.
     OpenLook(String),
     /// Save the look's changes to VoxLive; `anyway` even if the screen changed there since.
@@ -143,6 +145,9 @@ fn state_words(status: &Status) -> (Color32, String) {
         Status::Connected => (GOOD, t("integrations.state.connected", "Connected").to_owned()),
         Status::Checking => (TEXT_FAINT, t("integrations.state.connecting", "Connecting…").to_owned()),
         Status::NoKey => (TEXT_FAINT, t("integrations.state.not_connected", "Not connected").to_owned()),
+        Status::Unread => {
+            (Color32::from_rgb(230, 170, 60), t("integrations.voxlive.state.unread", "Key not read").to_owned())
+        }
         Status::Refused(_) => (crate::studio::TALLY, t("integrations.voxlive.state.refused", "Key refused").to_owned()),
         Status::Trouble(_) => {
             (Color32::from_rgb(230, 170, 60), t("integrations.voxlive.state.trouble", "Can't reach it").to_owned())
@@ -266,7 +271,14 @@ fn list(
                 songbooks.open = true;
             }
         }
-        Some(1) => view.open = true,
+        Some(1) => {
+            view.open = true;
+            // A key kept that couldn't be read is read again as its page opens: the operator
+            // is there to answer if the computer asks again.
+            if view.status == Status::Unread {
+                view.request = Some(Request::ReadKey);
+            }
+        }
         Some(2) => canva.open = true,
         Some(3) => timelychurch.open = true,
         Some(4) => *ndi.open = true,
@@ -483,7 +495,7 @@ fn warn(ui: &mut egui::Ui, text: &str) {
 
 /// Settings › Integrations › VoxLive: its screens, then the connection (the key kept, Find
 /// Screens Again and Disconnect); or, with no key, Connect. A key VoxLive refused shows Connect
-/// too, to paste another.
+/// too, to paste another; so does a key kept that couldn't be read, under Try Again.
 fn voxlive_page(ui: &mut egui::Ui, view: &mut View) {
     let what = t("integrations.voxlive.about.short", "Live translation captions on a screen");
     if page_head(ui, Mark::Logo(Logo::VoxLive), "VoxLive", state_words(&view.status), what) {
@@ -499,6 +511,10 @@ fn voxlive_page(ui: &mut egui::Ui, view: &mut View) {
         ),
     );
     match (view.status.clone(), view.key_hint.clone()) {
+        (Status::Unread, _) => {
+            unread_card(ui, view);
+            connect_card(ui, view);
+        }
         (Status::NoKey, _) | (_, None) => connect_card(ui, view),
         (status, Some(hint)) => {
             screens_card(ui, view);
@@ -592,6 +608,27 @@ fn connection_card(ui: &mut egui::Ui, view: &mut View, status: &Status, hint: &s
             Some(0) => view.request = Some(Request::Refresh),
             Some(_) => ask_to_disconnect(ui, "voxlive"),
             None => {}
+        }
+    });
+}
+
+/// The key kept on this computer couldn't be read: so, in plain words, and Try Again, which
+/// reads it again (the computer may ask again whether SoftPresenter may use it).
+fn unread_card(ui: &mut egui::Ui, view: &mut View) {
+    let title = t("integrations.connection.title", "Connection");
+    parts::card(ui, title, t("integrations.voxlive.connection.about", "The key, kept on this computer"), None, |ui| {
+        warn(
+            ui,
+            t(
+                "integrations.voxlive.unread",
+                "The key kept on this computer couldn't be read, so VoxLive isn't connected. Try again, and if the computer asks whether SoftPresenter may use it, allow it.",
+            ),
+        );
+        let line = t("integrations.voxlive.unread.line", "Reads the key kept on this computer again");
+        let keys = [parts::Key::plain(t("integrations.voxlive.try_again", "Try Again"))];
+        if parts::keys_row(ui, "voxlive key unread", t("integrations.voxlive.key", "Key"), line, None, &keys).is_some()
+        {
+            view.request = Some(Request::ReadKey);
         }
     });
 }
@@ -2166,6 +2203,42 @@ mod tests {
         });
     }
 
+    /// A tester said no when macOS asked whether SoftPresenter may have the key it kept, and
+    /// VoxLive's card said only "Not connected". It says the key wasn't read, with Try Again
+    /// (and Connect, to paste another); opening VoxLive's page from the list reads it again too.
+    #[test]
+    fn a_key_that_couldnt_be_read_says_so_and_is_read_again_only_when_asked() {
+        crate::i18n::with_language(crate::i18n::Language::English, || {
+            let ctx = crate::studio::tests::styled();
+            let mut services = Services::default();
+            services.voxlive.status = Status::Unread;
+            // The list: its card says so, and opening it asks for the key to be read again.
+            let words = drawn(&ctx, &mut services, 740.0, vec![]);
+            assert!(has(&words, "KEY NOT READ"), "{words:?}");
+            assert_eq!(services.voxlive.request, None, "nothing is read again by itself");
+            click(&ctx, &mut services, "VoxLive");
+            assert!(services.voxlive.open);
+            assert_eq!(services.voxlive.request.take(), Some(Request::ReadKey));
+            // Its page: why, Try Again, and Connect to paste another key.
+            let words = drawn(&ctx, &mut services, 740.0, vec![]);
+            assert!(has(
+                &words,
+                "The key kept on this computer couldn't be read, so VoxLive isn't connected. Try again, and if the \
+                 computer asks whether SoftPresenter may use it, allow it."
+            ));
+            assert!(has(&words, "Try Again") && has(&words, "WITH A KEY MADE IN VOXLIVE"));
+            assert!(!has(&words, "Find Screens Again"));
+            assert_eq!(services.voxlive.request, None, "drawn again, nothing is asked");
+            click(&ctx, &mut services, "Try Again");
+            assert_eq!(services.voxlive.request.take(), Some(Request::ReadKey));
+            // A page opened with no key kept asks nothing.
+            let mut services = Services::default();
+            click(&ctx, &mut services, "VoxLive");
+            assert!(services.voxlive.open);
+            assert_eq!(services.voxlive.request, None);
+        });
+    }
+
     #[test]
     fn canva_sync_shows_the_sync_the_presentation_where_it_goes_and_the_account() {
         crate::i18n::with_language(crate::i18n::Language::English, || {
@@ -2595,6 +2668,9 @@ mod tests {
         out_of_reach.voxlive.status = Status::Trouble(crate::notices::unreachable("VoxLive"));
         let mut signed_out = Services::default();
         signed_out.voxlive.open = true;
+        let mut not_read = Services::default();
+        not_read.voxlive.open = true;
+        not_read.voxlive.status = Status::Unread;
         let mut warned = canva_connected();
         warned.canva.settings.old_script_warning = true;
         warned.canva.old_steps = vec!["launchctl bootout gui/501/com.church.canva-sync".to_owned()];
@@ -2660,6 +2736,7 @@ mod tests {
             ("voxlive refused", refused),
             ("voxlive out of reach", out_of_reach),
             ("voxlive signed out", signed_out),
+            ("voxlive key not read", not_read),
             ("canva", canva_connected()),
             ("canva warned", warned),
             ("canva syncing", syncing),

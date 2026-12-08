@@ -271,6 +271,7 @@
   "notices.media_playlist.empty": "Diese Medienliste enthält nichts zum Abspielen.",
   "notices.media_playlist.none_played": "Keines der Videos in der Medienliste „{playlist}“ ließ sich abspielen, deshalb läuft sie nicht mehr in Schleife.",
   "notices.voxlive.saved": "In VoxLive gespeichert.",
+  "notices.voxlive.key_unread": "VoxLive ist nicht verbunden: Sein auf diesem Computer gespeicherter Schlüssel konnte nicht gelesen werden. Versuche es erneut unter Einstellungen › Integrationen › VoxLive.",
   "notices.voxlive.screen_deleted": "Der VoxLive-Bildschirm {name} wurde in VoxLive gelöscht, deshalb wurden seine Untertitel von den Bildschirmen genommen.",
   "notices.added_to_playlist": "{item} zum Ablauf {list} hinzugefügt.",
   "notices.bible.reading": "{name} wird gelesen…",

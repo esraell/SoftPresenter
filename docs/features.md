@@ -35,7 +35,7 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   button, a click elsewhere, or Escape, which then clears nothing and closes nothing else)
   marks everything seen. Clear All keeps a question that waits for its answer; the list keeps
   the last 40. Only trouble (a file that couldn't be read or saved, an output or a player that
-  stopped, VoxLive refusing its key, VoxLive or TimelyChurch out of reach for two minutes,
+  stopped, VoxLive refusing its key or its key kept not read, VoxLive or TimelyChurch out of reach for two minutes,
   TimelyChurch disconnecting the computer or refusing for now), questions, and what happened out of sight (added to another playlist, a file read,
   a Bible installed, written files) earn an entry, and every one goes in the log too; what the
   operator just did and can see is never said. The show keys (← → Space Enter) still run the
@@ -3113,7 +3113,14 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   change says nothing. A new key given meanwhile goes on with the same outage; Disconnect ends
   it, and its entry goes (nothing is asked then). Two failed answers more than five minutes
   apart (the computer slept) start its two minutes again. Disconnect forgets the key on this computer, after asking ("Disconnect VoxLive? … This can't
-  be undone.").
+  be undone."). A key kept that couldn't be read (the operator said no when macOS asked
+  whether SoftPresenter may have it, or a keyring stayed locked) isn't taken for no key: the
+  card says "Key not read", its page says so with Try Again (and Connect, to paste another),
+  and the notices say it once. The key is read again only when the operator asks, with Try
+  Again or a click on VoxLive's card in the list, never by itself (each read may have the
+  computer ask again); a key read at last takes the entry back. On Linux with no store for
+  secrets at all, nothing can have been kept: VoxLive is only not connected, and nothing is
+  said.
 - **Where keys and sign-ins are kept:** one store for every key and token the app holds
   (VoxLive's key, Canva Sync's secret and sign-in), on every system, never a plain file or the
   log. On a Mac it is the Keychain. On Windows it is the signed-in user's Credential Manager,
