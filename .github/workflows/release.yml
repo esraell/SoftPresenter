@@ -300,7 +300,7 @@ jobs:
             exit 1
           fi
           case "$VERSION" in
-          *-dev.*) title="SoftPresenter $VERSION (development build, not for Sunday use)" ;;
+          *-dev.*) title="SoftPresenter $VERSION (pre-release)" ;;
           *-*) title="SoftPresenter $VERSION (pre-release)" ;;
           *) title="SoftPresenter $VERSION" ;;
           esac

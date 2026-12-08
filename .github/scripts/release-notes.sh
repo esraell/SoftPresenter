@@ -35,7 +35,7 @@ windows="SoftPresenter-$version-windows.zip"
 case "$version" in
 *-*)
     cat <<'TEXT'
-**Pre-release: not for Sunday use yet.** This is SoftPresenter as it stands on its way to version 1. Things may still change: the core of how SoftPresenter works and looks will stay, and bugs will be fixed in the versions that come next. Keep your previous copy until you've tried a new one; Check for Updates tells you when one is out.
+**Pre-release.** This is SoftPresenter as it stands on its way to version 1, already used in Sunday services. Things may still change: the core of how SoftPresenter works and looks will stay, and bugs will be fixed in the versions that come next. Keep your previous copy until you've tried a new one; Check for Updates tells you when one is out.
 
 TEXT
     ;;
