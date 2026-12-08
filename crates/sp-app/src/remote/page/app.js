@@ -3670,7 +3670,7 @@ A.mirrorName = () => { const v = ($('mirrorName') || {}).value || ''; if (!v.tri
 // the computer's language first, named in that language, then English, Español, Русский, Українська, each written in itself.
 // Integrations: one entry per service; a new service is a new entry. `soon`: shown greyed until it works.
 const INTEGRATIONS = [{ id: 'wla', name: 'Worship Leader App', what: 'Free songbooks, one for each language' }, { id: 'vox', name: 'VoxLive', what: 'Live translation captions on a screen' },
-  { id: 'canva', name: 'Canva Sync', what: 'The announcements video, fresh from your Canva presentation' }, { id: 'timely', name: 'TimelyChurch', what: 'Service plans and set lists from your church planner', get soon() { return !timelySt().offered; } },
+  { id: 'canva', name: 'Canva Sync', what: 'The announcements video, fresh from your Canva presentation' }, { id: 'timely', name: 'TimelyChurch', what: 'Service plans and set lists from your church planner' },
   { id: 'ndi', name: 'NDI', mark: 'NDI', what: 'Send a screen over the network, and bring a camera into a slide' },
   { id: 'ha', name: 'Home Assistant', mark: 'HA', what: 'The church’s lights and the rest of its building, from a step' }];
 // The service pages (redrawn 26 November from the app's integrations.rs and songbooks.rs; the owner: "when clicking into the
@@ -3679,9 +3679,22 @@ const INTEGRATIONS = [{ id: 'wla', name: 'Worship Leader App', what: 'Free songb
 // Every sentence is the app's own integrations.* line; each hover tip there is a visible line here.
 const canvaSt = () => DOC.settings.canvaSync || (DOC.settings.canvaSync = { hint: 'OC-AZq3', redirect: 'http://127.0.0.1:47812/canva', design: 'https://www.canva.com/design/DAG4kR7xQ2s/view',
   pages: 7, divider: 4, updated: 'Sunday 30 November, 8:12 AM', file: 'Announcements 2026-11-30 0812.mp4', syncing: null, oldScript: false, refused: null });
-const timelySt = () => DOC.settings.timely || (DOC.settings.timely = { offered: false, on: false, church: 'Grace Fellowship', checked: 3, waiting: 1, trouble: false,
+// TimelyChurch's sample state, as the app's card stands (timelychurch/view.rs). `on`: connected. Not connected: `pairing`
+// (a code is being exchanged), `wait` (TimelyChurch asked to wait before another code: the time it said), `said` (why the
+// last Connect didn't connect), `gone` (disconnected in TimelyChurch). Connected: `trouble` (out of reach), `paused` (why
+// TimelyChurch turned the requests down for now), `unread` (the kept connection couldn't be read: 'locked', read again
+// by itself; 'denied', a Mac's question answered Deny; 'asked', only Check Now reads it again), `reading` (being read
+// again), and a service's `held` (its playlist waits until its song is off screen).
+const timelySt = () => DOC.settings.timely || (DOC.settings.timely = { on: false, church: 'Grace Fellowship', checked: '2:07 PM', waiting: 1, trouble: false, paused: '', unread: '', reading: false,
+  pairing: false, wait: '', said: '', gone: false,
   services: [{ name: 'Sunday Morning', when: 'Sunday 30 November', songs: 5, row: 'in_step' }, { name: 'Prayer Meeting', when: 'Wednesday 3 December', songs: 3, row: 'changed' },
-    { name: 'Sunday Morning', when: 'Sunday 7 December', songs: 6, row: 'newer' }] });
+    { name: 'Sunday Evening', when: 'Sunday 7 December', songs: 6, row: 'newer' }] });
+const TIMELY_CODE = [8, 12];      // how many characters a pairing code has; one that isn't is never sent
+const timelyFits = c => { const n = [...String(c || '').trim()].length; return n >= TIMELY_CODE[0] && n <= TIMELY_CODE[1]; };
+const TIMELY_WAIT = at => `TimelyChurch asked SoftPresenter to wait before another pairing code is tried. Try again after ${at}.`;
+const TIMELY_UNREAD = { locked: ['The connection kept on this computer couldn’t be read: The Keychain could not be read: User interaction is not allowed.', 'SoftPresenter reads it again by itself in a while, when nothing is on screen. Check Now reads it again at once. Disconnect forgets the connection on this computer'],
+  denied: ['macOS asked whether SoftPresenter may use the TimelyChurch connection kept in the Keychain, and the answer was Deny.', 'Check Now has macOS ask again: choose Always Allow there, and the services come in as before. Disconnect forgets the connection on this computer'],
+  asked: ['The connection kept on this computer couldn’t be read: the keyring is locked.', 'Check Now reads it again, and so does the next start. Disconnect forgets the connection on this computer'] };
 // Devices: coming, one card each, so a church sees its gear is planned for (spec 2026-11-26, slices 3–6)
 const DEVICES = [{ id: 'midi', name: 'MIDI', mark: 'MI', what: 'Cues in and out, and playback rigs', soon: true }, { id: 'deck', name: 'Stream Deck and Companion', mark: 'SD', what: 'Buttons your volunteers already use' },
   { id: 'osc', name: 'OSC', mark: 'OSC', what: 'Lighting desks, mixers and show control', soon: true }, { id: 'dmx', name: 'Lighting', mark: 'DMX', what: 'DMX over Art-Net and sACN', soon: true }];
@@ -3761,7 +3774,8 @@ C.fsPick = (v, [id]) => { fsState().picked[id] = !!v; render(); };
 A.fsImport = () => { const f = fsState(), sel = f.rows.filter(r => f.picked[r.id] && !r.why && fsNew(r)); if (!sel.length) return;
   Object.assign(f, { phase: 'importing', pct: 0, total: sel.reduce((n, r) => n + fsNew(r), 0), skipped: sel.reduce((n, r) => n + r.here, 0), done: sel }); render();
   const tick = () => { f.pct = Math.min(100, f.pct + 20); if (f.pct >= 100) { f.phase = 'done'; toast(`${fmtN(f.total)} songs came in from ${sel.length} ${sel.length === 1 ? 'songbook' : 'songbooks and libraries'}`); } render(); if (f.phase === 'importing') setTimeout(tick, 300); }; setTimeout(tick, 300); };
-const TIMELY_ROW = { in_step: 'Up to date', changed: 'Changed here', newer: 'Changed here; newer in TimelyChurch', removed: 'Removed in TimelyChurch' };
+const TIMELY_ROW = { in_step: 'Up to date', changed: 'Changed here', newer: 'Changed here; newer in TimelyChurch', removed: 'Removed in TimelyChurch', held: 'Waiting for its song' };
+const integSaid = t => t ? html`<p class="st-isaid">${t}</p>` : '';      // something said calmly: nothing to take care of, only to know
 const integLead = t => html`<p class="st-ilead">${t}</p>`;
 const integWarn = t => t ? html`<p class="st-iwarn">${t}</p>` : '';
 // NDI's own card (the owner, 28 November: "have it download ndi but then also do a check for updates for ndi", "have it
@@ -3995,16 +4009,34 @@ function integPage(it, card) {
   }
   const t = timelySt();
   const about = integLead('Your church’s upcoming setlists and service plans in TimelyChurch become playlists here, and their songs join the library with their translations, kept up to date during the week. A song or playlist you change here is never overwritten: TimelyChurch’s newer version is only offered. SoftPresenter tells TimelyChurch which songs were shown in each service, for your church’s song use report.');
-  if (!t.on) return [about, card('Connect to TimelyChurch', 'With a pairing code', html`
-      <p class="st-inote">In TimelyChurch, an administrator opens Setlists › Song Sync and makes a pairing code. Type your church’s TimelyChurch address and the code here. The connection is kept in this computer’s secure store and used only with your church’s TimelyChurch.</p>
-      ${stLine('Address', html`<input class="field" id="timelyAddr" placeholder="https://yourchurch.timelychurch.com" aria-label="Address">`)}
-      ${stLine('Pairing code', html`<input class="field" id="timelyCode" aria-label="Pairing code">`)}
-      <div class="st-rmacts"><button class="btn primary" data-a="timelyConnect">Connect</button></div>`)];
+  // Not connected. One place for what there is to say, over everything else: a wait before another code calmly (there is
+  // nothing to do but wait), the rest in amber. How long a code is stands under the field's name before anything is
+  // typed, and Connect is greyed until what is typed is that long (and through a wait), so a slip is put right in the
+  // field and never sent.
+  if (!t.on && !t.unread) { const typed = ($('timelyCode') || {}).value || '', ready = timelyFits(typed) && !t.pairing && !t.wait;
+    return [about, card('Connect to TimelyChurch', 'With a pairing code', html`
+      ${t.wait ? integSaid(TIMELY_WAIT(t.wait)) : integWarn(t.gone ? 'This computer was disconnected from TimelyChurch.' : t.said)}
+      <p class="st-inote">In TimelyChurch, an administrator opens Worship › Setlists › Devices and makes a pairing code in the Presentation apps card. Type the code here. The connection is kept in this computer’s secure store and used only with TimelyChurch.</p>
+      ${stLine('Pairing code', html`<input class="field" id="timelyCode" data-i="timelyCode" value="${typed}" autocomplete="off" autocapitalize="characters" spellcheck="false" aria-label="Pairing code">`, `${TIMELY_CODE[0]} to ${TIMELY_CODE[1]} characters. It works once, within 15 minutes of being made`)}
+      <div class="st-rmacts">${t.pairing ? html`<span class="st-rmlead">Connecting…</span>` : ''}<button class="btn primary" id="timelyGo" data-a="timelyConnect" ${{ disabled: !ready }}>Connect</button></div>`)]; }
+  // The connection is kept, but the computer's store for secrets wouldn't give it: why, that it is kept, what reads it
+  // again. Amber, with Check Now lit, only where it waits for the person; read again by itself, it is said calmly.
+  if (t.unread) { const [why, hint] = TIMELY_UNREAD[t.unread], waits = t.unread !== 'locked';
+    return [about, card('Connection', 'Not read yet', html`
+      ${waits ? integWarn(why) : integSaid(why)}
+      ${stLine(t.reading ? 'Reading it again…' : 'The connection is kept', html`<button class="btn ${waits ? 'primary' : ''}" data-a="timelyRead" ${{ disabled: t.reading }}>Check Now</button><button class="btn" data-a="timelyDisconnect">Disconnect</button>`, hint)}`)]; }
+  // Connected. A playlist TimelyChurch changed while its song is on screen says only that it waits, calmly, and one
+  // line under the rows says what for. Paused, the row names the church without "Connected to" and says under it that
+  // the connection is kept and what asks again, in place of the usual line about the keys.
+  const held = t.services.some(sv => sv.held), when = `last checked ${t.checked}`;
   return [about,
-    card('Upcoming services', t.services.length ? `${t.services.length} in TimelyChurch` : '', t.services.length ? t.services.map(sv => stLine(sv.name, html`<span class="st-trow ${sv.row}">${TIMELY_ROW[sv.row]}</span>`, `${sv.when} · ${sv.songs} ${sv.songs === 1 ? 'song' : 'songs'}`))
+    card('Upcoming services', t.services.length ? `${t.services.length} in TimelyChurch` : '', t.services.length ? html`${t.services.map(sv => { const row = sv.held ? 'held' : sv.row; return stLine(sv.name, html`<span class="st-trow ${row}">${TIMELY_ROW[row]}</span>`, `${sv.when} · ${sv.songs} ${sv.songs === 1 ? 'song' : 'songs'}`); })}
+        ${held ? html`<p class="st-inote">TimelyChurch changed a playlist whose song is on screen. It is brought up to date as soon as that song is off screen.</p>` : ''}`
       : html`<p class="st-inote">No upcoming services in TimelyChurch.</p>`),
-    card('Connection', t.trouble ? 'Can’t reach it' : 'Connected', html`
-      ${stLine(`Connected to ${t.church} · last checked ${t.checked} min ago`, html`<button class="btn" data-a="say:Asking TimelyChurch for changes">Check Now</button><button class="btn" data-a="timelyDisconnect">Disconnect</button>`, 'Check Now asks TimelyChurch for changes now (it is asked every few minutes anyway). Disconnect forgets the connection on this computer; the songs and playlists it made stay')}
+    card('Connection', t.paused ? 'Paused' : t.trouble ? 'Can’t reach it' : 'Connected', html`
+      ${integWarn(t.paused || (t.trouble ? 'TimelyChurch can’t be reached. SoftPresenter keeps trying. Check this computer’s internet connection.' : ''))}
+      ${stLine(t.paused ? `${t.church} · ${when}` : `Connected to ${t.church} · ${when}`, html`<button class="btn" data-a="say:Asking TimelyChurch for changes">Check Now</button><button class="btn" data-a="timelyDisconnect">Disconnect</button>`,
+        t.paused ? 'The connection is kept. SoftPresenter asks TimelyChurch again by itself, about every 15 minutes, and carries on as soon as it answers. Check Now asks at once.' : 'Check Now asks TimelyChurch for changes now (it is asked every few minutes anyway). Disconnect forgets the connection on this computer; the songs and playlists it made stay')}
       ${t.waiting ? html`<p class="st-inote">${t.waiting === 1 ? '1 song shown is waiting to be told to TimelyChurch.' : `${t.waiting} songs shown are waiting to be told to TimelyChurch.`}</p>` : ''}`)];
 }
 A.haConnect = () => { const a = (($('haAddr') || {}).value || '').trim(), t = (($('haToken') || {}).value || '').trim(), h = haSt();
@@ -4021,15 +4053,20 @@ A.canvaSync = () => { const c = canvaSt(); if (!c.divider) return refuse('No div
 A.canvaRead = () => { const c = canvaSt(); c.pages = c.pages || 7; render(); };
 A.canvaDivider = ([n]) => mutate(() => { canvaSt().divider = +n; });
 A.canvaDisconnect = () => confirmDo('Disconnect Canva Sync?', 'The sign-in is forgotten on this computer; it stays in Canva until you take it back there.', 'Disconnect', () => mutate(() => { DOC.settings.canva = false; }));
-A.timelyConnect = () => { const a = ($('timelyAddr') || {}).value || '', c = ($('timelyCode') || {}).value || ''; if (!a.trim() || !c.trim()) return refuse('Type the address and the pairing code'); mutate(() => { timelySt().on = true; }); };
-A.timelyDisconnect = () => confirmDo('Disconnect TimelyChurch?', 'This computer stops following TimelyChurch and forgets its connection. The songs and playlists it made stay as they are.', 'Disconnect', () => mutate(() => { timelySt().on = false; }));
-const integState = x => { if (x.soon) return { tone: 'soon', text: x.id === 'timely' ? 'Coming soon' : 'Coming' };
+A.timelyConnect = () => { const t = timelySt(), c = ($('timelyCode') || {}).value || ''; if (!timelyFits(c) || t.pairing || t.wait) return;      // greyed: never sent
+  Object.assign(t, { pairing: true, said: '', gone: false }); $('timelyCode').value = ''; render();      // the code isn't kept once it is sent
+  setTimeout(() => { t.pairing = false; mutate(() => { t.on = true; }); toast(`Connected to TimelyChurch: ${t.church}. Its upcoming services come in as playlists.`); }, 900); };
+A.timelyRead = () => { const t = timelySt(); t.reading = true; render(); setTimeout(() => { Object.assign(t, { reading: false, unread: '', on: true }); render(); }, 900); };
+A.timelyDisconnect = () => confirmDo('Disconnect TimelyChurch?', 'This computer stops following TimelyChurch and forgets its connection. The songs and playlists it made stay as they are.', 'Disconnect', () => mutate(() => { Object.assign(timelySt(), { on: false, unread: '', paused: '', trouble: false, reading: false }); }));
+const integState = x => { if (x.soon) return { tone: 'soon', text: 'Coming' };
   if (x.id === 'ndi') { const n = ndiUp(); return ndiState() === 'none' ? { tone: 'off', text: 'Not installed' } : n.phase === 'newer' ? { tone: 'warn', text: 'Update may be out' } : { tone: 'on', text: `Installed · ${n.v}` }; }
   if (x.id === 'deck') { const n = deckDevs().length; return !n ? { tone: 'off', text: 'Not paired' } : !DOC.settings.remote ? { tone: 'warn', text: 'Remote Control is off' } : { tone: 'on', text: `${n} paired` }; }
   if (x.id === 'ha') { const h = haSt(); return !h.on ? { tone: 'off', text: 'Not connected' } : h.unreachable ? { tone: 'warn', text: 'Can’t reach it' } : { tone: 'on', text: 'Connected' }; }
   if (x.id === 'wla') { const n = Object.keys(catHave()).length; return Object.keys(catState().dl).length ? { tone: 'off', text: 'Downloading…' } : n ? { tone: 'on', text: `${n} songbook${n === 1 ? '' : 's'}` } : { tone: 'off', text: 'Not downloaded' }; }      // the app's state_words
   if (x.id === 'vox') return DOC.voxlive.connected ? { tone: 'on', text: `Connected · ${DOC.voxlive.screens.length} screens` } : { tone: 'off', text: 'Not connected' };
-  if (x.id === 'timely') return timelySt().on ? (timelySt().trouble ? { tone: 'warn', text: 'Can’t reach it' } : { tone: 'on', text: 'Connected' }) : { tone: 'off', text: 'Not connected' };
+  if (x.id === 'timely') { const t = timelySt();      // the app's timelychurch_state
+    return t.unread ? { tone: t.unread === 'locked' ? 'off' : 'warn', text: 'Not read yet' } : t.on ? (t.paused ? { tone: 'warn', text: 'Paused' } : t.trouble ? { tone: 'warn', text: 'Can’t reach it' } : { tone: 'on', text: 'Connected' })
+      : t.pairing ? { tone: 'off', text: 'Connecting…' } : t.gone ? { tone: 'bad', text: 'Disconnected' } : { tone: 'off', text: 'Not connected' }; }
   return DOC.settings.canva ? (canvaSt().divider ? { tone: 'on', text: 'Connected' } : { tone: 'on', text: 'Connected: choose the design' }) : { tone: 'off', text: 'Not connected' }; };
 // A service's logo: its own mark when logos.js has one (each used under that company's terms), else its initials
 const integLogo = (x, size = '') => html`<span class="st-logo ${size}" aria-hidden="true">${typeof LOGOS === 'object' && LOGOS[x.id] ? LOGOS[x.id] : x.mark || x.name.split(/\s+/).map(w => w[0]).join('').slice(0, 2)}</span>`;
@@ -7449,6 +7486,7 @@ const TYPED = {
   bref: v => typedRef(v),
   biblesFilter: v => { put('biblesList', biblesList(v)); }, bbFind: v => { bbState().q = v; bbDraw(); },
   fontFind: v => { put('fontList', fontRows(v)); },
+  timelyCode: v => { const b = $('timelyGo'), t = timelySt(); if (b) b.disabled = !(timelyFits(v) && !t.pairing && !t.wait); },      // Connect is greyed until what is typed is as long as a pairing code
 };
 document.addEventListener('input', e => { const k = e.target.dataset && e.target.dataset.i; if (k && TYPED[k]) TYPED[k](e.target.value, e.target); });
 document.addEventListener('pointerup', e => { if (e.target.matches && e.target.matches('input[type=range]')) e.target.blur(); });
@@ -7941,7 +7979,20 @@ const DEMOS = {
   integwlanone: () => DEMOS.integ('wla'), integwlaoff: () => { catState().offline = true; DEMOS.integ('wla'); }, integwlalook: () => { catState().looking = true; DEMOS.integ('wla'); },
   integcanva: () => { DOC.settings.canva = true; DEMOS.integ('canva'); }, integcanvaoff: () => { DOC.settings.canva = false; canvaSt().oldScript = true; DEMOS.integ('canva'); },
   integcanvanew: () => { DOC.settings.canva = true; Object.assign(canvaSt(), { pages: 0, divider: 0, design: '' }); DEMOS.integ('canva'); },
-  integtimely: () => { Object.assign(timelySt(), { offered: true, on: true }); DEMOS.integ('timely'); }, integtimelyoff: () => { timelySt().offered = true; DEMOS.integ('timely'); }, rmoff: () => { DOC.settings.remote = false; DEMOS.remote(); },
+  integtimely: () => { timelySt().on = true; DEMOS.integ('timely'); }, integtimelyoff: () => DEMOS.integ('timely'),
+  // TimelyChurch's card in each state the app's has (the same names as the app's SOFTPRESENTER_TIMELYCHURCH_SHOW, where it has them)
+  integtimelyheld: () => { const t = timelySt(); t.on = true; t.services[0].held = true; DEMOS.integ('timely'); },
+  integtimelyheldtwo: () => { const t = timelySt(); t.on = true; t.services[0].held = t.services[2].held = true; DEMOS.integ('timely'); },
+  integtimelyunreachable: () => { Object.assign(timelySt(), { on: true, trouble: true }); DEMOS.integ('timely'); },
+  integtimelyunread: () => { Object.assign(timelySt(), { on: true, unread: 'locked' }); DEMOS.integ('timely'); },
+  integtimelydenied: () => { Object.assign(timelySt(), { on: true, unread: 'denied' }); DEMOS.integ('timely'); },
+  integtimelypaused401: () => { Object.assign(timelySt(), { on: true, paused: 'TimelyChurch didn’t recognise this computer’s connection just now. If it keeps saying so, disconnect here and connect again with a new pairing code.' }); DEMOS.integ('timely'); },
+  integtimelypaused403: () => { Object.assign(timelySt(), { on: true, paused: 'Your church’s TimelyChurch subscription isn’t active, so its services can’t come in for now.' }); DEMOS.integ('timely'); },
+  integtimelypairing: () => { timelySt().pairing = true; DEMOS.integ('timely'); },
+  integtimelywait: () => { timelySt().wait = '2:32 PM'; DEMOS.integ('timely'); },
+  integtimelycode: () => { DEMOS.integ('timely'); const f = $('timelyCode'); f.value = 'DEMO-20'; TYPED.timelyCode(f.value); },
+  integtimelyrefused: () => { timelySt().said = 'TimelyChurch didn’t take that pairing code. Make a new one in TimelyChurch (Worship › Setlists › Devices) and type it here.'; DEMOS.integ('timely'); },
+  integtimelygone: () => { timelySt().gone = true; DEMOS.integ('timely'); }, rmoff: () => { DOC.settings.remote = false; DEMOS.remote(); },
   rmfirst: () => { DOC.settings.remote = false; Object.assign(rmSet(), { password: false, devices: [], pages: [] }); DEMOS.remote(); },
   rmnone: () => { Object.assign(rmSet(), { pages: [] }); DEMOS.remote(); },
   rmwarn: () => { Object.assign(rmSet(), { short: true, wrong: 3 }); state.rmChange = true; DEMOS.remote(); for (const d of document.querySelectorAll('.st-rmmore')) d.open = true; }, font: () => { DEMOS.edit(); A.fontSheet(); },
