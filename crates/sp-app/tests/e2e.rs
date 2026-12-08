@@ -3417,7 +3417,11 @@ fn a_30_fps_video_goes_out_evenly_from_an_ndi_screen_that_sends_59_94_a_second()
         say_skipped(name, &why);
         return;
     }
-    assert!(late <= 3, "{late} of {sent} pictures went out late{}", run.context());
+    assert!(
+        late <= 3,
+        "{late} of {sent} pictures went out late ({again} repeated, {skipped} skipped, longest 5 ms sleep {slept:.0?}){}",
+        run.context()
+    );
     assert!(again * 10 >= sent * 9, "{again} sent again between {sent} new pictures{}", run.context());
     assert!(skipped <= 3, "{skipped} of {sent} pictures were passed over{}", run.context());
 }
