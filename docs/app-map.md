@@ -494,7 +494,9 @@ counted only while somebody watches it (or NDI can't count its receivers), like 
 `[decklink]` lines: new pictures sent (and how many a second, against the rate the
 source says it sends); repeated (the same picture sent again because nothing new came for one
 picture's time, as it is all the time while a slide stays: a watched source sends at its rate
-whatever the screens do, `Gate` in `lib.rs`); late (a new picture more than one and a
+whatever the screens do, `Gate` in `lib.rs`; and once between every two pictures of a video
+that comes at half the source's rate, a 30 fps video at 59.94 a second, so that each new
+picture goes two of the source's turns after the one before, `Beat` in `lib.rs`); late (a new picture more than one and a
 half pictures' times after the one before, while pictures are moving, at the pictures' own
 pace: a thirtieth of a second for a 30 fps video, a 24 fps video's own time for that, which
 the source follows slowly from the gaps on time, so a slower video's steady pace is no

@@ -3322,6 +3322,106 @@ fn a_window_whose_pictures_come_late_never_holds_up_the_pictures_sent_over_ndi()
     }
 }
 
+/// A 30 fps video on a screen sent over NDI at 59.94 a second goes out evenly: each new picture
+/// two of the source's picture times after the one before, sent again once in between, and none
+/// counted late. As it was, a picture handed over a moment late found the one before it being
+/// sent again and went a whole picture's time later: with the stand-in for NDI, which takes a
+/// picture in no time, one in five or so was late. Told from the source's own lines, every two
+/// seconds.
+#[test]
+fn a_30_fps_video_goes_out_evenly_from_an_ndi_screen_that_sends_59_94_a_second() {
+    let name = "a_30_fps_video_goes_out_evenly_from_an_ndi_screen_that_sends_59_94_a_second";
+    // Pictures are timed to a few hundredths of a second here: not on the shared, slow
+    // computers the automatic checks run on, where anything may come late.
+    if std::env::var_os("GITHUB_ACTIONS").is_some() || std::env::var_os("CI").is_some() {
+        say_skipped(name, "pictures aren't timed on the computers of the automatic checks");
+        return;
+    }
+    let Some(run) = Run::new(name) else { return };
+    let Some(ffmpeg) = sp_video::ffmpeg_program() else {
+        say_skipped(name, "FFmpeg isn't on this computer");
+        return;
+    };
+    // Twenty seconds of a moving test picture at 30 a second, which FFmpeg plays on every system.
+    let video = run.file("Moving.mkv");
+    let made = Command::new(ffmpeg)
+        .args(["-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=s=320x180:r=30:d=20", "-c:v", "ffv1"])
+        .arg(&video)
+        .stdin(Stdio::null())
+        .status();
+    if !made.is_ok_and(|status| status.success()) {
+        say_skipped(name, "this computer's FFmpeg can't make a test video");
+        return;
+    }
+    // A stand-in for NDI that somebody is always watching, which says how its pictures went out
+    // every two seconds.
+    let copy = run.start(&[("SOFTPRESENTER_PRETEND_NDI", "2")]);
+    if draws_in_software(&copy) {
+        say_skipped(name, "this computer draws in software, too slowly to time pictures by");
+        copy.quit().assert_clean(&run);
+        return;
+    }
+    copy.ok(&["media", "add", &video.to_string_lossy()]);
+    copy.ok(&["screen", "add", "audience", "Stream", "on", "ndi", "Even video"]);
+    copy.ok(&["screen", "set", "Stream", "rate=59.94"]);
+    // How busy this computer is meanwhile: the longest a sleep of 5 ms takes here.
+    let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let theirs = done.clone();
+    let busy = std::thread::spawn(move || {
+        let mut longest = Duration::ZERO;
+        while !theirs.load(Ordering::Relaxed) {
+            let began = Instant::now();
+            std::thread::sleep(Duration::from_millis(5));
+            longest = longest.max(began.elapsed());
+        }
+        longest
+    });
+    copy.ok(&["media", "show", "Moving.mkv"]);
+    std::thread::sleep(Duration::from_millis(12_500));
+    done.store(true, Ordering::Relaxed);
+    let slept = busy.join().unwrap_or_default();
+    let quitted = copy.quit();
+    quitted.assert_clean(&run);
+    // The lines of the spells the video played right through: some sixty new pictures each.
+    // (Its first moments, while the pictures' pace is being found, are in the line before.)
+    let figure = |line: &str, before: &str| -> Option<u32> {
+        let upto = &line[..line.find(before)?];
+        upto.rsplit(|c: char| !c.is_ascii_digit()).next()?.parse().ok()
+    };
+    let lines: Vec<(u32, u32, u32, u32)> = quitted
+        .log
+        .lines()
+        .filter(|line| line.contains("NDI \"Even video\" at ") && line.contains("59.94fps"))
+        .filter_map(|line| {
+            Some((
+                figure(line, " pictures sent")?,
+                figure(line, " repeated")?,
+                figure(line, " late,")?,
+                figure(line, " skipped")?,
+            ))
+        })
+        .filter(|(sent, ..)| *sent >= 55)
+        .skip(1)
+        .collect();
+    let total = |of: fn(&(u32, u32, u32, u32)) -> u32| lines.iter().map(of).sum::<u32>();
+    let (sent, again, late, skipped) =
+        (total(|line| line.0), total(|line| line.1), total(|line| line.2), total(|line| line.3));
+    say(&format!(
+        "a 30 fps video over NDI at 59.94: in {} spells of two seconds, {sent} new pictures, {again} sent again, \
+         {late} late, {skipped} passed over (a sleep of 5 ms took up to {slept:.0?})",
+        lines.len()
+    ));
+    assert!(lines.len() >= 3, "the video played for too few of the source's lines{}", run.context());
+    if slept > Duration::from_millis(30) && (late > 3 || again * 10 < sent * 9 || skipped > 3) {
+        let why = format!("this computer was too busy to time pictures by (a sleep of 5 ms took {slept:.0?})");
+        say_skipped(name, &why);
+        return;
+    }
+    assert!(late <= 3, "{late} of {sent} pictures went out late{}", run.context());
+    assert!(again * 10 >= sent * 9, "{again} sent again between {sent} new pictures{}", run.context());
+    assert!(skipped <= 3, "{skipped} of {sent} pictures were passed over{}", run.context());
+}
+
 /// A screen's window uncovered while a fade is under way (another window going from over it, as
 /// over a quiet copy's, behind everything, on a computer running other tests) lets the fade go on
 /// to its end, in the windows and on NDI. It used to have every screen drawn again at once, which

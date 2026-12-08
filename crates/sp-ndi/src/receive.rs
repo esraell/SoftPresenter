@@ -229,6 +229,117 @@ mod tests {
         drop(incoming);
     }
 
+    /// Measures, by hand, how NDI itself paces a source's sends (`clock_video`): how long a
+    /// send takes by itself, straight after another, and some milliseconds after a picture sent
+    /// again a turn late, at 59.94 a second with a receiver watching in this same program.
+    /// What the source's own rule for sending again rests on:
+    /// `cargo test -p sp-ndi -- --ignored --nocapture how_ndi_paces`.
+    #[test]
+    #[ignore = "needs the NDI runtime and the network"]
+    fn how_ndi_paces_a_sources_sends_is_said() {
+        let Ok(runtime) = crate::runtime::get() else { return };
+        let rate = crate::Rate::R59_94;
+        let name = format!("sp-ndi-pacing-{}", std::process::id());
+        let source = crate::runtime::Source::new(runtime, &name, rate).expect("starts");
+        let finder = Finder::start();
+        let began = Instant::now();
+        let found = loop {
+            if let Some(found) = finder.sources().into_iter().find(|n| n.ends_with(&format!("({name})"))) {
+                break found;
+            }
+            assert!(began.elapsed() < Duration::from_secs(15), "the source is never found");
+            std::thread::sleep(Duration::from_millis(100));
+        };
+        let incoming = Incoming::start(&found, false, |_| {});
+        let (w, h) = (1920u32, 1080u32);
+        // Two pictures that differ, with something in them to compress.
+        let picture = |shift: usize| -> Vec<u8> {
+            (0..w as usize * h as usize * 4).map(|i| ((i / 4 + shift * 97) % 251) as u8).collect()
+        };
+        let pictures = [picture(0), picture(1)];
+        let began = Instant::now();
+        while source.receivers().unwrap_or(0) == 0 {
+            source.send(w, h, &pictures[0], false);
+            assert!(began.elapsed() < Duration::from_secs(15), "nobody ever watches");
+        }
+        let ms = |took: Duration| took.as_secs_f64() * 1000.0;
+        let until = |at: Instant| {
+            while Instant::now() < at {
+                std::hint::spin_loop();
+            }
+        };
+        // One send begun at `at`: when it began and when it returned.
+        let send = |at: Instant, which: usize| {
+            until(at);
+            let began = Instant::now();
+            source.send(w, h, &pictures[which % 2], false);
+            (began, Instant::now())
+        };
+        let rest = || std::thread::sleep(Duration::from_millis(200));
+        let frame = rate.frame();
+        println!("one picture's time: {:.2} ms", ms(frame));
+        for _ in 0..5 {
+            rest();
+            let (began, ended) = send(Instant::now(), 0);
+            println!("by itself: took {:.1} ms", ms(ended - began));
+        }
+        for after in [2.0, 5.0, 10.0, 14.0, 18.0, 25.0, 33.4] {
+            for _ in 0..3 {
+                rest();
+                let (first, first_ended) = send(Instant::now(), 0);
+                let (began, ended) = send(first + Duration::from_secs_f64(after / 1000.0), 1);
+                println!(
+                    "{after} ms after another began (which took {:.1}): began {:.1} after, took {:.1}, returned {:.1} \
+                     after the first began",
+                    ms(first_ended - first),
+                    ms(began - first),
+                    ms(ended - began),
+                    ms(ended - first)
+                );
+            }
+        }
+        // As the source does now: a new picture, the same again two turns after its send
+        // returned, and the next new one some milliseconds after that.
+        for after in [0.0, 2.0, 4.0, 6.0, 8.0, 10.0, 12.0, 14.0] {
+            for _ in 0..3 {
+                rest();
+                let (_, new_ended) = send(Instant::now(), 0);
+                let (again, again_ended) = send(new_ended + frame * 2, 0);
+                let (began, ended) = send(again + Duration::from_secs_f64(after / 1000.0), 1);
+                println!(
+                    "sent again two turns on (took {:.1}), next new one handed {after} ms after that began: began \
+                     {:.1} after, took {:.1}; {:.1} ms between the two new ones",
+                    ms(again_ended - again),
+                    ms(began - again),
+                    ms(ended - began),
+                    ms(ended - new_ended)
+                );
+            }
+        }
+        // One after another with no wait, and one every two turns.
+        for (what, every) in [("no wait", Duration::ZERO), ("two turns", frame * 2), ("one turn", frame)] {
+            rest();
+            let start = Instant::now();
+            let mut took = Vec::new();
+            let mut at = start;
+            for index in 0..120 {
+                let (began, ended) = send(at, index);
+                took.push(ended - began);
+                at = if every.is_zero() { ended } else { at + every };
+            }
+            let all = Instant::now() - start;
+            took.sort();
+            println!(
+                "120 sends, {what} between them: {:.1} a second; a send took {:.1} ms least, {:.1} middle, {:.1} most",
+                120.0 / all.as_secs_f64(),
+                ms(took[0]),
+                ms(took[60]),
+                ms(took[119])
+            );
+        }
+        drop(incoming);
+    }
+
     /// Testing aid: SOFTPRESENTER_NDI_WATCH=NAME or NAME:SECONDS watches the source on the
     /// network whose name holds NAME (a SoftPresenter screen sent over NDI, say) for that many
     /// seconds (20 without), as a receiver does, and says how its pictures arrived: how many,
