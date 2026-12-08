@@ -7268,14 +7268,16 @@ fn library_search(
                     Some(pick) => Some(identity(pick)?),
                     None => None,
                 };
-                if target != pending.target {
-                    pending.target = target;
-                    pending.action = request;
-                } else if target.is_some() && matches!((pending.action, request), (FindAction::Open, FindAction::Open))
+                pending.action = if target.is_some()
+                    && target == pending.target
+                    && matches!((pending.action, request), (FindAction::Open, FindAction::Open))
                 {
                     // A second Return on the same row goes to the show once the first opens it.
-                    pending.action = FindAction::Show;
-                }
+                    FindAction::Show
+                } else {
+                    request
+                };
+                pending.target = target;
             }
             Some(pending)
         });
@@ -23064,6 +23066,46 @@ mod tests {
     }
 
     #[test]
+    fn clicking_a_stale_row_after_a_failed_reply_opens_nothing() {
+        let show = Show::new(vec![Arc::new(parse_song_text("Alpha", "Words\n"))]);
+        for (first, next, failure) in
+            [("a", "az", "Couldn't search the song library"), ("John 3:16", "John 3:17", "Couldn't search the Bibles")]
+        {
+            let ctx = egui::Context::default();
+            let mut state = HomeState { library_search: Some((first.to_owned(), 0)), ..HomeState::default() };
+            frame_commands(&ctx, &show, &mut state, vec![], 0.0);
+            assert_eq!(state.find_rows.len(), 1);
+            let lookup = state.bible.lookup.clone();
+
+            state.library_search = Some((next.to_owned(), 0));
+            if first == "a" {
+                let mut reply = state.song_finder.asker.hold_worker();
+                frame_commands(&ctx, &show, &mut state, vec![], 0.1);
+                reply(Some(Box::new(|| panic!("song search failed"))));
+            } else {
+                state.finder = crate::find::Finder::new(|_, _, _| panic!("Bible search failed"));
+                let mut reply = state.finder.hold_worker();
+                frame_commands(&ctx, &show, &mut state, vec![], 0.1);
+                reply();
+            }
+            let texts = frame_texts(&ctx, &show, &mut state, vec![], 0.2);
+            assert!(texts.iter().any(|(words, _)| words == failure));
+            frame_commands(&ctx, &show, &mut state, vec![], 0.3);
+            assert_eq!(state.find_rows.len(), 1);
+            let at = state.find_rows[0].center();
+            let mut time = 0.3;
+            for events in crate::studio::tests::click_frames(at, egui::PointerButton::Primary) {
+                time += 0.1;
+                let commands = frame_commands(&ctx, &show, &mut state, events, time);
+                assert!(commands.is_empty(), "{failure}: {commands:?}");
+                assert!(!state.bible_open && state.view_request.is_none(), "{failure}");
+                assert_eq!(state.bible.lookup, lookup, "{failure}");
+                assert!(state.library_search.is_some(), "{failure}");
+            }
+        }
+    }
+
+    #[test]
     fn a_second_parked_return_uses_the_new_highlight() {
         let show = Show::new(vec![
             Arc::new(parse_song_text("Alpha", "Words\n")),
@@ -23107,6 +23149,41 @@ mod tests {
             assert_eq!(state.library_search.is_none(), expected.is_some());
             assert!(state.find_return.is_none());
         }
+    }
+
+    #[test]
+    fn command_return_replaces_a_parked_open_on_the_same_song() {
+        let ctx = egui::Context::default();
+        let show = Show::new(vec![Arc::new(parse_song_text("Alpha", "Words\n"))]);
+        let mut state = HomeState {
+            library_search: Some(("a".to_owned(), 0)),
+            song_keys: vec!["alpha".to_owned()],
+            ..HomeState::default()
+        };
+        frame_commands(&ctx, &show, &mut state, vec![], 0.0);
+        assert_eq!(state.find_results.songs, [(0, 0, None)]);
+        let mut reply = state.song_finder.asker.hold_worker();
+        state.library_search = Some(("al".to_owned(), 0));
+        let commands = frame_commands(&ctx, &show, &mut state, pressed(Key::Enter, Modifiers::NONE), 0.1);
+        assert!(commands.is_empty() && state.find_return.is_some());
+
+        let mut events = vec![Event::Key {
+            key: Key::Enter,
+            physical_key: Some(Key::Enter),
+            pressed: false,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        }];
+        events.extend(pressed(Key::Enter, Modifiers::COMMAND));
+        let commands = frame_commands(&ctx, &show, &mut state, events, 0.2);
+        assert!(commands.is_empty() && state.find_return.is_some());
+        assert!(state.services.front().items.is_empty());
+
+        reply(None);
+        let commands = frame_commands(&ctx, &show, &mut state, vec![], 0.3);
+        assert!(commands.is_empty(), "{commands:?}");
+        assert_eq!(state.services.front().items, [crate::service::Item::song("alpha", "Alpha")]);
+        assert!(state.library_search.is_none() && state.find_return.is_none());
     }
 
     #[test]
