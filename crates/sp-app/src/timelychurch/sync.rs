@@ -452,11 +452,7 @@ impl Connection {
         // as each wrong code sent counts against the computer's 5 an hour.
         let fits = wire::PAIRING_CODE.contains(&code.chars().count());
         if !fits || code.chars().any(char::is_control) {
-            return Err(crate::i18n::t(
-                "integrations.timelychurch.no_code",
-                "Type the pairing code from TimelyChurch (Worship › Setlists › Devices).",
-            )
-            .to_owned());
+            return Err(no_code_words());
         }
         if self.status == Status::Pairing {
             return Err(crate::i18n::t("integrations.timelychurch.pairing_already", "Connecting already…").to_owned());
@@ -800,20 +796,7 @@ impl Connection {
                         self.read_failures = self.read_failures.saturating_add(1);
                         let by_itself = reads_again_by_itself(unread.denied, self.read_failures, ASKS_EACH_TIME);
                         self.read_again = by_itself.then(|| Instant::now() + backoff(self.read_failures));
-                        let again = if !by_itself {
-                            crate::i18n::t(
-                                "integrations.timelychurch.read_denied",
-                                "The connection is kept. SoftPresenter asks for it again when you press Check Now, or at the next start.",
-                            )
-                        } else {
-                            crate::i18n::t(
-                                "integrations.timelychurch.read_again",
-                                "The connection is kept, and SoftPresenter tries again in a while.",
-                            )
-                        };
-                        let why = why.trim_end();
-                        let stop = if why.ends_with(['.', '!', '?', '\u{2026}']) { "" } else { "." };
-                        let words = format!("{why}{stop} {again}");
+                        let words = unread_words(&why, by_itself);
                         self.trouble = Some(words.clone());
                         if first {
                             self.said.push(Said::NotRead(words));
@@ -1085,8 +1068,36 @@ pub fn disconnected_words() -> String {
         .to_owned()
 }
 
+/// What is said of something given as a pairing code that can't be one.
+pub(super) fn no_code_words() -> String {
+    crate::i18n::t(
+        "integrations.timelychurch.no_code",
+        "Type the pairing code from TimelyChurch (Worship › Setlists › Devices).",
+    )
+    .to_owned()
+}
+
+/// What is said when the kept token couldn't be read: why, that the connection is kept, and
+/// when it is read again (by itself in a while, or only on Check Now or at the next start).
+pub(super) fn unread_words(why: &str, by_itself: bool) -> String {
+    let again = if !by_itself {
+        crate::i18n::t(
+            "integrations.timelychurch.read_denied",
+            "The connection is kept. SoftPresenter asks for it again when you press Check Now, or at the next start.",
+        )
+    } else {
+        crate::i18n::t(
+            "integrations.timelychurch.read_again",
+            "The connection is kept, and SoftPresenter tries again in a while.",
+        )
+    };
+    let why = why.trim_end();
+    let stop = if why.ends_with(['.', '!', '?', '\u{2026}']) { "" } else { "." };
+    format!("{why}{stop} {again}")
+}
+
 /// TimelyChurch asked to wait before another pairing code is tried: until when, by the clock.
-fn pair_wait_words(until: Instant) -> String {
+pub(super) fn pair_wait_words(until: Instant) -> String {
     let left = until.saturating_duration_since(Instant::now());
     // Rounded up to the minute shown, so the time said is never before the wait ends.
     let left = chrono::Duration::from_std(left).unwrap_or_else(|_| chrono::Duration::zero());

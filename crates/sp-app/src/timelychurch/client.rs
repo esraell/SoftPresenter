@@ -318,7 +318,7 @@ fn trouble(status: u16, body: &str, wait: Option<Duration>, max_age: Option<Dura
 
 /// What a refusal for now (403) says: TimelyChurch's own words, said as its, when it gave any
 /// (already cleaned: see `wire::shown`); else a sentence of ours for its code.
-fn refused_words(code: Option<&str>, message: Option<String>) -> String {
+pub(super) fn refused_words(code: Option<&str>, message: Option<String>) -> String {
     use crate::i18n::{t, tf};
     if let Some(message) = message {
         return tf("integrations.timelychurch.says", "TimelyChurch says: {message}", &[("message", &message)]);
@@ -384,7 +384,7 @@ pub fn pair(base: &str, request: &PairRequest) -> Result<Paired, Problem> {
 }
 
 /// TimelyChurch didn't take the pairing code.
-fn code_refused() -> Problem {
+pub(super) fn code_refused() -> Problem {
     Problem::Other(
         crate::i18n::t(
             "integrations.timelychurch.code_refused",

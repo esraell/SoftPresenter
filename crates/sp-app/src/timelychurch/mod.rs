@@ -10,7 +10,8 @@
 //! token is kept), `store` (what is kept on disk), `sync` (the connection, and the checks and
 //! sends on threads of their own), `app` (putting what a check found into the library and the
 //! playlists, and counting songs shown), `view` (the card's state; it is drawn in
-//! `integrations`), `cli` (`sp timelychurch`).
+//! `integrations`), `show` (a testing aid: the card in a state, for a picture), `cli`
+//! (`sp timelychurch`).
 //!
 //! TimelyChurch's address is built in ([`BUILT_IN`]): a church types only the pairing code.
 //! Until a church pairs, nothing is asked of the network or the secure store.
@@ -26,6 +27,7 @@ mod client;
 #[cfg(test)]
 pub(crate) mod mock;
 mod plan;
+mod show;
 mod song;
 mod store;
 mod sync;

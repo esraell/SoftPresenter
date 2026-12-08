@@ -35,15 +35,18 @@ fn keeping() -> std::sync::MutexGuard<'static, ()> {
 /// that it has none. The error (the store couldn't be read: a locked keyring, the Keychain's
 /// question answered Deny) is never taken for "no token".
 pub fn load(address: &str) -> Result<Option<String>, Unread> {
-    let kept = store::read(SERVICE, &account(address)).map_err(|unread| Unread {
-        words: crate::i18n::tf(
-            "integrations.timelychurch.not_read",
-            "The connection kept on this computer couldn't be read: {error}",
-            &[("error", &unread.words)],
-        ),
-        denied: unread.denied,
-    })?;
+    let kept = store::read(SERVICE, &account(address))
+        .map_err(|unread| Unread { words: not_read_words(&unread.words), denied: unread.denied })?;
     Ok(kept.filter(|token| !token.is_empty()))
+}
+
+/// That the kept connection couldn't be read, with the store's own sentence for why.
+pub fn not_read_words(error: &str) -> String {
+    crate::i18n::tf(
+        "integrations.timelychurch.not_read",
+        "The connection kept on this computer couldn't be read: {error}",
+        &[("error", error)],
+    )
 }
 
 /// Whether a token could be kept for this address now: something is written to the store

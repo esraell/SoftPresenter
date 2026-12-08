@@ -593,6 +593,18 @@ impl crate::App {
             held: connection.held.clone(),
             request: view.request.clone(),
         };
+        // Testing aid: the card in a state, for a picture (`show`). What the person typed and
+        // asked stays theirs.
+        let fresh = match super::show::staged() {
+            Some(staged) => super::view::View {
+                open: view.open,
+                typed_code: view.typed_code.clone(),
+                problem: staged.problem.clone().or_else(|| view.problem.clone()),
+                request: view.request.clone(),
+                ..staged
+            },
+            None => fresh,
+        };
         if *view != fresh {
             *view = fresh;
             running.home_window.request_redraw();
