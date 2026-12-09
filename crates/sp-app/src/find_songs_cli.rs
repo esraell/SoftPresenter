@@ -436,6 +436,7 @@ impl crate::App {
                     &path,
                     &library,
                     crate::read_import_layout(read.shown.as_ref(), read.as_written),
+                    &read.other_keys,
                     None,
                     (&mut have, &mut importing.ids),
                     true,

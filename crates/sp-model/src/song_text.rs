@@ -13,6 +13,14 @@ use crate::types::{Group, Object, Presentation, Rgba, Role, Slide};
 ///   its translation.
 /// - Lines before the first group header belong to an unnamed group.
 pub fn parse_song_text(title: &str, text: &str) -> Presentation {
+    parse_song_text_with_headers(title, text, group_header)
+}
+
+pub(crate) fn parse_song_text_with_headers(
+    title: &str,
+    text: &str,
+    header: impl Fn(&str) -> Option<&str>,
+) -> Presentation {
     let mut groups: Vec<Group> = Vec::new();
     let mut current = new_group("");
     let mut draft = SlideDraft::default();
@@ -20,7 +28,7 @@ pub fn parse_song_text(title: &str, text: &str) -> Presentation {
     for raw in text.lines() {
         let line = raw.trim_end();
         let trimmed = line.trim();
-        if let Some(name) = group_header(trimmed) {
+        if let Some(name) = header(trimmed) {
             draft.finish_into(&mut current);
             push_group(&mut groups, current);
             current = new_group(name);
@@ -258,7 +266,7 @@ impl SlideDraft {
     }
 }
 
-fn group_header(trimmed: &str) -> Option<&str> {
+pub(crate) fn group_header(trimmed: &str) -> Option<&str> {
     let inner = trimmed.strip_prefix('[')?.strip_suffix(']')?;
     Some(inner.trim())
 }

@@ -29,8 +29,9 @@
 //! Slides break at blank lines, and a stretch of more than four lines without one is shared out
 //! into slides of about equal length (eight lines make two slides of four).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
+use crate::song_text::{group_header, parse_song_text_with_headers};
 use crate::{Arrangement, Copyright, Part, Presentation, Uuid, parse_song_text, part_of};
 
 /// The most lines a slide gets when a section's lines run on without a blank line.
@@ -53,6 +54,8 @@ pub enum SongTextMode {
     #[default]
     PairLanguages,
     AsWritten,
+    /// The layout used before language pairing and section merging, for duplicate checks.
+    Legacy,
 }
 
 /// Reads a song and reports whether its lyrics were paired. Uses `title` when the file gives
@@ -70,7 +73,7 @@ fn read_song_text(title: &str, text: &str, mode: SongTextMode) -> (Presentation,
     if is_chordpro(&text) {
         return (from_chordpro(title, &text), false);
     }
-    if is_song_text(&text) {
+    if is_song_text(&text, mode) {
         return (parse_song_text(title, &text), false);
     }
     let lines: Vec<&str> = text.lines().map(str::trim_end).collect();
@@ -81,7 +84,11 @@ fn read_song_text(title: &str, text: &str, mode: SongTextMode) -> (Presentation,
     // there is no telling a title from a first line of words, so nothing is taken.
     let filled: Vec<usize> = (0..body.len()).filter(|&at| !body[at].trim().is_empty()).collect();
     let given_title = match filled.as_slice() {
-        [first, second, ..] if section_name(body[*first]).is_none() && section_name(body[*second]).is_some() => {
+        [first, second, ..]
+            if section_name(body[*first]).is_none()
+                && section_name(body[*second]).is_some()
+                && (mode == SongTextMode::Legacy || !is_repeat_mark(body[*first].trim())) =>
+        {
             Some((*first, body[*first].trim().to_owned()))
         }
         _ => None,
@@ -99,7 +106,7 @@ fn read_song_text(title: &str, text: &str, mode: SongTextMode) -> (Presentation,
     let sections = with_more_gathered(marked);
     let scripts = match mode {
         SongTextMode::PairLanguages => paired_scripts(&sections),
-        SongTextMode::AsWritten => None,
+        SongTextMode::AsWritten | SongTextMode::Legacy => None,
     };
     let title = given_title.as_ref().map_or(title, |(_, t)| t.as_str());
     let mut song = parse_song_text(title, "");
@@ -116,7 +123,7 @@ fn read_song_text(title: &str, text: &str, mode: SongTextMode) -> (Presentation,
         if words.is_empty() {
             continue;
         }
-        let key = name.as_ref().map(|name| (name, words));
+        let key = name.as_ref().filter(|_| mode != SongTextMode::Legacy).map(|name| (name, words));
         if let Some(previous) = key.as_ref().and_then(|key| seen.get(key)) {
             order.extend(previous.clone());
             continue;
@@ -128,7 +135,12 @@ fn read_song_text(title: &str, text: &str, mode: SongTextMode) -> (Presentation,
             out.push_str(&to_song_text(lines.iter().cloned()));
         }
         let start = song.groups.len();
-        song.groups.extend(parse_song_text(title, &out).groups);
+        song.groups.extend(
+            parse_song_text_with_headers(title, &out, |line| {
+                if mode != SongTextMode::Legacy && is_repeat_mark(line) { None } else { group_header(line) }
+            })
+            .groups,
+        );
         let groups = start..song.groups.len();
         order.extend(groups.clone());
         if let Some(key) = key {
@@ -155,16 +167,52 @@ enum Script {
     Cyrillic,
 }
 
-fn line_script(line: &str) -> Option<Script> {
-    // A repeat mark can be a line of its own or the last word of a lyric line.
-    let words = line.split_whitespace();
-    let repeat = words.clone().next_back().is_some_and(|word| {
-        word.strip_prefix(['x', 'X', 'х', 'Х', '×'])
-            .is_some_and(|n| !n.is_empty() && n.bytes().all(|c| c.is_ascii_digit()))
-    });
-    let count = words.clone().count().saturating_sub(usize::from(repeat));
+fn is_repeat_mark(word: &str) -> bool {
+    let word = word.trim_matches(['(', ')', '[', ']', '{', '}']);
+    let marker = ['x', 'X', 'х', 'Х', '×'];
+    let digits = word.strip_prefix(marker).or_else(|| word.strip_suffix(marker));
+    digits.is_some_and(|n| !n.is_empty() && n.bytes().all(|c| c.is_ascii_digit()))
+}
+
+fn is_chord(word: &str) -> bool {
+    fn root(word: &str) -> Option<&str> {
+        let rest = word.strip_prefix(['A', 'B', 'C', 'D', 'E', 'F', 'G'])?;
+        Some(rest.strip_prefix(['#', 'b', '♯', '♭']).unwrap_or(rest))
+    }
+
+    let (name, bass) = word.split_once('/').map_or((word, true), |(name, bass)| (name, root(bass) == Some("")));
+    let Some(mut suffix) = root(name) else { return false };
+    const QUALITIES: [&str; 14] = ["maj", "min", "dim", "aug", "sus", "add", "m", "M", "+", "-", "°", "ø", "#", "b"];
+    // Qualities can be combined, as in Am7, C7sus4 or Gadd9.
+    while !suffix.is_empty() {
+        let rest = suffix.trim_start_matches(|c: char| c.is_ascii_digit());
+        if rest.len() != suffix.len() {
+            suffix = rest;
+        } else if let Some(rest) = QUALITIES.iter().find_map(|quality| suffix.strip_prefix(*quality)) {
+            suffix = rest;
+        } else {
+            return false;
+        }
+    }
+    bass
+}
+
+// A repeat mark can be a line of its own or the last word of a lyric line.
+fn without_repeat_mark(line: &str) -> &str {
+    let line = line.trim();
+    if line.split_whitespace().next_back().is_some_and(is_repeat_mark) {
+        line.rsplit_once(char::is_whitespace).map_or("", |(lyrics, _)| lyrics.trim_end())
+    } else {
+        line
+    }
+}
+
+fn line_script(lyrics: &str) -> Option<Script> {
+    if lyrics.split_whitespace().all(is_chord) {
+        return None;
+    }
     let (mut latin, mut cyrillic) = (0, 0);
-    for c in words.take(count).flat_map(str::chars).filter(|c| c.is_alphabetic()) {
+    for c in lyrics.chars().filter(|c| c.is_alphabetic()) {
         match c {
             'A'..='Z'
             | 'a'..='z'
@@ -197,40 +245,53 @@ fn paired_scripts(sections: &[Section]) -> Option<(Script, Vec<Vec<Script>>)> {
             lines
                 .iter()
                 .filter_map(|line| match line {
-                    Line::Words(words) => Some(line_script(words)),
+                    Line::Words(words) => {
+                        let words = without_repeat_mark(words);
+                        Some((words, line_script(words)))
+                    }
                     _ => None,
                 })
                 .collect()
         })
         .collect();
-    let main = scripts.iter().flatten().find_map(|&script| script)?;
+    let main = scripts.iter().flatten().find_map(|&(_, script)| script)?;
+    let mut seen = HashSet::new();
+    let (mut main_lines, mut other_lines, mut switches) = (0_usize, 0_usize, 0);
+    for section in &scripts {
+        let mut last = None;
+        for &(words, script) in section {
+            let Some(script) = script else { continue };
+            if !seen.insert(words) {
+                continue;
+            }
+            if script == main {
+                main_lines += 1;
+            } else {
+                other_lines += 1;
+                switches += usize::from(last == Some(main));
+            }
+            last = Some(script);
+        }
+    }
+    let minimum = (main_lines + other_lines).div_ceil(5);
+    if switches < 3 || main_lines.min(other_lines) < minimum {
+        return None;
+    }
+    // Lines without a script stay with the words around them, without voting for a language.
     let mut previous = main;
-    let mut main_lines = 0_usize;
-    let mut other_lines = 0;
-    let mut switches = 0;
     let resolved = scripts
-        .iter()
+        .into_iter()
         .map(|section| {
-            let mut last = None;
             section
-                .iter()
-                .map(|script| {
-                    let script = script.unwrap_or(previous);
-                    if script == main {
-                        main_lines += 1;
-                    } else {
-                        other_lines += 1;
-                        switches += usize::from(last == Some(main));
-                    }
-                    last = Some(script);
-                    previous = script;
-                    script
+                .into_iter()
+                .map(|(_, script)| {
+                    previous = script.unwrap_or(previous);
+                    previous
                 })
                 .collect()
         })
         .collect();
-    let minimum = (main_lines + other_lines).div_ceil(5_usize);
-    (switches >= 3 && main_lines.min(other_lines) >= minimum).then_some((main, resolved))
+    Some((main, resolved))
 }
 
 fn write_paired(out: &mut String, lines: &[Line], scripts: &[Script], main: Script) {
@@ -262,23 +323,9 @@ fn write_paired(out: &mut String, lines: &[Line], scripts: &[Script], main: Scri
 }
 
 fn write_pair(out: &mut String, main: &[String], translation: &[String]) {
-    if main.is_empty() {
-        for words in share_out(translation, MOST_LINES) {
-            write_slide(out, &[], words);
-        }
-    } else if main.len() <= MOST_LINES && translation.len() > MOST_LINES {
-        // A longer translation still needs room when the main words fit on one slide.
-        let mut parts = share_out(translation, MOST_LINES).into_iter();
-        write_slide(out, main, parts.next().expect("a long translation has parts"));
-        for words in parts {
-            write_slide(out, &[], words);
-        }
-    } else {
-        let slides = share_out(main, MOST_LINES);
-        let parts = split_into(translation, slides.len());
-        for (words, translation) in slides.into_iter().zip(parts) {
-            write_slide(out, words, translation);
-        }
+    let slides = main.len().max(translation.len()).div_ceil(MOST_LINES);
+    for (words, translation) in split_into(main, slides).into_iter().zip(split_into(translation, slides)) {
+        write_slide(out, words, translation);
     }
 }
 
@@ -298,9 +345,14 @@ fn write_slide(out: &mut String, main: &[String], translation: &[String]) {
 }
 
 /// True when the text is already SoftPresenter's own song text.
-fn is_song_text(text: &str) -> bool {
+fn is_song_text(text: &str, mode: SongTextMode) -> bool {
     text.lines().map(str::trim).any(|line| {
-        line == "--" || (line.len() > 2 && line.starts_with('[') && line.ends_with(']') && !line[1..].contains('['))
+        line == "--"
+            || (line.len() > 2
+                && line.starts_with('[')
+                && line.ends_with(']')
+                && !line[1..].contains('[')
+                && (mode == SongTextMode::Legacy || !is_repeat_mark(line)))
     })
 }
 
@@ -758,20 +810,34 @@ mod tests {
 
     #[test]
     fn plain_text_pairs_each_layout_in_both_script_orders() {
-        for (latin, cyrillic) in [("Light over the hill", "Свет над холмом"), ("The evening settles", "Вечір настає")]
-        {
+        for (latin, cyrillic) in [
+            (
+                ["Light over the hill", "Wind at the door", "Stars in the sky"],
+                ["Свет над холмом", "Ветер у двери", "Звёзды в небе"],
+            ),
+            (
+                ["The evening settles", "The candle is lit", "The kettle sings"],
+                ["Вечір настає", "Свічка горить", "Чайник співає"],
+            ),
+        ] {
             for (main, translation) in [(latin, cyrillic), (cyrillic, latin)] {
                 for (multiline, gap, between) in [(true, "\n\n", "\n\n"), (true, "\n", "\n\n"), (false, "\n", "\n")] {
-                    let (main, translation) = if multiline {
-                        (format!("{main}\n{main}"), format!("{translation}\n{translation}"))
-                    } else {
-                        (main.to_owned(), translation.to_owned())
-                    };
-                    let pair = format!("{main}{gap}{translation}");
-                    let text = format!("Verse 1\n{pair}{between}{pair}{between}{pair}");
+                    let expand = |line: &str| if multiline { format!("{line}\n{line}") } else { line.to_owned() };
+                    let expected: Vec<_> = main
+                        .into_iter()
+                        .zip(translation)
+                        .map(|(main, translation)| (expand(main), expand(translation)))
+                        .collect();
+                    let pairs: Vec<_> =
+                        expected.iter().map(|(main, translation)| format!("{main}{gap}{translation}")).collect();
+                    let text = format!("Verse 1\n{}", pairs.join(between));
                     let (song, paired) = import_song_text("T", &text, SongTextMode::PairLanguages);
                     assert!(paired, "{text}");
-                    assert_eq!(lyrics(&song), [(Some(main.as_str()), Some(translation.as_str())); 3], "{text}");
+                    let expected: Vec<_> = expected
+                        .iter()
+                        .map(|(main, translation)| (Some(main.as_str()), Some(translation.as_str())))
+                        .collect();
+                    assert_eq!(lyrics(&song), expected, "{text}");
                 }
             }
         }
@@ -781,18 +847,40 @@ mod tests {
     fn script_majority_keeps_lookalikes_and_repeat_marks() {
         let main = "А light on Тhe hills";
         let translation = "Mы видим cвeт нa хoлмах";
-        let text =
-            format!("Verse 1\n{main} x2\nАb\n{translation} x2\nx2\n—\n{main}\n{translation}\n{main}\n{translation}");
+        let text = format!(
+            "Verse 1\n{main} x2\nАb\n{translation} x2\nx2\n—\nA lamp at the window\nЛампа в окне\nA breeze by the gate\nВетер у ворот"
+        );
         let (song, paired) = import_song_text("T", &text, SongTextMode::PairLanguages);
         assert!(paired);
         assert_eq!(
             lyrics(&song),
             [
                 (Some("А light on Тhe hills x2\nАb"), Some("Mы видим cвeт нa хoлмах x2\nx2\n—")),
-                (Some(main), Some(translation)),
-                (Some(main), Some(translation))
+                (Some("A lamp at the window"), Some("Лампа в окне")),
+                (Some("A breeze by the gate"), Some("Ветер у ворот"))
             ]
         );
+    }
+
+    #[test]
+    fn chords_repeats_and_a_repeated_word_do_not_make_a_second_language() {
+        for mark in ["x2", "2x", "х2", "2х", "(x2)", "[2x]", "{х2}", "[х2]"] {
+            assert!(line_script(without_repeat_mark(mark)).is_none(), "{mark}");
+            assert!(matches!(line_script(without_repeat_mark(&format!("Я {mark}"))), Some(Script::Cyrillic)), "{mark}");
+        }
+        for suffixes in [
+            ["(x2)", "[2x]", "х2"],
+            ["Hallelujah"; 3],
+            ["Hallelujah x2", "Hallelujah (2x)", "Hallelujah [х2]"],
+            ["Am  G  C", "Dm7  E7  Am", "F♯m  D/F#  Cmaj7"],
+        ] {
+            let [first, second, third] = suffixes;
+            let text = format!("Куплет 1\nНа холме\n{first}\nКуплет 2\nУ двери\n{second}\nКуплет 3\nНа реке\n{third}");
+            let (song, paired) = import_song_text("T", &text, SongTextMode::PairLanguages);
+            assert!(!paired, "{text}");
+            let expected = [format!("На холме\n{first}"), format!("У двери\n{second}"), format!("На реке\n{third}")];
+            assert_eq!(lyrics(&song), expected.each_ref().map(|words| (Some(words.as_str()), None)));
+        }
     }
 
     #[test]
@@ -824,6 +912,22 @@ mod tests {
                 (None, Some("Утро")),
                 (Some("The sky"), None),
                 (Some("The clouds"), Some("Облака")),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_longer_translation_shares_both_languages_across_slides() {
+        let text = "Verse 1\nA light\nA road\nA hill\nA river\nСвет\nДорога\nХолм\nРека\nДерево\n\nThe sun\nСолнце\n\nThe moon\nЛуна";
+        let (song, paired) = import_song_text("T", text, SongTextMode::PairLanguages);
+        assert!(paired);
+        assert_eq!(
+            lyrics(&song),
+            [
+                (Some("A light\nA road"), Some("Свет\nДорога\nХолм")),
+                (Some("A hill\nA river"), Some("Река\nДерево")),
+                (Some("The sun"), Some("Солнце")),
+                (Some("The moon"), Some("Луна")),
             ]
         );
     }

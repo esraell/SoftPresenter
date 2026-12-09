@@ -213,11 +213,24 @@ impl Notices {
                 &[("count", &crate::i18n::count(many.len() as u64))],
             ),
         };
+        self.offer_as_written(kind, format!("{text}\n{paired}"), versions.to_vec());
+    }
+
+    pub fn retry_as_written(&mut self, version: crate::load::WrittenVersion) {
+        let text = tf(
+            "notices.import.on_screen",
+            "{title} is on screen. Take it off, then press Import as written again.",
+            &[("title", &version.imported.title)],
+        );
+        self.offer_as_written(Kind::Trouble, text, vec![version]);
+    }
+
+    fn offer_as_written(&mut self, kind: Kind, text: String, versions: Vec<crate::load::WrittenVersion>) {
         let id = self.next + 1;
         let action =
             Action { id: AS_WRITTEN.to_owned(), label: t("notices.import.as_written", "Import as written").to_owned() };
-        self.push(kind, format!("{text}\n{paired}"), Some(Waiting::AsWritten(id)), vec![action]);
-        self.written_versions.insert(id, versions.to_vec());
+        self.push(kind, text, Some(Waiting::AsWritten(id)), vec![action]);
+        self.written_versions.insert(id, versions);
     }
 
     pub fn take_written_versions(&mut self, id: u64) -> Vec<crate::load::WrittenVersion> {

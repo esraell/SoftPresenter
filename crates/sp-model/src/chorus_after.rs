@@ -22,9 +22,8 @@ use crate::types::{Arrangement, Presentation};
 /// gives it the name in the app's language: see [`Presentation::name_chorus_after`]).
 pub const CHORUS_AFTER_EACH_VERSE: &str = "Chorus after each verse";
 
-/// What the SoftProjector import named the same arrangement before arrangements were marked
-/// as made by it: Chorus After Each Verse takes such an arrangement for its own, not making a
-/// second beside it.
+/// The written order of a text import with repeated sections, and the name an older
+/// SoftProjector import gave its arrangement.
 pub const AS_SUNG: &str = "As sung";
 
 /// What kind of part of a song a group is, for the order it is sung in.
@@ -132,10 +131,14 @@ pub fn sung_order(parts: &[Part]) -> Vec<usize> {
     order
 }
 
-/// Whether an arrangement is named as the one that sings the chorus after each verse is: `name`
-/// (in the app's language), its English name, or "As sung".
+/// Whether this is the chorus-after-each-verse arrangement, by its saved name.
 fn named_as_it(arrangement: &Arrangement, name: &str) -> bool {
-    [name, CHORUS_AFTER_EACH_VERSE, AS_SUNG].contains(&arrangement.name.as_str())
+    [name, CHORUS_AFTER_EACH_VERSE].contains(&arrangement.name.as_str())
+}
+
+/// An empty arrangement with the old name has no written order to preserve.
+fn empty_as_sung(arrangement: &Arrangement) -> bool {
+    arrangement.name == AS_SUNG && arrangement.groups.is_empty()
 }
 
 impl Presentation {
@@ -194,13 +197,16 @@ impl Presentation {
     /// with no automatic arrangement gets one, named `name`, when singing the chorus after each
     /// verse changes the order the parts are written in. The song plays it unless another
     /// arrangement was chosen. None is made beside one of that name (the operator's, once they
-    /// changed it) or an "As sung" the SoftProjector import made before: Chorus After Each
-    /// Verse takes that one.
+    /// changed it), or beside an existing "As sung".
     ///
     /// [`follow_parts`]: Self::follow_parts
     pub fn follow_parts_as_text(&mut self, name: &str) {
         self.follow_parts();
-        if self.arrangements.iter().any(|arrangement| arrangement.auto || named_as_it(arrangement, name)) {
+        if self
+            .arrangements
+            .iter()
+            .any(|arrangement| arrangement.auto || named_as_it(arrangement, name) || arrangement.name == AS_SUNG)
+        {
             return;
         }
         let Some(order) = self.chorus_after_each_verse() else { return };
@@ -215,16 +221,16 @@ impl Presentation {
     }
 
     /// Chorus After Each Verse: the song's automatic arrangement made, named `name`, or brought
-    /// up to date, and chosen. One of that name changed by hand since, or an "As sung" the
-    /// SoftProjector import made before, is taken for it (keeping its name) rather than a second
-    /// made. `false`, with nothing changed, for a song without both a verse and a chorus.
+    /// up to date, and chosen. A matching name or an empty "As sung" can be reused.
+    /// `false`, with nothing changed, for a song without both a verse and a chorus.
     pub fn sing_chorus_after_each_verse(&mut self, name: &str) -> bool {
         let Some(order) = self.chorus_after_each_verse() else { return false };
         let at = self
             .arrangements
             .iter()
             .position(|arrangement| arrangement.auto)
-            .or_else(|| self.arrangements.iter().position(|arrangement| named_as_it(arrangement, name)));
+            .or_else(|| self.arrangements.iter().position(|arrangement| named_as_it(arrangement, name)))
+            .or_else(|| self.arrangements.iter().position(empty_as_sung));
         let id = match at {
             Some(at) => {
                 let arrangement = &mut self.arrangements[at];

@@ -1531,11 +1531,13 @@ use load::import_key;
 /// words (`have`, by [`import_key`]), else the one with its id (`ids`).
 fn already_here(
     song: &sp_model::Presentation,
+    other_keys: &[(String, String)],
     have: &HashMap<(String, String), usize>,
     ids: &std::collections::HashSet<Uuid>,
     songs: &[Arc<sp_model::Presentation>],
 ) -> Option<usize> {
     have.get(&import_key(song))
+        .or_else(|| other_keys.iter().find_map(|key| have.get(key)))
         .copied()
         .or_else(|| ids.contains(&song.id).then(|| songs.iter().position(|s| s.id == song.id)).flatten())
 }
@@ -8856,11 +8858,21 @@ impl App {
         let Some(running) = self.running.as_mut() else { return };
         let state = &mut running.home_state;
         let versions = state.notices.take_written_versions(id);
-        let mut refresh = false;
         let mut replaced = 0_usize;
-        let total = versions.len();
+        let mut changed = false;
+        let mut on_screen = None;
         for version in versions {
-            let Some((index, changes)) = version.replace(&mut self.show, &state.removed_songs) else { continue };
+            let index = match version.replace(&mut self.show, &state.removed_songs) {
+                Ok(index) => index,
+                Err(load::WrittenBlocked::Changed) => {
+                    changed = true;
+                    continue;
+                }
+                Err(load::WrittenBlocked::OnScreen(version)) => {
+                    on_screen = Some(version);
+                    continue;
+                }
+            };
             self.unsaved.push(index);
             state.picked_slides.retain(|at| at.presentation != index);
             if state.editing.as_ref().is_some_and(|draft| draft.at.presentation == index) {
@@ -8868,7 +8880,6 @@ impl App {
                 state.edit_steps.clear();
                 state.edit_redo.clear();
             }
-            refresh |= changes.slides;
             replaced += 1;
         }
         if replaced > 0 {
@@ -8879,18 +8890,18 @@ impl App {
                 &[("count", &crate::i18n::count(replaced as u64))],
             ));
         }
-        if replaced < total {
+        if changed {
             state.notices.trouble(crate::i18n::t(
                 "notices.import.changed_since",
                 "Songs edited or deleted since import were skipped.",
             ));
         }
+        if let Some(version) = on_screen {
+            state.notices.retry_as_written(version);
+        }
         running.home_window.request_redraw();
         if replaced > 0 {
             self.save_unsaved();
-        }
-        if refresh {
-            self.refresh_output();
         }
     }
 
@@ -10072,7 +10083,7 @@ impl App {
             }
             let song = if load::is_song_file(path) {
                 load::read_song_file(path)
-                    .map(|song| load::ImportedFile { song, shown: None, as_written: None })
+                    .map(load::ImportedFile::words)
                     .map_err(|reason| load::NotImported::from(format!("{name}: {reason}")))
             } else {
                 load::import_document_with(path, to.text_mode)
@@ -10189,7 +10200,17 @@ impl App {
         for read in read {
             match read {
                 SongRead::Song { song: Ok(song), path, library } => {
-                    self.take_song(song, &path, &library, None, chosen_library, (&mut have, &mut ids), false, done);
+                    self.take_song(
+                        song,
+                        &path,
+                        &library,
+                        None,
+                        &[],
+                        chosen_library,
+                        (&mut have, &mut ids),
+                        false,
+                        done,
+                    );
                 }
                 SongRead::Song { song: Err(problem), .. } => done.problems.push(problem),
                 SongRead::Document { read, path, library } => {
@@ -10199,6 +10220,7 @@ impl App {
                         &path,
                         &library,
                         from,
+                        &read.other_keys,
                         chosen_library,
                         (&mut have, &mut ids),
                         false,
@@ -10215,6 +10237,7 @@ impl App {
                             &path,
                             &library,
                             from,
+                            &[],
                             chosen_library,
                             (&mut have, &mut ids),
                             false,
@@ -10287,6 +10310,7 @@ impl App {
         path: &std::path::Path,
         library: &Option<String>,
         from: Option<Bring>,
+        other_keys: &[(String, String)],
         chosen_library: Option<Option<Uuid>>,
         (have, ids): (&mut HashMap<(String, String), usize>, &mut std::collections::HashSet<Uuid>),
         only_new: bool,
@@ -10306,7 +10330,7 @@ impl App {
             return;
         }
         let look = import_key(&song);
-        if let Some(at) = already_here(&song, have, ids, self.show.presentations()) {
+        if let Some(at) = already_here(&song, other_keys, have, ids, self.show.presentations()) {
             done.problems.push(format!("{}{}", song.title, already()));
             done.first.get_or_insert(at);
             done.landed.push(at);
@@ -18476,7 +18500,7 @@ mod tests {
         let mut ids = std::collections::HashSet::from([songs[0].id]);
         let mut landed = Vec::new();
         for read in &opened.songs {
-            let at = already_here(&read.song, &have, &ids, &songs).unwrap_or_else(|| {
+            let at = already_here(&read.song, &[], &have, &ids, &songs).unwrap_or_else(|| {
                 songs.push(Arc::new(read.song.clone()));
                 have.insert(import_key(&read.song), songs.len() - 1);
                 ids.insert(read.song.id);

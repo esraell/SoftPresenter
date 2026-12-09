@@ -79,6 +79,7 @@
   "slides.note.missing": "Этой презентации больше нет в библиотеке.",
   "slides.group_key": "{group} (клавиша {key})",
   "slides.page_waiting": "Страница {page}…",
+  "slides.arrangement.as_sung": "Как поётся",
   "slides.arrangement.as_written": "Как написано",
   "slides.arrangement.new": "Новый порядок",
   "slides.arrangement.numbered": "Порядок {n}",

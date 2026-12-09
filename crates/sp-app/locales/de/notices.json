@@ -375,6 +375,7 @@
   "notices.import.paired_many": "Zweisprachig importiert: {count}",
   "notices.import.as_written": "Wie geschrieben importieren",
   "notices.import.read_as_written": "Wie geschrieben importiert: {count}",
+  "notices.import.on_screen": "„{title}“ ist auf dem Bildschirm. Blenden Sie das Lied aus und klicken Sie erneut auf „Wie geschrieben importieren“.",
   "notices.import.changed_since": "Seit dem Import bearbeitete oder gelöschte Lieder wurden übersprungen.",
   "notices.import.imported_one": "{title}{into} importiert.",
   "notices.import.imported_many": "{n} Lieder{into} importiert.",

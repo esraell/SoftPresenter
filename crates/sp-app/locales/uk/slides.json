@@ -4,6 +4,7 @@
   "slides.add_slide": "Додати слайд",
   "slides.add_slide.hint": "Додати слайд із таким самим макетом, як в останнього",
   "slides.arrangement": "Порядок виконання: співати частини пісні в іншому порядку",
+  "slides.arrangement.as_sung": "Як співають",
   "slides.arrangement.as_written": "Як написано",
   "slides.arrangement.chorus_after": "Приспів після кожного куплету",
   "slides.arrangement.chorus_after.hint": "Співати приспів після кожного куплету; порядок іде за частинами пісні, доки ви його не зміните",

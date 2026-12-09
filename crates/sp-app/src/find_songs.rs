@@ -361,13 +361,14 @@ struct Counted {
 }
 
 impl Counted {
-    fn count(&mut self, song: Presentation, path: &Path, known: &Known) {
+    fn count(&mut self, song: Presentation, path: &Path, other_keys: &[(String, String)], known: &Known) {
         let song = load::as_imported(song, path);
         let hash = key_hash(&load::import_key(&song));
         self.all += 1;
-        if known.keys.contains(&hash) || known.ids.contains(&song.id) {
+        let others = || other_keys.iter().map(key_hash);
+        if known.keys.contains(&hash) || known.ids.contains(&song.id) || others().any(|key| known.keys.contains(&key)) {
             self.here += 1;
-        } else if !self.seen.insert(hash) {
+        } else if others().any(|key| self.seen.contains(&key)) || !self.seen.insert(hash) {
             self.twice += 1;
         } else {
             self.new.push(hash);
@@ -1116,7 +1117,7 @@ fn songbook_sources(path: &Path, place: &Where, known: &Known, until: &dyn Fn() 
             books.push((name, Counted::default()));
             books.len() - 1
         });
-        books[at].1.count(song, path, known);
+        books[at].1.count(song, path, &[], known);
     });
     if until() {
         return Err(Cut);
@@ -1232,15 +1233,13 @@ fn folder_source(
         if until() {
             return Err(Cut);
         }
-        let song = if load::is_song_file(&file) {
-            load::read_song_file(&file)
+        let read = if load::is_song_file(&file) {
+            load::read_song_file(&file).map(load::ImportedFile::words)
         } else {
-            load::import_document_with(&file, sp_model::SongTextMode::PairLanguages)
-                .map(|read| read.song)
-                .map_err(|refused| refused.said)
+            load::import_document_with(&file, sp_model::SongTextMode::PairLanguages).map_err(|refused| refused.said)
         };
-        if let Ok(song) = song {
-            counted.count(song, &file, known);
+        if let Ok(read) = read {
+            counted.count(read.song, &file, &read.other_keys, known);
             readable.push(file);
         }
     }
@@ -1301,7 +1300,7 @@ pub fn read_again(source: &Source) -> (Vec<ReadSong>, Vec<String>) {
                 read.songs
                     .into_iter()
                     .filter(|(_, name)| name == book)
-                    .map(|(song, _)| (load::ImportedFile { song, shown: None, as_written: None }, file.clone()))
+                    .map(|(song, _)| (load::ImportedFile::words(song), file.clone()))
                     .collect(),
                 read.cautions,
             ),
@@ -1314,7 +1313,7 @@ pub fn read_again(source: &Source) -> (Vec<ReadSong>, Vec<String>) {
                 let name = file.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
                 let song = if load::is_song_file(file) {
                     load::read_song_file(file)
-                        .map(|song| load::ImportedFile { song, shown: None, as_written: None })
+                        .map(load::ImportedFile::words)
                         .map_err(|reason| format!("{name}: {reason}"))
                 } else {
                     load::import_document_with(file, sp_model::SongTextMode::PairLanguages)
@@ -1802,6 +1801,32 @@ pub(crate) mod tests {
         let mut card = Card::default();
         card.add(book.clone());
         assert_eq!(card.ticked, [false], "a source with nothing new starts unticked");
+    }
+
+    #[test]
+    fn find_counts_as_written_and_pre_pairing_songs_as_already_here() {
+        let tree = Tree::new("different-readings");
+        let verse = "A lamp in the house\nЛампа в доме\n\nThe gate is open\nВорота открыты\n\nA bird on the roof\nПтица на крыше";
+        let written_file = tree.write("Songs/Test Lamps.txt", format!("Verse 1\n{verse}").as_bytes());
+        let older_file = tree.write(
+            "Songs/Test_Older_Song.txt",
+            format!("Verse 1\n{verse}\nChorus\nDown the lane\nVerse 2\nHome again\nChorus\nDown the lane").as_bytes(),
+        );
+        let written = sp_model::parse_song_text("Test Lamps", &format!("[Verse 1]\n{verse}"));
+        let older = sp_model::parse_song_text(
+            "Test_Older_Song",
+            &format!(
+                "[Verse 1]\n{verse}\n\n[Chorus]\nDown the lane\n\n[Verse 2]\nHome again\n\n[Chorus]\nDown the lane"
+            ),
+        );
+        let songs =
+            [Arc::new(load::as_imported(written, &written_file)), Arc::new(load::as_imported(older, &older_file))];
+        for (songs, expected) in [(vec![songs[0].clone()], 1), (vec![songs[1].clone()], 1), (songs.to_vec(), 2)] {
+            let library = Library { songs, ids: HashSet::new() };
+            let found = search(at(&tree, &["Songs"]), library, Vec::new());
+            let [source] = found.as_slice() else { panic!("one folder of songs: {found:?}") };
+            assert_eq!((source.songs, source.here, source.fresh()), (2, expected, 2 - expected));
+        }
     }
 
     #[test]

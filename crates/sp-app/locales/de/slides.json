@@ -73,6 +73,7 @@
   "slides.note.missing": "Diese Präsentation ist nicht mehr in der Bibliothek.",
   "slides.group_key": "{group} (Taste {key})",
   "slides.page_waiting": "Seite {page}…",
+  "slides.arrangement.as_sung": "Wie gesungen",
   "slides.arrangement.as_written": "Wie geschrieben",
   "slides.arrangement.new": "Neues Arrangement",
   "slides.arrangement.numbered": "Arrangement {n}",

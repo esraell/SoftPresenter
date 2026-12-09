@@ -542,6 +542,14 @@ pub struct ImportedFile {
     pub shown: Option<crate::pro_media::Shown>,
     /// The original layout, from the same read, when the importer paired the lyrics.
     pub as_written: Option<Box<Presentation>>,
+    /// The other readings of this file that may already be in the library.
+    pub other_keys: Vec<(String, String)>,
+}
+
+impl ImportedFile {
+    pub fn words(song: Presentation) -> Self {
+        Self { song, shown: None, as_written: None, other_keys: Vec::new() }
+    }
 }
 
 /// The layout offered by the import notice, tied to the version that was actually saved.
@@ -551,6 +559,12 @@ pub struct WrittenVersion {
     song: Arc<Presentation>,
 }
 
+#[derive(Debug)]
+pub enum WrittenBlocked {
+    Changed,
+    OnScreen(WrittenVersion),
+}
+
 impl WrittenVersion {
     pub fn new(imported: Arc<Presentation>, mut song: Presentation) -> Self {
         song.id = imported.id;
@@ -558,13 +572,20 @@ impl WrittenVersion {
         Self { imported, song: Arc::new(song) }
     }
 
-    pub fn replace(self, show: &mut sp_engine::Show, removed: &[usize]) -> Option<(usize, sp_engine::Changes)> {
-        let index = show.presentations().iter().position(|song| Arc::ptr_eq(song, &self.imported))?;
+    pub fn replace(self, show: &mut sp_engine::Show, removed: &[usize]) -> Result<usize, WrittenBlocked> {
+        let index = show
+            .presentations()
+            .iter()
+            .position(|song| Arc::ptr_eq(song, &self.imported))
+            .ok_or(WrittenBlocked::Changed)?;
         if removed.contains(&index) {
-            return None;
+            return Err(WrittenBlocked::Changed);
         }
-        let changes = show.replace_presentation_following(index, self.song);
-        Some((index, changes))
+        if show.live().is_some_and(|at| at.presentation == index) {
+            return Err(WrittenBlocked::OnScreen(self));
+        }
+        show.replace_presentation_following(index, self.song);
+        Ok(index)
     }
 }
 
@@ -626,7 +647,7 @@ fn import_pro(path: &Path) -> Result<ImportedFile, NotImported> {
     // Its words as ever, with what its slides show besides.
     let (song, shown) = crate::pro_media::presentation(document, path);
     let anything = !shown.behind.is_empty() || !shown.boxes.is_empty() || !shown.left_out.is_empty();
-    Ok(ImportedFile { song, shown: anything.then_some(shown), as_written: None })
+    Ok(ImportedFile { shown: anything.then_some(shown), ..ImportedFile::words(song) })
 }
 
 /// Any other file to import (see [`import_file`]).
@@ -662,7 +683,7 @@ fn import_other(path: &Path, mode: SongTextMode) -> Result<ImportedFile, String>
         ));
     }
     if crate::bundle::is_bundle(path) {
-        return crate::bundle::read_words(path).map(|song| ImportedFile { song, shown: None, as_written: None });
+        return crate::bundle::read_words(path).map(ImportedFile::words);
     }
     if size > LARGEST_SONG_FILE {
         return Err(tf("notices.import.too_large", "{name} is too large to be a song.", &[("name", &name)]));
@@ -674,7 +695,7 @@ fn import_other(path: &Path, mode: SongTextMode) -> Result<ImportedFile, String>
     } else if stem.contains('_') && !stem.contains(char::is_whitespace) {
         stem.replace('_', " ")
     } else {
-        stem
+        stem.clone()
     };
     let read = || std::fs::read(path).map_err(|e| unreadable(&e.to_string()));
     let text = if has_extension(path, RICH_TEXT_ENDING) {
@@ -701,7 +722,18 @@ fn import_other(path: &Path, mode: SongTextMode) -> Result<ImportedFile, String>
         return Err(tf("notices.import.no_words", "{name} has no words in it.", &[("name", &name)]));
     }
     let as_written = paired.then(|| Box::new(read(SongTextMode::AsWritten).0));
-    Ok(ImportedFile { song, shown: None, as_written })
+    let mut other_keys = Vec::new();
+    if let Some(written) = &as_written {
+        other_keys.push(import_key(&as_imported((**written).clone(), path)));
+    } else if mode == SongTextMode::AsWritten {
+        let (paired_song, paired) = read(SongTextMode::PairLanguages);
+        if paired {
+            other_keys.push(import_key(&as_imported(paired_song, path)));
+        }
+    }
+    let legacy = import_song_text(&stem, &text, SongTextMode::Legacy).0;
+    other_keys.push(import_key(&as_imported(legacy, path)));
+    Ok(ImportedFile { song, shown: None, as_written, other_keys })
 }
 
 /// Whether decoded words look like text and not a binary file read as letters: almost no
@@ -1074,14 +1106,17 @@ mod tests {
         let id = paired.id;
         let key = id.to_string();
         let mut show = sp_engine::Show::new(vec![paired.clone()]);
+        let mut state = crate::home::HomeState::default();
+        state.song_keys.push(key.clone());
         let mut library = crate::libraries::Library::new("Songs".to_owned());
         library.songs.push(key.clone());
-        let mut playlists = crate::service::Services::default();
+        state.libraries.push(library);
+        let playlists = &mut state.services;
         let item = crate::service::Item::song(&key, &paired.title);
         playlists.add(crate::service::Item::Header { name: "Songs".to_owned() });
         assert_eq!(playlists.put_in(0, Some(0), vec![item.clone()]), [true]);
         let places = playlists.front().uids();
-        let mut notices = crate::notices::Notices::default();
+        let notices = &mut state.notices;
         let versions = [WrittenVersion::new(paired, written)];
         crate::i18n::with_language(crate::i18n::Language::English, || {
             notices.imported(crate::notices::Kind::Info, "Imported Rain.".to_owned(), &versions);
@@ -1098,14 +1133,22 @@ mod tests {
         std::fs::remove_file(&path).unwrap();
         let versions = notices.take_written_versions(batch);
         assert_eq!(versions.len(), 1);
-        assert_eq!(versions.into_iter().next().unwrap().replace(&mut show, &[]).unwrap().0, 0);
+        assert_eq!(versions.into_iter().next().unwrap().replace(&mut show, &[]).unwrap(), 0);
         assert!(notices.answer(notice_id, crate::notices::AS_WRITTEN).is_none());
         let [song] = show.presentations() else { panic!("exactly one song") };
         assert_eq!(song.id, id);
         assert_eq!(song.title, "Rain");
         assert_eq!(sp_model::to_song_text(song), expected_words);
+        let finder = crate::studio::SongFinder::new(&show, &state);
+        let library = &state.libraries[0];
+        let playlists = &state.services;
         assert_eq!(library.songs, [song.id.to_string()]);
+        let library_at = finder.find(&library.songs[0]).expect("the library still resolves the song");
+        assert_eq!(sp_model::to_song_text(&show.presentations()[library_at]), expected_words);
         assert_eq!(playlists.front().items[1], item);
+        let crate::service::Item::Song { key, .. } = &playlists.front().items[1] else { panic!("song in playlist") };
+        let playlist_at = finder.find(key).expect("the playlist still resolves the song");
+        assert_eq!(sp_model::to_song_text(&show.presentations()[playlist_at]), expected_words);
         assert_eq!(playlists.front().uids(), places);
     }
 

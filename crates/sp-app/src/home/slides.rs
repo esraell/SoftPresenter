@@ -2634,19 +2634,22 @@ pub fn chorus_after_name() -> String {
     crate::i18n::tg("slides.arrangement.chorus_after.name", "Chorus after each verse").to_owned()
 }
 
+fn arrangement_display_name(name: &str) -> &str {
+    if name == sp_model::AS_SUNG {
+        t("slides.arrangement.as_sung", "As sung")
+    } else if name.trim().is_empty() {
+        t("left.untitled", "Untitled")
+    } else {
+        name
+    }
+}
+
 /// The arrangement menu, from the Arrangement button beside a song's title or the arrangement's
 /// name at the start of its row: sing the song as written or in one of its arrangements, sing
 /// the chorus after each verse (a song with a verse and a chorus), make a new one, rename,
 /// duplicate or delete the one in use.
 fn arrangement_menu(index: usize, song: &Presentation, state: &mut HomeState, button: &egui::Response) {
     let active = song.active_arrangement();
-    let named = |arrangement: &sp_model::Arrangement| {
-        if arrangement.name.trim().is_empty() {
-            t("left.untitled", "Untitled").to_owned()
-        } else {
-            arrangement.name.clone()
-        }
-    };
     let mut arrangements = song.arrangements.clone();
     let mut chosen = song.arrangement;
     // Rename… opens a field in the menu, kept open while the menu is.
@@ -2664,7 +2667,7 @@ fn arrangement_menu(index: usize, song: &Presentation, state: &mut HomeState, bu
             }
             for arrangement in &song.arrangements {
                 let on = active.is_some_and(|have| have.id == arrangement.id);
-                if ui.add(egui::Button::selectable(on, named(arrangement))).clicked() {
+                if ui.add(egui::Button::selectable(on, arrangement_display_name(&arrangement.name))).clicked() {
                     chosen = Some(arrangement.id);
                     ui.close();
                 }
@@ -2799,8 +2802,7 @@ fn arrangement_layout(ui: &egui::Ui, song: &Presentation, width: f32) -> Option<
         x += w + 6.0;
         rect
     };
-    let label =
-        if arrangement.name.trim().is_empty() { t("left.untitled", "Untitled") } else { arrangement.name.as_str() };
+    let label = arrangement_display_name(&arrangement.name);
     let name = put(wide(&format!("{label} \u{25be}"), fixed_semibold(11.0)) + 26.0);
     let mut chips = Vec::new();
     let steps = song.run_steps();
@@ -2929,8 +2931,7 @@ fn arrangement_strip(
     let pill_at = Rect::from_center_size(name.center(), vec2(name.width(), 21.0));
     let button = ui.interact(name, id.with("name"), Sense::click());
     ui.painter().rect_filled(pill_at, 10.5, if button.hovered() { crate::studio::BUTTON } else { CARD });
-    let label =
-        if arrangement.name.trim().is_empty() { t("left.untitled", "Untitled") } else { arrangement.name.as_str() };
+    let label = arrangement_display_name(&arrangement.name);
     crate::studio::paint_spaced(
         ui,
         pill_at.center(),
@@ -4625,6 +4626,29 @@ mod tests {
         let words = arrangement_menu_frame(&ctx, &verses, &mut state, 0.1, Vec::new(), false);
         assert!(words.iter().any(|(said, _)| said == "New Arrangement"), "the menu is open: {words:?}");
         assert!(!words.iter().any(|(said, _)| said == item), "{words:?}");
+    }
+
+    #[test]
+    fn as_sung_is_localized_and_keeps_the_written_order() {
+        use crate::i18n::{Language, with_language};
+        let text = "Verse 1\nA lamp glows\nChorus\nWe turn for home\nVerse 2\nThe rain falls\nChorus\nWe turn for home\nVerse 3\nThe night is still";
+        let (mut song, _) = sp_model::import_song_text("Lamp", text, sp_model::SongTextMode::PairLanguages);
+        let written = song.active_arrangement().unwrap().clone();
+        for (language, expected) in [
+            (Language::Russian, "Как поётся"),
+            (Language::Ukrainian, "Як співають"),
+            (Language::German, "Wie gesungen"),
+            (Language::Spanish, "Como se canta"),
+        ] {
+            assert_eq!(with_language(language, || arrangement_display_name(&written.name)), expected);
+        }
+        assert!(song.sing_chorus_after_each_verse(sp_model::CHORUS_AFTER_EACH_VERSE));
+        let automatic = song.active_arrangement().unwrap();
+        assert!(automatic.auto);
+        assert_ne!(automatic.groups, written.groups);
+        assert_eq!(song.arrangements.iter().find(|arrangement| arrangement.id == written.id), Some(&written));
+        let [v1, chorus, v2, v3] = [song.groups[0].id, song.groups[1].id, song.groups[2].id, song.groups[3].id];
+        assert_eq!(written.groups, [v1, chorus, v2, chorus, v3]);
     }
 
     #[test]

@@ -1111,6 +1111,98 @@ fn a_song_document_of_pictures_comes_in_as_slides_with_its_pictures() {
     copy.quit().assert_clean(&run);
 }
 
+#[test]
+fn import_as_written_waits_for_the_screen_and_reimport_finds_both_older_readings() {
+    let Some(run) = Run::new("import_as_written_waits_for_the_screen_and_reimport_finds_both_older_readings") else {
+        return;
+    };
+    let folder = run.file("Imported songs");
+    std::fs::create_dir_all(&folder).unwrap();
+    let paired = folder.join("Test Rain.txt");
+    let verse = "Rain in the valley\nДождь в долине\n\nThe wind has turned\nВетер переменился\n\nA star comes out\nПоявилась звезда";
+    std::fs::write(&paired, format!("Verse 1\n{verse}")).unwrap();
+    let legacy = folder.join("Old_Test_Song.txt");
+    std::fs::write(
+        &legacy,
+        format!("Verse 1\n{verse}\nChorus\nBack to the lane\nVerse 2\nPast the trees\nChorus\nBack to the lane"),
+    )
+    .unwrap();
+    // The prior build stored the raw filename, the unpaired verses and both choruses.
+    let old = sp_model::parse_song_text(
+        "Old_Test_Song",
+        &format!(
+            "[Verse 1]\n{verse}\n\n[Chorus]\nBack to the lane\n\n[Verse 2]\nPast the trees\n\n[Chorus]\nBack to the lane"
+        ),
+    );
+    let songs = run.data.join("Songs");
+    std::fs::create_dir_all(&songs).unwrap();
+    let old_file = songs.join(format!("{}.sppres", old.id));
+    std::fs::write(old_file, sp_model::to_json(&old)).unwrap();
+
+    let copy = run.start(&[]);
+    copy.ok(&["library", "new", "Imported songs"]);
+    copy.ok(&["song", "import", &paired.to_string_lossy(), "--library", "Imported songs"]);
+    copy.ok(&["playlist", "new", "Test Service"]);
+    copy.ok(&["playlist", "add", "Test Rain", "to", "Test Service"]);
+    let library = || copy.ok(&["library", "Imported songs"]).data;
+    let playlist = || copy.ok(&["playlist", "Test Service"]).data;
+    let before_library = library();
+    let before_playlist = playlist();
+    let id = before_library[0]["id"].as_str().expect("imported into the library");
+    assert_eq!(before_playlist[0]["id"], id);
+    assert_eq!(before_playlist[0]["missing"], false);
+    let words = || copy.ok(&["song", "text", id]).text;
+    let paired_words = words();
+    assert_eq!(paired_words.matches("\n--\n").count(), 3, "{paired_words}");
+    let offer = || {
+        let notices = copy.ok(&["notices"]).data;
+        notices
+            .as_array()
+            .unwrap()
+            .iter()
+            .find_map(|notice| (notice["actions"][0]["id"] == "import:as-written").then(|| notice["id"].to_string()))
+            .expect("Import as written is offered")
+    };
+    copy.ok(&["go", id, "1"]);
+    let live = copy.status()["live"].clone();
+    copy.assert_live("Test Rain", 1);
+    let skipped = copy.ok(&["notices", "answer", &offer(), "import:as-written"]);
+    assert!(skipped.text.contains("Test Rain is on screen"), "{}", skipped.text);
+    assert_eq!(copy.status()["live"], live);
+    assert_eq!(words(), paired_words);
+
+    copy.ok(&["clear", "slide"]);
+    let retried = copy.ok(&["notices", "answer", &offer(), "import:as-written"]);
+    assert!(retried.text.contains("Imported as written"), "{}", retried.text);
+    let written = words();
+    assert!(written.contains("Rain in the valley\nДождь в долине"), "{written}");
+    assert!(!written.contains("\n--\n"), "{written}");
+    assert_eq!(library(), before_library);
+    assert_eq!(playlist(), before_playlist);
+    copy.ok(&["playlist", "go", "1", "1", "in", "Test Service"]);
+    copy.assert_live("Test Rain", 1);
+    assert!(copy.status()["live"]["words"].as_str().unwrap().contains("Дождь в долине"));
+
+    let song_ids =
+        || copy.ok(&["songs"]).data.as_array().unwrap().iter().map(|song| song["id"].clone()).collect::<Vec<_>>();
+    let before = song_ids();
+    let duplicate = copy.refused(&["song", "import", &folder.to_string_lossy()], "already");
+    assert!(duplicate.text.contains("Old Test Song") && duplicate.text.contains("Test Rain"), "{}", duplicate.text);
+    assert_eq!(song_ids(), before);
+    assert_eq!(words(), written);
+    let found = copy.ok(&["songs", "find", "--in", &folder.to_string_lossy()]);
+    let source = found.data["sources"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|source| source["name"] == "Imported songs")
+        .expect("the folder was read");
+    assert_eq!(source["songs"], 2);
+    assert_eq!(source["here"], 2);
+    assert_eq!(source["new"], 0);
+    copy.quit().assert_clean(&run);
+}
+
 /// A song file of the library that can't be read (one a newer version wrote) stays: the start
 /// says so in the notices, with its title and why, and the same song brought in again (a song file
 /// with its id) is not taken in as a second copy, nor written over the file that can't be read.

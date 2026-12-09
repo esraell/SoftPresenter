@@ -375,6 +375,7 @@
   "notices.import.paired_many": "Імпортовано двома мовами: {count}",
   "notices.import.as_written": "Імпортувати як написано",
   "notices.import.read_as_written": "Імпортовано як написано: {count}",
+  "notices.import.on_screen": "Пісня «{title}» на екрані. Приберіть її з екрана й знову натисніть «Імпортувати як написано».",
   "notices.import.changed_since": "Пісні, змінені або видалені після імпорту, пропущено.",
   "notices.import.imported_one": "Імпортовано пісню {title}{into}.",
   "notices.import.imported_many": "Імпортовано пісень: {n}{into}.",

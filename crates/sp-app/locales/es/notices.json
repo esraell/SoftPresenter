@@ -375,6 +375,7 @@
   "notices.import.paired_many": "Importación en dos idiomas: {count}",
   "notices.import.as_written": "Importar tal como está escrito",
   "notices.import.read_as_written": "Importación tal como está escrito: {count}",
+  "notices.import.on_screen": "«{title}» está en pantalla. Retírala de la pantalla y pulsa de nuevo «Importar tal como está escrito».",
   "notices.import.changed_since": "Se omitieron las canciones editadas o eliminadas desde la importación.",
   "notices.import.imported_one": "Se importó {title}{into}.",
   "notices.import.imported_many": "Se importaron {n} canciones{into}.",

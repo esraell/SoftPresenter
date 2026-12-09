@@ -1207,8 +1207,9 @@ Presentations (songs among them), libraries and playlists
   song new TITLE [FILE.txt]    a new presentation, its words from a song text file
   song new TITLE --words TEXT  a new presentation, its words given as song text (one word, quoted)
   song new TITLE --blank       a new presentation of one blank slide
-  song import FILE… | FOLDER… [--as-written]  import songs (text, lyric, ChordPro, rich text, Word, .pro,
+  song import FILE… | FOLDER…  import songs (text, lyric, ChordPro, rich text, Word, .pro,
                                .proBundle); a folder becomes a library of its name
+                               --as-written keeps the written layout without pairing languages
   songs find [--in FOLDER]…    look for songbooks, libraries and song files on this computer
                                (Documents, Downloads, Desktop, SoftProjector's folder, and
                                each FOLDER), as Settings › Song files does: lists each,
