@@ -127,8 +127,10 @@ under Settings › About › What's new. In short:
    [the format](#song-text-files)), ChordPro, rich text, Word, lyric-service files, and whole
    libraries from SoftProjector and other presentation software, keeping each song's groups
    and arrangements (and, from other presentation software, the pictures and videos behind its
-   words). Settings › Song files › Find songs on this computer looks for the songbooks and
-   song files already on the computer and brings in the ones you tick.
+   words). A song written in two languages (English with Russian or Ukrainian) comes in with each
+   slide's translation on the same slide. Settings › Song files › Find songs on this computer
+   looks for the songbooks and song files already on the computer and brings in the ones you
+   tick.
 3. **Build the running order.** Make a playlist with the + beside PLAYLISTS (say "Sunday
    Morning"), drag songs into it in order (the find box keeps its search, so you can drag one
    after another), and add headers to group them. Sermon and notice
@@ -268,7 +270,7 @@ status` instead of `sp status`.
 | C, X, Z | jump to Chorus 1, 2, 3 |
 | B, N, M | jump to Bridge 1, 2, 3 |
 | P, T, I, E, O | Pre-chorus, Tag, Intro, Ending, Outro |
-| Cmd+N | new song |
+| Cmd+N | new presentation |
 | / or Cmd+F | find a song (title or words) or a Bible passage or verse; after a drag from the results, the keys run the slides again and / (or a click in the box) searches again |
 | Cmd+, | Settings |
 | Option+Cmd+1 | Screens |
