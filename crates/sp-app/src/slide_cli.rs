@@ -883,7 +883,11 @@ pub fn set_frame(mut frame: SlideRect, settings: &[String]) -> Result<SlideRect,
 fn costly_web_label(url: &str) -> Option<String> {
     crate::web_costs(url).then(|| {
         let host = crate::web_host(url);
-        if host.is_empty() { "VoxLive live display".to_owned() } else { format!("VoxLive live display ({host}), address not shown") }
+        if host.is_empty() {
+            "VoxLive live display".to_owned()
+        } else {
+            format!("VoxLive live display ({host}), address not shown")
+        }
     })
 }
 
@@ -1029,7 +1033,10 @@ mod tests {
         let free = "https://example.org/welcome";
         let slide = Slide::new(vec![Object::web(paid.to_owned()), Object::web(free.to_owned())]);
         let (text, data) = describe(&slide, 0, &slide.objects[0], &theme);
-        assert!(!text.contains("abc2345") && !text.contains("/listen/") && text.contains("VoxLive live display"), "{text}");
+        assert!(
+            !text.contains("abc2345") && !text.contains("/listen/") && text.contains("VoxLive live display"),
+            "{text}"
+        );
         assert!(!data.to_string().contains("abc2345"), "{data}");
         let raw = serde_json::to_string(&without_costly_addresses(&slide)).unwrap();
         assert!(!raw.contains("abc2345") && raw.contains(free), "{raw}");
