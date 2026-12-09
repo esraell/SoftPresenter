@@ -443,6 +443,10 @@ pub fn describe(object: &Object, screens: &[crate::screens::Screen]) -> String {
         (ObjectKind::Text { text, .. }, None) => format!("the words \u{201c}{}\u{201d}", text.replace('\n', " / ")),
         (ObjectKind::Shape { shape, .. }, None) => format!("a shape ({})", shape.name().to_lowercase()),
         (ObjectKind::Image { file, .. }, None) => format!("a picture ({file})"),
+        // VoxLive's live display address is paid: whoever reads it could start a translation.
+        (ObjectKind::Web { url }, None) if crate::web_costs(url) => {
+            format!("VoxLive's live display ({}, address not shown)", crate::web_host(url))
+        }
         (ObjectKind::Web { url }, None) => format!("a web page ({url})"),
         (ObjectKind::Ndi { source, .. }, None) if source.is_empty() => "an NDI source (none chosen)".to_owned(),
         (ObjectKind::Ndi { source, .. }, None) => format!("an NDI source ({})", sp_model::ndi_short_name(source)),
@@ -943,6 +947,16 @@ fn slide_at(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A stage layout's VoxLive live display never gives its paid address; a free page does.
+    #[test]
+    fn a_stage_voxlive_display_never_gives_its_address() {
+        let paid = Object::web("https://voxlive.app/listen/grace/screen/abc2345".to_owned());
+        let free = Object::web("https://example.org/welcome".to_owned());
+        let said = describe(&paid, &[]);
+        assert!(!said.contains("abc2345") && !said.contains("/listen/") && said.contains("VoxLive"), "{said}");
+        assert_eq!(describe(&free, &[]), "a web page (https://example.org/welcome)");
+    }
 
     /// Whether `words` are a time (any form) of a timer that started at `from` seconds and has
     /// counted down for at most half a minute since: wide enough for a loaded computer.
