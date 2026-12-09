@@ -2777,7 +2777,7 @@ impl Output {
             plain_themes: Vec::new(),
             slide_on: Instant::now(),
             step_at: Instant::now(),
-            overlay: Overlay::default(),
+            overlay: Overlay { clock_12: true, ..Overlay::default() },
             video_picture: None,
             video_texture: None,
             #[cfg(target_os = "macos")]

@@ -450,6 +450,9 @@ pub fn item_settings(ui: &mut egui::Ui, object: &mut Object, timers: &[(sp_model
         );
         ui.label(egui::RichText::new(crate::stage::item_name(&role)).size(13.0).strong().color(TEXT));
     });
+    if item == crate::stage::CLOCK {
+        return;
+    }
     let shows = &mut object.shows;
     match item {
         "timer" => {
@@ -496,7 +499,6 @@ pub fn item_settings(ui: &mut egui::Ui, object: &mut Object, timers: &[(sp_model
             };
             ui.label(egui::RichText::new(note).size(11.5).color(TEXT_FAINT));
         }
-        "clock" => {}
         "notes" => {
             ui.horizontal(|ui| {
                 ui.label(egui::RichText::new(t("editor.item.notes.lines", "Lines")).size(12.5).color(TEXT_DIM));

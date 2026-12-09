@@ -36,6 +36,7 @@ pub struct ClockFormat {
 
 impl ClockFormat {
     pub const AUTOMATIC: Self = Self { hours: ClockHours::Automatic, seconds: false };
+    pub const LEGACY: Self = Self { hours: ClockHours::TwelveHour, seconds: false };
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -44,7 +45,7 @@ pub enum TextLink {
     /// The time of day.
     Clock {
         // Omitted by older linked clocks, which always drew unpadded 12-hour time.
-        // The inspector offers Automatic for these until a format is chosen.
+        // The inspector shows that same 12-hour format with seconds off.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         format: Option<ClockFormat>,
     },

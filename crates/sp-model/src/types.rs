@@ -272,12 +272,12 @@ pub struct StageShows {
     /// Automatic is written as nothing, so a layout saved with it reads as before anywhere.
     #[serde(default, skip_serializing_if = "is_automatic")]
     pub timer_format: crate::TimerFormat,
-    /// Read from older stage layouts, then moved into the clock link.
-    #[serde(default, skip_serializing)]
-    pub hours_24: bool,
-    /// Read from older stage layouts, then moved into the clock link.
-    #[serde(default, skip_serializing)]
-    pub seconds: bool,
+    /// The older clock's hour cycle, also written for dev.33 when a stage layout is saved.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hours_24: Option<bool>,
+    /// The older clock's seconds setting, also written for dev.33 when a stage layout is saved.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seconds: Option<bool>,
     /// How many lines of the slide's notes show, from the top; 0 shows them all.
     #[serde(default, skip_serializing_if = "is_zero_lines")]
     pub lines: u8,
@@ -291,7 +291,7 @@ pub struct StageShows {
 
 impl StageShows {
     pub fn is_default(&self) -> bool {
-        StageShows { hours_24: false, seconds: false, ..*self } == StageShows::default()
+        *self == StageShows::default()
     }
 }
 

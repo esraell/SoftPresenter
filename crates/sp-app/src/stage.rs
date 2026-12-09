@@ -222,15 +222,16 @@ fn item_object(layout: Uuid, style: &BoxStyle) -> Object {
 /// Move a clock item's old settings into its link. Older layouts always chose 12 or 24
 /// hours explicitly, including the box-only layouts and the built-in layouts.
 fn link_clock(object: &mut Object) {
-    if item_of(object) != Some(CLOCK) {
-        return;
+    if item_of(object) == Some(CLOCK) && !matches!(object.link, Some(TextLink::Clock { format: Some(_) })) {
+        let hours =
+            if object.shows.hours_24.unwrap_or(false) { ClockHours::TwentyFourHour } else { ClockHours::TwelveHour };
+        let seconds = object.shows.seconds.unwrap_or(false);
+        object.link = Some(TextLink::Clock { format: Some(ClockFormat { hours, seconds }) });
     }
-    if !matches!(object.link, Some(TextLink::Clock { format: Some(_) })) {
-        let hours = if object.shows.hours_24 { ClockHours::TwentyFourHour } else { ClockHours::TwelveHour };
-        object.link = Some(TextLink::Clock { format: Some(ClockFormat { hours, seconds: object.shows.seconds }) });
+    if object.is_clock() {
+        object.shows.hours_24 = None;
+        object.shows.seconds = None;
     }
-    object.shows.hours_24 = false;
-    object.shows.seconds = false;
 }
 
 /// A layout's objects, back first: those it keeps, then an object for each item it has a box
@@ -243,10 +244,8 @@ pub fn objects(layout: &ThemeTemplate) -> Cow<'_, [Object]> {
         .filter_map(|role| layout.boxes.iter().find(|style| style.role.0 == *role))
         .collect();
     let needs_clock_link = |object: &Object| {
-        item_of(object) == Some(CLOCK)
-            && (!matches!(object.link, Some(TextLink::Clock { format: Some(_) }))
-                || object.shows.hours_24
-                || object.shows.seconds)
+        (item_of(object) == Some(CLOCK) && !matches!(object.link, Some(TextLink::Clock { format: Some(_) })))
+            || (object.is_clock() && (object.shows.hours_24.is_some() || object.shows.seconds.is_some()))
     };
     if missing.is_empty() && !layout.objects.iter().any(needs_clock_link) {
         return Cow::Borrowed(&layout.objects);
@@ -527,14 +526,23 @@ fn read_layouts(text: &str) -> Result<Vec<ThemeTemplate>, String> {
 
 /// The stage layouts' file and what goes in it, for the library's writer to write (`writer`),
 /// paced (`writer::Paced`). The error is a plain sentence.
-pub fn layouts_to_save(layouts: &[ThemeTemplate]) -> Result<crate::writer::Save, String> {
+pub fn layouts_to_save(layouts: &[ThemeTemplate], system_twelve: bool) -> Result<crate::writer::Save, String> {
     let path = file()
         .ok_or_else(|| t("media.no_place", "Could not find where to keep settings on this computer.").to_owned())?;
-    Ok(layouts_to_save_at(path, layouts))
+    Ok(layouts_to_save_at(path, layouts, system_twelve))
 }
 
-fn layouts_to_save_at(path: std::path::PathBuf, layouts: &[ThemeTemplate]) -> crate::writer::Save {
-    let text = serde_json::to_string_pretty(layouts).unwrap_or_default();
+fn layouts_to_save_at(path: std::path::PathBuf, layouts: &[ThemeTemplate], system_twelve: bool) -> crate::writer::Save {
+    let mut layouts: Vec<_> = layouts.iter().map(normalized).collect();
+    // dev.33 reads the clock item's form from Shows. Keep those fields in the file too.
+    for object in layouts.iter_mut().flat_map(|layout| &mut layout.objects).filter(|object| object.is_clock()) {
+        if let Some(TextLink::Clock { format }) = object.link {
+            let format = format.unwrap_or(ClockFormat::LEGACY);
+            object.shows.hours_24 = Some(!crate::clock::uses_twelve_hours(format.hours, system_twelve));
+            object.shows.seconds = Some(format.seconds);
+        }
+    }
+    let text = serde_json::to_string_pretty(&layouts).unwrap_or_default();
     crate::whole_file::settings_save(path, crate::whole_file::What::StageLayouts, text.into_bytes())
 }
 
@@ -699,7 +707,7 @@ fn sample_for(item: &str, shows: &sp_model::StageShows, link: Option<TextLink>) 
     match item {
         CLOCK => {
             let Some(TextLink::Clock { format }) = link else { return "10:42".to_owned() };
-            crate::clock::Reading::sample(false).text(format)
+            crate::clock::Reading::sample(true).text(format)
         }
         // The timer's stand-in, in the parts of its time the item shows.
         TIMER => crate::timers::format_timer(24 * 60 + 10, shows.timer_format),
@@ -950,7 +958,7 @@ mod tests {
             crate::whole_file::What::StageLayouts,
             good.as_bytes(),
             |path| load_layouts_from(path).1,
-            |path| crate::whole_file::tests::written(layouts_to_save_at(path.to_owned(), &[])),
+            |path| crate::whole_file::tests::written(layouts_to_save_at(path.to_owned(), &[], true)),
         );
     }
 
@@ -1479,28 +1487,38 @@ Band: clock=TIME/None | timer=Some("TIMER")/None | stage-message=Some("Wrap up")
 
     #[test]
     fn stage_clocks_migrate_and_draw_every_format() {
+        // dev.33 kept the stage item's clock settings in Shows, with no link.
+        let saved_before = r#"[{"id":"7374616765000000000000000000000a","name":"Band","boxes":[],
+            "objects":[{"id":"00000000-0000-0000-0000-000000000001","name":"Clock","role":"clock",
+            "frame":{"x":63.0,"y":71.0,"w":525.0,"h":130.0},"shows":{"hours_24":true,"seconds":true},
+            "kind":"text","text":""}]}]"#;
+        let frame = SlideRect { x: 63.0, y: 71.0, w: 525.0, h: 130.0 };
         let layout = builtin_layouts().remove(0);
         let time = chrono::NaiveTime::from_hms_opt(15, 4, 5).unwrap();
-        let draw = |layout: &ThemeTemplate, twelve| {
+        let check = |layout: &ThemeTemplate, twelve, text, frame| {
             let clock = crate::clock::Reading { time, twelve };
             let picture = slide_at(None, None, &Default::default(), &About::default(), layout, clock);
-            picture.objects.iter().find(|o| item_of(o) == Some(CLOCK)).unwrap().as_text().unwrap().to_owned()
+            let clock = picture.objects.iter().find(|o| item_of(o) == Some(CLOCK)).unwrap();
+            assert_eq!(clock.as_text(), Some(text));
+            assert_eq!(clock.frame, Some(frame));
         };
         for (hours_24, seconds, text) in
             [(false, false, "3:04"), (false, true, "3:04:05"), (true, false, "15:04"), (true, true, "15:04:05")]
         {
-            let mut older = serde_json::to_value(vec![&layout]).unwrap();
-            let clock = &mut older[0]["objects"][0];
-            clock.as_object_mut().unwrap().remove("link");
-            clock["shows"] = serde_json::json!({ "hours_24": hours_24, "seconds": seconds });
+            let mut older: serde_json::Value = serde_json::from_str(saved_before).unwrap();
+            let shows = older[0]["objects"][0]["shows"].as_object_mut().unwrap();
+            if !hours_24 {
+                shows.remove("hours_24");
+            }
+            if !seconds {
+                shows.remove("seconds");
+            }
             let migrated = read_layouts(&older.to_string()).unwrap();
-            assert_eq!(draw(&migrated[0], hours_24), text);
-            let saved = layouts_to_save_at("stage-layouts.json".into(), &migrated);
+            check(&migrated[0], hours_24, text, frame);
+            let saved = layouts_to_save_at("stage-layouts.json".into(), &migrated, hours_24);
             let saved = String::from_utf8((saved.content)()).unwrap();
-            assert!(!saved.contains("hours_24"));
-            assert!(!saved.contains("\"shows\""));
             let read = read_layouts(&saved).unwrap();
-            assert_eq!(draw(&read[0], hours_24), text);
+            check(&read[0], hours_24, text, frame);
             assert_eq!(read, migrated);
         }
         let mut edited = as_slide(&layout);
@@ -1509,8 +1527,32 @@ Band: clock=TIME/None | timer=Some("TIMER")/None | stage-message=Some("Wrap up")
         {
             let clock = edited.objects.iter_mut().find(|o| item_of(o) == Some(CLOCK)).unwrap();
             clock.link = Some(TextLink::Clock { format: Some(ClockFormat { hours: ClockHours::Automatic, seconds }) });
+            let frame = clock.frame.unwrap();
             let kept = with_slide(&layout, &edited);
-            assert_eq!(draw(&kept, twelve), expected);
+            check(&kept, twelve, expected, frame);
+        }
+    }
+
+    #[test]
+    fn stage_clock_save_mirrors_its_format_for_dev_33() {
+        for (hours, system_twelve, seconds, hours_24) in [
+            (ClockHours::TwelveHour, false, false, false),
+            (ClockHours::TwentyFourHour, true, true, true),
+            (ClockHours::Automatic, true, true, false),
+            (ClockHours::Automatic, false, false, true),
+        ] {
+            let mut layout = builtin_layouts().remove(0);
+            let clock = layout.objects.iter_mut().find(|o| item_of(o) == Some(CLOCK)).unwrap();
+            let link = TextLink::Clock { format: Some(ClockFormat { hours, seconds }) };
+            clock.link = Some(link);
+            let saved = layouts_to_save_at("stage-layouts.json".into(), &[layout], system_twelve);
+            let mut json: serde_json::Value = serde_json::from_slice(&(saved.content)()).unwrap();
+            let clock = json[0]["objects"].as_array_mut().unwrap().iter_mut().find(|o| o["role"] == CLOCK).unwrap();
+            assert_eq!(clock["shows"], serde_json::json!({ "hours_24": hours_24, "seconds": seconds }));
+            // A newer build trusts the link even when the old fields disagree with it.
+            clock["shows"] = serde_json::json!({ "hours_24": !hours_24, "seconds": !seconds });
+            let read = read_layouts(&json.to_string()).unwrap();
+            assert_eq!(read[0].objects.iter().find(|o| item_of(o) == Some(CLOCK)).unwrap().link, Some(link));
         }
     }
 
@@ -1701,7 +1743,7 @@ Band: clock=TIME/None | timer=Some("TIMER")/None | stage-message=Some("Wrap up")
         }
         let older = r#"{"timer": "00000000-0000-0000-0000-000000000007", "seconds": true}"#;
         let shows: StageShows = serde_json::from_str(older).unwrap();
-        assert_eq!((shows.timer_format, shows.seconds), (sp_model::TimerFormat::Automatic, true));
+        assert_eq!((shows.timer_format, shows.seconds), (sp_model::TimerFormat::Automatic, Some(true)));
     }
 
     #[test]

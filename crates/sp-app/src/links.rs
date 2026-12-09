@@ -188,8 +188,7 @@ mod tests {
             "link": { "to": "clock" }
         }"#;
         let object: Object = serde_json::from_str(old).unwrap();
-        let Some(TextLink::Clock { format }) = object.link else { panic!("clock link") };
-        assert_eq!(format.unwrap_or_default(), sp_model::ClockFormat::AUTOMATIC);
+        assert_eq!(object.link, Some(TextLink::Clock { format: None }));
         let slide = Slide::new(vec![object]);
         let time = chrono::NaiveTime::from_hms_opt(15, 4, 5).unwrap();
         let values = Values { clock: crate::clock::Reading { time, twelve: false }, ..Default::default() };

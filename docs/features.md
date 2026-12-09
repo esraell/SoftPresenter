@@ -2081,8 +2081,9 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   For a clock, Hours selects Automatic (the computer’s 12- or 24-hour setting), 12-hour or
   24-hour, and Seconds switches seconds on or off. Every clock keeps its own choices, on
   slides, announcements, props, theme layouts and stage layouts. Add a clock to a theme
-  layout from Add › A Box for Words. On older slides a clock keeps its 12-hour display
-  without seconds until you choose a format. Older stage layouts keep their saved choices.
+  layout from Add › A Box for Words. New clocks start with Automatic and seconds off.
+  Older slide clocks open with Hours set to 12-hour and seconds off. Older stage layouts
+  keep their saved choices.
   For a box linked to a timer, Format under Shows selects Automatic, hours, minutes and seconds,
   minutes and seconds, minutes only or seconds only. Minutes only shows whole minutes, so a
   timer less than a minute past zero still shows 0. Each box keeps its own choice. The box

@@ -3645,6 +3645,8 @@ impl App {
         // once the app has started.
         choose_output(&displays, &operator, self.options.output_display)?;
 
+        let mut clock = clock::SystemClock::default();
+        clock.form(false);
         let mut context = RenderContext::new();
         context.memory_hints = gpu_memory_hints();
         let home_surface = context
@@ -3793,6 +3795,7 @@ impl App {
         // To set beside what the last run wrote (`finish_saves`).
         applog::event("saving", &format!("playlists read at start: {}", services.for_log()));
         self.unread.extend(unread);
+        clock.form(false);
         Ok(Some(Running {
             file_drops: file_drop::Listening::start(&home_window, self.waker.clone()),
             home_window: repaints::HomeWindow::new(home_window),
@@ -3854,6 +3857,7 @@ impl App {
             preview_screen_shown: None,
             stage_preview_at: Instant::now(),
             home_state: HomeState {
+                clock,
                 fonts: Arc::new(sp_render::Fonts::new().family_names()),
                 theme_for_songs: self.songs_theme,
                 theme_layouts: self.theme_layouts(),
@@ -8241,7 +8245,9 @@ impl App {
             Kind::Settings(What::Timers) => timers::to_save(&state.timers),
             Kind::Settings(What::Messages) => messages::to_save(&state.messages),
             Kind::Settings(What::Props) => props::to_save(&state.props),
-            Kind::Settings(What::StageLayouts) => stage::layouts_to_save(&state.stage_layouts),
+            Kind::Settings(What::StageLayouts) => {
+                stage::layouts_to_save(&state.stage_layouts, state.clock.known().twelve)
+            }
             Kind::Settings(What::BiblePage) => {
                 service::bible_page_to_save(&service::SavedPassage { lookup: String::new(), ..state.bible.settings() })
             }
@@ -14749,7 +14755,7 @@ impl App {
             save_setting(&mut self.paced, &self.writer, &mut state.notices, save);
         }
         if std::mem::take(&mut state.stage_layouts_changed) {
-            let save = stage::layouts_to_save(&state.stage_layouts);
+            let save = stage::layouts_to_save(&state.stage_layouts, state.clock.known().twelve);
             save_setting(&mut self.paced, &self.writer, &mut state.notices, save);
         }
         if std::mem::take(&mut state.audio_changed) {
