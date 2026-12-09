@@ -481,10 +481,13 @@ fn copyright_line(
     shown.then(|| song.copyright.line(&song.title, licence))
 }
 
-/// What Clear All, Clear Messages and Clear Props take off: the message and the props. Returns
-/// whether anything was showing.
+/// What Clear All, Clear Messages and Clear Props take off: the message and the props; and
+/// Clear All alone, the message on the stage screens. Returns whether anything was showing.
 fn clear_overlays(state: &mut home::HomeState, command: &Command) -> bool {
     let mut cleared = false;
+    if matches!(command, Command::ClearAll) {
+        cleared |= std::mem::take(&mut state.stage_message_live);
+    }
     if matches!(command, Command::ClearAll | Command::Clear(sp_engine::Layer::Messages)) {
         cleared |= state.message_live.take().is_some();
     }
@@ -17815,6 +17818,20 @@ mod tests {
         assert!(args(&["--output-display"]).is_err());
         assert!(args(&["--output-display", "two"]).is_err());
         assert!(args(&["--wat"]).unwrap_err().contains("--wat"));
+    }
+
+    #[test]
+    fn clear_all_takes_the_stage_message_off_and_clear_messages_leaves_it() {
+        let mut state = home::HomeState { stage_message: "Two minutes".to_owned(), ..Default::default() };
+        state.stage_message_live = true;
+        // Clear Messages is the audience's layer: the note to the stage stays.
+        assert!(!clear_overlays(&mut state, &Command::Clear(sp_engine::Layer::Messages)));
+        assert!(state.stage_message_live);
+        // Clear All takes it off, and says something was showing, so the screens are told.
+        assert!(clear_overlays(&mut state, &Command::ClearAll));
+        assert!(!state.stage_message_live);
+        assert_eq!(state.stage_message, "Two minutes", "the words are kept, to show again");
+        assert!(!clear_overlays(&mut state, &Command::ClearAll), "nothing left to clear");
     }
 
     #[test]

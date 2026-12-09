@@ -83,6 +83,13 @@ pub const CLEAR_ALL_EDGE: Color32 = Color32::from_rgb(0x99, 0x2c, 0x10);
 /// Small words on the preview block's black.
 pub const SCREEN_DIM: Color32 = Color32::from_rgb(0xa3, 0xa3, 0x9c);
 
+/// How Clear All is drawn, by how lit it is (1 while anything shows): its face and the edge it
+/// stands on fade together between the orange and a plain key's grey, so the edge that shows
+/// under a press is grey whenever the key is grey, and neither changes under the pointer.
+fn clear_all_look(amount: f32) -> kit::Key {
+    kit::Key::layer().coloured(kit::mixed(TALLY, BUTTON, amount), kit::mixed(CLEAR_ALL_EDGE, KEY_EDGE, amount))
+}
+
 /// Paints a button's block, as every button is drawn: its fill, lighter under the pointer (or
 /// while it is on), and its outline.
 pub fn paint_button(painter: &egui::Painter, rect: Rect, lit: bool) {
@@ -6062,9 +6069,7 @@ pub fn right_column(
         let rect = Rect::from_min_size(pos2(left, keys_top + 2.0 * key_tall + 10.0 + 13.0), vec2(width, clear_tall));
         let id = egui::Id::unique("clear all");
         let amount = kit::lit_amount(ui.ctx(), id, any_live, with_slides);
-        let look =
-            kit::Key::layer().coloured(kit::mixed(TALLY, BUTTON, amount), kit::mixed(CLEAR_ALL_EDGE, KEY_EDGE, amount));
-        let (response, face) = kit::key(ui, rect, id, &look);
+        let (response, face) = kit::key(ui, rect, id, &clear_all_look(amount));
         let ink = kit::mixed(Color32::WHITE, TEXT_FAINT, amount);
         ui.painter().text(face.center(), Align2::CENTER_CENTER, t("right.clear_all", "Clear All"), semibold(15.0), ink);
         let pressed = response
@@ -11200,6 +11205,17 @@ pub mod tests {
     /// The six layer keys and Clear All clear by the pointer's click alone: Return or Space on one
     /// while it has the keyboard (Tab gives it that) asks for nothing, since during a service those
     /// go on to the next slide. Their own keys (Settings › Keys) are read before the column draws.
+    #[test]
+    fn clear_alls_edge_is_grey_whenever_its_face_is_grey() {
+        let idle = clear_all_look(0.0);
+        assert_eq!((idle.fill, idle.hover, idle.edge), (BUTTON, BUTTON, KEY_EDGE), "nothing shows: a plain key");
+        let lit = clear_all_look(1.0);
+        assert_eq!((lit.fill, lit.hover, lit.edge), (TALLY, TALLY, CLEAR_ALL_EDGE), "something shows: the orange");
+        // Part way through its fade neither is at an end, and they go together.
+        let part = clear_all_look(0.5);
+        assert!(part.fill != BUTTON && part.fill != TALLY && part.edge != KEY_EDGE && part.edge != CLEAR_ALL_EDGE);
+    }
+
     #[test]
     fn the_layer_keys_and_clear_all_clear_by_a_click_never_by_return_or_space_on_a_focused_key() {
         let show = Show::new(vec![Arc::new(sp_model::parse_song_text("Song", "One\n\nTwo\n"))]);

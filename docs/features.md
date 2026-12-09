@@ -28,14 +28,22 @@ No list, page or menu in the app shows a scroll bar: everything scrolls by the t
 mouse wheel (with Shift for sideways) or the keys, and the whole width is the content's.
 
 ## Running a service
-- **Notices** come in one place: a status button in the top bar, between the find box and the
-  clock, which never changes size or moves anything. With nothing new it is a quiet list icon;
-  new information adds a small grey dot; trouble turns it amber with a count; a question shows
-  "?". A click opens the list under it: "Notices" with Clear All, then each entry with its mark
-  (an amber dot for trouble, a grey one for information, an amber "?" for a question), its
-  whole text, its time and its buttons, questions first, then newest first. Closing it (the
-  button, a click elsewhere, or Escape, which then clears nothing and closes nothing else)
-  marks everything seen. Clear All keeps a question that waits for its answer; the list keeps
+- **Notices** come in one place: the NOTICES key in the top bar, between the clock and the
+  Audience key, which never changes size or moves anything. It is a named key with a lamp, and
+  the lamp says what is waiting, the most pressing first: red, something went wrong; amber, a
+  warning or a question to answer; blue, a newer version is out or one is ready to go in;
+  white, something new to read; dark, nothing new. With red, amber or blue the key's face takes
+  a faint tint and inner glow of that colour, and a number in that colour follows the name: how
+  many need a look (trouble, warnings and questions together), or "?" for questions alone; blue
+  and white have no number, and the number's room is always kept. A click opens the list under
+  it: "Notices" with Clear All, then each entry with its mark in the same colours (a red dot for
+  trouble, an amber one for a warning, a blue one for an update, a grey one for information, an
+  amber "?" for a question), its whole text, its time and its buttons, questions first, then
+  newest first. Closing it (the key, a click elsewhere, or Escape, which then clears nothing and
+  closes nothing else) marks everything seen. A warning today is wrong passwords coming again
+  and again to Remote Control; an update is Check for Updates
+  finding a newer version, or a development build's updater having one ready. A Remote Control
+  page is still sent three kinds: a warning goes to it as trouble and an update as information. Clear All keeps a question that waits for its answer; the list keeps
   the last 40. Only trouble (a file that couldn't be read or saved, an output or a player that
   stopped, VoxLive refusing its key or its key kept not read, VoxLive or TimelyChurch out of reach for two minutes,
   TimelyChurch disconnecting the computer or refusing for now), questions, and what happened out of sight (added to another playlist, a file read,
@@ -100,7 +108,7 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   song is next opened: chosen in the list or a playlist, opened in the editor, or named in an
   `sp` command. The app never saves over a song or theme file changed since it read it: it asks,
   with **Reload** (the file's version) or **Keep mine** (SoftPresenter's written over it), as a
-  question in the notices (the status button turns amber with "?"; the list never opens by
+  question in the notices (the NOTICES key's lamp turns amber, with "?"; the list never opens by
   itself), and for a song also in an amber-tinted strip under its title bar in the Service view:
   "This song was changed outside SoftPresenter. Read it again from its file, or keep
   SoftPresenter's version?". A song on screen, being edited, or holding changes not saved is
@@ -1180,7 +1188,16 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   song itself after asking. The question says "It's on the screens now; it comes off." when the
   song is on screen ("One of them is on the screens now; it comes off." for several).
 - The tool tabs under Clear All in the right column, each a list of cards. A card's ⋯, or a
-  right-click on it, opens what else it can do.
+  right-click on it, opens what else it can do. The tabs are chosen by keys named in words, in
+  two rows (four, then three, each row as wide as the column): Timers, Messages, Props, Macros,
+  Stage, Audio and, once VoxLive is connected and has screens, Translation. The chosen key
+  stays down, lighter. A small lamp in each key's top right corner is orange while something
+  from that tab is on: a timer running, a message up (on the screens or the stage), a prop
+  shown, audio playing, captions on screen. In a language where a name is too long for its
+  share of the row ("Temporizadores"), each key is as wide as its word needs and they wrap as
+  they fall; no name is cut. A tab's page has its heading at the top, which stays put while
+  the cards scroll under it and fade out below it; at the foot the last cards fade while there
+  is more below.
 - Enter and Space leave the live controls alone when those controls have keyboard focus. Click
   to clear a layer, show or hide a message or prop, run a macro, start or stop announcements,
   or use the live video controls. The show's own shortcuts still work.
@@ -1389,9 +1406,14 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   shown. As space runs out, the count goes first, and the
   minus sign stays visible on a timer that has run over. Point at the timer with Quick Help on,
   or when the readout is cut short, to see every running timer and its time. Beside it is the
-  clock (12- or 24-hour as the computer is set, with no AM or PM), the Audience and Stage
-  keys, a `?` (Quick Help, lit while it is on; its own hint says how to switch it on, or, while
-  it is on, off) and Settings.
+  clock in a black window (12- or 24-hour as the computer is set, with no AM or PM), the
+  NOTICES key, the AUDIENCE and STAGE keys (each a lamp, the name and ON or OFF: on, the lamp
+  and ON are green and the key's face has a green tint), a `?` (Quick Help, the lighter grey
+  while it is on; its own hint says how to switch it on, or, while it is on, off) and Settings.
+  Every piece of the bar is 32 points tall on one line: the views are a slider whose chosen
+  view is a raised cap, the search is the same pill as the slider's track, and a key in the bar
+  does not move when pressed, it dims a little. The search leaves room before the clock for a
+  running timer's time where the window is wide enough for both.
 - **Quick Help:** the top bar's `?` switches it on and off (off on a new install, and remembered
   after that). On, everything that can be pointed at (every key, field, switch, tab, slide, list
   row and card) says what it does in one plain sentence under it; a switch or key in a row of
@@ -1531,9 +1553,22 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
 - **The right column**, in the Service and Bible views: the preview block, six layer keys
   (Media, Slide, Announce, Props, Messages, Audio: each is lit while its layer shows, and
   pressing it clears that layer alone), Clear All (orange while anything shows, grey when
-  nothing does), and under it the tool tabs. Nothing from the preview down to Clear All moves,
-  whatever is on screen. In a window too short to leave room under Clear All, the preview's
-  picture is less tall. In the Edit view (slides, themes, props and stage layouts) the right
+  nothing does), and under it the tool tabs. Clear All clears everything, the message on the
+  stage screens too (from the key, the keyboard, the menu, `sp clear`, a macro's Clear All and a
+  remote page alike), and it is orange and live while a stage message is the only thing up.
+  The keys are raised: a key goes down under the press and springs back, and what is left of
+  its edge keeps the key's own colour. A lit layer key has its lamp at the left and a faint
+  orange glow inside. The lamps that follow the screens (the layer keys', Clear All, the
+  preview's lamp and the ring round its picture) come and go with the transition in use: at
+  once with a cut, as long as the fade takes otherwise, never longer than two seconds (the
+  Media key with the media's transition; the Audio key, which is heard and not seen, as every
+  other lamp, lit in a tenth of a second and dark in four tenths). ON SCREEN and CLEAR change
+  at once. A layer key's name too wide for its key is set smaller, down to 8.5 points, and
+  only then gives way to the language's short form; it is never cut. Nothing from the preview
+  down to Clear All moves, whatever is on screen. In a window under 780 points tall nothing is
+  removed: the layer keys are 36 points tall and Clear All 40 (44 and 50 otherwise), the room
+  above the tab keys is 12 points (18 otherwise), and where there is still too little room
+  under Clear All, the preview's picture is less tall. In the Edit view (slides, themes, props and stage layouts) the right
   column is the inspector alone, from the top of the column to its foot, with no preview,
   layer keys or Clear All, so the inspector has their room as well; there the keyboard clears
   (see Clearing from the keyboard). With no props yet, Edit › Props leaves the column empty.
@@ -3441,7 +3476,8 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   the playlist in front, and `sp select VoxLive` shows it by itself (the window has no other way
   to show it by itself). Clicking one of its slides puts that screen's live captions on the
   screens in place of what was there (a verse, a song); clicking the verse brings it back. The
-  **VoxLive tab** beside Timers, Messages and the rest (in the right column, so on the Bible page
+  **Translation tab** (VoxLive's; its page is headed TRANSLATION, with "from VoxLive" at the
+  right, and Settings › Integrations still says VoxLive) beside Timers, Messages and the rest (in the right column, so on the Bible page
   too) has the same screens as cards: a click on a card, or on its Show, puts that screen's
   captions on, and a second click on the card leaves them on (it is no switch); only a click
   does, or the card's number, never Return or Space on a card or Show that has the keyboard, and

@@ -329,7 +329,7 @@ each time with the token the last reply gave.
 | `hotkey KEY` | The slide with that hot key, in the song on screen (or shown) |
 | `select SONG` | Shows a song's slides in the window without putting anything on screen |
 | `continuous on\|off` | Continuous: after a song's last slide, Next goes on to the playlist's next item |
-| `clear [LAYER]` | Clears `slide`, `media`, `props`, `messages`, `audio`, `announcements`, or `all` (the default) |
+| `clear [LAYER]` | Clears `slide`, `media`, `props`, `messages`, `audio`, `announcements`, or `all` (the default), which takes the message on the stage screens off too |
 | `audience on\|off`, `stage on\|off` | The audience or stage screens (off hides their windows at once; NDI sends black, or all clear for a see-through screen) |
 | `identify on\|off` | Identify Screens |
 | `stage message TEXT`, `stage message clear` | Words for the stage screens only (`\n` starts a new line) |
@@ -1304,7 +1304,7 @@ VoxLive screens.
 | `voxlive` | Whether VoxLive is connected (the key's first characters, VoxLive's handle for it) and how many screens it has, or in plain words why not; and how the last look save went, until that look is closed or the key changes (a save VoxLive couldn't be reached for, until VoxLive answers again) |
 | `voxlive screens` | The church's VoxLive screens: name, language, captions or Scripture (JSON: `id`, `name`, `language`, `mode`) |
 | `voxlive connect` | Connects with a key read from the standard input, never from an argument (an argument would stay in the shell's history): pipe it in or paste it. The key is checked in the background; `voxlive` then says how it went |
-| `voxlive show N\|NAME` | Puts that VoxLive screen's captions on the screens, in place of what is there, as a click in the VoxLive tab does (`go` and `next` then move on as usual) |
+| `voxlive show N\|NAME` | Puts that VoxLive screen's captions on the screens, in place of what is there, as a click in the Translation tab does (`go` and `next` then move on as usual) |
 | `voxlive look N\|NAME` | That screen's look: every setting VoxLive describes, with its value and its choices or range (JSON: the look's settings) |
 | `voxlive look N\|NAME setting=value …` | Saves those settings of the screen's look to VoxLive (the screen changes at once, wherever it shows). Each is checked against VoxLive's description first: one of its values, a colour such as `#FFE14D`, `on` or `off`, or a number in its range. If the screen changed in VoxLive since it was last found, nothing is written and the screen is taken as VoxLive has it now (so `voxlive look N` shows it, and the same command again saves over it); `voxlive` says how it went |
 | `voxlive refresh` | Finds the screens again now (they are also found every 30 seconds) |
