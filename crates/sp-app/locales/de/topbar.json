@@ -19,6 +19,7 @@
   "topbar.screens.on": "Ein",
   "topbar.screens.off": "Aus",
   "topbar.timer.hint": "{timers}\nTab „Timer“ ({key})",
+  "topbar.timer.hint.several": "{timers}\nEin Klick zeigt den nächsten laufenden Timer\nTab „Timer“ ({key})",
   "topbar.canva.hint": "{detail} (Einstellungen › Integrationen › Canva Sync)",
   "topbar.remote.on": "Fernsteuerung ein",
   "topbar.remote.connected": ["Fernsteuerung ein · {n} verbunden", "Fernsteuerung ein · {n} verbunden"],

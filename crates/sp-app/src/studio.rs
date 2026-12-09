@@ -1183,15 +1183,70 @@ fn running_timer_hint(timers: &[Timer], now: Instant, seconds_into_day: u32, key
         .iter()
         .filter(|timer| timer.running())
         .map(|timer| format!("{} {}", timer_name(timer), timer.text(now, seconds_into_day)))
-        .collect::<Vec<_>>()
-        .join("\n");
-    tf("topbar.timer.hint", "{timers}\nTimers tab ({key})", &[("timers", &lines), ("key", key)])
+        .collect::<Vec<_>>();
+    let (several, lines) = (lines.len() > 1, lines.join("\n"));
+    let words = [("timers", lines.as_str()), ("key", key)];
+    if several {
+        tf("topbar.timer.hint.several", "{timers}\nA click shows the next running timer\nTimers tab ({key})", &words)
+    } else {
+        tf("topbar.timer.hint", "{timers}\nTimers tab ({key})", &words)
+    }
 }
+
+/// The first timer running after the one at `at`, in the Timers tab's order, round to the
+/// first and on up to it: `None` when no other runs.
+fn running_after(timers: &[Timer], at: usize) -> Option<sp_model::Uuid> {
+    timers[at + 1..].iter().chain(&timers[..at]).find(|timer| timer.running()).map(|timer| timer.id)
+}
+
+/// Which running timer the top bar shows, and the choice it keeps: the one `chosen` there by a
+/// click, for as long as it runs. Once that one stops, the next one running after it in the
+/// Timers tab takes its place and is the choice from then on (the bar doesn't jump back when
+/// the first is started again). With no choice, or once the timer chosen is deleted, it is
+/// `usual` (one on screen first, then the one with the least time left) and no choice is kept.
+fn top_bar_timer(
+    timers: &[Timer],
+    chosen: Option<sp_model::Uuid>,
+    usual: impl FnOnce() -> Option<sp_model::Uuid>,
+) -> (Option<sp_model::Uuid>, Option<sp_model::Uuid>) {
+    match chosen.and_then(|id| timers.iter().position(|timer| timer.id == id)) {
+        Some(at) if timers[at].running() => (chosen, chosen),
+        Some(at) => {
+            let next = running_after(timers, at);
+            (next, next)
+        }
+        None => (usual(), None),
+    }
+}
+
+/// The running timer a click on the top bar's timer moves to from `shown`: the next one in the
+/// Timers tab's order, and after the last the first again. `None` when no other runs.
+fn next_running_timer(timers: &[Timer], shown: sp_model::Uuid) -> Option<sp_model::Uuid> {
+    running_after(timers, timers.iter().position(|timer| timer.id == shown)?)
+}
+
+/// Which of the running timers `shown` is, and how many run: "2/3", said small before the top
+/// bar's timer while more than one runs. Counted in the Timers tab's order.
+fn running_timer_place(timers: &[Timer], shown: sp_model::Uuid) -> Option<String> {
+    let running: Vec<_> = timers.iter().filter(|timer| timer.running()).collect();
+    let at = running.iter().position(|timer| timer.id == shown)?;
+    (running.len() > 1).then(|| format!("{}/{}", at + 1, running.len()))
+}
+
+/// What the top bar's timer goes by.
+fn running_timer_id() -> egui::Id {
+    egui::Id::unique("top bar running timer")
+}
+
+/// How far the place among the running timers ("2/3") is from the timer's name.
+const RUNNING_TIMER_PLACE_APART: f32 = 8.0;
 
 const RUNNING_TIMER_MIN_WIDTH: f32 = 48.0;
 const RUNNING_TIMER_MAX_WIDTH: f32 = 280.0;
 
-fn paint_running_timer(ui: &egui::Ui, room: Rect, timer: &Timer, time: &str) -> bool {
+/// Paints the timer's name and time at the right end of `room`. Whether the name was cut
+/// short, and where what was painted begins.
+fn paint_running_timer(ui: &egui::Ui, room: Rect, timer: &Timer, time: &str) -> (bool, f32) {
     let font = fixed(12.0);
     let name = timer_name(timer).to_uppercase();
     let lay = |line: &str| spaced(ui, line, font.clone(), READY, 0.6);
@@ -1199,7 +1254,9 @@ fn paint_running_timer(ui: &egui::Ui, room: Rect, timer: &Timer, time: &str) -> 
     let label = lay(&words);
     let cut = label.size().x > room.width();
     let painter = ui.painter().with_clip_rect(room);
-    let paint = |left, galley: Arc<egui::Galley>| {
+    let mut begins = room.max.x;
+    let mut paint = |left: f32, galley: Arc<egui::Galley>| {
+        begins = begins.min(left);
         painter.galley(pos2(left, room.center().y - galley.size().y / 2.0), galley, READY);
     };
     if cut {
@@ -1215,7 +1272,7 @@ fn paint_running_timer(ui: &egui::Ui, room: Rect, timer: &Timer, time: &str) -> 
     } else {
         paint(room.max.x - label.size().x, label);
     }
-    cut
+    (cut, begins)
 }
 
 /// The bar along the top, lying on the window itself: the mark and the name; the switch
@@ -1444,31 +1501,56 @@ pub fn toolbar(ui: &mut egui::Ui, show: &Show, state: &mut HomeState, commands: 
         }
         // A running timer, just before the clock: it takes only room nobody else uses, so
         // nothing moves when one starts or stops, and none is kept for it while none runs. Up
-        // to RUNNING_TIMER_MAX_WIDTH, so a name such as "30 min countdown" shows whole.
+        // to RUNNING_TIMER_MAX_WIDTH, so a name such as "30 min countdown" shows whole. While
+        // several run, which of them it is goes before it, small ("2/3"), and a click moves to
+        // the next one running, round to the first again; the one clicked to stays while it
+        // runs (`top_bar_timer`).
         let mut running = state.timers.iter().filter(|timer| timer.running());
         if let Some(first) = running.next() {
             let several = running.next().is_some();
             let right = clock.min.x - 10.0;
-            let wide = (right - free_from).min(RUNNING_TIMER_MAX_WIDTH);
             let timer_now = Instant::now();
             let seconds_into_day = chrono::Timelike::num_seconds_from_midnight(&now);
             let into_day = Duration::new(u64::from(seconds_into_day), into_second as u32);
+            let (shown, kept) = top_bar_timer(&state.timers, state.top_timer, || {
+                if !several {
+                    return Some(first.id);
+                }
+                pick_running_timer(&state.timers, &timers_on_screen(show, state), timer_now, into_day)
+                    .map(|timer| timer.id)
+            });
+            state.top_timer = kept;
+            let timer = shown.and_then(|id| state.timers.iter().find(|timer| timer.id == id)).unwrap_or(first);
+            // The place among them takes room of its own, left of the name, and only room the
+            // time doesn't need: as the room runs out the name is cut short first, then the
+            // place goes, and the time is the last to be cut.
+            let time = timer.text(timer_now, seconds_into_day);
+            let time_wide = spaced(ui, &time, fixed(12.0), READY, 0.6).size().x.max(RUNNING_TIMER_MIN_WIDTH);
+            let place = running_timer_place(&state.timers, timer.id)
+                .map(|place| spaced(ui, &place, fixed(11.0), TEXT_FAINT, 0.6))
+                .filter(|place| right - free_from >= time_wide + place.size().x + RUNNING_TIMER_PLACE_APART);
+            let place_wide = place.as_ref().map_or(0.0, |place| place.size().x + RUNNING_TIMER_PLACE_APART);
+            let wide = (right - free_from).min(RUNNING_TIMER_MAX_WIDTH + place_wide);
             if wide >= RUNNING_TIMER_MIN_WIDTH {
-                let timer = if !several {
-                    first
-                } else {
-                    pick_running_timer(&state.timers, &timers_on_screen(show, state), timer_now, into_day)
-                        .unwrap_or(first)
-                };
                 let room = Rect::from_min_max(pos2(right - wide, bar.min.y), pos2(right, bar.max.y));
-                let cut = paint_running_timer(ui, room, timer, &timer.text(timer_now, seconds_into_day));
-                let shown = ui.interact(room, ui.scope_id().with("running timer"), Sense::hover());
+                let words = Rect::from_min_max(pos2(room.min.x + place_wide, room.min.y), room.max);
+                let (cut, begins) = paint_running_timer(ui, words, timer, &time);
+                if let Some(place) = place {
+                    let at = pos2(begins - place_wide, room.center().y - place.size().y / 2.0);
+                    ui.painter().with_clip_rect(room).galley(at, place, TEXT_FAINT);
+                }
+                let sense = if several { Sense::click() } else { Sense::hover() };
+                let shown = ui.interact(room, running_timer_id(), sense);
+                if several {
+                    let name = format!("{} {time}", timer_name(timer));
+                    shown.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &name));
+                }
                 let said =
                     running_timer_hint(&state.timers, timer_now, seconds_into_day, &crate::keys::with_modifier("1"));
-                if cut {
-                    shown.full_name(said);
-                } else {
-                    shown.hint(said);
+                let shown = if cut { shown.full_name(said) } else { shown.hint(said) };
+                if several && shown.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                    let next = next_running_timer(&state.timers, timer.id);
+                    state.top_timer = next.or(state.top_timer);
                 }
             }
         } else if let Some(words) = state.canva.quiet.clone() {
@@ -8487,8 +8569,211 @@ pub mod tests {
             let hint = running_timer_hint(&timers, now, 0, "Ctrl+1");
             assert_eq!(
                 hint.lines().collect::<Vec<_>>(),
-                ["Welcome 00:04:55", "Talk time 00:00:05", "Timers tab (Ctrl+1)"]
+                [
+                    "Welcome 00:04:55",
+                    "Talk time 00:00:05",
+                    "A click shows the next running timer",
+                    "Timers tab (Ctrl+1)"
+                ]
             );
+            // One alone: nothing to click to.
+            let hint = running_timer_hint(&timers[..1], now, 0, "Ctrl+1");
+            assert_eq!(hint.lines().count(), 2, "{hint}");
+        });
+    }
+
+    /// Timers named in order, each running or not.
+    fn timers_running(running: &[(&str, bool)]) -> Vec<Timer> {
+        let now = Instant::now();
+        let timers = running.iter().map(|(name, runs)| {
+            let mut timer = Timer::new((*name).to_owned());
+            if *runs {
+                timer.start(now);
+            }
+            timer
+        });
+        timers.collect()
+    }
+
+    #[test]
+    fn a_click_on_the_top_bars_timer_goes_round_the_running_ones_in_the_tabs_order() {
+        let timers = timers_running(&[("A", true), ("B", false), ("C", true), ("D", true)]);
+        let id = |name: &str| timers.iter().find(|timer| timer.name == name).map(|timer| timer.id);
+        let next = |name: &str| next_running_timer(&timers, id(name).expect("a timer"));
+        // The next one running, past one that is stopped, and after the last the first again.
+        assert_eq!(next("A"), id("C"));
+        assert_eq!(next("C"), id("D"));
+        assert_eq!(next("D"), id("A"));
+        assert_eq!(next("B"), id("C"), "from a stopped one, the next running after it");
+        assert_eq!(next_running_timer(&timers, sp_model::Uuid::new_v4()), None, "none after one that is gone");
+        // Which of them is shown, said in the same order.
+        let place = |name: &str| running_timer_place(&timers, id(name).expect("a timer"));
+        assert_eq!(place("A").as_deref(), Some("1/3"));
+        assert_eq!(place("C").as_deref(), Some("2/3"));
+        assert_eq!(place("D").as_deref(), Some("3/3"));
+        assert_eq!(place("B"), None, "a stopped one has no place");
+        // One alone: nothing to go to, and no place said.
+        let alone = timers_running(&[("A", false), ("B", true)]);
+        assert_eq!(next_running_timer(&alone, alone[1].id), None);
+        assert_eq!(running_timer_place(&alone, alone[1].id), None);
+    }
+
+    #[test]
+    fn the_top_bars_timer_stays_the_one_clicked_to_while_it_runs_and_moves_on_when_it_stops() {
+        let mut timers = timers_running(&[("A", true), ("B", true), ("C", true)]);
+        let ids: Vec<_> = timers.iter().map(|timer| timer.id).collect();
+        let (a, b, c) = (Some(ids[0]), Some(ids[1]), Some(ids[2]));
+        // No choice: what the bar picks by itself, and none is kept.
+        assert_eq!(top_bar_timer(&timers, None, || c), (c, None));
+        // Clicked to B: B, whatever the bar would pick.
+        assert_eq!(top_bar_timer(&timers, b, || c), (b, b));
+        // B stops: the next one running after it, which is the choice from then on, so the bar
+        // doesn't go back when B is started again.
+        timers[1].stop(Instant::now(), 0);
+        assert_eq!(top_bar_timer(&timers, b, || a), (c, c));
+        timers[1].start(Instant::now());
+        assert_eq!(top_bar_timer(&timers, c, || a), (c, c));
+        // The last one stops: round to the first.
+        timers[2].stop(Instant::now(), 0);
+        assert_eq!(top_bar_timer(&timers, c, || b), (a, a));
+        // The only one left stops: nothing is shown, and no choice is kept.
+        timers[1].stop(Instant::now(), 0);
+        timers[0].stop(Instant::now(), 0);
+        assert_eq!(top_bar_timer(&timers, a, || None), (None, None));
+        // The one clicked to is deleted: the bar picks by itself again.
+        let timers = timers_running(&[("A", true), ("C", true)]);
+        let c = Some(timers[1].id);
+        assert_eq!(top_bar_timer(&timers, b, || c), (c, None));
+    }
+
+    #[test]
+    fn the_top_bar_says_which_running_timer_it_shows_and_a_click_moves_to_the_next() {
+        use crate::timers::Kind;
+        // What the top bar drew of the timers: the place ("2/3") if any and where; where the
+        // timer's own words are (its name, where there is room for it, and its time); and which
+        // of the three it is, by its time (they count up from 10, 20 and 30 minutes).
+        type Drawn = (Option<(String, Rect)>, Rect, usize);
+        type Words = Vec<(String, Rect, Color32)>;
+        fn draw(ctx: &egui::Context, state: &mut HomeState, wide: f32, events: Vec<Event>) -> Words {
+            fn walk(shape: &egui::Shape, into: &mut Vec<(String, Rect, Color32)>) {
+                match shape {
+                    egui::Shape::Text(text) => {
+                        let ink =
+                            text.galley.job.sections.first().map_or(Color32::PLACEHOLDER, |part| part.format.color);
+                        let ink = if ink == Color32::PLACEHOLDER { text.fallback_color } else { ink };
+                        let place = Rect::from_min_size(text.pos, text.galley.size());
+                        into.push((text.galley.text().to_owned(), place, ink));
+                    }
+                    egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| walk(shape, into)),
+                    _ => {}
+                }
+            }
+            let show = Show::new(Vec::new());
+            let raw = RawInput {
+                screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(wide, 800.0))),
+                events,
+                ..RawInput::default()
+            };
+            let output = ctx.run_ui(raw, |ui| toolbar(ui, &show, state, &mut Vec::new()));
+            let mut words = Vec::new();
+            output.shapes.iter().for_each(|clipped| walk(&clipped.shape, &mut words));
+            output.drop_without_applying_deltas();
+            words
+        }
+        fn frame(ctx: &egui::Context, state: &mut HomeState, wide: f32, events: Vec<Event>) -> Drawn {
+            let words = draw(ctx, state, wide, events);
+            let room = ctx.read_response(running_timer_id()).expect("the timer's place").rect.expand(0.5);
+            let is_place = |said: &str| {
+                said.split_once('/').is_some_and(|(at, of)| at.parse::<u8>().is_ok() && of.parse::<u8>().is_ok())
+            };
+            let place = words.iter().find(|(said, _, _)| is_place(said)).map(|(said, place, _)| (said.clone(), *place));
+            let own: Vec<_> =
+                words.iter().filter(|(_, place, ink)| *ink == READY && room.contains_rect(*place)).collect();
+            // The timer's words are whole in its room: no figure of the time is cut off.
+            assert!(!own.is_empty(), "a timer shown whole in {room:?}: {words:?}");
+            let label = own.iter().fold(Rect::NOTHING, |all, (_, place, _)| all.union(*place));
+            let shown = ["00:10:", "00:20:", "00:30:"]
+                .iter()
+                .position(|time| own.iter().any(|(said, _, _)| said.contains(time)))
+                .unwrap_or_else(|| panic!("one of the three: {own:?}"));
+            (place, label, shown)
+        }
+        fn click(ctx: &egui::Context, state: &mut HomeState, wide: f32) -> Drawn {
+            let at = ctx.read_response(running_timer_id()).expect("the timer's place").rect.center();
+            for events in [vec![Event::PointerMoved(at)], vec![press(at, true)], vec![press(at, false)]] {
+                frame(ctx, state, wide, events);
+            }
+            frame(ctx, state, wide, vec![])
+        }
+        crate::i18n::with_language(crate::i18n::Language::English, || {
+            let ctx = styled();
+            let mut timers = timers_running(&[("One", false), ("Two", false), ("Three", false)]);
+            for (timer, start) in timers.iter_mut().zip([600, 1200, 1800]) {
+                timer.kind = Kind::Elapsed { start, end: None };
+                timer.reset(0);
+                timer.start(Instant::now());
+            }
+            let mut state = HomeState { timers, ..HomeState::default() };
+            // A window with little room before the clock: the time is whole (`frame` looks),
+            // the place is said only if it and the time both fit, and a click still moves on.
+            for narrow in [1280.0, 1320.0, 1360.0, 1440.0] {
+                state.top_timer = None;
+                // The bar takes two frames to find its sizes in a window of another width.
+                draw(&ctx, &mut state, narrow, vec![]);
+                draw(&ctx, &mut state, narrow, vec![]);
+                let before = frame(&ctx, &mut state, narrow, vec![]);
+                if let Some((_, place)) = &before.0 {
+                    assert!(place.max.x < before.1.min.x, "at {narrow}: {place:?} before {:?}", before.1);
+                }
+                let after = click(&ctx, &mut state, narrow);
+                assert_eq!(after.2, (before.2 + 1) % 3, "at {narrow}");
+            }
+            state.top_timer = None;
+            let wide = 1700.0;
+            let click = |ctx: &egui::Context, state: &mut HomeState| click(ctx, state, wide);
+            let frame = |ctx: &egui::Context, state: &mut HomeState, events| frame(ctx, state, wide, events);
+            draw(&ctx, &mut state, wide, vec![]);
+            draw(&ctx, &mut state, wide, vec![]);
+            let first = frame(&ctx, &mut state, vec![]);
+            let start = first.2;
+            assert_eq!(state.top_timer, None, "no choice until it is clicked");
+            let said = |drawn: &Drawn| drawn.0.as_ref().map(|(said, _)| said.clone());
+            assert_eq!(said(&first), Some(format!("{}/3", start + 1)));
+            // The place is small, before the timer's words, apart from them, on their line, and
+            // both are in the timer's room; the time ends where the room does, as with one timer.
+            let room = ctx.read_response(running_timer_id()).expect("the timer's place").rect;
+            let (place, label) = (first.0.clone().expect("a place").1, first.1);
+            assert!(place.max.x < label.min.x, "{place:?} before {label:?}");
+            assert!((label.min.x - place.max.x - RUNNING_TIMER_PLACE_APART).abs() < 1.0, "{place:?}, {label:?}");
+            assert!(place.height() < label.height(), "smaller than the timer's words");
+            assert!((place.center().y - label.center().y).abs() < 1.0, "on their line");
+            assert!(room.min.x <= place.min.x + 0.01 && label.max.x <= room.max.x + 0.01, "{place:?}, {label:?}");
+            assert!((label.max.x - room.max.x).abs() < 0.01, "the time ends at the room's end");
+            // Each click: the next one in the tab's order, round to the first; it is kept.
+            let mut at = start;
+            for _ in 0..4 {
+                let now = click(&ctx, &mut state);
+                at = (at + 1) % 3;
+                assert_eq!(now.2, at);
+                assert_eq!(said(&now), Some(format!("{}/3", at + 1)));
+                assert_eq!(state.top_timer, Some(state.timers[at].id));
+                assert!((now.1.max.x - room.max.x).abs() < 0.01, "nothing at the room's end moves");
+            }
+            // The one shown stops: the next one running is shown, and counted among two.
+            state.timers[at].stop(Instant::now(), 0);
+            let now = frame(&ctx, &mut state, vec![]);
+            let next = (at + 1) % 3;
+            assert_eq!(now.2, next);
+            let among_two = if next < at { next + 1 } else { next };
+            assert_eq!(said(&now), Some(format!("{among_two}/2")));
+            // One alone: no place is said, a click changes nothing, and the time ends where it did.
+            state.timers[(at + 2) % 3].stop(Instant::now(), 0);
+            let alone = frame(&ctx, &mut state, vec![]);
+            assert_eq!((said(&alone), alone.2), (None, next));
+            let kept = state.top_timer;
+            let after = click(&ctx, &mut state);
+            assert_eq!((said(&after), after.2, state.top_timer), (None, next, kept));
+            assert!((after.1.max.x - room.max.x).abs() < 0.01);
         });
     }
 
@@ -8524,7 +8809,9 @@ pub mod tests {
                         RUNNING_TIMER_MIN_WIDTH
                     };
                     room = Rect::from_min_size(pos2(100.0, 100.0), vec2(width, TOP_BAR));
-                    assert_eq!(paint_running_timer(ui, room, &timer, &time), !fits);
+                    let (cut, begins) = paint_running_timer(ui, room, &timer, &time);
+                    assert_eq!(cut, !fits);
+                    assert!(begins >= room.min.x && begins < room.max.x, "{begins} in {room:?}");
                 });
                 let texts: Vec<_> = output
                     .shapes

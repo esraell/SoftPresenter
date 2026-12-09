@@ -20,6 +20,7 @@
   "topbar.screens.on": "Sí",
   "topbar.screens.off": "No",
   "topbar.timer.hint": "{timers}\nPestaña Temporizadores ({key})",
+  "topbar.timer.hint.several": "{timers}\nUn clic muestra el siguiente temporizador en marcha\nPestaña Temporizadores ({key})",
   "topbar.canva.hint": "{detail} (Ajustes › Integraciones › Canva Sync)",
   "topbar.remote.on": "Control remoto activo",
   "topbar.remote.connected": ["Control remoto activo · {n} conectado", "Control remoto activo · {n} conectados"],

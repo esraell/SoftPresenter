@@ -20,6 +20,7 @@
   "topbar.screens.on": "Вкл",
   "topbar.screens.off": "Выкл",
   "topbar.timer.hint": "{timers}\nВкладка «Таймеры» ({key})",
+  "topbar.timer.hint.several": "{timers}\nЩелчок показывает следующий запущенный таймер\nВкладка «Таймеры» ({key})",
   "topbar.canva.hint": "{detail} (Настройки › Интеграции › Canva Sync)",
   "topbar.remote.on": "Пульт включён",
   "topbar.remote.connected": ["Пульт включён · подключено: {n}", "Пульт включён · подключено: {n}", "Пульт включён · подключено: {n}"],

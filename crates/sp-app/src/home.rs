@@ -577,6 +577,9 @@ pub struct HomeState {
     pub updates_key: Option<Rect>,
     /// Where the Updates row's bar was drawn last, while a version comes down (for tests).
     pub updates_bar: Option<Rect>,
+    /// The running timer the top bar was clicked to, while several run (`studio::top_bar_timer`):
+    /// it stays shown while it runs. None: the bar picks (one on screen, then the least time left).
+    pub top_timer: Option<sp_model::Uuid>,
     /// Where each tile of the media strip was drawn last, in the strip's order (for tests, and to
     /// aim a testing aid's drag).
     pub media_tiles: Vec<Rect>,
@@ -2393,6 +2396,7 @@ impl Default for HomeState {
             import_menu_request: false,
             live_menu: None,
 
+            top_timer: None,
             media_tiles: Vec::new(),
             media_rows: 1,
             media_rows_fit: *crate::studio::MEDIA_ROWS.end(),

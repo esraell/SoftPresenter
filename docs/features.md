@@ -1373,8 +1373,12 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   its first row highlighted. The find box does not search playlists or media), a
   running timer's name and time just before the clock (in room nothing else uses, so nothing
   moves when timers start or stop). It gives priority to timers on screen, then to the countdown
-  with the least time left, then to the timer started first. A `+1`, `+2` and so on shows how
-  many more are running when there is room. As space runs out, the count goes first, and the
+  with the least time left, then to the timer started first. While several run, a small `2/3`
+  before the name says which of them it is (counted in the Timers tab's order), and a click on
+  the timer shows the next one running, and after the last the first again. The one clicked to
+  stays while it runs; when it stops, the next one running takes its place, and when it is
+  deleted the bar picks by itself again. With one running, a click does nothing and no count is
+  shown. As space runs out, the count goes first, and the
   minus sign stays visible on a timer that has run over. Point at the timer with Quick Help on,
   or when the readout is cut short, to see every running timer and its time. Beside it is the
   clock (12- or 24-hour as the computer is set, with no AM or PM), the Audience and Stage

@@ -20,6 +20,7 @@
   "topbar.screens.on": "Увімк",
   "topbar.screens.off": "Вимк",
   "topbar.timer.hint": "{timers}\nВкладка «Таймери» ({key})",
+  "topbar.timer.hint.several": "{timers}\nКлацання показує наступний запущений таймер\nВкладка «Таймери» ({key})",
   "topbar.canva.hint": "{detail} (Налаштування › Інтеграції › Canva Sync)",
   "topbar.remote.on": "Пульт увімкнено",
   "topbar.remote.connected": ["Пульт увімкнено · підключено {n}", "Пульт увімкнено · підключено {n}", "Пульт увімкнено · підключено {n}"],
