@@ -15,6 +15,7 @@ Changes since the last development build.
 - **Show For on videos.** In a media playlist, a video can be given a time, after which the playlist goes on to the next item, or at the video's end if that comes first.
 - **New Presentation.** Command-N opens New Presentation, where you name it and start from words, a blank slide, or pictures, a PDF or a presentation file. The app now calls them all presentations, with songs as one kind. The library lists All Presentations, a library holding both can show only Songs or Other, and the find box marks each result SONG or SLIDES.
 - **The same song twice in a playlist.** A song or Bible passage can go into a playlist again, where it is sung or read again later in the service, and each copy runs from its own place.
+- **Back to stage look.** A text box on a stage layout has Back to stage look in its More menu, as a slide's box has Back to theme.
 
 ### Better
 
@@ -34,6 +35,8 @@ Changes since the last development build.
 - **TimelyChurch pairing code.** The pairing code is typed into boxes laid out like the code (four, a dash, four); letters turn to capitals and a pasted code fills every box.
 - **Clocks.** A clock has the same settings wherever it is (on a slide, a theme, a prop or the stage): 12-hour, 24-hour or the computer's choice, with or without seconds.
 - **Songs in two languages.** Songs written in two languages (English with Russian or Ukrainian, either way round) import with each slide's translation on the same slide, and a chorus written out again comes in once, sung in the order written. Import as written brings a song in as the file has it.
+- **The same settings in every editor.** Linked text (the clock, timers, notes, the next slide, the song title and the rest) is added the same way and has the same settings in the slide, prop, theme and stage editors.
+- **Outline, gradient and corners match everywhere.** A shape's outline, a fill's gradient and a picture's corners have the same controls in every editor, and a screen picture on a stage layout gets the same Corners slider as a shape.
 
 ### Fixed
 
@@ -47,6 +50,7 @@ Changes since the last development build.
 - **NDI after an update.** On Linux, NDI installed by an earlier version is used again.
 - **Starting with a big song library.** Each song file is read once at start, not twice, so a big library starts faster.
 - **Web pages on props.** A web page box on a prop shows on the screens; before, its page closed once the prop was out of the editor.
+- **VoxLive's paid live display address.** sp and the phone no longer give the address of a VoxLive live display when they read a slide or a stage layout; they name the display and its host instead.
 
 ## 0.9.0-dev.33 — 7 December 2026 (development build)
 
