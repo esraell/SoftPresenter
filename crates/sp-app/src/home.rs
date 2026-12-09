@@ -437,8 +437,9 @@ pub struct HomeState {
     pub picking: Picking,
     /// A drag across a list picking things out, while it lasts.
     pub sweep: Option<Sweep>,
-    /// A playlist item just opened (a click on its row, ↑ or ↓): the slides are scrolled so
-    /// that it is at the top, once.
+    /// A playlist item just opened (a click on its row, ↑ or ↓, or a presentation just made
+    /// into the playlist listed: New Presentation, slides made from a file dropped on it): the
+    /// slides are scrolled so that it is at the top, once.
     pub slides_jump_to: Option<usize>,
     /// The playlist item at the top of the slides, and how far into it the view is, as they
     /// were last drawn; for a few passes after a result of the find box is dropped into the
@@ -20951,12 +20952,12 @@ mod tests {
     }
 
     /// What the operator is looking at: the left column (a playlist or which library), the
-    /// playlist in front and its open item, the song shown, the slide on screen and the item it
-    /// is from, the editor and the Bible page.
+    /// playlist in front and its open item, the song shown, the item at the top of the slides,
+    /// the slide on screen and the item it is from, the editor and the Bible page.
     fn in_view(show: &Show, state: &HomeState) -> impl PartialEq + std::fmt::Debug + use<> {
         (
             (state.playlist_open, state.library_shown, state.chooser_open),
-            (state.services.current, state.services.chosen, show.selected()),
+            (state.services.current, state.services.chosen, show.selected(), state.slides_top.map(|(top, _)| top)),
             (show.live(), state.live_item, state.editing.is_some(), state.bible_open),
         )
     }

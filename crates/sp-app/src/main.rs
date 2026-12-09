@@ -1471,8 +1471,10 @@ pub(crate) fn answer_dropped(state: &mut home::HomeState, drop: u64, add: bool) 
 /// ([`file_drop::DeckDrops::place`]). Put into the playlist in front, everything that names one
 /// of its items by its place moves down past it ([`home::HomeState::item_put_in`]), so the item
 /// on screen, and the one a theme version is on for, are still known as themselves when it is
-/// below: Next then keeps the version. Not to be shown ([`shown_where_dropped`]), the open item
-/// stays the one it was too. Returns the playlist's name if it went in.
+/// below: Next then keeps the version. To be shown, it is the open item, and the slides are
+/// brought to it, at their top ([`home::HomeState::slides_jump_to`]), as for an item opened with
+/// a click on its row; not to be shown ([`shown_where_dropped`]), the open item stays the one it
+/// was, and so do the slides. Returns the playlist's name if it went in.
 pub(crate) fn place_made_song(
     deck_drops: &mut file_drop::DeckDrops,
     state: &mut home::HomeState,
@@ -1488,7 +1490,11 @@ pub(crate) fn place_made_song(
     if placed.playlist == front {
         let at = placed.at;
         state.item_put_in(at);
-        if !shown {
+        if shown {
+            // Opened there, as a click on its row opens an item: the slides go to it, at their
+            // top. (Asked after `item_put_in`, which would move it on to the item below.)
+            state.slides_jump_to = Some(at);
+        } else {
             state.services.chosen = open.map(|open| if open >= at { open + 1 } else { open });
         }
     }
@@ -18803,6 +18809,8 @@ mod tests {
         time: f64,
         entered: Vec<Option<usize>>,
         f_keys: bool,
+        /// The words the last frame drew, and where.
+        words: Vec<(String, egui::Rect)>,
     }
 
     impl Keyboard {
@@ -18836,6 +18844,7 @@ mod tests {
                 time: 0.0,
                 entered: Vec::new(),
                 f_keys: false,
+                words: Vec::new(),
             };
             keyboard.draw();
             keyboard
@@ -18852,19 +18861,27 @@ mod tests {
             };
             let (show, state) = (&self.show, &mut self.state);
             let mut commands = Vec::new();
-            self.ctx
-                .run_ui(raw, |ui| {
-                    commands.extend(home_ui(
-                        ui,
-                        show,
-                        state,
-                        &Theme::builtin(),
-                        &mut |_| None,
-                        home::Preview::default(),
-                        None,
-                    ));
-                })
-                .drop_without_applying_deltas();
+            let output = self.ctx.run_ui(raw, |ui| {
+                commands.extend(home_ui(
+                    ui,
+                    show,
+                    state,
+                    &Theme::builtin(),
+                    &mut |_| None,
+                    home::Preview::default(),
+                    None,
+                ));
+            });
+            fn words(shape: &egui::Shape, into: &mut Vec<(String, egui::Rect)>) {
+                match shape {
+                    egui::Shape::Text(text) => into.push((text.galley.text().to_owned(), text.visual_bounding_rect())),
+                    egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| words(shape, into)),
+                    _ => {}
+                }
+            }
+            self.words.clear();
+            output.shapes.iter().for_each(|clipped| words(&clipped.shape, &mut self.words));
+            output.drop_without_applying_deltas();
             for command in commands {
                 self.show.apply(command);
             }
@@ -21226,5 +21243,149 @@ mod tests {
         let period = us(&Key::Character(".".into()));
         assert!(key_waits_for_drawing(&text, false, &period, false, &KeyTable::default(), &show, true));
         assert!(!key_waits_for_drawing(&[], false, &period, false, &KeyTable::default(), &show, true));
+    }
+
+    /// Beta (three slides), Gamma, Epsilon (four) and Delta, the long ones' slides filling more
+    /// than the window, in the playlist in front, which is listed; Alpha, on screen, isn't in
+    /// it, so no item is open.
+    fn long_playlist_listed() -> Keyboard {
+        let mut keyboard = Keyboard::new(home::HomeState { playlist_open: true, ..home::HomeState::default() });
+        // The Bible view's two places come after Alpha and Beta.
+        keyboard.state.song_keys.extend(["bible-a".to_owned(), "bible-b".to_owned()]);
+        for (title, slides) in [("Gamma", 14), ("Delta", 14), ("Epsilon", 4)] {
+            let parts: Vec<String> = (1..=slides).map(|n| format!("[Verse {n}]\n{title} line {n}\n")).collect();
+            keyboard.show.add_presentation(Arc::new(parse_song_text(title, &parts.join("\n"))));
+            keyboard.state.song_keys.push(format!("title:{title}"));
+        }
+        for title in ["Beta", "Gamma", "Epsilon", "Delta"] {
+            keyboard.state.services.add(service::Item::song(format!("title:{title}"), title.to_owned()));
+        }
+        keyboard.state.services.chosen = None;
+        keyboard.draw();
+        keyboard
+    }
+
+    /// Command-N pressed as the window gets it, `title` written over the name, then Enter in the
+    /// name or a click on Create (`create`): what New Presentation asks the app to make.
+    fn new_presentation_asked(keyboard: &mut Keyboard, title: &str, create: bool) -> home::NewSong {
+        use winit::keyboard::ModifiersState;
+        let held = if cfg!(target_os = "macos") { ModifiersState::SUPER } else { ModifiersState::CONTROL };
+        keyboard.press_key(Pressed { held, ..Pressed::from(Key::Character("n".into())) }, false);
+        keyboard.draw();
+        keyboard.state.new_song_sheet.as_mut().expect("Command-N opens New Presentation").title = title.to_owned();
+        keyboard.draw();
+        if create {
+            let words = &keyboard.words;
+            let at = words.iter().rfind(|(said, _)| said == "Create").map(|(_, rect)| rect.center());
+            keyboard.click(at.expect("Create is drawn"));
+        } else {
+            assert!(keyboard.ctx.text_edit_focused(), "the name has the keyboard");
+            keyboard.press(Key::Named(NamedKey::Enter));
+            keyboard.draw();
+        }
+        assert!(keyboard.state.new_song_sheet.is_none(), "the window closed");
+        keyboard.state.new_song_request.take().expect("it asked for the presentation")
+    }
+
+    /// What the app does with a new presentation asked for (`App::add_new_song`,
+    /// `App::add_song_to`), but for its file: made, added to the songs, and put into the
+    /// playlist the request names, if any, where `place_made_song` puts it; chosen when it is to
+    /// be shown. Returns its place among the songs.
+    fn made_as_the_app_does(keyboard: &mut Keyboard, asked: &home::NewSong) -> usize {
+        let song = App::make_presentation(asked, &Theme::builtin(), &[]);
+        let (key, title) = (format!("title:{}", song.title), song.title.clone());
+        let index = keyboard.show.add_presentation(Arc::new(song));
+        keyboard.state.song_keys.push(key.clone());
+        let shown = match &asked.playlist {
+            Some(spot) => {
+                let shown = shown_where_dropped(&keyboard.state, spot);
+                let item = service::Item::song(key, title);
+                let placed = place_made_song(&mut file_drop::DeckDrops::default(), &mut keyboard.state, spot, item);
+                assert_eq!(placed.as_deref(), Some(spot.name.as_str()), "it went into the playlist");
+                shown
+            }
+            None => true,
+        };
+        if shown {
+            keyboard.show.apply(Command::Select(index));
+            keyboard.state.editing = None;
+            keyboard.state.bible_open = false;
+            keyboard.state.rename_started = true;
+        }
+        index
+    }
+
+    /// The owner's report (9 December 2026): after Command-N, a name and Enter, the slides
+    /// showed the item below the new presentation (the item open before stayed at their top),
+    /// until its row was clicked. With the playlist listed, the new one goes in just after the
+    /// open item (at the end with none open), is the open item, its song is chosen, and its
+    /// slides are at the top of the slides at once, whichever item was open, with Enter or a
+    /// click on Create. Enter is the window's only: it puts nothing on screen. With a library
+    /// listed, its slides are shown by themselves.
+    #[test]
+    fn a_new_presentation_made_with_enter_or_create_shows_its_slides_at_once() {
+        crate::i18n::with_language(crate::i18n::Language::English, || {
+            for create in [false, true] {
+                // Open: the first item (Beta, short, with long Gamma below it), the second, the
+                // last, and none.
+                for (open, place) in [(Some(0), 1), (Some(1), 2), (Some(3), 4), (None, 4)] {
+                    let how = format!("{} with item {open:?} open", if create { "Create" } else { "Enter" });
+                    let mut keyboard = long_playlist_listed();
+                    if let Some(open) = open {
+                        // As a click on its row opens it.
+                        let mut commands = Vec::new();
+                        let ask = studio::ItemAsk::Open(open);
+                        studio::carry_out_item_ask(&keyboard.show, &mut keyboard.state, &mut commands, ask);
+                        for command in commands {
+                            keyboard.show.apply(command);
+                        }
+                    }
+                    for _ in 0..3 {
+                        keyboard.draw();
+                    }
+                    assert_eq!(keyboard.state.services.chosen, open, "{how}");
+                    let top = keyboard.state.slides_top.map(|(top, _)| top);
+                    assert_eq!(top, Some(open.unwrap_or(0)), "{how}: the slides start at the item open");
+                    let on_screen = keyboard.live();
+                    let asked = new_presentation_asked(&mut keyboard, "Harvest", create);
+                    let index = made_as_the_app_does(&mut keyboard, &asked);
+                    for _ in 0..3 {
+                        keyboard.draw();
+                    }
+                    let titles: Vec<&str> =
+                        keyboard.state.services.front().items.iter().map(|item| item.title()).collect();
+                    let mut want = vec!["Beta", "Gamma", "Epsilon", "Delta"];
+                    want.insert(place, "Harvest");
+                    assert_eq!(titles, want, "{how}: just after the open item, at the end with none");
+                    assert_eq!(keyboard.state.services.chosen, Some(place), "{how}: the new item is the open one");
+                    assert_eq!(keyboard.show.selected(), index, "{how}: its song is chosen");
+                    let top = keyboard.state.slides_top.map(|(top, into)| (top, into.abs() < 1.0));
+                    assert_eq!(top, Some((place, true)), "{how}: its slides are at the top of the slides");
+                    let slide = sp_engine::SlideRef { presentation: index, slide: 0 };
+                    let rect = keyboard.state.slide_rects.iter().find(|(at, _)| *at == slide).map(|(_, rect)| *rect);
+                    assert!(rect.is_some_and(|rect| rect.max.y < 800.0), "{how}: its slide is in sight: {rect:?}");
+                    assert!(keyboard.entered.is_empty(), "{how}: Enter was the window's: {:?}", keyboard.entered);
+                    assert_eq!(keyboard.live(), on_screen, "{how}: nothing went on screen");
+                }
+                // A library listed: no playlist changes, and its slides are shown by themselves.
+                let mut keyboard = long_playlist_listed();
+                keyboard.state.playlist_open = false;
+                keyboard.draw();
+                let (before, on_screen) = (keyboard.state.services.clone(), keyboard.live());
+                let asked = new_presentation_asked(&mut keyboard, "Harvest", create);
+                assert_eq!(asked.playlist, None, "no playlist is listed");
+                let index = made_as_the_app_does(&mut keyboard, &asked);
+                for _ in 0..3 {
+                    keyboard.draw();
+                }
+                assert_eq!(keyboard.state.services.list, before.list, "no playlist changed");
+                assert!(!keyboard.state.playlist_open, "the left column stays on the library");
+                assert_eq!(keyboard.show.selected(), index);
+                let shown: Vec<usize> = keyboard.state.slide_rects.iter().map(|(at, _)| at.presentation).collect();
+                assert_eq!(shown, [index], "its one slide, by itself");
+                assert!(keyboard.entered.is_empty());
+                assert_eq!(keyboard.live(), on_screen, "nothing went on screen");
+            }
+        });
     }
 }

@@ -255,8 +255,8 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   window as Import › Slides… has them; one presentation made takes a name typed, and several
   files are each named after their file. Made while the left column
   lists a playlist, the song goes into that playlist too, right after its open item (at its
-  end when none is open), and opens there, as a file dropped below that item does; nothing
-  goes on screen. `sp song new` makes it in the library only.
+  end when none is open), and opens there, its slides at the top of the slides, as a file
+  dropped below that item does; nothing goes on screen. `sp song new` makes it in the library only.
 - **Importing songs.** File › Import Songs offers them by kind of file (and so does the import
   button over the left column): **A Library Folder…** (each folder in it becomes a library),
   **A Song Bundle…** (`.proBundle` bundles and SoftPresenter's song packs, with their pictures
