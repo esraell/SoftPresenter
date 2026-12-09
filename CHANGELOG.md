@@ -5,7 +5,11 @@ Versions are numbered 0.x until version 1, and until then things may still chang
 
 ## Unreleased
 
-Changes since the last development build.
+Nothing yet.
+
+## 0.9.0-dev.34 — 9 December 2026 (development build)
+
+TimelyChurch connects with a pairing code, and every editor has the same settings.
 
 ### New
 
