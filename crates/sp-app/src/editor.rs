@@ -417,8 +417,8 @@ pub fn fixed_text_label() -> &'static str {
 /// - A box that is new (added by the text tool, the menu bar, a paste, Duplicate or a drop)
 ///   keeps the role it came with when no other box has it (one chosen in the Add toolbar, a
 ///   pasted box's own). Otherwise it takes the first that is free of those a new box of the
-///   template holds ([`sp_model::ThemeTemplate::new_box_roles`]: Main, then Translation, or on
-///   a Bible template Reference), or, when both are taken, it is fixed text: no role.
+///   template holds ([`sp_model::ThemeTemplate::new_box_roles`]: Main, then Reference on a
+///   Bible template), or, when none is free, it is fixed text: no role.
 /// - A box made fixed text (new, or by the Holds menu) carries its whole look from then on, so
 ///   it never changes with the box it took its look from.
 /// - A box the Holds menu gave a role, having been fixed text among the shapes and pictures,
@@ -446,7 +446,7 @@ pub fn settle_boxes(template: &sp_model::ThemeTemplate, before: &Slide, slide: &
             None if kept.contains(&object.id) => {}
             None => {
                 look_of = object.role.take();
-                object.role = template.new_box_roles().into_iter().find(|role| !taken.contains(role));
+                object.role = template.new_box_roles().find(|role| !taken.contains(role));
                 taken.extend(object.role.clone());
             }
             Some(old) if old.role.is_some() && object.role.is_none() => look_of = old.role.clone(),
@@ -454,10 +454,15 @@ pub fn settle_boxes(template: &sp_model::ThemeTemplate, before: &Slide, slide: &
             Some(_) => {}
         }
         if object.role.is_none()
-            && let ObjectKind::Text { style, .. } = &mut object.kind
-            && let Some(look) = template.text_style(look_of.as_ref(), style)
+            && let ObjectKind::Text { text, style, spans } = &mut object.kind
         {
-            *style = TextStyle::all(&look);
+            if look_of.is_some() && is_sample_words(text) {
+                text.clear();
+                spans.clear();
+            }
+            if let Some(look) = template.text_style(look_of.as_ref(), style) {
+                *style = TextStyle::all(&look);
+            }
         }
     }
     for id in became_boxes {
@@ -465,6 +470,15 @@ pub fn settle_boxes(template: &sp_model::ThemeTemplate, before: &Slide, slide: &
         let object = slide.objects.remove(from);
         let to = slide.objects.iter().position(is_words_box).unwrap_or(slide.objects.len());
         slide.objects.insert(to, object);
+    }
+}
+
+/// Gives empty boxes a placeholder in the Theme Editor's canvas copy of the slide.
+pub fn theme_canvas_samples(slide: &mut Slide) {
+    for object in &mut slide.objects {
+        if object.link.is_none() && object.as_text() == Some("") {
+            object.set_text(sample_words());
+        }
     }
 }
 
@@ -778,7 +792,8 @@ impl EditDraft {
     }
 
     /// Adds a text object in the middle of the slide, on top, and selects it. Its name and its
-    /// sample words are given in the language set, and kept.
+    /// sample words are given in the language set. In a template the canvas supplies the
+    /// sample, so an empty fixed text box keeps no words.
     pub fn add_text(&mut self) {
         self.record();
         // Three quarters of the slide, in the middle.
@@ -804,7 +819,11 @@ impl EditDraft {
             shows: sp_model::StageShows::default(),
             gradient: None,
             shown_paragraphs: None,
-            kind: ObjectKind::Text { text: sample_words().to_owned(), style: TextStyle::default(), spans: Vec::new() },
+            kind: ObjectKind::Text {
+                text: if self.layered { String::new() } else { sample_words().to_owned() },
+                style: TextStyle::default(),
+                spans: Vec::new(),
+            },
         };
         self.selected = Some(object.id);
         self.slide.objects.push(object);
@@ -1691,14 +1710,20 @@ mod tests {
     }
 
     #[test]
-    fn a_new_box_holds_main_then_translation_then_fixed_text() {
+    fn a_new_box_holds_main_then_fixed_text() {
         use sp_model::Role;
         // Neither Main nor Translation: the template has its Reference box alone.
         let (template, mut draft) = template_without(0, &[Role::primary(), Role::translation()]);
         assert_eq!(settled(&template, &mut draft, EditDraft::add_text), [held("primary")]);
-        assert_eq!(settled(&template, &mut draft, EditDraft::add_text), [held("translation")]);
         assert_eq!(settled(&template, &mut draft, EditDraft::add_text), [None]);
         assert_eq!(settled(&template, &mut draft, EditDraft::add_text), [None]);
+        // Translation is still available when requested explicitly.
+        assert_eq!(
+            settled(&template, &mut draft, |draft| {
+                crate::add_bar::add_words_box(draft, Role::translation(), "Translation".to_owned());
+            }),
+            [held("translation")]
+        );
         // The fixed text carries a whole look of its own; the boxes for words stay as added.
         let fixed: Vec<&Object> = draft.slide.objects.iter().filter(|o| is_text(o) && o.role.is_none()).collect();
         assert_eq!(fixed.len(), 2);
@@ -1707,7 +1732,7 @@ mod tests {
         let main = draft.slide.objects.iter().position(|o| o.role == Some(Role::primary())).expect("the Main box");
         assert!(settled(&template, &mut draft, |draft| drop(draft.slide.objects.remove(main))).is_empty());
         let roles: Vec<Option<Role>> = draft.slide.objects.iter().map(|object| object.role.clone()).collect();
-        assert_eq!(roles, [Some(Role::reference()), Some(Role::translation()), None, None]);
+        assert_eq!(roles, [Some(Role::reference()), None, None, Some(Role::translation())]);
         // The template made of it has a box for each role and the fixed text among its objects.
         let saved = template.with_slide(&draft.slide);
         assert_eq!(
@@ -1760,14 +1785,13 @@ mod tests {
         let copied: Vec<Object> = two.slide.objects.iter().filter(|o| is_words_box(o)).take(2).cloned().collect();
         assert_eq!(copied.iter().map(|o| o.role.clone().unwrap().0).collect::<Vec<_>>(), ["primary", "translation"]);
         // Pasted into One language (Main and Reference): Main is taken there, Translation free.
-        // The copy of Translation keeps its role; the copy of Main, with Translation now taken
-        // too, is fixed text.
+        // The copy of Translation keeps its role; the copy of Main is fixed text.
         let (template, mut draft) = template_without(1, &[]);
         assert_eq!(settled(&template, &mut draft, |draft| draft.paste(&copied)), [None, held("translation")]);
         assert!(draft.slide.objects.iter().any(|o| o.role.is_none() && o.name == copied[0].name));
-        // Pasted alone, the copy of Main takes the first that is free: Translation.
+        // Pasted alone, the copy of Main is still fixed text.
         let (template, mut draft) = template_without(1, &[]);
-        assert_eq!(settled(&template, &mut draft, |draft| draft.paste(&copied[..1])), [held("translation")]);
+        assert_eq!(settled(&template, &mut draft, |draft| draft.paste(&copied[..1])), [None]);
         // Into a template without its Main box, the copy of Main is the Main box.
         let (template, mut draft) = template_without(1, &[Role::primary()]);
         assert_eq!(settled(&template, &mut draft, |draft| draft.paste(&copied[..1])), [held("primary")]);
@@ -1786,6 +1810,41 @@ mod tests {
         let mut slide = EditDraft::of_slide(two.slide.clone(), 0);
         slide.paste(&copied);
         assert!(slide.slide.objects.iter().rev().take(2).all(|object| object.role.is_none()));
+    }
+
+    #[test]
+    fn adding_text_keeps_a_one_language_song_on_its_template() {
+        let mut theme = sp_model::Theme::builtin();
+        let (template, mut draft) = template_without(1, &[]);
+        let song = sp_model::parse_song_text("River", "One language");
+        let slide = &song.groups[0].slides[0];
+        assert_eq!(theme.template_for(slide).unwrap().id, template.id);
+        let roles = settled(&template, &mut draft, EditDraft::add_text);
+        theme.templates[1] = template.with_slide(&draft.slide);
+        assert_eq!(theme.template_for(slide).unwrap().id, template.id);
+        assert_eq!(roles, [None]);
+    }
+
+    #[test]
+    fn fixed_text_samples_are_only_shown_on_the_theme_canvas() {
+        let (template, mut draft) = template_without(0, &[]);
+        assert_eq!(settled(&template, &mut draft, EditDraft::add_text), [None]);
+        let saved = template.with_slide(&draft.slide);
+        assert_eq!(saved.objects[0].as_text(), Some(""));
+        let mut canvas = draft.slide.clone();
+        super::theme_canvas_samples(&mut canvas);
+        assert_eq!(canvas.objects.last().unwrap().as_text(), Some(super::sample_words()));
+
+        let before = draft.slide.clone();
+        draft.slide.objects[0].role = None;
+        super::settle_boxes(&template, &before, &mut draft.slide);
+        let saved = template.with_slide(&draft.slide);
+        let converted = saved.objects.iter().find(|object| object.id == before.objects[0].id).unwrap();
+        assert_eq!(converted.as_text(), Some(""));
+        let fixed = draft.slide.objects.last_mut().unwrap();
+        fixed.set_text("Welcome");
+        super::settle_boxes(&template, &before, &mut draft.slide);
+        assert!(template.with_slide(&draft.slide).objects.iter().any(|object| object.as_text() == Some("Welcome")));
     }
 
     #[test]

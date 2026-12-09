@@ -1,4 +1,8 @@
 {
+  "remote.presentation.made": "Präsentation {title} erstellt.",
+  "remote.presentation.made_in": "Präsentation {title} in der Bibliothek {library} erstellt.",
+  "remote.presentation.already_named": "Es gab bereits eine Präsentation namens {title}. Gib ihre Nummer an (sp presentations), um sie zu unterscheiden.",
+  "remote.presentation.delete_confirm": "Das Löschen von {title} kann nicht rückgängig gemacht werden (eine in SoftPresenter erstellte Präsentation kommt in den Papierkorb). Füge zum Löschen --yes hinzu.",
   "_note": "German (du, lower case; German capitalisation; „…“ for quotation marks), not yet reviewed by a German speaker. The glossary is in docs/translating.md. Settings › Phone remote (Fernbedienung) and what Remote Control (Fernsteuerung) says in the window (the address, the password, gemerkte Geräte, wrong passwords, the certificate and its Fingerabdruck), and what its server says to the phone's page (sign-in answers, a program's pairing answers, refusals, errors, a playlist item's words). Pairing is Kopplung (koppeln, gekoppelt; Pair a Device is „Gerät koppeln“); a device paired to run the show „steuert den Gottesdienst“. remote.day.format is a chrono date format (%d day, %m month, %Y year), not words; the command words (hello, command, preview, id, args, song reload) stay as sp writes them.",
   "remote.ago.now": "gerade eben",
   "remote.ago.minutes": "vor {n} Min.",

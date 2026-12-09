@@ -1220,6 +1220,8 @@ pub struct SongsTo {
     pub deck_as: Option<deck::ImportAs>,
     /// How to read plain text with Latin and Cyrillic lyrics.
     pub text_mode: sp_model::SongTextMode,
+    /// The name typed in New Presentation for a single file.
+    pub deck_name: Option<String>,
     /// Brought in by a download in the background (a free songbook): the window is left as it
     /// is, with no song chosen and nothing open closed.
     pub quiet: bool,
@@ -9882,21 +9884,25 @@ impl App {
         let Some(asked) = running.home_state.new_song_request.take() else {
             return;
         };
-        let title = asked.title.clone();
-        let id = Uuid::new_v4();
+        let song = Self::make_presentation(&asked, &self.theme, &self.themes);
+        self.add_new_song(song, asked.playlist.as_ref());
+    }
+
+    /// Builds the presentation requested by the New sheet or the command line.
+    fn make_presentation(asked: &home::NewSong, main: &Theme, themes: &[Theme]) -> sp_model::Presentation {
         // The words given, made into slides as an imported song's are (a lyric file pasted in
         // gives its sections and details, and a song with a verse and a chorus sings the chorus
         // after each verse); with none, one empty slide in a first verse, named in the language
         // set ("Verse 1", «Куплет 1»).
-        let (mut parsed, _) = sp_model::import_song_text(&title, &asked.words, sp_model::SongTextMode::AsWritten);
+        let (mut parsed, _) = sp_model::import_song_text(&asked.title, &asked.words, sp_model::SongTextMode::AsWritten);
         parsed.name_chorus_after(&home::chorus_after_name());
         let mut copyright = parsed.copyright.clone();
-        let theme = asked.theme.and_then(|at| self.themes.get(at));
+        let theme = asked.theme.and_then(|at| themes.get(at));
         let (groups, arrangements, arrangement) = if asked.start == home::NewStart::Blank {
             // Blank slides: one empty slide drawn with the template chosen (the first the theme
             // offers, Blank, with none chosen), in a group with no name, as slides made from a
             // file are. A template with boxes gets an empty box for words; Blank gets nothing.
-            let theme = theme.unwrap_or(&self.theme);
+            let theme = theme.unwrap_or(main);
             let template = asked
                 .template
                 .and_then(|id| theme.slide_templates().find(|template| template.id == id))
@@ -9932,9 +9938,9 @@ impl App {
             (vec![empty], Vec::new(), None)
         };
         let theme = theme.map(|theme| theme.id);
-        let song = sp_model::Presentation {
-            id,
-            title: title.clone(),
+        sp_model::Presentation {
+            id: Uuid::new_v4(),
+            title: asked.title.clone(),
             groups,
             copyright,
             theme,
@@ -9943,8 +9949,7 @@ impl App {
             loops: false,
             transition: None,
             catalog: None,
-        };
-        self.add_new_song(song, asked.playlist.as_ref());
+        }
     }
 
     /// Puts a song made in the app into the library, gives it a file in the Songs folder, and
@@ -10873,8 +10878,12 @@ impl App {
         let key = source.key();
         if !self.decks.is_busy(&key) {
             match &to.playlist {
-                Some(spot) => self.decks_to.insert(key, spot.clone()),
+                Some(spot) => self.decks_to.insert(key.clone(), spot.clone()),
                 None => self.decks_to.remove(&key),
+            };
+            match &to.deck_name {
+                Some(name) => self.decks_named.insert(key, name.clone()),
+                None => self.decks_named.remove(&key),
             };
         }
         self.start_deck(source);
@@ -10886,8 +10895,14 @@ impl App {
         applog::event("slides", &format!("making slides from {}", source.name()));
         let Some(running) = self.running.as_ref() else {
             // No window to wake: make it now.
+            let named = self.decks_named.remove(&source.key());
             match deck::make(&source) {
-                Ok(made) => self.add_song(made.presentation, false),
+                Ok(mut made) => {
+                    if let Some(name) = named {
+                        made.presentation.title = name;
+                    }
+                    self.add_song(made.presentation, false);
+                }
                 Err(problem) => applog::event("slides", &problem),
             }
             return;
@@ -11049,11 +11064,12 @@ impl App {
         };
         let mut presentations = Vec::new();
         let mut others = Vec::new();
-        for (path, spot) in files.iter().cloned().zip(spots) {
-            if deck::is_presentation_file(&path) {
-                presentations.push((path, spot));
+        for (path, playlist) in files.iter().cloned().zip(spots) {
+            let file = home::ImportFile { path, playlist, name: to.deck_name.clone() };
+            if deck::is_presentation_file(&file.path) {
+                presentations.push(file);
             } else {
-                others.push((path, spot));
+                others.push(file);
             }
         }
         if !others.is_empty() {
@@ -11064,14 +11080,14 @@ impl App {
 
     /// Starts the PDFs and folders of pictures from a slide drop or file dialog, each with its
     /// own playlist spot from the drop. Anything else falls back to the usual song import.
-    fn start_other_slides(&mut self, others: Vec<(PathBuf, Option<PlaylistSpot>)>) {
+    fn start_other_slides(&mut self, others: Vec<home::ImportFile>) {
         let mut done = Imported::default();
         let mut rest = Vec::new();
-        for (path, playlist) in others {
+        for home::ImportFile { path, playlist, name } in others {
             if deck::is_pdf(&path) || (path.is_dir() && deck::pictures_in(&path).is_some()) {
                 let source = deck::Source::File(path);
                 done.decks.push(source.name());
-                self.start_deck_to(source, &SongsTo { playlist, ..SongsTo::default() });
+                self.start_deck_to(source, &SongsTo { playlist, deck_name: name, ..SongsTo::default() });
             } else {
                 rest.push((path, playlist));
             }
@@ -11092,11 +11108,11 @@ impl App {
             let batch_of = |spot: Option<&PlaylistSpot>| spot.and_then(|s| s.drop).map(|d| d.batch);
             if let Some(ask) = &state.ask_import {
                 live.extend(batch_of(ask.playlist.as_ref()));
-                live.extend(ask.later.iter().filter_map(|(_, spot)| batch_of(spot.as_ref())));
+                live.extend(ask.later.iter().filter_map(|file| batch_of(file.playlist.as_ref())));
             }
             if let Some(answer) = &state.import_answer {
                 live.extend(batch_of(answer.playlist.as_ref()));
-                live.extend(answer.later.iter().filter_map(|(_, spot)| batch_of(spot.as_ref())));
+                live.extend(answer.later.iter().filter_map(|file| batch_of(file.playlist.as_ref())));
             }
         }
         self.deck_drops.keep(live);
@@ -11105,14 +11121,14 @@ impl App {
     /// Opens the sheet for the first of these presentation files (each with the playlist it was
     /// dropped on, if it was), the rest waiting behind it (behind the one the sheet is already
     /// asking about, if there is one).
-    fn ask_next_import(&mut self, mut waiting: Vec<(PathBuf, Option<PlaylistSpot>)>) {
+    fn ask_next_import(&mut self, mut waiting: Vec<home::ImportFile>) {
         if waiting.is_empty() {
             return;
         }
         let Some(running) = self.running.as_mut() else {
             // No window to ask in: each comes in the way it was last, or as slides.
-            for (path, playlist) in waiting {
-                self.import_songs_to(&[path], &SongsTo { playlist, ..SongsTo::default() });
+            for home::ImportFile { path, playlist, name } in waiting {
+                self.import_songs_to(&[path], &SongsTo { playlist, deck_name: name, ..SongsTo::default() });
             }
             return;
         };
@@ -11120,13 +11136,14 @@ impl App {
             open.later.append(&mut waiting);
             return;
         }
-        let (path, playlist) = waiting.remove(0);
+        let home::ImportFile { path, playlist, name } = waiting.remove(0);
         running.home_state.ask_import = Some(home::AskImport {
             slides_ok: deck::reads_as_slides(&path),
             pictures_ok: convert::program_for(&path).is_some(),
             kept: running.home_state.kept_import(deck::kind_of(&path)),
             path,
             playlist,
+            name,
             later: waiting,
         });
         running.home_window.request_redraw();
@@ -11139,7 +11156,8 @@ impl App {
             return;
         };
         if let Some(how) = answer.how {
-            let to = SongsTo { deck_as: Some(how), playlist: answer.playlist, ..SongsTo::default() };
+            let to =
+                SongsTo { deck_as: Some(how), playlist: answer.playlist, deck_name: answer.name, ..SongsTo::default() };
             self.import_songs_to(&[answer.path], &to);
         }
         self.ask_next_import(answer.later);
@@ -12538,6 +12556,9 @@ impl App {
                 return (draft.at, (**shown).clone());
             }
             let mut slide = draft.slide.clone();
+            if running.home_state.theme_edit.is_some() {
+                editor::theme_canvas_samples(&mut slide);
+            }
             // A timer shows its time now. A configured clock uses a sample in its chosen format.
             for object in &mut slide.objects {
                 match object.link {
@@ -20100,6 +20121,51 @@ mod tests {
         assert_eq!(show.live_media(), Some(video), "still the same video");
         let drawn = audience(&show).expect("on screen");
         assert_eq!((words_of(&drawn), drawn.words_hidden), ("Two".to_owned(), false), "Next shows its words");
+    }
+
+    #[test]
+    fn blank_start_makes_one_empty_slide_from_the_selected_template() {
+        let theme = Theme::builtin();
+        let mut asked = home::NewSong { title: "River".to_owned(), start: home::NewStart::Blank, ..Default::default() };
+        let blank = App::make_presentation(&asked, &theme, &[]);
+        assert_eq!(blank.slide_count(), 1);
+        assert_eq!(blank.groups[0].name, "");
+        let slide = &blank.groups[0].slides[0];
+        assert_eq!(slide.template, Some(sp_model::BUILTIN_TEMPLATES[3].0));
+        assert!(slide.objects.is_empty());
+        assert!(!kept::is_song(&blank));
+
+        let mut chosen = theme.clone();
+        chosen.id = Uuid::new_v4();
+        chosen.templates[1].id = Uuid::new_v4();
+        asked.theme = Some(0);
+        asked.template = Some(chosen.templates[1].id);
+        let chosen_id = chosen.id;
+        let song = App::make_presentation(&asked, &theme, &[chosen]);
+        assert_eq!(song.theme, Some(chosen_id));
+        assert_eq!(song.slide_count(), 1);
+        let slide = &song.groups[0].slides[0];
+        assert_eq!(slide.template, asked.template);
+        let [words] = slide.objects.as_slice() else { panic!("one empty word box") };
+        assert_eq!(words.role, Some(sp_model::Role::primary()));
+        assert_eq!(words.as_text(), Some(""));
+        assert!(!kept::is_song(&song));
+    }
+
+    #[test]
+    fn author_and_ccli_from_the_new_sheet_reach_the_copyright_line() {
+        let asked = home::NewSong {
+            title: "River".to_owned(),
+            words: "River flows".to_owned(),
+            author: " A. Writer ".to_owned(),
+            ccli: " 4567 ".to_owned(),
+            ..Default::default()
+        };
+        let song = App::make_presentation(&asked, &Theme::builtin(), &[]);
+        let mut show = Show::new(vec![Arc::new(song)]);
+        show.apply(Command::GoTo(sp_engine::SlideRef { presentation: 0, slide: 0 }));
+        let line = copyright_line(&show, |_| false, service::CopyrightShow::EverySlide, "", |_| None);
+        assert_eq!(line.as_deref(), Some("“River”  ·  A. Writer  ·  CCLI Song # 4567"));
     }
 
     #[test]

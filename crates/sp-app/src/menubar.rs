@@ -640,6 +640,9 @@ pub fn id_of(action: Action) -> String {
 pub fn chosen(typed: &str) -> Option<Action> {
     // A typed ' is taken for the ’ the words are written with.
     let plain = |words: &str| words.trim_end_matches('…').replace('\u{2019}', "'");
+    if plain(typed).eq_ignore_ascii_case("New Song") {
+        return Some(Action::NewSong);
+    }
     labelled_items()
         .into_iter()
         .find(|(action, label)| {
@@ -1277,6 +1280,13 @@ mod tests {
         assert_eq!(chosen("Clear All"), Some(Action::ClearAll));
         assert_eq!(chosen("Keys"), Some(Action::KeysSheet), "the \u{2026} may be left off");
         assert_eq!(chosen("Nothing at all"), None);
+    }
+
+    #[test]
+    fn sp_menu_keeps_the_old_new_song_label_as_an_alias() {
+        for typed in ["New Song", "new song…", "NewSong", "New Presentation…"] {
+            assert_eq!(chosen(typed), Some(Action::NewSong), "{typed}");
+        }
     }
 
     #[test]

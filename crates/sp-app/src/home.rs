@@ -25,7 +25,7 @@ mod import_sheet;
 mod new_sheet;
 pub(crate) mod settings;
 mod slides;
-pub use import_sheet::{AskImport, ImportAnswer, SlidesChoice};
+pub use import_sheet::{AskImport, ImportAnswer, ImportFile, SlidesChoice};
 pub use new_sheet::{NewFiles, NewStart};
 pub use settings::{Pane, settings_ui};
 pub use slides::{arrangement_name, chorus_after_name};
@@ -5046,7 +5046,7 @@ fn edit_view(
             Some(edit) => {
                 if let Some(template) = edit.open_template_mut() {
                     // What a box added in the editor holds is settled once, here, and never
-                    // from its name: Main or Translation when the template has none, or else
+                    // from its name: Main or Reference when the template has room, or else
                     // fixed text. Undo and Redo put back what was, settled as it was then.
                     let stepped = draft.stepped;
                     if !stepped {
@@ -24337,7 +24337,7 @@ mod tests {
         pictures_ok: bool,
         kept: Option<crate::deck::ImportAs>,
     ) -> AskImport {
-        AskImport { path: path.into(), playlist: None, later: Vec::new(), slides_ok, pictures_ok, kept }
+        AskImport { path: path.into(), playlist: None, name: None, later: Vec::new(), slides_ok, pictures_ok, kept }
     }
 
     fn click_events(at: egui::Pos2) -> (Vec<Event>, Vec<Event>) {
@@ -24439,6 +24439,30 @@ mod tests {
     }
 
     #[test]
+    fn dismissing_a_named_import_does_not_name_the_next_import_of_the_same_file() {
+        let (ctx, show) = (egui::Context::default(), three_songs());
+        let unnamed = presentation_ask("/x/Sermon.pptx", true, false, None);
+        let named = AskImport { name: Some("Sunday Sermon".to_owned()), ..unnamed.clone() };
+        let mut state = HomeState { ask_import: Some(named.clone()), ..HomeState::default() };
+        frame_events(&ctx, &show, &mut state, vec![], 0.0);
+        frame_events(&ctx, &show, &mut state, pressed(Key::Escape, Modifiers::NONE), 0.1);
+        assert!(state.ask_import.is_none() && state.import_answer.is_none());
+
+        state.ask_import = Some(unnamed);
+        frame_events(&ctx, &show, &mut state, vec![], 0.2);
+        frame_events(&ctx, &show, &mut state, pressed(Key::Enter, Modifiers::NONE), 0.3);
+        let answer = state.import_answer.take().expect("the file was accepted");
+        assert_eq!(answer.path, named.path);
+        assert_eq!(answer.how, Some(crate::deck::ImportAs::Slides));
+        assert_eq!(answer.name, None);
+
+        state.ask_import = Some(named);
+        frame_events(&ctx, &show, &mut state, vec![], 0.4);
+        frame_events(&ctx, &show, &mut state, pressed(Key::Enter, Modifiers::NONE), 0.5);
+        assert_eq!(state.import_answer.take().and_then(|answer| answer.name).as_deref(), Some("Sunday Sermon"));
+    }
+
+    #[test]
     fn a_greyed_card_gives_its_reason_in_place_of_its_line_and_cant_be_clicked() {
         let (ctx, show) = (egui::Context::default(), three_songs());
         let mut state = HomeState {
@@ -24469,7 +24493,7 @@ mod tests {
     fn with_neither_way_possible_the_sheet_is_a_paragraph_and_ok() {
         let (ctx, show) = (egui::Context::default(), three_songs());
         let ask = AskImport {
-            later: vec![("/x/Next.key".into(), None)],
+            later: vec![ImportFile { path: "/x/Next.key".into(), playlist: None, name: None }],
             ..presentation_ask("/x/Easter.key", false, false, None)
         };
         let mut state = HomeState { ask_import: Some(ask), ..HomeState::default() };
@@ -24486,7 +24510,11 @@ mod tests {
         frame(&mut state, pressed(Key::Enter, Modifiers::NONE));
         let answer = state.import_answer.take().expect("OK answers");
         assert_eq!(answer.how, None);
-        assert_eq!(answer.later, vec![(std::path::PathBuf::from("/x/Next.key"), None)], "the others still get asked");
+        assert_eq!(
+            answer.later,
+            vec![ImportFile { path: "/x/Next.key".into(), playlist: None, name: None }],
+            "the others still get asked"
+        );
     }
 
     #[test]

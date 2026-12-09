@@ -167,7 +167,7 @@ pub fn link_name(link: sp_model::TextLink) -> &'static str {
         TextLink::Clock { .. } => t("inspector.link.clock", "Clock"),
         TextLink::Date => t("inspector.link.date", "Date"),
         TextLink::Timer { .. } => t("inspector.link.timer_kind", "Timer"),
-        TextLink::SongTitle => t("inspector.link.song_title", "Song Title"),
+        TextLink::SongTitle => t("inspector.link.song_title", "Title"),
         TextLink::Group => t("inspector.link.group", "Group"),
         TextLink::SlideLabel => t("inspector.link.slide_label", "Slide Label"),
         TextLink::NextSlide => t("inspector.link.next_slide", "Next Slide"),
@@ -4011,6 +4011,20 @@ mod tests {
 
     use super::*;
     use crate::editor::EditDraft;
+
+    #[test]
+    fn the_linked_title_is_named_for_any_presentation() {
+        use crate::i18n::{Language, with_language};
+        for (language, expected) in [
+            (Language::English, "Title"),
+            (Language::German, "Titel"),
+            (Language::Spanish, "Título"),
+            (Language::Russian, "Название"),
+            (Language::Ukrainian, "Назва"),
+        ] {
+            assert_eq!(with_language(language, || link_name(sp_model::TextLink::SongTitle)), expected);
+        }
+    }
 
     /// Lays the inspector out in a column as wide as the window's and gives the right edge of
     /// the widest control the frame holds.

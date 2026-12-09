@@ -222,7 +222,7 @@ fn cases() -> Vec<(String, Vec<Silent>)> {
             ..crate::home::NewSong::default()
         };
         let mut state = HomeState {
-            song_templates: sp_model::BUILTIN_TEMPLATES.iter().map(|(id, name)| (*id, (*name).to_owned())).collect(),
+            template_names: vec![crate::template_names(&sp_model::Theme::builtin())],
             new_song_sheet: Some(asked),
             ..HomeState::default()
         };

@@ -967,11 +967,10 @@ impl ThemeTemplate {
         object.role.is_none() && object.link.is_none() && matches!(object.kind, ObjectKind::Text { .. })
     }
 
-    /// What a new text box of this template holds, in order of choice: the main words, then a
-    /// song's translation, or on a template Bible slides are drawn with a verse's reference. A
-    /// box added when both are taken holds fixed text. Never a role made from the box's name.
-    pub fn new_box_roles(&self) -> [Role; 2] {
-        [Role::primary(), if self.bible { Role::reference() } else { Role::translation() }]
+    /// What a new text box of this template holds, in order of choice: the main words, then
+    /// the verse's reference on a Bible template. With no role free the box holds fixed text.
+    pub fn new_box_roles(&self) -> impl Iterator<Item = Role> {
+        std::iter::once(Role::primary()).chain(self.bible.then(Role::reference))
     }
 
     /// The base look of an object, including a layout clock on a layout with no boxes for words.
@@ -2437,11 +2436,11 @@ mod tests {
     }
 
     #[test]
-    fn a_new_box_holds_main_then_translation_or_on_a_bible_template_the_reference() {
+    fn a_new_box_holds_main_or_on_a_bible_template_the_reference_if_main_is_taken() {
         let theme = Theme::builtin();
         let (two, bible) = (&theme.templates[0], &theme.templates[theme.bible_template_index()]);
-        assert_eq!(two.new_box_roles(), [Role::primary(), Role::translation()]);
-        assert_eq!(bible.new_box_roles(), [Role::primary(), Role::reference()]);
+        assert_eq!(two.new_box_roles().collect::<Vec<_>>(), [Role::primary()]);
+        assert_eq!(bible.new_box_roles().collect::<Vec<_>>(), [Role::primary(), Role::reference()]);
     }
 
     #[test]

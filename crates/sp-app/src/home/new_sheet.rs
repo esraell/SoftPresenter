@@ -69,8 +69,9 @@ fn templates_of(state: &HomeState, theme: Option<usize>) -> Vec<(sp_model::Uuid,
     let bible = sp_model::BUILTIN_TEMPLATES[2].0;
     theme
         .and_then(|at| state.template_names.get(at))
-        .unwrap_or(&state.song_templates)
-        .iter()
+        .or_else(|| state.template_names.get(state.theme_for_songs))
+        .into_iter()
+        .flatten()
         .filter(|(id, _)| *id != bible)
         .map(|(id, name)| (*id, crate::theme_store::template_name(*id, name).into_owned()))
         .collect()
@@ -396,4 +397,27 @@ fn files_start(ui: &mut egui::Ui) -> Option<SlidesChoice> {
         .color(TEXT_DIM),
     );
     chosen
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn blank_start_lists_the_main_themes_templates() {
+        let main = sp_model::Uuid::new_v4();
+        let front = sp_model::Uuid::new_v4();
+        let bible = sp_model::BUILTIN_TEMPLATES[2].0;
+        let state = HomeState {
+            theme_for_songs: 1,
+            song_templates: vec![(front, "Front song".to_owned())],
+            template_names: vec![
+                vec![(front, "Front song".to_owned())],
+                vec![(main, "Main template".to_owned()), (bible, "Bible".to_owned())],
+            ],
+            ..HomeState::default()
+        };
+        assert_eq!(templates_of(&state, None), [(main, "Main template".to_owned())]);
+        assert_eq!(templates_of(&state, Some(0)), [(front, "Front song".to_owned())]);
+    }
 }

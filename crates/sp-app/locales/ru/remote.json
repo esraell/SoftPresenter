@@ -1,4 +1,8 @@
 {
+  "remote.presentation.made": "Создана презентация {title}.",
+  "remote.presentation.made_in": "В библиотеке {library} создана презентация {title}.",
+  "remote.presentation.already_named": "Презентация с названием {title} уже есть. Укажите её номер (sp presentations), чтобы их различить.",
+  "remote.presentation.delete_confirm": "Удаление {title} нельзя отменить (презентация, созданная в SoftPresenter, перемещается в корзину). Для удаления добавьте --yes.",
   "_note": "Russian; see topbar.json. Settings › Phone remote and what Remote Control says in SoftPresenter's window (the address, password, remembered devices, wrong passwords, certificate notices), and the sentences the app's server says to the phone's page (sign-in answers, a program's pairing answers, refusals, errors, a playlist item's words: remote.signin, remote.pair, remote.refused, remote.at_computer, remote.error, remote.item); the phone's page has its own tables for its own words. remote.day.format is a chrono date format (%d day, %m month, %Y year), not words. Command words (hello, command, preview, song reload) stay as sp writes them.",
   "remote.ago.now": "только что",
   "remote.ago.minutes": "{n} мин назад",

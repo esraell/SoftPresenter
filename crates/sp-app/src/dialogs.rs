@@ -803,11 +803,12 @@ impl crate::App {
                 // Chosen from the New window: one file takes the name typed there, several are
                 // each named after their file; all go into the playlist it listed.
                 let asked = self.new_files.take().unwrap_or_default();
-                if let ([one], Some(name)) = (files.as_slice(), asked.name) {
-                    self.decks_named.insert(one.clone(), name);
-                }
                 if !files.is_empty() {
-                    let to = crate::SongsTo { playlist: asked.playlist, ..crate::SongsTo::default() };
+                    let to = crate::SongsTo {
+                        playlist: asked.playlist,
+                        deck_name: asked.name.filter(|_| files.len() == 1),
+                        ..crate::SongsTo::default()
+                    };
                     self.import_slides_asking(&files, &to);
                 }
             }

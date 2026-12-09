@@ -70,6 +70,9 @@ pub fn drawn(slide: &Slide, theme: &Theme, version: Option<Uuid>, title: Option<
 /// The song the preview shows, by its place among the songs: the one chosen, or else the song
 /// open when it has slides, or else the first with a translation, or the first with slides.
 pub fn song(state: &HomeState, show: &Show) -> Option<usize> {
+    if !state.theme_preview.on {
+        return None;
+    }
     let songs = show.presentations();
     // A song of the library, as the song menu lists them: not the Bible page's passage, the
     // catalog's or VoxLive's item, nor a song taken out.
@@ -84,7 +87,7 @@ pub fn song(state: &HomeState, show: &Show) -> Option<usize> {
     chosen
         .filter(usable)
         .or_else(|| Some(show.selected()).filter(usable))
-        .or_else(|| (0..songs.len()).find(|at| songs[*at].slides().any(|(_, slide)| translated(slide))))
+        .or_else(|| (0..songs.len()).filter(usable).find(|&at| songs[at].slides().any(|(_, slide)| translated(slide))))
         .or_else(|| (0..songs.len()).find(usable))
 }
 
@@ -189,6 +192,22 @@ mod tests {
         verse.groups[0].slides[0].template = Some(BIBLE_TEMPLATE);
         let bible = &theme.templates[theme.bible_template_index()];
         assert!(matches!(find(&theme, None, bible.id, &verse), Found::Slide(_)));
+    }
+
+    #[test]
+    fn real_song_fallback_skips_unavailable_translated_presentations() {
+        let show = Show::new(std::iter::repeat_with(|| Arc::new(two_languages())).take(5).collect());
+        let mut state = HomeState {
+            voxlive_slot: Some(0),
+            song_keys: vec!["hidden".to_owned(), "removed".to_owned(), "present".to_owned()],
+            ..HomeState::default()
+        };
+        state.removed_songs.push(1);
+        assert_eq!(song(&state, &show), None, "Real song is off");
+        state.theme_preview.on = true;
+        assert_eq!(song(&state, &show), Some(2));
+        state.removed_songs.push(2);
+        assert_eq!(song(&state, &show), None, "the rest have no library key");
     }
 
     #[test]

@@ -1,4 +1,8 @@
 {
+  "remote.presentation.made": "Se creó la presentación {title}.",
+  "remote.presentation.made_in": "Se creó la presentación {title} en la biblioteca {library}.",
+  "remote.presentation.already_named": "Ya había una presentación llamada {title}. Indica su número (sp presentations) para distinguirlas.",
+  "remote.presentation.delete_confirm": "No se puede deshacer la eliminación de {title} (una presentación creada en SoftPresenter va a la papelera). Añade --yes para eliminarla.",
   "_note": "Español de España; see topbar.json. Settings › Remote Control and what Remote Control says in SoftPresenter's window (the address, password, remembered devices, wrong passwords, certificate notices), and the sentences the app's server says to the phone's page (sign-in answers, a program's pairing answers, refusals, errors, a playlist item's words: remote.signin, remote.pair, remote.refused, remote.at_computer, remote.error, remote.item); the phone's page has its own tables for its own words. lang-tables.js has no rows for it. remote.day.format is a chrono date format (%-d day, %-m month, %Y year), not words.",
   "remote.ago.now": "ahora mismo",
   "remote.ago.minutes": "hace {n} min",

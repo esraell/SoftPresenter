@@ -30,6 +30,14 @@ pub fn pictures_line() -> &'static str {
     )
 }
 
+/// A file chosen for import, with the playlist and name requested for it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ImportFile {
+    pub path: PathBuf,
+    pub playlist: Option<crate::PlaylistSpot>,
+    pub name: Option<String>,
+}
+
 /// A presentation file waiting to be told how to come in, and what can be done with it. What can
 /// be done is worked out where the files are looked at (so the sheet itself is only drawn), and
 /// what was kept is how this kind of file came in last time, if it ever has.
@@ -38,9 +46,10 @@ pub struct AskImport {
     pub path: PathBuf,
     /// The playlist it was dropped on, which its slides go into too.
     pub playlist: Option<crate::PlaylistSpot>,
+    pub name: Option<String>,
     /// The other presentation files chosen with it (each with the playlist it was dropped on),
     /// asked about one at a time after it.
-    pub later: Vec<(PathBuf, Option<crate::PlaylistSpot>)>,
+    pub later: Vec<ImportFile>,
     /// The file can be read straight into slides.
     pub slides_ok: bool,
     /// An app on this computer can open the file to draw it.
@@ -55,7 +64,8 @@ pub struct AskImport {
 pub struct ImportAnswer {
     pub path: PathBuf,
     pub playlist: Option<crate::PlaylistSpot>,
-    pub later: Vec<(PathBuf, Option<crate::PlaylistSpot>)>,
+    pub name: Option<String>,
+    pub later: Vec<ImportFile>,
     pub how: Option<ImportAs>,
 }
 
@@ -295,7 +305,8 @@ pub fn ask_import_sheet(ui: &mut egui::Ui, state: &mut HomeState) {
         if let Some(how) = how {
             state.remember_import(crate::deck::kind_of(&ask.path), how);
         }
-        state.import_answer = Some(ImportAnswer { path: ask.path, playlist: ask.playlist, later: ask.later, how });
+        state.import_answer =
+            Some(ImportAnswer { path: ask.path, playlist: ask.playlist, name: ask.name, later: ask.later, how });
     } else if cancelled {
         // The rest of the files chosen with it are let go too.
         state.ask_import = None;

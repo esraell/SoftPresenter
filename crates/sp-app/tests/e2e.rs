@@ -5613,6 +5613,31 @@ fn a_song_made_from_the_command_line_goes_into_no_playlist() {
     copy.quit().assert_clean(&run);
 }
 
+#[test]
+fn sp_creates_blank_presentations_and_accepts_both_presentation_aliases() {
+    let Some(run) = Run::new("sp_creates_blank_presentations_and_accepts_both_presentation_aliases") else { return };
+    let copy = run.start(&[]);
+    let blank = copy.ok(&["song", "new", "Blank Sermon Slides", "--blank"]);
+    assert!(blank.text.starts_with("Made the presentation Blank Sermon Slides."), "{}", blank.text);
+    let words = copy.ok(&["presentation", "new", "River", "--words", "The river flows"]);
+    assert!(words.text.starts_with("Made the presentation River."), "{}", words.text);
+    let reply = copy.ok(&["presentation", "new", "River", "--words", "The river rises"]);
+    assert!(reply.text.contains("There was already a presentation called River"), "{}", reply.text);
+    copy.refused(&["presentation", "delete", "Blank Sermon Slides"], "a presentation made in SoftPresenter");
+    let old_list = copy.ok(&["songs"]);
+    let list = copy.ok(&["presentations"]);
+    assert_eq!(list.data, old_list.data);
+    assert_eq!(list.text, old_list.text);
+    assert!(list.text.contains("Blank Sermon Slides") && list.text.contains("River"));
+    copy.quit().assert_clean(&run);
+    let saved = song_file_with(&run.data, "Blank Sermon Slides").expect("the blank presentation's file");
+    let blank = sp_model::from_json(&saved).expect("the presentation");
+    assert_eq!(blank.title, "Blank Sermon Slides");
+    assert_eq!(blank.slide_count(), 1);
+    assert_eq!(blank.groups[0].slides[0].template, Some(sp_model::BUILTIN_TEMPLATES[3].0));
+    assert!(blank.groups[0].slides[0].objects.is_empty());
+}
+
 /// Command-D on a song picked in a playlist (here Edit › Duplicate, which hands the window
 /// Command-D): the copy goes into the playlist just after the item, a song of its own with the
 /// same slides, and into the library; the left column stays on the playlist. A click on an

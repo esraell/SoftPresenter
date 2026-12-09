@@ -3717,7 +3717,7 @@ impl crate::App {
             let state = &r.home_state;
             state.library_shown.and_then(|id| state.libraries.iter().find(|l| l.id == id)).map(|l| l.name.clone())
         });
-        let into_words = into.map_or_else(String::new, |name| format!(" into the library {name}"));
+        let into_words = into.as_ref().map_or_else(String::new, |name| format!(" into the library {name}"));
         match args.get(1).map(|w| w.to_lowercase()).as_deref() {
             Some("new") => {
                 // `song new TITLE --words TEXT`: the words given as song text, in one word (an
@@ -3765,8 +3765,6 @@ impl crate::App {
                     (None, Some(given)) => given,
                     (None, None) => String::new(),
                 };
-                // Words make it a song; without them it is a presentation with no song in it yet.
-                let made = if blank || words.trim().is_empty() { "presentation" } else { "song" };
                 let request = crate::home::NewSong {
                     title: title.trim().to_owned(),
                     theme: None,
@@ -3782,11 +3780,24 @@ impl crate::App {
                 let same =
                     self.listed_songs().iter().filter(|(_, have)| have.eq_ignore_ascii_case(title.trim())).count();
                 self.handle_songs();
-                let mut text = format!("Made the {made} {}{into_words}.", title.trim());
+                let mut text = match &into {
+                    Some(library) => crate::i18n::tf(
+                        "remote.presentation.made_in",
+                        "Made the presentation {title} into the library {library}.",
+                        &[("title", title.trim()), ("library", library)],
+                    ),
+                    None => crate::i18n::tf(
+                        "remote.presentation.made",
+                        "Made the presentation {title}.",
+                        &[("title", title.trim())],
+                    ),
+                };
                 if same > 0 {
-                    text.push_str(&format!(
-                        " There was already a song called {}; give its number (sp songs) to tell them apart.",
-                        title.trim()
+                    text.push(' ');
+                    text.push_str(&crate::i18n::tf(
+                        "remote.presentation.already_named",
+                        "There was already a presentation called {title}; give its number (sp presentations) to tell them apart.",
+                        &[("title", title.trim())],
                     ));
                 }
                 Ok(Reply::done(text))
@@ -3797,8 +3808,10 @@ impl crate::App {
                 let at = self.find_song(&words.join(" "))?;
                 let title = self.show.presentations().get(at).map(|s| s.title.clone()).unwrap_or_default();
                 if !yes {
-                    return Err(format!(
-                        "Deleting {title} can't be undone (a song made in SoftPresenter goes to the Trash). Add --yes to do it."
+                    return Err(crate::i18n::tf(
+                        "remote.presentation.delete_confirm",
+                        "Deleting {title} can't be undone (a presentation made in SoftPresenter goes to the Trash). Add --yes to do it.",
+                        &[("title", &title)],
                     ));
                 }
                 self.with_state(|state| state.songs_to_delete = vec![at]);
@@ -4110,6 +4123,13 @@ fn setting_value(field: &serde_json::Value, key: &str, typed: &str) -> Result<se
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn presentation_commands_are_command_line_aliases() {
+        for (alias, command) in [("PrEsEnTaTiOn", "song"), ("presentations", "songs")] {
+            assert!(super::is_command(alias));
+            assert_eq!(super::by_old_name(vec![alias.to_owned(), "River".to_owned()]), [command, "River"]);
+        }
+    }
 
     #[test]
     fn a_slide_that_isnt_there_is_said_in_the_windows_language_and_in_english_to_sp() {
