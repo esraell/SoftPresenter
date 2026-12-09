@@ -5,7 +5,48 @@ Versions are numbered 0.x until version 1, and until then things may still chang
 
 ## Unreleased
 
-Nothing yet.
+Changes since the last development build.
+
+### New
+
+- **TimelyChurch for every church.** Settings › Integrations › TimelyChurch now asks only for the pairing code an administrator makes in TimelyChurch under Worship › Setlists › Devices, with TimelyChurch's address built in, for churches on its Growth or Pro plan.
+- **A stage timer's Format.** A stage layout's Timer has the Format menu a timer text box has; Automatic shows 25:00, not 00:25:00.
+- **Sharp or round corners.** A rectangle's Shape tab has a Corners slider, from 0% (sharp) to 100% (fully round ends).
+- **Show For on videos.** In a media playlist, a video can be given a time, after which the playlist goes on to the next item, or at the video's end if that comes first.
+- **New Presentation.** Command-N opens New Presentation, where you name it and start from words, a blank slide, or pictures, a PDF or a presentation file. The app now calls them all presentations, with songs as one kind. The library lists All Presentations, a library holding both can show only Songs or Other, and the find box marks each result SONG or SLIDES.
+- **The same song twice in a playlist.** A song or Bible passage can go into a playlist again, where it is sung or read again later in the service, and each copy runs from its own place.
+
+### Better
+
+- **TimelyChurch's speed limit.** When TimelyChurch asks SoftPresenter to slow down, SoftPresenter asks it nothing more, Check Now included, until the time it gave is up.
+- **Pairing codes checked first.** A TimelyChurch pairing code that isn't 8 to 12 characters is refused before it is sent, so a typing slip doesn't use up one of TimelyChurch's five wrong tries an hour.
+- **TimelyChurch keeps its connection.** When TimelyChurch briefly doesn't recognise the computer, or the keyring is locked at start, SoftPresenter pauses and tries again instead of dropping the connection and needing a new pairing code.
+- **TimelyChurch settings are clearer.** A playlist waiting for its song says so in its row, a pairing code of the wrong length stays in its field with Connect greyed, and after Deny on the Mac's Keychain question the page says to press Check Now and choose Always Allow.
+- **Shapes are easier to find.** Add › Shape shows a small picture of each shape beside its name, with the plain rectangle first.
+- **An Add tile in the media bin.** After the last picture or video in All Media, a dotted Add tile opens the file window, and takes files dropped on it.
+- **Auto-start is a switch.** In the editor, a timer box's Auto-start is now a green switch you can see is on or off.
+- **Play is in the media playlist's own view.** A media playlist now shows Play and how long each picture stays, right above its pictures, and each picture says its time while the playlist plays.
+- **Videos slow to start.** On a Mac, the notice that a video hasn't started now says macOS may be asking to open its folder, and SoftPresenter does less work while it waits.
+- **Hidden window on Linux.** A window the desktop isn't showing no longer makes `sp`, the phone remote and the keys wait a second, or fills the log.
+- **Screens recover from a fault.** If the part of SoftPresenter that draws the screens, NDI and DeckLink hits an error, it starts again by itself and puts the current slide back; if one slide keeps causing it, that slide is taken off with a notice, and the outputs keep their picture instead of going dark.
+- **The Theme Editor shows what each box holds.** Each text box in a template has a small tag naming the words it holds, a line under the slide warns when songs would go on screen without their main words, and Real song shows a song from your library as the screens will draw it.
+- **Media bin's Add tile.** The Add tile is now the same size as the pictures beside it, and its dashed edge curves round the corners.
+- **TimelyChurch pairing code.** The pairing code is typed into boxes laid out like the code (four, a dash, four); letters turn to capitals and a pasted code fills every box.
+- **Clocks.** A clock has the same settings wherever it is (on a slide, a theme, a prop or the stage): 12-hour, 24-hour or the computer's choice, with or without seconds.
+- **Songs in two languages.** Songs written in two languages (English with Russian or Ukrainian, either way round) import with each slide's translation on the same slide, and a chorus written out again comes in once, sung in the order written. Import as written brings a song in as the file has it.
+
+### Fixed
+
+- **Lower thirds with a box of your own.** A song template whose only box was one you added, even one named Main, drew a song's translation over the main words; the main words now go in that box and the translation is left off that screen. With such a template a Bible passage shows only its first translation, without its reference; Not shown with this template › Add a Box brings each back.
+- **Timers show only their time.** A stage layout's timer read "Sermon  00:24:10" and a box showing a timer read "[Timer: Countdown]" in the slides' pictures; both now show the time alone (in a picture, the time the timer starts from, such as 05:00).
+- **Video over NDI at 59.94.** A video behind the words no longer moves unevenly on a screen sent over NDI at 59.94 or 60 pictures a second.
+- **A quick find box on a big library.** Typing in the find box lagged a fifth of a second a key on a library of about 10,000 songs; the songs are now searched beside the window, so typing stays quick, the results stay in sight while it searches, and Return opens the result that was highlighted.
+- **Countdown to a time of day.** Its time is typed and shown the way the computer's clock is set, 12-hour or 24-hour, and it counts only once started: stopped, it holds still on its card, the stage and the slides alike.
+- **Timers on the phone page.** A box showing a timer shows its time alone there too, not the timer's name.
+- **VoxLive's saved key.** If you said No when the computer asked to use VoxLive's saved key, VoxLive just showed "Not connected"; now Settings and the notices say the key couldn't be read, and Try Again reads it again.
+- **NDI after an update.** On Linux, NDI installed by an earlier version is used again.
+- **Starting with a big song library.** Each song file is read once at start, not twice, so a big library starts faster.
+- **Web pages on props.** A web page box on a prop shows on the screens; before, its page closed once the prop was out of the editor.
 
 ## 0.9.0-dev.33 — 7 December 2026 (development build)
 
