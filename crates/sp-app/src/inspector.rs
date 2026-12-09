@@ -2129,15 +2129,42 @@ pub(crate) fn follow_shape_name(object: &mut sp_model::Object, was: sp_model::Sh
     }
 }
 
-/// The one Outline control, for the line round a box or a shape (`Object::stroke`): on the Box
-/// tab's Effects, and on a shape's own tab. A switch that draws a white line [`BOX_OUTLINE`]
-/// points wide, or takes it away, with the dots joined to it, which open [`outline_panel`].
+/// The Outline control of the Box tab's Effects, for the line round a box (`Object::stroke`): a
+/// switch that draws a white line [`BOX_OUTLINE`] points wide, or takes it away, with the dots
+/// joined to it, which open [`outline_panel`]. A shape has the same on its own tab, on a row
+/// that names it ([`outline_switch_named_by_its_row`]).
 fn outline_switch(ui: &mut egui::Ui, panel: &mut Option<Panel>, stroke: &mut Option<sp_model::StrokeLook>) {
     let outlined = stroke.is_some();
     let outline = (t("inspector.row.outline", "Outline"), outlined);
     let hint = t("inspector.outline.more", "Outline: width and colour");
     if switch_with_more(ui, panel, Panel::BoxOutline, outline, hint) {
-        *stroke = (!outlined).then_some(sp_model::StrokeLook { width: BOX_OUTLINE, color: Rgba::WHITE });
+        switch_outline(stroke);
+    }
+}
+
+/// Draws the line [`outline_switch`] switches on, or takes away the one there is.
+fn switch_outline(stroke: &mut Option<sp_model::StrokeLook>) {
+    *stroke = stroke.is_none().then_some(sp_model::StrokeLook { width: BOX_OUTLINE, color: Rgba::WHITE });
+}
+
+/// [`outline_switch`] on a row captioned Outline (a shape's own tab): the same line, the same
+/// dots and the same panel, but the row's caption names it, so the switch says On or Off, as a
+/// clock's Seconds does, and Outline is said once. The dots stay where they are whichever it says.
+fn outline_switch_named_by_its_row(
+    ui: &mut egui::Ui,
+    panel: &mut Option<Panel>,
+    stroke: &mut Option<sp_model::StrokeLook>,
+) {
+    let outlined = stroke.is_some();
+    let (yes, no) = (t("settings.on", "On"), t("settings.off", "Off"));
+    let most = switch_with_words_width(ui, yes).max(switch_with_words_width(ui, no));
+    let words = (t("inspector.row.outline", "Outline"), if outlined { yes } else { no });
+    let switch = switch_with_words(ui, f32::INFINITY, words, outlined, false)
+        .hint(t("inspector.shape.stroke.hint", "Draw a line round the box or shape"));
+    ui.add_space((most - switch.rect.width()).max(0.0));
+    more_key(ui, panel, Panel::BoxOutline, t("inspector.outline.more", "Outline: width and colour"), false);
+    if switch.clicked() {
+        switch_outline(stroke);
     }
 }
 
@@ -2338,8 +2365,9 @@ fn kind_tab(ui: &mut egui::Ui, state: &mut HomeState, theme: &Theme, media: &[Me
         }
         follow_shape_name(object, was);
         fill_rows(ui, column, object, FillRows { behind: false, gradient: true }, panel);
-        // Outline: the Box tab's own switch and panel, which a shape has here.
-        let outline = row(ui, column, captions[2], |ui| outline_switch(ui, panel, &mut object.stroke));
+        // Outline: the Box tab's own control and panel, which a shape has here on a row that
+        // names it.
+        let outline = row(ui, column, captions[2], |ui| outline_switch_named_by_its_row(ui, panel, &mut object.stroke));
         outline_panel(ui, panel, outline, &mut object.stroke);
         return;
     }
@@ -6276,11 +6304,11 @@ mod tests {
     }
 
     /// The owner, 8 December: "all settings should be consistent across all slide or theme or
-    /// prop and so on". A shape's Outline, on its own tab, is the Box tab's control: the same
-    /// switch (on at 4 points), the same panel, the same eight colours, and a colour chosen with
-    /// no line draws one 4 points wide, as on the Box tab.
+    /// prop and so on". A shape's Outline, on its own tab, does what the Box tab's does: on at 4
+    /// points, the same dots and panel, the same eight colours, and a colour chosen with no line
+    /// draws one 4 points wide. Its row names it, so its switch says On or Off, not Outline again.
     #[test]
-    fn a_shapes_outline_is_the_box_tabs_switch_and_panel() {
+    fn a_shapes_outline_does_what_the_box_tabs_does_and_is_said_once() {
         let theme = Theme::builtin();
         crate::i18n::with_language(crate::i18n::Language::English, || {
             let stroke = |state: &HomeState| {
@@ -6292,13 +6320,27 @@ mod tests {
             ] {
                 let (ctx, mut time) = (crate::studio::tests::styled(), 0.0);
                 assert_eq!(stroke(&state), None, "{what}");
-                click_in(&ctx, &mut time, &mut state, &theme, "Outline");
-                assert_eq!(stroke(&state), Some(sp_model::StrokeLook { width: 4.0, color: Rgba::WHITE }), "{what}");
-                click_in(&ctx, &mut time, &mut state, &theme, "Outline");
-                assert_eq!(stroke(&state), None, "{what}: Outline again takes the line away");
-                // The dots joined to it open the one panel: Width, and Colour with the eight
-                // colours and any colour.
+                // On the shape's tab the row's caption names it, and the switch says Off or On:
+                // Outline is said once there. Its dots are where they were either way.
                 let caption = if what == "shape" { "OUTLINE" } else { "EFFECTS" };
+                let keys = row_keys(&mut state, &theme, caption);
+                let said = |state: &mut HomeState, word: &str| {
+                    words_drawn(state, &theme).iter().filter(|said| said.as_str() == word).count()
+                };
+                if what == "shape" {
+                    assert_eq!((said(&mut state, "Outline"), said(&mut state, "Off")), (0, 1));
+                }
+                click_point(&ctx, &mut time, &mut state, &theme, keys[0].center());
+                assert_eq!(stroke(&state), Some(sp_model::StrokeLook { width: 4.0, color: Rgba::WHITE }), "{what}");
+                if what == "shape" {
+                    assert_eq!((said(&mut state, "Outline"), said(&mut state, "On")), (0, 1));
+                }
+                let dots = row_keys(&mut state, &theme, caption)[1];
+                assert!((dots.min.x - keys[1].min.x).abs() < 0.01, "{what}: the dots moved, {dots:?} from {keys:?}");
+                click_point(&ctx, &mut time, &mut state, &theme, keys[0].center());
+                assert_eq!(stroke(&state), None, "{what}: Outline again takes the line away");
+                // The dots beside it open the one panel: Width, and Colour with the eight
+                // colours and any colour.
                 let dots = row_keys(&mut state, &theme, caption)[1];
                 click_point(&ctx, &mut time, &mut state, &theme, dots.center());
                 assert_eq!(state.inspector.panel, Some(Panel::BoxOutline), "{what}");

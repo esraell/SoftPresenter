@@ -2072,7 +2072,7 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   (a build) stays in place, greyed, while the switch is off, so
   nothing moves when a key is clicked. Copy style and Paste style are at the foot of the Text
   tab, with Back to theme and Clear word styles under the dots beside them (on a stage layout,
-  Back to stage look, which gives the box the plain stage look again). A shape's tab has a menu to change which shape it is, with each shape's picture, Fill, ending in the ramp to its gradient, Outline (the Box tab's switch and panel), and Corners for a rectangle. In a template, a
+  Back to stage look, which gives the box the plain stage look again). A shape's tab has a menu to change which shape it is, with each shape's picture, Fill, ending in the ramp to its gradient, Outline (a switch saying On or Off, with the Box tab's dots and panel), and Corners for a rectangle. In a template, a
   text box's tab has Holds: which of a slide's words it takes (the main language, the
   translation, a reference), or Fixed text, or a new kind of words named there. With nothing picked on a song's slide, the column
   shows the group the slide is in, with its colour and Change… (which opens the groups to choose
