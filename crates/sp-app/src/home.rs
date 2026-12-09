@@ -7270,7 +7270,8 @@ fn library_search(
                 };
                 pending.action = if target.is_some()
                     && target == pending.target
-                    && matches!((pending.action, request), (FindAction::Open, FindAction::Open))
+                    && matches!(pending.action, FindAction::Open | FindAction::Show)
+                    && matches!(request, FindAction::Open)
                 {
                     // A second Return on the same row goes to the show once the first opens it.
                     FindAction::Show
@@ -23149,6 +23150,42 @@ mod tests {
             assert_eq!(state.library_search.is_none(), expected.is_some());
             assert!(state.find_return.is_none());
         }
+    }
+
+    #[test]
+    fn a_third_parked_return_shows_the_same_song() {
+        let ctx = egui::Context::default();
+        let show = Show::new(vec![Arc::new(parse_song_text("Alpha", "Words\n"))]);
+        let mut state = HomeState {
+            library_search: Some(("a".to_owned(), 0)),
+            song_keys: vec!["alpha".to_owned()],
+            ..HomeState::default()
+        };
+        frame_commands(&ctx, &show, &mut state, vec![], 0.0);
+        assert_eq!(state.find_results.songs, [(0, 0, None)]);
+        let mut reply = state.song_finder.asker.hold_worker();
+        state.library_search = Some(("al".to_owned(), 0));
+        let commands = frame_commands(&ctx, &show, &mut state, pressed(Key::Enter, Modifiers::NONE), 0.1);
+        assert!(commands.is_empty() && state.find_return.is_some());
+
+        for time in [0.2, 0.3] {
+            let mut events = vec![Event::Key {
+                key: Key::Enter,
+                physical_key: Some(Key::Enter),
+                pressed: false,
+                repeat: false,
+                modifiers: Modifiers::NONE,
+            }];
+            events.extend(pressed(Key::Enter, Modifiers::NONE));
+            let commands = frame_commands(&ctx, &show, &mut state, events, time);
+            assert!(commands.is_empty() && state.find_return.is_some());
+        }
+
+        reply(None);
+        let commands = frame_commands(&ctx, &show, &mut state, vec![], 0.4);
+        assert_eq!(commands, [Command::Select(0)]);
+        assert!(state.enter_after);
+        assert!(state.library_search.is_none() && state.find_return.is_none());
     }
 
     #[test]
