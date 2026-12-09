@@ -1579,7 +1579,9 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
 - **Screen pictures on stage**: a stage layout can show, live, what an audience screen shows
   (its slide, media and video, props, messages and announcements, as that screen draws them,
   with its own theme and look), scaled into a box that has a border, round corners and a label
-  of its own like any object. It shows Audience screens (main), the first audience screen
+  of its own like any object. Its Corners row, on its Screen tab, is a rounded rectangle's
+  slider, from 0% (sharp) to 100% (the short ends fully round); a layout saved by an earlier
+  version, with the corners in pixels, keeps them and looks as it did. It shows Audience screens (main), the first audience screen
   whichever that is, or a screen chosen by name and kept by its id, so renaming the screen keeps
   it; a screen that is removed, or made a stage screen, gives way to the main one, and the
   inspector says so. A stage screen is never offered. The stage screens draw it from the very
@@ -1895,8 +1897,10 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   alone, and **Clear word styles** takes them all off. A .pptx's bold, italic, sizes and
   colours come in as styled words. `sp slide style SONG N [OBJECT] key=value --chars FROM-TO`
   styles words from a script, and `sp slide SONG N --json` lists a box's spans.
-- Text and shape fills can be a colour or a linear (at any angle) or radial gradient to a second
-  colour. Every colour well opens a grid of swatches with the full colour picker under it.
+- Text and shape fills can be a colour or a linear (at any angle, 0° to 359°, as a shadow's) or radial gradient to a second
+  colour, set in one panel everywhere (Kind, Angle, To), opened from the ramp at the end of the
+  colours: the words' Colour, a text box's Behind, a shape's Fill, a picture box's Behind.
+  Every colour well opens a grid of swatches with the full colour picker under it.
 - Shapes (rectangle, rounded rectangle, ellipse, triangles, rhombus, polygon, star, arrows) from
   Shape in the Add toolbar, each with a small picture of it before its name and the plain
   rectangle first, or a single key. A rectangle's corners are set with Corners on its Shape tab,
@@ -2055,15 +2059,16 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   angle, Opacity with its percentage, Effects (Outline and Shadow, each a switch with dots
   beside it that open its look in a small panel over the rows: Outline's width and colour,
   switched on at 4 points; Shadow's throw, opacity and colour; a shape has Shadow alone here,
-  its outline being on its own tab), Order, and Object (Rename, Duplicate, Delete); then
+  its outline being on its own tab, the same switch and panel), Order, and Object (Rename, Duplicate, Delete); then
   Animation, on slides and props. The colour in a box is set in one place: a text box's on the
   Text tab's Behind, a shape's on its Shape tab's Fill, and a box that shows a picture on its
   own tab's Behind. Box and Animation stay open when another
   object is picked. Every row has its name in small capitals at the left; colours are a row of
   swatches with a well for any other colour at its end; and a row that belongs to a switch
-  (a shape's gradient, a build) stays in place, greyed, while the switch is off, so
+  (a build) stays in place, greyed, while the switch is off, so
   nothing moves when a key is clicked. Copy style and Paste style are at the foot of the Text
-  tab, with Back to theme and Clear word styles under the dots beside them. A shape's tab has a menu to change which shape it is, with each shape's picture, and Corners for a rectangle. In a template, a
+  tab, with Back to theme and Clear word styles under the dots beside them (on a stage layout,
+  Back to stage look, which gives the box the plain stage look again). A shape's tab has a menu to change which shape it is, with each shape's picture, Fill, ending in the ramp to its gradient, Outline (the Box tab's switch and panel), and Corners for a rounded rectangle. In a template, a
   text box's tab has Holds: which of a slide's words it takes (the main language, the
   translation, a reference), or Fixed text, or a new kind of words named there. With nothing picked on a song's slide, the column
   shows the group the slide is in, with its colour and Change… (which opens the groups to choose
@@ -2072,8 +2077,8 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   Next. A picture's or a video's tab names its
   file. The own tab of a box that shows a picture (a picture, video, web page, NDI source,
   AirPlay or screen) ends with Behind, the colour of the box itself: it shows in the bars beside
-  the picture and while it hasn't arrived (Gradient and To are there too for a box saved with
-  a gradient). With several objects picked, a row is there only if it applies to
+  the picture and while it hasn't arrived (for a box saved with a gradient, a ramp at its end
+  opens it, as on a shape's Fill). With several objects picked, a row is there only if it applies to
   them all, and a change goes to them all.
 - The keys over the Edit view's lists (Add, Duplicate, Delete, ↑, ↓) show their names where the
   three fit the column at the usual size. In a language whose words are too long for that, all

@@ -79,7 +79,6 @@
   "editor.screen.none": "No hay ninguna pantalla del público que mostrar. Añade una en Ajustes › Pantallas.",
   "editor.screen.first": "Muestra la primera pantalla del público, ahora {main}, sea cual sea.",
   "editor.screen.live": "Muestra en directo lo que muestra esa pantalla, con su propio tema.",
-  "editor.screen.corners": "Esquinas",
   "editor.screen.label": "Etiqueta",
   "editor.screen.label.none": "Ninguna",
   "editor.hint.keyboard": "Aquí el teclado edita el diseño. Espacio y las flechas no llevan la presentación.",

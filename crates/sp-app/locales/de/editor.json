@@ -79,7 +79,6 @@
   "editor.screen.none": "Es gibt keinen Bildschirm im Saal, der gezeigt werden kann. Füge einen unter Einstellungen › Bildschirme hinzu.",
   "editor.screen.first": "Zeigt immer den ersten Bildschirm im Saal, derzeit {main}.",
   "editor.screen.live": "Zeigt live, was dieser Bildschirm zeigt, in seinem eigenen Design.",
-  "editor.screen.corners": "Ecken",
   "editor.screen.label": "Bezeichnung",
   "editor.screen.label.none": "Keine",
   "editor.hint.keyboard": "Hier bearbeitet die Tastatur das Layout. Leertaste und Pfeiltasten steuern nicht die Folien.",

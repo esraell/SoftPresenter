@@ -595,8 +595,9 @@ fn words_rows(ui: &mut egui::Ui, shows: &mut sp_model::StageShows) {
     }
 }
 
-/// A screen picture's settings, on the inspector's Screen tab: which screen it shows
-/// (the main audience screen, or one by name, kept by its id), its corners and its label.
+/// The head of a screen picture's settings, on the inspector's Screen tab: which screen it shows
+/// (the main audience screen, or one by name, kept by its id), and a line saying what it shows.
+/// Its Corners and Label rows follow, as the inspector's rows.
 pub fn screen_settings(ui: &mut egui::Ui, object: &mut Object, screens: &[crate::screens::Screen]) {
     let listed: Vec<(sp_model::Uuid, String)> = screens
         .iter()
@@ -605,7 +606,7 @@ pub fn screen_settings(ui: &mut egui::Ui, object: &mut Object, screens: &[crate:
         .collect();
     let auto_name = |screen: Option<sp_model::Uuid>| screen_object_name(screen, &listed);
     let name_before = object.name.clone();
-    let ObjectKind::Screen { screen, corner, label } = &mut object.kind else { return };
+    let ObjectKind::Screen { screen, .. } = &mut object.kind else { return };
     let was = *screen;
     let (_, fell_back) = crate::stage::source_screen(*screen, screens);
     let shown = match screen.and_then(|id| listed.iter().find(|(have, _)| *have == id)) {
@@ -669,21 +670,6 @@ pub fn screen_settings(ui: &mut egui::Ui, object: &mut Object, screens: &[crate:
     };
     ui.label(said.size(11.5));
     ui.add_space(4.0);
-    ui.horizontal(|ui| {
-        ui.label(egui::RichText::new(t("editor.screen.corners", "Corners")).size(12.5).color(TEXT_DIM));
-        let width = ui.spacing().interact_size.x;
-        crate::inspector::drag_field(
-            ui,
-            width,
-            egui::DragValue::new(corner).range(0.0..=200.0).speed(0.5).max_decimals(0),
-        )
-        .hint(t("quickhelp.stage.corners", "How round the picture\u{2019}s corners are."));
-        ui.add_space(12.0);
-        ui.label(egui::RichText::new(t("editor.screen.label", "Label")).size(12.5).color(TEXT_DIM));
-        let none = t("editor.screen.label.none", "None");
-        crate::inspector::text_field(ui, f32::INFINITY, egui::TextEdit::singleline(label).hint_text(none))
-            .hint(t("quickhelp.stage.label", "Words over the picture, saying which screen it is."));
-    });
     // A name that said which screen it showed follows the new choice.
     if *screen != was && name_before == auto_name(was) {
         object.name = auto_name(object_screen(object));

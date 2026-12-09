@@ -68,10 +68,11 @@ pub struct InspectorState {
     /// The text field in the panel that had the keyboard when it was last drawn, if one had: an
     /// Escape that takes the keyboard out of it is its alone (see `edit_view`).
     pub field_with_keys: Option<egui::Id>,
-    /// The boxes picked when the Gradient and To rows were last shown for a box that shows a
-    /// picture (one saved with a gradient by an older version): the rows stay while the same
-    /// boxes are picked, though Gradient is then set to None, so no row under them moves.
-    pub gradient_rows_for: Vec<sp_model::Uuid>,
+    /// The boxes picked when the ramp to the gradient was last shown at the end of Behind for a
+    /// box that shows a picture (one saved with a gradient by an older version): it stays while
+    /// the same boxes are picked, though the gradient is then set to its plain colour, so no
+    /// swatch moves.
+    pub gradient_ramp_for: Vec<sp_model::Uuid>,
     /// The small panel open over the rows, if one is (see [`Panel`]), and the tab and the boxes
     /// it was opened for: another tab or another pick closes it.
     pub panel: Option<Panel>,
@@ -95,9 +96,11 @@ pub enum Panel {
     Spacing,
     /// How the lines are broken, their bullets, scrolling, and the band behind them.
     Lines,
-    /// The box's own colour running to a second one: from the last swatch of Behind.
+    /// The box's own colour running to a second one: from the last swatch of Behind, or of a
+    /// shape's Fill.
     BehindGradient,
-    /// The line round a box: its width and colour (the Box tab).
+    /// The line round a box or a shape: its width and colour (the Box tab's Effects, or a
+    /// shape's own tab).
     BoxOutline,
     /// The shadow under a box: its throw, opacity and colour (the Box tab).
     BoxShadow,
@@ -903,36 +906,6 @@ fn colour(ui: &mut egui::Ui, value: &mut Rgba, hint: &str) {
     colour_well(ui, 54.0, ROW - 2.0, value, hint);
 }
 
-/// The rows of a fill that can run to a second colour: Gradient (which kind, and for a linear
-/// one its angle) and To (the colour it runs to). They stay while there is no gradient, or no
-/// fill at all (`filled`), greyed, so no row under them moves.
-fn gradient_rows(ui: &mut egui::Ui, column: f32, salt: &str, filled: bool, gradient: &mut sp_model::Gradient) {
-    let room = control_room(column);
-    row(ui, column, t("inspector.row.gradient", "Gradient"), |ui| {
-        ui.add_enabled_ui(filled, |ui| {
-            let options: Vec<(sp_model::GradientKind, &str)> =
-                sp_model::GradientKind::ALL.iter().map(|kind| (*kind, gradient_name(*kind))).collect();
-            choice(
-                ui,
-                (salt, t("quickhelp.inspector.fill_kind", "A plain colour, or one that fades to another.")),
-                room - NUMBER - BETWEEN,
-                &mut gradient.kind,
-                &options,
-            );
-            ui.add_enabled_ui(gradient.kind == sp_model::GradientKind::Linear, |ui| {
-                number(ui, &mut gradient.angle, (NUMBER, ""), |d| d.range(0.0..=359.0).suffix("°"))
-                    .hint(t("inspector.gradient.angle", "The way it runs: 0° left to right, 90° top to bottom"));
-            });
-        });
-    });
-    let swatches_tall = swatch_side(&Swatches { salt, room, count: 8, clear_hint: None, mixed: None }).0;
-    row_tall(ui, column, t("inspector.row.to", "To"), swatches_tall, |ui| {
-        ui.add_enabled_ui(filled && gradient.on(), |ui| {
-            swatches(ui, &Swatches { salt, room, count: 8, clear_hint: None, mixed: None }, &mut gradient.to);
-        });
-    });
-}
-
 /// A row of swatches under `caption`, as tall as its swatches.
 fn swatches_row(
     ui: &mut egui::Ui,
@@ -1110,9 +1083,21 @@ fn panel_note(ui: &mut egui::Ui, words: &str) {
     ui.add(egui::Label::new(egui::RichText::new(words).size(11.5).color(crate::studio::TEXT_FAINT)).wrap());
 }
 
+/// The most an angle is set to, in degrees: a gradient's and a shadow's take 0 to this, as 360 is
+/// 0 again.
+const ANGLE_MOST: f32 = 359.0;
+
+/// A number field's settings for an angle, the same for a gradient's and a shadow's: 0 to
+/// [`ANGLE_MOST`] degrees. An angle saved outside them (a shadow's 360, from an earlier version)
+/// is shown and kept as it is until it is changed: drawing changes nothing.
+fn angle_drag(drag: egui::DragValue<'_>) -> egui::DragValue<'_> {
+    drag.range(0.0..=ANGLE_MOST).clamp_existing_to_range(false).suffix("°")
+}
+
 /// A gradient's rows in its panel: Kind, Angle (for a linear one; greyed otherwise) and To (the
 /// colour it runs to; greyed while there is none). `filled` is whether there is a colour to
-/// run from.
+/// run from. It is the one form of a gradient: the words' colour's, and the colour of a box or
+/// a shape (see [`fill_row`]).
 fn gradient_panel(ui: &mut egui::Ui, salt: &str, filled: bool, gradient: &mut sp_model::Gradient) {
     let captions = [t("inspector.row.kind", "Kind"), t("inspector.shadow.angle", "Angle"), t("inspector.row.to", "To")];
     let column = caption_column(ui, &captions);
@@ -1132,7 +1117,7 @@ fn gradient_panel(ui: &mut egui::Ui, salt: &str, filled: bool, gradient: &mut sp
     });
     row(ui, column, captions[1], |ui| {
         ui.add_enabled_ui(filled && gradient.kind == sp_model::GradientKind::Linear, |ui| {
-            number(ui, &mut gradient.angle, (NUMBER, ""), |d| d.range(0.0..=359.0).suffix("°"))
+            number(ui, &mut gradient.angle, (NUMBER, ""), angle_drag)
                 .hint(t("inspector.gradient.angle", "The way it runs: 0° left to right, 90° top to bottom"));
         });
     });
@@ -1160,7 +1145,7 @@ fn shadow_panel(ui: &mut egui::Ui, salt: &str, can: bool, look: &mut sp_model::S
                 (each, t("quickhelp.inspector.shadow_angle", "Which way the shadow falls, in degrees.")),
                 tk("inspector.shadow.angle", "Angle"),
                 &mut look.angle,
-                |d| d.range(0.0..=360.0).suffix("°"),
+                angle_drag,
             );
             mini(
                 ui,
@@ -1373,7 +1358,7 @@ pub fn inspector(ui: &mut egui::Ui, state: &mut HomeState, theme: &Theme, media:
                         let text = before.as_ref().is_some_and(|object| object.as_text().is_some());
                         match state.inspector.tab {
                             InspectorTab::Own if text => text_tab(ui, state, theme),
-                            InspectorTab::Own => kind_tab(ui, state, media),
+                            InspectorTab::Own => kind_tab(ui, state, theme, media),
                             InspectorTab::Box => box_tab(ui, state, theme),
                             InspectorTab::Animation => build_tab(ui, state),
                         }
@@ -2020,46 +2005,72 @@ fn ndi_source(
     column
 }
 
-/// Which of the fill's rows a tab has, for what is picked.
+/// Which of the fill's parts a tab has, for what is picked.
 #[derive(Clone, Copy)]
 struct FillRows {
     /// The colour is captioned Behind, not Fill: everything picked shows a picture.
     behind: bool,
-    /// Gradient and To are there: nothing picked shows a picture, or one of them has a gradient
-    /// already (from an older file), so nothing saved is out of reach.
+    /// The ramp at the end of the swatches, which opens the gradient: a shape's Fill has it,
+    /// and Behind has it when one of the boxes has a gradient already (from an older file), so
+    /// nothing saved is out of reach.
     gradient: bool,
 }
 
-/// The rows for the colour inside a box or a shape: Fill (none, the swatches, any colour), then
-/// its gradient's where it has them (see [`FillRows`]).
-fn fill_rows(ui: &mut egui::Ui, column: f32, object: &mut sp_model::Object, rows: FillRows) {
-    let room = control_room(column);
-    let look =
-        Swatches { salt: "fill", room, count: 8, clear_hint: Some(t("inspector.swatch.none", "None")), mixed: None };
+/// The row for the colour inside a shape (Fill) or a box that shows a picture (Behind), with the
+/// ramp to its gradient where it has one (see [`FillRows`]).
+fn fill_rows(ui: &mut egui::Ui, column: f32, object: &mut sp_model::Object, rows: FillRows, panel: &mut Option<Panel>) {
     // Behind a picture, the colour shows in the bars beside it and while it hasn't come:
     // "Fill" there would read as how the picture fits.
     let caption = if rows.behind { t("inspector.row.behind", "Behind") } else { t("inspector.shape.fill", "Fill") };
-    swatches_row(ui, column, caption, &look, |ui, look| {
+    let clear = t("inspector.swatch.none", "None");
+    let colour = (&mut object.fill, &mut object.gradient);
+    fill_row(ui, column, (caption, clear), panel, colour, (rows.gradient, false));
+}
+
+/// The one row for the colour inside a box or a shape, its own fill: a text box's Behind, a
+/// shape's Fill, and the Behind of a box that shows a picture. None (`clear_hint` says what it
+/// leaves), the swatches, any colour, and last, where it has one (`ramp`), a ramp that opens the
+/// colour's gradient ([`gradient_panel`]: Kind, Angle, To) in a panel over the rows under it,
+/// or over those above it (`up`).
+fn fill_row(
+    ui: &mut egui::Ui,
+    column: f32,
+    (caption, clear_hint): (&str, &'static str),
+    panel: &mut Option<Panel>,
+    (fill, gradient): (&mut Option<Rgba>, &mut Option<sp_model::Gradient>),
+    (ramp, up): (bool, bool),
+) {
+    let room = control_room(column);
+    let (swatch_room, side) = if ramp { room_before_ramp(room, 10, 18.0) } else { (room, 0.0) };
+    let look = Swatches { salt: "fill", room: swatch_room, count: 8, clear_hint: Some(clear_hint), mixed: None };
+    let ends = fill.zip(gradient.filter(sp_model::Gradient::on)).map(|(fill, gradient)| (fill, gradient.to));
+    let swatches = swatches_row(ui, column, caption, &look, |ui, look| {
         // A colour chosen for a box that had none starts part see-through over what is behind
         // it, as a new fill always has.
-        let had = object.fill.is_some();
-        if swatch_row(ui, look, &mut object.fill)
+        let had = fill.is_some();
+        if swatch_row(ui, look, fill)
             && !had
-            && let Some(fill) = object.fill.as_mut()
+            && let Some(fill) = fill.as_mut()
         {
             fill.a = 160;
         }
+        if ramp {
+            ramp_swatch(ui, side, panel, Panel::BehindGradient, ends);
+        }
     });
-    if !rows.gradient {
+    if !ramp {
         return;
     }
-    // Drawing changes nothing: the gradient is written back only when a control changed it.
-    let mut gradient = object.gradient.unwrap_or_default();
-    let before = gradient;
-    gradient_rows(ui, column, "fill gradient", object.fill.is_some(), &mut gradient);
-    if gradient != before {
-        object.gradient = gradient.on().then_some(gradient);
-    }
+    let title = t("inspector.row.gradient", "Gradient");
+    panel_over(ui, panel, (Panel::BehindGradient, up), swatches, title, |ui| {
+        // Drawing changes nothing: the gradient is written back only when a control changed it.
+        let mut look = gradient.unwrap_or_default();
+        let before = look;
+        gradient_panel(ui, "fill gradient", fill.is_some(), &mut look);
+        if look != before {
+            *gradient = look.on().then_some(look);
+        }
+    });
 }
 
 /// A shape still called what the shape it `was` is called takes the name of the shape it is now:
@@ -2074,28 +2085,98 @@ pub(crate) fn follow_shape_name(object: &mut sp_model::Object, was: sp_model::Sh
     }
 }
 
-/// The row for the line round a box or a shape: its width (none at 0), then its colour.
-fn outline_row(ui: &mut egui::Ui, column: f32, object: &mut sp_model::Object) {
-    let room = control_room(column);
-    let look = Swatches { salt: "outline", room: room - NUMBER - BETWEEN, count: 5, clear_hint: None, mixed: None };
-    row(ui, column, t("inspector.row.outline", "Outline"), |ui| {
-        let mut line = object.stroke.unwrap_or(sp_model::StrokeLook { width: 0.0, color: Rgba::WHITE });
+/// The one Outline control, for the line round a box or a shape (`Object::stroke`): on the Box
+/// tab's Effects, and on a shape's own tab. A switch that draws a white line [`BOX_OUTLINE`]
+/// points wide, or takes it away, with the dots joined to it, which open [`outline_panel`].
+fn outline_switch(ui: &mut egui::Ui, panel: &mut Option<Panel>, stroke: &mut Option<sp_model::StrokeLook>) {
+    let outlined = stroke.is_some();
+    let outline = (t("inspector.row.outline", "Outline"), outlined);
+    let hint = t("inspector.outline.more", "Outline: width and colour");
+    if switch_with_more(ui, panel, Panel::BoxOutline, outline, hint) {
+        *stroke = (!outlined).then_some(sp_model::StrokeLook { width: BOX_OUTLINE, color: Rgba::WHITE });
+    }
+}
+
+/// The panel [`outline_switch`] opens, over the rows under `against` (the row the switch is on):
+/// Width, from 0 (no line) to 100 in steps of 0.2, and Colour, the eight swatches and any colour.
+/// A colour chosen while there is no line draws one, as wide as the switch makes it.
+fn outline_panel(
+    ui: &mut egui::Ui,
+    panel: &mut Option<Panel>,
+    against: Rect,
+    stroke: &mut Option<sp_model::StrokeLook>,
+) {
+    let title = t("inspector.row.outline", "Outline");
+    panel_over(ui, panel, (Panel::BoxOutline, false), against, title, |ui| {
+        let captions = [t("inspector.stroke.width", "Width"), t("inspector.row.colour", "Colour")];
+        let column = caption_column(ui, &captions);
+        let room = panel_room(column);
+        let mut line = stroke.unwrap_or(sp_model::StrokeLook { width: 0.0, color: Rgba::WHITE });
         let before = line;
-        number(ui, &mut line.width, (NUMBER, ""), |d| d.speed(0.2).range(0.0..=100.0).max_decimals(1))
-            .hint(t("inspector.shape.stroke.hint", "Draw a line round the box or shape"));
-        swatches(ui, &look, &mut line.color);
+        row(ui, column, captions[0], |ui| {
+            number(ui, &mut line.width, (NUMBER, ""), |d| d.speed(0.2).range(0.0..=100.0).max_decimals(1))
+                .hint(t("inspector.shape.stroke.hint", "Draw a line round the box or shape"));
+        });
+        let colours = Swatches { salt: "box outline", room, count: 8, clear_hint: None, mixed: None };
+        swatches_row(ui, column, captions[1], &colours, |ui, look| swatches(ui, look, &mut line.color));
         if line != before {
-            // A colour chosen while there is no line draws one: 3 points to start with.
             if before.width == 0.0 && line.width == 0.0 {
-                line.width = 3.0;
+                line.width = BOX_OUTLINE;
             }
-            object.stroke = (line.width > 0.0).then_some(line);
+            *stroke = (line.width > 0.0).then_some(line);
         }
     });
 }
 
-/// How wide the line round a box is when Outline is switched on, in slide units.
+/// How wide the line round a box or a shape is when Outline is switched on, in slide units.
 const BOX_OUTLINE: f32 = 4.0;
+
+/// The Corners row, the same for a rectangle and for a screen picture on a stage layout: a slider
+/// from 0% (sharp) to 100% (the roundest a rectangle can be, its short ends half circles), with
+/// its percentage. `share` is how round the corners are now, as a share of that most (0 to 1).
+/// Returns the new share when the slider or its number changed the whole percentage shown, so
+/// a corner in between is kept until it is changed.
+fn corners_row(ui: &mut egui::Ui, column: f32, share: f32, hint: &str) -> Option<f32> {
+    let mut changed = None;
+    row(ui, column, t("inspector.row.corners", "Corners"), |ui| {
+        ui.spacing_mut().slider_width = control_room(column) - BETWEEN - PERCENT_BOX;
+        let shown = (share * 100.0).round();
+        let mut percent = shown;
+        if percent_slider(ui, &mut percent, hint) && percent != shown {
+            changed = Some(percent / 100.0);
+        }
+    });
+    changed
+}
+
+/// The most a screen picture's corners are rounded, in slide pixels: half its box's shorter
+/// side, as the screens draw it.
+fn screen_corner_most(rect: sp_model::SlideRect) -> f32 {
+    (rect.w.min(rect.h) / 2.0).max(0.0)
+}
+
+/// How round a screen picture's corners are (`corner`, in slide pixels, as it keeps them, so a
+/// layout reads and draws the same in any version), as a share of the most its box `rect` can
+/// round. More than that is drawn as that, so it is 1.
+fn screen_corner_share(corner: f32, rect: sp_model::SlideRect) -> f32 {
+    let most = screen_corner_most(rect);
+    if most > 0.0 && corner > 0.0 { (corner / most).min(1.0) } else { 0.0 }
+}
+
+/// A screen picture's own rows on a stage layout, under which screen it shows: Corners, the same
+/// slider as a rectangle's, for its box `rect`, and Label.
+fn screen_rows(ui: &mut egui::Ui, column: f32, object: &mut sp_model::Object, rect: sp_model::SlideRect) {
+    let ObjectKind::Screen { corner, label, .. } = &mut object.kind else { return };
+    let hint = t("quickhelp.stage.corners", "How round the picture\u{2019}s corners are.");
+    if let Some(share) = corners_row(ui, column, screen_corner_share(*corner, rect), hint) {
+        *corner = share * screen_corner_most(rect);
+    }
+    row(ui, column, t("editor.screen.label", "Label"), |ui| {
+        let none = t("editor.screen.label.none", "None");
+        text_field(ui, control_room(column), egui::TextEdit::singleline(label).hint_text(none))
+            .hint(t("quickhelp.stage.label", "Words over the picture, saying which screen it is."));
+    });
+}
 
 /// The shadow a box or a shape starts with: 75 % black, falling down and to the right.
 const BOX_SHADOW: sp_model::Shadow =
@@ -2129,56 +2210,49 @@ fn flip_mark(painter: &egui::Painter, cell: Rect, across: bool, ink: Color32) {
     painter.add(egui::Shape::convex_polygon(vec![c + a, c + b, c + tip], ink, Stroke::NONE));
 }
 
-/// The captions of the rows for the colour behind a box that shows a picture.
-fn behind_captions(rows: FillRows) -> Vec<&'static str> {
-    let mut captions = vec![t("inspector.row.behind", "Behind")];
-    if rows.gradient {
-        captions.extend([t("inspector.row.gradient", "Gradient"), t("inspector.row.to", "To")]);
-    }
-    captions
-}
-
 /// The object's own tab for everything but text: what makes it what it is. For a shape that
 /// is which shape, its fill and its outline. A box that shows a picture (a picture, a video, a
 /// web page, an NDI source, AirPlay, a screen picture) ends with Behind: the colour of the box
 /// itself, which shows in the bars beside the picture and while it hasn't come.
-fn kind_tab(ui: &mut egui::Ui, state: &mut HomeState, media: &[MediaItem]) {
+fn kind_tab(ui: &mut egui::Ui, state: &mut HomeState, theme: &Theme, media: &[MediaItem]) {
     let stage = state.editing.as_ref().is_some_and(crate::stage_editor::is_stage) && state.theme_edit.is_none();
     let screens = if stage { state.screens.clone() } else { Vec::new() };
     let address = &mut state.inspector.address;
-    let gradient_rows_for = &mut state.inspector.gradient_rows_for;
+    let gradient_ramp_for = &mut state.inspector.gradient_ramp_for;
+    let panel = &mut state.inspector.panel;
     let (ndi_view, ndi_installed, ndi_download) = (&mut state.ndi, state.ndi_available, &mut state.ndi_download);
     let mirror_view = &state.mirror;
     let Some(draft) = state.editing.as_mut() else { return nothing_selected(ui) };
-    // Gradient and To are there only for a box saved with a gradient (by an older version), so
-    // nothing saved is out of reach. Whether they show is settled when the boxes are picked,
-    // not as they are changed: a gradient set to None here leaves its rows where they are.
+    // Behind's ramp to a gradient is there only for a box saved with a gradient (by an older
+    // version), so nothing saved is out of reach. Whether it shows is settled when the boxes are
+    // picked, not as they are changed: a gradient set to a plain colour leaves it where it is.
     let picked = draft.selection();
     if draft.slide.objects.iter().any(|object| picked.contains(&object.id) && object.gradient.is_some()) {
-        gradient_rows_for.clone_from(&picked);
+        gradient_ramp_for.clone_from(&picked);
     }
-    let behind = FillRows { behind: true, gradient: *gradient_rows_for == picked };
-    let also = behind_captions(behind);
+    let behind = FillRows { behind: true, gradient: *gradient_ramp_for == picked };
+    let also = [t("inspector.row.behind", "Behind")];
     let serial = draft.serial;
-    let Some(object) = draft.selected_object_mut() else {
+    // The box as the screens draw it, for a screen picture's corners.
+    let rect = draft.selected_object().map(|object| object_frame(&draft.slide, object, theme));
+    let (Some(rect), Some(object)) = (rect, draft.selected_object_mut()) else {
         return nothing_selected(ui);
     };
     let object_id = object.id;
-    // A screen picture: which screen it shows, its corners and its label.
+    // A screen picture: which screen it shows, then its corners and its label.
     if matches!(object.kind, ObjectKind::Screen { .. }) {
         crate::stage_editor::screen_settings(ui, object, &screens);
-        let column = caption_column(ui, &also);
-        return fill_rows(ui, column, object, behind);
+        let captions = [t("inspector.row.corners", "Corners"), t("editor.screen.label", "Label"), also[0]];
+        let column = caption_column(ui, &captions);
+        screen_rows(ui, column, object, rect);
+        return fill_rows(ui, column, object, behind, panel);
     }
     if let ObjectKind::Shape { shape: was, .. } = object.kind {
-        let corners = t("inspector.row.corners", "Corners");
         let captions = [
             t("inspector.tab.shape", "Shape"),
             t("inspector.shape.fill", "Fill"),
-            t("inspector.row.gradient", "Gradient"),
-            t("inspector.row.to", "To"),
             t("inspector.row.outline", "Outline"),
-            corners,
+            t("inspector.row.corners", "Corners"),
         ];
         let column = caption_column(ui, &captions);
         // Which shape it is: each with its picture before its name, all in view at once.
@@ -2210,23 +2284,19 @@ fn kind_tab(ui: &mut egui::Ui, state: &mut HomeState, media: &[MediaItem]) {
         // A rectangle's corners, from sharp to ends fully round: the plain rectangle and the
         // rounded one are one shape here, so the row stays while the slider crosses 0.
         if let Some(share) = object.kind.corner() {
-            row(ui, column, corners, |ui| {
-                ui.spacing_mut().slider_width = control_room(column) - BETWEEN - PERCENT_BOX;
-                // It shows a whole percentage, and a corner in between is kept until it is changed.
-                let shown = (share / sp_model::Shape::CORNER_MOST * 100.0).round();
-                let mut percent = shown;
-                let hint = t(
-                    "quickhelp.inspector.shape_corners",
-                    "How round the rectangle\u{2019}s corners are. At 0% they are sharp; at 100% its short ends are fully round.",
-                );
-                if percent_slider(ui, &mut percent, hint) && percent != shown {
-                    object.kind.set_corner(percent / 100.0 * sp_model::Shape::CORNER_MOST);
-                }
-            });
+            let hint = t(
+                "quickhelp.inspector.shape_corners",
+                "How round the rectangle\u{2019}s corners are. At 0% they are sharp; at 100% its short ends are fully round.",
+            );
+            if let Some(share) = corners_row(ui, column, share / sp_model::Shape::CORNER_MOST, hint) {
+                object.kind.set_corner(share * sp_model::Shape::CORNER_MOST);
+            }
         }
         follow_shape_name(object, was);
-        fill_rows(ui, column, object, FillRows { behind: false, gradient: true });
-        outline_row(ui, column, object);
+        fill_rows(ui, column, object, FillRows { behind: false, gradient: true }, panel);
+        // Outline: the Box tab's own switch and panel, which a shape has here.
+        let outline = row(ui, column, captions[2], |ui| outline_switch(ui, panel, &mut object.stroke));
+        outline_panel(ui, panel, outline, &mut object.stroke);
         return;
     }
     let mut video = false;
@@ -2263,7 +2333,7 @@ fn kind_tab(ui: &mut egui::Ui, state: &mut HomeState, media: &[MediaItem]) {
             column
         }
     };
-    fill_rows(ui, column, object, behind);
+    fill_rows(ui, column, object, behind, panel);
     if video {
         let plays = t("inspector.video.plays", "It plays from the start while the slide is on screen.");
         line_of_words(ui, plays, crate::studio::TEXT_DIM);
@@ -2473,14 +2543,10 @@ fn box_tab(ui: &mut egui::Ui, state: &mut HomeState, theme: &Theme) {
     });
 
     // Effects: Outline and Shadow, each a switch with the key to its look beside it.
-    let (outlined, shadowed) = (object.stroke.is_some(), object.shadow.is_some());
+    let shadowed = object.shadow.is_some();
     let effects = row(ui, column, effects, |ui| {
         if !any_shape {
-            let outline = (t("inspector.row.outline", "Outline"), outlined);
-            let hint = t("inspector.outline.more", "Outline: width and colour");
-            if switch_with_more(ui, panel, Panel::BoxOutline, outline, hint) {
-                object.stroke = (!outlined).then_some(sp_model::StrokeLook { width: BOX_OUTLINE, color: Rgba::WHITE });
-            }
+            outline_switch(ui, panel, &mut object.stroke);
         }
         let shadow = (t("inspector.shadow", "Shadow"), shadowed);
         let hint = t("inspector.shadow.more", "Shadow: angle, offset, blur, opacity and colour");
@@ -2488,27 +2554,7 @@ fn box_tab(ui: &mut egui::Ui, state: &mut HomeState, theme: &Theme) {
             object.shadow = (!shadowed).then_some(BOX_SHADOW);
         }
     });
-    let title = t("inspector.row.outline", "Outline");
-    panel_over(ui, panel, (Panel::BoxOutline, false), effects, title, |ui| {
-        let captions = [t("inspector.stroke.width", "Width"), t("inspector.row.colour", "Colour")];
-        let column = caption_column(ui, &captions);
-        let room = panel_room(column);
-        let mut line = object.stroke.unwrap_or(sp_model::StrokeLook { width: 0.0, color: Rgba::WHITE });
-        let before = line;
-        row(ui, column, captions[0], |ui| {
-            number(ui, &mut line.width, (NUMBER, ""), |d| d.speed(0.2).range(0.0..=100.0).max_decimals(1))
-                .hint(t("inspector.shape.stroke.hint", "Draw a line round the box or shape"));
-        });
-        let colours = Swatches { salt: "box outline", room, count: 8, clear_hint: None, mixed: None };
-        swatches_row(ui, column, captions[1], &colours, |ui, look| swatches(ui, look, &mut line.color));
-        if line != before {
-            // A colour chosen while there is no line draws one, as wide as the switch makes it.
-            if before.width == 0.0 && line.width == 0.0 {
-                line.width = BOX_OUTLINE;
-            }
-            object.stroke = (line.width > 0.0).then_some(line);
-        }
-    });
+    outline_panel(ui, panel, effects, &mut object.stroke);
     let title = t("inspector.shadow", "Shadow");
     panel_over(ui, panel, (Panel::BoxShadow, false), effects, title, |ui| {
         // Without a shadow its rows are there, greyed: a box keeps no look for one it hasn't got.
@@ -3181,9 +3227,14 @@ fn text_tab(ui: &mut egui::Ui, state: &mut HomeState, theme: &Theme) {
         {
             *style = copied.clone();
         }
-        // More: let the theme decide the look again (on a slide), and give every word the
-        // box's look again. Each is greyed where it has nothing to do.
-        let hint = t("inspector.text.more", "More: back to the theme, clear word styles");
+        // More: let the theme decide the look again (on a slide), or give a stage layout's box
+        // the plain stage look again, and give every word the box's look again. Each is greyed
+        // where it has nothing to do.
+        let hint = if stage {
+            t("inspector.text.more.stage", "More: back to the stage look, clear word styles")
+        } else {
+            t("inspector.text.more", "More: back to the theme, clear word styles")
+        };
         let more = square_key(ui, KEY, (false, false), hint, |painter, cell, ink| {
             let c = cell.center();
             for step in [-5.0, 0.0, 5.0] {
@@ -3192,18 +3243,33 @@ fn text_tab(ui: &mut egui::Ui, state: &mut HomeState, theme: &Theme) {
         });
         more.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, hint));
         egui::Popup::menu(&more).show(|ui| {
-            if !for_theme && !stage {
-                let plain = style.is_default();
-                let hint = if plain {
-                    t("inspector.text.plain", "Looks as the theme has it")
-                } else {
-                    t(
-                        "inspector.text.reset.hint",
-                        "Give this text the theme's look again; words you styled one by one keep theirs",
-                    )
+            if !for_theme {
+                let plain = has_plain_look(stage, style, &base);
+                let (words, hint) = match (stage, plain) {
+                    (false, true) => (
+                        t("inspector.text.reset", "Back to theme"),
+                        t("inspector.text.plain", "Looks as the theme has it"),
+                    ),
+                    (false, false) => (
+                        t("inspector.text.reset", "Back to theme"),
+                        t(
+                            "inspector.text.reset.hint",
+                            "Give this text the theme's look again; words you styled one by one keep theirs",
+                        ),
+                    ),
+                    (true, true) => (
+                        t("inspector.text.reset.stage", "Back to stage look"),
+                        t("inspector.text.plain.stage", "Has the plain stage look"),
+                    ),
+                    (true, false) => (
+                        t("inspector.text.reset.stage", "Back to stage look"),
+                        t(
+                            "inspector.text.reset.stage.hint",
+                            "Give this text the plain stage look again; words you styled one by one keep theirs",
+                        ),
+                    ),
                 };
-                let back = egui::Button::new(t("inspector.text.reset", "Back to theme"));
-                let back = ui.add_enabled(!plain, back).hint(hint).reason(hint);
+                let back = ui.add_enabled(!plain, egui::Button::new(words)).hint(hint).reason(hint);
                 if back.clicked() {
                     *style = TextStyle::default();
                     ui.close();
@@ -3224,6 +3290,14 @@ fn text_tab(ui: &mut egui::Ui, state: &mut HomeState, theme: &Theme) {
     {
         inspector.new_step = true;
     }
+}
+
+/// Whether a text box already looks as Back to theme (on a slide) or Back to stage look (on a
+/// stage layout) would make it. A slide's box keeps only what it changed from its theme's box,
+/// `base`. A stage layout's keeps its whole look, so it is plain when that look is the plain
+/// stage look its editor starts from.
+fn has_plain_look(stage: bool, style: &TextStyle, base: &BoxStyle) -> bool {
+    if stage { style.over(base) == *base } else { style.is_default() }
 }
 
 /// Puts the box's own value back in each setting a word can have.
@@ -3749,10 +3823,10 @@ fn text_look(
     recoloured
 }
 
-/// The Text tab's Behind row: the colour the box is filled with behind its words (none, the
-/// swatches, any colour), and last a ramp that opens the fill's gradient. It sets the box's
-/// own fill and gradient, the one colour a box has behind what it holds; the panel opens
-/// upward, over the rows above it.
+/// The Text tab's Behind row: the colour the box is filled with behind its words, the one row
+/// for a box's own colour ([`fill_row`]), with the ramp to its gradient. It sets the box's own
+/// fill and gradient, the one colour a box has behind what it holds; the panel opens upward,
+/// over the rows above it.
 fn behind_row(
     ui: &mut egui::Ui,
     column: f32,
@@ -3761,32 +3835,8 @@ fn behind_row(
     gradient: &mut Option<sp_model::Gradient>,
     clear_hint: &'static str,
 ) {
-    let room = control_room(column);
-    let (swatch_room, side) = room_before_ramp(room, 10, 18.0);
-    let look = Swatches { salt: "behind", room: swatch_room, count: 8, clear_hint: Some(clear_hint), mixed: None };
-    let ends = fill.zip(gradient.filter(sp_model::Gradient::on)).map(|(fill, gradient)| (fill, gradient.to));
-    let behind = swatches_row(ui, column, t("inspector.row.behind", "Behind"), &look, |ui, look| {
-        // A colour chosen for a box that had none starts part see-through over what is behind
-        // it, as a new fill always has.
-        let had = fill.is_some();
-        if swatch_row(ui, look, fill)
-            && !had
-            && let Some(fill) = fill.as_mut()
-        {
-            fill.a = 160;
-        }
-        ramp_swatch(ui, side, panel, Panel::BehindGradient, ends);
-    });
-    let title = t("inspector.row.gradient", "Gradient");
-    panel_over(ui, panel, (Panel::BehindGradient, true), behind, title, |ui| {
-        // Drawing changes nothing: the gradient is written back only when a control changed it.
-        let mut look = gradient.unwrap_or_default();
-        let before = look;
-        gradient_panel(ui, "behind gradient", fill.is_some(), &mut look);
-        if look != before {
-            *gradient = look.on().then_some(look);
-        }
-    });
+    let caption = t("inspector.row.behind", "Behind");
+    fill_row(ui, column, (caption, clear_hint), panel, (fill, gradient), (true, true));
 }
 
 /// A number's unit, in faint words after its box and centred on it.
@@ -4396,8 +4446,14 @@ mod tests {
                     ("text", editing_text(InspectorTab::Own, false, false), vec![10, 11]),
                     // The Box tab has no colours on its rows.
                     ("text box", editing_text(InspectorTab::Box, false, false), vec![]),
-                    // Fill, To and Outline.
-                    ("shape", editing_shape(InspectorTab::Own, false), vec![10, 9, 6]),
+                    // Fill, ending in its ramp (Outline's colours are in its panel).
+                    ("shape", editing_shape(InspectorTab::Own, false), vec![11]),
+                    // Fill, and Outline's panel open under it: its colours and any colour.
+                    (
+                        "shape outline",
+                        with_panel(editing_shape(InspectorTab::Own, false), Panel::BoxOutline),
+                        vec![11, 9],
+                    ),
                     // Behind.
                     ("picture", editing_picture("cross.png", None), vec![10]),
                 ] {
@@ -4812,6 +4868,170 @@ mod tests {
         });
     }
 
+    /// A stage layout being edited, with a screen picture `object` added to it and picked on its
+    /// own tab, and the stage editor's theme.
+    fn editing_screen(object: sp_model::Object) -> (HomeState, Theme) {
+        let mut state = HomeState { stage_layouts: crate::stage::builtin_layouts(), ..HomeState::default() };
+        let theme = crate::stage::editor_theme(&state.stage_layouts[0]);
+        let mut draft = crate::stage_editor::draft(&state, 0).expect("a layout");
+        let id = object.id;
+        draft.add(object);
+        draft.select_only(Some(id));
+        state.editing = Some(draft);
+        (state, theme)
+    }
+
+    /// The screen picture picked in `state`.
+    fn screen_corner(state: &HomeState) -> f32 {
+        match state.editing.as_ref().and_then(|draft| draft.selected_object()).map(|object| &object.kind) {
+            Some(ObjectKind::Screen { corner, .. }) => *corner,
+            other => panic!("a screen picture: {other:?}"),
+        }
+    }
+
+    /// Corners is one control: a screen picture on a stage layout has a rectangle's Corners row,
+    /// a slider in percent of the most its box can round (half its shorter side), in place of a
+    /// number of slide pixels.
+    #[test]
+    fn a_screen_pictures_corners_are_a_rectangles_corners_slider() {
+        crate::i18n::with_language(crate::i18n::Language::English, || {
+            // 640 by 360: the most is 180 pixels.
+            let (mut state, theme) = editing_screen(sp_model::Object::screen(None));
+            let words = words_drawn(&mut state, &theme);
+            for wanted in ["CORNERS", "0%", "LABEL", "BEHIND"] {
+                assert!(words.iter().any(|said| said == wanted), "{wanted} in {words:?}");
+            }
+            // The same row as a rectangle's: its caption, then the slider and its percentage.
+            let mut rounded = editing_shape(InspectorTab::Own, false);
+            rounded.editing.as_mut().expect("editing").add_shape(sp_model::Shape::RoundedRect);
+            let sizes = |keys: Vec<Rect>| keys.iter().map(|key| key.size()).collect::<Vec<_>>();
+            let shape = sizes(row_keys(&mut rounded, &Theme::builtin(), "CORNERS"));
+            assert!(!shape.is_empty());
+            assert_eq!(sizes(row_keys(&mut state, &theme, "CORNERS")), shape);
+            for (corner, said) in [(90.0, "50%"), (180.0, "100%"), (400.0, "100%"), (24.0, "13%")] {
+                if let Some(ObjectKind::Screen { corner: set, .. }) =
+                    state.editing.as_mut().and_then(|draft| draft.selected_object_mut()).map(|object| &mut object.kind)
+                {
+                    *set = corner;
+                }
+                let words = words_drawn(&mut state, &theme);
+                assert!(words.iter().any(|w| w == said), "{corner} pixels say {said}: {words:?}");
+                assert_eq!(screen_corner(&state), corner, "drawing changes nothing");
+            }
+            // A percentage typed is that share of the most: 50% of 180 pixels.
+            let field = *row_keys(&mut state, &theme, "CORNERS").last().expect("the percentage");
+            let (ctx, mut time) = (crate::studio::tests::styled(), 0.0);
+            type_into(&ctx, &mut time, &mut state, &theme, field.center(), "50");
+            assert_eq!(screen_corner(&state), 90.0);
+        });
+    }
+
+    /// A stage layout saved by dev.33 or earlier keeps a screen picture's corners in slide pixels.
+    /// It reads, shows and draws exactly as before, and is written back the same, so every
+    /// version draws the same rounding.
+    #[test]
+    fn an_old_screen_pictures_pixel_corners_draw_as_before() {
+        let screen = sp_model::Uuid::from_u128(9);
+        let old = serde_json::json!({
+            "id": sp_model::Uuid::from_u128(7), "name": "Screen", "kind": "screen", "screen": screen,
+            "corner": 24.0, "frame": { "x": 1240.0, "y": 130.0, "w": 640.0, "h": 360.0 }
+        });
+        let object: sp_model::Object = serde_json::from_value(old).expect("an old screen picture");
+        // As a stage screen draws it: that screen's picture, clipped to the box's outline.
+        let drawn = |object: &sp_model::Object| {
+            let layout = &crate::stage::builtin_layouts()[0];
+            let slide = sp_model::Slide { template: Some(layout.id), ..sp_model::Slide::new(vec![object.clone()]) };
+            let shown = sp_render::vello::Scene::new();
+            let picture = sp_render::ScreenPicture { screen, scene: shown, width: 1920, height: 1080 };
+            let built = sp_render::with_screen_pictures(vec![picture], || {
+                let theme = crate::stage::theme_for(layout);
+                sp_render::build_scene(&mut sp_render::Fonts::bundled_only(), Some(&slide), &theme, 1920, 1080)
+            });
+            let encoding = built.scene.encoding();
+            (encoding.path_data.clone(), encoding.draw_data.clone())
+        };
+        let before = drawn(&object);
+        // The rounding is in what is drawn: sharp corners draw something else.
+        let mut sharp = object.clone();
+        if let ObjectKind::Screen { corner, .. } = &mut sharp.kind {
+            *corner = 0.0;
+        }
+        assert_ne!(drawn(&sharp), before);
+        crate::i18n::with_language(crate::i18n::Language::English, || {
+            let (mut state, theme) = editing_screen(object.clone());
+            assert_eq!(screen_corner(&state).to_bits(), 24.0_f32.to_bits());
+            // Shown as 24 of the most, 180 pixels: 13%.
+            let words = words_drawn(&mut state, &theme);
+            assert!(words.iter().any(|said| said == "13%"), "{words:?}");
+            let shown = state.editing.as_ref().and_then(|draft| draft.selected_object().cloned()).expect("picked");
+            assert_eq!(shown, object, "drawing the inspector changes nothing");
+            assert_eq!(drawn(&shown), before, "it draws exactly as before");
+            // Written back in pixels, as it was read.
+            let draft = state.editing.as_ref().expect("editing");
+            let saved = crate::stage::with_slide(&state.stage_layouts[0], &draft.slide);
+            let kept = saved.objects.iter().find(|kept| kept.id == object.id).expect("kept");
+            assert_eq!(kept.kind, object.kind);
+            let written = serde_json::to_value(kept).expect("written");
+            assert_eq!(written["corner"], serde_json::json!(24.0), "{written}");
+        });
+    }
+
+    /// On a stage layout, More has Back to stage look, as a slide's box has Back to theme: it
+    /// gives the box the plain stage look again, the look the stage editor starts every box
+    /// with. A layout keeps each box's whole look, so one saved with the plain look and opened
+    /// again has it too, and its Back to stage look is greyed.
+    #[test]
+    fn a_stage_boxs_more_menu_takes_it_back_to_the_plain_stage_look() {
+        crate::i18n::with_language(crate::i18n::Language::English, || {
+            let mut state = HomeState { stage_layouts: crate::stage::builtin_layouts(), ..HomeState::default() };
+            let theme = crate::stage::editor_theme(&state.stage_layouts[0]);
+            let mut draft = crate::stage_editor::draft(&state, 0).expect("a layout");
+            let clock = draft.slide.objects.iter().find(|object| object.is_clock()).expect("its clock").id;
+            draft.select_only(Some(clock));
+            state.editing = Some(draft);
+            let picked = |state: &HomeState| {
+                state.editing.as_ref().and_then(|draft| draft.selected_object().cloned()).expect("picked")
+            };
+            let style = |object: &sp_model::Object| object.text_style().cloned().expect("words");
+            let base = theme.templates[0].object_text_base(&picked(&state)).expect("its box");
+            // The layout's clock is smaller than the plain look, and on the right.
+            assert!(!has_plain_look(true, &style(&picked(&state)), &base));
+            // More: the dots after Copy style and Paste style, at the foot.
+            let (_, x, y) = words_placed(&mut state, &theme)
+                .into_iter()
+                .find(|(said, ..)| said == "Paste style")
+                .expect("Paste style");
+            let middle = y as f32 + 6.0;
+            let more = keys_drawn(&mut state, &theme)
+                .into_iter()
+                .filter(|key| key.min.x > x as f32 && key.min.y - 1.0 <= middle && middle <= key.max.y + 1.0)
+                .max_by(|a, b| a.min.x.total_cmp(&b.min.x))
+                .expect("More");
+            let (ctx, mut time) = (crate::studio::tests::styled(), 0.0);
+            click_point(&ctx, &mut time, &mut state, &theme, more.center());
+            assert!(frame_with((&ctx, &mut time), &mut state, &theme, vec![], "Back to theme").is_none());
+            click_in(&ctx, &mut time, &mut state, &theme, "Back to stage look");
+            let reset = style(&picked(&state));
+            assert!(reset.is_default(), "{reset:?}");
+            assert!(has_plain_look(true, &reset, &base));
+            assert_eq!(reset.over(&base).size, 96.0, "the plain stage look's size");
+            // Saved, and opened again: its whole look is kept, and it is the plain one.
+            let saved =
+                crate::stage::with_slide(&state.stage_layouts[0], &state.editing.as_ref().expect("editing").slide);
+            state.stage_layouts[0] = saved;
+            let theme = crate::stage::editor_theme(&state.stage_layouts[0]);
+            let reopened = crate::stage_editor::draft(&state, 0).expect("a layout");
+            let object = reopened.slide.objects.iter().find(|object| object.is_clock()).expect("its clock");
+            let kept = style(object);
+            assert!(!kept.is_default(), "a stage layout keeps a box's whole look");
+            let base = theme.templates[0].object_text_base(object).expect("its box");
+            assert!(has_plain_look(true, &kept, &base), "{kept:?}");
+            // On a slide, only what the box changed is kept: there it is plain with nothing kept.
+            assert!(!has_plain_look(false, &kept, &base));
+            assert!(has_plain_look(false, &TextStyle::default(), &base));
+        });
+    }
+
     /// Corners at 0 makes a rounded rectangle the plain one, and it is then called so, as one
     /// made another from the list is; a name of its own is kept.
     #[test]
@@ -5209,18 +5429,28 @@ mod tests {
     }
 
     #[test]
-    fn a_picture_boxs_colour_is_behind_it_with_gradient_rows_only_for_a_saved_gradient() {
+    fn a_picture_boxs_colour_is_behind_it_with_a_gradient_ramp_only_for_a_saved_gradient() {
         let theme = Theme::builtin();
         crate::i18n::with_language(crate::i18n::Language::English, || {
             let has = |words: &[String], wanted: &str| words.iter().any(|said| said == wanted);
-            let words = words_drawn(&mut editing_picture("cross.png", Some(None)), &theme);
+            let mut plain = editing_picture("cross.png", Some(None));
+            let words = words_drawn(&mut plain, &theme);
             assert!(has(&words, "BEHIND") && !has(&words, "FILL"), "{words:?}");
             assert!(!has(&words, "GRADIENT") && !has(&words, "TO"), "{words:?}");
-            // One saved with a gradient, by an older build: its rows are there, so it can be
-            // changed or taken off.
+            // None, the eight colours and any colour.
+            assert_eq!(row_keys(&mut plain, &theme, "BEHIND").len(), 10);
+            // One saved with a gradient, by an older build: the ramp at the end of Behind opens
+            // the one gradient form, as a shape's Fill and a text box's Behind do, so it can be
+            // changed or taken off. No rows of its own.
             let saved = sp_model::Gradient { kind: sp_model::GradientKind::Linear, ..Default::default() };
-            let words = words_drawn(&mut editing_picture("cross.png", Some(Some(saved))), &theme);
-            assert!(has(&words, "BEHIND") && has(&words, "GRADIENT") && has(&words, "TO"), "{words:?}");
+            let mut with = editing_picture("cross.png", Some(Some(saved)));
+            let words = words_drawn(&mut with, &theme);
+            assert!(has(&words, "BEHIND") && !has(&words, "GRADIENT") && !has(&words, "TO"), "{words:?}");
+            assert_eq!(row_keys(&mut with, &theme, "BEHIND").len(), 11);
+            let words = words_drawn(&mut with_panel(with, Panel::BehindGradient), &theme);
+            for wanted in ["GRADIENT", "KIND", "ANGLE", "TO", "Linear Gradient"] {
+                assert!(has(&words, wanted), "{wanted} in {words:?}");
+            }
             // Its Box tab has no row for the colour, nor has a text box's: a text box's is the
             // Text tab's Behind.
             for mut state in
@@ -5327,30 +5557,24 @@ mod tests {
     }
 
     #[test]
-    fn a_picture_boxs_gradient_set_to_none_moves_no_row() {
+    fn a_picture_boxs_gradient_set_to_none_moves_no_swatch() {
         let theme = Theme::builtin();
         let saved = sp_model::Gradient { kind: sp_model::GradientKind::Linear, ..Default::default() };
         for language in LANGUAGES {
             crate::i18n::with_language(language, || {
+                let behind = t("inspector.row.behind", "Behind").to_uppercase();
                 let mut state = editing_picture("cross.png", Some(Some(saved)));
-                let with = words_placed(&mut state, &theme);
-                // Gradient set to None, as its menu does, with the box still picked.
+                let with = row_keys(&mut state, &theme, &behind);
+                // Gradient set to its plain colour, as its menu does, with the box still picked.
                 if let Some(object) = state.editing.as_mut().and_then(|draft| draft.selected_object_mut()) {
                     object.gradient = None;
                 }
-                let without = words_placed(&mut state, &theme);
-                let gradient = t("inspector.row.gradient", "Gradient").to_uppercase();
-                assert!(without.iter().any(|(words, ..)| *words == gradient), "{language:?}: its row stays");
-                // Every caption is where it was (the menu itself now says another kind).
-                let captions = |all: &[(String, i32, i32)]| -> Vec<(String, i32, i32)> {
-                    let caption = |words: &str| words.chars().any(char::is_alphabetic) && words == words.to_uppercase();
-                    all.iter().filter(|(words, ..)| caption(words)).cloned().collect()
-                };
-                assert_eq!(captions(&with), captions(&without), "{language:?}");
-                // Picked again later, a box with no gradient has no rows for one.
+                // The ramp stays, and every swatch is where it was.
+                assert_eq!(row_keys(&mut state, &theme, &behind), with, "{language:?}");
+                assert_eq!(with.len(), 11, "{language:?}: with its ramp");
+                // Picked again later, a box with no gradient has no ramp.
                 let mut fresh = editing_picture("cross.png", Some(None));
-                let words = words_placed(&mut fresh, &theme);
-                assert!(!words.iter().any(|(words, ..)| *words == gradient), "{language:?}: {words:?}");
+                assert_eq!(row_keys(&mut fresh, &theme, &behind).len(), 10, "{language:?}");
             });
         }
     }
@@ -5589,6 +5813,104 @@ mod tests {
         });
     }
 
+    /// One form for a gradient everywhere: a shape's Fill ends with the same ramp as a text
+    /// box's Behind and the words' Colour, and it opens the same panel (Kind, Angle, To), not
+    /// rows of its own.
+    #[test]
+    fn a_shapes_fill_ends_with_the_ramp_to_the_one_gradient_panel() {
+        let theme = Theme::builtin();
+        crate::i18n::with_language(crate::i18n::Language::English, || {
+            let (ctx, mut time) = (crate::studio::tests::styled(), 0.0);
+            let mut state = editing_shape(InspectorTab::Own, false);
+            let captions = captions_drawn(&mut state, &theme);
+            assert!(captions.iter().any(|caption| caption == "FILL"), "{captions:?}");
+            for gone in ["GRADIENT", "TO"] {
+                assert!(!captions.iter().any(|caption| caption == gone), "{gone} in {captions:?}");
+            }
+            let before = state.editing.as_ref().and_then(|draft| draft.selected_object().cloned()).expect("picked");
+            assert!(before.fill.is_some() && before.gradient.is_none(), "{before:?}");
+            // None, the eight colours, any colour, and last the ramp.
+            let keys = row_keys(&mut state, &theme, "FILL");
+            assert_eq!(keys.len(), 11, "{keys:?}");
+            click_point(&ctx, &mut time, &mut state, &theme, keys[10].center());
+            assert_eq!(state.inspector.panel, Some(Panel::BehindGradient));
+            let words = words_drawn(&mut state, &theme);
+            for wanted in ["GRADIENT", "KIND", "ANGLE", "TO"] {
+                assert!(words.iter().any(|said| said == wanted), "{wanted} in {words:?}");
+            }
+            // Opening it moves no row of the tab.
+            let placed = |state: &mut HomeState, caption: &str| {
+                words_placed(state, &theme).into_iter().find(|(said, ..)| said == caption).expect("drawn")
+            };
+            for caption in ["SHAPE", "FILL"] {
+                let closed = placed(&mut editing_shape(InspectorTab::Own, false), caption);
+                assert_eq!(placed(&mut state, caption), closed);
+            }
+            click_in(&ctx, &mut time, &mut state, &theme, "Color");
+            click_in(&ctx, &mut time, &mut state, &theme, "Linear Gradient");
+            let after = state.editing.as_ref().and_then(|draft| draft.selected_object().cloned()).expect("picked");
+            assert_eq!(after.gradient.map(|gradient| gradient.kind), Some(sp_model::GradientKind::Linear));
+            assert_eq!(after.fill, before.fill);
+        });
+    }
+
+    /// Types `typed` into the number field at `at` in the inspector drawn for `state` in `ctx`,
+    /// as a click on it, the keys and Return do.
+    fn type_into(
+        ctx: &egui::Context,
+        time: &mut f64,
+        state: &mut HomeState,
+        theme: &Theme,
+        at: egui::Pos2,
+        typed: &str,
+    ) {
+        click_point(ctx, time, state, theme, at);
+        frame_with((ctx, time), state, theme, vec![egui::Event::Text(typed.to_owned())], "");
+        frame_with((ctx, time), state, theme, vec![crate::studio::tests::key(egui::Key::Enter)], "");
+        frame_with((ctx, time), state, theme, vec![], "");
+    }
+
+    /// A shadow's angle and a gradient's take the same range, 0° to 359° (360° is 0° again);
+    /// an angle saved outside it by an earlier version is kept as it is until it is changed.
+    #[test]
+    fn a_shadows_angle_and_a_gradients_take_the_same_range() {
+        let theme = Theme::builtin();
+        crate::i18n::with_language(crate::i18n::Language::English, || {
+            let shadow = |state: &HomeState| {
+                state.editing.as_ref().and_then(|draft| draft.selected_object()).and_then(|object| object.shadow)
+            };
+            // The Box tab's shadow, its panel open, as an earlier version could save it: 360°.
+            let mut state = editing_text(InspectorTab::Box, false, false);
+            if let Some(object) = state.editing.as_mut().and_then(|draft| draft.selected_object_mut()) {
+                object.shadow = Some(sp_model::Shadow { angle: 360.0, ..BOX_SHADOW });
+            }
+            let mut state = with_panel(state, Panel::BoxShadow);
+            let words = words_placed(&mut state, &theme);
+            assert!(words.iter().any(|(said, ..)| said == "360"), "{words:?}");
+            assert_eq!(shadow(&state).map(|look| look.angle), Some(360.0), "drawing changes nothing");
+            // Typed, 360 is the most it takes, as a gradient's angle.
+            let (_, x, y) = words.iter().find(|(said, ..)| said == "ANGLE").cloned().expect("the shadow's Angle");
+            let field = keys_drawn(&mut state, &theme)
+                .into_iter()
+                .filter(|key| key.min.y > y as f32 && (key.min.x - x as f32).abs() < 4.0)
+                .min_by(|a, b| a.min.y.total_cmp(&b.min.y))
+                .expect("the Angle field");
+            let (ctx, mut time) = (crate::studio::tests::styled(), 0.0);
+            type_into(&ctx, &mut time, &mut state, &theme, field.center(), "360");
+            assert_eq!(shadow(&state).map(|look| look.angle), Some(ANGLE_MOST));
+            let mut shape = with_panel(editing_shape(InspectorTab::Own, false), Panel::BehindGradient);
+            if let Some(object) = shape.editing.as_mut().and_then(|draft| draft.selected_object_mut()) {
+                object.gradient =
+                    Some(sp_model::Gradient { kind: sp_model::GradientKind::Linear, ..Default::default() });
+            }
+            let field = row_keys(&mut shape, &theme, "ANGLE")[0];
+            let (ctx, mut time) = (crate::studio::tests::styled(), 0.0);
+            type_into(&ctx, &mut time, &mut shape, &theme, field.center(), "360");
+            let gradient = shape.editing.as_ref().and_then(|draft| draft.selected_object()).and_then(|o| o.gradient);
+            assert_eq!(gradient.map(|gradient| gradient.angle), Some(ANGLE_MOST));
+        });
+    }
+
     /// The colour of the words the inspector's colour row is about, as it shows them: the picked
     /// words' (their first character's), or the whole box's.
     fn text_colour(state: &HomeState, theme: &Theme) -> Rgba {
@@ -5717,6 +6039,48 @@ mod tests {
         });
     }
 
+    /// The owner, 8 December: "all settings should be consistent across all slide or theme or
+    /// prop and so on". A shape's Outline, on its own tab, is the Box tab's control: the same
+    /// switch (on at 4 points), the same panel, the same eight colours, and a colour chosen with
+    /// no line draws one 4 points wide, as on the Box tab.
+    #[test]
+    fn a_shapes_outline_is_the_box_tabs_switch_and_panel() {
+        let theme = Theme::builtin();
+        crate::i18n::with_language(crate::i18n::Language::English, || {
+            let stroke = |state: &HomeState| {
+                state.editing.as_ref().and_then(|draft| draft.selected_object()).and_then(|object| object.stroke)
+            };
+            for (what, mut state) in [
+                ("shape", editing_shape(InspectorTab::Own, false)),
+                ("box", editing_text(InspectorTab::Box, false, false)),
+            ] {
+                let (ctx, mut time) = (crate::studio::tests::styled(), 0.0);
+                assert_eq!(stroke(&state), None, "{what}");
+                click_in(&ctx, &mut time, &mut state, &theme, "Outline");
+                assert_eq!(stroke(&state), Some(sp_model::StrokeLook { width: 4.0, color: Rgba::WHITE }), "{what}");
+                click_in(&ctx, &mut time, &mut state, &theme, "Outline");
+                assert_eq!(stroke(&state), None, "{what}: Outline again takes the line away");
+                // The dots joined to it open the one panel: Width, and Colour with the eight
+                // colours and any colour.
+                let caption = if what == "shape" { "OUTLINE" } else { "EFFECTS" };
+                let dots = row_keys(&mut state, &theme, caption)[1];
+                click_point(&ctx, &mut time, &mut state, &theme, dots.center());
+                assert_eq!(state.inspector.panel, Some(Panel::BoxOutline), "{what}");
+                let words = words_drawn(&mut state, &theme);
+                for wanted in ["WIDTH", "COLOUR"] {
+                    assert!(words.iter().any(|said| said == wanted), "{what}: {wanted} in {words:?}");
+                }
+                let colours = row_keys(&mut state, &theme, "COLOUR");
+                assert_eq!(colours.len(), 9, "{what}: {colours:?}");
+                // A colour chosen while there is no line draws one, 4 points wide.
+                click_point(&ctx, &mut time, &mut state, &theme, colours[3].center());
+                let [r, g, b] = ROW_SWATCHES[3];
+                let drawn = sp_model::StrokeLook { width: 4.0, color: Rgba { r, g, b, a: 255 } };
+                assert_eq!(stroke(&state), Some(drawn), "{what}");
+            }
+        });
+    }
+
     #[test]
     fn a_fill_saved_with_any_kind_of_box_is_kept_and_has_a_row_on_its_own_tab() {
         let theme = Theme::builtin();
@@ -5727,11 +6091,12 @@ mod tests {
             angle: 30.0,
         };
         crate::i18n::with_language(crate::i18n::Language::English, || {
+            // Each with the ramp to its gradient at the end of the row.
             for (what, state, rows) in [
                 ("text", editing_text(InspectorTab::Own, false, false), vec!["BEHIND"]),
-                ("shape", editing_shape(InspectorTab::Own, false), vec!["FILL", "GRADIENT", "TO"]),
-                ("picture", editing_picture("cross.png", None), vec!["BEHIND", "GRADIENT", "TO"]),
-                ("video", editing_picture("clip.mp4", None), vec!["BEHIND", "GRADIENT", "TO"]),
+                ("shape", editing_shape(InspectorTab::Own, false), vec!["FILL"]),
+                ("picture", editing_picture("cross.png", None), vec!["BEHIND"]),
+                ("video", editing_picture("clip.mp4", None), vec!["BEHIND"]),
             ] {
                 // As a file written by an earlier version has it: the fill and its gradient on
                 // the object, read back from the song's own form.
@@ -5752,7 +6117,14 @@ mod tests {
                     if tab == InspectorTab::Own {
                         for row in &rows {
                             assert!(captions.iter().any(|caption| caption == row), "{what}: {row} in {captions:?}");
+                            // None, the eight colours, any colour, and the ramp.
+                            assert_eq!(row_keys(&mut state, &theme, row).len(), 11, "{what}");
                         }
+                        // Its gradient's panel open: still nothing is changed by drawing.
+                        let mut open = with_panel(std::mem::take(&mut state), Panel::BehindGradient);
+                        let words = words_drawn(&mut open, &theme);
+                        assert!(words.iter().any(|said| said == "Linear Gradient"), "{what}: {words:?}");
+                        state = open;
                     }
                     let after = state.editing.as_ref().and_then(|draft| draft.selected_object().cloned());
                     assert_eq!(after.as_ref(), Some(&before), "{what} {tab:?}: drawing changes nothing");
@@ -5961,10 +6333,15 @@ mod tests {
                     linked.timers.push(timer);
                     check("Linked timer", linked, 9);
 
-                    check("Shape", editing_shape(InspectorTab::Own, false), 4);
+                    // Its menu; its Fill's gradient and its Outline are in their panels.
+                    check("Shape", editing_shape(InspectorTab::Own, false), 1);
+                    for (panel, extra) in [(Panel::BehindGradient, 2), (Panel::BoxOutline, 1)] {
+                        let case = format!("Shape {panel:?}");
+                        check(&case, with_panel(editing_shape(InspectorTab::Own, false), panel), 1 + extra);
+                    }
                     let mut rounded = editing_shape(InspectorTab::Own, false);
                     rounded.editing.as_mut().unwrap().add_shape(sp_model::Shape::RoundedRect);
-                    check("Rounded rectangle", rounded, 5);
+                    check("Rounded rectangle", rounded, 2);
                     check("Picture", editing_picture("picture.png", None), 2);
                     check("Video", editing_picture("clip.mp4", None), 2);
                     let fit = sp_model::ImageFit::Fit;
