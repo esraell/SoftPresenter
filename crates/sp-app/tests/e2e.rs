@@ -4613,7 +4613,18 @@ fn the_screens_start_again_after_a_panic(name: &'static str, place: &str, dissol
     // Once, in the log; nothing in the window; the DeckLink output never went.
     let log = run.log();
     assert_eq!(log.matches(restarted).count(), 1, "started again once{}", run.context());
-    assert!(!log.contains("could not draw a frame"), "a window couldn't be drawn{}", run.context());
+    // A picture given up because the GPU took too long over it is not a window that couldn't be
+    // drawn: on software graphics (Windows on GitHub's machines) a window's first picture after
+    // the restart can take longer than the screens wait for one, and they draw it again. Passed
+    // over only there, and said; for any other reason, or on a real GPU, it fails.
+    let software = log.contains("software graphics: pictures are worked out on the processor");
+    let too_slow = |line: &&str| software && line.contains("The GPU took too long to work out the picture");
+    let (slow, undrawn): (Vec<&str>, Vec<&str>) =
+        log.lines().filter(|line| line.contains("could not draw a frame")).partition(too_slow);
+    assert!(undrawn.is_empty(), "a window couldn't be drawn: {undrawn:?}{}", run.context());
+    if !slow.is_empty() {
+        say(&format!("{name}: software graphics gave up {} pictures as too slow, and drew them again", slow.len()));
+    }
     let notices = copy.ok(&["notices"]).text;
     for told in ["The output has stopped", "could not draw what was on them"] {
         assert!(!notices.contains(told), "the window says {told:?}: {notices}");
