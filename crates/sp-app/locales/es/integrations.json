@@ -372,6 +372,7 @@
   "integrations.timelychurch.unread.by_itself": "SoftPresenter la vuelve a leer por sí solo dentro de un rato, cuando no hay nada en pantalla. Comprobar ahora la lee al momento. Desconectar olvida la conexión en este ordenador",
   "integrations.timelychurch.unread.asked": "Comprobar ahora la vuelve a leer, y también el próximo inicio. Desconectar olvida la conexión en este ordenador",
   "integrations.timelychurch.code.note": "De {least} a {most} caracteres. Sirve una sola vez, durante los 15 minutos siguientes a su creación",
+  "integrations.timelychurch.code.once": "Sirve una sola vez, durante los 15 minutos siguientes a su creación",
   "integrations.timelychurch.row.held": "Espera a su canción",
   "integrations.timelychurch.held.note": "TimelyChurch cambió una lista cuya canción está en pantalla. Se pone al día en cuanto esa canción deja de estar en pantalla.",
   "integrations.timelychurch.church_when": "{church} · {when}",

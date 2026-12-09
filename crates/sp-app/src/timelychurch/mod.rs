@@ -69,10 +69,63 @@ pub fn base_from(aid: Option<&str>) -> String {
 /// How many characters a pairing code has.
 pub const CODE_LENGTH: std::ops::RangeInclusive<usize> = wire::PAIRING_CODE;
 
-/// Whether what was typed is as long as a pairing code is. One that isn't is never sent: each
-/// wrong code sent counts against the computer's few tries an hour.
-pub fn code_fits(typed: &str) -> bool {
-    CODE_LENGTH.contains(&typed.trim().chars().count())
+/// How many letters and figures a pairing code has as TimelyChurch makes them: two fours, with
+/// a dash between (`7LQ3-KFN4`).
+pub const CODE_MARKS: usize = 8;
+
+/// The letters and figures of what was typed, in capitals, when it holds nothing else but
+/// spaces and dashes; `None` when it holds anything else.
+fn code_marks(typed: &str) -> Option<String> {
+    let apart = |mark: char| mark.is_whitespace() || matches!(mark, '-' | '\u{2010}'..='\u{2015}' | '\u{2212}');
+    let mut marks = String::new();
+    for mark in typed.chars() {
+        if mark.is_ascii_alphanumeric() {
+            marks.push(mark.to_ascii_uppercase());
+        } else if !apart(mark) {
+            return None;
+        }
+    }
+    Some(marks)
+}
+
+/// What the card's cells hold for what its field holds: its letters and figures in capitals,
+/// while they are a code's eight or fewer and nothing else is with them but spaces and dashes.
+/// `None` for anything else (a longer code, which TimelyChurch's file allows, or other marks):
+/// the card then shows it in a plain field, as it is.
+pub fn code_cells(typed: &str) -> Option<String> {
+    code_marks(typed).filter(|marks| marks.chars().count() <= CODE_MARKS)
+}
+
+/// What the cells hold after typing made them `typed`: letters and figures only, in capitals,
+/// and no more than a code has.
+pub fn code_typed(typed: &str) -> String {
+    typed.chars().filter(char::is_ascii_alphanumeric).map(|mark| mark.to_ascii_uppercase()).take(CODE_MARKS).collect()
+}
+
+/// What the card's field holds after `pasted` was pasted over it: a code's letters and figures
+/// for the cells (`7lq3-kfn4`, `7LQ3KFN4` and ` 7LQ3 KFN4 ` all fill them), else what was
+/// pasted, for the plain field.
+pub fn code_pasted(pasted: &str) -> String {
+    code_cells(pasted).unwrap_or_else(|| pasted.trim().to_owned())
+}
+
+/// The pairing code to send for what was typed or pasted, in the card or to `sp timelychurch
+/// connect`; `None` when it can't be a code, which is then never sent (each wrong code sent
+/// counts against the computer's few tries an hour).
+///
+/// Eight letters and figures, with or without the dash, with spaces, in small letters or
+/// capitals, are sent as TimelyChurch writes its codes: `XXXX-XXXX`, in capitals. Anything
+/// else of the length TimelyChurch's file allows ([`CODE_LENGTH`]) is sent as it is, less the
+/// spaces round it, unless it is only too few letters and figures (a slip of the keyboard).
+pub fn code_to_send(typed: &str) -> Option<String> {
+    let typed = typed.trim();
+    let marks = code_marks(typed);
+    match &marks {
+        Some(marks) if marks.len() == CODE_MARKS => return Some(format!("{}-{}", &marks[..4], &marks[4..])),
+        Some(marks) if marks.len() < CODE_MARKS => return None,
+        _ => {}
+    }
+    (CODE_LENGTH.contains(&typed.chars().count()) && !typed.chars().any(char::is_control)).then(|| typed.to_owned())
 }
 
 /// The source's name in a song's mark and in the keys.

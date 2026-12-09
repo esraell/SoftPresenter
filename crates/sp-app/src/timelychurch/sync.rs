@@ -455,12 +455,10 @@ impl Connection {
     /// is a sentence.
     pub fn pair(&mut self, code: &str) -> Result<(), String> {
         let address = client::base(&self.base)?;
-        let code = code.trim().to_owned();
-        // TimelyChurch's codes are 8 to 12 characters: anything else is refused here, never sent,
-        // as each wrong code sent counts against the computer's 5 an hour.
-        if !super::code_fits(&code) || code.chars().any(char::is_control) {
-            return Err(no_code_words());
-        }
+        // What can't be a code is refused here, never sent, as each wrong code sent counts
+        // against the computer's 5 an hour; a code is sent as TimelyChurch writes it, however
+        // it was typed (`code_to_send`).
+        let Some(code) = super::code_to_send(code) else { return Err(no_code_words()) };
         if self.status == Status::Pairing {
             return Err(crate::i18n::t("integrations.timelychurch.pairing_already", "Connecting already…").to_owned());
         }

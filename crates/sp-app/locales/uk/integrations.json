@@ -351,6 +351,7 @@
   "integrations.timelychurch.unread.by_itself": "SoftPresenter сам прочитає його знову трохи згодом, коли на екрані нічого немає. «Перевірити зараз» читає його одразу. «Відключити» забуває підключення на цьому компʼютері",
   "integrations.timelychurch.unread.asked": "«Перевірити зараз» читає його знову, як і наступний запуск. «Відключити» забуває підключення на цьому компʼютері",
   "integrations.timelychurch.code.note": "Від {least} до {most} символів. Діє один раз, протягом 15 хвилин після створення",
+  "integrations.timelychurch.code.once": "Діє один раз, протягом 15 хвилин після створення",
   "integrations.timelychurch.row.held": "Чекає на свою пісню",
   "integrations.timelychurch.held.note": "TimelyChurch змінив список, пісня з якого зараз на екрані. Список оновиться, щойно ця пісня зійде з екрана.",
   "integrations.timelychurch.church_when": "{church} · {when}",

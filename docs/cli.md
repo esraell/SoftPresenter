@@ -1396,7 +1396,7 @@ Worship › Setlists › Devices (the Presentation apps card). A code works once
 | Command | Does |
 |---|---|
 | `timelychurch` | Whether TimelyChurch is connected, to which church, when it last checked, how many services are followed and how many songs shown are waiting to be sent, and the last problem (JSON: `status`, `connected`, `church`, `address`, `last_checked`, `checking`, `services`, `uses_waiting`, `uses_counted`, `trouble`) |
-| `timelychurch connect` | Connects with a pairing code read from the standard input, never from an argument: pipe it in, or type it at the prompt. The code is exchanged in the background; `timelychurch` then says how it went |
+| `timelychurch connect` | Connects with a pairing code read from the standard input, never from an argument: pipe it in, or type it at the prompt, with or without its dash, in small letters or capitals (it is sent as `XXXX-XXXX`). The code is exchanged in the background; `timelychurch` then says how it went |
 | `timelychurch check` | Asks TimelyChurch for changes now (it is asked every few minutes anyway); while paused, tries again |
 | `timelychurch services` | The playlists made from TimelyChurch's services: date, name, songs, and whether each is as TimelyChurch has it, changed here, changed here with a newer version in TimelyChurch, or removed there |
 | `timelychurch newer` | The songs and playlists you changed that have a newer version in TimelyChurch, and the songs TimelyChurch no longer has |

@@ -804,6 +804,59 @@ fn only_plain_ids_go_into_an_address() {
     );
 }
 
+#[test]
+fn a_pairing_code_is_sent_as_timelychurch_writes_it_however_it_was_typed() {
+    // Eight letters and figures, with or without the dash, with spaces, in small letters.
+    let ways =
+        ["7lq3-kfn4", "7LQ3KFN4", " 7LQ3 KFN4 ", "7LQ3-KFN4", "7lq3 - kfn4\n", "7LQ3\u{2013}KFN4", "7 L Q 3 K F N 4"];
+    for typed in ways {
+        assert_eq!(code_to_send(typed).as_deref(), Some("7LQ3-KFN4"), "{typed:?}");
+    }
+    assert_eq!(code_to_send("DEMO-2026").as_deref(), Some("DEMO-2026"), "as it is");
+    assert_eq!(code_to_send(mock::CODE).as_deref(), Some(mock::CODE));
+    assert_eq!(code_to_send("K7QM-2WXD").as_deref(), Some("K7QM-2WXD"), "the example of TimelyChurch's file");
+    // Too few letters and figures are a slip, whatever is between them: never sent.
+    for short in ["", "  ", "-", "7LQ3KFN", "7LQ3-KFN", "7LQ3 -- KFN", "WRONG", "A1"] {
+        assert_eq!(code_to_send(short), None, "{short:?}");
+    }
+    // Longer ones, up to the 12 characters TimelyChurch's file allows, go as they are (less
+    // the spaces round them); 13 and more don't.
+    assert_eq!(code_to_send("ABCDE1234").as_deref(), Some("ABCDE1234"));
+    assert_eq!(code_to_send(" abcde12345 ").as_deref(), Some("abcde12345"), "not put in capitals");
+    assert_eq!(code_to_send("ABCD-EFGH-12").as_deref(), Some("ABCD-EFGH-12"));
+    assert_eq!(code_to_send("ABCDEF123456").as_deref(), Some("ABCDEF123456"));
+    for long in ["ABCDEF1234567", "K7QM-2WXD-9ABC", "ABCD EFGH 1234 5"] {
+        assert_eq!(code_to_send(long), None, "{long:?}");
+    }
+    // Other marks: as it is while it is 8 to 12 characters, and never with a control mark.
+    assert_eq!(code_to_send("7LQ3_KFN4").as_deref(), Some("7LQ3_KFN4"));
+    assert_eq!(code_to_send("7LQ3_KF"), None);
+    assert_eq!(code_to_send("K7QM\u{0}2WXD"), None);
+}
+
+#[test]
+fn the_pairing_codes_cells_take_letters_and_figures_only() {
+    // What the cells hold for what the field holds: `None` is the plain field.
+    assert_eq!(code_cells("").as_deref(), Some(""));
+    assert_eq!(code_cells("demo-20").as_deref(), Some("DEMO20"));
+    assert_eq!(code_cells(" 7LQ3 KFN4 ").as_deref(), Some("7LQ3KFN4"));
+    assert_eq!(code_cells("ABCDE1234"), None, "nine don't fit");
+    assert_eq!(code_cells("7LQ3_KFN4"), None, "nor does another mark");
+    // Typing: only letters and figures, in capitals, eight at most.
+    assert_eq!(code_typed("7lq3-k!"), "7LQ3K");
+    assert_eq!(code_typed("7LQ3KFN49"), "7LQ3KFN4");
+    assert_eq!(code_typed("\u{416}a\u{e9}1"), "A1", "letters of other alphabets aren't a code's");
+    // Pasting: the cells' letters, or what was pasted for the plain field.
+    for pasted in ["7lq3-kfn4", "7LQ3KFN4", " 7LQ3 KFN4 "] {
+        assert_eq!(code_pasted(pasted), "7LQ3KFN4", "{pasted:?}");
+    }
+    assert_eq!(code_pasted("7lq3"), "7LQ3", "part of one fills the first cells");
+    assert_eq!(code_pasted(" abcde12345 "), "abcde12345");
+    assert_eq!(code_pasted("Code: 7LQ3-KFN4"), "Code: 7LQ3-KFN4");
+    // Whatever fills the cells is a code to send.
+    assert_eq!(code_to_send(&code_pasted("7lq3-kfn4")).as_deref(), Some("7LQ3-KFN4"));
+}
+
 /// The client, the checks and the song uses, against the demo church (`mock`).
 mod with_the_demo_church {
     use std::collections::HashSet;

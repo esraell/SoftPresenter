@@ -57,11 +57,25 @@ makes the pairing code:
   "Disconnects on", 90 days after it was last used, with **Disconnect** and **Disconnect all**.
 
 SoftPresenter pairs with the computer's name, `SoftPresenter` and the package's version
-(`0.9.0`; a development build's own number isn't sent). A code that isn't 8 to 12 characters
-(TimelyChurch's `minLength` and `maxLength`) is never sent, so a slip of the keyboard doesn't
-use up one of the five wrong codes TimelyChurch takes from an address in an hour. The card says
-how long a code is under the field's name ("8 to 12 characters. It works once, within 15
-minutes of being made") and greys Connect until what is typed is that long; what was typed
+(`0.9.0`; a development build's own number isn't sent).
+
+A code is two fours of letters and figures with a dash between (`7LQ3-KFN4`), and the card's
+Pairing code field is drawn that way: eight cells in two fours, the dash between them. Typing
+fills the cells from the left, in capitals; only letters and figures go in, the dash is never
+typed, and Backspace steps back. Pasting takes the place of what is there, with or without the
+dash, with spaces, in small letters (`7lq3-kfn4`, `7LQ3KFN4` and ` 7LQ3 KFN4 ` all fill the
+cells). However it was typed, the code is sent as TimelyChurch writes it: `XXXX-XXXX`, in
+capitals (`timelychurch::code_to_send`, which the card and `sp timelychurch connect` share).
+Under the field's name the card says "It works once, within 15 minutes of being made", and
+Connect is greyed until every cell is filled.
+
+TimelyChurch's file allows a code of 8 to 12 characters (`minLength` and `maxLength`), with no
+other rule. A longer code pasted, or one with other marks, isn't squeezed into the cells: the
+field is then a plain one holding it as it is, with "8 to 12 characters. It works once, within
+15 minutes of being made" under its name, and it is sent as it is, less the spaces round it.
+What can't be a code (fewer than eight letters and figures, or more than 12 characters) is
+never sent, so a slip of the keyboard doesn't use up one of the five wrong codes TimelyChurch
+takes from an address in an hour; what was typed
 stays in its field to be put right. `sp timelychurch connect` refuses such a code with "Type
 the pairing code from TimelyChurch (Worship › Setlists › Devices).". Whatever the card has to
 say about connecting (why a Connect wasn't started, else how the last one ended) is said in
@@ -334,7 +348,8 @@ church planner"), always there, with its logo. Its page:
 - **Not connected:** CONNECT TO TIMELYCHURCH, with "In TimelyChurch, an administrator opens
   Worship › Setlists › Devices and makes a pairing code in the Presentation apps card. Type the
   code here. The connection is kept in this computer's secure store and used only with
-  TimelyChurch.", the field Pairing code, and **Connect** (Return in the field connects too).
+  TimelyChurch.", the field Pairing code (eight cells in two fours with a dash between, see
+  [Pairing](#pairing-in-timelychurch)), and **Connect** (Return in the field connects too).
   There is no address to type: TimelyChurch's is built in (`timelychurch::BUILT_IN`).
   SoftPresenter pairs as a device named after the computer (its name in Sharing on a Mac), as
   "SoftPresenter" with its version.
@@ -401,7 +416,7 @@ field.
 
 `sp timelychurch` does the same from the command line: `sp timelychurch` (how it stands),
 `echo "$CODE" | sp timelychurch connect` (the code only on the standard input, never as an
-argument), `check`, `services`, `newer`, `use-newer SONG|PLAYLIST`, `keep-mine SONG`,
+argument; with or without its dash, in small letters or capitals), `check`, `services`, `newer`, `use-newer SONG|PLAYLIST`, `keep-mine SONG`,
 `disconnect --yes` ([cli.md](cli.md#timelychurch)). A remote page can't use it.
 
 **Testing aid:** `SOFTPRESENTER_TIMELYCHURCH_URL=<base address>` makes a test copy (only one

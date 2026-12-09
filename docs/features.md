@@ -3310,9 +3310,13 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
 - **TimelyChurch** (Settings › Integrations; for churches on TimelyChurch's plans that include
   its Worship API). Its address is built in (`https://app.timelychurch.com/api/v1/worship`), so
   Connect to TimelyChurch takes only a pairing code an administrator makes there (Worship ›
-  Setlists › Devices, the Presentation apps card; 8 to 12 characters, once, within 15 minutes),
-  or `sp timelychurch connect` with the code on its standard input; a code of another length is
-  never sent (Connect is greyed until what is typed is as long as a code, and it stays in its
+  Setlists › Devices, the Presentation apps card; two fours of letters and figures with a dash,
+  once, within 15 minutes), or `sp timelychurch connect` with the code on its standard input.
+  The Pairing code field is eight cells in two fours with the dash between: typing fills them
+  from the left in capitals, the dash is never typed, and a code pasted with or without its
+  dash, with spaces or in small letters fills them all; it is sent as `XXXX-XXXX` either way.
+  A longer code pasted (up to 12 characters) is in a plain field and sent as it is. What can't
+  be a code is never sent (Connect is greyed until the cells are full, and it stays in its
   field), and neither is any code while TimelyChurch's 429 to pairing lasts (the card says
   until when, and Connect is greyed until then); the store for secrets is shown to work before a code is spent.
   Nothing is asked of the network or the secure store until a

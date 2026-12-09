@@ -351,6 +351,7 @@
   "integrations.timelychurch.unread.by_itself": "SoftPresenter liest sie in einer Weile von selbst erneut, wenn nichts auf dem Bildschirm ist. „Jetzt prüfen“ liest sie sofort erneut. „Trennen“ entfernt die Verbindung von diesem Computer",
   "integrations.timelychurch.unread.asked": "„Jetzt prüfen“ liest sie erneut, der nächste Start ebenso. „Trennen“ entfernt die Verbindung von diesem Computer",
   "integrations.timelychurch.code.note": "{least} bis {most} Zeichen. Er gilt nur einmal, bis 15 Minuten nach dem Erstellen",
+  "integrations.timelychurch.code.once": "Er gilt nur einmal, bis 15 Minuten nach dem Erstellen",
   "integrations.timelychurch.row.held": "Wartet auf sein Lied",
   "integrations.timelychurch.held.note": "TimelyChurch hat einen Ablauf geändert, dessen Lied gerade auf dem Bildschirm ist. Er wird aktualisiert, sobald dieses Lied nicht mehr auf dem Bildschirm ist.",
   "integrations.timelychurch.church_when": "{church} · {when}",

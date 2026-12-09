@@ -965,28 +965,176 @@ fn timelychurch_connect(
         );
         let pairing = view.status == crate::timelychurch::Status::Pairing;
         let code = t("integrations.timelychurch.code", "Pairing code");
-        // How long a code is, under the field's name before anything is typed: Connect stays
-        // greyed until what is typed is that long, so a slip is put right in the field and never
-        // sent (each wrong code sent counts against the computer's few tries an hour).
-        let (least, most) = (crate::timelychurch::CODE_LENGTH.start(), crate::timelychurch::CODE_LENGTH.end());
-        let rule = tf(
-            "integrations.timelychurch.code.note",
-            "{least} to {most} characters. It works once, within 15 minutes of being made",
-            &[("least", &least.to_string()), ("most", &most.to_string())],
-        );
-        let (field, _) =
-            parts::field_row(ui, "timelychurch code", code, &rule, &mut view.typed_code, (false, ""), 240.0, None);
+        // The code as TimelyChurch writes it, two fours with a dash, in cells that fill as it is
+        // typed or pasted. A longer one (TimelyChurch's file allows up to 12) is in a plain
+        // field, with how long a code may be under the field's name. Connect stays greyed until
+        // what is there can be a code, so a slip is put right and never sent (each wrong code
+        // sent counts against the computer's few tries an hour).
+        let rule = if crate::timelychurch::code_cells(&view.typed_code).is_some() {
+            t("integrations.timelychurch.code.once", "It works once, within 15 minutes of being made").to_owned()
+        } else {
+            let (least, most) = (crate::timelychurch::CODE_LENGTH.start(), crate::timelychurch::CODE_LENGTH.end());
+            tf(
+                "integrations.timelychurch.code.note",
+                "{least} to {most} characters. It works once, within 15 minutes of being made",
+                &[("least", &least.to_string()), ("most", &most.to_string())],
+            )
+        };
+        let field = code_row(ui, code, &rule, &mut view.typed_code);
         let mut connect = field.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
-        let ready = crate::timelychurch::code_fits(&view.typed_code) && !pairing && view.pair_wait.is_none();
+        let code = crate::timelychurch::code_to_send(&view.typed_code);
+        let ready = code.is_some() && !pairing && view.pair_wait.is_none();
         let lead = if pairing { t("integrations.state.connecting", "Connecting…") } else { "" };
         let key = parts::Key::main(t("integrations.timelychurch.connect", "Connect"))
             .enabled(ready)
             .hint(t("quickhelp.timelychurch.connect", "Connect to your church\u{2019}s TimelyChurch with this code."));
         connect |= parts::keys_line(ui, "timelychurch connect", lead, &[key]).is_some();
-        if connect && ready {
-            *request = Some(crate::timelychurch::Request::Connect { code: std::mem::take(&mut view.typed_code) });
+        if let Some(code) = code.filter(|_| connect && ready) {
+            view.typed_code.clear();
+            *request = Some(crate::timelychurch::Request::Connect { code });
         }
     });
+}
+
+/// How large the pairing code's field is, as cells or plain.
+const CODE_FIELD: egui::Vec2 = vec2(240.0, 32.0);
+
+/// What the pairing code's field goes by, as cells and plain: it keeps the keyboard when a
+/// longer code pasted turns the cells into a plain field.
+pub(crate) fn code_field_id() -> egui::Id {
+    egui::Id::unique("timelychurch pairing code")
+}
+
+/// Where the pairing code's eight cells go in `rect`, left to right in two fours, and the dash
+/// between the fours.
+fn code_cell_places(rect: Rect) -> ([Rect; 8], Rect) {
+    let (apart, between) = (4.0, 16.0);
+    let wide = (rect.width() - between - 6.0 * apart) / 8.0;
+    let cells = std::array::from_fn(|at| {
+        let left = rect.min.x + at as f32 * (wide + apart) + if at < 4 { 0.0 } else { between - apart };
+        Rect::from_min_size(pos2(left, rect.min.y), vec2(wide, rect.height()))
+    });
+    let dash = Rect::from_center_size(rect.center(), vec2(6.0, 1.5));
+    (cells, dash)
+}
+
+/// The row of the pairing code: its name and `note`, and the code's field at the row's end, or
+/// on a line of its own under the words where the row is too narrow for both.
+fn code_row(ui: &mut egui::Ui, label: &str, note: &str, text: &mut String) -> egui::Response {
+    let width = ui.available_width();
+    let mut drawn = None;
+    if CODE_FIELD.x + 16.0 + parts::LABEL_ROOM <= width {
+        parts::row(ui, label, note, CODE_FIELD, |ui, place| drawn = Some(code_field(ui, place, label, note, text)));
+    } else {
+        parts::row(ui, label, note, vec2(0.0, 0.0), |_, _| {});
+        let (line, _) = ui.allocate_exact_size(vec2(width, CODE_FIELD.y), Sense::hover());
+        let place = Rect::from_min_size(pos2((line.max.x - CODE_FIELD.x).max(line.min.x), line.min.y), CODE_FIELD);
+        drawn = Some(code_field(ui, place, label, note, text));
+        ui.add_space(12.0);
+    }
+    drawn.expect("the field is drawn")
+}
+
+/// The pairing code's field in `rect`, named `label` for a screen reader. One text field takes
+/// the keys (typing, pasting, Backspace, the system's own ways of writing), drawn as the code
+/// is written: eight cells in two fours with a dash between, filled from the left in capitals,
+/// the cell the next letter goes in ringed while the field has the keyboard. Only letters and
+/// figures go in; the dash is never typed; what is pasted takes the place of what was there,
+/// with or without its dash, spaces or small letters. A longer code pasted, or one with other
+/// marks, can't go in cells: the field is then the plain one of the other cards, holding it as
+/// it is, and is cells again once it holds a code's eight or fewer.
+fn code_field(ui: &mut egui::Ui, rect: Rect, label: &str, note: &str, text: &mut String) -> egui::Response {
+    use crate::timelychurch::{code_cells, code_pasted, code_typed};
+    let id = code_field_id();
+    if let Some(cells) = code_cells(text).filter(|cells| cells != text) {
+        *text = cells;
+    }
+    let in_cells = code_cells(text).is_some();
+    let pasted = ui.memory(|memory| memory.has_focus(id)).then(|| {
+        ui.input(|input| {
+            input.events.iter().find_map(|event| match event {
+                egui::Event::Paste(pasted) => Some(pasted.clone()),
+                _ => None,
+            })
+        })
+    });
+    let pasted = pasted.flatten().filter(|_| in_cells);
+    // The whole field takes the click, not only the line of text in its middle.
+    let whole = ui.interact(rect, id.with("whole"), Sense::click()).hint(note);
+    if whole.clicked() {
+        ui.memory_mut(|memory| memory.request_focus(id));
+    }
+    let font = if in_cells { crate::studio::fixed(15.0) } else { FontId::proportional(13.0) };
+    if !in_cells {
+        ui.painter().rect_filled(rect, crate::studio::RADIUS, PANEL);
+    }
+    let inside =
+        Rect::from_center_size(rect.center(), vec2(rect.width() - 20.0, ui.fonts_mut(|f| f.row_height(&font))));
+    let before = text.clone();
+    let mut place = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+    if in_cells {
+        // The cells show the letters and where the next one goes: the field's own are hidden.
+        let visuals = place.visuals_mut();
+        visuals.text_cursor.stroke = Stroke::NONE;
+        visuals.selection.bg_fill = Color32::TRANSPARENT;
+    }
+    let edit = egui::TextEdit::singleline(text)
+        .id(id)
+        .frame(egui::Frame::NONE)
+        .font(font)
+        .text_color(if in_cells { Color32::TRANSPARENT } else { TEXT })
+        .margin(egui::Margin::ZERO)
+        .desired_width(inside.width());
+    let field = place.put(inside, edit).hint(note);
+    if in_cells {
+        let left = std::mem::take(text);
+        *text = match &pasted {
+            Some(pasted) => code_pasted(pasted),
+            None => code_typed(&left),
+        };
+        // Always at the end: letters fill the cells from the left, and Backspace steps back.
+        if let Some(mut edit) = egui::TextEdit::load_state(ui.ctx(), id) {
+            let end = egui::text::CCursor::new(text.chars().count());
+            edit.cursor.set_char_range(Some(egui::text::CCursorRange::one(end)));
+            edit.store(ui.ctx(), id);
+        }
+        if *text != before {
+            ui.ctx().request_repaint();
+        }
+    }
+    let focused = field.has_focus();
+    let shown = code_cells(text).filter(|_| in_cells);
+    if let Some(marks) = &shown {
+        let (cells, dash) = code_cell_places(rect);
+        let painter = ui.painter();
+        let next = marks.len().min(cells.len() - 1);
+        for (at, cell) in cells.iter().enumerate() {
+            painter.rect_filled(*cell, crate::studio::RADIUS, PANEL);
+            if let Some(mark) = marks.get(at..at + 1) {
+                painter.text(cell.center(), Align2::CENTER_CENTER, mark, crate::studio::fixed(15.0), TEXT);
+            }
+            if focused && at == next {
+                let ring = Stroke::new(1.5, TEXT_FAINT);
+                painter.rect_stroke(*cell, crate::studio::RADIUS, ring, egui::StrokeKind::Inside);
+            }
+        }
+        painter.rect_filled(dash, 0.0, TEXT_FAINT);
+    } else if focused {
+        let ring = Stroke::new(1.5, TEXT_FAINT);
+        ui.painter().rect_stroke(rect, crate::studio::RADIUS, ring, egui::StrokeKind::Inside);
+    }
+    // A screen reader hears the field's name and the code as it is written, with its dash.
+    let said = match &shown {
+        Some(marks) if marks.len() > 4 => format!("{}-{}", &marks[..4], &marks[4..]),
+        Some(marks) => marks.clone(),
+        None => text.clone(),
+    };
+    field.widget_info(|| {
+        let mut info = egui::WidgetInfo::labeled(egui::Role::TextInput, true, label);
+        info.current_text_value = Some(said.clone());
+        info
+    });
+    field
 }
 
 /// The connection is kept, but the computer's store for secrets wouldn't give it: why, then that
@@ -1950,10 +2098,19 @@ mod tests {
     ) -> Vec<(String, Rect)> {
         fn walk(shape: &egui::Shape, into: &mut Vec<(String, Rect)>) {
             match shape {
+                // Words in no ink at all aren't drawn (the pairing code's own field, under its
+                // cells).
+                egui::Shape::Text(text) if no_ink(text) => {}
                 egui::Shape::Text(text) => into.push((text.galley.text().to_owned(), text.visual_bounding_rect())),
                 egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| walk(shape, into)),
                 _ => {}
             }
+        }
+        fn no_ink(text: &egui::epaint::TextShape) -> bool {
+            let clear = |ink: Color32| ink == Color32::TRANSPARENT;
+            let inks = text.galley.job.sections.iter().map(|section| section.format.color);
+            let mut inks = inks.map(|ink| if ink == Color32::PLACEHOLDER { text.fallback_color } else { ink });
+            text.override_text_color.map_or_else(|| inks.all(clear), clear)
         }
         let mut words = Vec::new();
         for round in 0..2 {
@@ -2466,28 +2623,36 @@ mod tests {
             assert!(!has(&words, "Address") && !has(&words, "yourchurch.timelychurch.com"), "no address asked for");
             click(&ctx, &mut services, "Connect");
             assert_eq!(services.timelychurch.request.take(), None, "greyed until the code is typed");
-            // How long a code is, said before anything is typed.
-            assert!(has(&words, "8 to 12 characters. It works once, within 15 minutes of being made"));
+            // What a code is good for, said before anything is typed; how long one may be is
+            // said only beside the plain field.
+            assert!(has(&words, "It works once, within 15 minutes of being made"));
+            assert!(!words.iter().any(|(said, _)| said.contains("8 to 12 characters")));
             // Too short to be a code: never asked for, by the key or by Return, and it stays in
-            // its field to be put right.
-            type_into(&ctx, &mut services, "Pairing code", "DEMO-20");
+            // its cells to be put right. Its letters and figures are kept, in capitals; the dash
+            // is never typed.
+            type_into(&ctx, &mut services, "Pairing code", "demo-20");
+            assert_eq!(services.timelychurch.typed_code, "DEMO20");
             press_return(&ctx, &mut services);
-            assert_eq!(services.timelychurch.request.take(), None, "seven characters aren't sent");
-            assert_eq!(services.timelychurch.typed_code, "DEMO-20", "kept, to be put right");
+            assert_eq!(services.timelychurch.request.take(), None, "six letters and figures aren't sent");
+            assert_eq!(services.timelychurch.typed_code, "DEMO20", "kept, to be put right");
             click(&ctx, &mut services, "Connect");
-            assert_eq!(services.timelychurch.request.take(), None, "greyed until it is as long as a code");
-            assert_eq!(services.timelychurch.typed_code, "DEMO-20");
-            // Too long, the same.
+            assert_eq!(services.timelychurch.request.take(), None, "greyed until the code is whole");
+            assert_eq!(services.timelychurch.typed_code, "DEMO20");
+            // Too long, the same: it is in the plain field, which says how long a code may be.
             services.timelychurch.typed_code = "DEMO-2026-XYZ".to_owned();
+            let words = drawn(&ctx, &mut services, 740.0, vec![]);
+            assert!(has(&words, "8 to 12 characters. It works once, within 15 minutes of being made"));
+            assert!(has(&words, "DEMO-2026-XYZ"), "as it is, in a plain field");
             click(&ctx, &mut services, "Connect");
             assert_eq!(services.timelychurch.request.take(), None, "thirteen characters aren't sent");
             services.timelychurch.typed_code.clear();
             type_into(&ctx, &mut services, "Pairing code", "DEMO-2026");
+            assert_eq!(services.timelychurch.typed_code, "DEMO2026");
             press_return(&ctx, &mut services);
             let connect = R::Connect { code: "DEMO-2026".to_owned() };
-            assert_eq!(services.timelychurch.request.take(), Some(connect.clone()));
+            assert_eq!(services.timelychurch.request.take(), Some(connect.clone()), "sent with its dash");
             assert!(services.timelychurch.typed_code.is_empty(), "the code isn't kept once asked");
-            type_into(&ctx, &mut services, "Pairing code", "DEMO-2026");
+            type_into(&ctx, &mut services, "Pairing code", "demo2026");
             click(&ctx, &mut services, "Connect");
             assert_eq!(services.timelychurch.request.take(), Some(connect));
             // Connecting: said beside the key, which is greyed.
@@ -2498,6 +2663,130 @@ mod tests {
             click(&ctx, &mut services, "Connect");
             assert_eq!(services.timelychurch.request.take(), None);
         });
+    }
+
+    /// One key pressed, as the window is told it.
+    fn key_event(key: egui::Key) -> egui::Event {
+        egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE }
+    }
+
+    /// The letters and figures drawn alone in the pairing code's cells, left to right, with
+    /// where each is.
+    fn cells_drawn(words: &[(String, Rect)]) -> Vec<(String, Rect)> {
+        let label = at(words, "Pairing code");
+        let mut cells: Vec<(String, Rect)> = words
+            .iter()
+            .filter(|(said, place)| said.chars().count() == 1 && (place.center().y - label.center().y).abs() < 30.0)
+            .filter(|(_, place)| place.min.x > label.max.x)
+            .cloned()
+            .collect();
+        cells.sort_by(|a, b| a.1.center().x.total_cmp(&b.1.center().x));
+        cells
+    }
+
+    #[test]
+    fn the_pairing_code_is_typed_and_pasted_into_cells_as_it_is_written() {
+        use crate::timelychurch::Request as R;
+        crate::i18n::with_language(crate::i18n::Language::English, || {
+            let ctx = crate::studio::tests::styled();
+            let mut services = timelychurch_signed_out();
+            let code = |services: &Services| services.timelychurch.typed_code.clone();
+            // Typing fills the cells from the left, in capitals; what isn't a letter or a figure
+            // is left out.
+            type_into(&ctx, &mut services, "Pairing code", "7");
+            for typed in ["l", "q", "-", " ", "3", "!", "k"] {
+                drawn(&ctx, &mut services, 740.0, vec![egui::Event::Text(typed.to_owned())]);
+            }
+            assert_eq!(code(&services), "7LQ3K");
+            assert!(ctx.memory(|memory| memory.has_focus(code_field_id())), "the field keeps the keyboard");
+            let words = drawn(&ctx, &mut services, 740.0, vec![]);
+            let letters: String = cells_drawn(&words).iter().map(|(said, _)| said.as_str()).collect();
+            assert_eq!(letters, "7LQ3K", "each in a cell of its own, left to right");
+            // Each letter is in the middle of its cell, and the cells are where the layout says.
+            let field = ctx.read_response(code_field_id().with("whole")).expect("the field").rect;
+            assert!((field.size() - CODE_FIELD).length() < 0.01, "{field:?}");
+            let (cells, _) = code_cell_places(field);
+            for ((said, place), cell) in cells_drawn(&words).iter().zip(cells) {
+                assert!(cell.contains_rect(*place), "{said} in its cell: {place:?} in {cell:?}");
+                assert!((place.center().x - cell.center().x).abs() < 1.0, "{said} in the middle of its cell");
+            }
+            // Left doesn't move where the next letter goes: Backspace steps back from the end,
+            // and typing goes on from there.
+            drawn(&ctx, &mut services, 740.0, vec![key_event(egui::Key::ArrowLeft)]);
+            drawn(&ctx, &mut services, 740.0, vec![key_event(egui::Key::ArrowLeft)]);
+            drawn(&ctx, &mut services, 740.0, vec![key_event(egui::Key::Backspace)]);
+            assert_eq!(code(&services), "7LQ3");
+            drawn(&ctx, &mut services, 740.0, vec![egui::Event::Text("kfn".to_owned())]);
+            assert_eq!(code(&services), "7LQ3KFN");
+            click(&ctx, &mut services, "Connect");
+            assert_eq!(services.timelychurch.request.take(), None, "greyed until every cell is filled");
+            type_into(&ctx, &mut services, "Pairing code", "49");
+            assert_eq!(code(&services), "7LQ3KFN4", "a ninth is left out");
+            // Pasting takes the place of what is there, however the code was written.
+            for pasted in ["7lq3-kfn4", "7LQ3KFN4", " 7LQ3 KFN4 ", "7LQ3\u{2013}KFN4\n"] {
+                services.timelychurch.typed_code = "ABC".to_owned();
+                type_into(&ctx, &mut services, "Pairing code", "");
+                drawn(&ctx, &mut services, 740.0, vec![egui::Event::Paste(pasted.to_owned())]);
+                assert_eq!(code(&services), "7LQ3KFN4", "{pasted:?}");
+                let words = drawn(&ctx, &mut services, 740.0, vec![]);
+                let letters: String = cells_drawn(&words).iter().map(|(said, _)| said.as_str()).collect();
+                assert_eq!(letters, "7LQ3KFN4", "every cell is filled by {pasted:?}");
+            }
+            press_return(&ctx, &mut services);
+            let sent = R::Connect { code: "7LQ3-KFN4".to_owned() };
+            assert_eq!(services.timelychurch.request.take(), Some(sent), "sent in capitals, with its dash");
+            // A longer code pasted (TimelyChurch's file allows up to 12) isn't squeezed into the
+            // cells: it is in a plain field as it is, which keeps the keyboard, and can be sent.
+            type_into(&ctx, &mut services, "Pairing code", "");
+            drawn(&ctx, &mut services, 740.0, vec![egui::Event::Paste(" abcde12345 ".to_owned())]);
+            assert_eq!(code(&services), "abcde12345");
+            let words = drawn(&ctx, &mut services, 740.0, vec![]);
+            assert!(has(&words, "abcde12345") && cells_drawn(&words).is_empty(), "a plain field, no cells");
+            assert!(ctx.memory(|memory| memory.has_focus(code_field_id())), "it keeps the keyboard");
+            drawn(&ctx, &mut services, 740.0, vec![egui::Event::Text("6".to_owned())]);
+            assert_eq!(code(&services), "abcde123456", "typing goes on at its end");
+            press_return(&ctx, &mut services);
+            let sent = R::Connect { code: "abcde123456".to_owned() };
+            assert_eq!(services.timelychurch.request.take(), Some(sent), "sent as it is");
+            // Thirteen can't be a code: shown, and Connect is greyed.
+            type_into(&ctx, &mut services, "Pairing code", "");
+            drawn(&ctx, &mut services, 740.0, vec![egui::Event::Paste("ABCDE12345678".to_owned())]);
+            assert_eq!(code(&services), "ABCDE12345678");
+            click(&ctx, &mut services, "Connect");
+            assert_eq!(services.timelychurch.request.take(), None);
+            // Emptied, the field is cells again.
+            services.timelychurch.typed_code.clear();
+            type_into(&ctx, &mut services, "Pairing code", "a1");
+            let words = drawn(&ctx, &mut services, 740.0, vec![]);
+            assert_eq!(cells_drawn(&words).len(), 2);
+        });
+    }
+
+    #[test]
+    fn the_pairing_codes_cells_are_two_fours_with_a_dash_between() {
+        let fields =
+            [Rect::from_min_size(pos2(30.0, 40.0), CODE_FIELD), Rect::from_min_size(pos2(0.0, 0.0), vec2(300.0, 40.0))];
+        for rect in fields {
+            let (cells, dash) = code_cell_places(rect);
+            assert_eq!(cells.len(), crate::timelychurch::CODE_MARKS);
+            assert!((cells[0].min.x - rect.min.x).abs() < 0.01 && (cells[7].max.x - rect.max.x).abs() < 0.01);
+            for cell in cells {
+                assert!((cell.size() - cells[0].size()).length() < 0.01, "every cell is the same size");
+                assert!(cell.min.y == rect.min.y && cell.max.y == rect.max.y);
+            }
+            let gaps: Vec<f32> = cells.windows(2).map(|pair| pair[1].min.x - pair[0].max.x).collect();
+            for (at, gap) in gaps.iter().enumerate() {
+                if at == 3 {
+                    assert!(*gap > 2.0 * gaps[0], "more room between the fours: {gaps:?}");
+                } else {
+                    assert!((gap - gaps[0]).abs() < 0.01 && *gap > 0.0, "{gaps:?}");
+                }
+            }
+            // The dash is in the middle of the room between the fours, and of the field.
+            assert!(dash.min.x > cells[3].max.x && dash.max.x < cells[4].min.x);
+            assert!((dash.center().x - (cells[3].max.x + cells[4].min.x) / 2.0).abs() < 0.01);
+            assert!((dash.center() - rect.center()).length() < 0.01);
+        }
     }
 
     /// TimelyChurch asked to wait before another pairing code is tried.
@@ -2524,7 +2813,7 @@ mod tests {
             assert!(at(&words, &wait).max.y < at(&words, "Pairing code").min.y, "over the code");
             click(&ctx, &mut services, "Connect");
             assert_eq!(services.timelychurch.request.take(), None, "greyed while TimelyChurch asks to wait");
-            assert_eq!(services.timelychurch.typed_code, "DEMO-2026", "the code typed is kept for after");
+            assert_eq!(services.timelychurch.typed_code, "DEMO2026", "the code typed is kept for after");
             // The wait over: the same code connects.
             services.timelychurch.pair_wait = None;
             click(&ctx, &mut services, "Connect");
