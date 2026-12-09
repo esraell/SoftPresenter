@@ -3272,6 +3272,7 @@ fn text_tab(ui: &mut egui::Ui, state: &mut HomeState, theme: &Theme) {
                 let back = ui.add_enabled(!plain, egui::Button::new(words)).hint(hint).reason(hint);
                 if back.clicked() {
                     *style = TextStyle::default();
+                    inspector.new_step = true;
                     ui.close();
                 }
             }
@@ -4977,9 +4978,9 @@ mod tests {
     }
 
     /// On a stage layout, More has Back to stage look, as a slide's box has Back to theme: it
-    /// gives the box the plain stage look again, the look the stage editor starts every box
-    /// with. A layout keeps each box's whole look, so one saved with the plain look and opened
-    /// again has it too, and its Back to stage look is greyed.
+    /// gives the box the plain stage look again (a text box's default look). A layout keeps each
+    /// box's whole look, so one saved with the plain look and opened again has it too, and its
+    /// Back to stage look is greyed.
     #[test]
     fn a_stage_boxs_more_menu_takes_it_back_to_the_plain_stage_look() {
         crate::i18n::with_language(crate::i18n::Language::English, || {

@@ -226,7 +226,7 @@ show from here. Only the keys that clear reach the screens (`home_key_command` i
   capitals in a column at the left (`row`), then its controls: separate keys (`square_key`,
   `word_key`), numbers, menus, and colours as a row of swatches that always fits one line, ending
   in a well for any colour (`swatch_row`). A row that belongs to a switch on the same tab
-  (a shape's gradient's To, a build's rows) stays while the switch is off,
+  (a build's rows) stays while the switch is off,
   greyed, so no row moves on a click.
 - **Footer** (at the foot of the inspector): Slide Notes, Live Edit (changes reach the screens
   as they are made), Done.
