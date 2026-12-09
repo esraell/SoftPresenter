@@ -348,7 +348,11 @@ impl Overlay {
             Vec::new()
         };
         under.extend(copyright_shown(self.copyright.as_deref(), slide_shown, words_hidden));
-        crate::props::overlay(&under, message.as_ref())
+        let mut over = crate::props::overlay(&under, message.as_ref())?;
+        if !look.voxlive {
+            over.objects.retain(|object| !crate::is_voxlive_box(object));
+        }
+        Some(over)
     }
 }
 
@@ -1720,6 +1724,37 @@ pub struct Announcement {
 }
 
 impl Announcement {
+    pub(crate) fn shows_on(&self, look: &crate::screens::Look) -> bool {
+        look.announcements && (self.on_slide_screens || !look.slides)
+    }
+
+    fn for_screen(&self, look: &crate::screens::Look) -> Option<Self> {
+        if !self.shows_on(look) {
+            return None;
+        }
+        let mut shown = self.clone();
+        if !look.voxlive {
+            // Keep the announcement's layout and stacking intact while omitting its captions.
+            let hide_captions = |objects: &mut [sp_model::Object]| {
+                for object in objects.iter_mut().filter(|object| crate::is_voxlive_box(object)) {
+                    object.hidden = true;
+                }
+            };
+            if crate::shows_voxlive_display(&shown.slide.objects) {
+                hide_captions(&mut Arc::make_mut(&mut shown.slide).objects);
+            }
+            if let Some(template) = shown.theme.template_for(&shown.slide)
+                && crate::shows_voxlive_display(&template.objects)
+            {
+                let id = template.id;
+                if let Some(template) = Arc::make_mut(&mut shown.theme).all_templates_mut().find(|t| t.id == id) {
+                    hide_captions(&mut template.objects);
+                }
+            }
+        }
+        Some(shown)
+    }
+
     /// The name the video's pictures are shown under, if one plays.
     fn video_name(&self) -> Option<&str> {
         self.video.as_ref().map(|(name, _)| name.as_str())
@@ -2381,6 +2416,7 @@ struct ScreenMotion<'a> {
     test_pattern: bool,
     identify: &'a [(Uuid, Arc<Slide>, sp_model::Rgba)],
     looks: &'a [(Uuid, crate::screens::Look)],
+    themes: &'a [(Uuid, Arc<Theme>)],
     has_video_picture: bool,
     announcement: Option<&'a Announcement>,
     props: &'a [Slide],
@@ -2404,11 +2440,10 @@ impl ScreenMotion<'_> {
         if self.dark.contains(&id) {
             return false;
         }
-        let boxes = boxes_play(self.frame.slide_video.iter().map(|(name, _)| name.as_str()), pages);
         if let Some((_, layout)) = self.stage.iter().find(|(have, _)| *have == id) {
             // A stage layout's own videos are among the slide's (see `sync_slide_video`).
             return self.stage_on
-                && (boxes
+                && (boxes_play(self.frame.slide_video.iter().map(|(name, _)| name.as_str()), pages)
                     || !self.frame.ndi.is_empty()
                     || layout.templates.first().is_some_and(|t| {
                         crate::stage::sources(t).iter().any(|screen| self.shows_playing(*screen, pages))
@@ -2423,28 +2458,49 @@ impl ScreenMotion<'_> {
         if self.identify.iter().any(|(have, ..)| *have == id) {
             return true;
         }
-        // A web page box drawn now: its page is among the slide's pictures (see `sync_slide_video`).
-        let live_web_in = |objects: &[sp_model::Object]| {
-            objects.iter().filter(|object| !object.hidden).any(|object| {
-                let sp_model::ObjectKind::Web { url } = &object.kind else { return false };
-                let place = object.frame.unwrap_or(sp_model::WHOLE_SLIDE);
-                let key = sp_render::web_key(url, place.w, place.h);
-                self.frame.slide_video.iter().any(|(file, _)| *file == key)
-            })
+        // A web page box drawn now: its page is among the live pictures (see `App::refresh_output`).
+        let live_web_box = |object: &sp_model::Object, captions: bool| {
+            let sp_model::ObjectKind::Web { url } = &object.kind else { return false };
+            if object.hidden || (!captions && crate::web_costs(url)) {
+                return false;
+            }
+            let place = object.frame.unwrap_or(sp_model::WHOLE_SLIDE);
+            let key = sp_render::web_key(url, place.w, place.h);
+            self.frame.slide_video.iter().any(|(file, _)| *file == key)
         };
+        let slide_has_page = |slide: &Slide, layout: Option<&sp_model::ThemeTemplate>, captions| {
+            slide.objects.iter().any(|object| live_web_box(object, captions))
+                || layout.is_some_and(|layout| {
+                    layout.objects.iter().any(|object| {
+                        live_web_box(object, captions) && !slide.objects.iter().any(|own| own.id == object.id)
+                    })
+                })
+        };
+        let live_pages = pages && self.frame.slide_video.iter().any(|(name, _)| sp_render::is_web_key(name));
         // The boxes are on the slide (or its layout): a screen that doesn't show it now (its
         // layer left out, or VoxLive's captions while it leaves them out) doesn't change with
         // them, so a live display's pictures aren't drawn again for it.
-        let in_slide = (boxes || !self.frame.ndi.is_empty()) && slide_shown(&look, self.frame);
+        let in_slide = slide_shown(&look, self.frame)
+            && (!self.frame.ndi.is_empty()
+                || boxes_play(self.frame.slide_video.iter().map(|(name, _)| name.as_str()), false)
+                || (live_pages
+                    && self.frame.slide.as_ref().is_some_and(|slide| {
+                        let theme = screen_theme(self.themes, id, &self.frame.theme);
+                        let layout = self
+                            .frame
+                            .version
+                            .and_then(|version| theme.version_template_for(slide, version))
+                            .or_else(|| theme.template_for(slide));
+                        slide_has_page(slide, layout, true)
+                    })));
         // Props and announcements can show web pages on a screen that leaves the slide out. Pages
         // only: they never set a steady pace (`boxes_play`).
-        let overlay_pages = pages && !in_slide && !self.frame.slide_video.is_empty();
-        let in_props = overlay_pages && look.props && self.props.iter().any(|prop| live_web_in(&prop.objects));
-        let announced = self.announcement.filter(|shown| shown.on_slide_screens || !look.slides).is_some_and(|shown| {
+        let overlay_pages = live_pages && !in_slide;
+        let in_props =
+            overlay_pages && look.props && self.props.iter().any(|prop| slide_has_page(prop, None, look.voxlive));
+        let announced = self.announcement.filter(|shown| shown.shows_on(&look)).is_some_and(|shown| {
             shown.video.is_some()
-                || (overlay_pages
-                    && (live_web_in(&shown.slide.objects)
-                        || shown.theme.template_for(&shown.slide).is_some_and(|layout| live_web_in(&layout.objects))))
+                || (overlay_pages && slide_has_page(&shown.slide, shown.theme.template_for(&shown.slide), look.voxlive))
         });
         let playing = Playing {
             behind: self.frame.video.is_some() || self.has_video_picture,
@@ -3908,8 +3964,8 @@ impl Output {
         let media = self.video_picture.clone().or_else(|| frame.media.clone());
         let announcement = self
             .announcement
-            .clone()
-            .filter(|shown| look.announcements && (shown.on_slide_screens || !look.slides))
+            .as_ref()
+            .and_then(|shown| shown.for_screen(&look))
             .map(|shown| filled_announcement(shown, &self.overlay.timers, values.stage_message, values.clock));
         (media.filter(|_| look.media), slide, over, theme, announcement)
     }
@@ -3923,6 +3979,7 @@ impl Output {
             test_pattern: self.overlay.test_pattern.is_some(),
             identify: &self.identify,
             looks: &self.looks,
+            themes: &self.themes,
             has_video_picture: self.video_picture.is_some(),
             announcement: self.announcement.as_ref(),
             props: &self.overlay.props,
@@ -6849,6 +6906,48 @@ mod tests {
     }
 
     #[test]
+    fn a_screen_can_leave_voxlive_out_of_a_prop_and_keep_its_free_page_and_words() {
+        let captions = sp_model::Object::web("https://voxlive.app/listen/grace/screen/abc2345".to_owned());
+        let free_page = sp_model::Object::web("https://example.com/clock".to_owned());
+        let words = sp_model::Object::text(sp_model::Role::primary(), "Welcome");
+        let overlay = Overlay {
+            props: vec![Slide::new(vec![captions.clone(), free_page.clone(), words.clone()])],
+            ..Default::default()
+        };
+        let mut look = crate::screens::Look::default();
+        let shown = |look: &crate::screens::Look| overlay.audience_layer(look, &no_values(), false, false).unwrap();
+        assert_eq!(shown(&look).objects, [captions, free_page.clone(), words.clone()]);
+        look.voxlive = false;
+        assert_eq!(shown(&look).objects, [free_page, words]);
+    }
+
+    #[test]
+    fn a_screen_can_leave_voxlive_out_of_an_announcement_and_its_layout() {
+        let captions = sp_model::Object::web("https://voxlive.app/listen/grace/screen/abc2345".to_owned());
+        let free_page = sp_model::Object::web("https://example.com/clock".to_owned());
+        let mut slide = Slide::new(vec![captions.clone(), free_page.clone()]);
+        let mut theme = Theme::builtin();
+        slide.template = Some(theme.templates[0].id);
+        theme.templates[0].objects.extend([captions.clone(), free_page.clone()]);
+        // The layout and slide have their own boxes, so the renderer draws both sets.
+        for object in &mut theme.templates[0].objects {
+            object.id = Uuid::new_v4();
+        }
+        let shown =
+            Announcement { slide: Arc::new(slide), theme: Arc::new(theme), video: None, on_slide_screens: true };
+        let mut look = crate::screens::Look::default();
+        for captions_shown in [true, false] {
+            look.voxlive = captions_shown;
+            let drawn = shown.for_screen(&look).unwrap();
+            let layout = sp_render::layout_objects(&drawn.slide, &drawn.theme).unwrap();
+            assert_eq!(!drawn.slide.objects[0].hidden, captions_shown);
+            assert_eq!(drawn.slide.objects[1], free_page);
+            assert_eq!(layout.objects.len(), if captions_shown { 2 } else { 1 });
+            assert_eq!(layout.objects.last().unwrap().kind, free_page.kind);
+        }
+    }
+
+    #[test]
     fn an_audience_screen_leaves_the_copyright_line_out_while_the_words_are_hidden() {
         let line = Some("\u{201c}River Song\u{201d}  \u{b7}  A. Writer");
         let shown = copyright_shown(line, true, false).expect("with the words");
@@ -8214,7 +8313,9 @@ mod tests {
         let show = sp_engine::Show::new(Vec::new());
         let mut frame = frame_of(&show, sp_model::Transition::default());
         frame.voxlive = true;
-        let page = sp_render::web_key("https://example.org/listen/a", 1920.0, 1080.0);
+        let url = "https://example.org/listen/a";
+        let page = sp_render::web_key(url, 1920.0, 1080.0);
+        frame.slide = Some(Arc::new(Slide::new(vec![sp_model::Object::web(url.to_owned())])));
         // The motion decision uses the box's key. No decoder or web view is needed.
         let frames = sp_video::Frames::Web(Default::default());
         frame.slide_video.push((page, frames.clone()));
@@ -8226,6 +8327,7 @@ mod tests {
             test_pattern: false,
             identify: &[],
             looks: &[],
+            themes: &[],
             has_video_picture: false,
             announcement: None,
             props: &[],
@@ -8247,13 +8349,63 @@ mod tests {
         assert!(!motion.ndi_moves(id) && !motion.ndi_moves_steadily(id), "this screen leaves the slide out");
 
         // The same page in a prop on screen moves this screen, which shows props.
-        let props = [Slide::new(vec![sp_model::Object::web("https://example.org/listen/a".to_owned())])];
+        let props = [Slide::new(vec![sp_model::Object::web(url.to_owned())])];
         let motion = ScreenMotion { frame: &frame, props: &props, ..motion };
         assert!(motion.ndi_moves(id), "draw when the prop's page changes");
         assert!(!motion.ndi_moves_steadily(id), "a page never sets a steady pace");
         let no_props = [(id, crate::screens::Look { voxlive: false, props: false, ..Default::default() })];
         let motion = ScreenMotion { looks: &no_props, ..motion };
         assert!(!motion.ndi_moves(id), "a screen that leaves props out doesn't follow the prop's page");
+    }
+
+    #[test]
+    fn overlay_pages_do_not_redraw_a_screen_showing_only_the_slide() {
+        use crate::screens::Look;
+        use sp_model::Object;
+
+        let id = Uuid::new_v4();
+        let show = sp_engine::Show::new(Vec::new());
+        let mut frame = frame_of(&show, sp_model::Transition::default());
+        let url = "https://example.org/clock";
+        let key = sp_render::web_key(url, 1920.0, 1080.0);
+        frame.slide_video.push((key, sp_video::Frames::Web(Default::default())));
+        let prop = Slide::new(vec![Object::web(url.to_owned())]);
+        let mut slide = Slide::new(vec![Object::text(sp_model::Role::primary(), "Welcome")]);
+        slide.template = Some(frame.theme.templates[0].id);
+        frame.slide = Some(Arc::new(slide));
+        let props = [prop.clone()];
+        let no_props = [(id, Look { props: false, ..Look::default() })];
+        let motion = ScreenMotion {
+            frame: &frame,
+            dark: &[],
+            stage: &[],
+            stage_on: true,
+            test_pattern: false,
+            identify: &[],
+            looks: &no_props,
+            themes: &[],
+            has_video_picture: false,
+            announcement: None,
+            props: &props,
+            targets: &[],
+            ndi_fades: &[],
+        };
+        assert!(!motion.shows_video(id), "the only live page is on a prop this screen leaves out");
+        assert!(ScreenMotion { looks: &[], ..motion }.shows_video(id), "a screen showing props follows its page");
+
+        let announcement =
+            Announcement { slide: Arc::new(prop), theme: frame.theme.clone(), video: None, on_slide_screens: false };
+        let motion = ScreenMotion { announcement: Some(&announcement), props: &[], ..motion };
+        assert!(!motion.shows_video(id), "the lobby announcement is off this screen");
+        let lobby = [(id, Look { slides: false, ..Look::default() })];
+        assert!(ScreenMotion { looks: &lobby, ..motion }.shows_video(id), "the lobby follows its page");
+
+        let mut theme = (*frame.theme).clone();
+        theme.templates[0].objects.push(Object::web(url.to_owned()));
+        let themes = [(id, Arc::new(theme))];
+        let motion = ScreenMotion { themes: &themes, ..motion };
+        assert!(motion.shows_video(id), "the same page in this screen's slide layout redraws it");
+        assert!(!motion.shows_steady_video(id));
     }
 
     #[test]
