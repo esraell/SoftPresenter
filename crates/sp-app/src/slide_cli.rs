@@ -96,7 +96,7 @@ impl crate::App {
         let index = slide_number(&number, read.presentation.slide_count())?;
         let (text, mut data) = self.slide_facts(&read, index)?;
         if json && let Some(slide) = read.presentation.slide(index).map(|(_, slide)| slide) {
-            data["raw"] = serde_json::to_value(slide).unwrap_or_default();
+            data["raw"] = serde_json::to_value(without_costly_addresses(slide)).unwrap_or_default();
         }
         Ok(Reply::with(text, data))
     }
@@ -878,6 +878,29 @@ pub fn set_frame(mut frame: SlideRect, settings: &[String]) -> Result<SlideRect,
 
 /// One object of a slide, in words and as data: its number, name, role, kind, words, place,
 /// and how its text looks, each setting the slide's own or the theme's.
+/// What a web box with an address that costs to open is called instead of the address, as
+/// `voxlive screens` leaves the address out too; `None` for a free page.
+fn costly_web_label(url: &str) -> Option<String> {
+    crate::web_costs(url).then(|| {
+        let host = crate::web_host(url);
+        if host.is_empty() { "VoxLive live display".to_owned() } else { format!("VoxLive live display ({host}), address not shown") }
+    })
+}
+
+/// The slide as `--json` gives it raw: with the address of any web box that costs to open
+/// taken out.
+fn without_costly_addresses(slide: &Slide) -> Slide {
+    let mut slide = slide.clone();
+    for object in &mut slide.objects {
+        if let ObjectKind::Web { url } = &mut object.kind
+            && let Some(label) = costly_web_label(url)
+        {
+            *url = label;
+        }
+    }
+    slide
+}
+
 fn describe(slide: &Slide, number: usize, object: &Object, theme: &Theme) -> (String, serde_json::Value) {
     let place = object.frame.unwrap_or_else(|| theme.place_on(slide, object.role.as_ref()));
     let whose_place = if object.frame.is_some() { "its own" } else { "the theme's" };
@@ -931,12 +954,19 @@ fn describe(slide: &Slide, number: usize, object: &Object, theme: &Theme) -> (St
             }
         }
         ObjectKind::Web { url } => {
+            // An address that costs to open (VoxLive's live display) is never given: it would
+            // start a paid translation for whoever reads it.
+            let shown = costly_web_label(url).unwrap_or_else(|| url.clone());
             text.push_str(&format!(
-                ": {url}\n    at x={:.0} y={:.0} w={:.0} h={:.0} ({whose_place})",
+                ": {shown}\n    at x={:.0} y={:.0} w={:.0} h={:.0} ({whose_place})",
                 place.x, place.y, place.w, place.h
             ));
             data["kind"] = serde_json::json!("web");
-            data["url"] = serde_json::json!(url);
+            if costly_web_label(url).is_some() {
+                data["page"] = serde_json::json!(shown);
+            } else {
+                data["url"] = serde_json::json!(url);
+            }
         }
         ObjectKind::Ndi { source, scaling, quality, sound } => {
             let shown = if source.is_empty() { "no source chosen" } else { source.as_str() };
@@ -988,6 +1018,23 @@ mod tests {
         airplay.name.clear();
         assert_eq!(object_name(&airplay), "AirPlay");
         assert_eq!(crate::stage::describe(&airplay, &[]), "an AirPlay screen");
+    }
+
+    /// A VoxLive live display's address is paid: neither the words, the data nor the raw slide
+    /// give it; a free page keeps its address.
+    #[test]
+    fn a_costly_web_box_never_gives_its_address() {
+        let theme = Theme::builtin();
+        let paid = "https://voxlive.app/listen/grace/screen/abc2345";
+        let free = "https://example.org/welcome";
+        let slide = Slide::new(vec![Object::web(paid.to_owned()), Object::web(free.to_owned())]);
+        let (text, data) = describe(&slide, 0, &slide.objects[0], &theme);
+        assert!(!text.contains("abc2345") && !text.contains("/listen/") && text.contains("VoxLive live display"), "{text}");
+        assert!(!data.to_string().contains("abc2345"), "{data}");
+        let raw = serde_json::to_string(&without_costly_addresses(&slide)).unwrap();
+        assert!(!raw.contains("abc2345") && raw.contains(free), "{raw}");
+        let (text, data) = describe(&slide, 1, &slide.objects[1], &theme);
+        assert!(text.contains(free) && data["url"] == free, "{text} {data}");
     }
 
     #[test]

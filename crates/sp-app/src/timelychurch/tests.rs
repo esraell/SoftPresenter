@@ -2631,3 +2631,16 @@ mod with_the_demo_church {
         assert!(!reads_again_by_itself(true, 1, true));
     }
 }
+
+/// A pairing request's Debug never shows the one-time pairing code.
+#[test]
+fn a_pair_request_debug_hides_the_pairing_code() {
+    let request = wire::PairRequest {
+        pairing_code: "SECRETCODE12".to_owned(),
+        device_name: "Booth".to_owned(),
+        app_name: "SoftPresenter".to_owned(),
+        app_version: "1".to_owned(),
+    };
+    let shown = format!("{request:?} {request:#?}");
+    assert!(!shown.contains("SECRETCODE12") && shown.contains("Booth"), "{shown}");
+}

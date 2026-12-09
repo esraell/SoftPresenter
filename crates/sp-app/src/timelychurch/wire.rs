@@ -163,7 +163,7 @@ fn lines<'de, D: Deserializer<'de>>(from: D) -> Result<Vec<Option<String>>, D::E
 /// Setlists › Devices, the Presentation apps card: 8 to 12 characters, once, within 15
 /// minutes), the computer's name (TimelyChurch keeps 60 letters of it) and the app's name and
 /// version.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, PartialEq, Serialize)]
 pub struct PairRequest {
     /// [`PAIRING_CODE`] letters long.
     pub pairing_code: String,
@@ -195,6 +195,16 @@ pub struct PairReply {
 pub const SONG_USE_SCOPE: &str = "song-use:write";
 
 /// Never shows the token, wherever a reply is printed.
+impl std::fmt::Debug for PairRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PairRequest")
+            .field("device_name", &self.device_name)
+            .field("app_name", &self.app_name)
+            .field("app_version", &self.app_version)
+            .finish_non_exhaustive()
+    }
+}
+
 impl std::fmt::Debug for PairReply {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("PairReply").field("church", &self.church).field("scopes", &self.scopes).finish()
