@@ -4426,6 +4426,38 @@ fn sent_rests_on(run: &Run, from: usize, what: &str) -> std::collections::BTreeM
     }
 }
 
+/// Waits until NDI and DeckLink, from a place in the log on, were both sent a picture as bright as
+/// `expected` (screen by screen) that then stayed for a second and a half, and says what they were
+/// sent. Unlike [`sent_rests_on`] it passes over a picture of the slide before that comes back from
+/// the GPU late: on a computer with no graphics card (Windows on GitHub's machines), a picture can
+/// take seconds to draw and seconds more to come back, so the slide before can arrive after the
+/// command and stay a second and a half before the slide asked for comes.
+fn sent_comes_to(
+    run: &Run,
+    from: usize,
+    expected: &std::collections::BTreeMap<String, f64>,
+    what: &str,
+) -> std::collections::BTreeMap<String, f64> {
+    let began = Instant::now();
+    let mut seen = (std::collections::BTreeMap::new(), Instant::now());
+    loop {
+        let log = run.log();
+        let sent = sent_pictures(log.get(from..).unwrap_or_default());
+        let last: std::collections::BTreeMap<String, f64> = sent.iter().cloned().collect();
+        if last != seen.0 {
+            seen = (last, Instant::now());
+        } else if sent_alike(&last, expected) && seen.1.elapsed() >= Duration::from_millis(1500) {
+            return last;
+        }
+        assert!(
+            began.elapsed() < Duration::from_secs(60),
+            "{what}: NDI and DeckLink were not sent a picture like {expected:?} that stayed: {sent:?}{}",
+            run.context()
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
 /// Whether two sets of pictures (`sent_rests_on`) are as bright as each other, screen by screen.
 fn sent_alike(one: &std::collections::BTreeMap<String, f64>, other: &std::collections::BTreeMap<String, f64>) -> bool {
     one.len() == other.len() && one.iter().all(|(id, mean)| other.get(id).is_some_and(|it| (it - mean).abs() < 0.3))
@@ -4523,12 +4555,10 @@ fn the_screens_start_again_after_a_panic(name: &'static str, place: &str, dissol
     copy.ok(&["settings", "set", "transition=cut"]);
     let from = run.log().len();
     copy.ok(&["previous"]);
-    let back = sent_rests_on(&run, from, "the first slide again");
-    assert!(sent_alike(&back, &first), "back on the first slide: {back:?}, not {first:?}{}", run.context());
+    sent_comes_to(&run, from, &first, "back on the first slide");
     let from = run.log().len();
     copy.ok(&["next"]);
-    let again = sent_rests_on(&run, from, "the second slide again");
-    assert!(sent_alike(&again, &second), "on the second slide again: {again:?}, not {second:?}{}", run.context());
+    sent_comes_to(&run, from, &second, "on the second slide again");
     // Once, in the log; nothing in the window; the DeckLink output never went.
     let log = run.log();
     assert_eq!(log.matches(restarted).count(), 1, "started again once{}", run.context());
@@ -4582,18 +4612,18 @@ fn the_screens_cut_after_two_panics(name: &'static str, panics: &str) {
     let from = run.log().len();
     copy.ok(&["previous"]);
     let after = wait_for_log(&run, from, "and were started again", Duration::from_secs(60));
-    let back = sent_rests_on(&run, after, "the first slide after the second restart");
-    assert!(sent_alike(&back, &first), "the first slide was not restored{}", run.context());
+    sent_comes_to(&run, after, &first, "the first slide restored after the second restart");
 
     let from = run.log().len();
     copy.ok(&["next"]);
-    let shown = sent_rests_on(&run, from, "the second slide by a cut");
-    assert!(sent_alike(&shown, &second), "the second slide was not shown{}", run.context());
+    sent_comes_to(&run, from, &second, "the second slide shown by a cut");
     let log = run.log();
     assert_eq!(log.matches(cuts).count(), 1, "the switch to cuts was logged once{}", run.context());
+    // Every picture sent since is the second slide or, still on its way back from the GPU, the
+    // first: none is a step of a fade between them.
     let sent = sent_pictures(log.get(from..).unwrap_or_default());
     assert!(
-        sent.iter().all(|(id, mean)| (mean - second[id]).abs() < 0.3),
+        sent.iter().all(|(id, mean)| (mean - second[id]).abs() < 0.3 || (mean - first[id]).abs() < 0.3),
         "the cut sent a picture of a fade: {sent:?}{}",
         run.context()
     );
