@@ -373,13 +373,13 @@ fn timers_tab(ui: &mut egui::Ui, state: &mut HomeState) {
         let timer = &state.timers[index];
         let id = timer.id;
         let card_id = egui::Id::unique(("timer card", id));
-        let mut settings = None;
         let shown = kit::Card::new(card_id)
             .open(state.timer_open == Some(id))
             .lamp(timer.running().then_some(kit::OK))
             .show_with_underlay(
                 ui,
-                |ui, row| {
+                &mut (),
+                |ui, row, ()| {
                     let [reset, _, _] = timer_keys(row);
                     carry_card(
                         ui,
@@ -389,9 +389,12 @@ fn timers_tab(ui: &mut egui::Ui, state: &mut HomeState) {
                         &timer.name,
                     );
                 },
-                |ui, row| timer_head(ui, row, card_id, timer, now, day),
-                |ui| settings = Some(timer_settings(ui, timer, &form, pending == Some(id))),
+                |ui, row, ()| timer_head(ui, row, card_id, timer, now, day),
+                |ui, ()| timer_settings(ui, timer, &form, pending == Some(id)),
             );
+        // A click on the card alone folds its settings out or away (the later clicks of a
+        // double-click change nothing: the kit sees to that).
+        let toggled = shown.toggled();
         let head = shown.head.on_hover_cursor(egui::CursorIcon::PointingHand).hint(t(
             "quickhelp.tools.timer.card",
             "Open this timer's settings under the card, or fold them away. Dragged onto a slide, the timer starts when that slide goes on screen.",
@@ -402,13 +405,13 @@ fn timers_tab(ui: &mut egui::Ui, state: &mut HomeState) {
         if let Some(action) = shown.inner {
             asked = Some((index, action));
         }
-        if timer_fold_clicked(ui, &head) {
+        if toggled {
             asked = Some((index, TimerAsk::Fold));
         }
         if let Some(Some(action)) = kit::context_menu(&head, timer_menu) {
             asked = Some((index, action));
         }
-        if let Some((kind, overrun, renamed)) = settings {
+        if let Some((kind, overrun, renamed)) = shown.fold {
             let timer = &mut state.timers[index];
             let kind_changed = kind != timer.kind;
             if kind_changed || overrun != timer.allow_overrun {
@@ -511,53 +514,27 @@ fn timer_head(ui: &egui::Ui, row: Rect, card_id: egui::Id, timer: &Timer, now: I
     }
 }
 
-fn timer_fold_clicked(ui: &egui::Ui, head: &egui::Response) -> bool {
-    if !head.clicked() {
-        return false;
-    }
-    if !clicked_by_pointer(head) {
-        return true;
-    }
-    // Later clicks of a double- or triple-click on the same card leave the fold alone.
-    let now = ui.input(|input| input.time);
-    let delay = ui.ctx().options(|options| options.input_options.max_double_click_delay);
-    let last_click = egui::Id::unique("timer card last click");
-    ui.data_mut(|data| {
-        let last: Option<(egui::Id, f64)> = data.get_temp(last_click);
-        data.insert_temp(last_click, (head.id, now));
-        !last.is_some_and(|(id, at)| id == head.id && now - at < delay)
-    })
-}
-
-/// Keeps a field's draft while it has the keyboard, then gives back what was committed.
-fn timer_draft(
+/// A field of a timer's settings: the kit keeps its draft, and gives back what was typed once
+/// it is left (Return, or leaving it; Escape drops it). `figures` sets it in the fixed-width
+/// face and lets it be emptied (a time that means "never").
+fn timer_field(
     ui: &mut egui::Ui,
     rect: Rect,
     id: egui::Id,
-    shown: String,
+    shown: &str,
     faint: &str,
     hint: &str,
-    font: Option<FontId>,
+    figures: bool,
 ) -> Option<String> {
-    let draft_id = id.with("typed");
-    let mut text = ui.data(|data| data.get_temp::<String>(draft_id)).unwrap_or(shown);
-    let field = if let Some(font) = font {
-        kit::text_field_in(ui, rect, id, &mut text, faint, font)
-    } else {
-        kit::text_field(ui, rect, id, &mut text, faint)
+    let field = kit::EditField::new(id, shown).faint(faint);
+    let field = if figures { field.fixed_width().takes_empty() } else { field };
+    let edited = field.show(ui, rect);
+    // Left, it is drawn again at once, saying what was kept as the app writes it.
+    if edited.response.lost_focus() {
+        ui.ctx().request_repaint();
     }
-    .hint(hint);
-    let left = field.lost_focus();
-    if field.has_focus() && !left {
-        ui.data_mut(|data| data.insert_temp(draft_id, text));
-        None
-    } else {
-        ui.data_mut(|data| data.remove::<String>(draft_id));
-        if left {
-            ui.ctx().request_repaint();
-        }
-        (left && !ui.input(|input| input.key_pressed(egui::Key::Escape))).then_some(text)
-    }
+    edited.response.hint(hint);
+    edited.kept
 }
 
 fn timer_settings(
@@ -573,17 +550,16 @@ fn timer_settings(
         if select_name {
             kit::select_all(ui, name_id, &timer.name);
         }
-        timer_draft(
+        timer_field(
             ui,
             rect,
             name_id,
-            timer.name.clone(),
+            &timer.name,
             "",
             t("quickhelp.tools.timer.name", "This timer’s name, as messages and the stage use it."),
-            None,
+            false,
         )
-    })
-    .filter(|name| name.trim() != timer.name);
+    });
     let choices = [
         (t("tools.timer.kind.down_from", "Down from a length"), Kind::Countdown { seconds: 300 }),
         (t("tools.timer.kind.down_to", "Down to a time of day"), Kind::CountdownTo { hour: 11, minute: 0, second: 0 }),
@@ -655,9 +631,8 @@ fn timer_duration(
     faint: &str,
 ) -> Option<Option<u32>> {
     let shown = current.map(|seconds| timers::clock_text(i64::from(seconds))).unwrap_or_default();
-    let typed = kit::fold_row(ui, caption, |ui, rect| {
-        timer_draft(ui, rect, id, shown, faint, timer_time_hint(), Some(fixed(13.0)))
-    })?;
+    let typed =
+        kit::fold_row(ui, caption, |ui, rect| timer_field(ui, rect, id, &shown, faint, timer_time_hint(), true))?;
     if typed.trim().is_empty() { Some(None) } else { timers::parse_clock(&typed).map(Some) }
 }
 
@@ -675,8 +650,7 @@ fn timer_time_field(
     let key = Rect::from_min_size(pos2(rect.max.x - 28.0, rect.min.y), vec2(28.0, rect.height()));
     let field = rect.with_max_x(key.min.x - 6.0);
     let (hour, minute, second) = current;
-    let typed =
-        timer_draft(ui, field, id, form.time_of_day(hour, minute, second), "", timer_time_hint(), Some(fixed(13.0)));
+    let typed = timer_field(ui, field, id, &form.time_of_day(hour, minute, second), "", timer_time_hint(), true);
     let time = typed.and_then(|text| form.parse_timer_time(&text, hour)).unwrap_or(current);
     let clock = kit::mark_key(ui, key, id.with("pad"), Icon::Clock, 15.0, false)
         .hint(t("dash.timer.pad", "Step the time with keys"));
