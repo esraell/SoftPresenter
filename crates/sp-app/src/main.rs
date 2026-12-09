@@ -2865,6 +2865,10 @@ struct UiTarget<'a> {
     /// Testing aid: the size in pixels a capture run lays the window out at, drawn off the
     /// window (see `interface_size::capture_size`), instead of the window's own.
     offscreen: Option<[u32; 2]>,
+    /// Testing aid: a capture run, which draws the frame into a picture of its own afterwards
+    /// (`capture`), so what the frame is drawn with goes to the GPU even when nothing is drawn
+    /// into the window.
+    captured: bool,
 }
 
 /// Draws one frame of the interface in a window and returns what was drawn, for a capture.
@@ -2874,7 +2878,7 @@ fn paint_ui(
     target: UiTarget<'_>,
     mut full: egui::FullOutput,
 ) -> (Vec<egui::ClippedPrimitive>, egui_wgpu::ScreenDescriptor, repaints::PaintTimes) {
-    let UiTarget { of, surface, set_up, renderer, ctx, label, offscreen } = target;
+    let UiTarget { of, surface, set_up, renderer, ctx, label, offscreen, captured } = target;
     let mut times = repaints::PaintTimes::default();
     let mut step = Instant::now();
     let mut lap = |into: &mut Duration| {
@@ -2893,9 +2897,6 @@ fn paint_ui(
         size_in_pixels: offscreen.unwrap_or([set_up.size().0, set_up.size().1]),
         pixels_per_point: full.pixels_per_point,
     };
-    let mut encoder = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
-    let extra = renderer.update_buffers(&gpu.device, &gpu.queue, &mut encoder, &jobs, &screen);
-    lap(&mut times.upload);
     // A surface whose last set-up was lost still has the size before (or none): nothing is
     // drawn into it. Whoever draws the window sets the surface up again before a later drawing
     // and sets the time of that drawing (`SetUp::follow`, `SetUp::next_try`); nothing here asks
@@ -2903,6 +2904,24 @@ fn paint_ui(
     // Nor is a surface asked that kept this thread waiting for its last picture, until it is
     // due again: the window isn't being shown (see `surface_setup`).
     let ask = offscreen.is_none() && set_up.drawable() && set_up.may_ask(Instant::now());
+    // What the frame is drawn with (its triangles) goes to the GPU only for a frame that may be
+    // drawn: into the window, when its surface is asked, or into a capture's picture. A surface
+    // asked for its next picture waits until the GPU has got through the pictures before it,
+    // which keeps a window's drawings to the pace of the GPU; a surface left alone waits for
+    // nothing, and its window may still be drawn many times a second. Handed over at each of
+    // those drawings, the triangles piled up on a computer that draws with its processor
+    // (Windows' WARP) faster than it got through them, 1.6 GB more in 15 seconds of a window
+    // drawn all the time, in front of the screens' own work on the same GPU; and quitting,
+    // which lets the window's surface go only once the GPU is done, took more than three
+    // minutes.
+    let hand_over = ask || captured;
+    let mut encoder = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
+    let extra = if hand_over {
+        renderer.update_buffers(&gpu.device, &gpu.queue, &mut encoder, &jobs, &screen)
+    } else {
+        Vec::new()
+    };
+    lap(&mut times.upload);
     let next = ask.then(|| {
         // Testing aid: SOFTPRESENTER_WINDOW_NOT_SHOWN (see `surface_setup::not_shown_aid`).
         if surface_setup::not_shown_aid(of) {
@@ -2968,11 +2987,11 @@ fn paint_ui(
         gpu.queue.present(frame);
         lap(&mut times.present);
         surface_setup::race_aid_drew(of, screen.size_in_pixels);
-    } else {
+    } else if hand_over || !full.textures_delta.set.is_empty() {
         // No frame to draw into (the window is hidden or covered). The interface's data for
-        // this frame has already been handed to the GPU queue, and it stays in memory until
-        // something is submitted, so submit it anyway. Skipping this leaked memory on every
-        // frame drawn while the window could not be seen.
+        // this frame, or its textures' changes, have already been handed to the GPU queue, and
+        // they stay in memory until something is submitted, so submit them anyway. Skipping
+        // this leaked memory on every frame drawn while the window could not be seen.
         gpu.queue.submit(extra.into_iter().chain(std::iter::once(encoder.finish())));
     }
     for id in &full.textures_delta.free {
@@ -13095,6 +13114,7 @@ impl App {
             ctx: egui_ctx,
             label: "home window",
             offscreen,
+            captured: self.options.capture_home.is_some(),
         };
         let (jobs, screen, times) = paint_ui(gpu, target, full);
         // A surface still to be set up (a set-up lost, or a picture it refused) has the window
@@ -13953,6 +13973,7 @@ impl App {
             ctx: &panel.ctx,
             label: "panel window",
             offscreen: None,
+            captured: self.options.capture_home.is_some(),
         };
         let (jobs, screen, _) = paint_ui(gpu, target, full);
         // A surface still to be set up has the window drawn again when its next try is due.
