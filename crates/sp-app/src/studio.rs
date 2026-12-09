@@ -9493,7 +9493,7 @@ pub mod tests {
         assert_eq!(names(&state, 1), ["Four", "Three", "One", "Two", "One", "Three", "Two"]);
         assert_eq!(
             state.notices.take_newest().as_deref(),
-            Some("Added 2 songs to Evening. 2 of those added were already in Evening.")
+            Some("Added 2 presentations to Evening. 2 of those added were already in Evening.")
         );
     }
 
