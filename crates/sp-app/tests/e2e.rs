@@ -4553,9 +4553,21 @@ fn the_screens_start_again_after_a_panic_in_a_fade() {
 
 #[test]
 fn the_screens_cut_after_two_panics_in_fades() {
-    let name = "the_screens_cut_after_two_panics_in_fades";
+    the_screens_cut_after_two_panics("the_screens_cut_after_two_panics_in_fades", "fade:3@2");
+}
+
+#[test]
+fn a_panic_caching_the_first_pictures_counts_as_a_fade_panic() {
+    the_screens_cut_after_two_panics(
+        "a_panic_caching_the_first_pictures_counts_as_a_fade_panic",
+        "fade-cache@2;fade:2@3",
+    );
+}
+
+fn the_screens_cut_after_two_panics(name: &'static str, panics: &str) {
     let Some(run) = Run::new(name) else { return };
-    let copy = copy_whose_screens_panic(&run, "fade:3@2", &[]);
+    let copy = copy_whose_screens_panic(&run, panics, &[("SOFTPRESENTER_FADE_CACHE", "1")]);
+    let cuts = "[output] The screens switched to cuts only after two panics during fades.";
     copy.ok(&["go", "Brighter"]);
     let first = sent_rests_on(&run, 0, "the first slide");
     copy.ok(&["settings", "set", "transition=dissolve:2"]);
@@ -4565,6 +4577,7 @@ fn the_screens_cut_after_two_panics_in_fades() {
     let after = wait_for_log(&run, from, "and were started again", Duration::from_secs(60));
     let second = sent_rests_on(&run, after, "the second slide after the first restart");
     assert!(!sent_alike(&first, &second), "the slides look alike{}", run.context());
+    assert!(!run.log().contains(cuts), "the screens cut after one panic{}", run.context());
 
     let from = run.log().len();
     copy.ok(&["previous"]);
@@ -4577,6 +4590,7 @@ fn the_screens_cut_after_two_panics_in_fades() {
     let shown = sent_rests_on(&run, from, "the second slide by a cut");
     assert!(sent_alike(&shown, &second), "the second slide was not shown{}", run.context());
     let log = run.log();
+    assert_eq!(log.matches(cuts).count(), 1, "the switch to cuts was logged once{}", run.context());
     let sent = sent_pictures(log.get(from..).unwrap_or_default());
     assert!(
         sent.iter().all(|(id, mean)| (mean - second[id]).abs() < 0.3),
@@ -5619,9 +5633,12 @@ fn sp_creates_blank_presentations_and_accepts_both_presentation_aliases() {
     let copy = run.start(&[]);
     let blank = copy.ok(&["song", "new", "Blank Sermon Slides", "--blank"]);
     assert!(blank.text.starts_with("Made the presentation Blank Sermon Slides."), "{}", blank.text);
-    let words = copy.ok(&["presentation", "new", "River", "--words", "The river flows"]);
-    assert!(words.text.starts_with("Made the presentation River."), "{}", words.text);
+    let empty = copy.ok(&["song", "new", "Empty Sermon Slides"]);
+    assert!(empty.text.starts_with("Made the presentation Empty Sermon Slides."), "{}", empty.text);
+    let words = copy.ok(&["song", "new", "River", "--words", "The river flows"]);
+    assert!(words.text.starts_with("Made the song River."), "{}", words.text);
     let reply = copy.ok(&["presentation", "new", "River", "--words", "The river rises"]);
+    assert!(reply.text.starts_with("Made the song River."), "{}", reply.text);
     assert!(reply.text.contains("There was already a presentation called River"), "{}", reply.text);
     copy.refused(&["presentation", "delete", "Blank Sermon Slides"], "a presentation made in SoftPresenter");
     let old_list = copy.ok(&["songs"]);
@@ -5629,6 +5646,11 @@ fn sp_creates_blank_presentations_and_accepts_both_presentation_aliases() {
     assert_eq!(list.data, old_list.data);
     assert_eq!(list.text, old_list.text);
     assert!(list.text.contains("Blank Sermon Slides") && list.text.contains("River"));
+    let file = run.file("River Song.txt");
+    std::fs::write(&file, "[Verse 1]\nThe river turns").expect("words in a file");
+    copy.ok(&["library", "new", "Hymns"]);
+    let words = copy.ok(&["song", "new", "River Song", &file.to_string_lossy(), "--library", "Hymns"]);
+    assert!(words.text.starts_with("Made the song River Song into the library Hymns."), "{}", words.text);
     copy.quit().assert_clean(&run);
     let saved = song_file_with(&run.data, "Blank Sermon Slides").expect("the blank presentation's file");
     let blank = sp_model::from_json(&saved).expect("the presentation");

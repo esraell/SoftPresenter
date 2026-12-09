@@ -1,4 +1,6 @@
 {
+  "remote.song.made": "Se creó la canción {title}.",
+  "remote.song.made_in": "Se creó la canción {title} en la biblioteca {library}.",
   "remote.presentation.made": "Se creó la presentación {title}.",
   "remote.presentation.made_in": "Se creó la presentación {title} en la biblioteca {library}.",
   "remote.presentation.already_named": "Ya había una presentación llamada {title}. Indica su número (sp presentations) para distinguirlas.",

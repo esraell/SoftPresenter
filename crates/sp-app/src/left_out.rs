@@ -128,7 +128,7 @@ fn warned(theme: &Theme, version: Option<sp_model::Uuid>, open: &ThemeTemplate) 
     let has = |slide: &Slide, role: &Role| slide.objects.iter().any(|object| object.role.as_ref() == Some(role));
     let main = Role::primary();
     let songs = [probe(&[main.clone(), Role::translation()], false), probe(std::slice::from_ref(&main), false)];
-    if open.songs && !open.bible && open.style_for(&main).is_none() {
+    if open.songs && open.style_for(&main).is_none() {
         // As a screen drawing a song's slide with this template shows it.
         let shows_main = |slide: &Slide| match version {
             Some(_) => has(&open.in_version(slide), &main),
@@ -335,16 +335,13 @@ mod tests {
     }
 
     #[test]
-    fn a_template_used_for_bible_never_offers_to_make_a_verse_box_main() {
+    fn a_template_for_songs_and_bible_warns_when_songs_lose_their_main_words() {
         let mut theme = Theme::builtin();
-        let bible = theme.bible_template_index();
-        let open = &mut theme.templates[bible];
-        open.songs = true;
-        open.boxes[0].role = role("verse");
-        let mut edit = ThemeEdit::of(0, theme);
-        edit.template = bible;
-        let state = HomeState { theme_edit: Some(edit), ..HomeState::default() };
-        assert_eq!(warning(&state), None);
+        let open = &mut theme.templates[0];
+        open.bible = true;
+        open.boxes.retain(|style| style.role != Role::primary());
+        let state = HomeState { theme_edit: Some(ThemeEdit::of(0, theme)), ..HomeState::default() };
+        assert_eq!(warning(&state), Some(Warning::NoMain { own: None }));
     }
 
     #[test]

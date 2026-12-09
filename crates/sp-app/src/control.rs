@@ -3779,14 +3779,28 @@ impl crate::App {
                 self.with_state(|state| state.new_song_request = Some(request));
                 let same =
                     self.listed_songs().iter().filter(|(_, have)| have.eq_ignore_ascii_case(title.trim())).count();
+                let new_at = self.show.presentations().len();
                 self.handle_songs();
-                let mut text = match &into {
-                    Some(library) => crate::i18n::tf(
+                let has_words = self
+                    .show
+                    .presentations()
+                    .get(new_at)
+                    .is_some_and(|song| song.slides().any(|(_, slide)| slide.has_song_words()));
+                let mut text = match (has_words, &into) {
+                    (true, Some(library)) => crate::i18n::tf(
+                        "remote.song.made_in",
+                        "Made the song {title} into the library {library}.",
+                        &[("title", title.trim()), ("library", library)],
+                    ),
+                    (true, None) => {
+                        crate::i18n::tf("remote.song.made", "Made the song {title}.", &[("title", title.trim())])
+                    }
+                    (false, Some(library)) => crate::i18n::tf(
                         "remote.presentation.made_in",
                         "Made the presentation {title} into the library {library}.",
                         &[("title", title.trim()), ("library", library)],
                     ),
-                    None => crate::i18n::tf(
+                    (false, None) => crate::i18n::tf(
                         "remote.presentation.made",
                         "Made the presentation {title}.",
                         &[("title", title.trim())],

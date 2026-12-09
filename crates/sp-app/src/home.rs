@@ -5160,27 +5160,33 @@ fn theme_line_of(state: &HomeState, show: &Show) -> Option<ThemeLine> {
     use crate::left_out::Warning;
     let main = sp_model::Role::primary;
     let warning = crate::left_out::warning(state);
+    let bible = state.theme_edit.as_ref().and_then(ThemeEdit::open_template).is_some_and(|open| open.bible);
     match warning {
         Some(Warning::NoMain { own }) => {
             // A box called as the Main box is, is offered to be made it; with none, one is added.
             let key = match own {
-                Some((role, name)) => (
-                    tf(
-                        "edit.theme_line.make_box_main",
-                        "Make {box} the Main Box",
-                        &[("box", &crate::i18n::quoted(&name))],
-                    ),
-                    t("edit.theme_line.make_main.hint", "Make that box the one that holds a song\u{2019}s main words"),
-                    ThemeLineKey::MakeMain(role),
-                ),
-                None => (
+                Some((role, name)) => (!bible).then(|| {
+                    (
+                        tf(
+                            "edit.theme_line.make_box_main",
+                            "Make {box} the Main Box",
+                            &[("box", &crate::i18n::quoted(&name))],
+                        ),
+                        t(
+                            "edit.theme_line.make_main.hint",
+                            "Make that box the one that holds a song\u{2019}s main words",
+                        ),
+                        ThemeLineKey::MakeMain(role),
+                    )
+                }),
+                None => Some((
                     t("edit.theme_line.add_main", "Add a Main Box").to_owned(),
                     t(
                         "edit.theme_line.add_main.hint",
                         "Add a box that holds a song\u{2019}s main words to this template",
                     ),
                     ThemeLineKey::AddBox(main(), main().label()),
-                ),
+                )),
             };
             return Some(ThemeLine {
                 words: t(
@@ -5189,7 +5195,7 @@ fn theme_line_of(state: &HomeState, show: &Show) -> Option<ThemeLine> {
                 )
                 .to_owned(),
                 care: true,
-                key: Some(key),
+                key,
             });
         }
         Some(Warning::MainElsewhere { role, name }) => {
@@ -5200,11 +5206,16 @@ fn theme_line_of(state: &HomeState, show: &Show) -> Option<ThemeLine> {
                     &[("box", &crate::i18n::quoted(&name))],
                 ),
                 care: true,
-                key: Some((
-                    t("edit.theme_line.make_main", "Make It Main").to_owned(),
-                    t("edit.theme_line.make_main.hint", "Make that box the one that holds a song\u{2019}s main words"),
-                    ThemeLineKey::MakeMain(role),
-                )),
+                key: (!bible).then(|| {
+                    (
+                        t("edit.theme_line.make_main", "Make It Main").to_owned(),
+                        t(
+                            "edit.theme_line.make_main.hint",
+                            "Make that box the one that holds a song\u{2019}s main words",
+                        ),
+                        ThemeLineKey::MakeMain(role),
+                    )
+                }),
             });
         }
         _ => {}
@@ -16719,6 +16730,28 @@ mod tests {
             key(&mut state, pressed(Key::Z, Modifiers::COMMAND), &mut time);
             assert_eq!(roles(&state), ["translation", "reference"]);
             assert!(theme_line_of(&state, &show).is_some());
+        });
+    }
+
+    #[test]
+    fn a_bible_template_keeps_the_song_warning_and_hides_only_make_main() {
+        crate::i18n::with_language(crate::i18n::Language::English, || {
+            let show = three_songs();
+            let mut theme = Theme::builtin();
+            let open = &mut theme.templates[0];
+            open.bible = true;
+            let mut own = open.boxes.remove(0);
+            let mut state = HomeState { theme_edit: Some(ThemeEdit::of(0, theme)), ..HomeState::default() };
+            let line = theme_line_of(&state, &show).expect("the warning about lost words");
+            assert!(line.words.contains("won’t show their main words"), "{}", line.words);
+            assert!(matches!(line.key, Some((_, _, ThemeLineKey::AddBox(..)))));
+
+            own.role = sp_model::Role("verse".to_owned());
+            let open = &mut state.theme_edit.as_mut().unwrap().theme.templates[0];
+            open.boxes.push(own);
+            let line = theme_line_of(&state, &show).expect("the warning about words in another box");
+            assert!(line.words.contains("main words go in"), "{}", line.words);
+            assert!(line.key.is_none(), "the verse box cannot be made Main");
         });
     }
 

@@ -404,8 +404,8 @@ fn redo_items(state: &mut HomeState, removed: &RemovedItems, back: bool) -> bool
             // Each item put back pushes those from its place down, the earliest first.
             let places: Vec<usize> = removed.items.iter().map(|(at, _)| *at).collect();
             state.items_moved(|place| Some(place_after_putting_back(place, &places)));
-            state.live_item = removed.live_item.or(state.live_item);
-            state.services.chosen = removed.chosen.or(state.services.chosen);
+            state.live_item = state.live_item.or(removed.live_item);
+            state.services.chosen = state.services.chosen.or(removed.chosen);
             state.item_picks.places = places;
             state.item_picks.anchor = state.item_picks.places.first().copied();
             state.item_picks.made_in(&state.services);
@@ -792,22 +792,31 @@ mod tests {
         assert!(step.redo(&mut state, true));
         assert_eq!((state.live_item, state.services.chosen), (Some(5), Some(5)));
         let stops = [1, 0, 2, 3, 4, 0].map(|at| Stop::Song { at, slides: true });
-        let next = running::step(
-            &Situation {
-                stops: &stops,
-                titles: &[],
-                open: state.services.chosen,
-                here: Here::Item(on_screen(&state).unwrap()),
-                at_end: true,
-                at_start: false,
-                continuous: true,
-                picked: None,
-                showing: true,
-            },
-            true,
-        );
-        assert_eq!(next, Do::Stay(End::Playlist { last: true }));
+        let next = |state: &HomeState| {
+            running::step(
+                &Situation {
+                    stops: &stops,
+                    titles: &[],
+                    open: state.services.chosen,
+                    here: Here::Item(on_screen(state).unwrap()),
+                    at_end: true,
+                    at_start: false,
+                    continuous: true,
+                    picked: None,
+                    showing: true,
+                },
+                true,
+            )
+        };
+        assert_eq!(next(&state), Do::Stay(End::Playlist { last: true }));
         assert!(step.redo(&mut state, false));
         assert_eq!((state.live_item, state.services.chosen), (None, None));
+
+        // A click on a slide in the first Alpha makes it open and live before Undo.
+        (state.live_item, state.services.chosen) = (Some(1), Some(1));
+        assert!(step.redo(&mut state, true));
+        assert_eq!(alphas(&state), [1, 5]);
+        assert_eq!((state.live_item, state.services.chosen, on_screen(&state)), (Some(1), Some(1), Some(1)));
+        assert_eq!(next(&state), Do::Start { item: 2, last: false });
     }
 }

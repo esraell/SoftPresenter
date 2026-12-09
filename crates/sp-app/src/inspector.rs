@@ -167,7 +167,7 @@ pub fn link_name(link: sp_model::TextLink) -> &'static str {
         TextLink::Clock { .. } => t("inspector.link.clock", "Clock"),
         TextLink::Date => t("inspector.link.date", "Date"),
         TextLink::Timer { .. } => t("inspector.link.timer_kind", "Timer"),
-        TextLink::SongTitle => t("inspector.link.song_title", "Title"),
+        TextLink::SongTitle => t("inspector.link.song_title", "Song Title"),
         TextLink::Group => t("inspector.link.group", "Group"),
         TextLink::SlideLabel => t("inspector.link.slide_label", "Slide Label"),
         TextLink::NextSlide => t("inspector.link.next_slide", "Next Slide"),
@@ -4013,16 +4013,19 @@ mod tests {
     use crate::editor::EditDraft;
 
     #[test]
-    fn the_linked_title_is_named_for_any_presentation() {
+    fn the_linked_song_title_has_the_same_name_as_on_stage() {
         use crate::i18n::{Language, with_language};
         for (language, expected) in [
-            (Language::English, "Title"),
-            (Language::German, "Titel"),
-            (Language::Spanish, "Título"),
-            (Language::Russian, "Название"),
-            (Language::Ukrainian, "Назва"),
+            (Language::English, "Song Title"),
+            (Language::German, "Liedtitel"),
+            (Language::Spanish, "Título de la canción"),
+            (Language::Russian, "Название песни"),
+            (Language::Ukrainian, "Назва пісні"),
         ] {
-            assert_eq!(with_language(language, || link_name(sp_model::TextLink::SongTitle)), expected);
+            with_language(language, || {
+                assert_eq!(link_name(sp_model::TextLink::SongTitle), expected);
+                assert_eq!(crate::stage::item_name(&sp_model::Role("song-title".to_owned())), expected);
+            });
         }
     }
 

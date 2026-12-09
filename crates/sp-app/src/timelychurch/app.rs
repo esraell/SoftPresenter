@@ -39,6 +39,12 @@ fn playlist_fingerprint(service: &Service) -> String {
     super::fingerprint_of(&(&service.name, &service.items))
 }
 
+fn save_baseline(origin: &mut ServiceOrigin, fingerprint: String) {
+    origin.made = fingerprint;
+    origin.keeps_repeats = true;
+    origin.newer = None;
+}
+
 fn now() -> i64 {
     chrono::Utc::now().timestamp()
 }
@@ -312,8 +318,7 @@ impl crate::App {
                             held.push(playlist.name.clone());
                         }
                         PlaylistStep::Remake => {
-                            origin.made = made_fingerprint;
-                            origin.newer = None;
+                            save_baseline(origin, made_fingerprint);
                             playlist.name = made.name;
                             playlist.items = made.items;
                             playlist_changed = true;
@@ -329,8 +334,7 @@ impl crate::App {
                             playlist_changed = true;
                         }
                         PlaylistStep::UpdateBaseline => {
-                            origin.made = made_fingerprint;
-                            origin.newer = None;
+                            save_baseline(origin, made_fingerprint);
                             playlist_changed = true;
                         }
                         PlaylistStep::Withdraw => {
@@ -354,6 +358,7 @@ impl crate::App {
                             source: super::SOURCE.to_owned(),
                             key: key.clone(),
                             made: made_fingerprint,
+                            keeps_repeats: true,
                             date: planned.date.clone(),
                             newer: None,
                             removed: false,
@@ -676,7 +681,7 @@ impl crate::App {
         let song_keys = running.home_state.song_keys.clone();
         let playlist = running.home_state.services.list.get(at).ok_or("That playlist is gone.")?;
         let origin = playlist.origin.clone().filter(|o| o.source == super::SOURCE);
-        let Some(origin) = origin else { return Err(format!("{} isn't from TimelyChurch.", playlist.name)) };
+        let Some(mut origin) = origin else { return Err(format!("{} isn't from TimelyChurch.", playlist.name)) };
         if origin.newer.is_none() {
             return Err(format!("{} has no newer version waiting.", playlist.name));
         }
@@ -693,11 +698,11 @@ impl crate::App {
             song_keys.get(*copies.get(&seen.key)?).cloned()
         });
         let name = playlist.name.clone();
-        let fingerprint = playlist_fingerprint(&made);
+        save_baseline(&mut origin, playlist_fingerprint(&made));
         replace_playlist(
             &mut running.home_state,
             at,
-            Service { origin: Some(ServiceOrigin { made: fingerprint, newer: None, ..origin }), ..made },
+            Service { origin: Some(origin), ..made },
             showing.and_then(|showing| showing.item),
         );
         Ok(format!("{name} is now as TimelyChurch has it."))
@@ -790,8 +795,9 @@ fn playlist_step(playlist: &Service, made: &Service) -> PlaylistStep {
         return if origin.newer.is_some() { PlaylistStep::Withdraw } else { PlaylistStep::Nothing };
     }
     if playlist_fingerprint(playlist) == origin.made {
-        PlaylistStep::Remake
-    } else {
+        return PlaylistStep::Remake;
+    }
+    if !origin.keeps_repeats {
         // Older copies kept only the first occurrence of each song. A full fingerprint can
         // compare repeats, but an older baseline only tells us whether those first occurrences
         // changed. Preserve local edits when the service still matches that baseline.
@@ -799,13 +805,10 @@ fn playlist_step(playlist: &Service, made: &Service) -> PlaylistStep {
         let once: Vec<_> =
             made.items.iter().filter(|&item| song_key_of(item).is_none_or(|key| seen.insert(key))).collect();
         if once.len() < made.items.len() && super::fingerprint_of(&(&made.name, once)) == origin.made {
-            PlaylistStep::UpdateBaseline
-        } else if origin.newer.as_deref() == Some(fresh.as_str()) {
-            PlaylistStep::Nothing
-        } else {
-            PlaylistStep::Offer(fresh)
+            return PlaylistStep::UpdateBaseline;
         }
     }
+    if origin.newer.as_deref() == Some(fresh.as_str()) { PlaylistStep::Nothing } else { PlaylistStep::Offer(fresh) }
 }
 
 /// The services a list answered now shows were removed in TimelyChurch: followed before, not in
@@ -866,6 +869,7 @@ mod checks {
                 source: "timelychurch".to_owned(),
                 key: "k".to_owned(),
                 made: String::new(),
+                keeps_repeats: true,
                 date: None,
                 newer: None,
                 removed: true,
@@ -918,6 +922,7 @@ mod checks {
             source: "timelychurch".to_owned(),
             key: "church/setlist/1".to_owned(),
             made: playlist_fingerprint(&made),
+            keeps_repeats: true,
             date: None,
             newer: None,
             removed: false,
@@ -962,17 +967,39 @@ mod checks {
     }
 
     #[test]
+    fn a_reprise_is_offered_after_a_local_edit_to_a_service_with_no_repeats() {
+        let baseline = made(&["opening", "a", "b"]);
+        let edited = Service { items: playlist(&["opening", "b", "a"]).items, ..baseline };
+        let saved = crate::service::Services { list: vec![edited], ..Default::default() };
+        let read = crate::service::Services::from_json(&saved.to_json()).expect("read");
+        let reprise = playlist(&["opening", "a", "b", "a"]);
+        assert_eq!(playlist_step(&read.list[0], &reprise), PlaylistStep::Offer(playlist_fingerprint(&reprise)));
+    }
+
+    #[test]
     fn an_edited_playlist_saved_before_repeats_were_kept_does_not_get_a_false_offer() {
-        let old = made(&["a", "b"]);
+        let mut old = playlist(&["a", "b"]);
+        let origin: ServiceOrigin = serde_json::from_value(serde_json::json!({
+            "source": "timelychurch",
+            "key": "church/setlist/1",
+            "made": playlist_fingerprint(&old),
+        }))
+        .expect("an origin saved before repeats were kept");
+        assert!(!origin.keeps_repeats);
+        old.origin = Some(origin);
         let edited = Service { items: playlist(&["b", "a"]).items, ..old.clone() };
         let unchanged = playlist(&["a", "b", "a"]);
         assert_eq!(playlist_step(&old, &unchanged), PlaylistStep::Remake);
         assert_eq!(playlist_step(&edited, &unchanged), PlaylistStep::UpdateBaseline);
         assert!(matches!(playlist_step(&edited, &playlist(&["a", "c", "a"])), PlaylistStep::Offer(_)));
         let mut updated = edited;
-        updated.origin.as_mut().unwrap().made = playlist_fingerprint(&unchanged);
-        assert_eq!(playlist_step(&updated, &unchanged), PlaylistStep::Nothing);
-        assert!(matches!(playlist_step(&updated, &playlist(&["a", "b", "a", "a"])), PlaylistStep::Offer(_)));
+        save_baseline(updated.origin.as_mut().unwrap(), playlist_fingerprint(&unchanged));
+        let saved = crate::service::Services { list: vec![updated], ..Default::default() };
+        let read = crate::service::Services::from_json(&saved.to_json()).expect("read");
+        let updated = &read.list[0];
+        assert!(updated.origin.as_ref().unwrap().keeps_repeats);
+        assert_eq!(playlist_step(updated, &unchanged), PlaylistStep::Nothing);
+        assert!(matches!(playlist_step(updated, &playlist(&["a", "b", "a", "a"])), PlaylistStep::Offer(_)));
     }
 
     #[test]

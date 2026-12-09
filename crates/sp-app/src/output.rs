@@ -793,7 +793,8 @@ impl PretendSlow {
 /// Testing aid: SOFTPRESENTER_OUTPUT_PANIC=PLACE, PLACE:TIMES or either with @SLIDES (several
 /// with `;` between) makes the screens' thread panic at a place in its work, as a fault nobody
 /// has found yet would: `draw` (as a drawing of every screen begins), `fade` (as a step of a
-/// fade begins), `ndi` (as the pictures for NDI and DeckLink are about to be drawn), `present`
+/// fade begins), `fade-cache` (as the fade's first pictures are cached), `ndi` (as the pictures
+/// for NDI and DeckLink are about to be drawn), `present`
 /// (with a window's next picture in hand, before it is shown), `readback` (with copies for NDI
 /// and DeckLink on their way back from the GPU), `shutdown` (as the thread is told the app is
 /// closing) or `restart` (as it starts over after a panic; `slow-restart` makes starting over
@@ -812,6 +813,7 @@ struct PretendPanic {
 enum PanicPlace {
     Draw,
     Fade,
+    FadeCache,
     Ndi,
     Present,
     Readback,
@@ -836,6 +838,7 @@ impl PretendPanic {
         let place = match place.trim() {
             "draw" => PanicPlace::Draw,
             "fade" => PanicPlace::Fade,
+            "fade-cache" => PanicPlace::FadeCache,
             "ndi" => PanicPlace::Ndi,
             "present" => PanicPlace::Present,
             "readback" => PanicPlace::Readback,
@@ -2194,6 +2197,8 @@ struct Output {
     /// When the transition under way began, and which it is. Every window follows this one
     /// clock, so they stay in step.
     fading: Option<(Instant, sp_model::Transition)>,
+    /// A fade's sides are being painted, which can happen before its clock starts.
+    caching_fade: bool,
     /// Whether a fade draws each slide once into a texture and then only blends (see
     /// `cache_sides`); false draws both slides again at every step, as it always did.
     fade_cache: bool,
@@ -2510,8 +2515,12 @@ fn run(
             let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| output.stop_ndi()));
             return;
         }
-        let after =
-            restarts.another(Instant::now(), output.drew_whole, output.shows_nothing(), output.fading.is_some());
+        let after = restarts.another(
+            Instant::now(),
+            output.drew_whole,
+            output.shows_nothing(),
+            output.caching_fade || output.fading.is_some(),
+        );
         // Whether a window's next picture was in hand (taken from the window system and not yet
         // shown): it was let go as the thread unwound, and the window's surface is set up again
         // for it (see `Output::start_again`).
@@ -2521,10 +2530,10 @@ fn run(
             return hold(&mut output, &rx);
         }
         let take_off = after != After::Again;
+        let cuts_only = restarts.fade_panics >= 2;
+        let switched_to_cuts = cuts_only && !output.cuts_only;
         let began = Instant::now();
-        let again = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            output.start_again(take_off, restarts.fade_panics >= 2)
-        }));
+        let again = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| output.start_again(take_off, cuts_only)));
         if !matches!(again, Ok(true)) {
             crate::applog::problem(
                 "output",
@@ -2532,6 +2541,9 @@ fn run(
                  restart SoftPresenter to bring them back.",
             );
             return hold(&mut output, &rx);
+        }
+        if switched_to_cuts {
+            crate::applog::event("output", "The screens switched to cuts only after two panics during fades.");
         }
         crate::applog::problem(
             "output",
@@ -2757,6 +2769,7 @@ impl Output {
             },
             targets: Vec::new(),
             fading: None,
+            caching_fade: false,
             ndi: Vec::new(),
             ndi_silent: Vec::new(),
             ndi_sound: Vec::new(),
@@ -5038,13 +5051,17 @@ impl Output {
         {
             return None;
         }
-        self.cache_with(what, |painter, device, queue| {
+        self.caching_fade = true;
+        self.panic_aid(PanicPlace::FadeCache);
+        let cached = self.cache_with(what, |painter, device, queue| {
             let old = match painted.filter(|painted| (painted.width(), painted.height()) == (w, h)) {
                 Some(painted) => painter.cache_copy(device, queue, painted)?,
                 None => painter.cache_whole(device, queue, from, w, h)?,
             };
             Ok((old, painter.cache_whole(device, queue, to, w, h)?))
-        })
+        });
+        self.caching_fade = false;
+        cached
     }
 
     /// Has the painter draw pictures into textures, as `paint` has it draw a picture: a GPU
@@ -7861,6 +7878,7 @@ mod tests {
         assert_eq!(PretendPanic::parse("ndi@1"), aid(PanicPlace::Ndi, 1, 1));
         for (word, place) in [
             ("present", PanicPlace::Present),
+            ("fade-cache", PanicPlace::FadeCache),
             ("readback", PanicPlace::Readback),
             ("shutdown", PanicPlace::Shutdown),
             ("restart", PanicPlace::Restart),

@@ -1,4 +1,6 @@
 {
+  "remote.song.made": "Создана песня {title}.",
+  "remote.song.made_in": "Создана песня {title} в библиотеке {library}.",
   "remote.presentation.made": "Создана презентация {title}.",
   "remote.presentation.made_in": "В библиотеке {library} создана презентация {title}.",
   "remote.presentation.already_named": "Презентация с названием {title} уже есть. Укажите её номер (sp presentations), чтобы их различить.",

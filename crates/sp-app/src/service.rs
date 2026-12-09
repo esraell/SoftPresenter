@@ -193,6 +193,9 @@ pub struct ServiceOrigin {
     /// The fingerprint of the playlist (its name and items) as it was made: it is untouched
     /// while it still has it.
     pub made: String,
+    /// The baseline includes all occurrences of each song, even when there were no repeats.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub keeps_repeats: bool,
     /// The service's date, `YYYY-MM-DD`, when the planner gave one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub date: Option<String>,
