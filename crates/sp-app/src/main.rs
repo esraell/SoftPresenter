@@ -1218,6 +1218,8 @@ pub struct SongsTo {
     /// How presentation files come in (as slides, or as pictures), when it was said; otherwise
     /// as each kind was last brought in.
     pub deck_as: Option<deck::ImportAs>,
+    /// How to read plain text with Latin and Cyrillic lyrics.
+    pub text_mode: sp_model::SongTextMode,
     /// Brought in by a download in the background (a free songbook): the window is left as it
     /// is, with no song chosen and nothing open closed.
     pub quiet: bool,
@@ -1484,7 +1486,7 @@ pub(crate) fn duplicate_song(
 /// it), or a song bundle's songs (whose pictures and videos are brought in with them).
 enum SongRead {
     Song { song: Result<sp_model::Presentation, String>, path: PathBuf, library: Option<String> },
-    Document { song: sp_model::Presentation, shown: pro_media::Shown, path: PathBuf, library: Option<String> },
+    Document { read: load::ImportedFile, path: PathBuf, library: Option<String> },
     Bundle { opened: bundle::Opened, path: PathBuf, library: Option<String> },
 }
 
@@ -1500,6 +1502,17 @@ const MOST_COPIED: u64 = 300 * 1024 * 1024;
 enum Bring<'a, 'b> {
     Bundle(&'a mut Bringing<'b>, &'a bundle::Song),
     Document(&'a pro_media::Shown),
+    AsWritten(Box<sp_model::Presentation>),
+}
+
+fn read_import_layout(
+    shown: Option<&pro_media::Shown>,
+    as_written: Option<Box<sp_model::Presentation>>,
+) -> Option<Bring<'_, '_>> {
+    match shown {
+        Some(shown) => Some(Bring::Document(shown)),
+        None => as_written.map(Bring::AsWritten),
+    }
 }
 
 /// A song bundle being taken in, song by song: what became of its pictures and videos brought
@@ -1532,6 +1545,7 @@ fn already_here(
 struct Imported {
     /// The titles of the songs imported.
     titles: Vec<String>,
+    as_written: Vec<load::WrittenVersion>,
     /// A sentence for each file or song that didn't come in (one here already among them).
     problems: Vec<String>,
     /// Presentations being made into slides.
@@ -8477,7 +8491,10 @@ impl App {
         let name = match what {
             // Asked by `mirror`, with the device's name; by `reports`, once; and for songs dropped
             // on a playlist, held back, as they land.
-            outside::Waiting::Mirror(_) | outside::Waiting::Reports | outside::Waiting::Drop(_) => return,
+            outside::Waiting::Mirror(_)
+            | outside::Waiting::Reports
+            | outside::Waiting::Drop(_)
+            | outside::Waiting::AsWritten(_) => return,
             outside::Waiting::Song(index) => self.show.presentations().get(index).map_or_else(
                 || crate::i18n::t("notices.ask.a_song", "A song").to_owned(),
                 |song| crate::i18n::quoted(&song.title),
@@ -8798,12 +8815,22 @@ impl App {
             }
             return;
         }
+        if let outside::Waiting::AsWritten(id) = what {
+            self.import_as_written(id);
+            return;
+        }
         let result = match (what, reload) {
             (outside::Waiting::Song(index), true) => self.reload_song(index),
             (outside::Waiting::Song(index), false) => self.keep_song(index),
             (outside::Waiting::Theme(index), true) => self.reload_theme(index),
             (outside::Waiting::Theme(index), false) => self.keep_theme(index),
-            (outside::Waiting::Mirror(_) | outside::Waiting::Reports | outside::Waiting::Drop(_), _) => return,
+            (
+                outside::Waiting::Mirror(_)
+                | outside::Waiting::Reports
+                | outside::Waiting::Drop(_)
+                | outside::Waiting::AsWritten(_),
+                _,
+            ) => return,
         };
         // The answer is noted in the list (a problem with it too, and the question stays).
         let said = match result {
@@ -8821,6 +8848,49 @@ impl App {
         if let Some(running) = self.running.as_mut() {
             running.home_state.notices.outcome(said);
             running.home_window.request_redraw();
+        }
+    }
+
+    /// Replaces only the songs this notice imported, in the slots their playlists already use.
+    fn import_as_written(&mut self, id: u64) {
+        let Some(running) = self.running.as_mut() else { return };
+        let state = &mut running.home_state;
+        let versions = state.notices.take_written_versions(id);
+        let mut refresh = false;
+        let mut replaced = 0_usize;
+        let total = versions.len();
+        for version in versions {
+            let Some((index, changes)) = version.replace(&mut self.show, &state.removed_songs) else { continue };
+            self.unsaved.push(index);
+            state.picked_slides.retain(|at| at.presentation != index);
+            if state.editing.as_ref().is_some_and(|draft| draft.at.presentation == index) {
+                state.editing = None;
+                state.edit_steps.clear();
+                state.edit_redo.clear();
+            }
+            refresh |= changes.slides;
+            replaced += 1;
+        }
+        if replaced > 0 {
+            running.thumbs.clear_except(&mut running.egui_renderer, |_| false);
+            state.notices.info(crate::i18n::tf(
+                "notices.import.read_as_written",
+                "Imported as written: {count}",
+                &[("count", &crate::i18n::count(replaced as u64))],
+            ));
+        }
+        if replaced < total {
+            state.notices.trouble(crate::i18n::t(
+                "notices.import.changed_since",
+                "Songs edited or deleted since import were skipped.",
+            ));
+        }
+        running.home_window.request_redraw();
+        if replaced > 0 {
+            self.save_unsaved();
+        }
+        if refresh {
+            self.refresh_output();
         }
     }
 
@@ -9807,7 +9877,7 @@ impl App {
         // gives its sections and details, and a song with a verse and a chorus sings the chorus
         // after each verse); with none, one empty slide in a first verse, named in the language
         // set ("Verse 1", «Куплет 1»).
-        let mut parsed = sp_model::import_song_text(&title, &asked.words);
+        let (mut parsed, _) = sp_model::import_song_text(&title, &asked.words, sp_model::SongTextMode::AsWritten);
         parsed.name_chorus_after(&home::chorus_after_name());
         let mut copyright = parsed.copyright.clone();
         let theme = asked.theme.and_then(|at| self.themes.get(at));
@@ -10002,17 +10072,14 @@ impl App {
             }
             let song = if load::is_song_file(path) {
                 load::read_song_file(path)
-                    .map(|song| load::ImportedFile { song, shown: None })
+                    .map(|song| load::ImportedFile { song, shown: None, as_written: None })
                     .map_err(|reason| load::NotImported::from(format!("{name}: {reason}")))
             } else {
-                load::import_document(path)
+                load::import_document_with(path, to.text_mode)
             };
             let (path, library) = (path.clone(), library.clone());
             read.push(match song {
-                Ok(load::ImportedFile { song, shown: Some(shown) }) => {
-                    SongRead::Document { song, shown, path, library }
-                }
-                Ok(load::ImportedFile { song, shown: None }) => SongRead::Song { song: Ok(song), path, library },
+                Ok(read) => SongRead::Document { read, path, library },
                 Err(refused) => {
                     done.refuse(&refused.said, &path);
                     done.empty += usize::from(refused.empty);
@@ -10125,9 +10192,18 @@ impl App {
                     self.take_song(song, &path, &library, None, chosen_library, (&mut have, &mut ids), false, done);
                 }
                 SongRead::Song { song: Err(problem), .. } => done.problems.push(problem),
-                SongRead::Document { song, shown, path, library } => {
-                    let from = Some(Bring::Document(&shown));
-                    self.take_song(song, &path, &library, from, chosen_library, (&mut have, &mut ids), false, done);
+                SongRead::Document { read, path, library } => {
+                    let from = read_import_layout(read.shown.as_ref(), read.as_written);
+                    self.take_song(
+                        read.song,
+                        &path,
+                        &library,
+                        from,
+                        chosen_library,
+                        (&mut have, &mut ids),
+                        false,
+                        done,
+                    );
                 }
                 SongRead::Bundle { opened, path, library } => {
                     // Its songs one after another, in its order, sharing its pictures and videos.
@@ -10259,14 +10335,24 @@ impl App {
             song.id = Uuid::new_v4();
         }
         // The pictures and videos it shows come into the library, and its slides show them.
-        match from {
-            Some(Bring::Bundle(bringing, read)) => self.bring_bundle_media(&mut song, bringing, read, done),
-            Some(Bring::Document(shown)) => self.bring_document_media(&mut song, shown, done),
-            None => {}
-        }
+        let as_written = match from {
+            Some(Bring::Bundle(bringing, read)) => {
+                self.bring_bundle_media(&mut song, bringing, read, done);
+                None
+            }
+            Some(Bring::Document(shown)) => {
+                self.bring_document_media(&mut song, shown, done);
+                None
+            }
+            Some(Bring::AsWritten(written)) => Some(load::as_imported(*written, path)),
+            None => None,
+        };
         done.titles.push(song.title.clone());
         ids.insert(song.id);
         let (index, key) = self.store_song(song);
+        if let Some(written) = as_written {
+            done.as_written.push(load::WrittenVersion::new(self.show.presentations()[index].clone(), written));
+        }
         have.insert(look, index);
         done.first.get_or_insert(index);
         done.landed.push(index);
@@ -10746,11 +10832,12 @@ impl App {
         }
         let text = words.join(" ");
         if let Some(running) = self.running.as_mut() {
-            if done.problems.iter().any(|problem| !problem.ends_with(already())) {
-                running.home_state.notices.trouble(text.clone());
+            let kind = if done.problems.iter().any(|problem| !problem.ends_with(already())) {
+                notices::Kind::Trouble
             } else {
-                running.home_state.notices.info(text.clone());
-            }
+                notices::Kind::Info
+            };
+            running.home_state.notices.imported(kind, text.clone(), &done.as_written);
             running.home_window.request_redraw();
         }
         text

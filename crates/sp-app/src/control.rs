@@ -817,6 +817,21 @@ pub fn shown_args(args: &[String]) -> Vec<String> {
     if secret { vec![args[0].clone(), args[1].clone(), "…".to_owned()] } else { args.to_vec() }
 }
 
+/// The file arguments of `song import` after its presentation mode has been taken out.
+pub(crate) fn song_import_paths(words: &[String]) -> (Vec<std::path::PathBuf>, sp_model::SongTextMode) {
+    let mode = if words.iter().any(|w| w == "--as-written") {
+        sp_model::SongTextMode::AsWritten
+    } else {
+        sp_model::SongTextMode::PairLanguages
+    };
+    let paths = words
+        .iter()
+        .filter(|w| !matches!(w.as_str(), "--skip" | "--replace" | "--keep-both" | "--as-written"))
+        .map(std::path::PathBuf::from)
+        .collect();
+    (paths, mode)
+}
+
 /// The app doesn't share the terminal's folder, so a file or folder named in `song import`,
 /// `song new` or `bible install` is sent as a full path. Only those commands: elsewhere a word
 /// that happens to match a file in the folder (a song called "notes") is meant as words.
@@ -863,7 +878,9 @@ fn with_full_paths(args: Vec<String>) -> Vec<String> {
         }
         return args;
     }
-    let names_files = (first("song") && second(&["import", "new", "text"]))
+    let song_import = first("song") && second(&["import"]);
+    let names_files = song_import
+        || (first("song") && second(&["new", "text"]))
         || (first("media") && second(&["add"]))
         || (first("audio") && second(&["add"]))
         || (first("prop") && second(&["new"]))
@@ -875,6 +892,7 @@ fn with_full_paths(args: Vec<String>) -> Vec<String> {
     args.into_iter()
         .enumerate()
         .map(|(at, word)| match Path::new(&word) {
+            _ if at >= 2 && song_import && word == "--as-written" => word,
             // The word after `--as` says how, and is never a file.
             _ if at > 2 && args_were.get(at - 1).is_some_and(|w| w == "--as") => word,
             path if at >= 2 && path.exists() => {
@@ -1189,7 +1207,7 @@ Presentations (songs among them), libraries and playlists
   song new TITLE [FILE.txt]    a new presentation, its words from a song text file
   song new TITLE --words TEXT  a new presentation, its words given as song text (one word, quoted)
   song new TITLE --blank       a new presentation of one blank slide
-  song import FILE… | FOLDER…  import songs (text, lyric, ChordPro, rich text, Word, .pro,
+  song import FILE… | FOLDER… [--as-written]  import songs (text, lyric, ChordPro, rich text, Word, .pro,
                                .proBundle); a folder becomes a library of its name
   songs find [--in FOLDER]…    look for songbooks, libraries and song files on this computer
                                (Documents, Downloads, Desktop, SoftProjector's folder, and
@@ -2496,6 +2514,9 @@ impl crate::App {
                     .notices
                     .answer(id, answer)
                     .ok_or_else(|| format!("Notice {id} isn't a question that takes the answer {answer}."))?;
+                if matches!(what, crate::outside::Waiting::AsWritten(_)) {
+                    self.only_at_the_computer(crate::remote::policy::AtComputer::ImportSongs)?;
+                }
                 let mark = state.notices.mark();
                 self.choose_outside(what, reload);
                 let state = &self.running.as_ref().ok_or("The app isn't ready.")?.home_state;
@@ -3819,11 +3840,7 @@ impl crate::App {
                     deck_as = Some(how.ok_or("--as slides, or --as pictures")?);
                     words.drain(at..=at + 1);
                 }
-                let mut paths: Vec<std::path::PathBuf> = words
-                    .iter()
-                    .filter(|w| !matches!(w.as_str(), "--skip" | "--replace" | "--keep-both"))
-                    .map(std::path::PathBuf::from)
-                    .collect();
+                let (mut paths, text_mode) = song_import_paths(&words);
                 if paths.is_empty() {
                     return Err("song import FILE…".to_owned());
                 }
@@ -3849,7 +3866,7 @@ impl crate::App {
                     let text = said_packs.join("\n");
                     return if any_in { Ok(Reply::done(text)) } else { Err(text) };
                 }
-                let done = self.import_songs_to(&paths, &crate::SongsTo { deck_as, ..crate::SongsTo::default() });
+                let done = self.import_songs_to(&paths, &crate::SongsTo { deck_as, text_mode, ..crate::SongsTo::default() });
                 let (imported, problems, decks) = (&done.titles, &done.problems, &done.decks);
                 let mut busy: Vec<String> = Vec::new();
                 if !decks.is_empty() {

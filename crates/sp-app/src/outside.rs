@@ -115,6 +115,8 @@ pub enum Waiting {
     Mirror(u64),
     Reports,
     Drop(u64),
+    /// The notice offering the original layout of a two-language import.
+    AsWritten(u64),
 }
 
 #[cfg(test)]

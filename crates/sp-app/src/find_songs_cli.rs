@@ -82,7 +82,7 @@ struct Importing {
     ids: HashSet<Uuid>,
     /// The library's songs looked at for `have`; songs added since are looked at as they come.
     known_upto: usize,
-    queue: VecDeque<(usize, Presentation, PathBuf, Option<crate::pro_media::Shown>)>,
+    queue: VecDeque<(usize, find_songs::ReadSong)>,
     done: crate::Imported,
     /// Songs that came in, by source, and those the library had already.
     came: Vec<usize>,
@@ -397,7 +397,7 @@ impl crate::App {
             match importing.rx.try_recv() {
                 Ok(Taken::Have(have)) => importing.have = Some(have),
                 Ok(Taken::Songs(at, songs)) => {
-                    importing.queue.extend(songs.into_iter().map(|(song, path, shown)| (at, song, path, shown)));
+                    importing.queue.extend(songs.into_iter().map(|read| (at, read)));
                 }
                 Ok(Taken::Problems(problems)) => importing.problems.extend(problems),
                 Ok(Taken::Done) => importing.read_all = true,
@@ -426,16 +426,16 @@ impl crate::App {
                 }
             }
             while Instant::now() < slice
-                && let Some((at, song, path, shown)) = importing.queue.pop_front()
+                && let Some((at, (read, path))) = importing.queue.pop_front()
             {
                 let library = importing.names.get(at).cloned();
                 let before = importing.done.titles.len();
                 let landed = importing.done.landed.len();
                 self.take_song(
-                    song,
+                    read.song,
                     &path,
                     &library,
-                    shown.as_ref().map(crate::Bring::Document),
+                    crate::read_import_layout(read.shown.as_ref(), read.as_written),
                     None,
                     (&mut have, &mut importing.ids),
                     true,
@@ -510,7 +510,7 @@ impl crate::App {
         self.finish_find_job(job, Ok(english));
         if let Some(running) = self.running.as_mut() {
             let state = &mut running.home_state;
-            state.notices.info(said);
+            state.notices.imported(crate::notices::Kind::Info, said, &importing.done.as_written);
             let trouble = find_songs::problems_words(&importing.problems);
             if let Some(trouble) = &trouble {
                 state.notices.trouble(trouble.clone());

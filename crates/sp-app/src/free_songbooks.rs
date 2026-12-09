@@ -1090,7 +1090,7 @@ mod tests {
     }
 
     fn song(title: &str, words: &str) -> Presentation {
-        sp_model::import_song_text(title, words)
+        sp_model::import_song_text(title, words, sp_model::SongTextMode::AsWritten).0
     }
 
     #[test]

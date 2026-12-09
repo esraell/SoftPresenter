@@ -274,9 +274,16 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   colon, numbered "Припев 1.2" too) comes in with every part named and coloured as a
   SoftProjector songbook's are, and a "&Куплет" or "&Припев" part as more slides of the verse or
   chorus before; a name that is also a word ("Dia", "Ende", "Slide") starts a part only alone
-  or with a number.
+  or with a number. In plain text, English and Russian or Ukrainian lyrics can come in with
+  both languages on each slide. The language the words start with goes first, and the next
+  run in the other script becomes its translation, even across a blank line. The import
+  notice offers **Import as written** to restore the original layout in the same library
+  and playlist entries. Use `sp song import FILE --as-written` to keep that layout from the
+  start. A named section written out again with the same words shares one group, with the
+  **As sung** arrangement playing the sections in the written order.
 - **Imported songs are tidied** (every kind above but SoftPresenter's own songs and song packs).
-  - **Titles:** a garbled title (UTF-8 read as an older code page and saved that way, such as
+  - **Titles:** when a text song takes its title from a filename with underscores and no spaces,
+    the underscores become spaces. A garbled title (UTF-8 read as an older code page and saved that way, such as
     "╨Ñ╨▓╨░╨╗╨░" or "lifeΓÇÖs") is put back, but only when reading it back as bytes gives
     UTF-8 with letters. Right Russian, Ukrainian, Spanish or English titles are never changed.
     A file's ending (".docx", ".txt", ".pro"…) and a comma, semicolon or colon at the end come

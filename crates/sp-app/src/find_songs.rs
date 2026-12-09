@@ -1232,7 +1232,13 @@ fn folder_source(
         if until() {
             return Err(Cut);
         }
-        let song = if load::is_song_file(&file) { load::read_song_file(&file) } else { load::import_file(&file) };
+        let song = if load::is_song_file(&file) {
+            load::read_song_file(&file)
+        } else {
+            load::import_document_with(&file, sp_model::SongTextMode::PairLanguages)
+                .map(|read| read.song)
+                .map_err(|refused| refused.said)
+        };
         if let Ok(song) = song {
             counted.count(song, &file, known);
             readable.push(file);
@@ -1284,7 +1290,7 @@ fn text_reads_as_song(path: &Path) -> bool {
 
 /// A song read again to import: the song, the file it came from, and, for a song document of
 /// pictures, what its slides show that comes in with it.
-pub type ReadSong = (Presentation, PathBuf, Option<crate::pro_media::Shown>);
+pub type ReadSong = (load::ImportedFile, PathBuf);
 
 /// Reads a source again to import it, through the import's own readers: its songs, each with
 /// the file it came from, and anything the operator should be told of it.
@@ -1295,7 +1301,7 @@ pub fn read_again(source: &Source) -> (Vec<ReadSong>, Vec<String>) {
                 read.songs
                     .into_iter()
                     .filter(|(_, name)| name == book)
-                    .map(|(song, _)| (song, file.clone(), None))
+                    .map(|(song, _)| (load::ImportedFile { song, shown: None, as_written: None }, file.clone()))
                     .collect(),
                 read.cautions,
             ),
@@ -1307,12 +1313,15 @@ pub fn read_again(source: &Source) -> (Vec<ReadSong>, Vec<String>) {
             for file in files {
                 let name = file.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
                 let song = if load::is_song_file(file) {
-                    load::read_song_file(file).map(|song| (song, None)).map_err(|reason| format!("{name}: {reason}"))
+                    load::read_song_file(file)
+                        .map(|song| load::ImportedFile { song, shown: None, as_written: None })
+                        .map_err(|reason| format!("{name}: {reason}"))
                 } else {
-                    load::import_document(file).map(|read| (read.song, read.shown)).map_err(|refused| refused.said)
+                    load::import_document_with(file, sp_model::SongTextMode::PairLanguages)
+                        .map_err(|refused| refused.said)
                 };
                 match song {
-                    Ok((song, shown)) => songs.push((song, file.clone(), shown)),
+                    Ok(read) => songs.push((read, file.clone())),
                     Err(problem) => problems.push(problem),
                 }
             }

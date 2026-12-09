@@ -13,8 +13,12 @@
 //!   "Окончание"…, numbered as "Припев 1.2" too), and a part named with `&` before it
 //!   ("&Куплет", "&Припев") as more slides of the verse or chorus before, as a SoftProjector
 //!   songbook is read.
-//! - A song with a verse and a chorus comes with the arrangement "Chorus after each verse",
-//!   chosen, when singing the chorus after each verse changes the order (`chorus_after.rs`).
+//! - Plain text can pair successive Latin and Cyrillic runs as main words and translation.
+//!   The first script is the main one. Both scripts must make up at least a fifth of the lines,
+//!   with at least three switches from main to translation within sections.
+//! - Identical named sections in plain text share one group and get an "As sung" arrangement
+//!   in the written order. Otherwise a song can get "Chorus after each verse", chosen when
+//!   it changes the order (`chorus_after.rs`).
 //! - Lyric files as song services give them: the title on the first line, the sections, and a
 //!   footer with the song's catalogue number, its writers and its copyright line, which go into
 //!   the song's details. A church's own licence number in a footer is never kept.
@@ -25,13 +29,15 @@
 //! Slides break at blank lines, and a stretch of more than four lines without one is shared out
 //! into slides of about equal length (eight lines make two slides of four).
 
-use crate::{Copyright, Part, Presentation, parse_song_text, part_of};
+use std::collections::HashMap;
+
+use crate::{Arrangement, Copyright, Part, Presentation, Uuid, parse_song_text, part_of};
 
 /// The most lines a slide gets when a section's lines run on without a blank line.
 pub const MOST_LINES: usize = 4;
 
 /// One line of a song being imported.
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 enum Line {
     /// The start of a section, by its name.
     Section(String),
@@ -41,24 +47,31 @@ enum Line {
     Blank,
 }
 
-/// Reads a song from text written anywhere. `title` is used when the text doesn't give one
-/// (the file's name, say). A song with a verse and a chorus is sung with the chorus after each
-/// verse, in the arrangement "Chorus after each verse" (the app gives it the name in its
-/// language: [`Presentation::name_chorus_after`]).
-pub fn import_song_text(title: &str, text: &str) -> Presentation {
-    let mut song = read_song_text(title, text);
-    song.follow_parts_as_text(crate::CHORUS_AFTER_EACH_VERSE);
-    song
+/// How to read plain text whose Latin and Cyrillic lines look like paired lyrics.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SongTextMode {
+    #[default]
+    PairLanguages,
+    AsWritten,
 }
 
-/// The song in text written anywhere, as [`import_song_text`] reads it, sung as written.
-fn read_song_text(title: &str, text: &str) -> Presentation {
+/// Reads a song and reports whether its lyrics were paired. Uses `title` when the file gives
+/// none, and chooses the arrangement implied by its sections.
+pub fn import_song_text(title: &str, text: &str, mode: SongTextMode) -> (Presentation, bool) {
+    let (mut song, paired) = read_song_text(title, text, mode);
+    if song.arrangement.is_none() {
+        song.follow_parts_as_text(crate::CHORUS_AFTER_EACH_VERSE);
+    }
+    (song, paired)
+}
+
+fn read_song_text(title: &str, text: &str, mode: SongTextMode) -> (Presentation, bool) {
     let text = text.trim_start_matches('\u{feff}').replace("\r\n", "\n").replace('\r', "\n");
     if is_chordpro(&text) {
-        return from_chordpro(title, &text);
+        return (from_chordpro(title, &text), false);
     }
     if is_song_text(&text) {
-        return parse_song_text(title, &text);
+        return (parse_song_text(title, &text), false);
     }
     let lines: Vec<&str> = text.lines().map(str::trim_end).collect();
     // The footer, from the line with the song's catalogue number to the end.
@@ -83,11 +96,205 @@ fn read_song_text(title: &str, text: &str) -> Presentation {
             (None, None) => Line::Words(line.trim().to_owned()),
         }
     });
-    let lines = with_more_gathered(marked);
-    let mut song =
-        parse_song_text(given_title.as_ref().map_or(title, |(_, t)| t.as_str()), &to_song_text(lines.into_iter()));
+    let sections = with_more_gathered(marked);
+    let scripts = match mode {
+        SongTextMode::PairLanguages => paired_scripts(&sections),
+        SongTextMode::AsWritten => None,
+    };
+    let title = given_title.as_ref().map_or(title, |(_, t)| t.as_str());
+    let mut song = parse_song_text(title, "");
+    let mut order = Vec::new();
+    let mut seen = HashMap::<_, std::ops::Range<usize>>::new();
+    for (index, (name, lines)) in sections.iter().enumerate() {
+        let words: Vec<_> = lines
+            .iter()
+            .filter_map(|line| match line {
+                Line::Words(words) => Some(words.split_whitespace().collect::<Vec<_>>()),
+                _ => None,
+            })
+            .collect();
+        if words.is_empty() {
+            continue;
+        }
+        let key = name.as_ref().map(|name| (name, words));
+        if let Some(previous) = key.as_ref().and_then(|key| seen.get(key)) {
+            order.extend(previous.clone());
+            continue;
+        }
+        let mut out = name.as_ref().map_or_else(String::new, |name| format!("[{name}]\n"));
+        if let Some((main, scripts)) = &scripts {
+            write_paired(&mut out, lines, &scripts[index], *main);
+        } else {
+            out.push_str(&to_song_text(lines.iter().cloned()));
+        }
+        let start = song.groups.len();
+        song.groups.extend(parse_song_text(title, &out).groups);
+        let groups = start..song.groups.len();
+        order.extend(groups.clone());
+        if let Some(key) = key {
+            seen.insert(key, groups);
+        }
+    }
+    if order.len() > song.groups.len() {
+        let id = Uuid::new_v4();
+        song.arrangements.push(Arrangement {
+            id,
+            name: crate::AS_SUNG.to_owned(),
+            groups: order.into_iter().map(|at| song.groups[at].id).collect(),
+            auto: false,
+        });
+        song.arrangement = Some(id);
+    }
     song.copyright = footer_details(footer);
-    song
+    (song, scripts.is_some())
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Script {
+    Latin,
+    Cyrillic,
+}
+
+fn line_script(line: &str) -> Option<Script> {
+    // A repeat mark can be a line of its own or the last word of a lyric line.
+    let words = line.split_whitespace();
+    let repeat = words.clone().next_back().is_some_and(|word| {
+        word.strip_prefix(['x', 'X', 'х', 'Х', '×'])
+            .is_some_and(|n| !n.is_empty() && n.bytes().all(|c| c.is_ascii_digit()))
+    });
+    let count = words.clone().count().saturating_sub(usize::from(repeat));
+    let (mut latin, mut cyrillic) = (0, 0);
+    for c in words.take(count).flat_map(str::chars).filter(|c| c.is_alphabetic()) {
+        match c {
+            'A'..='Z'
+            | 'a'..='z'
+            | '\u{00c0}'..='\u{02e4}'
+            | '\u{1d00}'..='\u{1dbf}'
+            | '\u{1e00}'..='\u{1eff}'
+            | '\u{2c60}'..='\u{2c7f}'
+            | '\u{a720}'..='\u{a7ff}'
+            | '\u{ab30}'..='\u{ab6f}'
+            | '\u{ff21}'..='\u{ff5a}'
+            | '\u{10780}'..='\u{107bf}'
+            | '\u{1df00}'..='\u{1dfff}' => latin += 1,
+            '\u{0400}'..='\u{052f}' | '\u{1c80}'..='\u{1c8f}' | '\u{a640}'..='\u{a69f}' | '\u{1e030}'..='\u{1e08f}' => {
+                cyrillic += 1
+            }
+            _ => {}
+        }
+    }
+    match latin.cmp(&cyrillic) {
+        std::cmp::Ordering::Greater => Some(Script::Latin),
+        std::cmp::Ordering::Less => Some(Script::Cyrillic),
+        std::cmp::Ordering::Equal => None,
+    }
+}
+
+fn paired_scripts(sections: &[Section]) -> Option<(Script, Vec<Vec<Script>>)> {
+    let scripts: Vec<Vec<_>> = sections
+        .iter()
+        .map(|(_, lines)| {
+            lines
+                .iter()
+                .filter_map(|line| match line {
+                    Line::Words(words) => Some(line_script(words)),
+                    _ => None,
+                })
+                .collect()
+        })
+        .collect();
+    let main = scripts.iter().flatten().find_map(|&script| script)?;
+    let mut previous = main;
+    let mut main_lines = 0_usize;
+    let mut other_lines = 0;
+    let mut switches = 0;
+    let resolved = scripts
+        .iter()
+        .map(|section| {
+            let mut last = None;
+            section
+                .iter()
+                .map(|script| {
+                    let script = script.unwrap_or(previous);
+                    if script == main {
+                        main_lines += 1;
+                    } else {
+                        other_lines += 1;
+                        switches += usize::from(last == Some(main));
+                    }
+                    last = Some(script);
+                    previous = script;
+                    script
+                })
+                .collect()
+        })
+        .collect();
+    let minimum = (main_lines + other_lines).div_ceil(5_usize);
+    (switches >= 3 && main_lines.min(other_lines) >= minimum).then_some((main, resolved))
+}
+
+fn write_paired(out: &mut String, lines: &[Line], scripts: &[Script], main: Script) {
+    let mut scripts = scripts.iter().copied();
+    let mut runs: Vec<(Script, Vec<String>)> = Vec::new();
+    let mut last = None;
+    for line in lines {
+        match line {
+            Line::Words(words) => {
+                let script = scripts.next().expect("a script for each lyric line");
+                if last != Some(script) {
+                    runs.push((script, Vec::new()));
+                }
+                runs.last_mut().expect("a run for the line").1.push(words.clone());
+                last = Some(script);
+            }
+            _ => last = None,
+        }
+    }
+    let mut runs = runs.iter().peekable();
+    while let Some((script, words)) = runs.next() {
+        if *script != main {
+            write_pair(out, &[], words);
+        } else {
+            let translation = runs.next_if(|(script, _)| *script != main).map_or(&[][..], |(_, words)| words);
+            write_pair(out, words, translation);
+        }
+    }
+}
+
+fn write_pair(out: &mut String, main: &[String], translation: &[String]) {
+    if main.is_empty() {
+        for words in share_out(translation, MOST_LINES) {
+            write_slide(out, &[], words);
+        }
+    } else if main.len() <= MOST_LINES && translation.len() > MOST_LINES {
+        // A longer translation still needs room when the main words fit on one slide.
+        let mut parts = share_out(translation, MOST_LINES).into_iter();
+        write_slide(out, main, parts.next().expect("a long translation has parts"));
+        for words in parts {
+            write_slide(out, &[], words);
+        }
+    } else {
+        let slides = share_out(main, MOST_LINES);
+        let parts = split_into(translation, slides.len());
+        for (words, translation) in slides.into_iter().zip(parts) {
+            write_slide(out, words, translation);
+        }
+    }
+}
+
+fn write_slide(out: &mut String, main: &[String], translation: &[String]) {
+    for line in main {
+        out.push_str(line);
+        out.push('\n');
+    }
+    if !translation.is_empty() {
+        out.push_str("--\n");
+        for line in translation {
+            out.push_str(line);
+            out.push('\n');
+        }
+    }
+    out.push('\n');
 }
 
 /// True when the text is already SoftPresenter's own song text.
@@ -271,13 +478,15 @@ fn year_and_owner(text: &str) -> (String, String) {
     }
 }
 
+type Section = (Option<String>, Vec<Line>);
+
 /// Lines with each part named with `&` put with the part it is more of, after a slide break:
 /// more of a verse goes on in the last verse before it, more of a chorus in the last chorus, as
 /// a SoftProjector songbook is read. With none before (or more of a part of another kind), it
 /// is a part of its own, by the name without the `&`.
-fn with_more_gathered(lines: impl Iterator<Item = Line>) -> Vec<Line> {
+fn with_more_gathered(lines: impl Iterator<Item = Line>) -> Vec<Section> {
     // The parts: each one's name (none for words before the first) and its lines.
-    let mut parts: Vec<(Option<String>, Vec<Line>)> = Vec::new();
+    let mut parts: Vec<Section> = Vec::new();
     let mut into: Option<usize> = None;
     for line in lines {
         match line {
@@ -310,7 +519,7 @@ fn with_more_gathered(lines: impl Iterator<Item = Line>) -> Vec<Line> {
             },
         }
     }
-    parts.into_iter().flat_map(|(name, lines)| name.map(Line::Section).into_iter().chain(lines)).collect()
+    parts
 }
 
 /// Writes marked lines as SoftPresenter's own song text: a `[Name]` line for each section,
@@ -347,7 +556,10 @@ pub fn share_out(lines: &[String], most: usize) -> Vec<&[String]> {
     if lines.is_empty() {
         return Vec::new();
     }
-    let slides = lines.len().div_ceil(most.max(1));
+    split_into(lines, lines.len().div_ceil(most.max(1)))
+}
+
+fn split_into(lines: &[String], slides: usize) -> Vec<&[String]> {
     let (base, extra) = (lines.len() / slides, lines.len() % slides);
     let mut out = Vec::new();
     let mut at = 0;
@@ -532,6 +744,127 @@ pub(crate) fn windows_1252(byte: u8) -> char {
 mod tests {
     use super::*;
 
+    fn import(title: &str, text: &str) -> Presentation {
+        import_song_text(title, text, SongTextMode::PairLanguages).0
+    }
+
+    fn lyrics(song: &Presentation) -> Vec<(Option<&str>, Option<&str>)> {
+        song.groups
+            .iter()
+            .flat_map(|group| &group.slides)
+            .map(|slide| (slide.text_for(&crate::Role::primary()), slide.text_for(&crate::Role::translation())))
+            .collect()
+    }
+
+    #[test]
+    fn plain_text_pairs_each_layout_in_both_script_orders() {
+        for (latin, cyrillic) in [("Light over the hill", "Свет над холмом"), ("The evening settles", "Вечір настає")]
+        {
+            for (main, translation) in [(latin, cyrillic), (cyrillic, latin)] {
+                for (multiline, gap, between) in [(true, "\n\n", "\n\n"), (true, "\n", "\n\n"), (false, "\n", "\n")] {
+                    let (main, translation) = if multiline {
+                        (format!("{main}\n{main}"), format!("{translation}\n{translation}"))
+                    } else {
+                        (main.to_owned(), translation.to_owned())
+                    };
+                    let pair = format!("{main}{gap}{translation}");
+                    let text = format!("Verse 1\n{pair}{between}{pair}{between}{pair}");
+                    let (song, paired) = import_song_text("T", &text, SongTextMode::PairLanguages);
+                    assert!(paired, "{text}");
+                    assert_eq!(lyrics(&song), [(Some(main.as_str()), Some(translation.as_str())); 3], "{text}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn script_majority_keeps_lookalikes_and_repeat_marks() {
+        let main = "А light on Тhe hills";
+        let translation = "Mы видим cвeт нa хoлмах";
+        let text =
+            format!("Verse 1\n{main} x2\nАb\n{translation} x2\nx2\n—\n{main}\n{translation}\n{main}\n{translation}");
+        let (song, paired) = import_song_text("T", &text, SongTextMode::PairLanguages);
+        assert!(paired);
+        assert_eq!(
+            lyrics(&song),
+            [
+                (Some("А light on Тhe hills x2\nАb"), Some("Mы видим cвeт нa хoлмах x2\nx2\n—")),
+                (Some(main), Some(translation)),
+                (Some(main), Some(translation))
+            ]
+        );
+    }
+
+    #[test]
+    fn plain_text_requires_both_line_share_and_switches_within_sections() {
+        for text in [
+            "Verse 1\nThe wind is rising\nThe rain is falling\nВетер над полем\nA lamp is burning",
+            "Verse 1\nWind on the hill\nВетер над холмом\nVerse 2\nLight in the valley\nСвет в долине\nVerse 3\nRain on the road\nA song for the road\nПесня в дороге\nA house on the hill\nA lamp in the house\nA chair by the door\nA bed by the wall\nA window in the wall\nA cloud in the sky\nA bird in the cloud\nA tree by the door\nA leaf on the tree",
+            "Verse 1\nWind on the hill\nVerse 2\nВетер над холмом\nVerse 3\nLight in the valley\nVerse 4\nСвет в долине\nVerse 5\nRain on the road\nVerse 6\nДождь на дороге",
+        ] {
+            let (song, paired) = import_song_text("T", text, SongTextMode::PairLanguages);
+            let (written, written_paired) = import_song_text("T", text, SongTextMode::AsWritten);
+            assert!(!paired && !written_paired, "{text}");
+            assert_eq!(slides(&song), slides(&written));
+            assert!(lyrics(&song).iter().all(|(main, translation)| main.is_some() && translation.is_none()));
+        }
+    }
+
+    #[test]
+    fn long_runs_share_the_translation_and_sections_keep_unpaired_runs() {
+        let text = "Verse 1\nA light\nA road\nA hill\nA river\nA tree\nThe sea\n\nСвет\nДорога\nХолм\nРека\nДерево\nМоре\n\nA new day\nНовый день\nVerse 2\nУтро\n\nThe sky\n\nThe clouds\nОблака";
+        let (song, paired) = import_song_text("T", text, SongTextMode::PairLanguages);
+        assert!(paired);
+        assert_eq!(
+            lyrics(&song),
+            [
+                (Some("A light\nA road\nA hill"), Some("Свет\nДорога\nХолм")),
+                (Some("A river\nA tree\nThe sea"), Some("Река\nДерево\nМоре")),
+                (Some("A new day"), Some("Новый день")),
+                (None, Some("Утро")),
+                (Some("The sky"), None),
+                (Some("The clouds"), Some("Облака")),
+            ]
+        );
+    }
+
+    #[test]
+    fn identical_sections_share_a_group_in_the_written_order() {
+        let text = "Verse 1\nOne\nChorus\nSing  along  \nVerse 2\nTwo\nChorus\nSing along";
+        for mode in [SongTextMode::PairLanguages, SongTextMode::AsWritten] {
+            let (song, paired) = import_song_text("T", text, mode);
+            assert!(!paired);
+            assert_eq!(parts(&song), [("Verse 1", 1), ("Chorus", 1), ("Verse 2", 1)]);
+            assert_eq!(song.arrangements.len(), 1);
+            let order = song.active_arrangement().unwrap();
+            assert_eq!(order.name, crate::AS_SUNG);
+            assert!(!order.auto);
+            let ids: Vec<_> = song.groups.iter().map(|group| group.id).collect();
+            assert_eq!(order.groups, [ids[0], ids[1], ids[2], ids[1]]);
+        }
+    }
+
+    #[test]
+    fn explicit_song_formats_keep_their_layout_even_with_three_script_switches() {
+        let body = "A little rain\nМалий дощ\nA little wind\nМалий вітер\nA little light\nМале світло";
+        for (text, expected) in [
+            (
+                format!("{{title: T}}\n{body}"),
+                parse_song_text(
+                    "T",
+                    "A little rain\nМалий дощ\nA little wind\n\nМалий вітер\nA little light\nМале світло",
+                ),
+            ),
+            (format!("[Verse 1]\n{body}"), parse_song_text("T", &format!("[Verse 1]\n{body}"))),
+        ] {
+            for mode in [SongTextMode::PairLanguages, SongTextMode::AsWritten] {
+                let (song, paired) = import_song_text("T", &text, mode);
+                assert!(!paired, "{text}");
+                assert_eq!(slides(&song), slides(&expected), "{text}");
+            }
+        }
+    }
+
     fn slides(song: &Presentation) -> Vec<(String, Vec<String>)> {
         song.groups
             .iter()
@@ -554,8 +887,8 @@ mod tests {
             "Only words\n--\nТолько слова\n".to_owned(),
             include_str!("../../../samples/sample-song.txt").to_owned(),
         ] {
-            assert_eq!(slides(&import_song_text("T", &text)), slides(&parse_song_text("T", &text)), "{text}");
-            assert_eq!(import_song_text("T", &text).title, "T");
+            assert_eq!(slides(&import("T", &text)), slides(&parse_song_text("T", &text)), "{text}");
+            assert_eq!(import("T", &text).title, "T");
         }
     }
 
@@ -563,7 +896,7 @@ mod tests {
     fn a_lyric_file_gives_its_title_sections_slides_and_details_but_never_the_church_licence() {
         // Written for this test, in the shape such files have.
         let text = "Lantern Song\r\n\r\nVerse 1\r\nA light along the shore\r\nA road we walked before\r\nA song upon the wind\r\nA home to come back in\r\nThe night is nearly done\r\nThe morning has begun\r\n\r\nChorus\r\nShine on, shine on\r\nUntil the dark is gone\r\n\r\nCCLI Song # 1234567\r\nAnna Writer | Ben Writer\r\n© 2021 Harbour Music\r\nFor use solely with the SongSelect® Terms of Use. All rights reserved. www.ccli.com\r\nCCLI License # 7654321\r\n";
-        let song = import_song_text("file name", text);
+        let song = import("file name", text);
         assert_eq!(song.title, "Lantern Song");
         let got = slides(&song);
         assert_eq!(got.len(), 3, "six lines share out as three and three; the chorus is one slide");
@@ -579,7 +912,7 @@ mod tests {
     #[test]
     fn plain_text_with_section_lines_in_russian_and_without_a_title() {
         let text = "Куплет 1:\nСвет над рекой\nПесня над тобой\n\nПРИПЕВ\nДомой, домой\n";
-        let song = import_song_text("Река", text);
+        let song = import("Река", text);
         assert_eq!(song.title, "Река", "no title line: the given one");
         let got = slides(&song);
         assert_eq!((got[0].0.as_str(), got[1].0.as_str()), ("Куплет 1", "Припев"));
@@ -608,7 +941,7 @@ mod tests {
         let text = "Куплет 1\nСвет над рекой\nПесня над тобой\n\nПрипев\nДомой, домой\n\n&Припев\nСкоро домой\n\n\
             Куплет 2\nВечер настал\n\n&Куплет 2\nИ день прошёл\n\nВставка\nТихо\n\nприпев 1.2\nДомой опять\n\n\
             Куплет 3:\nНочь пришла\n\nОКОНЧАНИЕ\nАминь\n";
-        let song = import_song_text("Река", text);
+        let song = import("Река", text);
         assert_eq!(song.title, "Река");
         assert_eq!(
             parts(&song),
@@ -649,7 +982,7 @@ mod tests {
     fn a_song_written_as_softprojector_keeps_them_in_ukrainian_too() {
         let text = "Приспів\nРадій, радій\n\nКуплет 1\nСонце встає\nнад полем\n\nКуплет 2\nВечір настав\n\n\
             Приспів 2\nСпівай, співай\n\nКуплет 3\nНіч прийшла\n\nЗакінчення\nАмінь\n";
-        let song = import_song_text("Поле", text);
+        let song = import("Поле", text);
         let names: Vec<&str> = song.groups.iter().map(|group| group.name.as_str()).collect();
         assert_eq!(names, ["Приспів", "Куплет 1", "Куплет 2", "Приспів 2", "Куплет 3", "Закінчення"]);
         assert_eq!(
@@ -660,10 +993,11 @@ mod tests {
 
     #[test]
     fn a_song_with_its_chorus_written_after_every_verse_is_sung_as_written() {
-        let song = import_song_text("T", "Verse 1\nOne\n\nChorus\nSing\n\nVerse 2\nTwo\n\nChorus\nSing\n");
+        let song = import("T", "Verse 1\nOne\n\nChorus\nSing\n\nVerse 2\nTwo\n\nChorus\nSing\nAlong\n");
+        assert_eq!(parts(&song), [("Verse 1", 1), ("Chorus", 1), ("Verse 2", 1), ("Chorus", 1)]);
         assert!(song.arrangements.is_empty());
         assert_eq!(song.arrangement, None);
-        let song = import_song_text("T", "[Verse 1]\nOne\n\n[Chorus]\nSing\n\n[Verse 2]\nTwo\n");
+        let song = import("T", "[Verse 1]\nOne\n\n[Chorus]\nSing\n\n[Verse 2]\nTwo\n");
         assert_eq!(sung(&song), ["Verse 1", "Chorus", "Verse 2", "Chorus"], "SoftPresenter's own text too");
     }
 
@@ -727,16 +1061,16 @@ mod tests {
 
     #[test]
     fn words_with_no_sections_keep_their_first_line_and_break_at_blank_lines() {
-        let song = import_song_text("Words", "Hold on\n\nthree\nfour\n");
+        let song = import("Words", "Hold on\n\nthree\nfour\n");
         assert_eq!(song.title, "Words", "a first line on its own isn't taken for a title without sections");
         assert_eq!(slides(&song).len(), 2);
-        assert_eq!(slides(&import_song_text("W", "a\nb\nc\nd\ne\nf\ng\nh\n")).len(), 2, "eight lines make two slides");
+        assert_eq!(slides(&import("W", "a\nb\nc\nd\ne\nf\ng\nh\n")).len(), 2, "eight lines make two slides");
     }
 
     #[test]
     fn chordpro_gives_title_sections_and_words_without_chords() {
         let text = "# made for this test\n{title: River Song}\n{artist: Anna Writer}\n{key: G}\n\n{comment: Verse 1}\n[G]Down by the [C]river\nWe [D]sing  [G]\n\n{start_of_chorus}\nFlow on, [Em]flow on\n{end_of_chorus}\n\n{sot}\ne|---0---|\n{eot}\n{start_of_verse: Verse 2}\nUp on the hill\n{end_of_verse}\n";
-        let song = import_song_text("file", text);
+        let song = import("file", text);
         assert_eq!(song.title, "River Song");
         assert_eq!(song.copyright.author, "Anna Writer");
         let got = slides(&song);
