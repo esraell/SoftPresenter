@@ -1195,9 +1195,19 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   from that tab is on: a timer running, a message up (on the screens or the stage), a prop
   shown, audio playing, captions on screen. In a language where a name is too long for its
   share of the row ("Temporizadores"), each key is as wide as its word needs and they wrap as
-  they fall; no name is cut. A tab's page has its heading at the top, which stays put while
-  the cards scroll under it and fade out below it; at the foot the last cards fade while there
-  is more below.
+  they fall; no name is cut. A tab key carries no tag of its shortcut, even with Show keys on
+  buttons on (there is no room beside the name and the lamp): its Quick Help hint says the
+  shortcut. A key that has the keyboard (Tab gives it that) has a light ring round it, as a
+  card does. A tab's page that starts with its heading keeps it at the top, where it stays put
+  while the cards scroll under it and fade out below it; a heading that comes after something
+  else (a notice above it) scrolls with the page, and never covers it. At the foot the last
+  cards fade while there is more below. Words cut short with "…" in a card's settings say the
+  whole of themselves on hover, with Quick Help on or off. With the computer set to reduce
+  motion (macOS: System Settings › Accessibility › Display › Reduce motion; Windows: Settings ›
+  Accessibility › Visual effects › Animation effects off) every lamp, key and fold changes at
+  once; a change of the setting is followed within two seconds. On Linux the setting is not
+  read yet. A lamp whose tab was closed while it changed is simply at its new state when the
+  tab is opened again: it plays no fade left over.
 - Enter and Space leave the live controls alone when those controls have keyboard focus. Click
   to clear a layer, show or hide a message or prop, run a macro, start or stop announcements,
   or use the live video controls. The show's own shortcuts still work.
@@ -1413,7 +1423,11 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   Every piece of the bar is 32 points tall on one line: the views are a slider whose chosen
   view is a raised cap, the search is the same pill as the slider's track, and a key in the bar
   does not move when pressed, it dims a little. The search leaves room before the clock for a
-  running timer's time where the window is wide enough for both.
+  running timer's time where the window is wide enough for both. As the window narrows the
+  search shrinks, saying its short words ("Find") once the usual ones no longer fit, down to
+  100 points; before it would have less than that, the name SoftPresenter beside the mark is
+  left out and the mark stands alone (so the search still shows at 1100 points wide in every
+  language); only with less room than that is the search left out.
 - **Quick Help:** the top bar's `?` switches it on and off (off on a new install, and remembered
   after that). On, everything that can be pointed at (every key, field, switch, tab, slide, list
   row and card) says what it does in one plain sentence under it; a switch or key in a row of
@@ -1564,7 +1578,8 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   Media key with the media's transition; the Audio key, which is heard and not seen, as every
   other lamp, lit in a tenth of a second and dark in four tenths). ON SCREEN and CLEAR change
   at once. A layer key's name too wide for its key is set smaller, down to 8.5 points, and
-  only then gives way to the language's short form; it is never cut. Nothing from the preview
+  only then gives way to the language's short form, which is set smaller the same way; it is
+  never cut. Nothing from the preview
   down to Clear All moves, whatever is on screen. In a window under 780 points tall nothing is
   removed: the layer keys are 36 points tall and Clear All 40 (44 and 50 otherwise), the room
   above the tab keys is 12 points (18 otherwise), and where there is still too little room

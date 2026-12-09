@@ -83,6 +83,24 @@ pub const CLEAR_ALL_EDGE: Color32 = Color32::from_rgb(0x99, 0x2c, 0x10);
 /// Small words on the preview block's black.
 pub const SCREEN_DIM: Color32 = Color32::from_rgb(0xa3, 0xa3, 0x9c);
 
+/// A layer key's word and the size it is set in, for `room`. It is never cut and never ends
+/// in "...": too wide, it is set smaller, in half points down to 8.5; where the language's
+/// usual word is too long even then, its short form stands in, and shrinks the same way (at
+/// 8.5 if it must, when even that is too wide).
+fn layer_name(ui: &egui::Ui, key: &'static str, english: &'static str, room: f32) -> (String, f32) {
+    let fits = |words: &str| {
+        let wide_at = |size: f32| spaced(ui, words, fixed_semibold(size), TEXT, 0.6).size().x;
+        kit::fitting_size(wide_at, LAYER_NAME, LAYER_NAME_LEAST, room)
+    };
+    let usual = t(key, english).to_uppercase();
+    if let Some(size) = fits(&usual) {
+        return (usual, size);
+    }
+    let short = ts(key, english).to_uppercase();
+    let size = fits(&short).unwrap_or(LAYER_NAME_LEAST);
+    (short, size)
+}
+
 /// How Clear All is drawn, by how lit it is (1 while anything shows): its face and the edge it
 /// stands on fade together between the orange and a plain key's grey, so the edge that shows
 /// under a press is grey whenever the key is grey, and neither changes under the pointer.
@@ -1051,6 +1069,11 @@ pub fn block_button(ui: &mut egui::Ui, size: egui::Vec2, text: &str, key: &str, 
     response
 }
 
+/// Where the top bar keeps whether its name ("SoftPresenter", beside the mark) is shown.
+fn bar_name_id() -> egui::Id {
+    egui::Id::unique("top bar name shown")
+}
+
 /// The find box in the bar along the top: its id, so that Find can hand it the keyboard and a
 /// search that ends can take the keyboard away again.
 pub fn find_box_id() -> egui::Id {
@@ -1248,6 +1271,9 @@ const RUNNING_TIMER_MIN_WIDTH: f32 = 48.0;
 /// about 62 points wide) and the space either side.
 const TIMER_ROOM: f32 = 12.0 + 66.0 + 10.0 - 14.0;
 const RUNNING_TIMER_MAX_WIDTH: f32 = 280.0;
+/// The least the search field is wide: room for its short words and its "/" key. With less
+/// room than this between the views and the clock, it is left out.
+const FIND_LEAST: f32 = 100.0;
 
 /// Paints the timer's name and time at the right end of `room`. Whether the name was cut
 /// short, and where what was painted begins.
@@ -1295,13 +1321,18 @@ pub fn toolbar(ui: &mut egui::Ui, show: &Show, state: &mut HomeState, commands: 
         let mark = Rect::from_min_size(pos2(bar.min.x + 14.0, middle - 7.0), vec2(20.0, 14.0));
         ui.painter().rect_filled(mark, 4.0, TEXT);
         ui.painter().circle_filled(pos2(mark.max.x - 5.0, mark.min.y + 5.0), 2.0, TALLY);
-        let name = ui.painter().text(
-            pos2(mark.max.x + 9.0, middle),
-            Align2::LEFT_CENTER,
-            "SoftPresenter",
-            semibold(15.5),
-            TEXT,
-        );
+        // The name gives way before the search does: in a window too narrow for both (the
+        // views and the keys are wider in some languages), the mark stands alone. Whether
+        // there is room is known once the rest of the bar is laid out, so it follows the
+        // drawing before this one (see `name_fits` below).
+        let name_shown = ui.data(|data| data.get_temp::<bool>(bar_name_id())).unwrap_or(true);
+        let name = ui.painter().layout_no_wrap("SoftPresenter".to_owned(), semibold(15.5), TEXT);
+        let name_room = 9.0 + name.size().x;
+        let mut name_ends = mark.max.x;
+        if name_shown {
+            ui.painter().galley(pos2(mark.max.x + 9.0, middle - name.size().y / 2.0), name, TEXT);
+            name_ends += name_room;
+        }
 
         // The views. They are numbered as the View menu and the command line number them (Show,
         // Edit, Bible, and Themes, which is a kind of the Edit view), and stand in the switch
@@ -1341,7 +1372,7 @@ pub fn toolbar(ui: &mut egui::Ui, show: &Show, state: &mut HomeState, commands: 
             crate::keys::hint(t("topbar.view.edit.hint", "Edit"), "3", false),
         ];
         let hints: Vec<&str> = hints.iter().map(String::as_str).collect();
-        let at = pos2(name.max.x + 14.0, middle - BAR_PIECE / 2.0);
+        let at = pos2(name_ends + 14.0, middle - BAR_PIECE / 2.0);
         // Nine letters at most: the mode tabs have a budget (Culto, Biblia, Editar).
         let views =
             [t("topbar.view.service", "Service"), t("topbar.view.bible", "Bible"), t("topbar.view.edit", "Edit")];
@@ -1484,14 +1515,21 @@ pub fn toolbar(ui: &mut egui::Ui, show: &Show, state: &mut HomeState, commands: 
         let into_second = u64::from(chrono::Timelike::nanosecond(&now) % 1_000_000_000);
         ui.ctx().request_repaint_after(std::time::Duration::from_nanos(1_000_000_000 - into_second));
 
-        // The search takes the room between the views and the clock, up to its full width;
-        // where there is too little for it, it is left out.
+        // The search takes the room between the views and the clock, up to its full width. As
+        // the room runs out it shrinks, saying its short words ("Find") where the usual ones
+        // no longer fit, down to FIND_LEAST; only with less room than that is it left out.
         // It leaves room before the clock for a running timer's time, while it can and still be
         // 140 points wide; it is as wide whether a timer runs or not, so nothing moves when one
         // starts.
         let room = clock.min.x - 14.0 - (switch.max.x + 14.0);
+        // The name is shown while the search has its least room beside it.
+        let name_fits = room + if name_shown { 0.0 } else { -name_room } >= FIND_LEAST;
+        if name_fits != name_shown {
+            ui.data_mut(|data| data.insert_temp(bar_name_id(), name_fits));
+            ui.ctx().request_repaint();
+        }
         let mut free_from = switch.max.x + 14.0;
-        if room >= 140.0 {
+        if room >= FIND_LEAST {
             let wide = if room - TIMER_ROOM >= 140.0 { room - TIMER_ROOM } else { room };
             let size = vec2(wide.min(300.0), BAR_PIECE);
             let find = Rect::from_min_size(pos2(switch.max.x + 14.0, middle - BAR_PIECE / 2.0), size);
@@ -2215,21 +2253,17 @@ fn find_box(ui: &mut egui::Ui, state: &mut HomeState, find: Rect) {
     let text = state.library_search.as_mut().map_or(&mut none, |(words, _)| words);
     let inner =
         Rect::from_min_max(pos2(find.min.x + 16.0, find.min.y + 2.0), pos2(find.max.x - 44.0, find.max.y - 2.0));
+    // What it says while empty: the usual words, the language's short form where those don't
+    // fit, and one word where the language has no short form of its own that fits.
     let find_words = tk("topbar.find", "Find a song, a line, or a verse");
+    let font = FontId::proportional(13.0);
+    let mut says = within(ui, find_words.0, find_words.1, font.clone(), 0.0, inner.width(), false);
+    if spaced(ui, &says, font, TEXT, 0.0).size().x > inner.width() {
+        says = t("dash.find.short", "Find").to_owned();
+    }
     let field = egui::TextEdit::singleline(text)
         .id(id)
-        .hint_text(
-            egui::RichText::new(within(
-                ui,
-                find_words.0,
-                find_words.1,
-                FontId::proportional(13.0),
-                0.0,
-                inner.width(),
-                false,
-            ))
-            .color(TEXT_FAINT),
-        )
+        .hint_text(egui::RichText::new(says).color(TEXT_FAINT))
         .font(FontId::proportional(13.0))
         // At rest after a drop (the keyboard given back to the show) its words step back.
         .text_color_opt(state.search_resting.then_some(TEXT_DIM))
@@ -6029,25 +6063,13 @@ pub fn right_column(
                 .coloured(kit::mixed(KEY_LIT, BUTTON, amount), kit::mixed(KEY_LIT_EDGE, KEY_EDGE, amount))
                 .glowing((amount > 0.0).then(|| TALLY.gamma_multiply(amount)));
             let (response, face) = kit::key(ui, rect, id, &look);
-            kit::lamp(ui, pos2(face.min.x + 12.5, face.center().y), 7.0, id, lit.then_some(TALLY), pace);
+            // The lamp shows the amount the face has: one value under the key's id, read once.
+            kit::paint_lamp(ui.painter(), pos2(face.min.x + 12.5, face.center().y), 7.0, TALLY, amount);
             let ink = kit::mixed(TEXT, TEXT_FAINT, amount);
             let at = pos2(face.min.x + 23.0, face.center().y);
             let room = face.max.x - 8.0 - at.x;
-            // A layer key's word is never cut and never ends in "...": too wide, it is set
-            // smaller, down to 8.5 points; and where the language's usual word is too long
-            // even then, its short form stands in.
-            let usual = t(name_key, name_english).to_uppercase();
-            let wide_at = |size: f32| spaced(ui, &usual, fixed_semibold(size), ink, 0.6).size().x;
-            match kit::fitting_size(wide_at, LAYER_NAME, LAYER_NAME_LEAST, room) {
-                Some(size) => {
-                    paint_spaced(ui, at, Align2::LEFT_CENTER, &usual, fixed_semibold(size), ink, 0.6);
-                }
-                None => {
-                    let font = fixed_semibold(LAYER_NAME);
-                    let name = within(ui, name_key, name_english, font.clone(), 0.6, room, true);
-                    paint_spaced(ui, at, Align2::LEFT_CENTER, &name, font, ink, 0.6);
-                }
-            }
+            let (name, size) = layer_name(ui, name_key, name_english, room);
+            paint_spaced(ui, at, Align2::LEFT_CENTER, &name, fixed_semibold(size), ink, 0.6);
             // Only the pointer's click clears: never Return or Space on a key that has the
             // keyboard (its own key, Settings › Keys has it, still clears).
             let pressed =
@@ -11124,17 +11146,194 @@ pub mod tests {
         events: Vec<Event>,
         time: f64,
     ) -> Vec<Command> {
+        right_column_in(ctx, show, state, events, time, vec2(1280.0, 800.0)).0
+    }
+
+    /// The same in a window of `size`, with its tool tabs: what it asked, and how soon it asked
+    /// to be drawn again (nothing for "not until something happens").
+    fn right_column_in(
+        ctx: &egui::Context,
+        show: &Show,
+        state: &mut HomeState,
+        events: Vec<Event>,
+        time: f64,
+        size: egui::Vec2,
+    ) -> (Vec<Command>, Option<std::time::Duration>) {
         let raw = RawInput {
-            screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1280.0, 800.0))),
+            screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), size)),
             time: Some(time),
             events,
             ..RawInput::default()
         };
         let preview = crate::home::Preview { amount: 1.0, ..Default::default() };
         let mut commands = Vec::new();
-        let output = ctx.run_ui(raw, |ui| right_column(ui, show, state, preview, &mut commands, |_, _| {}));
+        let mut thumb = |_: ThumbOf| None;
+        let output = ctx.run_ui(raw, |ui| {
+            right_column(ui, show, state, preview, &mut commands, |ui, state| {
+                crate::live_tabs::live_tabs(ui, show, state, &mut thumb);
+            });
+        });
+        let again = drawn_again_in(&output);
         output.drop_without_applying_deltas();
-        commands
+        (commands, again)
+    }
+
+    /// How soon a drawing asked to be drawn again: `None` when only once something happens.
+    fn drawn_again_in(output: &egui::FullOutput) -> Option<std::time::Duration> {
+        let delay = output.viewport_output.get(&egui::ViewportId::ROOT)?.repaint_delay;
+        (delay < std::time::Duration::from_secs(3600)).then_some(delay)
+    }
+
+    /// Draws the top bar in a window `wide`, and gives how soon it asked to be drawn again.
+    fn toolbar_in(
+        ctx: &egui::Context,
+        show: &Show,
+        state: &mut HomeState,
+        time: f64,
+        wide: f32,
+    ) -> Option<std::time::Duration> {
+        let raw = RawInput {
+            screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(wide, 700.0))),
+            time: Some(time),
+            ..RawInput::default()
+        };
+        let mut commands = Vec::new();
+        let output = ctx.run_ui(raw, |ui| toolbar(ui, show, state, &mut commands));
+        let again = drawn_again_in(&output);
+        output.drop_without_applying_deltas();
+        again
+    }
+
+    #[test]
+    fn clear_all_is_lit_while_only_a_stage_message_is_up() {
+        let show = Show::new(vec![Arc::new(sp_model::parse_song_text("Song", "One\n\nTwo\n"))]);
+        let id = egui::Id::unique("clear all");
+        // How lit Clear All was left by the last drawing: asked to go dark very slowly, it has
+        // not moved from where it was.
+        let lit = |ctx: &egui::Context| kit::lit_amount(ctx, id, false, kit::Pace::Screens(1.0e6));
+        for (stage_message, expected) in [(false, 0.0), (true, 1.0)] {
+            let ctx = egui::Context::default();
+            let mut state = HomeState {
+                stage_message_live: stage_message,
+                stage_message: "Two more songs".to_owned(),
+                ..HomeState::default()
+            };
+            right_column_frame(&ctx, &show, &mut state, Vec::new(), 0.0);
+            right_column_frame(&ctx, &show, &mut state, Vec::new(), 0.1);
+            assert!((lit(&ctx) - expected).abs() < 0.01, "stage message up: {stage_message}");
+        }
+    }
+
+    #[test]
+    fn the_column_and_the_bar_come_to_rest_after_a_change() {
+        let show = Show::new(vec![Arc::new(sp_model::parse_song_text("Song", "One\n\nTwo\n"))]);
+        let ctx = egui::Context::default();
+        crate::studio::apply_style(&ctx);
+        let mut state = HomeState::default();
+        let size = vec2(1280.0, 800.0);
+        let soon = std::time::Duration::from_millis(50);
+        let mut time = 0.0;
+        let mut settle = |state: &mut HomeState, what: &str| {
+            // Drawn every 50 ms for as long as the slowest lamp takes, and a little more.
+            let mut again = None;
+            for _ in 0..((kit::LAMP_MAX + 0.3) / 0.05) as usize {
+                time += 0.05;
+                again = right_column_in(&ctx, &show, state, Vec::new(), time, size).1;
+            }
+            assert!(again.is_none_or(|delay| delay > soon), "{what}: still asking to be drawn in {again:?}");
+        };
+        settle(&mut state, "at the start");
+        // A message goes up on the stage: Clear All and the Messages tab's lamp light.
+        state.stage_message_live = true;
+        settle(&mut state, "a stage message up");
+        // Clear All takes it off again.
+        state.stage_message_live = false;
+        settle(&mut state, "the stage message off");
+        // A prop's layer lights and dies.
+        state.props_live.push((crate::props::Prop::new("Logo".to_owned()), std::time::Instant::now()));
+        settle(&mut state, "a prop up");
+        state.props_live.clear();
+        settle(&mut state, "the prop off");
+        // The top bar: a notice arrives and its lamp lights; the screens' key goes dark. Only
+        // the clock's next second is asked for.
+        let mut bar = |state: &mut HomeState, what: &str| {
+            let mut again = None;
+            for _ in 0..16 {
+                time += 0.05;
+                again = toolbar_in(&ctx, &show, state, time, 1280.0);
+            }
+            assert!(again.is_none_or(|delay| delay > soon), "{what}: still asking to be drawn in {again:?}");
+        };
+        bar(&mut state, "at the start");
+        state.notices.warning("Somebody may be guessing the password.");
+        bar(&mut state, "a warning waiting");
+        state.stage_on = !state.stage_on;
+        bar(&mut state, "the stage screens switched");
+    }
+
+    #[test]
+    fn a_short_window_keeps_every_key_and_gives_the_tabs_their_room() {
+        let show = Show::new(vec![Arc::new(sp_model::parse_song_text("Song", "One\n\nTwo\n"))]);
+        let places = |size: egui::Vec2| {
+            let ctx = egui::Context::default();
+            crate::studio::apply_style(&ctx);
+            let mut state = HomeState::default();
+            right_column_in(&ctx, &show, &mut state, Vec::new(), 0.0, size);
+            right_column_in(&ctx, &show, &mut state, Vec::new(), 0.1, size);
+            let place = |id: egui::Id| ctx.read_response(id).unwrap_or_else(|| panic!("{id:?} is drawn")).rect;
+            let layers: Vec<Rect> = (0..6usize).map(|at| place(egui::Id::unique(("layer key", at)))).collect();
+            let tabs: Vec<Rect> = (0..6usize).map(|at| place(egui::Id::unique(("live tab key", at)))).collect();
+            (layers, place(egui::Id::unique("clear all")), tabs)
+        };
+        let (layers, clear, tabs) = places(vec2(1100.0, 700.0));
+        let (usual_layers, usual_clear, usual_tabs) = places(vec2(1280.0, 800.0));
+        // Nothing is removed: six layer keys in two rows of three, Clear All, the tab keys.
+        for keys in [&layers, &usual_layers] {
+            assert!(keys[..3].iter().all(|key| key.min.y == keys[0].min.y), "{keys:?}");
+            assert!(keys[3..].iter().all(|key| key.min.y == keys[3].min.y && key.min.y >= keys[0].max.y), "{keys:?}");
+        }
+        // They are less tall, and as wide.
+        assert!(layers[0].height() < usual_layers[0].height());
+        assert!(clear.height() < usual_clear.height());
+        assert!((layers[0].width() - usual_layers[0].width()).abs() < 0.01);
+        assert!((clear.width() - usual_clear.width()).abs() < 0.01);
+        // In order down the column, none over another, all of it inside the window.
+        assert!(clear.min.y >= layers[5].max.y && tabs[0].min.y >= clear.max.y, "{layers:?} {clear:?} {tabs:?}");
+        let foot = tabs.iter().map(|tab| tab.max.y).fold(0.0, f32::max);
+        assert!(foot < 700.0);
+        // The tab keys are the size they always are, and the open tab keeps room under them.
+        assert!((tabs[0].size() - usual_tabs[0].size()).length() < 0.01);
+        assert!(700.0 - foot >= 150.0, "room for the open tab: {}", 700.0 - foot);
+    }
+
+    #[test]
+    fn the_search_field_shrinks_and_the_name_gives_way_before_the_search_is_ever_left_out() {
+        use crate::i18n::{Language, with_language};
+        let show = Show::new(vec![Arc::new(sp_model::parse_song_text("Song", "One\n\nTwo\n"))]);
+        let name_shown = |ctx: &egui::Context| ctx.data(|data| data.get_temp::<bool>(bar_name_id())).unwrap_or(true);
+        for language in Language::ALL {
+            with_language(language, || {
+                let ctx = egui::Context::default();
+                crate::studio::apply_style(&ctx);
+                let mut state = HomeState::default();
+                for wide in [1440.0, 1280.0, 1100.0] {
+                    // The name follows the drawing before: the second drawing has settled.
+                    for time in [0.0, 0.1, 0.2] {
+                        toolbar_in(&ctx, &show, &mut state, time, wide);
+                    }
+                    let find = state.find_rect.unwrap_or_else(|| panic!("{language:?} at {wide}: no search field"));
+                    assert!(find.width() >= FIND_LEAST, "{language:?} at {wide}: {find:?}");
+                    if wide >= 1440.0 {
+                        assert!(name_shown(&ctx), "{language:?}: a wide window shows the name");
+                    }
+                }
+                // Wider again, the name comes back.
+                for time in [1.0, 1.1, 1.2] {
+                    toolbar_in(&ctx, &show, &mut state, time, 1440.0);
+                }
+                assert!(name_shown(&ctx), "{language:?}");
+            });
+        }
     }
 
     /// Draws the top bar the same way, and what it asked.
@@ -11198,9 +11397,8 @@ pub mod tests {
         assert!(changed(state, &asked), "a click on {id:?}: {asked:?}");
     }
 
-    /// The six layer keys and Clear All clear by the pointer's click alone: Return or Space on one
-    /// while it has the keyboard (Tab gives it that) asks for nothing, since during a service those
-    /// go on to the next slide. Their own keys (Settings › Keys) are read before the column draws.
+    /// Pressed, what shows of Clear All's edge is grey whenever the key is grey (a fault of the
+    /// design's first draft, kept fixed).
     #[test]
     fn clear_alls_edge_is_grey_whenever_its_face_is_grey() {
         let idle = clear_all_look(0.0);
@@ -11212,6 +11410,9 @@ pub mod tests {
         assert!(part.fill != BUTTON && part.fill != TALLY && part.edge != KEY_EDGE && part.edge != CLEAR_ALL_EDGE);
     }
 
+    /// The six layer keys and Clear All clear by the pointer's click alone: Return or Space on one
+    /// while it has the keyboard (Tab gives it that) asks for nothing, since during a service those
+    /// go on to the next slide. Their own keys (Settings › Keys) are read before the column draws.
     #[test]
     fn the_layer_keys_and_clear_all_clear_by_a_click_never_by_return_or_space_on_a_focused_key() {
         let show = Show::new(vec![Arc::new(sp_model::parse_song_text("Song", "One\n\nTwo\n"))]);

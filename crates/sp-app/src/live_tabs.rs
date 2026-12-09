@@ -93,7 +93,6 @@ pub fn live_tabs(ui: &mut egui::Ui, show: &sp_engine::Show, state: &mut HomeStat
     if state.live_tab >= count {
         state.live_tab = 0;
     }
-    let tags_shown = crate::keys::tags_shown(state);
     let captions = state.voxlive_slot.is_some_and(|slot| show.live().is_some_and(|at| at.presentation == slot));
     let lit = [
         state.timers.iter().any(Timer::running),
@@ -112,18 +111,13 @@ pub fn live_tabs(ui: &mut egui::Ui, show: &sp_engine::Show, state: &mut HomeStat
         let id = egui::Id::unique(("live tab key", index));
         let (response, face) = kit::key(ui, *place, id, &kit::Key::tab(chosen));
         let ink = if chosen || response.hovered() { TEXT } else { TEXT_DIM };
-        // The name stands in the middle of the room left of the lamp, with the key's tag when
-        // Show Keys on Buttons is on.
+        // The name stands in the middle of the room left of the lamp. A tab key carries no tag
+        // of its shortcut, even with Show Keys on Buttons on: there is no room for one beside
+        // the name and the lamp, and the keys stay four and three. Its hint says the shortcut.
         let words = tab_name(ui, name, ink);
-        let tag = tags_shown.then(|| crate::keys::tab_key(index));
-        let tag_wide = tag.as_ref().map_or(0.0, |tag| crate::keys::tag_width(ui.painter(), tag) + 5.0);
         let middle = face.center().x - 4.0;
-        let at = pos2(middle - (words.size().x + tag_wide) / 2.0, face.center().y - words.size().y / 2.0);
-        let words_end = at.x + words.size().x;
+        let at = pos2(middle - words.size().x / 2.0, face.center().y - words.size().y / 2.0);
         ui.painter().galley(at, words, ink);
-        if let Some(tag) = &tag {
-            crate::keys::tag(ui.painter(), words_end + tag_wide, face.center().y, tag);
-        }
         let lamp = pos2(face.max.x - 6.0 - 3.0, face.min.y + 5.0 + 3.0);
         kit::lamp(ui, lamp, 6.0, id.with("lamp"), lit[index].then_some(kit::HOT), kit::Pace::Lamp);
         // Each tab's key opens it and numbers what is in it (see `keys`).
