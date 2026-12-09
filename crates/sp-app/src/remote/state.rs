@@ -333,10 +333,11 @@ impl crate::App {
     /// library, the playlists, the media bin, the theme versions), which are published at most
     /// every [`SLOW_EVERY`].
     pub(crate) fn remote_parts(&mut self, slow: bool) -> Vec<(&'static str, String)> {
+        let live_item = self.item_live_number();
         let mut parts = vec![
             ("app", app_part(crate::i18n::current())),
-            ("live", self.remote_live()),
-            ("playlist", self.remote_playlist()),
+            ("live", self.remote_live(live_item)),
+            ("playlist", self.remote_playlist(live_item)),
             ("media", self.remote_media()),
             ("audio", self.remote_audio()),
             ("timers", self.remote_timers()),
@@ -365,7 +366,7 @@ impl crate::App {
     }
 
     /// What is on screen, and the switches beside it: `sp status` less what ticks, and more.
-    fn remote_live(&mut self) -> Value {
+    fn remote_live(&mut self, live_item: Option<usize>) -> Value {
         let mut live = self.status_reply(false).data;
         if let Some(said) = live.as_object_mut() {
             said.remove("timers");
@@ -391,7 +392,7 @@ impl crate::App {
             "build": self.show.build_step(),
             "slide_id": slide_id,
             "thumb": thumb,
-            "live_item": self.item_live_number(),
+            "live_item": live_item,
             "advance_at": advance_at,
             "layers": {
                 "slides": on_screen.is_some(),
@@ -429,7 +430,7 @@ impl crate::App {
 
     /// The playlist in front, with its items as `sp playlist` lists them, and its rev (for
     /// `--aim ITEM --rev REV`).
-    fn remote_playlist(&self) -> Value {
+    fn remote_playlist(&self, live_item: Option<usize>) -> Value {
         let Some(state) = self.running.as_ref().map(|r| &r.home_state) else { return Value::Null };
         let front = state.services.front();
         let at = state.services.list.iter().position(|p| p.name == front.name).unwrap_or(0);
@@ -439,7 +440,7 @@ impl crate::App {
         put_playlist_name(&state.services, at, &mut part);
         part.insert("number".to_owned(), json!(at + 1));
         part.insert("rev".to_owned(), json!(front.rev()));
-        part.insert("live_item".to_owned(), json!(self.item_live_number()));
+        part.insert("live_item".to_owned(), json!(live_item));
         part.insert("items".to_owned(), json!(items));
         Value::Object(part)
     }
@@ -1052,6 +1053,18 @@ mod tests {
         let from = source.find(signature).unwrap_or_else(|| panic!("{signature} is in the source"));
         let rest = &source[from + signature.len()..];
         &rest[..rest.find("\n    fn ").or_else(|| rest.find("\n    pub fn ")).unwrap_or(rest.len())]
+    }
+
+    #[test]
+    fn the_live_and_playlist_parts_share_one_live_item_lookup() {
+        let source = include_str!("state.rs");
+        let parts = body_of(source, "fn remote_parts(");
+        assert!(parts.contains("self.remote_live(live_item)") && parts.contains("self.remote_playlist(live_item)"));
+        let live = body_of(source, "fn remote_live(");
+        let playlist = body_of(source, "fn remote_playlist(");
+        let lookup = "self.item_live_number()";
+        assert_eq!(parts.matches(lookup).count(), 1);
+        assert!(!live.contains(lookup) && !playlist.contains(lookup));
     }
 
     /// What the loop does about the state for pages is run by the app's event loop, which a test

@@ -4413,7 +4413,12 @@ fn the_screens_start_again_after_a_panic(name: &'static str, place: &str, dissol
         .and_then(|(count, _)| count.parse::<usize>().ok())
         .unwrap_or_else(|| panic!("the log doesn't say how many pictures were in hand{}", run.context()));
     say(&format!("{name}: {in_hand} of 1 windows had a picture in hand at the panic"));
-    assert!(in_hand <= usize::from(place == "present"), "{in_hand} pictures in hand at {place}{}", run.context());
+    if place == "present" && log.contains("(Present), without a window picture") {
+        assert_eq!(in_hand, 0, "{in_hand} pictures in hand at {place}{}", run.context());
+        say_skipped(name, "the window system gave the Room window no picture at the panic");
+    } else {
+        assert_eq!(in_hand, usize::from(place == "present"), "{in_hand} pictures in hand at {place}{}", run.context());
+    }
     if late_window {
         let given = "The window of \"Room\" was given its next picture after";
         assert!(
@@ -4452,6 +4457,41 @@ fn the_screens_start_again_after_a_panic_in_a_drawing() {
 #[test]
 fn the_screens_start_again_after_a_panic_in_a_fade() {
     the_screens_start_again_after_a_panic("the_screens_start_again_after_a_panic_in_a_fade", "fade", true, false);
+}
+
+#[test]
+fn the_screens_cut_after_two_panics_in_fades() {
+    let name = "the_screens_cut_after_two_panics_in_fades";
+    let Some(run) = Run::new(name) else { return };
+    let copy = copy_whose_screens_panic(&run, "fade:3@2", &[]);
+    copy.ok(&["go", "Brighter"]);
+    let first = sent_rests_on(&run, 0, "the first slide");
+    copy.ok(&["settings", "set", "transition=dissolve:2"]);
+
+    let from = run.log().len();
+    copy.ok(&["next"]);
+    let after = wait_for_log(&run, from, "and were started again", Duration::from_secs(60));
+    let second = sent_rests_on(&run, after, "the second slide after the first restart");
+    assert!(!sent_alike(&first, &second), "the slides look alike{}", run.context());
+
+    let from = run.log().len();
+    copy.ok(&["previous"]);
+    let after = wait_for_log(&run, from, "and were started again", Duration::from_secs(60));
+    let back = sent_rests_on(&run, after, "the first slide after the second restart");
+    assert!(sent_alike(&back, &first), "the first slide was not restored{}", run.context());
+
+    let from = run.log().len();
+    copy.ok(&["next"]);
+    let shown = sent_rests_on(&run, from, "the second slide by a cut");
+    assert!(sent_alike(&shown, &second), "the second slide was not shown{}", run.context());
+    let log = run.log();
+    let sent = sent_pictures(log.get(from..).unwrap_or_default());
+    assert!(
+        sent.iter().all(|(id, mean)| (mean - second[id]).abs() < 0.3),
+        "the cut sent a picture of a fade: {sent:?}{}",
+        run.context()
+    );
+    assert_clean_but_for_panics(&copy.quit(), &run, 2);
 }
 
 #[test]
@@ -4544,6 +4584,22 @@ fn what_stops_the_screens_twice_is_taken_off_and_the_next_slide_goes_on() {
     assert_eq!(log.matches("and were started again").count(), 2, "started again twice{}", run.context());
     assert!(!log.contains("are not started again"), "the screens stopped drawing{}", run.context());
     assert!(copy.ok(&["screens"]).text.contains("Stream: Playing"), "the DeckLink output went{}", run.context());
+    assert_clean_but_for_panics(&copy.quit(), &run, 2);
+}
+
+#[test]
+fn a_take_off_clears_the_live_slide_without_drawing_the_operator_window() {
+    let name = "a_take_off_clears_the_live_slide_without_drawing_the_operator_window";
+    let Some(run) = Run::new(name) else { return };
+    let copy = copy_whose_screens_panic(&run, "draw:2@2", &[("SOFTPRESENTER_STOP_DRAWING_AFTER", "0")]);
+    copy.ok(&["go", "Brighter"]);
+    sent_rests_on(&run, 0, "the first slide");
+    copy.assert_live("Brighter", 1);
+
+    let from = run.log().len();
+    copy.ok(&["next"]);
+    wait_for_log(&run, from, "what was on screen was taken off", Duration::from_secs(60));
+    copy.wait_for("nothing live without drawing", Duration::from_secs(20), |status| status["live"].is_null());
     assert_clean_but_for_panics(&copy.quit(), &run, 2);
 }
 
@@ -4867,21 +4923,33 @@ fn quitting_ends_though_the_screens_panic_as_they_are_told_to_stop() {
     assert_clean_but_for_panics(&quitted, &run, 1);
 }
 
-/// Quit asked for the moment the screens panic (while they start over, or just after): the copy
-/// quits in its usual time, cleanly, every time. (The quit may now and then come before the
-/// drawing that panics: then there is no panic, and nothing to check but the quit.)
+/// Quit while the screens start over after a panic: the copy quits cleanly every time.
 #[test]
 fn quitting_while_the_screens_start_again_ends_cleanly() {
     let name = "quitting_while_the_screens_start_again_ends_cleanly";
     for round in 1..=3 {
         let Some(run) = Run::new(name) else { return };
-        let copy = copy_whose_screens_panic(&run, "draw@2", &[]);
+        let copy = copy_whose_screens_panic(&run, "draw@2;slow-restart", &[]);
         copy.ok(&["go", "Brighter"]);
+        sent_rests_on(&run, 0, "the first slide");
+        let from = run.log().len();
         copy.ok(&["next"]);
+        let crash = wait_for_log(&run, from, "[crash]", Duration::from_secs(60));
+        let restart = wait_for_log(
+            &run,
+            crash,
+            "Testing aid: starting the screens over waits three seconds",
+            Duration::from_secs(10),
+        );
         let quitted = copy.quit();
-        let panics = quitted.log.matches("[crash]").count();
-        assert!(panics <= 1, "round {round}: {panics} panics{}", run.context());
-        assert_clean_but_for_panics(&quitted, &run, panics);
+        let log = &quitted.log[restart..];
+        let quit = log.find("quitting: saving, then letting go of everything").expect("the quit began");
+        assert!(
+            log.find("and were started again").is_some_and(|finished| quit < finished),
+            "round {round}: quit did not begin during the restart{}",
+            run.context()
+        );
+        assert_clean_but_for_panics(&quitted, &run, 1);
     }
 }
 

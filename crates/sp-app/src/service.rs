@@ -332,7 +332,7 @@ impl Service {
     /// in brings a new id ([`Uuid::new_v4`]), and every other id goes wherever its item goes. The
     /// ids can then never be swapped between two items that are alike (a song in the playlist
     /// twice), as working them out again from the items alone would.
-    fn edit<R>(&mut self, edit: impl FnOnce(&mut Vec<(Item, Uuid)>) -> R) -> R {
+    pub(crate) fn edit<R>(&mut self, edit: impl FnOnce(&mut Vec<(Item, Uuid)>) -> R) -> R {
         let uids = self.uids();
         let mut paired: Vec<(Item, Uuid)> = std::mem::take(&mut self.items).into_iter().zip(uids).collect();
         let said = edit(&mut paired);

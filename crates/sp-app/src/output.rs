@@ -2290,6 +2290,8 @@ struct Output {
     /// How the next new picture fades in: the slides' transition, or the media's when only the
     /// media changed.
     look: sp_model::Transition,
+    /// After repeated panics during fades, use cuts for the rest of this run.
+    cuts_only: bool,
     /// An NDI picture that could not be drawn: said in the log once while it lasts, not for
     /// every picture. (Each window has its own.)
     ndi_trouble: crate::applog::Lasting,
@@ -2476,7 +2478,8 @@ fn run(
             let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| output.stop_ndi()));
             return;
         }
-        let after = restarts.another(Instant::now(), output.drew_whole, output.shows_nothing());
+        let after =
+            restarts.another(Instant::now(), output.drew_whole, output.shows_nothing(), output.fading.is_some());
         // Whether a window's next picture was in hand (taken from the window system and not yet
         // shown): it was let go as the thread unwound, and the window's surface is set up again
         // for it (see `Output::start_again`).
@@ -2487,7 +2490,9 @@ fn run(
         }
         let take_off = after != After::Again;
         let began = Instant::now();
-        let again = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| output.start_again(take_off)));
+        let again = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            output.start_again(take_off, restarts.fade_panics >= 2)
+        }));
         if !matches!(again, Ok(true)) {
             crate::applog::problem(
                 "output",
@@ -2596,13 +2601,16 @@ struct Restarts {
     /// Every panic lately, and those with nothing on screen.
     lately: Vec<Instant>,
     nothing_lately: Vec<Instant>,
+    /// Panics during fades, even if the screens drew again or the faults were minutes apart.
+    fade_panics: u8,
 }
 
 impl Restarts {
     /// Notes a panic now and says what is to be done: `drew` is whether a drawing of every
     /// screen has run to its end since the thread started or started over, `nothing` whether
-    /// nothing is on screen.
-    fn another(&mut self, now: Instant, drew: bool, nothing: bool) -> After {
+    /// nothing is on screen, and `fading` whether a fade was under way.
+    fn another(&mut self, now: Instant, drew: bool, nothing: bool, fading: bool) -> After {
+        self.fade_panics = self.fade_panics.saturating_add(u8::from(fading));
         let recent = |at: &Instant| now.saturating_duration_since(*at) < RESTARTS_WITHIN;
         self.lately.retain(recent);
         self.lately.push(now);
@@ -2766,6 +2774,7 @@ impl Output {
             video_import: None,
             announcement: None,
             look: sp_model::Transition::of(sp_model::TransitionKind::Cut),
+            cuts_only: false,
             ndi_trouble: crate::applog::Lasting::default(),
             ndi_state: Shown::default(),
             preview_state: Shown::default(),
@@ -3054,7 +3063,8 @@ fn serve(output: &mut Output, rx: &Receiver<OutputMsg>) {
                         // Another slide: a mark left out is said again should it come back.
                         output.end_mark_left_out = None;
                         // Builds that start with the slide wait for its transition to end.
-                        output.slide_on = now + Duration::from_secs_f32(frame.transition.duration());
+                        let seconds = if output.cuts_only { 0.0 } else { frame.transition.duration() };
+                        output.slide_on = now + Duration::from_secs_f32(seconds);
                         output.step_at = now;
                         new_picture = true;
                         // Testing aid: SOFTPRESENTER_OUTPUT_PANIC (see `PretendPanic`).
@@ -3602,9 +3612,10 @@ impl Output {
     ///
     /// Everything that can fail is done before anything is moved over, so a panic in here
     /// leaves the windows and the sources where they were, for `hold` to keep.
-    fn start_again(&mut self, take_off: bool) -> bool {
+    fn start_again(&mut self, take_off: bool, cuts_only: bool) -> bool {
         self.panic_aid(PanicPlace::Restart);
         if self.panic_due(PanicPlace::SlowRestart) {
+            crate::applog::event("output", "Testing aid: starting the screens over waits three seconds");
             std::thread::sleep(Duration::from_secs(3));
         }
         let Some(painter) = screens_painter(&self.device, &self.queue) else { return false };
@@ -3618,6 +3629,7 @@ impl Output {
             self.live_preview.clone(),
             self.waker.clone(),
         );
+        fresh.cuts_only = cuts_only;
         // What is drawn for each window, made anew.
         let made: Vec<_> = self
             .targets
@@ -4796,6 +4808,9 @@ impl Output {
     }
 
     fn draw_now(&mut self, new_picture: bool, which: Which) {
+        if self.cuts_only {
+            self.look = sp_model::Transition::of(sp_model::TransitionKind::Cut);
+        }
         if which == Which::All {
             self.panic_aid(PanicPlace::Draw);
         }
@@ -6164,13 +6179,17 @@ fn show_in_window_timed(
                 return false;
             }
         };
-        target.picture_in_hand =
+        let given =
             matches!(next, Some(wgpu::CurrentSurfaceTexture::Success(_) | wgpu::CurrentSurfaceTexture::Suboptimal(_)));
+        target.picture_in_hand = given;
         // Testing aid: SOFTPRESENTER_OUTPUT_PANIC's `present` (see `PretendPanic`): with what the
         // window system gave in hand (the window's next picture, where it gives one; a window
         // that is covered is given none), which is let go as the thread unwinds.
         if std::mem::take(&mut target.pretend_panic) {
-            panic!("Testing aid: the screens' thread panics here (Present), as SOFTPRESENTER_OUTPUT_PANIC asks");
+            let picture = if given { "with a window picture" } else { "without a window picture" };
+            panic!(
+                "Testing aid: the screens' thread panics here (Present), {picture}, as SOFTPRESENTER_OUTPUT_PANIC asks"
+            );
         }
         let Some(next) = next else {
             target.configured = false;
@@ -7461,27 +7480,40 @@ mod tests {
         // Once: started over with what is on screen. Again before a drawing of every screen
         // ran to its end: what is on screen is taken off.
         let mut restarts = Restarts::default();
-        assert_eq!(restarts.another(at(0), true, false), After::Again);
-        assert_eq!(restarts.another(at(1), false, false), After::TakenOff);
+        assert_eq!(restarts.another(at(0), true, false, false), After::Again);
+        assert_eq!(restarts.another(at(1), false, false, false), After::TakenOff);
         // The very first panic is never taken for the slide's, drawn yet or not.
-        assert_eq!(Restarts::default().another(at(0), false, false), After::Again);
+        assert_eq!(Restarts::default().another(at(0), false, false, false), After::Again);
         // A slide up for minutes, and two faults that have nothing to do with it: the screens
         // drew it between them, so it stays.
         let mut restarts = Restarts::default();
-        assert_eq!(restarts.another(at(0), true, false), After::Again);
-        assert_eq!(restarts.another(at(100), true, false), After::Again);
-        assert_eq!(restarts.another(at(200), true, false), After::Again);
+        assert_eq!(restarts.another(at(0), true, false, false), After::Again);
+        assert_eq!(restarts.another(at(100), true, false, false), After::Again);
+        assert_eq!(restarts.another(at(200), true, false, false), After::Again);
         // A video with one bad picture in every loop, twenty seconds apart, drawn between: taken
         // off at the third within the minute, never held.
         let mut restarts = Restarts::default();
-        assert_eq!(restarts.another(at(0), true, false), After::Again);
-        assert_eq!(restarts.another(at(20), true, false), After::Again);
-        assert_eq!(restarts.another(at(40), true, false), After::TakenOff);
+        assert_eq!(restarts.another(at(0), true, false, false), After::Again);
+        assert_eq!(restarts.another(at(20), true, false, false), After::Again);
+        assert_eq!(restarts.another(at(40), true, false, false), After::TakenOff);
         // Panics a minute apart or more, each drawn after: every one starts over.
         let mut restarts = Restarts::default();
         for panic in 0..10 {
-            assert_eq!(restarts.another(at(panic * 60), true, false), After::Again, "panic {panic}");
+            assert_eq!(restarts.another(at(panic * 60), true, false, false), After::Again, "panic {panic}");
         }
+    }
+
+    #[test]
+    fn two_panics_during_fades_count_even_across_successful_draws_and_other_panics() {
+        let now = Instant::now();
+        let mut restarts = Restarts::default();
+        assert_eq!(restarts.another(now, true, false, true), After::Again);
+        assert_eq!(restarts.another(now + RESTARTS_WITHIN, true, false, false), After::Again);
+        assert_eq!(restarts.fade_panics, 1);
+        assert_eq!(restarts.another(now + RESTARTS_WITHIN * 2, true, false, true), After::Again);
+        assert_eq!(restarts.fade_panics, 2);
+        assert_eq!(restarts.another(now + RESTARTS_WITHIN * 3, true, false, false), After::Again);
+        assert_eq!(restarts.fade_panics, 2);
     }
 
     #[test]
@@ -7489,32 +7521,32 @@ mod tests {
         let start = Instant::now();
         let at = |seconds| start + Duration::from_secs(seconds);
         let mut restarts = Restarts::default();
-        assert_eq!(restarts.another(at(0), true, false), After::Again);
-        assert_eq!(restarts.another(at(1), false, false), After::TakenOff);
+        assert_eq!(restarts.another(at(0), true, false, false), After::Again);
+        assert_eq!(restarts.another(at(1), false, false, false), After::TakenOff);
         // With nothing on screen it can't be the slide: counted, and the third stops it,
         // whether a drawing ran to its end between them or not.
-        assert_eq!(restarts.another(at(2), false, true), After::StillOff);
-        assert_eq!(restarts.another(at(3), true, true), After::StillOff);
-        assert_eq!(restarts.another(at(4), false, true), After::Held);
+        assert_eq!(restarts.another(at(2), false, true, false), After::StillOff);
+        assert_eq!(restarts.another(at(3), true, true, false), After::StillOff);
+        assert_eq!(restarts.another(at(4), false, true, false), After::Held);
         // Nothing on screen from the start (no slide shown yet): the same count.
         let mut restarts = Restarts::default();
-        assert_eq!(restarts.another(at(0), true, true), After::StillOff);
-        assert_eq!(restarts.another(at(1), true, true), After::StillOff);
-        assert_eq!(restarts.another(at(2), true, true), After::Held);
+        assert_eq!(restarts.another(at(0), true, true, false), After::StillOff);
+        assert_eq!(restarts.another(at(1), true, true, false), After::StillOff);
+        assert_eq!(restarts.another(at(2), true, true, false), After::Held);
         // Over a minute apart they never add up.
         let mut restarts = Restarts::default();
         for panic in 0..10 {
-            assert_eq!(restarts.another(at(panic * 60), true, true), After::StillOff, "panic {panic}");
+            assert_eq!(restarts.another(at(panic * 60), true, true, false), After::StillOff, "panic {panic}");
         }
         // Something shown between them: the count starts over, and that is taken off in its turn
         // (the third panic within the minute), not held.
         let mut restarts = Restarts::default();
-        assert_eq!(restarts.another(at(0), true, true), After::StillOff);
-        assert_eq!(restarts.another(at(1), true, true), After::StillOff);
-        assert_eq!(restarts.another(at(2), true, false), After::TakenOff);
-        assert_eq!(restarts.another(at(3), true, true), After::StillOff);
-        assert_eq!(restarts.another(at(4), true, true), After::StillOff);
-        assert_eq!(restarts.another(at(5), true, true), After::Held);
+        assert_eq!(restarts.another(at(0), true, true, false), After::StillOff);
+        assert_eq!(restarts.another(at(1), true, true, false), After::StillOff);
+        assert_eq!(restarts.another(at(2), true, false, false), After::TakenOff);
+        assert_eq!(restarts.another(at(3), true, true, false), After::StillOff);
+        assert_eq!(restarts.another(at(4), true, true, false), After::StillOff);
+        assert_eq!(restarts.another(at(5), true, true, false), After::Held);
     }
 
     /// A frame with this slide on it, for the tests of what is taken off.

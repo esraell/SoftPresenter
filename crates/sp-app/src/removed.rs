@@ -37,6 +37,8 @@ pub struct RemovedItems {
     pub playlist: usize,
     pub name: String,
     pub items: Vec<(usize, Item)>,
+    pub live_item: Option<usize>,
+    pub chosen: Option<usize>,
 }
 
 /// Something deleted, as it was, with its place in its list.
@@ -402,6 +404,8 @@ fn redo_items(state: &mut HomeState, removed: &RemovedItems, back: bool) -> bool
             // Each item put back pushes those from its place down, the earliest first.
             let places: Vec<usize> = removed.items.iter().map(|(at, _)| *at).collect();
             state.items_moved(|place| Some(place_after_putting_back(place, &places)));
+            state.live_item = removed.live_item.or(state.live_item);
+            state.services.chosen = removed.chosen.or(state.services.chosen);
             state.item_picks.places = places;
             state.item_picks.anchor = state.item_picks.places.first().copied();
             state.item_picks.made_in(&state.services);
@@ -434,12 +438,20 @@ impl HomeState {
     /// deleted, so nothing is asked, and nothing is said. Nothing on the screens changes, even
     /// when the item taken out is the one on screen. Returns what went.
     pub fn take_out_items(&mut self, playlist: usize, places: &[usize]) -> Vec<(usize, Item)> {
+        let chosen = self.services.chosen;
         let items = self.services.remove_items(playlist, places);
         if items.is_empty() {
             return items;
         }
         let name = self.services.list.get(playlist).map_or_else(String::new, |list| list.name.clone());
-        self.removed.push(Removed::Items(RemovedItems { playlist, name, items: items.clone() }));
+        let was_taken = |at: &usize| playlist == self.services.current && items.iter().any(|(place, _)| place == at);
+        self.removed.push(Removed::Items(RemovedItems {
+            playlist,
+            name,
+            items: items.clone(),
+            live_item: self.live_item.filter(was_taken),
+            chosen: chosen.filter(was_taken),
+        }));
         if playlist == self.services.current {
             self.item_picks = crate::home::ItemPicks::default();
             // What names an item by its place follows it (the other copy of a song taken out
@@ -719,6 +731,7 @@ mod tests {
     /// then taken for it, as for a song put on screen from the library.
     #[test]
     fn the_copy_of_a_song_on_screen_stays_itself_as_the_other_is_taken_out_put_back_or_moved() {
+        use crate::running::{self, Do, End, Here, Situation, Stop};
         use crate::versions::Showing;
         let mut state = HomeState::default();
         for (key, title) in [("a", "Alpha"), ("b", "Beta"), ("a", "Alpha")] {
@@ -762,5 +775,39 @@ mod tests {
         // copy) is taken for it.
         state.take_out_items(0, &[2]);
         assert_eq!((state.live_item, on_screen(&state)), (None, Some(1)));
+
+        // The second Alpha is the sixth and last item, and is both open and on screen.
+        state.services.list[0].items = vec![
+            Item::song("b", "Beta"),
+            Item::song("a", "Alpha"),
+            Item::song("c", "Gamma"),
+            Item::song("d", "Delta"),
+            Item::song("e", "Epsilon"),
+            Item::song("a", "Alpha"),
+        ];
+        (state.services.chosen, state.live_item) = (Some(5), Some(5));
+        state.take_out_items(0, &[5]);
+        assert_eq!((on_screen(&state), state.services.chosen), (Some(1), None));
+        let step = state.removed.pop().expect("kept for Undo");
+        assert!(step.redo(&mut state, true));
+        assert_eq!((state.live_item, state.services.chosen), (Some(5), Some(5)));
+        let stops = [1, 0, 2, 3, 4, 0].map(|at| Stop::Song { at, slides: true });
+        let next = running::step(
+            &Situation {
+                stops: &stops,
+                titles: &[],
+                open: state.services.chosen,
+                here: Here::Item(on_screen(&state).unwrap()),
+                at_end: true,
+                at_start: false,
+                continuous: true,
+                picked: None,
+                showing: true,
+            },
+            true,
+        );
+        assert_eq!(next, Do::Stay(End::Playlist { last: true }));
+        assert!(step.redo(&mut state, false));
+        assert_eq!((state.live_item, state.services.chosen), (None, None));
     }
 }

@@ -3167,6 +3167,17 @@ impl NextLineAt {
     }
 }
 
+/// Clear the layers the screens took off and the operator has not since replaced.
+fn take_off_commands(state: &mut HomeState, output: Option<&OutputHandle>) -> Vec<Command> {
+    if let Some(output) = output
+        && state.output_took_off(output.taken_off())
+    {
+        output.taken_off_layers().into_iter().map(Command::Clear).collect()
+    } else {
+        Vec::new()
+    }
+}
+
 /// A window an audience screen is drawn in.
 struct ScreenWindow {
     screen: Uuid,
@@ -12735,20 +12746,7 @@ impl App {
         if running.output.as_ref().is_some_and(OutputHandle::is_finished) {
             running.home_state.output_has_stopped();
         }
-        let mut commands = Vec::new();
-        // What was on screen taken off because the screens could not draw it (the screens'
-        // thread says so in a count it shares, and wakes the window): said each time, and the
-        // same layers are cleared here as Clear does for each, so the window marks nothing of
-        // them live and the preview shows what the screens show. Nothing sent to the screens
-        // again later (a redraw, a theme changed) can then put back what they could not draw.
-        // Only the layers the window has sent nothing for since: a slide, a prop or an
-        // announcement the operator put on while the screens were starting over is on them
-        // now, and stays.
-        if let Some(output) = running.output.as_ref()
-            && running.home_state.output_took_off(output.taken_off())
-        {
-            commands.extend(output.taken_off_layers().into_iter().map(Command::Clear));
-        }
+        let mut commands = take_off_commands(&mut running.home_state, running.output.as_ref());
         // How far the preview's fade has got: the same time and easing as the output's.
         let seconds = running.home_state.dissolve_seconds();
         let amount = if seconds > 0.0 {
@@ -16121,6 +16119,13 @@ impl ApplicationHandler<AppEvent> for App {
         // Files dropped on the window, now that all of the drop have come (if the drop's own
         // event hasn't taken them in already).
         self.finish_drop("as the loop waited");
+        // A take-off wakes the loop even when the operator's window isn't drawing.
+        if let Some(running) = self.running.as_mut() {
+            let commands = take_off_commands(&mut running.home_state, running.output.as_ref());
+            if !commands.is_empty() {
+                self.apply(commands);
+            }
+        }
         // What runs by the clock is done here too, not only when the operator window draws:
         // macOS stops drawing a window that is minimised or covered, and a timed slide, a
         // slide's actions, or a message that leaves by itself must not wait for it.
@@ -17575,6 +17580,8 @@ mod tests {
             playlist: 0,
             name: "Sunday".to_owned(),
             items: vec![(1, service::Item::Header { name: "Word".to_owned() })],
+            live_item: None,
+            chosen: None,
         });
         let timer = removed::Removed::Timer { at: 0, timer: timers::Timer::new("Countdown".to_owned()) };
         let mut history = ShowHistory::default();

@@ -67,8 +67,8 @@ use sp_render::wgpu;
 const FRAME: Duration = Duration::from_micros(16_667);
 /// The longest wait between two tries of a set-up that keeps failing.
 const LONGEST_WAIT: Duration = Duration::from_secs(1);
-/// A surface that took this long to answer when asked for its next picture kept the window's
-/// thread waiting: a window that is shown answers within a screen refresh or two.
+/// On Linux a surface that takes this long to answer may belong to a window that is hidden,
+/// even if the window system eventually gives it a picture.
 pub(crate) const KEPT_WAITING: Duration = Duration::from_millis(400);
 /// How long a surface that kept the thread waiting is left before it is asked again, the first
 /// time; each time in a row doubles it.
@@ -325,7 +325,7 @@ impl Of {
 /// it, noted in `set_up` ([`SetUp::kept_waiting`], [`SetUp::came_at_once`]) and said in the
 /// log when the window stops being shown and when it is shown again.
 pub(crate) fn asked(set_up: &mut SetUp, of: Of, timed_out: bool, took: Duration, now: Instant) {
-    if timed_out || took >= KEPT_WAITING {
+    if timed_out || (cfg!(target_os = "linux") && took >= KEPT_WAITING) {
         if let Some(wait) = set_up.kept_waiting(now) {
             crate::applog::event(
                 "window",
@@ -638,6 +638,19 @@ mod tests {
         set_up.refused();
         assert!(set_up.follow((0, 0), start + SECOND, surface.set_up(true)));
         assert_eq!(set_up.size(), (8192, 2160));
+    }
+
+    #[test]
+    fn a_slow_picture_only_backs_off_on_linux_but_a_timeout_does_everywhere() {
+        let start = Instant::now();
+        let mut set_up = SetUp::new(config(800, 600), 8192, start, |_| true);
+        let now = start + KEPT_WAITING;
+        asked(&mut set_up, Of::Operator, false, KEPT_WAITING, now);
+        assert_eq!(set_up.may_ask(now), !cfg!(target_os = "linux"));
+
+        let mut set_up = SetUp::new(config(800, 600), 8192, start, |_| true);
+        asked(&mut set_up, Of::Operator, true, FRAME, now);
+        assert_eq!(set_up.next_ask(), Some(now + ASK_AGAIN_AFTER));
     }
 
     #[test]

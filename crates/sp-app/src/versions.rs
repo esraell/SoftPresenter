@@ -174,13 +174,21 @@ impl Switch {
 /// true if any did.
 pub fn forget_in_playlists(services: &mut crate::service::Services, have: impl Fn(Uuid) -> bool) -> bool {
     let mut changed = false;
-    for item in services.list.iter_mut().flat_map(|list| list.items.iter_mut()) {
-        if let Some(set) = item.show_with_mut()
-            && set.is_some_and(|wanted| !have(wanted.version))
-        {
-            *set = None;
-            changed = true;
+    let gone = |item: &crate::service::Item| item.show_with().is_some_and(|wanted| !have(wanted.version));
+    for list in &mut services.list {
+        if !list.items.iter().any(gone) {
+            continue;
         }
+        list.edit(|items| {
+            for (item, _) in items {
+                if gone(item)
+                    && let Some(set) = item.show_with_mut()
+                {
+                    *set = None;
+                }
+            }
+        });
+        changed = true;
     }
     if changed {
         services.changed = true;
@@ -725,5 +733,18 @@ mod tests {
         assert_eq!(left, [None, Some(ShowWith { version: COMMUNION, keep: false }), None]);
         assert!(services.changed);
         assert!(!forget_in_playlists(&mut services, |_| true));
+    }
+
+    #[test]
+    fn deleting_a_version_keeps_both_copies_of_a_songs_uids() {
+        use crate::service::{Item, Services};
+        let mut services = Services::default();
+        let mut first = Item::song("a", "A");
+        *first.show_with_mut().unwrap() = Some(ShowWith { version: OFFERING, keep: true });
+        services.list[0].items = vec![first, Item::song("b", "B"), Item::song("a", "A")];
+        let before = services.list[0].uids();
+        assert!(forget_in_playlists(&mut services, |_| false));
+        assert_eq!(services.list[0].items[0], services.list[0].items[2]);
+        assert_eq!(services.list[0].uids(), before);
     }
 }

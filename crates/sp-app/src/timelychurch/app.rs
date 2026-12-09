@@ -328,6 +328,11 @@ impl crate::App {
                             done.playlists_offered.push(playlist.name.clone());
                             playlist_changed = true;
                         }
+                        PlaylistStep::UpdateBaseline => {
+                            origin.made = made_fingerprint;
+                            origin.newer = None;
+                            playlist_changed = true;
+                        }
                         PlaylistStep::Withdraw => {
                             origin.newer = None;
                             playlist_changed = true;
@@ -666,10 +671,10 @@ impl crate::App {
         let church = self.timelychurch.church();
         let list = self.timelychurch.list.clone();
         let copies = self.timelychurch_places();
+        let showing = self.showing();
         let Some(running) = self.running.as_mut() else { return Err("The window isn't open yet.".to_owned()) };
         let song_keys = running.home_state.song_keys.clone();
-        let services = &mut running.home_state.services;
-        let playlist = services.list.get(at).ok_or("That playlist is gone.")?;
+        let playlist = running.home_state.services.list.get(at).ok_or("That playlist is gone.")?;
         let origin = playlist.origin.clone().filter(|o| o.source == super::SOURCE);
         let Some(origin) = origin else { return Err(format!("{} isn't from TimelyChurch.", playlist.name)) };
         if origin.newer.is_none() {
@@ -689,12 +694,12 @@ impl crate::App {
         });
         let name = playlist.name.clone();
         let fingerprint = playlist_fingerprint(&made);
-        services.list[at] =
-            Service { origin: Some(ServiceOrigin { made: fingerprint, newer: None, ..origin }), ..made };
-        if at == services.front_at() {
-            services.chosen = None;
-        }
-        services.changed = true;
+        replace_playlist(
+            &mut running.home_state,
+            at,
+            Service { origin: Some(ServiceOrigin { made: fingerprint, newer: None, ..origin }), ..made },
+            showing.and_then(|showing| showing.item),
+        );
         Ok(format!("{name} is now as TimelyChurch has it."))
     }
 }
@@ -736,6 +741,23 @@ fn found_again(items: &[crate::service::Item], chosen: &crate::service::Item, wa
     (0..items.len()).filter(|at| same(&items[*at])).min_by_key(|at| at.abs_diff(was))
 }
 
+/// Replaces a playlist. If it is in front, the live song is found again at the closest copy
+/// to the old live place and opened there.
+fn replace_playlist(state: &mut crate::home::HomeState, at: usize, made: Service, showing: Option<usize>) {
+    let services = &mut state.services;
+    if at == services.front_at() {
+        let again = showing.and_then(|was| {
+            let item = services.list[at].items.get(was)?;
+            song_key_of(item)?;
+            found_again(&made.items, item, was)
+        });
+        services.chosen = again;
+        state.live_item = again;
+    }
+    services.list[at] = made;
+    services.changed = true;
+}
+
 /// The library key of the song a playlist item is, if it is one.
 fn song_key_of(item: &crate::service::Item) -> Option<&str> {
     match item {
@@ -756,6 +778,8 @@ enum PlaylistStep {
     Offer(String),
     /// TimelyChurch's service makes it as it was made again: the offer goes.
     Withdraw,
+    /// An older baseline matches the first occurrences. Record the full service, with repeats.
+    UpdateBaseline,
 }
 
 /// What to do about `playlist` (with its mark), now that its service makes `made`.
@@ -767,10 +791,20 @@ fn playlist_step(playlist: &Service, made: &Service) -> PlaylistStep {
     }
     if playlist_fingerprint(playlist) == origin.made {
         PlaylistStep::Remake
-    } else if origin.newer.as_deref() == Some(fresh.as_str()) {
-        PlaylistStep::Nothing
     } else {
-        PlaylistStep::Offer(fresh)
+        // Older copies kept only the first occurrence of each song. A full fingerprint can
+        // compare repeats, but an older baseline only tells us whether those first occurrences
+        // changed. Preserve local edits when the service still matches that baseline.
+        let mut seen = HashSet::new();
+        let once: Vec<_> =
+            made.items.iter().filter(|&item| song_key_of(item).is_none_or(|key| seen.insert(key))).collect();
+        if once.len() < made.items.len() && super::fingerprint_of(&(&made.name, once)) == origin.made {
+            PlaylistStep::UpdateBaseline
+        } else if origin.newer.as_deref() == Some(fresh.as_str()) {
+            PlaylistStep::Nothing
+        } else {
+            PlaylistStep::Offer(fresh)
+        }
     }
 }
 
@@ -924,6 +958,33 @@ mod checks {
         let trimmed = Service { items: ours.items[..2].to_vec(), ..ours.clone() };
         assert!(matches!(playlist_step(&trimmed, &playlist(&["a", "b", "c"])), PlaylistStep::Offer(_)));
         assert_eq!(playlist_step(&trimmed, &playlist(&["a", "b", "a"])), PlaylistStep::Nothing);
+        assert!(matches!(playlist_step(&trimmed, &playlist(&["a", "b", "a", "a"])), PlaylistStep::Offer(_)));
+    }
+
+    #[test]
+    fn an_edited_playlist_saved_before_repeats_were_kept_does_not_get_a_false_offer() {
+        let old = made(&["a", "b"]);
+        let edited = Service { items: playlist(&["b", "a"]).items, ..old.clone() };
+        let unchanged = playlist(&["a", "b", "a"]);
+        assert_eq!(playlist_step(&old, &unchanged), PlaylistStep::Remake);
+        assert_eq!(playlist_step(&edited, &unchanged), PlaylistStep::UpdateBaseline);
+        assert!(matches!(playlist_step(&edited, &playlist(&["a", "c", "a"])), PlaylistStep::Offer(_)));
+        let mut updated = edited;
+        updated.origin.as_mut().unwrap().made = playlist_fingerprint(&unchanged);
+        assert_eq!(playlist_step(&updated, &unchanged), PlaylistStep::Nothing);
+        assert!(matches!(playlist_step(&updated, &playlist(&["a", "b", "a", "a"])), PlaylistStep::Offer(_)));
+    }
+
+    #[test]
+    fn using_the_newer_playlist_keeps_the_nearest_copy_of_the_live_song_open() {
+        let mut state = crate::home::HomeState::default();
+        state.services.list[0] = playlist(&["b", "c", "a", "d", "a"]);
+        (state.live_item, state.services.chosen) = (Some(4), Some(4));
+        replace_playlist(&mut state, 0, playlist(&["b", "a", "c", "a", "d"]), Some(4));
+        assert_eq!((state.live_item, state.services.chosen), (Some(3), Some(3)));
+
+        replace_playlist(&mut state, 0, playlist(&["b", "c", "d"]), Some(3));
+        assert_eq!((state.live_item, state.services.chosen), (None, None));
     }
 
     #[test]
