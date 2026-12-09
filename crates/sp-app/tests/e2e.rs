@@ -5029,8 +5029,28 @@ fn a_take_off_leaves_the_stage_its_countdown() {
     copy.ok(&["next"]);
     let off = wait_for_log(&run, from, "what was on screen was taken off", Duration::from_secs(60));
     copy.wait_for("nothing live in the window", Duration::from_secs(20), |status| status["live"].is_null());
-    std::thread::sleep(Duration::from_secs(3));
-    let after = timer(off).unwrap_or_else(|| panic!("the stage screen was sent nothing after{}", run.context()));
+    // The stage's second picture from here on is the one read, however long it takes to come (on
+    // software graphics a picture can take seconds to draw and seconds more to come back). A
+    // source has one picture on its way back from the GPU at a time, so the second was drawn
+    // after the first came back: after the take-off and after the window cleared the slide, with
+    // whatever either took from the stage gone from it. The first may have been drawn before.
+    let cleared = run.log().len().max(off);
+    let began = Instant::now();
+    let after = loop {
+        let sent = stage_pictures(run.log().get(cleared..).unwrap_or_default());
+        if let [.., (_, timer)] = sent[..]
+            && sent.len() >= 2
+        {
+            break timer;
+        }
+        assert!(
+            began.elapsed() < Duration::from_secs(60),
+            "the stage screen was sent {} pictures after the take-off, not two{}",
+            sent.len(),
+            run.context()
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    };
     assert!(after > 1.0, "the timer is gone from the stage ({after:.3}, {before:.3} before){}", run.context());
     assert_clean_but_for_panics(&copy.quit(), &run, 2);
 }
