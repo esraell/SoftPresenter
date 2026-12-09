@@ -423,7 +423,7 @@ Glossary (the main window's tables, and every table after them, use these words)
 | the service's playlist | der Ablauf des Gottesdienstes |
 | playlist item | Eintrag |
 | header · divider · placeholder (in a playlist) | Überschrift · Trennlinie · Platzhalter |
-| library · All Songs · song libraries | Bibliothek · Alle Lieder · Liedbibliotheken |
+| library · All Presentations · libraries | Bibliothek · Alle Präsentationen · Bibliotheken |
 | song · songs | Lied · Lieder |
 | words (of a song) · line (of words) | Text (Liedtext) · Zeile |
 | slide | Folie |

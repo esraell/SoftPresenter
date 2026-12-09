@@ -7482,7 +7482,7 @@ fn library_search(
                 }
                 if total == 0 || songs_failed || bibles_failed || catalog_failed {
                     let words = if songs_failed {
-                        t("find.failed.library", "Couldn't search the song library")
+                        t("find.failed.library", "Couldn't search the library")
                     } else if bibles_failed {
                         t("find.failed.bibles", "Couldn't search the Bibles")
                     } else if catalog_failed {
@@ -7490,7 +7490,7 @@ fn library_search(
                     } else if !waiting {
                         t("find.nothing", "Nothing found")
                     } else if songs_waiting {
-                        t("find.looking.library", "Looking in the song library…")
+                        t("find.looking.library", "Looking in the library…")
                     } else if bibles_waiting {
                         t("find.looking", "Looking in the Bibles…")
                     } else {
@@ -23035,7 +23035,7 @@ mod tests {
 
         reply(Some(Box::new(|| panic!("song search failed"))));
         let texts = frame_texts(&ctx, &show, &mut state, vec![], 0.2);
-        assert!(texts.iter().any(|(words, _)| words == "Couldn't search the song library"));
+        assert!(texts.iter().any(|(words, _)| words == "Couldn't search the library"));
         assert!(state.find_return.is_none());
 
         state.library_search = Some(("al".to_owned(), 0));
@@ -23060,7 +23060,7 @@ mod tests {
         frame_commands(&ctx, &show, &mut state, vec![], 0.1);
         reply(Some(Box::new(|| panic!("song search failed"))));
         let texts = frame_texts(&ctx, &show, &mut state, vec![], 0.2);
-        assert!(texts.iter().any(|(words, _)| words == "Couldn't search the song library"));
+        assert!(texts.iter().any(|(words, _)| words == "Couldn't search the library"));
 
         let commands = frame_commands(&ctx, &show, &mut state, pressed(Key::Enter, Modifiers::NONE), 0.3);
         assert!(commands.is_empty(), "{commands:?}");
@@ -23103,7 +23103,7 @@ mod tests {
     fn clicking_a_stale_row_after_a_failed_reply_opens_nothing() {
         let show = Show::new(vec![Arc::new(parse_song_text("Alpha", "Words\n"))]);
         for (first, next, failure) in
-            [("a", "az", "Couldn't search the song library"), ("John 3:16", "John 3:17", "Couldn't search the Bibles")]
+            [("a", "az", "Couldn't search the library"), ("John 3:16", "John 3:17", "Couldn't search the Bibles")]
         {
             let ctx = egui::Context::default();
             let mut state = HomeState { library_search: Some((first.to_owned(), 0)), ..HomeState::default() };
