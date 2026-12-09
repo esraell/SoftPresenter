@@ -269,7 +269,6 @@
   "tools.stage.message.show.hint": "Mostrar este texto arriba en las pantallas del escenario (Intro)",
   "tools.stage.message.clear": "Quitar",
   "tools.stage.message.clear.hint": "Quitar el mensaje de las pantallas del escenario",
-  "tools.voxlive.screens": "Pantallas de VoxLive",
   "tools.voxlive.off_screen": "Quitar de pantalla",
   "tools.voxlive.captions": "Subtítulos",
   "tools.voxlive.reference": "Pasaje bíblico",

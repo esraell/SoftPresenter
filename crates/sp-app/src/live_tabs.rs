@@ -19,87 +19,142 @@ use egui::{Align2, Color32, FontId, Rect, Sense, pos2, vec2};
 use crate::home::HomeState;
 use crate::i18n::{t, tf, tk, tn, ts};
 use crate::icons::Icon;
+use crate::kit;
 use crate::messages::Message;
 use crate::quick_help::Hint;
 use crate::screens::Kind;
 use crate::studio::{
-    CARD, CARD_RUNNING, CARD_RUNNING_HOVER, CARD_SHOWN, Flat, HOVER, PANEL, RADIUS_CARD, READY, TALLY, TEXT, TEXT_DIM,
-    TEXT_FAINT, Tabs, Thumb, clicked_by_pointer, fixed, fixed_semibold, flat_button, flat_button_width, icon_key,
-    own_picture, paint_spaced, quiet_icon, semibold, signature, spaced, tab_switch, tab_switch_height,
+    CARD, CARD_RUNNING, CARD_RUNNING_HOVER, CARD_SHOWN, Flat, HOVER, PANEL, RADIUS_CARD, READY, TEXT, TEXT_DIM,
+    TEXT_FAINT, Thumb, clicked_by_pointer, fixed, fixed_semibold, flat_button, flat_button_width, icon_key,
+    own_picture, paint_spaced, quiet_icon, semibold, signature, spaced,
 };
 use crate::timers::{self, Timer};
 
-/// Draws the tabs and the one that is open. `thumb` draws the small pictures of props and stage
-/// layouts.
-pub fn live_tabs(ui: &mut egui::Ui, show: &sp_engine::Show, state: &mut HomeState, thumb: &mut Thumb) {
-    let width = ui.available_width();
-    // VoxLive's tab, once it is connected and has screens.
-    let voxlive =
-        state.voxlive_slot.and_then(|slot| show.presentations().get(slot)).is_some_and(|item| item.slide_count() > 0);
-    let names: [&str; 7] = [
+/// A tab key: how tall it is, how far apart two stand in a row, how far apart the rows are,
+/// and the size of its name.
+const TAB_KEY: f32 = 30.0;
+const TAB_KEYS_APART: f32 = 5.0;
+const TAB_ROWS_APART: f32 = 8.0;
+const TAB_NAME: f32 = 10.0;
+
+/// The tab keys' names: Timers, Messages, Props, Macros, Stage, Audio and Translation (VoxLive's
+/// tab, named for what it does; Settings › Integrations still says VoxLive).
+fn tab_names() -> [&'static str; 7] {
+    [
         t("right.tab.timers", "Timers"),
         t("right.tab.messages", "Messages"),
         t("right.tab.props", "Props"),
         t("right.tab.macros", "Macros"),
         t("right.tab.stage", "Stage"),
         t("right.tab.audio", "Audio"),
-        t("right.tab.voxlive", "VoxLive"),
-    ];
-    let names = &names;
-    // Each tab's key opens it and numbers what is in it (see `keys`).
-    let hints: Vec<String> = names
-        .iter()
-        .enumerate()
-        .map(|(at, name)| crate::keys::tab_hint(&tf("right.tab.numbered", "{tab}, numbered", &[("tab", name)]), at))
-        .collect();
-    let hints: Vec<&str> = hints.iter().map(String::as_str).collect();
-    let tags: Vec<String> =
-        if crate::keys::tags_shown(state) { (0..names.len()).map(crate::keys::tab_key).collect() } else { Vec::new() };
+        t("dash.tab.translation", "Translation"),
+    ]
+}
+
+/// A tab key's name as it is set: capitals in the fixed-width face.
+fn tab_name(ui: &egui::Ui, name: &str, ink: Color32) -> Arc<egui::Galley> {
+    spaced(ui, &name.to_uppercase(), fixed_semibold(TAB_NAME), ink, 0.3)
+}
+
+/// Where each tab key stands in a block `width` wide whose top left corner is `min`: four in
+/// the first row and three in the second, each row filling the width, while every name fits
+/// its key; when one doesn't, each key as wide as its name needs, wrapping as they fall
+/// (`kit::wrap_keys`). The lower edge of the last row's keys is the block's foot.
+fn tab_key_places(ui: &egui::Ui, min: egui::Pos2, width: f32, names: &[&str]) -> Vec<Rect> {
+    // A name keeps clear of the key's rim at its left and of the lamp in its corner.
+    let needs: Vec<f32> = names.iter().map(|name| tab_name(ui, name, TEXT).size().x + 6.0 + 14.0).collect();
+    let mut places = Vec::with_capacity(names.len());
+    for (row, widths) in kit::wrap_keys(&needs, &[4, 3], width, TAB_KEYS_APART).into_iter().enumerate() {
+        let mut x = min.x;
+        for wide in widths {
+            let top = min.y + (TAB_KEY + TAB_ROWS_APART) * row as f32;
+            places.push(Rect::from_min_size(pos2(x, top), vec2(wide, TAB_KEY)));
+            x += wide + TAB_KEYS_APART;
+        }
+    }
+    places
+}
+
+/// Draws the tab keys and the page of the one that is chosen. `thumb` draws the small pictures
+/// of props and stage layouts.
+///
+/// The keys are named in words, in two rows. The chosen one is a latching key: it stays down,
+/// lighter. A lamp in each key's top right corner is orange while something from that tab is
+/// on: a timer running, a message up (on the screens or the stage), a prop shown, audio
+/// playing, captions on screen. What a key chooses changes with a cut.
+pub fn live_tabs(ui: &mut egui::Ui, show: &sp_engine::Show, state: &mut HomeState, thumb: &mut Thumb) {
+    let width = ui.available_width();
+    // Translation's tab, once VoxLive is connected and has screens.
+    let voxlive =
+        state.voxlive_slot.and_then(|slot| show.presentations().get(slot)).is_some_and(|item| item.slide_count() > 0);
+    let names = tab_names();
     let count = if voxlive { 7 } else { 6 };
+    let names = &names[..count];
     if state.live_tab >= count {
         state.live_tab = 0;
     }
-    // A small dot on a tab whose thing is active: orange for what is on screen (a message, a
-    // prop, the audio layer playing), grey for a timer that is running, which is not on screen.
-    let dots = [
-        state.timers.iter().any(Timer::running).then_some(TEXT_DIM),
-        state.message_live.is_some().then_some(TALLY),
-        (!state.props_live.is_empty()).then_some(TALLY),
-        None,
-        None,
-        state.audio_playing.track.is_some().then_some(TALLY),
-        None,
+    let tags_shown = crate::keys::tags_shown(state);
+    let captions = state.voxlive_slot.is_some_and(|slot| show.live().is_some_and(|at| at.presentation == slot));
+    let lit = [
+        state.timers.iter().any(Timer::running),
+        state.message_live.is_some() || state.stage_message_live,
+        !state.props_live.is_empty(),
+        false,
+        false,
+        state.audio_playing.track.is_some(),
+        captions,
     ];
-    let tabs = Tabs {
-        hints: &hints[..count],
-        dots: &dots[..count],
-        tags: &tags[..tags.len().min(count)],
-        ..Tabs::plain(&names[..count])
-    };
-    let (place, _) = ui.allocate_exact_size(vec2(width, tab_switch_height(&tabs)), Sense::hover());
-    let (block, chosen) = tab_switch(ui, "live tabs", place.min, width, &tabs, Some(state.live_tab));
-    if let Some(tab) = chosen {
-        state.live_tab = tab;
+    let places = tab_key_places(ui, ui.cursor().min, width, names);
+    let foot = places.last().map_or(ui.cursor().min.y, |last| last.max.y) + 3.0;
+    let (block, _) = ui.allocate_exact_size(vec2(width, foot - ui.cursor().min.y), Sense::hover());
+    for (index, (name, place)) in names.iter().zip(&places).enumerate() {
+        let chosen = state.live_tab == index;
+        let id = egui::Id::unique(("live tab key", index));
+        let (response, face) = kit::key(ui, *place, id, &kit::Key::tab(chosen));
+        let ink = if chosen || response.hovered() { TEXT } else { TEXT_DIM };
+        // The name stands in the middle of the room left of the lamp, with the key's tag when
+        // Show Keys on Buttons is on.
+        let words = tab_name(ui, name, ink);
+        let tag = tags_shown.then(|| crate::keys::tab_key(index));
+        let tag_wide = tag.as_ref().map_or(0.0, |tag| crate::keys::tag_width(ui.painter(), tag) + 5.0);
+        let middle = face.center().x - 4.0;
+        let at = pos2(middle - (words.size().x + tag_wide) / 2.0, face.center().y - words.size().y / 2.0);
+        let words_end = at.x + words.size().x;
+        ui.painter().galley(at, words, ink);
+        if let Some(tag) = &tag {
+            crate::keys::tag(ui.painter(), words_end + tag_wide, face.center().y, tag);
+        }
+        let lamp = pos2(face.max.x - 6.0 - 3.0, face.min.y + 5.0 + 3.0);
+        kit::lamp(ui, lamp, 6.0, id.with("lamp"), lit[index].then_some(kit::HOT), kit::Pace::Lamp);
+        // Each tab's key opens it and numbers what is in it (see `keys`).
+        let hint = crate::keys::tab_hint(&tf("right.tab.numbered", "{tab}, numbered", &[("tab", name)]), index);
+        let response = response.hint(hint);
+        response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Tab, true, chosen, *name));
+        if response.clicked() {
+            state.live_tab = index;
+        }
     }
-    // While the tab's things are numbered, the tabs are outlined in amber.
+    // While the tab's things are numbered, the keys are outlined in amber.
     if crate::keys::Numbers::showing(&state.numbers, crate::keys::NumbersOf::Tab) {
-        let round = if count > 4 { 14.0 } else { block.height() / 2.0 };
         let edge = egui::Stroke::new(1.5, crate::studio::CARE);
-        ui.painter().rect_stroke(block.expand(1.0), round + 1.0, edge, egui::StrokeKind::Outside);
+        ui.painter().rect_stroke(block.expand(3.0), 12.0, edge, egui::StrokeKind::Outside);
     }
-    ui.add_space(4.0);
-    let mut area = egui::ScrollArea::vertical().id_salt("live tab").auto_shrink([false, false]);
     // Testing aid: scroll the open tab this far down, to take a picture of its foot in a window
     // too short to show all of it.
     static SCROLLED: std::sync::OnceLock<Option<f32>> = std::sync::OnceLock::new();
-    if let Some(down) = *SCROLLED.get_or_init(|| crate::testing_aids::var("SOFTPRESENTER_TAB_SCROLL")?.parse().ok()) {
-        area = area.vertical_scroll_offset(down);
-    }
-    let scrolled = area.show(ui, |ui| {
-        // The same width whether the tab scrolls or not (its bar floats over the edge), so
-        // nothing moves when a list grows long enough to scroll.
+    let scrolled = *SCROLLED.get_or_init(|| crate::testing_aids::var("SOFTPRESENTER_TAB_SCROLL")?.parse().ok());
+    ui.spacing_mut().item_spacing.y = 0.0;
+    kit::page(ui, "live tab", scrolled, |ui| {
+        // The same width whether the tab scrolls or not, so nothing moves when a list grows long
+        // enough to scroll.
         ui.set_width(width);
         ui.spacing_mut().item_spacing.y = GAP;
+        // Testing aid: SOFTPRESENTER_LIVE_TAB=kit draws one of each part of the kit in place of
+        // the open tab, for a picture.
+        if kit_sample_asked() {
+            kit::sample_page(ui);
+            return;
+        }
         match state.live_tab {
             0 => timers_tab(ui, state),
             1 => messages_tab(ui, state),
@@ -111,21 +166,12 @@ pub fn live_tabs(ui: &mut egui::Ui, show: &sp_engine::Show, state: &mut HomeStat
         }
         ui.add_space(4.0);
     });
-    // When the tab goes on below what shows, its foot fades out, so it reads as going on (scroll
-    // to see the rest) rather than cut off.
-    let view = scrolled.inner_rect;
-    let below = scrolled.content_size.y - scrolled.state.clamped_offset().y - view.height();
-    if below > 1.0 {
-        let foot = egui::Rect::from_min_max(egui::pos2(view.min.x, view.max.y - 28.0), view.max);
-        let mut mesh = egui::Mesh::default();
-        mesh.colored_vertex(foot.left_top(), Color32::TRANSPARENT);
-        mesh.colored_vertex(foot.right_top(), Color32::TRANSPARENT);
-        mesh.colored_vertex(foot.left_bottom(), PANEL);
-        mesh.colored_vertex(foot.right_bottom(), PANEL);
-        mesh.add_triangle(0, 1, 2);
-        mesh.add_triangle(1, 3, 2);
-        ui.painter().add(egui::Shape::mesh(mesh));
-    }
+}
+
+/// Testing aid: whether `SOFTPRESENTER_LIVE_TAB=kit` asked for the kit's sample page.
+fn kit_sample_asked() -> bool {
+    static ASKED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ASKED.get_or_init(|| crate::testing_aids::capture_var("SOFTPRESENTER_LIVE_TAB").as_deref() == Some("kit"))
 }
 
 /// The room between a tab's heading and its cards, and between one card and the next.
@@ -140,39 +186,46 @@ fn name_font() -> FontId {
     semibold(13.0)
 }
 
-/// A tab's heading: its name in small capitals and, when it adds things, a + at its right with
-/// `add` as its tooltip. Returns the row (for anything else to go in it, left of the +) and
-/// true when the + was clicked.
+/// A tab's heading: its name in small capitals and, when it adds things, a small + key at its
+/// right with `add` as its hint (`kit::heading`). A page's first heading stays put while the
+/// page scrolls: once whatever else goes in its row is drawn, the tab calls
+/// `kit::under_heading`, and its cards pass under it. Returns the row (for anything else to go
+/// in it, left of the +) and true when the + was clicked.
 fn heading(ui: &mut egui::Ui, title: &str, add: Option<&str>) -> (Rect, bool) {
-    let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 28.0), Sense::hover());
-    let font = fixed_semibold(11.5);
-    paint_spaced(ui, row.left_center(), Align2::LEFT_CENTER, &title.to_uppercase(), font, TEXT_DIM, 0.6);
-    let clicked = add.is_some_and(|hint| {
-        let plus = Rect::from_min_size(pos2(row.max.x - 28.0, row.min.y), vec2(28.0, 28.0));
-        let id = egui::Id::unique(("tab heading +", title));
-        quiet_icon(ui, plus, id, Icon::Plus, 13.0, 0.78, Some(CARD)).hint(hint).clicked()
-    });
-    (row, clicked)
+    let shown = kit::heading(ui, title, add.is_some());
+    let clicked = match (shown.add, add) {
+        (Some(plus), Some(hint)) => plus.hint(hint).clicked(),
+        _ => false,
+    };
+    (shown.row, clicked)
 }
 
 /// Words said when a tab has nothing in it yet.
 fn empty_note(ui: &mut egui::Ui, words: &str) {
-    ui.label(egui::RichText::new(words).size(12.0).color(TEXT_FAINT));
+    kit::note(ui, words);
 }
 
-/// A card: the card grey (or a tint of it), round corners, and room round what it holds. The
-/// frame's fill is drawn behind what the card holds, once they are laid out, so `contents` may
-/// change it through the `fill` it is given: a card whose face takes a click is drawn lighter
-/// while the pointer rests on it (see the timer's card).
+/// A card: the plate every card is drawn on (or, until its tab is rebuilt on the kit, a tint
+/// of the card grey that says its thing is on screen or running), round corners, and room
+/// round what it holds. The plate is drawn behind what the card holds, once they are laid out,
+/// so `contents` may change it through the `fill` it is given: a card whose face takes a click
+/// is drawn lighter while the pointer rests on it (see the timer's card).
 fn card<R>(ui: &mut egui::Ui, fill: Color32, contents: impl FnOnce(&mut egui::Ui, &mut Color32) -> R) -> R {
-    let mut prepared =
-        egui::Frame::new().fill(fill).corner_radius(RADIUS_CARD as u8).inner_margin(CARD_MARGIN).begin(ui);
+    let behind = ui.painter().add(egui::Shape::Noop);
+    let mut prepared = egui::Frame::new().inner_margin(CARD_MARGIN).begin(ui);
     let mut fill = fill;
     let inside = &mut prepared.content_ui;
     inside.set_width(inside.available_width());
     let inner = contents(inside, &mut fill);
-    prepared.frame.fill = fill;
-    prepared.end(ui);
+    let rect = prepared.end(ui).rect;
+    let painter = ui.painter();
+    // Painted into the place kept for it, behind what the card holds.
+    let plate = if fill == CARD || fill == HOVER {
+        kit::plate_shape(rect, kit::CARD_CORNER, fill == HOVER)
+    } else {
+        egui::Shape::rect_filled(rect, kit::CARD_CORNER, fill)
+    };
+    painter.set(behind, plate);
     inner
 }
 
@@ -362,13 +415,10 @@ fn timer_menu(ui: &mut egui::Ui, open: bool) -> Option<TimerAsk> {
 
 fn timers_tab(ui: &mut egui::Ui, state: &mut HomeState) {
     let (_, add) = heading(ui, t("right.tab.timers", "Timers"), Some(t("tools.timer.new", "New timer")));
+    kit::under_heading(ui);
     if add {
-        let taken = |name: &str| state.timers.iter().any(|timer| timer.name == name);
         let base = t("tools.timer.default_name", "Timer");
-        let name = std::iter::once(base.to_owned())
-            .chain((2..).map(|n| format!("{base} {n}")))
-            .find(|name| !taken(name))
-            .unwrap_or_default();
+        let name = kit::fresh_name(state.timers.iter().map(|timer| timer.name.as_str()), base);
         let timer = Timer::new(name);
         state.timer_open = Some(timer.id);
         state.timers.push(timer);
@@ -774,6 +824,7 @@ fn words_once(ui: &mut egui::Ui, row: Rect, state: &mut HomeState) {
 fn messages_tab(ui: &mut egui::Ui, state: &mut HomeState) {
     let (row, add) = heading(ui, t("right.tab.messages", "Messages"), Some(t("tools.message.new", "New message")));
     words_once(ui, row, state);
+    kit::under_heading(ui);
     if add {
         let taken = |name: &str| state.messages.iter().any(|message| message.name == name);
         let base = t("tools.message.default_name", "New Message");
@@ -1176,6 +1227,7 @@ pub fn carry_out_prop_ask(state: &mut HomeState, index: usize, ask: PropAsk) -> 
 
 fn props_tab(ui: &mut egui::Ui, state: &mut HomeState, thumb: &mut Thumb) {
     let (_, add) = heading(ui, t("right.tab.props", "Props"), Some(t("tools.prop.new", "New prop")));
+    kit::under_heading(ui);
     if add {
         carry_out_prop_ask(state, 0, PropAsk::New);
     }
@@ -1770,6 +1822,7 @@ fn macros_tab(ui: &mut egui::Ui, show: &sp_engine::Show, state: &mut HomeState) 
         open_macro = state.macros.first().map(|made| made.id);
     }
     let (_, add) = heading(ui, t("right.tab.macros", "Macros"), Some(t("tools.macro.new", "New macro")));
+    kit::under_heading(ui);
     if add {
         let taken = |name: &str| state.macros.iter().any(|m| m.name == name);
         let base = t("tools.macro.default_name", "Macro");
@@ -2278,6 +2331,7 @@ fn audio_tab(ui: &mut egui::Ui, state: &mut HomeState) {
     use crate::audio::clock;
     use crate::home::AudioRequest;
     audio_heading(ui, state);
+    kit::under_heading(ui);
     let playing = state.audio_playing;
     // The track the player shows: the one playing, or the one ready to play next (the first of
     // the playlist to begin with), kept by the window.
@@ -2833,6 +2887,7 @@ fn no_stage_screen(ui: &mut egui::Ui, show: &sp_engine::Show, state: &mut HomeSt
     {
         add_stage_screen(state);
     }
+    kit::under_heading(ui);
     let these = t(
         "tools.stage.none",
         "There is no stage screen yet. Add one to show the people on stage one of these layouts.",
@@ -2980,6 +3035,7 @@ fn stage_tab(ui: &mut egui::Ui, show: &sp_engine::Show, state: &mut HomeState, t
                 }
             }
         });
+        kit::under_heading(ui);
     }
     let targets: Vec<usize> =
         stages.iter().copied().filter(|&at| chosen.is_none_or(|id| state.screens[at].id == id)).collect();
@@ -3025,6 +3081,7 @@ fn stage_tab(ui: &mut egui::Ui, show: &sp_engine::Show, state: &mut HomeState, t
     {
         state.edit_kind_request = Some(crate::home::EditKind::Stage);
     }
+    kit::under_heading(ui);
 
     // Every layout as a tile with a picture of what the stage would show in it now; the one in
     // use is outlined, with a tick. One click switches.
@@ -3098,7 +3155,11 @@ fn stage_tab(ui: &mut egui::Ui, show: &sp_engine::Show, state: &mut HomeState, t
 fn voxlive_tab(ui: &mut egui::Ui, show: &sp_engine::Show, state: &mut HomeState) {
     let Some(slot) = state.voxlive_slot else { return };
     let Some(item) = show.presentations().get(slot) else { return };
-    heading(ui, t("tools.voxlive.screens", "VoxLive screens"), None);
+    // The page is named for what it does, and says at its right where the captions come from.
+    let (row, _) = heading(ui, t("dash.tab.translation", "Translation"), None);
+    let from = t("dash.translation.from", "from VoxLive");
+    ui.painter().text(row.right_center(), Align2::RIGHT_CENTER, from, FontId::proportional(11.5), TEXT_FAINT);
+    kit::under_heading(ui);
     let live = show.live().filter(|at| at.presentation == slot).map(|at| at.slide);
     let button_font = FontId::proportional(12.5);
     let (show_words, off_screen) = (t("tools.show", "Show"), t("tools.voxlive.off_screen", "Off Screen"));
@@ -3580,8 +3641,12 @@ mod tests {
             let (_, blocks) = drawn(&ctx, &show, state, vec![Event::PointerMoved(at)], next(&ctx));
             blocks.iter().any(|(rect, colour)| *colour == fill && rect.contains(at) && rect.contains(center))
         };
-        assert!(lighter(&mut state, name, HOVER), "the card is lighter under the pointer");
-        assert!(!lighter(&mut state, key, HOVER), "not over one of its keys");
+        // (The card is the kit's plate, whose face is a little lighter at its top than at its
+        // foot: `plate_face` is the colour in its middle.)
+        let hover = kit::plate_face(true);
+        assert_ne!(hover, kit::plate_face(false));
+        assert!(lighter(&mut state, name, hover), "the card is lighter under the pointer");
+        assert!(!lighter(&mut state, key, hover), "not over one of its keys");
         click(&ctx, &show, &mut state, egui::Id::unique(("timer start", walk_in)), vec2(0.0, 0.0));
         assert!(state.timers[1].running());
         assert!(lighter(&mut state, name, CARD_RUNNING_HOVER), "a running card keeps its green, lighter");
@@ -4131,7 +4196,8 @@ mod tests {
                     "{language:?}: {said:?} in {key:?}"
                 );
                 let heading = t("right.tab.stage", "Stage").to_uppercase();
-                let heading = texts.iter().find(|(said, _)| *said == heading).map(|(_, rect)| *rect).expect("heading");
+                // (The tab's key says the same word, above: the heading is the one drawn last.)
+                let heading = texts.iter().rfind(|(said, _)| *said == heading).map(|(_, rect)| *rect).expect("heading");
                 assert!(heading.max.x + 8.0 <= key.min.x, "{language:?}: {heading:?} and {key:?}");
                 assert!(key.y_range().contains(heading.center().y), "{language:?}: {heading:?} on {key:?}'s row");
                 for (said, rect) in texts.iter().filter(|(said, _)| !said.is_empty()) {
