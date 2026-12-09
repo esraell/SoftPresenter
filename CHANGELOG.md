@@ -15,7 +15,7 @@ Changes since the last development build.
 - **Show For on videos.** In a media playlist, a video can be given a time, after which the playlist goes on to the next item, or at the video's end if that comes first.
 - **New Presentation.** Command-N (Ctrl-N on Windows and Linux) opens New Presentation, where you name it and start from words, a blank slide, or pictures, a PDF or a presentation file. The app now calls them all presentations, with songs as one kind. The library lists All Presentations, a library holding both can show only Songs or Other, and the find box marks each result SONG or SLIDES.
 - **The same song twice in a playlist.** A song or Bible passage can go into a playlist again, where it is sung or read again later in the service, and each copy runs from its own place.
-- **Back to stage look.** A text box on a stage layout has Back to stage look in its More menu, as a slide's box has Back to theme.
+- **Back to stage look.** A clock, timer or other item added to a stage layout starts with its look from the built-in layouts (the clock on the right, a timer green), and its More menu's Back to stage look puts that look back, as a slide's box has Back to theme.
 
 ### Better
 
