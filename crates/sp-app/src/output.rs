@@ -1728,29 +1728,21 @@ impl Announcement {
         look.announcements && (self.on_slide_screens || !look.slides)
     }
 
+    #[cfg(test)]
     fn for_screen(&self, look: &crate::screens::Look) -> Option<Self> {
+        self.for_screen_using(look, &mut VoxliveFree::default())
+    }
+
+    /// The announcement as a screen with this look shows it. `plain` keeps the VoxLive-free
+    /// slide and theme, so a screen that leaves VoxLive out reuses them at every draw instead of
+    /// copying them again (which would also miss `plain_theme`'s cache).
+    fn for_screen_using(&self, look: &crate::screens::Look, plain: &mut VoxliveFree) -> Option<Self> {
         if !self.shows_on(look) {
             return None;
         }
         let mut shown = self.clone();
         if !look.voxlive {
-            // Keep the announcement's layout and stacking intact while omitting its captions.
-            let hide_captions = |objects: &mut [sp_model::Object]| {
-                for object in objects.iter_mut().filter(|object| crate::is_voxlive_box(object)) {
-                    object.hidden = true;
-                }
-            };
-            if crate::shows_voxlive_display(&shown.slide.objects) {
-                hide_captions(&mut Arc::make_mut(&mut shown.slide).objects);
-            }
-            if let Some(template) = shown.theme.template_for(&shown.slide)
-                && crate::shows_voxlive_display(&template.objects)
-            {
-                let id = template.id;
-                if let Some(template) = Arc::make_mut(&mut shown.theme).all_templates_mut().find(|t| t.id == id) {
-                    hide_captions(&mut template.objects);
-                }
-            }
+            (shown.slide, shown.theme) = plain.of(&self.slide, &self.theme);
         }
         Some(shown)
     }
@@ -1764,6 +1756,46 @@ impl Announcement {
     /// from (FFmpeg taking it over) is not a new announcement.
     fn same_picture(&self, other: &Announcement) -> bool {
         Arc::ptr_eq(&self.slide, &other.slide) && Arc::ptr_eq(&self.theme, &other.theme)
+    }
+}
+
+type SlideAndTheme = (Arc<Slide>, Arc<Theme>);
+
+/// An announcement's slide and theme with VoxLive's live display boxes left out, made once for
+/// the slide and theme it was made from.
+#[derive(Default)]
+struct VoxliveFree {
+    made: Option<(SlideAndTheme, SlideAndTheme)>,
+}
+
+impl VoxliveFree {
+    fn of(&mut self, slide: &Arc<Slide>, theme: &Arc<Theme>) -> (Arc<Slide>, Arc<Theme>) {
+        if let Some(((from_slide, from_theme), (plain_slide, plain_theme))) = &self.made
+            && Arc::ptr_eq(from_slide, slide)
+            && Arc::ptr_eq(from_theme, theme)
+        {
+            return (plain_slide.clone(), plain_theme.clone());
+        }
+        let (mut plain_slide, mut plain_theme) = (slide.clone(), theme.clone());
+        // Keep the announcement's layout and stacking intact while omitting its captions.
+        let hide_captions = |objects: &mut [sp_model::Object]| {
+            for object in objects.iter_mut().filter(|object| crate::is_voxlive_box(object)) {
+                object.hidden = true;
+            }
+        };
+        if crate::shows_voxlive_display(&plain_slide.objects) {
+            hide_captions(&mut Arc::make_mut(&mut plain_slide).objects);
+        }
+        if let Some(template) = plain_theme.template_for(&plain_slide)
+            && crate::shows_voxlive_display(&template.objects)
+        {
+            let id = template.id;
+            if let Some(template) = Arc::make_mut(&mut plain_theme).all_templates_mut().find(|t| t.id == id) {
+                hide_captions(&mut template.objects);
+            }
+        }
+        self.made = Some(((slide.clone(), theme.clone()), (plain_slide.clone(), plain_theme.clone())));
+        (plain_slide, plain_theme)
     }
 }
 
@@ -2319,6 +2351,8 @@ struct Output {
     /// Themes without their background colour and picture, for see-through screens, each with
     /// the theme it was made from (see `plain_theme`).
     plain_themes: Vec<(Arc<Theme>, Arc<Theme>)>,
+    /// The announcement without VoxLive's boxes, for screens that leave them out.
+    voxlive_free: std::cell::RefCell<VoxliveFree>,
     /// The stage screens with the layout each is drawn with, and whether they are on.
     stage: Vec<(Uuid, Arc<Theme>)>,
     stage_on: bool,
@@ -2866,6 +2900,7 @@ impl Output {
             looks: Vec::new(),
             themes: Vec::new(),
             plain_themes: Vec::new(),
+            voxlive_free: Default::default(),
             slide_on: Instant::now(),
             step_at: Instant::now(),
             overlay: Overlay { clock_12: true, ..Overlay::default() },
@@ -3965,7 +4000,7 @@ impl Output {
         let announcement = self
             .announcement
             .as_ref()
-            .and_then(|shown| shown.for_screen(&look))
+            .and_then(|shown| shown.for_screen_using(&look, &mut self.voxlive_free.borrow_mut()))
             .map(|shown| filled_announcement(shown, &self.overlay.timers, values.stage_message, values.clock));
         (media.filter(|_| look.media), slide, over, theme, announcement)
     }
@@ -6945,6 +6980,29 @@ mod tests {
             assert_eq!(layout.objects.len(), if captions_shown { 2 } else { 1 });
             assert_eq!(layout.objects.last().unwrap().kind, free_page.kind);
         }
+    }
+
+    #[test]
+    fn a_screen_without_voxlive_reuses_the_announcement_it_made_at_the_last_draw() {
+        let captions = sp_model::Object::web("https://voxlive.app/listen/grace/screen/abc2345".to_owned());
+        let mut slide = Slide::new(vec![captions.clone()]);
+        let mut theme = Theme::builtin();
+        slide.template = Some(theme.templates[0].id);
+        theme.templates[0].objects.push(captions);
+        let shown =
+            Announcement { slide: Arc::new(slide), theme: Arc::new(theme), video: None, on_slide_screens: true };
+        let look = crate::screens::Look { voxlive: false, ..Default::default() };
+        let mut plain = VoxliveFree::default();
+        let first = shown.for_screen_using(&look, &mut plain).unwrap();
+        let second = shown.for_screen_using(&look, &mut plain).unwrap();
+        assert!(Arc::ptr_eq(&first.slide, &second.slide));
+        assert!(Arc::ptr_eq(&first.theme, &second.theme));
+        assert!(!Arc::ptr_eq(&first.slide, &shown.slide), "the captions are left out of a copy");
+        assert!(first.slide.objects[0].hidden);
+        // A different announcement is made again.
+        let other = Announcement { slide: Arc::new((*shown.slide).clone()), ..shown.clone() };
+        let third = other.for_screen_using(&look, &mut plain).unwrap();
+        assert!(!Arc::ptr_eq(&first.slide, &third.slide));
     }
 
     #[test]
