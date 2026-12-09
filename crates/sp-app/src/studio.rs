@@ -1113,9 +1113,13 @@ fn pick_running_timer<'a>(
         .map(|(timer, _)| timer)
 }
 
-fn linked_timer(object: &sp_model::Object) -> Option<sp_model::Uuid> {
+/// The timer a box shown on a screen shows: the one it is linked to, or the first one running
+/// for a box linked to that (a stage's Timer item too).
+fn linked_timer(object: &sp_model::Object, timers: &[Timer]) -> Option<sp_model::Uuid> {
     match object.link {
-        Some(sp_model::TextLink::Timer { id, .. }) if !object.hidden && object.as_text().is_some() => Some(id),
+        Some(sp_model::TextLink::Timer { id, .. }) if !object.hidden && object.as_text().is_some() => {
+            id.or_else(|| crate::links::timer_for(timers, None).map(|timer| timer.id))
+        }
         _ => None,
     }
 }
@@ -1138,13 +1142,7 @@ fn timers_on_screen(show: &Show, state: &HomeState) -> HashSet<sp_model::Uuid> {
         match screen.kind {
             Kind::Stage if state.stage_on => {
                 let layout = stage::layout_for(&state.stage_layouts, screen.stage_layout);
-                ids.extend(stage::objects(&layout).iter().filter(|object| !object.hidden).filter_map(|object| {
-                    match stage::item_of(object) {
-                        Some(stage::TIMER) => stage::timer_for(&state.timers, object.shows.timer).map(|timer| timer.id),
-                        None => linked_timer(object),
-                        _ => None,
-                    }
-                }));
+                ids.extend(stage::objects(&layout).iter().filter_map(|object| linked_timer(object, &state.timers)));
             }
             Kind::Audience if show.output_enabled() && state.test_pattern.is_none() && screen.look.key_of.is_none() => {
                 messages |= screen.look.messages;
@@ -1163,13 +1161,15 @@ fn timers_on_screen(show: &Show, state: &HomeState) -> HashSet<sp_model::Uuid> {
     }
     if props {
         let objects = state.props_live.iter().map(|(prop, _)| prop);
-        ids.extend(objects.flat_map(|prop| &prop.slide.objects).filter_map(linked_timer));
+        ids.extend(
+            objects.flat_map(|prop| &prop.slide.objects).filter_map(|object| linked_timer(object, &state.timers)),
+        );
     }
     if slides
         && !show.words_hidden()
         && let Some((_, slide)) = show.live_slide()
     {
-        ids.extend(slide.objects.iter().filter_map(linked_timer));
+        ids.extend(slide.objects.iter().filter_map(|object| linked_timer(object, &state.timers)));
     }
     ids
 }
@@ -8870,7 +8870,7 @@ pub mod tests {
             .iter_mut()
             .find(|object| crate::stage::item_of(object) == Some(crate::stage::TIMER))
             .expect("the first built-in stage layout has a timer box");
-        item.shows.timer = Some(other_id);
+        item.link = Some(sp_model::TextLink::Timer { id: Some(other_id), format: sp_model::TimerFormat::Automatic });
         state.screens[1].look.messages = false;
         assert_eq!(timers_on_screen(&show, &state), HashSet::from([other_id]));
         state.stage_on = false;

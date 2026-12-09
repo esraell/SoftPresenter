@@ -136,9 +136,10 @@ fn contains(frame: SlideRect, rotation: f32, point: (f32, f32)) -> bool {
     x >= frame.x && x <= frame.x + frame.w && y >= frame.y && y <= frame.y + frame.h
 }
 
-/// A text box, which on a theme's layout is one of its boxes for the words.
+/// A text box, which on a theme's layout is one of its boxes for the words, or its fixed text:
+/// not linked text, which shows what it is linked to, never a slide's words.
 fn is_text(object: &Object) -> bool {
-    matches!(object.kind, ObjectKind::Text { .. }) && !object.is_clock()
+    matches!(object.kind, ObjectKind::Text { .. }) && !object.is_linked_text()
 }
 
 /// The topmost object under a point, in slide units.
@@ -401,9 +402,13 @@ pub fn is_words_box(object: &Object) -> bool {
 }
 
 /// What a text box of a template holds, as its tag on the canvas and the Holds menu say it: its
-/// role's name ([`role_label`]), or that it is fixed text.
+/// role's name ([`role_label`]), or that it is fixed text; for linked text, which is neither,
+/// what it shows (Clock, Song Title…).
 pub fn holds_label(object: &Object) -> String {
-    object.role.as_ref().map_or_else(|| fixed_text_label().to_owned(), role_label)
+    match object.link.filter(|_| object.is_linked_text()) {
+        Some(link) => crate::inspector::link_name(link).to_owned(),
+        None => object.role.as_ref().map_or_else(|| fixed_text_label().to_owned(), role_label),
+    }
 }
 
 /// What the window calls a template's text box that holds no slide's words.

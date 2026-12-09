@@ -207,13 +207,13 @@ pub(crate) fn filled_announcement(
     clock: crate::clock::Reading,
 ) -> Announcement {
     let values = crate::links::Values { timers, stage_message, clock, ..crate::links::Values::default() };
-    let has_layout_clock = crate::links::layout_clocks_tick(&shown.slide, &shown.theme, None);
+    let has_layout_links = crate::links::layout_links(&shown.slide, &shown.theme);
     match crate::links::fill(&shown.slide, &values) {
-        std::borrow::Cow::Borrowed(_) if !has_layout_clock => shown,
+        std::borrow::Cow::Borrowed(_) if !has_layout_links => shown,
         filled => {
             let mut filled = filled.into_owned();
-            if has_layout_clock {
-                crate::links::fill_layout_clocks(&mut filled, &shown.theme, clock);
+            if has_layout_links {
+                crate::links::fill_layout(&mut filled, &shown.theme, &values);
             }
             Announcement { slide: Arc::new(filled), ..shown }
         }
@@ -263,7 +263,7 @@ pub(crate) fn drawn_slide(
     let (built, moving) = of.built(theme, clock);
     let filled = crate::links::fill(&built, values);
     let mut drawn = filled.into_owned();
-    crate::links::fill_layout_clocks(&mut drawn, theme, values.clock);
+    crate::links::fill_layout(&mut drawn, theme, values);
     drawn.words_hidden = words_hidden;
     // The mark comes once every build on the slide has played: after the last lines a click
     // brings, never over words still coming in.
@@ -339,7 +339,8 @@ impl Overlay {
         words_hidden: bool,
     ) -> Option<Slide> {
         let message = self.message.as_ref().filter(|_| look.messages).map(|(text, look)| {
-            let words = crate::messages::fill_in(text, &self.timers, Instant::now(), crate::timers::seconds_into_day());
+            let into_day = crate::timers::seconds_into_day();
+            let words = crate::messages::fill_in(text, &self.timers, Instant::now(), into_day, values.clock);
             crate::messages::slide(&words, *look)
         });
         let mut under: Vec<Slide> = if look.props {
@@ -5423,17 +5424,18 @@ impl Output {
     /// the Announcements layer.
     fn links_tick(&self) -> bool {
         let slide = self.frame.slide.as_deref();
+        let next = self.frame.next.as_deref();
         let layouts_tick = slide.is_some_and(|slide| {
-            crate::links::layout_clocks_tick(slide, &self.frame.theme, self.frame.version)
+            crate::links::layout_ticks(slide, &self.frame.theme, self.frame.version, next)
                 || self
                     .themes
                     .iter()
-                    .any(|(_, theme)| crate::links::layout_clocks_tick(slide, theme, self.frame.version))
+                    .any(|(_, theme)| crate::links::layout_ticks(slide, theme, self.frame.version, next))
         });
         let announcement_ticks = self
             .announcement
             .as_ref()
-            .is_some_and(|shown| crate::links::layout_clocks_tick(&shown.slide, &shown.theme, None));
+            .is_some_and(|shown| crate::links::layout_ticks(&shown.slide, &shown.theme, None, None));
         self.frame.enabled
             && (layouts_tick
                 || announcement_ticks
@@ -6495,13 +6497,13 @@ mod tests {
     #[test]
     fn a_box_showing_the_next_slide_ticks_where_that_slide_shows_a_timer() {
         let timer = crate::timers::Timer::new("Sermon".to_owned());
-        let shows_timer = sp_model::TextLink::Timer { id: timer.id, format: sp_model::TimerFormat::Automatic };
+        let shows_timer = sp_model::TextLink::Timer { id: Some(timer.id), format: sp_model::TimerFormat::Automatic };
         let next = Slide::new(vec![
             sp_model::Object::text(sp_model::Role::primary(), "Two"),
             linked(shows_timer, "[Timer: Sermon]"),
         ]);
         let plain_next = Slide::new(vec![sp_model::Object::text(sp_model::Role::primary(), "Two")]);
-        let showing_next = Slide::new(vec![linked(sp_model::TextLink::NextSlide, "[Next Slide]")]);
+        let showing_next = Slide::new(vec![linked(sp_model::TextLink::NEXT_SLIDE, "[Next Slide]")]);
         // On the slide, or on a prop.
         assert!(audience_links_tick(Some(&showing_next), Some(&next), &[], None));
         assert!(audience_links_tick(None, Some(&next), std::slice::from_ref(&showing_next), None));
@@ -6522,7 +6524,7 @@ mod tests {
     fn the_announcements_layer_fills_in_its_linked_text() {
         let mut timer = crate::timers::Timer::new("Sermon".to_owned());
         timer.kind = crate::timers::Kind::Countdown { seconds: 25 * 60 };
-        let shows_timer = sp_model::TextLink::Timer { id: timer.id, format: sp_model::TimerFormat::Automatic };
+        let shows_timer = sp_model::TextLink::Timer { id: Some(timer.id), format: sp_model::TimerFormat::Automatic };
         let slide = Slide::new(vec![
             sp_model::Object::text(sp_model::Role::primary(), "Welcome"),
             linked(shows_timer, "[Timer: Sermon]"),
@@ -6598,7 +6600,7 @@ mod tests {
                 let theme = Theme::from_json(&theme.to_json()).unwrap();
                 let mut song = Slide::new(vec![Object::text(Role::primary(), "Song")]);
                 song.template = Some(theme.templates[0].id);
-                assert!(crate::links::layout_clocks_tick(&song, &theme, None));
+                assert!(crate::links::layout_ticks(&song, &theme, None, None));
                 let drawn = drawn(&song, &theme);
                 let layer = sp_render::layout_objects(&drawn, &theme).unwrap();
                 let clock_box = layer.objects.iter().find(|o| o.id == object.id).unwrap();
@@ -6620,7 +6622,7 @@ mod tests {
         let shown = frame(&show);
 
         let mut edited = show.presentations()[0].with_slide_text(0, "Current words", "").unwrap();
-        let link = sp_model::TextLink::Timer { id: Uuid::from_u128(1), format: sp_model::TimerFormat::Automatic };
+        let link = sp_model::TextLink::Timer { id: Some(Uuid::from_u128(1)), format: sp_model::TimerFormat::Automatic };
         edited.groups[0].slides[0].objects[0].link = Some(link);
         assert!(!show.edit_presentation(0, Arc::new(edited), false).slides);
         assert_eq!(frame(&show).slide, shown.slide, "editing leaves the live frame alone");

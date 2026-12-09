@@ -259,16 +259,18 @@ impl ObjectKind {
     }
 }
 
-/// How an item on a stage layout shows what it shows: which timer and which parts of its time,
-/// the clock's form, how many lines of the notes. Each part is for the item it names; on any
-/// other object it is left as it is, which is how it starts.
+/// How an item on a stage layout shows what it shows, as layouts kept it before an item had a
+/// link with its settings (the clock, a timer, the notes, the next words) and as dev.33 reads
+/// them. Read, an item that has a link's twin takes these into its link and keeps none of them;
+/// saved, its link's settings are written here too, so dev.33 shows the item as it was set.
+/// The words now, which no link shows, keep their choice of words here.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StageShows {
     /// The timer a timer item shows, by its id, running or not. `None` shows the first timer
     /// that is running, and nothing while none is.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timer: Option<Uuid>,
-    /// Which parts of the timer's time a timer item shows, as a text box showing a timer has.
+    /// Which parts of the timer's time a timer item shows (written for the dev.34 test builds).
     /// Automatic is written as nothing, so a layout saved with it reads as before anywhere.
     #[serde(default, skip_serializing_if = "is_automatic")]
     pub timer_format: crate::TimerFormat,
@@ -295,8 +297,8 @@ impl StageShows {
     }
 }
 
-/// Which of a slide's words a stage item that shows them (the words now, the next words) shows,
-/// by the words' role: the main words, which a Bible passage's reference goes with (and words
+/// Which of a slide's words a box showing them (the stage's words now, a box showing the next
+/// slide) shows, by the words' role: the main words, which a Bible passage's reference goes with (and words
 /// with no role, which the main box takes), or the translation, with its reference. Words in a
 /// box of a theme's own (a third Bible's, say) are neither, and show only with every language.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -584,6 +586,13 @@ pub struct Object {
 impl Object {
     pub fn is_clock(&self) -> bool {
         matches!(self.link, Some(crate::TextLink::Clock { .. })) && matches!(self.kind, ObjectKind::Text { .. })
+    }
+
+    /// Linked text: a text object showing what its link says (the time, a timer, the song's
+    /// title…) instead of words typed in it. On a theme's layout it is one of the layout's
+    /// objects, filled in for each slide drawn with it, never a box for a slide's words.
+    pub fn is_linked_text(&self) -> bool {
+        self.link.is_some() && matches!(self.kind, ObjectKind::Text { .. })
     }
 
     /// A text object that follows the theme for its role.
@@ -890,9 +899,10 @@ pub struct Slide {
     /// laid out as ever. Set on the copy the audience screens draw, never saved.
     #[serde(skip)]
     pub end_mark: Option<f32>,
-    /// The time written in the theme layout's clocks for this drawing, by object id.
+    /// What the theme layout's linked text (its clocks, a box showing the song's title…) shows
+    /// for this drawing, by object id. Set on the copy the screens draw, never saved.
     #[serde(skip)]
-    pub layout_clock_text: Vec<(Uuid, String)>,
+    pub layout_link_text: Vec<(Uuid, String)>,
 }
 
 impl Slide {
@@ -922,9 +932,11 @@ impl Slide {
         self.actions.len() != before
     }
 
-    /// Whether a box on the slide shows this timer.
+    /// Whether a box on the slide shows this timer by name (not as the first one running).
     pub fn shows_timer(&self, timer: Uuid) -> bool {
-        self.objects.iter().any(|object| matches!(object.link, Some(crate::TextLink::Timer { id, .. }) if id == timer))
+        self.objects
+            .iter()
+            .any(|object| matches!(object.link, Some(crate::TextLink::Timer { id: Some(id), .. }) if id == timer))
     }
 
     /// Keeps "start when the slide is shown" true to the slide's boxes after an edit, given the
@@ -936,7 +948,7 @@ impl Slide {
     pub fn follow_timer_boxes(&mut self, before: &Slide) -> bool {
         let shown = |slide: &Slide, object: Uuid| {
             slide.objects.iter().find(|have| have.id == object).and_then(|have| match have.link {
-                Some(crate::TextLink::Timer { id, .. }) => Some(id),
+                Some(crate::TextLink::Timer { id, .. }) => id,
                 _ => None,
             })
         };
@@ -985,7 +997,7 @@ impl Slide {
             check: None,
             words_hidden: false,
             end_mark: None,
-            layout_clock_text: Vec::new(),
+            layout_link_text: Vec::new(),
         }
     }
 
@@ -2187,7 +2199,7 @@ mod ndi_name_tests {
         let (first, second, loose) = (Uuid::from_u128(1), Uuid::from_u128(2), Uuid::from_u128(3));
         let shows = |timer: Uuid| {
             let mut object = Object::text(Role::primary(), "[Timer]");
-            object.link = Some(TextLink::Timer { id: timer, format: TimerFormat::Automatic });
+            object.link = Some(TextLink::Timer { id: Some(timer), format: TimerFormat::Automatic });
             object
         };
         let start = |timer: Uuid| ShowAction::Timer { id: timer, act: TimerDo::Start };
@@ -2198,7 +2210,7 @@ mod ndi_name_tests {
 
         // The box shows another timer: that one is started instead.
         let mut changed = before.clone();
-        changed.objects[0].link = Some(TextLink::Timer { id: second, format: TimerFormat::Automatic });
+        changed.objects[0].link = Some(TextLink::Timer { id: Some(second), format: TimerFormat::Automatic });
         assert!(changed.follow_timer_boxes(&before));
         assert_eq!(changed.actions, [start(loose), start(second)]);
 
@@ -2211,6 +2223,12 @@ mod ndi_name_tests {
         unlinked.objects[0].link = None;
         assert!(unlinked.follow_timer_boxes(&before));
         assert_eq!(unlinked.actions, [start(loose)]);
+        // Or the first timer running, which is no timer of its own to start.
+        let mut first_running = before.clone();
+        first_running.objects[0].link = Some(TextLink::FIRST_TIMER);
+        assert!(first_running.follow_timer_boxes(&before));
+        assert_eq!(first_running.actions, [start(loose)]);
+        assert!(!first_running.shows_timer(first));
 
         // Two boxes showed it and one is left: it is still started. Any other edit changes nothing.
         let mut two = before.clone();
@@ -2226,7 +2244,7 @@ mod ndi_name_tests {
         // A box that never started its timer doesn't start the one it changes to.
         let mut quiet = Slide::new(vec![shows(first)]);
         let was = quiet.clone();
-        quiet.objects[0].link = Some(TextLink::Timer { id: second, format: TimerFormat::Automatic });
+        quiet.objects[0].link = Some(TextLink::Timer { id: Some(second), format: TimerFormat::Automatic });
         assert!(!quiet.follow_timer_boxes(&was));
         assert!(quiet.actions.is_empty());
     }

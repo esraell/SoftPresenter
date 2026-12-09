@@ -13463,7 +13463,7 @@ mod tests {
         let (id, loose) = (timer.id, sp_model::Uuid::from_u128(9));
         let mut draft = EditDraft::of(&show, SlideRef { presentation: 1, slide: 0 }).expect("the slide");
         let object = draft.slide.objects[0].id;
-        draft.slide.objects[0].link = Some(TextLink::Timer { id, format: TimerFormat::Automatic });
+        draft.slide.objects[0].link = Some(TextLink::Timer { id: Some(id), format: TimerFormat::Automatic });
         draft.slide.set_starts_timer(id, true);
         draft.slide.set_starts_timer(loose, true);
         draft.selected = Some(object);
@@ -13937,16 +13937,25 @@ mod tests {
         let frame = add_bar_frame(&ctx, &show, &mut state, window, vec![], time + 0.05);
         let before = drafted(&state).len();
         let open = add_bar_click(&ctx, &show, &mut state, window, frame.key(Kind::Linked).center(), &mut time);
-        let timer = open.place("Timer").expect("the stage's items are offered");
+        let timer = open.place("Timer: The first one running").expect("the timers are offered, as in every editor");
         add_bar_click(&ctx, &show, &mut state, window, timer.center(), &mut time);
-        assert_eq!(drafted(&state).last().and_then(crate::stage::item_of), Some("timer"));
+        let added = drafted(&state).last().cloned().expect("added");
+        assert_eq!(crate::stage::item_of(&added), Some("timer"), "the stage's item for it");
+        assert_eq!(added.link, Some(sp_model::TextLink::FIRST_TIMER));
+        // What no item shows: a linked box, placed and sized as an item is.
+        let open = add_bar_click(&ctx, &show, &mut state, window, frame.key(Kind::Linked).center(), &mut time);
+        let date = open.place("Date").expect("the date is offered, as in every editor");
+        add_bar_click(&ctx, &show, &mut state, window, date.center(), &mut time);
+        let date = drafted(&state).last().cloned().expect("added");
+        assert_eq!((crate::stage::item_of(&date), date.link), (None, Some(sp_model::TextLink::Date)));
+        assert_eq!(date.frame, added.frame);
         let open = add_bar_click(&ctx, &show, &mut state, window, frame.key(Kind::Screen).center(), &mut time);
         let main = open.place(crate::stage_editor::main_screen()).expect("the screens are offered");
         add_bar_click(&ctx, &show, &mut state, window, main.center(), &mut time);
         assert!(matches!(drafted(&state).last().map(|o| &o.kind), Some(sp_model::ObjectKind::Screen { .. })));
-        assert_eq!(drafted(&state).len(), before + 2);
+        assert_eq!(drafted(&state).len(), before + 3);
         assert!(state.stage_layouts_changed, "the layout takes them");
-        for left in [before + 1, before] {
+        for left in [before + 2, before + 1, before] {
             time += 0.1;
             add_bar_frame(&ctx, &show, &mut state, window, vec![command_z(false)], time);
             assert_eq!(drafted(&state).len(), left);

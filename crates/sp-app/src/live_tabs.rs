@@ -1430,14 +1430,24 @@ fn submenu<R>(ui: &mut egui::Ui, marked: bool, title: &str, contents: impl FnOnc
     SubMenuButton::from_button(button).ui(ui, contents).1.map(|shown| shown.inner)
 }
 
-/// A small heading at the top of a menu, in faint capitals.
+/// A small heading at the top of a menu, in faint capitals, in a row as tall as a control. The
+/// row is taken whole, so a list that scrolls (the inspector's Shows menu) counts it as tall as
+/// it is drawn and its last line is never cut off.
 pub(crate) fn menu_heading(ui: &mut egui::Ui, words: &str) {
     let indent = ui.spacing().button_padding.x;
-    ui.horizontal(|ui| {
-        ui.add_space(indent);
-        let words = egui::RichText::new(words.to_uppercase()).font(fixed_semibold(9.5)).extra_letter_spacing(0.7);
-        ui.label(words.color(TEXT_FAINT));
-    });
+    let said = words.to_uppercase();
+    let words = egui::RichText::new(said.as_str()).font(fixed_semibold(9.5)).extra_letter_spacing(0.7);
+    let galley = egui::WidgetText::from(words.color(TEXT_FAINT)).into_galley(
+        ui,
+        Some(egui::TextWrapMode::Extend),
+        f32::INFINITY,
+        egui::TextStyle::Body,
+    );
+    let size = vec2(indent + galley.size().x, galley.size().y.max(ui.spacing().interact_size.y));
+    let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
+    let at = pos2(rect.min.x + indent, rect.center().y - galley.size().y / 2.0);
+    ui.painter().galley(at, galley, TEXT_FAINT);
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &said));
 }
 
 /// The steps of one group, each a button, the one `current` is marked; Announcements has a

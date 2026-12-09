@@ -3634,7 +3634,7 @@ mod tests {
         timer.kind = crate::timers::Kind::Countdown { seconds: 25 * 60 };
         // A box linked before keeps the timer's name as its words.
         let mut linked = sp_model::Object::text(sp_model::Role("timer".to_owned()), "[Timer: Sermon]");
-        linked.link = Some(sp_model::TextLink::Timer { id: timer.id, format: sp_model::TimerFormat::Automatic });
+        linked.link = Some(sp_model::TextLink::Timer { id: Some(timer.id), format: sp_model::TimerFormat::Automatic });
         song.groups[0].slides[0].objects.push(linked);
         let slide = song.slide(0).expect("a slide").1;
         assert_eq!(slide_words(slide, &[timer]), "Welcome / 25:00");

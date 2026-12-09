@@ -15,8 +15,8 @@
 use std::borrow::Cow;
 
 use sp_model::{
-    Align, BIBLE_TEMPLATE, BoxStyle, ClockFormat, ClockHours, Object, ObjectKind, Rgba, Role, Slide, SlideRect,
-    StageShows, StageWords, TextLink, TextStyle, Theme, ThemeTemplate, Uuid, VAlign,
+    Align, BoxStyle, ClockFormat, ClockHours, Object, ObjectKind, Rgba, Role, Slide, SlideRect, StageShows, StageWords,
+    TextLink, TextStyle, Theme, ThemeTemplate, Uuid, VAlign,
 };
 
 use crate::i18n::{t, tf};
@@ -25,15 +25,15 @@ use crate::i18n::{t, tf};
 /// its place in the list as the slide (as a prop's draft has `PROP_SLOT`).
 pub const STAGE_SLOT: usize = usize::MAX - 2;
 
-const NOW: &str = "now";
-const NEXT_LABEL: &str = "next-label";
-const NEXT: &str = "next";
+pub(crate) const NOW: &str = "now";
+pub(crate) const NEXT_LABEL: &str = "next-label";
+pub(crate) const NEXT: &str = "next";
 pub(crate) const CLOCK: &str = "clock";
 pub(crate) const TIMER: &str = "timer";
-const MESSAGE: &str = "stage-message";
-const NOTES: &str = "notes";
-const TITLE: &str = "song-title";
-const GROUP: &str = "group";
+pub(crate) const MESSAGE: &str = "stage-message";
+pub(crate) const NOTES: &str = "notes";
+pub(crate) const TITLE: &str = "song-title";
+pub(crate) const GROUP: &str = "group";
 
 /// What a stage layout can show: each item's role, its name, and words to stand in for it in
 /// the editor, in English (the command line's words); the window says them with [`item_name`]
@@ -79,6 +79,43 @@ pub fn item_sample(role: &Role) -> &'static str {
         // The clock's and the timer's stand-ins are times, the same in every language: a timer
         // shows its time alone, never its name.
         _ => ITEMS.iter().find(|(have, _, _)| *have == role.0).map_or("", |(_, _, sample)| sample),
+    }
+}
+
+/// A line saying what a stage item shows, under its Shows row in the inspector: none for the
+/// clock and the notes, which say it with their rows.
+pub fn item_about(item: &str, link: Option<TextLink>) -> Option<&'static str> {
+    Some(match item {
+        TIMER if matches!(link, Some(TextLink::Timer { id: Some(_), .. })) => {
+            t("editor.item.timer.this", "Shows this timer's time, running or not.")
+        }
+        TIMER => t(
+            "editor.item.timer.first.about",
+            "Shows the time of the first timer that is running, and nothing while none is.",
+        ),
+        NOW => t("editor.item.now", "The words of the slide on screen."),
+        NEXT => t("editor.item.next", "The words of the slide that Next would show."),
+        NEXT_LABEL => t("editor.item.next_label", "NEXT, while there is a next slide."),
+        TITLE => t("editor.item.song_title", "The title of the song on screen."),
+        GROUP => t("editor.item.group", "The group of the slide on screen."),
+        MESSAGE => t("editor.item.message", "The stage message, while it is showing; red unless its box has a fill."),
+        _ => return None,
+    })
+}
+
+/// The item that shows what a link shows, where a stage has one: added from Add › Linked Text, a
+/// stage takes the item (which is left off the stage, fill and all, while it has nothing to
+/// show), and a box linked to anything else (the date, the slide's label, the copyright line).
+pub fn item_for(link: TextLink) -> Option<&'static str> {
+    match link {
+        TextLink::Clock { .. } => Some(CLOCK),
+        TextLink::Timer { .. } => Some(TIMER),
+        TextLink::Notes { .. } => Some(NOTES),
+        TextLink::NextSlide { .. } => Some(NEXT),
+        TextLink::SongTitle => Some(TITLE),
+        TextLink::Group => Some(GROUP),
+        TextLink::StageMessage => Some(MESSAGE),
+        TextLink::Date | TextLink::SlideLabel | TextLink::Copyright => None,
     }
 }
 
@@ -219,14 +256,55 @@ fn item_object(layout: Uuid, style: &BoxStyle) -> Object {
     object
 }
 
-/// Move a clock item's old settings into its link. Older layouts always chose 12 or 24
-/// hours explicitly, including the box-only layouts and the built-in layouts.
-fn link_clock(object: &mut Object) {
-    if item_of(object) == Some(CLOCK) && !matches!(object.link, Some(TextLink::Clock { format: Some(_) })) {
-        let hours =
-            if object.shows.hours_24.unwrap_or(false) { ClockHours::TwentyFourHour } else { ClockHours::TwelveHour };
-        let seconds = object.shows.seconds.unwrap_or(false);
-        object.link = Some(TextLink::Clock { format: Some(ClockFormat { hours, seconds }) });
+/// The link an item shows what it shows by, as every linked text box does, with the settings a
+/// layout kept for it in `shows` before items had one: the clock (whose older layouts always
+/// chose 12 or 24 hours, the built-in ones too), a timer, the notes, the next words, the song's
+/// title and group, and the stage message. The words now and the NEXT label show what no link
+/// does, and have none.
+pub(crate) fn item_link(item: &str, shows: &StageShows) -> Option<TextLink> {
+    Some(match item {
+        CLOCK => {
+            let hours =
+                if shows.hours_24.unwrap_or(false) { ClockHours::TwentyFourHour } else { ClockHours::TwelveHour };
+            TextLink::Clock { format: Some(ClockFormat { hours, seconds: shows.seconds.unwrap_or(false) }) }
+        }
+        TIMER => TextLink::Timer { id: shows.timer, format: shows.timer_format },
+        NOTES => TextLink::Notes { lines: shows.lines },
+        NEXT => TextLink::NextSlide { songs: shows.songs, bible: shows.bible },
+        TITLE => TextLink::SongTitle,
+        GROUP => TextLink::Group,
+        MESSAGE => TextLink::StageMessage,
+        _ => return None,
+    })
+}
+
+/// Whether an item has a link of the kind it shows (a clock with its form, which the first
+/// linked clocks lacked).
+fn has_its_link(object: &Object, twin: TextLink) -> bool {
+    match object.link {
+        Some(TextLink::Clock { format }) => format.is_some() && twin.same_kind(TextLink::CLOCK),
+        Some(link) => link.same_kind(twin),
+        None => false,
+    }
+}
+
+/// Whether an object still keeps settings in `shows` that its link holds now (see [`link_item`]).
+fn needs_link(object: &Object) -> bool {
+    let twin = item_of(object).and_then(|item| item_link(item, &object.shows));
+    twin.is_some_and(|twin| !has_its_link(object, twin) || !object.shows.is_default())
+        || (object.is_clock() && (object.shows.hours_24.is_some() || object.shows.seconds.is_some()))
+}
+
+/// Moves an item's settings from `shows` into its link, so they are in one place, as every
+/// linked box keeps them, and set with the same rows in every editor. A link it has already is
+/// kept (a layout read from a file has its settings from `shows` first: [`follow_shows`]). The
+/// words now keep their choice of words in `shows`, having no link.
+pub(crate) fn link_item(object: &mut Object) {
+    if let Some(twin) = item_of(object).and_then(|item| item_link(item, &object.shows)) {
+        if !has_its_link(object, twin) {
+            object.link = Some(twin);
+        }
+        object.shows = StageShows::default();
     }
     if object.is_clock() {
         object.shows.hours_24 = None;
@@ -243,16 +321,12 @@ pub fn objects(layout: &ThemeTemplate) -> Cow<'_, [Object]> {
         .filter(|role| !has_object(role))
         .filter_map(|role| layout.boxes.iter().find(|style| style.role.0 == *role))
         .collect();
-    let needs_clock_link = |object: &Object| {
-        (item_of(object) == Some(CLOCK) && !matches!(object.link, Some(TextLink::Clock { format: Some(_) })))
-            || (object.is_clock() && (object.shows.hours_24.is_some() || object.shows.seconds.is_some()))
-    };
-    if missing.is_empty() && !layout.objects.iter().any(needs_clock_link) {
+    if missing.is_empty() && !layout.objects.iter().any(needs_link) {
         return Cow::Borrowed(&layout.objects);
     }
     let mut all = layout.objects.clone();
     all.extend(missing.into_iter().map(|style| item_object(layout.id, style)));
-    all.iter_mut().for_each(link_clock);
+    all.iter_mut().for_each(link_item);
     Cow::Owned(all)
 }
 
@@ -295,9 +369,8 @@ pub fn as_slide(layout: &ThemeTemplate) -> Slide {
         .iter()
         .map(|object| {
             let mut object = object.clone();
-            let (item, shows) = (item_of(&object), object.shows);
-            if let Some(item) = item {
-                object.set_text(&sample_for(item, &shows, object.link));
+            if let Some(item) = item_of(&object) {
+                object.set_text(&sample_for(item, object.link));
             }
             object
         })
@@ -313,7 +386,7 @@ pub fn with_slide(layout: &ThemeTemplate, slide: &Slide) -> ThemeTemplate {
     let mut objects = Vec::with_capacity(slide.objects.len());
     for object in &slide.objects {
         let mut kept = object.clone();
-        link_clock(&mut kept);
+        link_item(&mut kept);
         kept.shown_paragraphs = None;
         let item = item_of(object);
         if let ObjectKind::Text { text, style, spans } = &mut kept.kind {
@@ -524,8 +597,24 @@ fn load_layouts_from(path: &std::path::Path) -> (Vec<ThemeTemplate>, Option<crat
 /// Layouts from a file's words, each with an object for every item (none when it lists none).
 /// The error, for the log, says why they can't be read.
 fn read_layouts(text: &str) -> Result<Vec<ThemeTemplate>, String> {
-    let layouts = serde_json::from_str::<Vec<ThemeTemplate>>(text).map_err(|e| e.to_string())?;
+    let mut layouts = serde_json::from_str::<Vec<ThemeTemplate>>(text).map_err(|e| e.to_string())?;
+    layouts.iter_mut().flat_map(|layout| &mut layout.objects).for_each(follow_shows);
     Ok(layouts.iter().map(normalized).collect())
+}
+
+/// In a file, what a timer item, the notes and the next words show is in `shows`: this version
+/// writes it there from the item's link ([`layouts_to_save_at`]), and dev.33, which never
+/// changes an item's link and writes it back without these settings, changes `shows` alone. So
+/// read, such an item takes its link from `shows` ([`link_item`]), but for a timer's format,
+/// which dev.33 does not keep there: the link's, where `shows` has none. (A clock's link keeps
+/// its form, which `shows` can't say when it is Automatic, and dev.33 writes without one.)
+fn follow_shows(object: &mut Object) {
+    if let (Some(TIMER | NOTES | NEXT), Some(link)) = (item_of(object), object.link) {
+        if let (TextLink::Timer { format, .. }, sp_model::TimerFormat::Automatic) = (link, object.shows.timer_format) {
+            object.shows.timer_format = format;
+        }
+        object.link = None;
+    }
 }
 
 /// The stage layouts' file and what goes in it, for the library's writer to write (`writer`),
@@ -538,12 +627,21 @@ pub fn layouts_to_save(layouts: &[ThemeTemplate], system_twelve: bool) -> Result
 
 fn layouts_to_save_at(path: std::path::PathBuf, layouts: &[ThemeTemplate], system_twelve: bool) -> crate::writer::Save {
     let mut layouts: Vec<_> = layouts.iter().map(normalized).collect();
-    // dev.33 reads the clock item's form from Shows. Keep those fields in the file too.
-    for object in layouts.iter_mut().flat_map(|layout| &mut layout.objects).filter(|object| object.is_clock()) {
-        if let Some(TextLink::Clock { format }) = object.link {
-            let format = format.unwrap_or(ClockFormat::LEGACY);
-            object.shows.hours_24 = Some(!crate::clock::uses_twelve_hours(format.hours, system_twelve));
-            object.shows.seconds = Some(format.seconds);
+    // dev.33 reads an item's settings from `shows` (and the test builds a timer item's format):
+    // each is written there from its link too.
+    for object in layouts.iter_mut().flat_map(|layout| &mut layout.objects) {
+        let (link, item, clock) = (object.link, item_of(object), object.is_clock());
+        let shows = &mut object.shows;
+        match (link, item) {
+            (Some(TextLink::Clock { format }), _) if clock => {
+                let format = format.unwrap_or(ClockFormat::LEGACY);
+                shows.hours_24 = Some(!crate::clock::uses_twelve_hours(format.hours, system_twelve));
+                shows.seconds = Some(format.seconds);
+            }
+            (Some(TextLink::Timer { id, format }), Some(TIMER)) => (shows.timer, shows.timer_format) = (id, format),
+            (Some(TextLink::Notes { lines }), Some(NOTES)) => shows.lines = lines,
+            (Some(TextLink::NextSlide { songs, bible }), Some(NEXT)) => (shows.songs, shows.bible) = (songs, bible),
+            _ => {}
         }
     }
     let text = serde_json::to_string_pretty(&layouts).unwrap_or_default();
@@ -594,41 +692,14 @@ fn base_box() -> BoxStyle {
     }
 }
 
-/// The language words on a slide are in, by their role, for the items that show a slide's
-/// words: the main words (with a passage's reference, and words with no role, which the main box
-/// takes), the translation (with its reference), or words in a box of a theme's own (a third
-/// Bible's, say). Shown apart, they go in this order, top first.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-enum Language {
-    Main,
-    Translation,
-    Other,
-}
-
-fn language_of(role: Option<&Role>) -> Language {
-    match role.map(|role| role.0.as_str()) {
-        None | Some("primary" | "reference") => Language::Main,
-        Some("translation" | "translation-reference") => Language::Translation,
-        Some(_) => Language::Other,
-    }
-}
-
-/// Whether an item set to `words` shows words in this language.
-fn shows_language(words: StageWords, language: Language) -> bool {
-    match words {
-        StageWords::All => true,
-        StageWords::Main => language == Language::Main,
-        StageWords::Translation => language == Language::Translation,
-    }
-}
-
 /// The words of a slide an item that shows them (the words now, the next words) shows, as it is
 /// set to for the slide's kind (a Bible passage's or a song's): a block for each language, main
 /// first, each with its boxes' words on their own lines in the slide's order. Words in one
 /// language (nearly every slide) are one block, as the item always showed them; there is none
 /// when the slide has no words it shows.
-fn word_blocks(slide: &Slide, shows: &StageShows) -> Vec<String> {
-    let chosen = if slide.template == Some(BIBLE_TEMPLATE) { shows.bible } else { shows.songs };
+fn word_blocks(slide: &Slide, songs: StageWords, bible: StageWords) -> Vec<String> {
+    use crate::links::{Language, language_of, shows_language};
+    let chosen = crate::links::words_chosen(slide, songs, bible);
     let mut blocks: Vec<(Language, Vec<String>)> = Vec::new();
     for (role, text) in slide.texts() {
         let language = language_of(role.as_ref());
@@ -706,36 +777,18 @@ fn turned_with(item: &Object, frame: SlideRect, band: SlideRect) -> SlideRect {
     SlideRect { x: x - band.w / 2.0, y: y - band.h / 2.0, ..band }
 }
 
-/// The words an item stands in with in the editor.
-fn sample_for(item: &str, shows: &sp_model::StageShows, link: Option<TextLink>) -> String {
-    match item {
-        CLOCK => {
-            let Some(TextLink::Clock { format }) = link else { return "10:42".to_owned() };
-            crate::clock::Reading::sample(true).text(format)
-        }
+/// The words an item stands in with in the editor, as its link is set.
+fn sample_for(item: &str, link: Option<TextLink>) -> String {
+    match (item, link) {
+        (CLOCK, Some(TextLink::Clock { format })) => crate::clock::Reading::sample(true).text(format),
+        (CLOCK, _) => "10:42".to_owned(),
         // The timer's stand-in, in the parts of its time the item shows.
-        TIMER => crate::timers::format_timer(24 * 60 + 10, shows.timer_format),
-        NOTES if shows.lines > 0 => (1..=shows.lines)
+        (TIMER, Some(TextLink::Timer { format, .. })) => crate::timers::format_timer(24 * 60 + 10, format),
+        (NOTES, Some(TextLink::Notes { lines })) if lines > 0 => (1..=lines)
             .map(|line| tf("tools.stage.sample.notes_line", "Line {line} of the notes", &[("line", &line.to_string())]))
             .collect::<Vec<_>>()
             .join("\n"),
-        other => item_sample(&Role(other.to_owned())).to_owned(),
-    }
-}
-
-/// The first `lines` lines of some words, or all of them for 0.
-fn first_lines(text: &str, lines: u8) -> String {
-    if lines == 0 {
-        return text.to_owned();
-    }
-    text.lines().take(usize::from(lines)).collect::<Vec<_>>().join("\n")
-}
-
-/// The timer a stage item shows, including a stopped timer if it was chosen by name.
-pub(crate) fn timer_for(timers: &[crate::timers::Timer], id: Option<Uuid>) -> Option<&crate::timers::Timer> {
-    match id {
-        Some(id) => timers.iter().find(|timer| timer.id == id),
-        None => timers.iter().find(|timer| timer.running()),
+        (other, _) => item_sample(&Role(other.to_owned())).to_owned(),
     }
 }
 
@@ -790,7 +843,7 @@ fn words_at_rest<'s>(slide: &'s Slide, timers: &[crate::timers::Timer], times: b
     let mut rest = slide.clone();
     for object in &mut rest.objects {
         if let Some(sp_model::TextLink::Timer { id, format }) = object.link {
-            let words = if times && timers.iter().any(|timer| timer.id == id) {
+            let words = if times && crate::links::timer_for(timers, id).is_some() {
                 crate::links::timer_at_rest(id, format, timers)
             } else {
                 String::new()
@@ -812,9 +865,10 @@ pub fn at_rest(stage: &Slide, timers: &[crate::timers::Timer]) -> Slide {
         if object.hidden || item_of(object) != Some(TIMER) {
             continue;
         }
-        if let Some(timer) = timer_for(timers, object.shows.timer) {
+        let Some(TextLink::Timer { id, format }) = object.link else { continue };
+        if let Some(timer) = crate::links::timer_for(timers, id) {
             let start = timer.start_value(crate::timers::seconds_into_day());
-            object.set_text(&crate::timers::format_timer(start, object.shows.timer_format));
+            object.set_text(&crate::timers::format_timer(start, format));
         }
     }
     still
@@ -823,19 +877,21 @@ pub fn at_rest(stage: &Slide, timers: &[crate::timers::Timer]) -> Slide {
 /// What an item shows now, as blocks of words drawn apart: one for every item but the words now
 /// and the next words, which have one for each language they show ([`word_blocks`]; none for a
 /// slide without words). `None` when it has nothing to show (no timer running, no next slide…):
-/// then it is left off the stage, fill and all.
+/// then it is left off the stage, fill and all. What it shows and how is set in its link, as a
+/// linked box's is (the words now, which no link shows, keep their choice of words in `shows`).
 fn item_blocks(
     item: &str,
-    shows: &StageShows,
+    object: &Object,
     now: Option<&Slide>,
     next: Option<&Slide>,
     overlay: &crate::output::Overlay,
     about: &About,
 ) -> Option<Vec<String>> {
-    match item {
-        NOW => now.map(|slide| word_blocks(slide, shows)),
-        NEXT => next.map(|slide| word_blocks(slide, shows)),
-        _ => item_value(item, shows, now, next, overlay, about).map(|value| vec![value]),
+    match (item, object.link) {
+        (NOW, _) => now.map(|slide| word_blocks(slide, object.shows.songs, object.shows.bible)),
+        (NEXT, Some(TextLink::NextSlide { songs, bible })) => next.map(|slide| word_blocks(slide, songs, bible)),
+        (NEXT, _) => next.map(|slide| word_blocks(slide, StageWords::All, StageWords::All)),
+        _ => item_value(item, object.link, now, next, overlay, about).map(|value| vec![value]),
     }
 }
 
@@ -843,7 +899,7 @@ fn item_blocks(
 /// nothing to show.
 fn item_value(
     item: &str,
-    shows: &StageShows,
+    link: Option<TextLink>,
     now: Option<&Slide>,
     next: Option<&Slide>,
     overlay: &crate::output::Overlay,
@@ -853,14 +909,21 @@ fn item_value(
         TIMER => {
             // Its time alone, in the parts the item shows: the timer is chosen in the editor,
             // and its name is not drawn.
-            let timer = timer_for(&overlay.timers, shows.timer)?;
-            let value = timer.value(std::time::Instant::now(), crate::timers::seconds_into_day());
-            Some(crate::timers::format_timer(value, shows.timer_format))
+            let (id, format) = match link {
+                Some(TextLink::Timer { id, format }) => (id, format),
+                _ => (None, sp_model::TimerFormat::Automatic),
+            };
+            crate::links::timer_value(id, format, &overlay.timers)
         }
-        NOTES => now
-            .and_then(|now| now.notes.as_deref())
-            .filter(|notes| !notes.trim().is_empty())
-            .map(|notes| first_lines(notes, shows.lines)),
+        NOTES => {
+            let lines = match link {
+                Some(TextLink::Notes { lines }) => lines,
+                _ => 0,
+            };
+            now.and_then(|now| now.notes.as_deref())
+                .filter(|notes| !notes.trim().is_empty())
+                .map(|notes| crate::links::first_lines(notes, lines))
+        }
         TITLE => about.title.clone(),
         GROUP => about.group.clone().filter(|group| !group.trim().is_empty()),
         NEXT_LABEL => next.map(|_| t("tools.stage.next_word", "NEXT").to_owned()),
@@ -921,7 +984,7 @@ fn slide_at(
                 }
             }
             Some(item) => {
-                let blocks = item_blocks(item, &object.shows, now, next, overlay, about);
+                let blocks = item_blocks(item, &object, now, next, overlay, about);
                 if let Some(blocks) = blocks.as_ref().filter(|blocks| blocks.len() > 1) {
                     shown.extend(apart(&object, blocks, layout));
                     continue;
@@ -947,6 +1010,21 @@ fn slide_at(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use sp_model::BIBLE_TEMPLATE;
+
+    /// Which words of a song's slide and of a Bible passage's a box showing a slide's words shows,
+    /// to set, as the inspector's Songs and Bible rows set them: a box linked to the next slide
+    /// (a stage's next words too), or the stage's words now, which no link shows, so they keep
+    /// the choice in `shows`. `None` for any other object.
+    pub(super) fn words_choice(object: &mut Object) -> Option<(&mut StageWords, &mut StageWords)> {
+        if item_of(object) == Some(NOW) {
+            return Some((&mut object.shows.songs, &mut object.shows.bible));
+        }
+        match &mut object.link {
+            Some(TextLink::NextSlide { songs, bible }) => Some((songs, bible)),
+            _ => None,
+        }
+    }
 
     /// A stage layout's VoxLive live display never gives its paid address; a free page does.
     #[test]
@@ -1030,8 +1108,8 @@ mod tests {
             let passage = crate::bible::build_passage("John 3:16-17", &rows, &options, Some(BIBLE_TEMPLATE))
                 .expect("the passage");
             let mut layout = builtin_layouts().remove(0);
-            for object in layout.objects.iter_mut().filter(|o| matches!(item_of(o), Some(NOW | NEXT))) {
-                object.shows.songs = StageWords::Main;
+            for (songs, _) in layout.objects.iter_mut().filter_map(words_choice) {
+                *songs = StageWords::Main;
             }
             save(&passage, &layout, &path);
         }
@@ -1224,10 +1302,11 @@ mod tests {
 /// Stage layouts as objects: old layouts, the editor's work on them, and screen pictures.
 #[cfg(test)]
 mod object_tests {
-    use super::tests::counting_down_from;
+    use super::tests::{counting_down_from, words_choice};
     use super::*;
     use crate::editor::EditDraft;
     use crate::screens::{Output, Screen};
+    use sp_model::BIBLE_TEMPLATE;
 
     /// The stage layouts as the app saved them before items were objects (the four built in
     /// and one changed by hand, with a shape behind and the stage message moved to the back of
@@ -1326,7 +1405,7 @@ Band: clock=TIME/None | timer=Some("TIMER")/None | stage-message=Some("Wrap up")
         assert_eq!(lines.join("\n"), SHOWN_BEFORE.replace(r#"now=Some("One\nОдин")/None"#, apart));
         // Every item made of the file shows every language of a song and of a passage, as then.
         for object in loaded.iter().flat_map(|layout| &layout.objects) {
-            assert_eq!((object.shows.songs, object.shows.bible), (StageWords::All, StageWords::All));
+            assert!(chosen(object).is_none_or(|words| words == (StageWords::All, StageWords::All)));
         }
         // The built-in layouts are those, with their items as objects, and since then set in the
         // default typeface (the file names the one they were set in, and keeps it above).
@@ -1473,7 +1552,8 @@ Band: clock=TIME/None | timer=Some("TIMER")/None | stage-message=Some("Wrap up")
         // alone, never its name.
         layout.objects.push(crate::stage_editor::item_object(TIMER));
         assert!(counting_down_from(text(&layout, TIMER).as_deref(), 300));
-        layout.objects.last_mut().unwrap().shows.timer = Some(sermon.id);
+        layout.objects.last_mut().unwrap().link =
+            Some(TextLink::Timer { id: Some(sermon.id), format: sp_model::TimerFormat::Automatic });
         assert_eq!(text(&layout, TIMER).as_deref(), Some("30:00"));
         assert!(
             !slide(Some(now), None, &overlay, &About::default(), &layout)
@@ -1483,7 +1563,8 @@ Band: clock=TIME/None | timer=Some("TIMER")/None | stage-message=Some("Wrap up")
         );
         // Notes: all of them, or the first lines.
         assert_eq!(text(&layout, NOTES).as_deref(), Some("First\nSecond\nThird"));
-        layout.objects.iter_mut().find(|o| o.role == Some(Role(NOTES.to_owned()))).unwrap().shows.lines = 2;
+        layout.objects.iter_mut().find(|o| o.role == Some(Role(NOTES.to_owned()))).unwrap().link =
+            Some(TextLink::Notes { lines: 2 });
         assert_eq!(text(&layout, NOTES).as_deref(), Some("First\nSecond"));
         // The clock: twelve hours without seconds unless it says otherwise.
         let clock = text(&layout, CLOCK).unwrap();
@@ -1582,7 +1663,8 @@ Band: clock=TIME/None | timer=Some("TIMER")/None | stage-message=Some("Wrap up")
         layout.objects.push(crate::stage_editor::item_object(TIMER));
         // Words of the layout's own linked to a timer, as a box linked before keeps them.
         let mut linked = Object::text(Role("words".to_owned()), "[Timer: Walk in]");
-        linked.link = Some(sp_model::TextLink::Timer { id: walk_in.id, format: sp_model::TimerFormat::Automatic });
+        linked.link =
+            Some(sp_model::TextLink::Timer { id: Some(walk_in.id), format: sp_model::TimerFormat::Automatic });
         let linked_id = linked.id;
         layout.objects.push(linked);
         let timers = vec![sermon, walk_in];
@@ -1613,7 +1695,7 @@ Band: clock=TIME/None | timer=Some("TIMER")/None | stage-message=Some("Wrap up")
         // Boxes showing a timer, with the words a box linked before keeps.
         let timer_box = |id: Uuid| {
             let mut object = Object::text(Role::primary(), "[Timer: Sermon]");
-            object.link = Some(sp_model::TextLink::Timer { id, format: sp_model::TimerFormat::Automatic });
+            object.link = Some(sp_model::TextLink::Timer { id: Some(id), format: sp_model::TimerFormat::Automatic });
             object
         };
         // And a box showing the time, which shows it too, never `[Clock]`.
@@ -1662,7 +1744,7 @@ Band: clock=TIME/None | timer=Some("TIMER")/None | stage-message=Some("Wrap up")
         sermon.start(std::time::Instant::now() - std::time::Duration::from_secs(40));
         let timer_box = |id: Uuid| {
             let mut object = Object::text(Role::primary(), "[Timer]");
-            object.link = Some(sp_model::TextLink::Timer { id, format: sp_model::TimerFormat::SecondsOnly });
+            object.link = Some(sp_model::TextLink::Timer { id: Some(id), format: sp_model::TimerFormat::SecondsOnly });
             object
         };
         let mut own = layout.clone();
@@ -1698,11 +1780,10 @@ Band: clock=TIME/None | timer=Some("TIMER")/None | stage-message=Some("Wrap up")
         timer.stop(now, day);
         let format = sp_model::TimerFormat::HoursMinutesSeconds;
         let mut item = crate::stage_editor::item_object(TIMER);
-        item.shows.timer = Some(timer.id);
-        item.shows.timer_format = format;
+        item.link = Some(TextLink::Timer { id: Some(timer.id), format });
         layout.objects.push(item);
         let mut text = Object::text(Role::primary(), "[Timer]");
-        text.link = Some(sp_model::TextLink::Timer { id: timer.id, format });
+        text.link = Some(sp_model::TextLink::Timer { id: Some(timer.id), format });
         let linked = Slide::new(vec![text]);
         let overlay = crate::output::Overlay { timers: vec![timer], ..Default::default() };
 
@@ -1724,8 +1805,11 @@ Band: clock=TIME/None | timer=Some("TIMER")/None | stage-message=Some("Wrap up")
         let mut service = crate::timers::Timer::new("Service".to_owned());
         service.kind = crate::timers::Kind::Countdown { seconds: 3909 };
         layout.objects.push(crate::stage_editor::item_object(TIMER));
-        layout.objects.last_mut().unwrap().shows.timer = Some(service.id);
-        let overlay = crate::output::Overlay { timers: vec![service], ..Default::default() };
+        let set = |layout: &mut ThemeTemplate, format| {
+            layout.objects.last_mut().unwrap().link = Some(TextLink::Timer { id: Some(service.id), format });
+        };
+        set(&mut layout, sp_model::TimerFormat::Automatic);
+        let overlay = crate::output::Overlay { timers: vec![service.clone()], ..Default::default() };
         let item = |layout: &ThemeTemplate, picture: bool| {
             let shown = slide(None, None, &overlay, &About::default(), layout);
             let shown = if picture { at_rest(&shown, &overlay.timers) } else { shown };
@@ -1738,22 +1822,26 @@ Band: clock=TIME/None | timer=Some("TIMER")/None | stage-message=Some("Wrap up")
             (sp_model::TimerFormat::MinutesOnly, "65", "24"),
             (sp_model::TimerFormat::SecondsOnly, "3909", "1450"),
         ] {
-            layout.objects.last_mut().unwrap().shows.timer_format = format;
+            set(&mut layout, format);
             assert_eq!(item(&layout, false).as_deref(), Some(words), "on the stage, {format:?}");
             assert_eq!(item(&layout, true).as_deref(), Some(words), "in the Stage tab, {format:?}");
             // The editor's stand-in is in that format too.
             let edited = as_slide(&layout);
             let stand_in = edited.objects.iter().find(|o| item_of(o) == Some(TIMER)).and_then(Object::as_text);
             assert_eq!(stand_in, Some(sample), "{format:?}");
-            // Saved and read again, it keeps its format; Automatic is written as nothing.
-            let saved = serde_json::to_string(&layout).unwrap();
+            // Saved and read again, it keeps its format, in its link and (for the dev.34 test
+            // builds) in `shows`, where Automatic is written as nothing.
+            let saved = layouts_to_save_at("stage-layouts.json".into(), std::slice::from_ref(&layout), true);
+            let saved = String::from_utf8((saved.content)()).unwrap();
             assert_eq!(saved.contains("timer_format"), format != sp_model::TimerFormat::Automatic);
-            let read: ThemeTemplate = serde_json::from_str(&saved).unwrap();
-            assert_eq!(read, layout);
+            let read = read_layouts(&saved).unwrap();
+            assert_eq!(read[0], layout);
         }
         // Layouts saved before a timer item had a format read as Automatic.
         for layout in read_layouts(SAVED_BEFORE).expect("they read") {
-            assert!(layout.objects.iter().all(|o| o.shows.timer_format == sp_model::TimerFormat::Automatic));
+            for object in layout.objects.iter().filter(|o| item_of(o) == Some(TIMER)) {
+                assert!(matches!(object.link, Some(TextLink::Timer { format: sp_model::TimerFormat::Automatic, .. })));
+            }
         }
         let older = r#"{"timer": "00000000-0000-0000-0000-000000000007", "seconds": true}"#;
         let shows: StageShows = serde_json::from_str(older).unwrap();
@@ -1832,11 +1920,15 @@ Band: clock=TIME/None | timer=Some("TIMER")/None | stage-message=Some("Wrap up")
     /// slide and of a Bible passage's.
     fn words_set_to(songs: StageWords, bible: StageWords) -> ThemeTemplate {
         let mut layout = builtin_layouts().remove(0);
-        for object in layout.objects.iter_mut().filter(|o| matches!(item_of(o), Some(NOW | NEXT))) {
-            object.shows.songs = songs;
-            object.shows.bible = bible;
+        for (chosen_songs, chosen_bible) in layout.objects.iter_mut().filter_map(words_choice) {
+            (*chosen_songs, *chosen_bible) = (songs, bible);
         }
         layout
+    }
+
+    /// Which words a box showing a slide's words shows: the words now, the next words.
+    fn chosen(object: &Object) -> Option<(StageWords, StageWords)> {
+        words_choice(&mut object.clone()).map(|(songs, bible)| (*songs, *bible))
     }
 
     /// The words each object showing an item shows on a stage slide, in order, top first.
@@ -2065,13 +2157,15 @@ Band: clock=TIME/None | timer=Some("TIMER")/None | stage-message=Some("Wrap up")
         let item = draft.slide.objects.iter_mut().find(|o| item_of(o) == Some(NOW)).unwrap();
         (item.shows.songs, item.shows.bible) = (StageWords::Main, StageWords::Main);
         let kept = with_slide(&layout, &draft.slide);
-        let chosen = |o: &Object| (o.shows.songs, o.shows.bible);
-        assert_eq!(chosen(object(&kept, NOW)), (StageWords::Main, StageWords::Main));
-        assert_eq!(chosen(object(&kept, NEXT)), (StageWords::All, StageWords::All), "the next words keep theirs");
+        assert_eq!(chosen(object(&kept, NOW)), Some((StageWords::Main, StageWords::Main)));
+        assert_eq!(chosen(object(&kept, NEXT)), Some((StageWords::All, StageWords::All)), "the next words keep theirs");
         // Opened again, the editor has it; saved and read again, so does the layout.
         let again = as_slide(&kept);
         assert!(
-            again.objects.iter().any(|o| item_of(o) == Some(NOW) && chosen(o) == (StageWords::Main, StageWords::Main))
+            again
+                .objects
+                .iter()
+                .any(|o| { item_of(o) == Some(NOW) && chosen(o) == Some((StageWords::Main, StageWords::Main)) })
         );
         let read: Vec<ThemeTemplate> =
             read_layouts(&serde_json::to_string(std::slice::from_ref(&kept)).unwrap()).unwrap();
@@ -2080,5 +2174,240 @@ Band: clock=TIME/None | timer=Some("TIMER")/None | stage-message=Some("Wrap up")
         let song = two_languages();
         let stage = slide(Some(song.slide(0).unwrap().1), None, &overlay(), &about(), &kept);
         assert_eq!(words_of(&stage, NOW), [song.slide(0).unwrap().1.text_for(&Role::primary()).unwrap()]);
+    }
+}
+
+/// Stage layouts as dev.33 and the dev.34 test builds wrote them: what each item shows, and what
+/// a saved layout tells dev.33.
+#[cfg(test)]
+mod saved_layout_tests {
+    use super::tests::counting_down_from;
+    use super::*;
+
+    /// Stage layouts as dev.33 wrote them (each item's settings in `shows`, words of the layout's
+    /// own linked to the notes, the next slide, a timer and the song's title), and as a dev.34
+    /// test build did (the clock's form in its link, a timer item's format in `shows`).
+    const SAVED_DEV33: &str = include_str!("testdata/stage-layouts-dev33.json");
+
+    /// How dev.33 reads an item's settings: what a layout saved now must still tell it.
+    #[derive(Debug, Default, PartialEq, serde::Deserialize)]
+    struct Dev33Shows {
+        #[serde(default)]
+        timer: Option<Uuid>,
+        #[serde(default)]
+        hours_24: bool,
+        #[serde(default)]
+        seconds: bool,
+        #[serde(default)]
+        lines: u8,
+        #[serde(default)]
+        songs: StageWords,
+        #[serde(default)]
+        bible: StageWords,
+    }
+
+    /// How dev.33 reads a link: a layout or a slide saved now must still read there.
+    #[derive(Debug, PartialEq, serde::Deserialize)]
+    #[serde(tag = "to", rename_all = "snake_case")]
+    enum Dev33Link {
+        Clock,
+        Date,
+        Timer {
+            id: Uuid,
+            #[serde(default)]
+            format: sp_model::TimerFormat,
+        },
+        SongTitle,
+        Group,
+        SlideLabel,
+        NextSlide,
+        Notes,
+        StageMessage,
+        Copyright,
+    }
+
+    /// What the stage draws in a layout: each object by the end of its id, hidden or not, its
+    /// words (a running timer's as RUNNING), its place and its fill.
+    fn drawn(layout: &ThemeTemplate, with_slides: bool) -> String {
+        let song = sp_model::parse_song_text("S", "[Chorus]\nOne\n--\nОдин\n\nTwo\n--\nДва\n");
+        let mut now = song.slide(0).unwrap().1.clone();
+        now.notes = Some("First\nSecond\nThird".to_owned());
+        let next = song.slide(1).unwrap().1.clone();
+        let mut sermon = crate::timers::Timer::new("Sermon".to_owned());
+        sermon.id = Uuid::from_u128(0xa001);
+        sermon.kind = crate::timers::Kind::Countdown { seconds: 30 * 60 };
+        let mut walk_in = crate::timers::Timer::new("Walk in".to_owned());
+        walk_in.id = Uuid::from_u128(0xa002);
+        walk_in.kind = crate::timers::Kind::Countdown { seconds: 5 * 60 };
+        walk_in.start(std::time::Instant::now());
+        let overlay = crate::output::Overlay {
+            timers: vec![sermon, walk_in],
+            stage_message: Some("Wrap up".to_owned()),
+            ..Default::default()
+        };
+        let about = About { title: Some("Song".to_owned()), group: Some("Chorus".to_owned()) };
+        let clock = crate::clock::Reading { time: chrono::NaiveTime::from_hms_opt(15, 4, 5).unwrap(), twelve: true };
+        let (now, next) = if with_slides { (Some(&now), Some(&next)) } else { (None, None) };
+        let shown = slide_at(now, next, &overlay, &about, layout, clock);
+        let lines: Vec<String> = shown
+            .objects
+            .iter()
+            .map(|object| {
+                let words = match object.as_text() {
+                    Some(text) if counting_down_from(Some(text), 300) => "RUNNING".to_owned(),
+                    other => format!("{other:?}"),
+                };
+                let id = object.id.simple().to_string();
+                format!("{} hidden={} {words} {:?} {:?}", &id[id.len() - 4..], object.hidden, object.frame, object.fill)
+            })
+            .collect();
+        lines.join("\n")
+    }
+
+    /// The words each item stands in with in the editor.
+    fn stand_ins(layout: &ThemeTemplate) -> String {
+        let words: Vec<String> = as_slide(layout).objects.iter().map(|o| format!("{:?}", o.as_text())).collect();
+        words.join(" | ")
+    }
+
+    /// What those layouts drew before items had links, by the code of that time (the dev.34
+    /// release candidate): a timer item's first one running and one by name, the notes' lines,
+    /// the words now and next in the languages chosen, and the layout's own linked words.
+    const DRAWN_BY_RC: &str = r#"Band (dev.33) true:
+c001 hidden=false Some("15:04") Some(SlideRect { x: 1360.0, y: 24.0, w: 520.0, h: 90.0 }) None
+c002 hidden=false RUNNING Some(SlideRect { x: 60.0, y: 24.0, w: 600.0, h: 90.0 }) None
+c003 hidden=false Some("30:00") Some(SlideRect { x: 700.0, y: 24.0, w: 600.0, h: 90.0 }) None
+c004 hidden=true Some("") Some(SlideRect { x: 700.0, y: 120.0, w: 600.0, h: 90.0 }) None
+c005 hidden=false Some("One") Some(SlideRect { x: 60.0, y: 220.0, w: 1800.0, h: 180.0 }) None
+7ea8 hidden=false Some("Один") Some(SlideRect { x: 60.0, y: 440.0, w: 1800.0, h: 180.0 }) None
+c006 hidden=false Some("One") Some(SlideRect { x: 60.0, y: 640.0, w: 900.0, h: 120.0 }) None
+c007 hidden=false Some("NEXT") Some(SlideRect { x: 60.0, y: 770.0, w: 600.0, h: 50.0 }) None
+c008 hidden=false Some("Два") Some(SlideRect { x: 60.0, y: 830.0, w: 900.0, h: 200.0 }) None
+c009 hidden=false Some("Two") Some(SlideRect { x: 960.0, y: 830.0, w: 900.0, h: 90.0 }) None
+7ea4 hidden=false Some("Два") Some(SlideRect { x: 960.0, y: 940.0, w: 900.0, h: 90.0 }) None
+c00a hidden=false Some("First\nSecond") Some(SlideRect { x: 960.0, y: 640.0, w: 900.0, h: 180.0 }) None
+c00b hidden=false Some("Song") Some(SlideRect { x: 1300.0, y: 120.0, w: 600.0, h: 90.0 }) None
+c00c hidden=false Some("Chorus") Some(SlideRect { x: 60.0, y: 120.0, w: 600.0, h: 90.0 }) None
+c00d hidden=false Some("Wrap up") Some(SlideRect { x: 0.0, y: 980.0, w: 1920.0, h: 100.0 }) Some(Rgba { r: 190, g: 30, b: 30, a: 255 })
+c00e hidden=false Some("First\nSecond\nThird") Some(SlideRect { x: 0.0, y: 0.0, w: 400.0, h: 100.0 }) None
+c00f hidden=false Some("Two\nДва") Some(SlideRect { x: 400.0, y: 0.0, w: 400.0, h: 100.0 }) None
+c010 hidden=false Some("30:00") Some(SlideRect { x: 800.0, y: 0.0, w: 400.0, h: 100.0 }) None
+c011 hidden=false Some("Song") Some(SlideRect { x: 1200.0, y: 0.0, w: 400.0, h: 100.0 }) None
+Band (dev.33) false:
+c001 hidden=false Some("15:04") Some(SlideRect { x: 1360.0, y: 24.0, w: 520.0, h: 90.0 }) None
+c002 hidden=false RUNNING Some(SlideRect { x: 60.0, y: 24.0, w: 600.0, h: 90.0 }) None
+c003 hidden=false Some("30:00") Some(SlideRect { x: 700.0, y: 24.0, w: 600.0, h: 90.0 }) None
+c004 hidden=true Some("") Some(SlideRect { x: 700.0, y: 120.0, w: 600.0, h: 90.0 }) None
+c005 hidden=true Some("") Some(SlideRect { x: 60.0, y: 220.0, w: 1800.0, h: 400.0 }) None
+c006 hidden=true Some("") Some(SlideRect { x: 60.0, y: 640.0, w: 900.0, h: 120.0 }) None
+c007 hidden=true Some("") Some(SlideRect { x: 60.0, y: 770.0, w: 600.0, h: 50.0 }) None
+c008 hidden=true Some("") Some(SlideRect { x: 60.0, y: 830.0, w: 900.0, h: 200.0 }) None
+c009 hidden=true Some("") Some(SlideRect { x: 960.0, y: 830.0, w: 900.0, h: 200.0 }) None
+c00a hidden=true Some("") Some(SlideRect { x: 960.0, y: 640.0, w: 900.0, h: 180.0 }) None
+c00b hidden=false Some("Song") Some(SlideRect { x: 1300.0, y: 120.0, w: 600.0, h: 90.0 }) None
+c00c hidden=false Some("Chorus") Some(SlideRect { x: 60.0, y: 120.0, w: 600.0, h: 90.0 }) None
+c00d hidden=false Some("Wrap up") Some(SlideRect { x: 0.0, y: 980.0, w: 1920.0, h: 100.0 }) Some(Rgba { r: 190, g: 30, b: 30, a: 255 })
+c00e hidden=false Some("") Some(SlideRect { x: 0.0, y: 0.0, w: 400.0, h: 100.0 }) None
+c00f hidden=false Some("") Some(SlideRect { x: 400.0, y: 0.0, w: 400.0, h: 100.0 }) None
+c010 hidden=false Some("30:00") Some(SlideRect { x: 800.0, y: 0.0, w: 400.0, h: 100.0 }) None
+c011 hidden=false Some("Song") Some(SlideRect { x: 1200.0, y: 0.0, w: 400.0, h: 100.0 }) None
+Band (dev.33) stand-ins: Some("22:42") | Some("24:10") | Some("24:10") | Some("24:10") | Some("The words on screen now") | Some("The words on screen now") | Some("NEXT") | Some("The next slide's words") | Some("The next slide's words") | Some("Line 1 of the notes\nLine 2 of the notes") | Some("Song Title") | Some("Chorus") | Some("A note for the stage") | Some("[Slide Notes]") | Some("[Next Slide]") | Some("[Timer: Sermon]") | Some("[Song Title]")
+Band (dev.34 test build) true:
+d001 hidden=false Some("15:04:05") Some(SlideRect { x: 1360.0, y: 24.0, w: 520.0, h: 90.0 }) None
+d002 hidden=false RUNNING Some(SlideRect { x: 60.0, y: 24.0, w: 600.0, h: 90.0 }) None
+d003 hidden=false Some("30") Some(SlideRect { x: 700.0, y: 24.0, w: 600.0, h: 90.0 }) None
+d004 hidden=false Some("0:30:00") Some(SlideRect { x: 800.0, y: 0.0, w: 400.0, h: 100.0 }) None
+Band (dev.34 test build) false:
+d001 hidden=false Some("15:04:05") Some(SlideRect { x: 1360.0, y: 24.0, w: 520.0, h: 90.0 }) None
+d002 hidden=false RUNNING Some(SlideRect { x: 60.0, y: 24.0, w: 600.0, h: 90.0 }) None
+d003 hidden=false Some("30") Some(SlideRect { x: 700.0, y: 24.0, w: 600.0, h: 90.0 }) None
+d004 hidden=false Some("0:30:00") Some(SlideRect { x: 800.0, y: 0.0, w: 400.0, h: 100.0 }) None
+Band (dev.34 test build) stand-ins: Some("22:42:15") | Some("1450") | Some("24") | Some("[Timer]")"#;
+
+    /// Everything a layout tells dev.33 of its items: each object's settings as dev.33 reads them.
+    fn dev33_shows(saved: &str) -> Vec<(String, Dev33Shows)> {
+        let layouts: serde_json::Value = serde_json::from_str(saved).unwrap();
+        let mut shows = Vec::new();
+        for object in layouts.as_array().unwrap().iter().flat_map(|layout| layout["objects"].as_array().unwrap()) {
+            let id = object["id"].as_str().unwrap().to_owned();
+            let read = object.get("shows").map(|shows| serde_json::from_value(shows.clone()).unwrap());
+            shows.push((id, read.unwrap_or_default()));
+            // Its link, if it has one, reads there too.
+            if let Some(link) = object.get("link") {
+                serde_json::from_value::<Dev33Link>(link.clone()).unwrap_or_else(|e| panic!("{link}: {e}"));
+            }
+        }
+        shows
+    }
+
+    #[test]
+    fn stage_layouts_saved_by_dev33_and_the_test_builds_draw_as_they_did() {
+        let layouts = read_layouts(SAVED_DEV33).expect("they read");
+        let picture = |layouts: &[ThemeTemplate]| {
+            let mut lines = Vec::new();
+            for layout in layouts {
+                for with_slides in [true, false] {
+                    lines.push(format!("{} {with_slides}:\n{}", layout.name, drawn(layout, with_slides)));
+                }
+                lines.push(format!("{} stand-ins: {}", layout.name, stand_ins(layout)));
+            }
+            lines.join("\n")
+        };
+        assert_eq!(picture(&layouts), DRAWN_BY_RC);
+        // Saved and read again, they draw the same.
+        let saved = layouts_to_save_at("stage-layouts.json".into(), &layouts, true);
+        let saved = String::from_utf8((saved.content)()).unwrap();
+        let read = read_layouts(&saved).unwrap();
+        assert_eq!(read, layouts);
+        assert_eq!(picture(&read), DRAWN_BY_RC);
+        // And dev.33 reads every item's settings as it wrote them, every link too.
+        let dev33 = &dev33_shows(&saved)[..17];
+        assert_eq!(dev33, &dev33_shows(SAVED_DEV33)[..17]);
+        // The test build's clock, by its link: 24 hours, with seconds.
+        let clock = &dev33_shows(&saved)[17].1;
+        assert_eq!((clock.hours_24, clock.seconds), (true, true));
+        let timer = &dev33_shows(&saved)[19].1;
+        assert_eq!(timer.timer, Some(Uuid::from_u128(0xa001)));
+        // Saved again by dev.33, which writes each link without its settings and `shows` without
+        // a timer's format, they still draw the same: the notes' lines and the next words' choice
+        // from `shows`, a timer's format from its link.
+        let mut file: serde_json::Value = serde_json::from_str(&saved).unwrap();
+        let objects = |file: &mut serde_json::Value| -> Vec<serde_json::Value> {
+            file.as_array_mut()
+                .unwrap()
+                .iter_mut()
+                .flat_map(|layout| layout["objects"].as_array().unwrap().clone())
+                .collect()
+        };
+        for layout in file.as_array_mut().unwrap() {
+            for object in layout["objects"].as_array_mut().unwrap() {
+                if let Some(link) = object.get_mut("link").and_then(|link| link.as_object_mut()) {
+                    for setting in ["lines", "songs", "bible"] {
+                        link.remove(setting);
+                    }
+                    if link["to"] == "clock" {
+                        link.remove("format");
+                    }
+                }
+                if let Some(shows) = object.get_mut("shows").and_then(|shows| shows.as_object_mut()) {
+                    shows.remove("timer_format");
+                }
+            }
+        }
+        assert!(objects(&mut file).iter().any(|o| o["shows"]["lines"] == 2 && o["link"]["to"] == "notes"));
+        let resaved = serde_json::to_string(&file).unwrap();
+        assert_eq!(picture(&read_layouts(&resaved).unwrap()), DRAWN_BY_RC);
+        // A timer chosen in dev.33 for the item that showed the first one running is the one shown.
+        let first = Uuid::from_u128(0xc002);
+        let objects = file[0]["objects"].as_array_mut().unwrap();
+        let first_running = objects.iter_mut().find(|o| o["id"] == first.to_string()).unwrap();
+        assert!(first_running["link"]["id"] == Uuid::nil().to_string(), "{first_running}");
+        first_running["shows"] = serde_json::json!({ "timer": Uuid::from_u128(0xa001) });
+        let read = read_layouts(&serde_json::to_string(&file).unwrap()).unwrap();
+        let item = read[0].objects.iter().find(|o| o.id == first).unwrap();
+        assert_eq!(
+            item.link,
+            Some(TextLink::Timer { id: Some(Uuid::from_u128(0xa001)), format: sp_model::TimerFormat::Automatic })
+        );
     }
 }

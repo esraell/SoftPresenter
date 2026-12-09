@@ -207,7 +207,10 @@ show from here. Only the keys that clear reach the screens (`home_key_command` i
 - **Inspector** (the whole right column; `inspector.rs`): its tabs follow what is picked. The
   object's own tab is first, named for what it is: Text (font, whose menu lists the fonts chosen last at its top, kept with the settings (`recent_fonts.rs`), weight, size, B I U S, colour and
   alignment, effects, spacing, fitting, capitals, the colour behind the box, and Shows: its own
-  words or linked text such as a clock or a timer; it fits one screen, and what is set once
+  words or linked text such as a clock or a timer (`inspector::link_choices`, the same list as
+  Add › Linked Text), with the link's rows under it, the same in every editor (a timer's Format
+  and Auto-start, a clock's Hours and Seconds, the notes' Lines, the next slide's Songs and
+  Bible); a theme's boxes for words have Holds instead; it fits one screen, and what is set once
   opens from a key on its row as a small panel over the rows (`Panel`, `panel_over`, kept as
   `InspectorState::panel`; `more_key` is the dots, `ramp_swatch` a colour row's last swatch): the
   words' gradient, Outline's and Shadow's looks, Margins and spacing, Lines (breaks, bullets,
@@ -235,14 +238,16 @@ show from here. Only the keys that clear reach the screens (`home_key_command` i
   inspector as a slide. Left: STAGE LAYOUTS, Add, Duplicate, Delete, ↑ and ↓, and each layout as
   a live picture of the stage in it (shared with the Stage tab, `live_tabs::StagePictures`),
   its right-click menu for Rename, Duplicate, Delete. Over the canvas: the layout's name, Undo and Redo, and the
-  Add toolbar (Text, Shape, Media, Web Page, NDI Source, AirPlay, Linked Text with what the stage
-  shows live: Current Slide, Next Slide, Next Label, Clock, Timer, Slide Notes, Song Title,
-  Group, Stage Message; and Screen with the audience screens); under it two lines saying the keyboard edits here. The
+  Add toolbar (Text, Shape, Media, Web Page, NDI Source, AirPlay, Linked Text with the list every
+  editor has, `add_bar::linked_choices`, Current Slide before Next Slide and Next Label after
+  it; a link the stage has an item for adds the item, `stage::item_for`; and Screen with the
+  audience screens); under it two lines saying the keyboard edits here. The
   inspector, with nothing picked, is LAYOUT (its name, the stage screens using it); for an item
-  the Text tab starts with what it shows and its own settings (which timer, the clock's form,
-  lines of notes; for Current Slide and Next Slide, which words they show, in a Songs menu and
-  a Bible menu, `StageShows::songs` and `bible`, drawn by `stage::slide`, a block for each
-  language); a screen picture's Screen tab has its screen, corners and
+  the Text tab has, under Behind, the rows every linked box has: Shows (the item's name, or for
+  a Timer the timers), a line saying what it shows, and its link's settings (the timer's
+  Format, the clock's form, Lines of notes, Songs and Bible for Next Slide; Current Slide's
+  Songs and Bible are `StageShows::songs` and `bible`), drawn by `stage::slide`, a block for each
+  language; a screen picture's Screen tab has its screen, corners and
   label. The arrows move an object 10, Shift one pixel (on a slide 1, and Shift 10). While it
   is open the keyboard does not run the show, as in the rest of Edit: only the keys that clear
   reach it (see Keys in the Edit view).
@@ -411,7 +416,7 @@ of this one copies it to Documents, checks the copy, and keeps the old folder as
 | `canva-sync.json` | Canva Sync's presentation, divider page, last video and the videos it made (nothing secret: the integration's secret and the sign-in are in the computer's store for secrets (the Keychain, Credential Manager on Windows, the keyring on Linux), under SoftPresenter Canva Sync) |
 | `.canva-sync.lock` | The lock two copies of the app take to refresh or keep the Canva sign-in |
 | `Media/Canva Sync/` | The announcements video Canva Sync made, one at a time, which the media playlist Announcements follows |
-| `stage-layouts.json` | The stage layouts, each kept as a theme's template: `objects` are its objects in order from the back (an item such as the clock is a text object whose role says what it shows, and whose `shows` holds its own settings: which timer, the clock's form, lines of notes, and `songs` and `bible`, which words of a slide it shows, written only when not every language; a screen picture names its screen by id, or none for the main one), and `boxes` hold each item's look and place as earlier versions read them |
+| `stage-layouts.json` | The stage layouts, each kept as a theme's template: `objects` are its objects in order from the back (an item such as the clock is a text object whose role says what it shows and whose `link` holds its settings, as a linked box's does: which timer, the clock's form, lines of notes, which words of the next slide; the current slide keeps `songs` and `bible` in `shows`; `shows` is also written from the link for earlier versions, which read it, `stage::layouts_to_save_at`, and read from the file a timer item, the notes and the next words take their settings from `shows` (a timer's format from the link where `shows` has none), since an earlier version that saves the file changes only `shows`, `stage::follow_shows`; a screen picture names its screen by id, or none for the main one), and `boxes` hold each item's look and place as earlier versions read them |
 | `screens.json` | The screens and their looks |
 | `preferences.json`, `bible-page.json`, `bible-history.json` | Small choices, how the Bible page was left, and the Bible passages looked up |
 | `ai-assistants.json` | Settings › AI assistants: whether assistants may use SoftPresenter, and change the screens (both off unless switched on) |

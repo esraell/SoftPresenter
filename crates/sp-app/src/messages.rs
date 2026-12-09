@@ -142,9 +142,16 @@ pub fn has_tokens(text: &str) -> bool {
     text.contains(CLOCK_TOKEN) || text.contains("{Timer:")
 }
 
-/// The words with each token replaced by its value now.
-pub fn fill_in(text: &str, timers: &[Timer], now: Instant, seconds_into_day: u32) -> String {
-    let mut out = text.replace(CLOCK_TOKEN, &chrono::Local::now().format("%-I:%M").to_string());
+/// The words with each token replaced by its value now: `{Clock}` the time of `clock`, on a
+/// 12-hour or 24-hour clock as the computer is set, as a linked clock on Automatic shows it.
+pub fn fill_in(
+    text: &str,
+    timers: &[Timer],
+    now: Instant,
+    seconds_into_day: u32,
+    clock: crate::clock::Reading,
+) -> String {
+    let mut out = text.replace(CLOCK_TOKEN, &clock.text(Some(sp_model::ClockFormat::AUTOMATIC)));
     for timer in timers {
         let token = timer_token(&timer.name);
         if out.contains(&token) {
@@ -285,16 +292,25 @@ mod tests {
     }
 
     #[test]
+    fn the_clock_in_a_message_follows_the_computers_twelve_or_twenty_four_hours() {
+        let time = chrono::NaiveTime::from_hms_opt(15, 4, 5).unwrap();
+        let said = |twelve| fill_in("It is {Clock}", &[], Instant::now(), 0, crate::clock::Reading { time, twelve });
+        assert_eq!(said(false), "It is 15:04", "a computer on a 24-hour clock");
+        assert_eq!(said(true), "It is 3:04", "and on a 12-hour one");
+    }
+
+    #[test]
     fn tokens_are_filled_in_with_the_time_and_timers() {
         let now = Instant::now();
         let timer = Timer::new("Service".to_owned());
         let text = format!("Starts in {} · it is {CLOCK_TOKEN}", timer_token("Service"));
         assert!(has_tokens(&text));
-        let filled = fill_in(&text, &[timer], now, 0);
+        let clock = crate::clock::Reading::now(true);
+        let filled = fill_in(&text, &[timer], now, 0, clock);
         assert!(filled.starts_with("Starts in 00:05:00 · it is "), "{filled}");
         assert!(!filled.contains('{'));
         assert!(!has_tokens("Welcome"));
-        assert_eq!(fill_in("Welcome", &[], now, 0), "Welcome");
+        assert_eq!(fill_in("Welcome", &[], now, 0, clock), "Welcome");
         // A message is one box, in a band along the bottom unless its look says otherwise.
         let band = slide("Welcome", Look::default());
         assert_eq!(band.objects.len(), 1);

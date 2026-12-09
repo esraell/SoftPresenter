@@ -31,7 +31,6 @@
   "inspector.row.timer_format": "Formato",
   "inspector.clock.hours": "Horas",
   "inspector.clock.hours.hint": "Elige el formato de 12 o 24 horas, o usa la configuración de este equipo.",
-  "inspector.clock.add": "Añade un reloj que muestra la hora en este diseño.",
   "inspector.timer_format.hint": "Elige qué partes del tiempo del temporizador se muestran.",
   "inspector.timer_start": "Autoinicio",
   "inspector.timer_start.hint": "Inicia este temporizador cuando esta diapositiva sale en pantalla, para que nadie tenga que pulsar Iniciar: es la acción Iniciar temporizador de la propia diapositiva para el temporizador de este cuadro. Si ya está contando, sigue como va, y si está parado, sigue desde donde se paró; si ha terminado, vuelve a empezar desde el principio, salvo que la diapositiva haya salido sola. En la capa de anuncios, una diapositiva no inicia nada.",

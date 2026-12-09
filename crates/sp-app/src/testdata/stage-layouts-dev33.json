@@ -1,0 +1,194 @@
+[
+  {
+    "id": "7374616765000000000000000000d033",
+    "name": "Band (dev.33)",
+    "boxes": [],
+    "objects": [
+      {
+        "id": "00000000-0000-0000-0000-00000000c001",
+        "name": "Clock",
+        "role": "clock",
+        "frame": { "x": 1360.0, "y": 24.0, "w": 520.0, "h": 90.0 },
+        "shows": { "hours_24": true },
+        "kind": "text",
+        "text": ""
+      },
+      {
+        "id": "00000000-0000-0000-0000-00000000c002",
+        "name": "Timer",
+        "role": "timer",
+        "frame": { "x": 60.0, "y": 24.0, "w": 600.0, "h": 90.0 },
+        "kind": "text",
+        "text": ""
+      },
+      {
+        "id": "00000000-0000-0000-0000-00000000c003",
+        "name": "Timer",
+        "role": "timer",
+        "frame": { "x": 700.0, "y": 24.0, "w": 600.0, "h": 90.0 },
+        "shows": { "timer": "00000000-0000-0000-0000-00000000a001" },
+        "kind": "text",
+        "text": ""
+      },
+      {
+        "id": "00000000-0000-0000-0000-00000000c004",
+        "name": "Timer",
+        "role": "timer",
+        "frame": { "x": 700.0, "y": 120.0, "w": 600.0, "h": 90.0 },
+        "shows": { "timer": "00000000-0000-0000-0000-00000000a0ff" },
+        "kind": "text",
+        "text": ""
+      },
+      {
+        "id": "00000000-0000-0000-0000-00000000c005",
+        "name": "Current Slide",
+        "role": "now",
+        "frame": { "x": 60.0, "y": 220.0, "w": 1800.0, "h": 400.0 },
+        "kind": "text",
+        "text": ""
+      },
+      {
+        "id": "00000000-0000-0000-0000-00000000c006",
+        "name": "Current Slide",
+        "role": "now",
+        "frame": { "x": 60.0, "y": 640.0, "w": 900.0, "h": 120.0 },
+        "shows": { "songs": "main" },
+        "kind": "text",
+        "text": ""
+      },
+      {
+        "id": "00000000-0000-0000-0000-00000000c007",
+        "name": "Next Label",
+        "role": "next-label",
+        "frame": { "x": 60.0, "y": 770.0, "w": 600.0, "h": 50.0 },
+        "kind": "text",
+        "text": ""
+      },
+      {
+        "id": "00000000-0000-0000-0000-00000000c008",
+        "name": "Next Slide",
+        "role": "next",
+        "frame": { "x": 60.0, "y": 830.0, "w": 900.0, "h": 200.0 },
+        "shows": { "songs": "translation", "bible": "main" },
+        "kind": "text",
+        "text": ""
+      },
+      {
+        "id": "00000000-0000-0000-0000-00000000c009",
+        "name": "Next Slide",
+        "role": "next",
+        "frame": { "x": 960.0, "y": 830.0, "w": 900.0, "h": 200.0 },
+        "kind": "text",
+        "text": ""
+      },
+      {
+        "id": "00000000-0000-0000-0000-00000000c00a",
+        "name": "Slide Notes",
+        "role": "notes",
+        "frame": { "x": 960.0, "y": 640.0, "w": 900.0, "h": 180.0 },
+        "shows": { "lines": 2 },
+        "kind": "text",
+        "text": ""
+      },
+      {
+        "id": "00000000-0000-0000-0000-00000000c00b",
+        "name": "Song Title",
+        "role": "song-title",
+        "frame": { "x": 1300.0, "y": 120.0, "w": 600.0, "h": 90.0 },
+        "kind": "text",
+        "text": ""
+      },
+      {
+        "id": "00000000-0000-0000-0000-00000000c00c",
+        "name": "Group",
+        "role": "group",
+        "frame": { "x": 60.0, "y": 120.0, "w": 600.0, "h": 90.0 },
+        "kind": "text",
+        "text": ""
+      },
+      {
+        "id": "00000000-0000-0000-0000-00000000c00d",
+        "name": "Stage Message",
+        "role": "stage-message",
+        "frame": { "x": 0.0, "y": 980.0, "w": 1920.0, "h": 100.0 },
+        "kind": "text",
+        "text": ""
+      },
+      {
+        "id": "00000000-0000-0000-0000-00000000c00e",
+        "name": "Notes box",
+        "frame": { "x": 0.0, "y": 0.0, "w": 400.0, "h": 100.0 },
+        "link": { "to": "notes" },
+        "kind": "text",
+        "text": "[Slide Notes]"
+      },
+      {
+        "id": "00000000-0000-0000-0000-00000000c00f",
+        "name": "Next box",
+        "frame": { "x": 400.0, "y": 0.0, "w": 400.0, "h": 100.0 },
+        "link": { "to": "next_slide" },
+        "kind": "text",
+        "text": "[Next Slide]"
+      },
+      {
+        "id": "00000000-0000-0000-0000-00000000c010",
+        "name": "Timer box",
+        "frame": { "x": 800.0, "y": 0.0, "w": 400.0, "h": 100.0 },
+        "link": { "to": "timer", "id": "00000000-0000-0000-0000-00000000a001" },
+        "kind": "text",
+        "text": "[Timer: Sermon]"
+      },
+      {
+        "id": "00000000-0000-0000-0000-00000000c011",
+        "name": "Title box",
+        "frame": { "x": 1200.0, "y": 0.0, "w": 400.0, "h": 100.0 },
+        "link": { "to": "song_title" },
+        "kind": "text",
+        "text": "[Song Title]"
+      }
+    ]
+  },
+  {
+    "id": "7374616765000000000000000000d034",
+    "name": "Band (dev.34 test build)",
+    "boxes": [],
+    "objects": [
+      {
+        "id": "00000000-0000-0000-0000-00000000d001",
+        "name": "Clock",
+        "role": "clock",
+        "frame": { "x": 1360.0, "y": 24.0, "w": 520.0, "h": 90.0 },
+        "link": { "to": "clock", "format": { "hours": "twenty_four_hour", "seconds": true } },
+        "shows": { "hours_24": true, "seconds": true },
+        "kind": "text",
+        "text": ""
+      },
+      {
+        "id": "00000000-0000-0000-0000-00000000d002",
+        "name": "Timer",
+        "role": "timer",
+        "frame": { "x": 60.0, "y": 24.0, "w": 600.0, "h": 90.0 },
+        "shows": { "timer_format": "seconds_only" },
+        "kind": "text",
+        "text": ""
+      },
+      {
+        "id": "00000000-0000-0000-0000-00000000d003",
+        "name": "Timer",
+        "role": "timer",
+        "frame": { "x": 700.0, "y": 24.0, "w": 600.0, "h": 90.0 },
+        "shows": { "timer": "00000000-0000-0000-0000-00000000a001", "timer_format": "minutes_only" },
+        "kind": "text",
+        "text": ""
+      },
+      {
+        "id": "00000000-0000-0000-0000-00000000d004",
+        "name": "Timer box",
+        "frame": { "x": 800.0, "y": 0.0, "w": 400.0, "h": 100.0 },
+        "link": { "to": "timer", "id": "00000000-0000-0000-0000-00000000a001", "format": "hours_minutes_seconds" },
+        "kind": "text",
+        "text": "[Timer]"
+      }
+    ]
+  }
+]

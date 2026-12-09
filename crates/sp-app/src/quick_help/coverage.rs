@@ -155,7 +155,8 @@ fn cases() -> Vec<(String, Vec<Silent>)> {
     if let Some(draft) = editing.as_mut() {
         draft.select_only(draft.slide.objects.first().map(|object| object.id));
         if let Some(object) = draft.selected_object_mut() {
-            object.link = Some(sp_model::TextLink::Timer { id: timer.id, format: sp_model::TimerFormat::Automatic });
+            object.link =
+                Some(sp_model::TextLink::Timer { id: Some(timer.id), format: sp_model::TimerFormat::Automatic });
         }
     }
     let mut state = HomeState { editing, timers: vec![timer], ..HomeState::default() };

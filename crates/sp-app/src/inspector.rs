@@ -6,7 +6,7 @@
 use egui::{Align, Align2, Color32, FontId, Frame, Layout, Rect, Sense, Stroke, pos2, vec2};
 use sp_model::{
     Align as TextAlign, BoxStyle, Caps, ClockFormat, ClockHours, LineTransform, MediaItem, ObjectKind, Rgba,
-    SLIDE_HEIGHT, SLIDE_WIDTH, Scaling, TextStyle, Theme, TimerFormat, VAlign,
+    SLIDE_HEIGHT, SLIDE_WIDTH, Scaling, StageWords, TextStyle, Theme, TimerFormat, VAlign,
 };
 use sp_render::object_frame;
 
@@ -173,8 +173,8 @@ pub fn link_name(link: sp_model::TextLink) -> &'static str {
         TextLink::SongTitle => t("inspector.link.song_title", "Song Title"),
         TextLink::Group => t("inspector.link.group", "Group"),
         TextLink::SlideLabel => t("inspector.link.slide_label", "Slide Label"),
-        TextLink::NextSlide => t("inspector.link.next_slide", "Next Slide"),
-        TextLink::Notes => t("inspector.link.notes", "Slide Notes"),
+        TextLink::NextSlide { .. } => t("inspector.link.next_slide", "Next Slide"),
+        TextLink::Notes { .. } => t("inspector.link.notes", "Slide Notes"),
         TextLink::StageMessage => t("inspector.link.stage_message", "Stage Message"),
         TextLink::Copyright => t("inspector.link.copyright", "Copyright"),
     }
@@ -183,6 +183,50 @@ pub fn link_name(link: sp_model::TextLink) -> &'static str {
 /// A link to the timer called `name`, as the linked text choices offer it.
 pub fn timer_link_name(name: &str) -> String {
     tf("inspector.link.timer", "Timer: {name}", &[("name", name)])
+}
+
+/// What a link to the first timer that is running is called, in place of a timer's name.
+pub fn first_timer_name() -> &'static str {
+    t("editor.item.timer.first", "The first one running")
+}
+
+/// What a link to a timer that has been deleted is called, in place of its name.
+fn gone_timer_name() -> &'static str {
+    t("inspector.link.gone", "(gone)")
+}
+
+/// What linked text can show, in the order every editor offers it (Add › Linked Text, and a
+/// box's Shows menu after its own words), each with its words: the links that need nothing
+/// more, then the timers: the first one running, and each timer by name.
+pub fn link_choices(timers: &[(sp_model::Uuid, String)]) -> Vec<(sp_model::TextLink, String)> {
+    let simple = sp_model::TextLink::SIMPLE.into_iter().map(|link| (link, link_name(link).to_owned()));
+    let first = std::iter::once((sp_model::TextLink::FIRST_TIMER, timer_link_name(first_timer_name())));
+    let named = timers.iter().map(|(id, name)| {
+        (sp_model::TextLink::Timer { id: Some(*id), format: TimerFormat::Automatic }, timer_link_name(name))
+    });
+    simple.chain(first).chain(named).collect()
+}
+
+/// Whether a menu's choice `option` is what a box linked to `link` shows: the same kind of link
+/// (a clock in any form), or for a timer, the same timer.
+fn link_chosen(link: Option<sp_model::TextLink>, option: sp_model::TextLink) -> bool {
+    use sp_model::TextLink::Timer;
+    match (link, option) {
+        (Some(Timer { id, .. }), Timer { id: other, .. }) => id == other,
+        (Some(link), option) => link.same_kind(option),
+        (None, _) => false,
+    }
+}
+
+/// The link a box takes when `option` is chosen in a menu: the same kind as it has keeps its
+/// settings (a clock its form, a timer its format, the notes their lines…).
+fn link_taken(link: Option<sp_model::TextLink>, option: sp_model::TextLink) -> sp_model::TextLink {
+    use sp_model::TextLink::Timer;
+    match (link, option) {
+        (Some(Timer { format, .. }), Timer { id, .. }) => Timer { id, format },
+        (Some(link), option) if link.same_kind(option) => link,
+        (_, option) => option,
+    }
 }
 
 /// The marks before each line of a box, in the language set.
@@ -2697,10 +2741,10 @@ const SHOWS_FRAME: f32 = 24.0;
 /// The least the Shows menu is tall where the window has hardly any room: four lines.
 const SHOWS_LEAST: f32 = 128.0;
 
-/// How many lines the Shows menu lists: its own words, the simple links, and then the timers
-/// under a separator and their heading, where there are any.
+/// How many lines the Shows menu lists: its own words, the simple links, and then under a
+/// separator and their heading the timers: the first one running and each by name.
 fn shows_menu_lines(timers: usize) -> usize {
-    1 + sp_model::TextLink::SIMPLE.len() + timers + if timers == 0 { 0 } else { 2 }
+    1 + sp_model::TextLink::SIMPLE.len() + 2 + 1 + timers
 }
 
 /// How tall the Shows menu opens: `lines` lines, each a row of the menu `row` tall (a control's
@@ -2723,10 +2767,10 @@ fn timer_format_pattern(format: TimerFormat) -> Option<&'static str> {
     }
 }
 
-/// The Format menu of a text box showing a timer, and of a stage layout's Timer item: which
+/// The Format menu of a text box showing a timer (a stage layout's Timer item too): which
 /// parts of the timer's time it shows, `width` wide. A format whose words don't fit is named by
 /// its pattern (the list itself has the words).
-pub(crate) fn timer_format_menu(ui: &mut egui::Ui, width: f32, format: &mut TimerFormat, salt: &str) -> egui::Response {
+fn timer_format_menu(ui: &mut egui::Ui, width: f32, format: &mut TimerFormat, salt: &str) -> egui::Response {
     let options = timer_format_options();
     let full = options.iter().find(|(have, _)| have == format).map_or("", |(_, name)| name);
     let fits = crate::studio::widest(ui, &[full], &FontId::proportional(13.5)) + FORMAT_LIST_EDGES <= width;
@@ -2737,6 +2781,192 @@ pub(crate) fn timer_format_menu(ui: &mut egui::Ui, width: f32, format: &mut Time
         }
     })
     .hint(t("inspector.timer_format.hint", "Choose which parts of the timer to show."))
+}
+
+/// The words a box's Shows menu shows for its link, `room` wide: the link's name, or for a timer
+/// "Timer:" and the timer's name (the first one running, or that it has gone), the name alone
+/// where those words would run past the menu (less its padding and arrow).
+fn link_words(ui: &egui::Ui, link: sp_model::TextLink, timers: &[(sp_model::Uuid, String)], room: f32) -> String {
+    let sp_model::TextLink::Timer { id, .. } = link else { return link_name(link).to_owned() };
+    let name = match id {
+        None => first_timer_name(),
+        Some(id) => timers.iter().find(|(have, _)| *have == id).map_or(gone_timer_name(), |(_, name)| name.as_str()),
+    };
+    let full = timer_link_name(name);
+    if crate::studio::widest(ui, &[full.as_str()], &FontId::proportional(13.0)) <= room - 40.0 {
+        full
+    } else {
+        crate::i18n::fill(crate::i18n::ts("inspector.link.timer", "Timer: {name}"), &[("name", name)])
+    }
+}
+
+/// How tall a menu of `lines` lines opens under or over the row it is in: as tall as its lines
+/// where the window has that much room under the row or over it (less its frame), so no choice
+/// hides below a scroll until the list is taller than the window. A line is a control's height
+/// and the room under it.
+fn menu_height(ui: &egui::Ui, lines: usize) -> f32 {
+    let app_style = ui.ctx().global_style();
+    let row_height = app_style.spacing.interact_size.y + app_style.spacing.item_spacing.y;
+    let window = ui.ctx().content_rect();
+    let at = ui.max_rect();
+    let under_or_over = (window.max.y - at.max.y).max(at.min.y - window.min.y);
+    shows_menu_height(lines, row_height, under_or_over - SHOWS_FRAME)
+}
+
+/// The Shows menu of a text box, `room` wide: its own words, or something that changes in their
+/// place, chosen from what every editor offers ([`link_choices`]), the timers apart under their
+/// heading. Choosing what it shows already keeps the link's settings.
+fn shows_menu(
+    ui: &mut egui::Ui,
+    room: f32,
+    link: &mut Option<sp_model::TextLink>,
+    timers: &[(sp_model::Uuid, String)],
+) {
+    let own = t("inspector.shows.own", "Its own words");
+    let shown = link.map_or_else(|| own.to_owned(), |linked| link_words(ui, linked, timers, room));
+    let height = menu_height(ui, shows_menu_lines(timers.len()));
+    // The toolkit gives a new menu's area 400 points whatever the menu asks for, so that is
+    // raised while the menu is made, and put back, as the Keys page's choosers are.
+    let taller = crate::home::settings::keys_card::TallerLists::raise(ui.ctx(), height + 60.0);
+    dropdown(ui, room, egui::ComboBox::from_id_salt("linked text").selected_text(shown).height(height), |ui| {
+        if ui.add(egui::Button::selectable(link.is_none(), own)).clicked() {
+            *link = None;
+        }
+        for (option, words) in link_choices(timers) {
+            if matches!(option, sp_model::TextLink::Timer { id: None, .. }) {
+                ui.separator();
+                crate::live_tabs::menu_heading(ui, t("right.tab.timers", "Timers"));
+            }
+            if ui.add(egui::Button::selectable(link_chosen(*link, option), words)).clicked() {
+                *link = Some(link_taken(*link, option));
+            }
+        }
+    })
+    .hint(t(
+        "inspector.text.linked.hint",
+        "Show something that changes, such as the time or a timer, instead of these words",
+    ));
+    drop(taller);
+}
+
+/// A stage Timer item's Shows menu, `room` wide: which timer it shows, the first one running or
+/// one by name, as every box's Shows menu offers them. The item shows a timer, whichever.
+fn timer_menu(
+    ui: &mut egui::Ui,
+    room: f32,
+    link: &mut Option<sp_model::TextLink>,
+    timers: &[(sp_model::Uuid, String)],
+) {
+    let shown = link.map_or_else(String::new, |linked| link_words(ui, linked, timers, room));
+    let height = menu_height(ui, 1 + timers.len());
+    let taller = crate::home::settings::keys_card::TallerLists::raise(ui.ctx(), height + 60.0);
+    dropdown(ui, room, egui::ComboBox::from_id_salt("linked timer").selected_text(shown).height(height), |ui| {
+        let choices =
+            link_choices(timers).into_iter().filter(|(option, _)| matches!(option, sp_model::TextLink::Timer { .. }));
+        for (option, words) in choices {
+            if ui.add(egui::Button::selectable(link_chosen(*link, option), words)).clicked() {
+                *link = Some(link_taken(*link, option));
+            }
+        }
+    })
+    .hint(t("quickhelp.stage.timer", "Which timer this box shows."));
+    drop(taller);
+}
+
+/// The captions of the rows a link has under Shows, and the stage's words now (which choose
+/// their words as a box showing the next slide does), for the caption column.
+fn link_captions(link: Option<sp_model::TextLink>, item: Option<&str>) -> Vec<&'static str> {
+    use sp_model::TextLink;
+    let mut captions = match link {
+        Some(TextLink::Timer { .. }) => vec![t("inspector.row.timer_format", "Format")],
+        Some(TextLink::Clock { .. }) => clock_captions().to_vec(),
+        Some(TextLink::Notes { .. }) => vec![lines_caption()],
+        Some(TextLink::NextSlide { .. }) => words_captions().to_vec(),
+        _ => Vec::new(),
+    };
+    if item == Some(crate::stage::NOW) {
+        captions.extend(words_captions());
+    }
+    captions
+}
+
+fn lines_caption() -> &'static str {
+    t("editor.item.notes.lines", "Lines")
+}
+
+/// The Lines row of a box showing the slide's notes: how many lines show, from the top (0 for
+/// all of them), and a few words saying which.
+fn lines_row(ui: &mut egui::Ui, column: f32, lines: &mut u8) {
+    row(ui, column, lines_caption(), |ui| {
+        let most = sp_model::TextLink::MOST_LINES;
+        drag_field(ui, NUMBER, egui::DragValue::new(lines).range(0..=most))
+            .hint(t("quickhelp.stage.lines", "How many lines of the notes show; 0 shows them all."));
+        let said = if *lines == 0 {
+            t("editor.item.notes.all", "all of them")
+        } else {
+            t("editor.item.notes.top", "from the top")
+        };
+        ui.label(egui::RichText::new(said).size(11.5).color(crate::studio::TEXT_FAINT));
+    });
+}
+
+/// What a box showing a slide's words can show of a song's slide, in the menu's order.
+const SONG_WORDS: [StageWords; 3] = [StageWords::All, StageWords::Main, StageWords::Translation];
+
+/// And of a Bible passage's.
+const BIBLE_WORDS: [StageWords; 2] = [StageWords::All, StageWords::Main];
+
+/// What a choice of words is called, for a song's slide or a Bible passage's.
+fn words_name(bible: bool, words: StageWords) -> &'static str {
+    match (bible, words) {
+        (false, StageWords::All) => t("editor.item.words.both", "Both languages"),
+        (true, StageWords::All) => t("editor.item.words.every", "Every translation"),
+        (false, StageWords::Main) => t("editor.item.words.main", "Main language only"),
+        (true, StageWords::Main) => t("editor.item.words.main_translation", "Main translation only"),
+        (_, StageWords::Translation) => t("editor.item.words.translation", "Translation only"),
+    }
+}
+
+fn words_captions() -> [&'static str; 2] {
+    [t("editor.item.songs", "Songs"), t("editor.item.bible", "Bible")]
+}
+
+/// The Songs and Bible rows of a box showing a slide's words (the next slide, the stage's words
+/// now): which of a song's languages it shows, and which of a passage's translations. True when
+/// one was changed.
+fn words_rows(ui: &mut egui::Ui, column: f32, songs: &mut StageWords, bible: &mut StageWords) -> bool {
+    let before = (*songs, *bible);
+    let room = control_room(column);
+    let [songs_caption, bible_caption] = words_captions();
+    let rows = [
+        (
+            songs_caption,
+            false,
+            &mut *songs,
+            &SONG_WORDS[..],
+            t("quickhelp.stage.songs", "Which of a song's languages this box shows."),
+        ),
+        (
+            bible_caption,
+            true,
+            &mut *bible,
+            &BIBLE_WORDS[..],
+            t("quickhelp.stage.bible", "Which of a Bible passage's translations this box shows."),
+        ),
+    ];
+    for (caption, is_bible, value, options, hint) in rows {
+        row(ui, column, caption, |ui| {
+            let combo =
+                egui::ComboBox::from_id_salt(("words shown", is_bible)).selected_text(words_name(is_bible, *value));
+            dropdown(ui, room, combo, |ui| {
+                for option in options {
+                    ui.selectable_value(&mut *value, *option, words_name(is_bible, *option));
+                }
+            })
+            .hint(hint);
+        });
+    }
+    (*songs, *bible) != before
 }
 
 fn clock_captions() -> [&'static str; 2] {
@@ -2825,18 +3055,17 @@ fn text_tab(ui: &mut egui::Ui, state: &mut HomeState, theme: &Theme) {
     let Some(object) = draft.selected_object_mut() else {
         return nothing_selected(ui);
     };
-    // A stage item: what it shows, and any settings specific to the stage.
-    let stage_item = stage && crate::stage::item_of(object).is_some();
-    if stage_item {
-        crate::stage_editor::item_settings(ui, object, &timers);
-    }
+    // A stage item (the clock, a timer, the words now…) shows what it is made for: its Shows row
+    // says what, and for a timer offers the timers.
+    let item = if stage { crate::stage::item_of(object) } else { None };
     let object_id = object.id;
     let linked = object.link.is_some();
-    let clock = object.is_clock();
     let base = template.and_then(|template| template.object_text_base(object));
-    let auto_start = on_song_slide && matches!(object.link, Some(sp_model::TextLink::Timer { .. }));
+    let auto_start = on_song_slide && matches!(object.link, Some(sp_model::TextLink::Timer { id: Some(_), .. }));
     let Some(base) = base else { return };
-    let shows = !for_theme && !stage_item;
+    // Shows, and the link's own rows: on every text box but a theme's boxes for a slide's words,
+    // which hold those words (Holds), in every editor alike.
+    let shows = !for_theme || linked || object.role.is_none();
     let mut captions = vec![
         t("inspector.row.font", "Font"),
         t("inspector.row.size", "Size"),
@@ -2849,13 +3078,11 @@ fn text_tab(ui: &mut egui::Ui, state: &mut HomeState, theme: &Theme) {
         t("inspector.row.words", "Words"),
         t("inspector.row.behind", "Behind"),
     ];
-    if shows || (for_theme && clock) {
+    if shows {
         captions.push(t("inspector.row.shows", "Shows"));
+        captions.extend(link_captions(object.link, item));
     }
-    if clock {
-        captions.extend(clock_captions());
-    }
-    if for_theme && boxes == 1 && !clock {
+    if for_theme && boxes == 1 && !linked {
         captions.push(t("inspector.row.holds", "Holds"));
     }
     // Auto-start's caption counts only while it has its row (decided where the Format row is
@@ -2866,10 +3093,6 @@ fn text_tab(ui: &mut egui::Ui, state: &mut HomeState, theme: &Theme) {
         captions.push(t("inspector.timer_start", "Auto-start"));
     }
     let column = caption_column(ui, &captions);
-
-    if stage_item && let Some(sp_model::TextLink::Clock { format }) = &mut object.link {
-        inspector.new_step |= clock_rows(ui, column, format);
-    }
 
     let ObjectKind::Text { text, style, spans } = &mut object.kind else { return };
     let picked = words_selected.filter(|(id, ..)| *id == object_id);
@@ -2882,16 +3105,16 @@ fn text_tab(ui: &mut egui::Ui, state: &mut HomeState, theme: &Theme) {
             } else {
                 crate::i18n::quoted(&words)
             };
-            scope_line(ui, !stage_item, t("inspector.text.selected", "SELECTED WORDS"), &words);
+            scope_line(ui, true, t("inspector.text.selected", "SELECTED WORDS"), &words);
         }
         None if boxes > 1 => {
             let count = crate::i18n::tn("inspector.text.boxes", boxes as u64, "{n} box", "{n} boxes", &[]);
-            scope_line(ui, !stage_item, &count, "");
+            scope_line(ui, true, &count, "");
         }
         None => {
             let note =
                 if linked { "" } else { t("inspector.text.whole_box.note", "Select words in it to change only them") };
-            scope_line(ui, !stage_item, t("inspector.text.whole_box", "THE WHOLE BOX"), note);
+            scope_line(ui, true, t("inspector.text.whole_box", "THE WHOLE BOX"), note);
         }
     }
     // The words are typed on the slide itself (double-click the box), not here.
@@ -2978,76 +3201,22 @@ fn text_tab(ui: &mut egui::Ui, state: &mut HomeState, theme: &Theme) {
     };
     behind_row(ui, column, &mut inspector.panel, &mut object.fill, &mut object.gradient, clear_hint);
 
-    // Shows: the box's own words, or something that changes, such as the time, in their place.
+    // Shows: the box's own words, or something that changes, such as the time, in their place;
+    // then what the link has to set: a timer's format, a clock's form, the notes' lines, which
+    // words of the next slide. The same rows in every editor.
     if shows {
-        let timer_name =
-            |id: sp_model::Uuid| timers.iter().find(|(have, _)| *have == id).map(|(_, name)| name.as_str());
-        let mut link = object.link;
         let room = control_room(column);
-        row(ui, column, t("inspector.row.shows", "Shows"), |ui| {
-            let own = t("inspector.shows.own", "Its own words");
-            let shown = match link {
-                None => own.to_owned(),
-                Some(sp_model::TextLink::Timer { id, .. }) => {
-                    let name = timer_name(id).unwrap_or(t("inspector.link.gone", "(gone)"));
-                    let full = tf("inspector.link.timer", "Timer: {name}", &[("name", name)]);
-                    // Where those words would run past the menu (less its padding and arrow),
-                    // the short form: the timer's name alone.
-                    if crate::studio::widest(ui, &[full.as_str()], &FontId::proportional(13.0)) <= room - 40.0 {
-                        full
-                    } else {
-                        crate::i18n::fill(crate::i18n::ts("inspector.link.timer", "Timer: {name}"), &[("name", name)])
-                    }
-                }
-                Some(other) => link_name(other).to_owned(),
-            };
-            // The menu opens as tall as its lines where the window has that much room under this
-            // row or over it (less its frame), so no choice hides below a scroll until the list
-            // is taller than the window: a row is a control's height and the room under it. The
-            // toolkit gives a new menu's area 400 points whatever the menu asks for, so that is
-            // raised while the menu is made, and put back, as the Keys page's choosers are.
-            let app_style = ui.ctx().global_style();
-            let row_height = app_style.spacing.interact_size.y + app_style.spacing.item_spacing.y;
-            let window = ui.ctx().content_rect();
-            let at = ui.max_rect();
-            let under_or_over = (window.max.y - at.max.y).max(at.min.y - window.min.y);
-            let height = shows_menu_height(shows_menu_lines(timers.len()), row_height, under_or_over - SHOWS_FRAME);
-            let taller = crate::home::settings::keys_card::TallerLists::raise(ui.ctx(), height + 60.0);
-            dropdown(ui, room, egui::ComboBox::from_id_salt("linked text").selected_text(shown).height(height), |ui| {
-                if ui.add(egui::Button::selectable(link.is_none(), own)).clicked() {
-                    link = None;
-                }
-                for option in sp_model::TextLink::SIMPLE {
-                    let option = match (option, link) {
-                        (sp_model::TextLink::Clock { .. }, Some(clock @ sp_model::TextLink::Clock { .. })) => clock,
-                        _ => option,
-                    };
-                    if ui.add(egui::Button::selectable(link == Some(option), link_name(option))).clicked() {
-                        link = Some(option);
-                    }
-                }
-                // The timers apart, under their heading, where there are any.
-                if !timers.is_empty() {
-                    ui.separator();
-                    crate::live_tabs::menu_heading(ui, t("right.tab.timers", "Timers"));
-                }
-                let format = match link {
-                    Some(sp_model::TextLink::Timer { format, .. }) => format,
-                    _ => TimerFormat::Automatic,
-                };
-                for (id, name) in &timers {
-                    let option = sp_model::TextLink::Timer { id: *id, format };
-                    let words = timer_link_name(name);
-                    if ui.add(egui::Button::selectable(link == Some(option), words)).clicked() {
-                        link = Some(option);
-                    }
-                }
-            })
-            .hint(t(
-                "inspector.text.linked.hint",
-                "Show something that changes, such as the time or a timer, instead of these words",
-            ));
-            drop(taller);
+        let mut link = object.link;
+        row(ui, column, t("inspector.row.shows", "Shows"), |ui| match item {
+            Some(crate::stage::TIMER) => timer_menu(ui, room, &mut link, &timers),
+            Some(item) => {
+                ui.label(
+                    egui::RichText::new(crate::stage::item_name(&sp_model::Role(item.to_owned())))
+                        .size(13.0)
+                        .color(INK),
+                );
+            }
+            None => shows_menu(ui, room, &mut link, &timers),
         });
         if link != object.link {
             // The box's own words say what it is linked to before the value is filled in.
@@ -3055,6 +3224,8 @@ fn text_tab(ui: &mut egui::Ui, state: &mut HomeState, theme: &Theme) {
                 || crate::editor::is_sample_words(text)
                 || (text.starts_with('[') && text.ends_with(']'));
             match link {
+                // A stage item keeps the words it stands in with.
+                Some(_) if item.is_some() => {}
                 Some(chosen) if placeholder => {
                     sp_model::edit_text(text, spans, 0, usize::MAX, &crate::links::placeholder(chosen));
                 }
@@ -3068,59 +3239,74 @@ fn text_tab(ui: &mut egui::Ui, state: &mut HomeState, theme: &Theme) {
                 spans.clear();
             }
             object.link = link;
+            // A new link is an undo step of its own, as a new look is.
+            inspector.new_step = true;
         }
-        if let Some(sp_model::TextLink::Timer { id, format }) = &mut object.link {
-            let before = *format;
-            // Auto-start, on a song's slide: a switch, green while the slide starts this box's
-            // timer. It has a row of its own under Format, with a few words saying when, where
-            // the window has room for the row and the keys after it; in a window too short for
-            // that (the smallest), it is at the end of the Format row instead, named, and the
-            // format's list names a format too long for the room left by its pattern (the list
-            // itself has the words).
-            let name = t("inspector.timer_start", "Auto-start");
-            let hint = t(
-                "inspector.timer_start.hint",
-                "Start this timer when this slide goes on screen, so nobody has to press Start: it is the slide's own Start Timer action for this box's timer. A timer counting is left alone and a stopped one goes on from where it stopped; one that has finished starts again from the top, unless the slide went on by itself. A slide on the Announcements layer starts nothing.",
-            );
-            let on = started.contains(id);
-            // By the room the column has, not by how far it is scrolled: how far down the rows
-            // the Format row is, against how high the part of the column in sight is.
-            let body_top = ui.data(|data| data.get_temp::<f32>(body_top_id())).unwrap_or(ui.cursor().min.y);
-            let room_under = ui.clip_rect().height() - (ui.cursor().min.y - body_top);
-            let in_format_row = auto_start && room_under < AUTO_START_OWN_ROW;
-            ui.data_mut(|data| data.insert_temp(auto_start_row, in_format_row));
-            row(ui, column, t("inspector.row.timer_format", "Format"), |ui| {
-                let beside = if in_format_row { switch_with_words_width(ui, name) + BETWEEN } else { 0.0 };
-                timer_format_menu(ui, room - beside, format, "linked timer format");
-                if in_format_row && switch_with_words(ui, f32::INFINITY, (name, name), on, true).hint(hint).clicked() {
-                    start_asked = Some((*id, !on));
-                }
-            });
-            if auto_start && !in_format_row {
-                row(ui, column, name, |ui| {
-                    let when = t("inspector.timer_start.when", "When the slide is shown");
-                    if switch_with_words(ui, room, (name, when), on, false).hint(hint).clicked() {
-                        start_asked = Some((*id, !on));
+        // What a stage item shows, in a line under its Shows row.
+        if let Some(about) = item.and_then(|item| crate::stage::item_about(item, object.link)) {
+            ui.label(egui::RichText::new(about).size(11.5).color(crate::studio::TEXT_FAINT));
+        }
+        match &mut object.link {
+            Some(sp_model::TextLink::Timer { id, format }) => {
+                let before = *format;
+                // Auto-start, on a song's slide, for a timer by name: a switch, green while the
+                // slide starts this box's timer. It has a row of its own under Format, with a few
+                // words saying when, where the window has room for the row and the keys after
+                // it; in a window too short for that (the smallest), it is at the end of the
+                // Format row instead, named, and the format's list names a format too long for
+                // the room left by its pattern (the list itself has the words).
+                let name = t("inspector.timer_start", "Auto-start");
+                let hint = t(
+                    "inspector.timer_start.hint",
+                    "Start this timer when this slide goes on screen, so nobody has to press Start: it is the slide's own Start Timer action for this box's timer. A timer counting is left alone and a stopped one goes on from where it stopped; one that has finished starts again from the top, unless the slide went on by itself. A slide on the Announcements layer starts nothing.",
+                );
+                let on = id.is_some_and(|id| started.contains(&id));
+                // By the room the column has, not by how far it is scrolled: how far down the rows
+                // the Format row is, against how high the part of the column in sight is.
+                let body_top = ui.data(|data| data.get_temp::<f32>(body_top_id())).unwrap_or(ui.cursor().min.y);
+                let room_under = ui.clip_rect().height() - (ui.cursor().min.y - body_top);
+                let in_format_row = auto_start && room_under < AUTO_START_OWN_ROW;
+                ui.data_mut(|data| data.insert_temp(auto_start_row, in_format_row));
+                row(ui, column, t("inspector.row.timer_format", "Format"), |ui| {
+                    let beside = if in_format_row { switch_with_words_width(ui, name) + BETWEEN } else { 0.0 };
+                    timer_format_menu(ui, room - beside, format, "linked timer format");
+                    if in_format_row
+                        && let Some(id) = *id
+                        && switch_with_words(ui, f32::INFINITY, (name, name), on, true).hint(hint).clicked()
+                    {
+                        start_asked = Some((id, !on));
                     }
                 });
+                if auto_start
+                    && !in_format_row
+                    && let Some(id) = *id
+                {
+                    row(ui, column, name, |ui| {
+                        let when = t("inspector.timer_start.when", "When the slide is shown");
+                        if switch_with_words(ui, room, (name, when), on, false).hint(hint).clicked() {
+                            start_asked = Some((id, !on));
+                        }
+                    });
+                }
+                inspector.new_step |= *format != before;
             }
-            inspector.new_step |= *format != before;
+            Some(sp_model::TextLink::Clock { format }) => inspector.new_step |= clock_rows(ui, column, format),
+            Some(sp_model::TextLink::Notes { lines }) => lines_row(ui, column, lines),
+            Some(sp_model::TextLink::NextSlide { songs, bible }) => {
+                inspector.new_step |= words_rows(ui, column, songs, bible);
+            }
+            _ => {}
         }
-    }
-
-    if !stage_item && let Some(sp_model::TextLink::Clock { format }) = &mut object.link {
-        if for_theme {
-            row(ui, column, t("inspector.row.shows", "Shows"), |ui| {
-                ui.label(egui::RichText::new(link_name(sp_model::TextLink::CLOCK)).size(13.0).color(INK));
-            });
+        // The stage's words now, which no link shows, choose their words the same way.
+        if item == Some(crate::stage::NOW) {
+            inspector.new_step |= words_rows(ui, column, &mut object.shows.songs, &mut object.shows.bible);
         }
-        inspector.new_step |= clock_rows(ui, column, format);
     }
 
     // In a template: which of a slide's words the box holds, or that it holds none (fixed
     // text: its own words, the same on every slide). No two boxes hold the same words. A kind
     // of the template's own is made here, on purpose and by name, and nowhere else.
-    if for_theme && boxes == 1 && !clock {
+    if for_theme && boxes == 1 && !linked {
         let mut holds = object.role.clone();
         let mut new_kind = None;
         row(ui, column, t("inspector.row.holds", "Holds"), |ui| {
@@ -4175,17 +4361,16 @@ mod tests {
     fn clock_rows_are_shared_by_every_editor() {
         crate::i18n::with_language(crate::i18n::Language::English, || {
             let theme = Theme::builtin();
-            let assert_rows = |state: &mut HomeState, theme: &Theme, hours: &str, stage_item| {
+            // In every editor under Behind, where every link has its rows.
+            let assert_rows = |state: &mut HomeState, theme: &Theme, hours: &str| {
                 let words = words_drawn(state, theme);
                 let at = |word: &str| {
                     words.iter().position(|said| said == word).unwrap_or_else(|| panic!("missing {word}: {words:?}"))
                 };
+                assert!(at("BEHIND") < at("SHOWS"), "{words:?}");
                 assert!(at("SHOWS") < at("HOURS") && at("HOURS") < at("SECONDS"), "{words:?}");
                 assert!(at("HOURS") < at(hours) && at(hours) < at("SECONDS"), "{words:?}");
                 assert!(at("SECONDS") < at("Off"), "{words:?}");
-                if stage_item {
-                    assert!(at("SECONDS") < at("BEHIND"), "{words:?}");
-                }
             };
             // The same rows in the four editors: slide, prop, theme and stage.
             let mut state = editing_text(InspectorTab::Own, false, false);
@@ -4193,7 +4378,7 @@ mod tests {
                 [(sp_model::TextLink::CLOCK, "Automatic"), (sp_model::TextLink::Clock { format: None }, "12-hour")]
             {
                 state.editing.as_mut().unwrap().selected_object_mut().unwrap().link = Some(link);
-                assert_rows(&mut state, &theme, hours, false);
+                assert_rows(&mut state, &theme, hours);
                 assert_eq!(state.editing.as_ref().unwrap().selected_object().unwrap().link, Some(link));
             }
 
@@ -4203,7 +4388,7 @@ mod tests {
             draft.at.presentation = crate::props::PROP_SLOT;
             draft.select_only(Some(draft.slide.objects[0].id));
             state.editing = Some(draft);
-            assert_rows(&mut state, &theme, "Automatic", false);
+            assert_rows(&mut state, &theme, "Automatic");
 
             let mut theme = theme;
             let mut layout = theme.templates[0].as_slide("Words");
@@ -4216,7 +4401,7 @@ mod tests {
             draft.select_only(Some(id));
             state.editing = Some(draft);
             state.theme_edit = Some(crate::home::ThemeEdit::of(0, theme.clone()));
-            assert_rows(&mut state, &theme, "Automatic", false);
+            assert_rows(&mut state, &theme, "Automatic");
 
             state.theme_edit = None;
             state.stage_layouts = crate::stage::builtin_layouts();
@@ -4225,15 +4410,61 @@ mod tests {
             draft.select_only(Some(clock));
             state.editing = Some(draft);
             let stage_theme = crate::stage::editor_theme(&state.stage_layouts[0]);
-            assert_rows(&mut state, &stage_theme, "12-hour", true);
+            assert_rows(&mut state, &stage_theme, "12-hour");
             let draft = state.editing.as_mut().unwrap();
             draft.add(crate::stage_editor::item_object(crate::stage::CLOCK));
-            assert_rows(&mut state, &stage_theme, "Automatic", true);
+            assert_rows(&mut state, &stage_theme, "Automatic");
 
             let draft = state.editing.as_mut().unwrap();
             draft.add_text();
             draft.selected_object_mut().unwrap().link = Some(sp_model::TextLink::CLOCK);
-            assert_rows(&mut state, &stage_theme, "Automatic", false);
+            assert_rows(&mut state, &stage_theme, "Automatic");
+        });
+    }
+
+    /// The notes' Lines, and which words of the next slide a box shows, are the link's rows in
+    /// every editor: on a slide's box as on the stage's items, under Behind.
+    #[test]
+    fn the_notes_and_next_slide_links_have_their_rows_in_every_editor() {
+        crate::i18n::with_language(crate::i18n::Language::English, || {
+            let theme = Theme::builtin();
+            let rows = |state: &mut HomeState, theme: &Theme, link: sp_model::TextLink, captions: &[&str]| {
+                let words = words_drawn(state, theme);
+                let at = |word: &str| words.iter().position(|said| said == word);
+                let (behind, shows) = (at("BEHIND").expect("Behind"), at("SHOWS").expect("Shows"));
+                assert!(behind < shows, "{link:?}: {words:?}");
+                for caption in captions {
+                    assert!(words[shows..].iter().any(|said| said == caption), "{link:?}: {caption} in {words:?}");
+                }
+            };
+            let cases = [
+                (sp_model::TextLink::Notes { lines: 2 }, &["LINES", "from the top"][..]),
+                (sp_model::TextLink::NOTES, &["LINES", "all of them"][..]),
+                (
+                    sp_model::TextLink::NextSlide { songs: StageWords::Main, bible: StageWords::All },
+                    &["SONGS", "Main language only", "BIBLE", "Every translation"][..],
+                ),
+            ];
+            // A slide's box.
+            let mut state = editing_text(InspectorTab::Own, false, false);
+            for (link, captions) in cases {
+                state.editing.as_mut().unwrap().selected_object_mut().unwrap().link = Some(link);
+                rows(&mut state, &theme, link, captions);
+            }
+            // The stage's items, made as Add makes them, with the same rows.
+            state.stage_layouts = vec![crate::stage::new_layout("Stage".to_owned())];
+            let stage_theme = crate::stage::editor_theme(&state.stage_layouts[0]);
+            for (item, link, captions) in [
+                (crate::stage::NOTES, sp_model::TextLink::Notes { lines: 2 }, cases[0].1),
+                (crate::stage::NEXT, cases[2].0, cases[2].1),
+            ] {
+                let mut draft = crate::stage_editor::draft(&state, 0).unwrap();
+                let mut object = crate::stage_editor::item_object(item);
+                object.link = Some(link);
+                draft.add(object);
+                state.editing = Some(draft);
+                rows(&mut state, &stage_theme, link, captions);
+            }
         });
     }
 
@@ -4517,8 +4748,10 @@ mod tests {
                         let mut state = editing_text(InspectorTab::Own, false, false);
                         let timer = crate::timers::Timer::new("Countdown".to_owned());
                         let object = state.editing.as_mut().unwrap().selected_object_mut().unwrap();
-                        object.link =
-                            Some(sp_model::TextLink::Timer { id: timer.id, format: TimerFormat::HoursMinutesSeconds });
+                        object.link = Some(sp_model::TextLink::Timer {
+                            id: Some(timer.id),
+                            format: TimerFormat::HoursMinutesSeconds,
+                        });
                         state.timers.push(timer);
                         state
                     }),
@@ -5632,7 +5865,8 @@ mod tests {
                 frame_with((&crate::studio::tests::styled(), &mut 0.0), &mut state, &theme, vec![], label).is_none()
             );
             let draft = state.editing.as_mut().unwrap();
-            draft.selected_object_mut().unwrap().link = Some(TextLink::Timer { id, format: TimerFormat::Automatic });
+            draft.selected_object_mut().unwrap().link =
+                Some(TextLink::Timer { id: Some(id), format: TimerFormat::Automatic });
             // What the slide did already stays, in its order, whatever the switch does.
             let had = vec![ShowAction::Clear { what: ClearWhat::Media }, ShowAction::Timer { id, act: TimerDo::Reset }];
             draft.slide.actions.clone_from(&had);
@@ -5670,7 +5904,7 @@ mod tests {
             // Shown for another timer, the switch is off: it says what the slide does, and keeps nothing.
             let draft = state.editing.as_mut().unwrap();
             draft.selected_object_mut().unwrap().link =
-                Some(TextLink::Timer { id: other, format: TimerFormat::Automatic });
+                Some(TextLink::Timer { id: Some(other), format: TimerFormat::Automatic });
             let at = switch(&mut state, &ctx, &mut time);
             click_point(&ctx, &mut time, &mut state, &theme, at);
             let start_other = ShowAction::Timer { id: other, act: TimerDo::Start };
@@ -5678,7 +5912,8 @@ mod tests {
             click_point(&ctx, &mut time, &mut state, &theme, at);
             assert_eq!(actions(&state), [had.clone(), vec![start]].concat(), "off: exactly that Start is taken off");
             let draft = state.editing.as_mut().unwrap();
-            draft.selected_object_mut().unwrap().link = Some(TextLink::Timer { id, format: TimerFormat::Automatic });
+            draft.selected_object_mut().unwrap().link =
+                Some(TextLink::Timer { id: Some(id), format: TimerFormat::Automatic });
             let at = switch(&mut state, &ctx, &mut time);
             click_point(&ctx, &mut time, &mut state, &theme, at);
             assert_eq!(actions(&state), had, "and the first timer's");
@@ -6330,7 +6565,10 @@ mod tests {
                     let mut linked = text();
                     let timer = crate::timers::Timer::new("Countdown".to_owned());
                     linked.editing.as_mut().unwrap().selected_object_mut().unwrap().link =
-                        Some(sp_model::TextLink::Timer { id: timer.id, format: TimerFormat::HoursMinutesSeconds });
+                        Some(sp_model::TextLink::Timer {
+                            id: Some(timer.id),
+                            format: TimerFormat::HoursMinutesSeconds,
+                        });
                     linked.timers.push(timer);
                     check("Linked timer", linked, 9);
 
@@ -6390,7 +6628,7 @@ mod tests {
                         stage.stage_layouts = vec![crate::stage::new_layout("Stage".to_owned())];
                         let mut draft = crate::stage_editor::draft(&stage, 0).unwrap();
                         if let Some(item) = item {
-                            draft.add(sp_model::Object::text(sp_model::Role(item.to_owned()), ""));
+                            draft.add(crate::stage_editor::item_object(item));
                         }
                         stage.editing = Some(draft);
                         check(&format!("Stage {item:?}"), stage, minimum);
@@ -6438,15 +6676,16 @@ mod tests {
 
     #[test]
     fn the_shows_menu_is_as_tall_as_its_lines_and_no_taller_than_the_window_has_room() {
-        // Its own words and the nine simple links; with timers, a separator and their heading too.
-        assert_eq!(shows_menu_lines(0), 10);
-        assert_eq!(shows_menu_lines(3), 15);
+        // Its own words and the nine simple links; then a separator, the timers' heading, the
+        // first one running, and each timer.
+        assert_eq!(shows_menu_lines(0), 13);
+        assert_eq!(shows_menu_lines(3), 16);
         // A row of the menu: a control's height and the room under it, as the app's style has them.
         let app_style = crate::studio::tests::styled().global_style();
         let row = app_style.spacing.interact_size.y + app_style.spacing.item_spacing.y;
         assert_eq!(row, 32.0, "the app's row");
-        // Fifteen lines in a window with the room: all in view, nothing to scroll.
-        assert_eq!(shows_menu_height(shows_menu_lines(3), row, 600.0), 15.0 * row);
+        // Sixteen lines in a window with the room: all in view, nothing to scroll.
+        assert_eq!(shows_menu_height(shows_menu_lines(3), row, 600.0), 16.0 * row);
         // More lines than the window has room for: as tall as the room, and the list scrolls.
         assert_eq!(shows_menu_height(shows_menu_lines(20), row, 600.0), 600.0);
         // A window with hardly any room still shows four lines.
@@ -6480,30 +6719,54 @@ mod tests {
             // in view, each under the last.
             let copyright = placed_in_menu(&ctx, &mut time, &mut state, &theme, "Copyright");
             let heading = placed_in_menu(&ctx, &mut time, &mut state, &theme, "TIMERS");
+            let first = placed_in_menu(&ctx, &mut time, &mut state, &theme, "Timer: The first one running");
             let offering = placed_in_menu(&ctx, &mut time, &mut state, &theme, "Timer: Offering");
             let sermon = placed_in_menu(&ctx, &mut time, &mut state, &theme, "Timer: Sermon");
             assert!(
-                copyright.y < heading.y && heading.y < offering.y && offering.y < sermon.y,
-                "{copyright:?} {heading:?} {offering:?} {sermon:?}"
+                copyright.y < heading.y && heading.y < first.y && first.y < offering.y && offering.y < sermon.y,
+                "{copyright:?} {heading:?} {first:?} {offering:?} {sermon:?}"
             );
             // The toolkit's own room for a new menu is put back.
             assert_eq!(ctx.global_style().spacing.default_area_size, egui::Style::default().spacing.default_area_size);
-            // A timer chosen there links the box to it.
+            // A timer chosen there links the box to it: the last line too, which is in view whole.
+            click_point(&ctx, &mut time, &mut state, &theme, sermon);
+            let link = state.editing.as_ref().and_then(|draft| draft.selected_object()).and_then(|object| object.link);
+            assert!(matches!(link, Some(sp_model::TextLink::Timer { id: Some(id), .. }) if id != offering_id));
+            click_in(&ctx, &mut time, &mut state, &theme, "Timer: Sermon");
+            let offering = placed_in_menu(&ctx, &mut time, &mut state, &theme, "Timer: Offering");
             click_point(&ctx, &mut time, &mut state, &theme, offering);
             let link = state.editing.as_ref().and_then(|draft| draft.selected_object()).and_then(|object| object.link);
             assert_eq!(
                 link,
-                Some(sp_model::TextLink::Timer { id: offering_id, format: sp_model::TimerFormat::Automatic })
+                Some(sp_model::TextLink::Timer { id: Some(offering_id), format: sp_model::TimerFormat::Automatic })
             );
-            // With no timers, the menu has no line and no heading, and lists the rest as before.
+            // And the first one running, keeping the box's format.
+            if let Some(sp_model::TextLink::Timer { format, .. }) = state
+                .editing
+                .as_mut()
+                .and_then(|draft| draft.selected_object_mut())
+                .and_then(|object| object.link.as_mut())
+            {
+                *format = sp_model::TimerFormat::SecondsOnly;
+            }
+            click_in(&ctx, &mut time, &mut state, &theme, "Timer: Offering");
+            let first = placed_in_menu(&ctx, &mut time, &mut state, &theme, "Timer: The first one running");
+            click_point(&ctx, &mut time, &mut state, &theme, first);
+            let link = state.editing.as_ref().and_then(|draft| draft.selected_object()).and_then(|object| object.link);
+            assert_eq!(link, Some(sp_model::TextLink::Timer { id: None, format: sp_model::TimerFormat::SecondsOnly }));
+            // With no timers, the menu still offers the first one running, under the heading, as a
+            // stage's Timer item always has.
             let (ctx, mut time) = (crate::studio::tests::styled(), 0.0);
             let mut state = editing_text(InspectorTab::Own, false, false);
             click_in(&ctx, &mut time, &mut state, &theme, "Its own words");
-            placed_in_menu(&ctx, &mut time, &mut state, &theme, "Copyright");
-            assert!(
-                frame_with((&ctx, &mut time), &mut state, &theme, vec![], "TIMERS").is_none(),
-                "no heading without timers"
-            );
+            let copyright = placed_in_menu(&ctx, &mut time, &mut state, &theme, "Copyright");
+            let heading = placed_in_menu(&ctx, &mut time, &mut state, &theme, "TIMERS");
+            let first = placed_in_menu(&ctx, &mut time, &mut state, &theme, "Timer: The first one running");
+            assert!(copyright.y < heading.y && heading.y < first.y, "{copyright:?} {heading:?} {first:?}");
+            // The last line, in view whole: a click on it chooses it.
+            click_point(&ctx, &mut time, &mut state, &theme, first);
+            let link = state.editing.as_ref().and_then(|draft| draft.selected_object()).and_then(|object| object.link);
+            assert_eq!(link, Some(sp_model::TextLink::FIRST_TIMER));
         });
     }
 
@@ -6520,7 +6783,8 @@ mod tests {
                 let id = timer.id;
                 state.timers.push(timer);
                 let object = state.editing.as_mut().unwrap().selected_object_mut().unwrap();
-                object.link = Some(sp_model::TextLink::Timer { id, format: sp_model::TimerFormat::Automatic });
+                object.link =
+                    Some(sp_model::TextLink::Timer { id: Some(id), format: sp_model::TimerFormat::Automatic });
                 for _ in 0..2 {
                     time += 0.1;
                     words_at(&ctx, &mut state, &theme, time, Vec::new());
@@ -6557,7 +6821,7 @@ mod tests {
                 state.timers.push(timer);
                 let format = sp_model::TimerFormat::MinutesSeconds;
                 let object = state.editing.as_mut().unwrap().selected_object_mut().unwrap();
-                object.link = Some(sp_model::TextLink::Timer { id, format });
+                object.link = Some(sp_model::TextLink::Timer { id: Some(id), format });
                 let mut draw = |state: &mut HomeState, high: f32, events: Vec<egui::Event>| {
                     time += 0.1;
                     words_at_high(&ctx, state, &theme, (time, high), events)
@@ -6672,7 +6936,7 @@ mod tests {
                 let options = timer_format_options();
                 for (format, words) in options {
                     let object = state.editing.as_mut().unwrap().selected_object_mut().unwrap();
-                    object.link = Some(sp_model::TextLink::Timer { id, format });
+                    object.link = Some(sp_model::TextLink::Timer { id: Some(id), format });
                     time += 0.1;
                     let drawn = words_at(&ctx, &mut state, &theme, time, Vec::new());
                     let selected = drawn.iter().find(|have| have.words == words).expect(words);

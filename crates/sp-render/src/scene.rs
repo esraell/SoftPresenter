@@ -310,7 +310,7 @@ fn layout_slide(slide: &Slide, theme: &Theme, in_front: Option<bool>) -> Option<
         .filter(|object| !object.hidden && !slide.objects.iter().any(|own| own.id == object.id))
         .map(|object| {
             let mut object = object.clone();
-            if let Some((_, text)) = slide.layout_clock_text.iter().find(|(id, _)| *id == object.id) {
+            if let Some((_, text)) = slide.layout_link_text.iter().find(|(id, _)| *id == object.id) {
                 object.set_text(text);
             }
             object
@@ -844,7 +844,7 @@ fn draw_objects(
         let rect = object.frame.unwrap_or_else(|| template.place_for(object.role.as_ref()));
         // A text box set to fit its text grows or shrinks about its middle to the text's height.
         let text_look = object.text_style().and_then(|style| {
-            if object.is_clock() {
+            if object.is_linked_text() {
                 template.object_text_base(object).map(|base| style.over(&base))
             } else {
                 template.text_style(object.role.as_ref(), style)

@@ -1197,7 +1197,8 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   `timer set NAME name NEW` do the same. A time-of-day target follows the computer's 12- or
   24-hour clock. Stop holds the time left on the card and the screens. Reset holds the time
   left as of now, and Start updates it to the time left until the target.
-- **Messages** shown over the slides, with the time or a timer in them, an optional time to
+- **Messages** shown over the slides, with the time or a timer in them (the time on a 12-hour
+  or a 24-hour clock as the computer is set, as a clock on Automatic shows it), an optional time to
   leave by themselves, and a look of their own such as a band, a box in the middle or a lower
   third. Each is a card with its name, its words on one line, Show or Hide (the card is tinted
   orange while it shows), and ⋯ with Edit…, Rename, Duplicate, Cut, Copy, Paste and Delete.
@@ -1557,16 +1558,19 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   a layout shows live is an object on the canvas (the current and next slide, the next label,
   the clock, a timer, the slide's notes, the song's title and group, the stage message), beside
   words of its own, shapes, pictures, videos, web pages and screen pictures, all from the Add
-  toolbar over the layout (what it shows live under Linked Text, the screens under Screen). A video on a stage layout plays there, looping and without its sound (the room hears the
+  toolbar over the layout (what it shows live under Linked Text, the same list as every editor's
+  with the current slide and the next label beside the next slide; the screens under Screen). A video on a stage layout plays there, looping and without its sound (the room hears the
   slide's), and a web page shows live, while a stage screen shows the layout. Objects are picked (Shift or Command for several, or a box dragged round them), moved,
   resized, nudged with the arrows (10 at a time, Shift for one pixel), lined up, spread out,
   brought forward or sent back, duplicated, copied, deleted, hidden and locked, with undo, and
   listed under Objects, front first. The inspector has their place, fill, outline, shadow and
-  text look, and each item's own settings: which timer (the first one running, or one chosen by
-  name, running or not), the clock’s Hours and Seconds (the same rows as in the other
-  editors), how many lines of the notes, and which words the current and next slide show: of a song, both
-  languages, the main language only or the translation only; of a Bible passage, every
-  translation or the main translation only (with its reference). Words in two languages are
+  text look, and under Behind what each item shows and its settings, the same rows as a linked
+  box has in every editor: which timer (the first one running, or one chosen by name, running
+  or not) and its Format, the clock’s Hours and Seconds, how many lines of the notes, and which
+  words the current and next slide show: of a song, both languages, the main language only or
+  the translation only; of a Bible passage, every translation or the main translation only
+  (with its reference). Layouts saved before read and draw as they did, and keep these settings
+  where earlier versions read them too. Words in two languages are
   drawn apart, the main words above the translation, each a block of its own with a gap between
   them; words in one language are drawn as they always were. An item can be on a layout more than once. The layouts are listed on
   the left, each as a live picture of what the stage would show in it now (drawn again only
@@ -2087,13 +2091,18 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
 - **Linked Text**: a text box can show the clock, the date, a timer, the song's title, the
   slide's group, label or notes, the next slide's words, the stage message or the copyright line
   instead of its own words; the screens keep the time and timers up to date. Linked Text in the
-  Add toolbar adds a box already linked to what is chosen. The box's Shows menu in the inspector
-  opens as tall as the window has room for, so every choice is in view without scrolling, and
-  the timers sit together at the end under a Timers heading.
+  Add toolbar adds a box already linked to what is chosen, with the same choices in the slide,
+  prop, theme and stage editors (a stage adds its own item for each where it has one). The box's
+  Shows menu in the inspector, under Behind, offers the same, and opens as tall as the window
+  has room for, so every choice is in view without scrolling; the timers sit together at the end
+  under a Timers heading: the first one running, then each by name. What a link has to set is in
+  the rows under Shows, the same in every editor.
+  A theme layout's linked text shows each slide's own value (its song's title, its notes, the
+  time…), and is never the layout's fixed text.
   For a clock, Hours selects Automatic (the computer’s 12- or 24-hour setting), 12-hour or
   24-hour, and Seconds switches seconds on or off. Every clock keeps its own choices, on
-  slides, announcements, props, theme layouts and stage layouts. Add a clock to a theme
-  layout from Add › A Box for Words. New clocks start with Automatic and seconds off.
+  slides, announcements, props, theme layouts and stage layouts. New clocks start with
+  Automatic and seconds off.
   Older slide clocks open with Hours set to 12-hour and seconds off. Older stage layouts
   keep their saved choices.
   For a box linked to a timer, Format under Shows selects Automatic, hours, minutes and seconds,
@@ -2103,8 +2112,12 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   nothing is kept up to date (the slides' pictures and words, a prop's picture, the phone
   page's pictures) it shows the time the timer starts from, in the box's Format: a five-minute
   countdown shows 05:00. If the timer has been deleted, the screens show nothing there and
-  those pictures show [Timer]. On the stage, a layout's timer shows its time alone, in the
-  Format chosen for it in the layout's editor (the same menu, Automatic to begin with). The
+  those pictures show [Timer]. A box set to the first one running shows nothing while no timer
+  runs, and [Timer] in those pictures. On the stage, a layout's timer shows its time alone, in the
+  Format chosen for it in the layout's editor (the same menu, Automatic to begin with).
+  For a box showing the slide's notes, Lines sets how many show, from the top (0, the first,
+  shows all of them). For a box showing the next slide, Songs and Bible set which words it
+  shows, as for the stage's current and next slide. The
   words of the slide on screen and the next one show their linked text filled in, as the
   screens do, and so does the Announcements layer.
 - **The Add toolbar** over the slide, in every editor (a song's slides, props, templates and

@@ -1,10 +1,12 @@
 //! Filling in linked text: each text box linked to something (the time, a timer, the song's
-//! title…) shows its value now in place of its words, on the screens and in the preview.
+//! title…) shows its value now in place of its words, on the screens and in the preview. The
+//! slide, prop, theme and stage editors all link boxes the same way, with the same settings,
+//! and every one is filled in here.
 
 use std::borrow::Cow;
 use std::time::Instant;
 
-use sp_model::{Slide, TextLink, Theme, ThemeTemplate, TimerFormat, Uuid};
+use sp_model::{BIBLE_TEMPLATE, Role, Slide, StageWords, TextLink, Theme, ThemeTemplate, TimerFormat, Uuid};
 
 use crate::timers::{self, Timer};
 
@@ -20,10 +22,61 @@ pub struct Values<'a> {
     pub copyright: Option<&'a str>,
 }
 
-/// What a linked timer shows, if it exists.
-pub fn timer_value(id: sp_model::Uuid, format: TimerFormat, timers: &[Timer]) -> Option<String> {
-    let timer = timers.iter().find(|timer| timer.id == id)?;
+/// The timer a link to a timer shows: the one it names, running or not, or (`None`) the first
+/// one that is running.
+pub fn timer_for(timers: &[Timer], id: Option<Uuid>) -> Option<&Timer> {
+    match id {
+        Some(id) => timers.iter().find(|timer| timer.id == id),
+        None => timers.iter().find(|timer| timer.running()),
+    }
+}
+
+/// What a linked timer shows, if there is such a timer (for the first one running, while one is).
+pub fn timer_value(id: Option<Uuid>, format: TimerFormat, timers: &[Timer]) -> Option<String> {
+    let timer = timer_for(timers, id)?;
     Some(timers::format_timer(timer.value(Instant::now(), timers::seconds_into_day()), format))
+}
+
+/// The language words on a slide are in, by their role, for what shows a slide's words in
+/// another box (the stage's words now, a box showing the next slide): the main words (with a
+/// passage's reference, and words with no role, which the main box takes), the translation
+/// (with its reference), or words in a box of a theme's own (a third Bible's, say). Shown apart,
+/// they go in this order, top first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Language {
+    Main,
+    Translation,
+    Other,
+}
+
+pub fn language_of(role: Option<&Role>) -> Language {
+    match role.map(|role| role.0.as_str()) {
+        None | Some("primary" | "reference") => Language::Main,
+        Some("translation" | "translation-reference") => Language::Translation,
+        Some(_) => Language::Other,
+    }
+}
+
+/// Whether words in this language show, set to `words`.
+pub fn shows_language(words: StageWords, language: Language) -> bool {
+    match words {
+        StageWords::All => true,
+        StageWords::Main => language == Language::Main,
+        StageWords::Translation => language == Language::Translation,
+    }
+}
+
+/// Which of a slide's words show, set to `songs` for a song's slide and `bible` for a passage's.
+pub fn words_chosen(slide: &Slide, songs: StageWords, bible: StageWords) -> StageWords {
+    if slide.template == Some(BIBLE_TEMPLATE) { bible } else { songs }
+}
+
+/// The first `lines` lines of some words, or all of them for 0.
+pub fn first_lines(text: &str, lines: u8) -> String {
+    if lines == 0 {
+        return text.to_owned();
+    }
+    text.lines().take(usize::from(lines)).collect::<Vec<_>>().join("\n")
 }
 
 /// What a link shows now, on a slide.
@@ -36,17 +89,19 @@ pub fn value(link: TextLink, slide: &Slide, values: &Values) -> String {
         TextLink::SongTitle => owned(values.title),
         TextLink::Group => owned(values.group),
         TextLink::SlideLabel => owned(slide.label.as_deref()),
-        // A box showing a timer on the next slide says its time, as it will there.
-        TextLink::NextSlide => values.next.map_or_else(String::new, |next| {
+        // A box showing a timer on the next slide says its time, as it will there. Its words in
+        // the slide's order, those of the languages the box is set to.
+        TextLink::NextSlide { songs, bible } => values.next.map_or_else(String::new, |next| {
+            let chosen = words_chosen(next, songs, bible);
             timers_now(next, values.timers)
                 .texts()
                 .into_iter()
+                .filter(|(role, text)| !text.trim().is_empty() && shows_language(chosen, language_of(role.as_ref())))
                 .map(|(_, text)| text)
-                .filter(|text| !text.trim().is_empty())
                 .collect::<Vec<_>>()
                 .join("\n")
         }),
-        TextLink::Notes => owned(slide.notes.as_deref()),
+        TextLink::Notes { lines } => first_lines(slide.notes.as_deref().unwrap_or(""), lines),
         TextLink::StageMessage => owned(values.stage_message),
         TextLink::Copyright => owned(values.copyright),
     }
@@ -67,33 +122,44 @@ pub fn fill<'s>(slide: &'s Slide, values: &Values) -> Cow<'s, Slide> {
     Cow::Owned(filled)
 }
 
-/// Fill a theme layout's clocks while leaving them in the layout's drawing order.
-pub fn fill_layout_clocks(slide: &mut Slide, theme: &Theme, clock: crate::clock::Reading) {
-    if !theme.all_templates().any(layout_has_clocks) {
-        slide.layout_clock_text.clear();
+/// Fills in the linked text of the slide's theme layout (a clock, the song's title, a timer…)
+/// for this slide, as the slide's own is, leaving it in the layout's drawing order: the screens
+/// draw the layout's objects with those words (`Slide::layout_link_text`).
+pub fn fill_layout(slide: &mut Slide, theme: &Theme, values: &Values) {
+    if !theme.all_templates().any(layout_has_links) {
+        slide.layout_link_text.clear();
         return;
     }
-    slide.layout_clock_text = theme
+    let filled: Vec<(Uuid, String)> = theme
         .template_for(slide)
         .into_iter()
         .flat_map(|template| &template.objects)
-        .filter_map(|object| match object.link {
-            Some(TextLink::Clock { format }) if !object.hidden => Some((object.id, clock.text(format))),
-            _ => None,
-        })
+        .filter(|object| !object.hidden && object.is_linked_text())
+        .filter_map(|object| Some((object.id, value(object.link?, slide, values))))
         .collect();
+    slide.layout_link_text = filled;
 }
 
-fn layout_has_clocks(template: &ThemeTemplate) -> bool {
-    template.objects.iter().any(|object| !object.hidden && object.is_clock())
+fn layout_has_links(template: &ThemeTemplate) -> bool {
+    template.objects.iter().any(|object| !object.hidden && object.is_linked_text())
 }
 
-pub fn layout_clocks_tick(slide: &Slide, theme: &Theme, version: Option<Uuid>) -> bool {
-    theme.all_templates().any(layout_has_clocks)
+/// True when the slide's theme layout has linked text to fill in.
+pub fn layout_links(slide: &Slide, theme: &Theme) -> bool {
+    theme.all_templates().any(layout_has_links) && theme.template_for(slide).is_some_and(layout_has_links)
+}
+
+/// True when the slide's theme layout (in that version of the theme, if it has one) has linked
+/// text that changes as time passes, as [`ticks`] says of a slide's own.
+pub fn layout_ticks(slide: &Slide, theme: &Theme, version: Option<Uuid>, next: Option<&Slide>) -> bool {
+    let ticking = |template: &ThemeTemplate| {
+        template.objects.iter().any(|object| !object.hidden && object.is_linked_text() && link_ticks(object.link, next))
+    };
+    theme.all_templates().any(layout_has_links)
         && version
             .and_then(|version| theme.version_template_for(slide, version))
             .or_else(|| theme.template_for(slide))
-            .is_some_and(layout_has_clocks)
+            .is_some_and(ticking)
 }
 
 /// The slide with each box linked to a timer showing its time now, in the box's format, as the
@@ -113,14 +179,20 @@ pub fn timers_now<'s>(slide: &'s Slide, timers: &[Timer]) -> Cow<'s, Slide> {
     Cow::Owned(filled)
 }
 
+/// Whether a link changes as time passes: the time, a timer, or the next slide (`next`) where
+/// a box on it shows a timer.
+fn link_ticks(link: Option<TextLink>, next: Option<&Slide>) -> bool {
+    match link {
+        Some(TextLink::NextSlide { .. }) => next.is_some_and(shows_a_timer),
+        Some(link) => link.ticks(),
+        None => false,
+    }
+}
+
 /// True when a slide has linked text that changes as time passes: the time, a timer, or the
 /// next slide (`next`) where a box on it shows a timer.
 pub fn ticks(slide: &Slide, next: Option<&Slide>) -> bool {
-    slide.objects.iter().any(|object| match object.link {
-        Some(TextLink::NextSlide) => next.is_some_and(shows_a_timer),
-        Some(link) => link.ticks(),
-        None => false,
-    })
+    slide.objects.iter().any(|object| link_ticks(object.link, next))
 }
 
 /// The words stored in a linked box before it is filled in: `[Clock]`, `[Timer]`. A box linked
@@ -132,9 +204,10 @@ pub fn placeholder(link: TextLink) -> String {
 
 /// What a box linked to a timer shows where nothing is live (a slide's picture, the slides'
 /// words, the phone page's pictures): the time the timer starts from
-/// ([`Timer::start_value`]), in the box's format; `[Timer]` when the timer no longer exists.
-pub fn timer_at_rest(id: sp_model::Uuid, format: TimerFormat, timers: &[Timer]) -> String {
-    timers.iter().find(|timer| timer.id == id).map_or_else(
+/// ([`Timer::start_value`]), in the box's format; `[Timer]` when the timer no longer exists (or,
+/// for the first one running, while none is).
+pub fn timer_at_rest(id: Option<Uuid>, format: TimerFormat, timers: &[Timer]) -> String {
+    timer_for(timers, id).map_or_else(
         || placeholder(TextLink::Timer { id, format }),
         |timer| timers::format_timer(timer.start_value(timers::seconds_into_day()), format),
     )
@@ -205,7 +278,7 @@ mod tests {
         let mut clock = Object::text(Role::primary(), "[Clock]");
         clock.link = Some(TextLink::CLOCK);
         let mut countdown = Object::text(Role::translation(), "[Timer]");
-        countdown.link = Some(TextLink::Timer { id: timer.id, format: TimerFormat::Automatic });
+        countdown.link = Some(TextLink::Timer { id: Some(timer.id), format: TimerFormat::Automatic });
         let mut title = Object::text(Role("title".to_owned()), "[Song Title]");
         title.link = Some(TextLink::SongTitle);
         let plain = Object::text(Role("words".to_owned()), "Welcome");
@@ -224,9 +297,10 @@ mod tests {
         assert!(!ticks(&unlinked, None));
         // A new box linked to a timer keeps words that don't name it.
         assert_eq!(
-            placeholder(TextLink::Timer { id: sp_model::Uuid::nil(), format: TimerFormat::Automatic }),
+            placeholder(TextLink::Timer { id: Some(sp_model::Uuid::nil()), format: TimerFormat::Automatic }),
             "[Timer]"
         );
+        assert_eq!(placeholder(TextLink::FIRST_TIMER), "[Timer]");
         assert_eq!(placeholder(TextLink::CLOCK), "[Clock]");
     }
 
@@ -234,7 +308,7 @@ mod tests {
     /// timer's name.
     fn timer_box(id: sp_model::Uuid, format: TimerFormat) -> Object {
         let mut object = Object::text(Role::primary(), "[Timer: Sermon]");
-        object.link = Some(TextLink::Timer { id, format });
+        object.link = Some(TextLink::Timer { id: Some(id), format });
         object
     }
 
@@ -304,7 +378,7 @@ mod tests {
         let mut next = Slide::new(vec![Object::text(Role::primary(), "Welcome")]);
         next.objects.push(timer_box(timers[0].id, TimerFormat::Automatic));
         let mut showing_next = Object::text(Role::primary(), "[Next Slide]");
-        showing_next.link = Some(TextLink::NextSlide);
+        showing_next.link = Some(TextLink::NEXT_SLIDE);
         let slide = Slide::new(vec![showing_next]);
         let filled = fill(&slide, &Values { timers: &timers, next: Some(&next), ..Values::default() });
         assert_eq!(filled.objects[0].as_text(), Some("Welcome\n30:00"));
@@ -324,12 +398,113 @@ mod tests {
         let timers = [timer];
         let boxes = [TimerFormat::MinutesSeconds, TimerFormat::SecondsOnly].map(|format| {
             let mut object = Object::text(Role::primary(), "[Timer]");
-            object.link = Some(TextLink::Timer { id: timers[0].id, format });
+            object.link = Some(TextLink::Timer { id: Some(timers[0].id), format });
             object
         });
         let slide = Slide::new(boxes.to_vec());
         let filled = fill(&slide, &Values { timers: &timers, ..Values::default() });
         assert_eq!(filled.objects[0].as_text(), Some("65:09"));
         assert_eq!(filled.objects[1].as_text(), Some("3909"));
+    }
+
+    /// A box on a slide linked to `link`, with its placeholder.
+    fn linked(link: TextLink) -> Object {
+        let mut object = Object::text(Role::primary(), placeholder(link));
+        object.link = Some(link);
+        object
+    }
+
+    #[test]
+    fn a_box_can_show_the_first_timer_running_as_a_stage_timer_does() {
+        let (mut walk_in, mut sermon) = (Timer::new("Walk in".to_owned()), Timer::new("Sermon".to_owned()));
+        walk_in.kind = timers::Kind::Countdown { seconds: 5 * 60 };
+        sermon.kind = timers::Kind::Countdown { seconds: 30 * 60 };
+        let slide = Slide::new(vec![linked(TextLink::FIRST_TIMER)]);
+        let mut timers = vec![walk_in, sermon];
+        let shown = |timers: &[Timer]| {
+            fill(&slide, &Values { timers, ..Values::default() }).objects[0].as_text().map(str::to_owned)
+        };
+        // While none is running it shows nothing on the screens, and its placeholder at rest.
+        assert_eq!(shown(&timers).as_deref(), Some(""));
+        assert_eq!(at_rest(&slide, &timers).objects[0].as_text(), Some("[Timer]"));
+        // Then the time of the first one that is.
+        timers[1].start(Instant::now());
+        let time = shown(&timers).unwrap();
+        assert!(time == "30:00" || time == "29:59", "{time}");
+        assert!(ticks(&slide, None) && shows_a_timer(&slide));
+        timers[0].start(Instant::now());
+        let time = shown(&timers).unwrap();
+        assert!(time == "05:00" || time == "04:59", "the first in the list: {time}");
+        // Saved, it reads back as the first one running.
+        let read: Slide = serde_json::from_str(&serde_json::to_string(&slide).unwrap()).unwrap();
+        assert_eq!(read.objects[0].link, Some(TextLink::FIRST_TIMER));
+    }
+
+    #[test]
+    fn a_box_showing_the_notes_shows_the_lines_it_is_set_to() {
+        let mut slide = Slide::new(vec![linked(TextLink::NOTES), linked(TextLink::Notes { lines: 2 })]);
+        slide.notes = Some("First\nSecond\nThird".to_owned());
+        let filled = fill(&slide, &Values::default());
+        assert_eq!(filled.objects[0].as_text(), Some("First\nSecond\nThird"), "0: all of them");
+        assert_eq!(filled.objects[1].as_text(), Some("First\nSecond"), "the first two, from the top");
+    }
+
+    #[test]
+    fn a_box_showing_the_next_slide_shows_the_languages_it_is_set_to() {
+        let next_song =
+            Slide::new(vec![Object::text(Role::primary(), "One"), Object::text(Role::translation(), "Один")]);
+        let mut next_passage = Slide::new(vec![
+            Object::text(Role::primary(), "For God so loved"),
+            Object::text(Role::translation(), "Ибо так возлюбил"),
+        ]);
+        next_passage.template = Some(BIBLE_TEMPLATE);
+        let shows = |songs, bible, next: &Slide| {
+            let slide = Slide::new(vec![linked(TextLink::NextSlide { songs, bible })]);
+            fill(&slide, &Values { next: Some(next), ..Values::default() }).objects[0].as_text().unwrap().to_owned()
+        };
+        use StageWords::{All, Main, Translation};
+        assert_eq!(shows(All, All, &next_song), "One\nОдин");
+        assert_eq!(shows(Main, All, &next_song), "One");
+        assert_eq!(shows(Translation, All, &next_song), "Один");
+        // A passage's slide by the Bible setting, and a song's never by it.
+        assert_eq!(shows(Translation, All, &next_passage), "For God so loved\nИбо так возлюбил");
+        assert_eq!(shows(All, Main, &next_passage), "For God so loved");
+        assert_eq!(shows(All, Main, &next_song), "One\nОдин");
+        // Saved and read again, a box keeps its choice; every language is written as nothing.
+        let mut object = linked(TextLink::NextSlide { songs: Main, bible: All });
+        let saved = serde_json::to_string(&object).unwrap();
+        assert!(saved.contains(r#""songs":"main""#) && !saved.contains("bible"), "{saved}");
+        assert_eq!(serde_json::from_str::<Object>(&saved).unwrap(), object);
+        object.link = Some(TextLink::NEXT_SLIDE);
+        assert!(!serde_json::to_string(&object).unwrap().contains("songs"));
+    }
+
+    #[test]
+    fn a_theme_layouts_linked_text_shows_each_slides_own_value() {
+        // A layout with a box linked to the song's title, as the Theme Editor adds it.
+        let mut theme = Theme::builtin();
+        let mut layout = theme.templates[0].as_slide("Words");
+        let mut title = linked(TextLink::SongTitle);
+        title.role = None;
+        layout.objects.push(title.clone());
+        theme.templates[0] = theme.templates[0].with_slide(&layout);
+        let theme = Theme::from_json(&theme.to_json()).unwrap();
+        let kept = theme.templates[0].objects.iter().find(|object| object.id == title.id).expect("kept");
+        assert!(kept.is_linked_text() && !ThemeTemplate::is_fixed_text(kept), "never fixed text");
+        // Two slides of two songs: each shows its own song's title.
+        let drawn = |words: &str, song: &str| {
+            let mut slide = Slide::new(vec![Object::text(Role::primary(), words)]);
+            slide.template = Some(theme.templates[0].id);
+            assert!(layout_links(&slide, &theme));
+            fill_layout(&mut slide, &theme, &Values { title: Some(song), ..Values::default() });
+            let layer = sp_render::layout_objects(&slide, &theme).expect("the layout's objects");
+            layer.objects.iter().find(|object| object.id == title.id).and_then(|o| o.as_text().map(str::to_owned))
+        };
+        assert_eq!(drawn("Amazing grace", "Amazing Grace").as_deref(), Some("Amazing Grace"));
+        assert_eq!(drawn("Holy, holy, holy", "Holy, Holy, Holy").as_deref(), Some("Holy, Holy, Holy"));
+        // A title does not change as time passes, so it is not drawn again each second.
+        let mut slide = Slide::new(Vec::new());
+        slide.template = Some(theme.templates[0].id);
+        assert!(!layout_ticks(&slide, &theme, None, None));
     }
 }

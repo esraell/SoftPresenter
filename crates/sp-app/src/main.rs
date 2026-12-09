@@ -6705,7 +6705,8 @@ impl App {
         // The operator's preview shows the props and a message over the slide, as the audience
         // sees them.
         let message = state.message_live.as_ref().map(|(message, _)| {
-            let words = messages::fill_in(&message.text, &state.timers, Instant::now(), timers::seconds_into_day());
+            let words =
+                messages::fill_in(&message.text, &state.timers, Instant::now(), timers::seconds_into_day(), clock);
             messages::slide(&words, message.look)
         });
         // Each with its linked text filled in, as on the screens.
@@ -12604,9 +12605,12 @@ impl App {
             if running.home_state.theme_edit.is_some() {
                 editor::theme_canvas_samples(&mut slide);
             }
-            // A timer shows its time now. A configured clock uses a sample in its chosen format.
+            // A timer shows its time now (a stage's Timer item keeps its stand-in, in its format,
+            // as before items had links). A configured clock uses a sample in its chosen format.
+            let stage = stage_editor::is_stage(draft);
             for object in &mut slide.objects {
                 match object.link {
+                    Some(sp_model::TextLink::Timer { .. }) if stage && stage::item_of(object).is_some() => {}
                     Some(link @ sp_model::TextLink::Timer { id, format }) => {
                         let words = links::timer_value(id, format, &running.home_state.timers)
                             .unwrap_or_else(|| links::placeholder(link));
@@ -14319,12 +14323,12 @@ impl App {
         let next = self.show.upcoming_slide();
         let links_tick = self.show.live_slide().is_some_and(|(_, slide)| {
             let version = self.running.as_ref().and_then(|r| r.home_state.version_switch.version());
-            links::ticks(slide, next) || links::layout_clocks_tick(slide, self.live_theme(), version)
+            links::ticks(slide, next) || links::layout_ticks(slide, self.live_theme(), version, next)
         }) || self.running.as_ref().is_some_and(|running| {
             running.home_state.props_live.iter().any(|(prop, _)| links::ticks(&prop.slide, next))
         }) || self.announcing.as_ref().is_some_and(|announcing| {
             let shown = &announcing.shown;
-            links::ticks(&shown.slide, None) || links::layout_clocks_tick(&shown.slide, &shown.theme, None)
+            links::ticks(&shown.slide, None) || links::layout_ticks(&shown.slide, &shown.theme, None, None)
         });
         // The copyright line of the song on screen, on the slides Settings says.
         let copyright_line = self.running.as_ref().and_then(|running| self.copyright_line_now(&running.home_state));
@@ -17844,7 +17848,8 @@ mod tests {
             readout.id = Uuid::new_v4();
             readout.frame.as_mut().unwrap().y += 120.0;
             readout.set_text("[Timer]");
-            readout.link = Some(sp_model::TextLink::Timer { id: timer.id, format: sp_model::TimerFormat::Automatic });
+            readout.link =
+                Some(sp_model::TextLink::Timer { id: Some(timer.id), format: sp_model::TimerFormat::Automatic });
             prop.slide.objects.push(readout);
             let id = prop.id;
             let mut state = HomeState { props: vec![prop], timers: vec![timer], ..HomeState::default() };
