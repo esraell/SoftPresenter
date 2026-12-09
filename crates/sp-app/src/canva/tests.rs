@@ -540,7 +540,10 @@ fn every_failure_keeps_the_video_there_as_it_was_and_names_no_secret() {
         change(&mut canva);
         let canva = fake(canva);
         let mut places = places(&dir, canva.port);
-        places.export_for = Duration::from_millis(300);
+        // Only the case about an export that never ends waits out the limit; the others are
+        // given time a busy machine needs (GitHub's Mac runners took over 300 ms to answer).
+        places.export_for =
+            if name == "export-too-long" { Duration::from_millis(300) } else { Duration::from_secs(10) };
         std::fs::create_dir_all(&places.folder).unwrap();
         let old = places.folder.join(OLD_VIDEO);
         std::fs::write(&old, b"the video on screen").unwrap();
