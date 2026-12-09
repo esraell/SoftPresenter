@@ -25,7 +25,7 @@ pub const BACKUP_FOLDER: &str = "Backup before song ids";
 
 const INDEX_FILE: &str = "song-ids-index.json";
 // Bump when an existing entry can no longer stand in for a song read by settle.
-const INDEX_VERSION: u32 = 1;
+const INDEX_VERSION: u32 = 2;
 const MAX_JSON_BYTES: u64 = 64 * 1024 * 1024;
 
 /// The key a song is known by: its id for a song in the library's Songs folder, its file's
@@ -102,20 +102,37 @@ pub fn settle(folder: &Path, backup: bool) -> Done {
     let mut keeper = Keeper { folder: folder.to_path_buf(), backup, done: Vec::new() };
     let (mut files, listed) = song_files(folder, backup);
     let index_path = folder.join(INDEX_FILE);
-    let mut index = (backup && listed).then(|| SongIndex::read(&index_path)).flatten();
-    let copies = index.as_ref().filter(|index| index.fill(&mut files)).and_then(|_| {
+    let mut index = if !backup {
+        Err("settling a library copy")
+    } else if !listed {
+        Err("the Songs folder could not be fully listed")
+    } else {
+        SongIndex::read(&index_path)
+    };
+    let cached = index.as_ref().map_err(|&why| why).and_then(|index| {
+        let indexed = index.fill(&mut files);
         let copies = duplicates(&files);
         // A new file can win an id under the usual rules. Start from disk in that case,
         // before changing the id of an indexed file.
-        copies.iter().all(|&(copy, _)| files[copy].value.is_some()).then_some(copies)
+        if copies.iter().any(|&(copy, _)| files[copy].value.is_none()) {
+            return Err("an indexed song needs a new id");
+        }
+        Ok((copies, indexed))
     });
-    let copies = copies.unwrap_or_else(|| {
-        index = None;
+    let (copies, indexed) = cached.unwrap_or_else(|why| {
+        if backup {
+            crate::applog::event("start", &format!("song index not used: {why}"));
+        }
+        index = Err(why);
         for file in &mut files {
             file.read();
         }
-        duplicates(&files)
+        (duplicates(&files), 0)
     });
+    if backup {
+        let read = files.len() - indexed;
+        crate::applog::event("start", &format!("song ids: {read} files read, {indexed} taken from the index"));
+    }
     let songs = settle_song_ids(&mut files, copies, &mut keeper, &mut done);
     // Whether this start converts files from before songs were found by id. The preferences and
     // macros say no version, so a name there that can't be matched is said only on such a start,
@@ -197,7 +214,7 @@ pub fn settle(folder: &Path, backup: bool) -> Done {
         }
     }
     if backup && listed {
-        SongIndex::save(&index_path, &files, index.as_ref(), &mut done);
+        SongIndex::save(&index_path, &files, index.as_ref().ok(), &mut done);
     }
     done.extend(keeper.done);
     done
@@ -337,11 +354,20 @@ struct IndexedSong {
 #[derive(Serialize, Deserialize)]
 struct SongIndex {
     version: u32,
+    // Older indexes had no folder key. Accept the field's absence so we can report their version.
+    #[serde(default)]
+    folder: String,
     songs: BTreeMap<String, IndexedSong>,
     checksum: String,
 }
 
 impl SongIndex {
+    fn folder_key(path: &Path) -> String {
+        let folder = path.parent().unwrap_or_else(|| Path::new("."));
+        let folder = fs::canonicalize(folder).unwrap_or_else(|_| folder.to_path_buf());
+        Sha256::digest(folder.as_os_str().as_encoded_bytes()).iter().map(|byte| format!("{byte:02x}")).collect()
+    }
+
     // A valid JSON file can still have damaged ids or missing entries. The checksum covers the
     // entire listing, in file name order.
     fn checksum(songs: &BTreeMap<String, IndexedSong>) -> Option<String> {
@@ -349,62 +375,62 @@ impl SongIndex {
         Some(Sha256::digest(bytes).iter().map(|byte| format!("{byte:02x}")).collect())
     }
 
-    fn read(path: &Path) -> Option<Self> {
-        let index: Self = serde_json::from_str(&small_json_text(path)?).ok()?;
-        let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).ok()?;
-        let mut ids = HashSet::new();
-        if index.version != INDEX_VERSION
-            || index
-                .songs
-                .values()
-                .any(|entry| entry.stamp.modified > now || !entry.song.identity().is_ok_and(|id| ids.insert(id)))
-            || Self::checksum(&index.songs)? != index.checksum
-        {
-            return None;
+    fn read(path: &Path) -> Result<Self, &'static str> {
+        let text = small_json_text(path).ok_or("the index file is missing or unreadable")?;
+        let index: Self = serde_json::from_str(&text).map_err(|_| "the index could not be parsed")?;
+        if index.version != INDEX_VERSION {
+            return Err("the index was written in a different version");
         }
-        Some(index)
+        if index.folder != Self::folder_key(path) {
+            return Err("the index was written for a different folder");
+        }
+        if Self::checksum(&index.songs).as_ref() != Some(&index.checksum) {
+            return Err("the index checksum did not match");
+        }
+        let mut ids = HashSet::new();
+        if index.songs.values().any(|entry| !entry.song.identity().is_ok_and(|id| ids.insert(id))) {
+            return Err("the index contains invalid or duplicate song ids");
+        }
+        Ok(index)
     }
 
-    fn fill(&self, files: &mut [SongFile]) -> bool {
-        let Ok(now) = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH) else {
-            return false;
-        };
-        if files.iter().any(|file| file.name().is_none() || file.stamp.is_none_or(|stamp| stamp.modified > now)) {
-            return false;
-        }
-        for file in files.iter_mut() {
+    fn fill(&self, files: &mut [SongFile]) -> usize {
+        let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).ok();
+        let mut indexed = 0;
+        for file in files {
             if let Some(entry) = file.name().and_then(|name| self.songs.get(name))
-                && Some(entry.stamp) == file.stamp
+                && Some(entry.stamp) == file.index_stamp(now)
             {
                 file.song = Some(entry.song.clone());
-            } else if !file.read() {
-                return false;
+                indexed += 1;
+            } else {
+                file.read();
             }
         }
-        true
+        indexed
     }
 
     fn save(path: &Path, files: &[SongFile], previous: Option<&Self>, done: &mut Done) {
+        let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).ok();
+        let entries = files.iter().filter_map(|file| {
+            let stamp = file.index_stamp(now)?;
+            let song = file.song.as_ref()?;
+            song.identity().ok()?;
+            Some((file.name()?, stamp, song))
+        });
         if previous.is_some_and(|index| {
-            index.songs.len() == files.len()
-                && files.iter().all(|file| {
-                    file.name()
-                        .and_then(|name| index.songs.get(name))
-                        .is_some_and(|entry| Some(entry.stamp) == file.stamp && Some(&entry.song) == file.song.as_ref())
-                })
+            let mut count = 0;
+            entries.clone().all(|(name, stamp, song)| {
+                count += 1;
+                index.songs.get(name).is_some_and(|entry| entry.stamp == stamp && &entry.song == song)
+            }) && count == index.songs.len()
         }) {
             return;
         }
-        let songs: BTreeMap<_, _> = files
-            .iter()
-            .filter_map(|file| {
-                let song = file.song.as_ref()?;
-                song.identity().ok()?;
-                Some((file.name()?.to_owned(), IndexedSong { stamp: file.stamp?, song: song.clone() }))
-            })
-            .collect();
+        let songs: BTreeMap<_, _> =
+            entries.map(|(name, stamp, song)| (name.to_owned(), IndexedSong { stamp, song: song.clone() })).collect();
         if let Some(checksum) = Self::checksum(&songs) {
-            let index = Self { version: INDEX_VERSION, songs, checksum };
+            let index = Self { version: INDEX_VERSION, folder: Self::folder_key(path), songs, checksum };
             let result =
                 serde_json::to_vec(&index).map_err(io::Error::other).and_then(|bytes| write_safely(path, bytes, false));
             if let Err(error) = result {
@@ -427,14 +453,18 @@ impl SongFile {
         self.path.file_name()?.to_str()
     }
 
-    fn read(&mut self) -> bool {
+    fn index_stamp(&self, now: Option<Duration>) -> Option<FileStamp> {
+        let now = now?;
+        self.stamp.filter(|stamp| stamp.modified <= now)
+    }
+
+    fn read(&mut self) {
         self.value = read_json(&self.path);
         self.song = self.value.as_ref().and_then(SongSummary::new);
         // Keep the stamp from before the read only if the file still matches it.
         if self.stamp.is_some() && self.stamp != FileStamp::at(&self.path) {
             self.stamp = None;
         }
-        self.stamp.is_some() && self.song.as_ref().is_some_and(|song| song.identity().is_ok())
     }
 
     fn rewrite(&mut self, value: Value, keeper: &mut Keeper, done: &mut Done) -> bool {
@@ -838,16 +868,39 @@ mod tests {
     }
 
     #[test]
-    fn a_future_modified_time_forces_a_full_read() {
+    fn a_corrupt_song_is_read_on_its_own() {
+        let folder = two_songs("index-corrupt-song");
+        fs::write(folder.join("Songs/broken.sppres"), "{broken").unwrap();
+        assert_eq!(settle_reads(&folder), 3);
+        assert_eq!(settle_reads(&folder), 1);
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn an_appledouble_file_is_read_on_its_own() {
+        let folder = two_songs("index-appledouble");
+        fs::write(folder.join("Songs/._river.sppres"), [0x00, 0x05, 0x16, 0x07]).unwrap();
+        assert_eq!(settle_reads(&folder), 3);
+        assert_eq!(settle_reads(&folder), 1);
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn a_future_modified_time_keeps_only_that_song_out_of_the_index() {
         let folder = two_songs("index-future");
         assert_eq!(settle_reads(&folder), 2);
         let path = folder.join("Songs/river.sppres");
         let original = fs::metadata(&path).unwrap().modified().unwrap();
         set_modified(&path, SystemTime::now() + Duration::from_secs(3600));
-        assert_eq!(settle_reads(&folder), 2);
-        assert_eq!(settle_reads(&folder), 2);
+        for _ in 0..2 {
+            assert_eq!(settle_reads(&folder), 1);
+            let index = SongIndex::read(&folder.join(INDEX_FILE)).unwrap();
+            assert_eq!(index.songs.len(), 1);
+            assert_eq!(index.songs["hills.sppres"].song.id, HILLS);
+            assert!(!index.songs.contains_key("river.sppres"));
+        }
         set_modified(&path, original);
-        assert_eq!(settle_reads(&folder), 2);
+        assert_eq!(settle_reads(&folder), 1);
         assert_eq!(settle_reads(&folder), 0);
         fs::remove_dir_all(folder).unwrap();
     }
