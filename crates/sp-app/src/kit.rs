@@ -102,7 +102,9 @@ impl Pace {
     /// The pace of the lamps that speak for the screens, from how long the transition in use
     /// takes (nothing for a cut): never slower than [`LAMP_MAX`].
     pub fn screens(transition_seconds: f32) -> Pace {
-        Pace::Screens(transition_seconds.clamp(0.0, LAMP_MAX))
+        // A length that is no number (a transition read wrongly) counts as none.
+        let seconds = if transition_seconds.is_finite() { transition_seconds } else { 0.0 };
+        Pace::Screens(seconds.clamp(0.0, LAMP_MAX))
     }
 
     /// How long a change to `lit` takes, and how it eases.
@@ -211,13 +213,47 @@ impl Glide {
     }
 }
 
-/// Whether the computer is set to reduce motion: then nothing springs, fades or grows. The app
-/// doesn't read the systems' own settings yet, so this is false but for the testing aid.
+/// Whether the computer is set to reduce motion: then nothing springs, fades or grows. On a
+/// Mac it is System Settings › Accessibility › Display › Reduce motion; on Windows, Settings ›
+/// Accessibility › Visual effects › Animation effects switched off. Asked again every two
+/// seconds, so a change is followed while the app runs. On Linux nothing is asked yet (the
+/// desktops keep it in settings the app has no reader for), so it is off there.
 pub fn reduce_motion() -> bool {
     // Testing aid: SOFTPRESENTER_REDUCE_MOTION=1 draws the kit as with the system's reduce
-    // motion setting on: every lamp, key and fold changes at once.
-    static ASKED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ASKED.get_or_init(|| crate::testing_aids::capture_set("SOFTPRESENTER_REDUCE_MOTION"))
+    // motion setting on (every lamp, key and fold changes at once), and =0 as with it off,
+    // whatever the computer is set to.
+    static ASKED: std::sync::OnceLock<Option<bool>> = std::sync::OnceLock::new();
+    let asked = *ASKED.get_or_init(|| {
+        crate::testing_aids::capture_var("SOFTPRESENTER_REDUCE_MOTION").map(|value| reduce_motion_asked(&value))
+    });
+    asked.unwrap_or_else(system_reduces_motion)
+}
+
+/// What the testing aid's value asks for: "0" (or nothing) is off, anything else on.
+fn reduce_motion_asked(value: &str) -> bool {
+    !matches!(value.trim(), "" | "0")
+}
+
+/// The system's own setting, kept for two seconds at a time. The tests never ask the computer
+/// they run on.
+fn system_reduces_motion() -> bool {
+    if cfg!(test) {
+        return false;
+    }
+    static KEPT: std::sync::Mutex<Option<(std::time::Instant, bool)>> = std::sync::Mutex::new(None);
+    let Ok(mut kept) = KEPT.lock() else { return false };
+    match *kept {
+        Some((asked, reduce)) if asked.elapsed() < std::time::Duration::from_secs(2) => reduce,
+        _ => {
+            #[cfg(windows)]
+            let reduce = sp_winapi::reduce_motion();
+            #[cfg(not(windows))]
+            let reduce = sp_video::reduce_motion();
+            let reduce = reduce.unwrap_or(false);
+            *kept = Some((std::time::Instant::now(), reduce));
+            reduce
+        }
+    }
 }
 
 /// The value kept under `id`, sent on to `to` (in `lasts` seconds, eased by `ease`) and read
@@ -225,7 +261,8 @@ pub fn reduce_motion() -> bool {
 /// window opens. Asks for the window to be drawn again only while the value is moving.
 pub fn glide(ctx: &egui::Context, id: egui::Id, to: f32, lasts: f32, ease: Ease) -> f32 {
     let now = ctx.input(|input| input.time);
-    let lasts = if reduce_motion() { 0.0 } else { lasts };
+    // A length that is no number counts as none: the value is there at once.
+    let lasts = if reduce_motion() || !lasts.is_finite() { 0.0 } else { lasts };
     let kept: Option<Glide> = ctx.data(|data| data.get_temp(id));
     let next = kept.unwrap_or_else(|| Glide::resting(to)).toward(now, to, lasts, ease);
     if kept != Some(next) {
@@ -238,9 +275,24 @@ pub fn glide(ctx: &egui::Context, id: egui::Id, to: f32, lasts: f32, ease: Ease)
 }
 
 /// How lit the thing kept under `id` is now, from 0 (dark) to 1, as it follows `lit` at `pace`.
+///
+/// A lamp that was not drawn on the pass before this one (its tab was closed, its card scrolled
+/// out of the list) is at its target at once: it never plays a fade left over from when it was
+/// last seen.
 pub fn lit_amount(ctx: &egui::Context, id: egui::Id, lit: bool, pace: Pace) -> f32 {
     let (lasts, ease) = pace.of(lit);
-    glide(ctx, id.with("lit"), if lit { 1.0 } else { 0.0 }, lasts, ease).clamp(0.0, 1.0)
+    let to = if lit { 1.0 } else { 0.0 };
+    let id = id.with("lit");
+    let seen_id = id.with("pass");
+    let pass = ctx.cumulative_pass_nr();
+    let seen: Option<u64> = ctx.data(|data| data.get_temp(seen_id));
+    if seen.is_some_and(|seen| pass.saturating_sub(seen) > 1) {
+        ctx.data_mut(|data| data.insert_temp(id, Glide::resting(to)));
+    }
+    if seen != Some(pass) {
+        ctx.data_mut(|data| data.insert_temp(seen_id, pass));
+    }
+    glide(ctx, id, to, lasts, ease).clamp(0.0, 1.0)
 }
 
 /// How far down the key kept under `id` is, from 0 (at rest) to 1 (down), while the pointer
@@ -501,14 +553,22 @@ impl Key {
     }
 }
 
+/// The ring round whatever has the keyboard (a key, a card), just outside it.
+pub fn focus_ring(painter: &egui::Painter, rect: Rect, corner: f32) {
+    painter.rect_stroke(rect.expand(2.0), corner + 2.0, Stroke::new(2.0, TEXT), StrokeKind::Outside);
+}
+
 /// A key. `rect` is its face at rest; its lower edge is drawn under that, [`Key::depth`] deep,
 /// so leave that much room below. The press is drawn, not laid out: the face moves down inside
-/// its own slot and nothing round it moves. Returns the response and where the face is this
+/// its own slot and nothing round it moves. While it has the keyboard a ring is drawn round it. Returns the response and where the face is this
 /// frame, to draw its lamp and its words on.
 pub fn key(ui: &egui::Ui, rect: Rect, id: egui::Id, look: &Key) -> (egui::Response, Rect) {
     let sense = if look.enabled { Sense::click() } else { Sense::hover() };
     let response = ui.interact(rect.with_max_y(rect.max.y + look.depth), id, sense);
     let face = paint_key(ui, rect, id, look, response.is_pointer_button_down_on(), response.hovered());
+    if response.has_focus() {
+        focus_ring(ui.painter(), face.with_max_y(rect.max.y + look.depth), look.corner);
+    }
     (response, face)
 }
 
@@ -587,6 +647,9 @@ pub fn bar_key(
 ) -> egui::Response {
     let response = ui.interact(rect, id, Sense::click());
     paint_bar_key(ui.painter(), rect, corner, on, tint, response.hovered(), response.is_pointer_button_down_on());
+    if response.has_focus() {
+        focus_ring(ui.painter(), rect, corner);
+    }
     response
 }
 
@@ -686,12 +749,16 @@ pub enum ChoiceLook {
 
 /// A choice: a field in `rect` that says the one in use (`words`), with a chevron at its right.
 /// It opens the app's own menu under it: give the response to [`menu`], and draw each choice
-/// with [`menu_row`], the one in use ticked. Words wider than the field are cut short with "…".
+/// with [`menu_row`], the one in use ticked. Words wider than the field are cut short with "…",
+/// and then the whole of them shows on hover (the caller's own hint is added to that).
 pub fn choice(ui: &egui::Ui, rect: Rect, id: egui::Id, words: &str, look: ChoiceLook) -> egui::Response {
     let (response, face) = match look {
         ChoiceLook::Window => {
             let response = ui.interact(rect, id, Sense::click());
             window(ui.painter(), rect, 6.0);
+            if response.has_focus() {
+                ui.painter().rect_stroke(rect, 6.0, Stroke::new(1.0, SEL), StrokeKind::Inside);
+            }
             (response, rect)
         }
         ChoiceLook::Key => key(ui, rect.with_max_y(rect.max.y - 2.0), id, &Key::small().corner(7.0)),
@@ -701,9 +768,11 @@ pub fn choice(ui: &egui::Ui, rect: Rect, id: egui::Id, words: &str, look: Choice
     let room = chevron.min.x - 6.0 - (face.min.x + 10.0);
     let line = crate::studio::spaced_within(ui, words, FontId::proportional(12.5), TEXT, 0.0, room);
     let at = pos2(face.min.x + 10.0, face.center().y - line.size().y / 2.0);
+    let cut = line.elided;
     ui.painter().galley(at, line, TEXT);
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, words));
-    response
+    // Cut short, the whole of it shows on hover, with Quick Help on or off.
+    if cut { crate::quick_help::Hint::full_name(response, words.to_owned()) } else { response }
 }
 
 /// The plate a menu is drawn on.
@@ -775,15 +844,16 @@ pub fn menu_line(ui: &mut egui::Ui) {
 
 // ───────────────────────────── fields ─────────────────────────────
 
-/// A field to type in: a window `rect`, with egui's own text box in it. `faint` is said while it
-/// is empty. Returns the text box's response: keep what was typed when it `lost_focus()`
-/// (leaving it, or Return), and leave things as they were when Escape was what left it.
+/// A field to type in, whose text the caller keeps while it is typed (a message to show, a
+/// search): a window `rect`, with egui's own text box in it. `faint` is said while it is empty.
+/// For a setting that is kept on leaving the field, use [`edit_field`], which keeps the draft.
+// The Messages tab's typed message is the first to need this; it is not rebuilt on the kit yet.
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn text_field(ui: &mut egui::Ui, rect: Rect, id: egui::Id, text: &mut String, faint: &str) -> egui::Response {
-    text_field_in(ui, rect, id, text, faint, FontId::proportional(13.0))
+    field_in_window(ui, rect, id, text, faint, FontId::proportional(13.0))
 }
 
-/// The same window with a particular face, such as the fixed-width face for a time.
-pub fn text_field_in(
+fn field_in_window(
     ui: &mut egui::Ui,
     rect: Rect,
     id: egui::Id,
@@ -795,7 +865,7 @@ pub fn text_field_in(
     let inner = Rect::from_min_max(pos2(rect.min.x + 9.0, rect.min.y + 1.0), pos2(rect.max.x - 9.0, rect.max.y - 1.0));
     let field = egui::TextEdit::singleline(text)
         .id(id)
-        .hint_text(egui::RichText::new(faint).font(font.clone()).color(TEXT_FAINT))
+        .hint_text(egui::RichText::new(faint).color(TEXT_FAINT).font(font.clone()))
         .font(font)
         .background_color(Color32::TRANSPARENT)
         .frame(egui::Frame::new())
@@ -819,6 +889,83 @@ pub fn select_all(ui: &egui::Ui, id: egui::Id, text: &str) {
     egui::TextEdit::store_state(ui.ctx(), id, state);
 }
 
+/// What [`EditField::show`] gives back.
+pub struct Edited {
+    /// The text box's response: give it its hint.
+    pub response: egui::Response,
+    /// What was typed, once, on the pass the field is left with something new to keep.
+    pub kept: Option<String>,
+}
+
+/// A field for a setting kept where it stands (a name, a length of time): it shows `current`,
+/// keeps what is typed as a draft while it has the keyboard, and gives the new text back once:
+/// on Return or on leaving the field. Escape drops the draft and the old text stays. The text
+/// is trimmed; one that is empty is not taken (the old one stays) unless
+/// [`EditField::takes_empty`] says an empty field means something; one the same as `current`
+/// gives nothing. No tab keeps a draft of its own.
+#[derive(Clone, Copy, Debug)]
+pub struct EditField<'a> {
+    id: egui::Id,
+    current: &'a str,
+    faint: &'a str,
+    takes_empty: bool,
+    fixed_width: bool,
+}
+
+impl<'a> EditField<'a> {
+    /// The field `id` (made from its item's id), showing `current`.
+    pub fn new(id: egui::Id, current: &'a str) -> EditField<'a> {
+        EditField { id, current, faint: "", takes_empty: false, fixed_width: false }
+    }
+
+    /// What it says, faintly, while it is empty.
+    #[must_use]
+    pub fn faint(self, faint: &'a str) -> EditField<'a> {
+        EditField { faint, ..self }
+    }
+
+    /// Emptied, it gives the empty text back (a timer's "Stops at", emptied, means never).
+    #[must_use]
+    pub fn takes_empty(self) -> EditField<'a> {
+        EditField { takes_empty: true, ..self }
+    }
+
+    /// Set in the fixed-width face, as figures are (a length of time, seconds).
+    #[must_use]
+    pub fn fixed_width(self) -> EditField<'a> {
+        EditField { fixed_width: true, ..self }
+    }
+
+    /// Draws it in the window `rect`.
+    pub fn show(self, ui: &mut egui::Ui, rect: Rect) -> Edited {
+        let EditField { id, current, faint, takes_empty, fixed_width } = self;
+        let draft_id = id.with("draft");
+        let mut text = ui.data(|data| data.get_temp::<String>(draft_id)).unwrap_or_else(|| current.to_owned());
+        let font = if fixed_width { crate::studio::fixed(13.0) } else { FontId::proportional(13.0) };
+        let response = field_in_window(ui, rect, id, &mut text, faint, font);
+        let mut kept = None;
+        if response.lost_focus() {
+            let dropped = ui.input(|input| input.key_pressed(egui::Key::Escape));
+            let typed = text.trim();
+            if !dropped && typed != current.trim() && (takes_empty || !typed.is_empty()) {
+                kept = Some(typed.to_owned());
+            }
+            ui.data_mut(|data| data.remove::<String>(draft_id));
+        } else if response.has_focus() {
+            ui.data_mut(|data| data.insert_temp(draft_id, text));
+        } else if ui.data(|data| data.get_temp::<String>(draft_id)).is_some() {
+            ui.data_mut(|data| data.remove::<String>(draft_id));
+        }
+        Edited { response, kept }
+    }
+}
+
+/// An [`EditField`] for a name: `current` in the window `rect`, `faint` while it is empty; an
+/// empty name is not taken.
+pub fn edit_field(ui: &mut egui::Ui, rect: Rect, id: egui::Id, current: &str, faint: &str) -> Edited {
+    EditField::new(id, current).faint(faint).show(ui, rect)
+}
+
 // ───────────────────────────── cards ─────────────────────────────
 
 /// A card: one plate for every row in every tab, [`CARD_TALL`] at least. Left to right it holds
@@ -831,22 +978,37 @@ pub struct Card {
     lamp: Option<Option<Color32>>,
     tall: f32,
     folds: bool,
+    clicks: bool,
 }
 
 /// What [`Card::show`] gives back.
-pub struct CardShown<R> {
+pub struct CardShown<R, F> {
     /// What the head's contents returned.
     pub inner: R,
-    /// The card's own response: a click on it away from its keys (or Return or Space while it
-    /// has the keyboard) opens its fold, or closes it. Add its hint and its right-click menu.
+    /// What the fold's contents returned, while the card is open.
+    pub fold: Option<F>,
+    /// The card's own response: add its hint and its right-click menu. Ask [`Self::toggled`],
+    /// not `head.clicked()`, whether to open or close the fold.
     pub head: egui::Response,
+    toggled: bool,
+}
+
+impl<R, F> CardShown<R, F> {
+    /// Whether the card was asked to open its fold, or close it (or, a card with no fold, to do
+    /// what a click on it does): a click on it away from its keys, or Return or Space while it
+    /// has the keyboard. Only a click on its own: the later clicks of a double-click or a
+    /// triple-click (as those used to opening settings so give) ask nothing, since their first
+    /// has done it.
+    pub fn toggled(&self) -> bool {
+        self.toggled
+    }
 }
 
 impl Card {
     /// A card for the thing `id` stands for (its item's id, so its lamp and fold stay its own
     /// when the list changes).
     pub fn new(id: egui::Id) -> Card {
-        Card { id, open: false, lamp: None, tall: CARD_TALL, folds: true }
+        Card { id, open: false, lamp: None, tall: CARD_TALL, folds: true, clicks: true }
     }
 
     /// Whether its fold is open.
@@ -871,11 +1033,21 @@ impl Card {
         Card { tall, ..self }
     }
 
-    /// A card with nothing to fold out: a click on it does whatever the caller makes of
-    /// `head.clicked()`, and it is not lighter under the pointer unless it takes clicks.
+    /// A card with nothing to fold out, which does nothing itself: it takes no click and never
+    /// the keyboard, and is not lighter under the pointer. Its keys are what it does.
     #[must_use]
     pub fn plain(self) -> Card {
-        Card { folds: false, ..self }
+        Card { folds: false, clicks: false, ..self }
+    }
+
+    /// A [`Card::plain`] card that does something when clicked (a caption screen's puts its
+    /// captions on): it takes the click and the keyboard, and the caller acts on
+    /// [`CardShown::toggled`].
+    // The Translation tab's cards are the first to need this; it is not rebuilt on the kit yet.
+    #[cfg_attr(not(test), allow(dead_code))]
+    #[must_use]
+    pub fn pressed(self) -> Card {
+        Card { clicks: true, ..self }
     }
 
     /// Draws the card across the width there is. `head` is given the row inside the card's
@@ -883,24 +1055,33 @@ impl Card {
     /// the card, so a click on one is that key's alone). `fold` draws the settings, top down,
     /// while the card is open: use [`fold_row`] for each. The fold grows down over
     /// [`FOLD_GROWS`] and closes at once.
-    pub fn show<R>(
+    ///
+    /// `cx` is whatever both need to read and change (the tab's state, what was asked of the
+    /// card): it is lent to `head`, then to `fold`, so the two never hold it at once and
+    /// neither has to capture it.
+    pub fn show<C: ?Sized, R, F>(
         self,
         ui: &mut egui::Ui,
-        head: impl FnOnce(&mut egui::Ui, Rect) -> R,
-        fold: impl FnOnce(&mut egui::Ui),
-    ) -> CardShown<R> {
-        self.show_with_underlay(ui, |_, _| {}, head, fold)
+        cx: &mut C,
+        head: impl FnOnce(&mut egui::Ui, Rect, &mut C) -> R,
+        fold: impl FnOnce(&mut egui::Ui, &mut C) -> F,
+    ) -> CardShown<R, F> {
+        self.show_with_underlay(ui, cx, |_, _, _| {}, head, fold)
     }
 
-    /// Like [`Self::show`], but registers a drag grip under the card's own click target.
-    pub fn show_with_underlay<R>(
+    /// Like [`Self::show`], with something that takes the pointer under the card's own click:
+    /// `underlay` is given the same row as `head`, before the card's click is made, so what it
+    /// makes there (the grip a timer or a macro is dragged by) lies under the card, which lies
+    /// under its keys. A click is the card's; a drag reaches the grip.
+    pub fn show_with_underlay<C: ?Sized, R, F>(
         self,
         ui: &mut egui::Ui,
-        underlay: impl FnOnce(&egui::Ui, Rect),
-        head: impl FnOnce(&mut egui::Ui, Rect) -> R,
-        fold: impl FnOnce(&mut egui::Ui),
-    ) -> CardShown<R> {
-        let Card { id, open, lamp: card_lamp, tall, folds } = self;
+        cx: &mut C,
+        underlay: impl FnOnce(&egui::Ui, Rect, &mut C),
+        head: impl FnOnce(&mut egui::Ui, Rect, &mut C) -> R,
+        fold: impl FnOnce(&mut egui::Ui, &mut C) -> F,
+    ) -> CardShown<R, F> {
+        let Card { id, open, lamp: card_lamp, tall, folds, clicks } = self;
         let width = ui.available_width();
         let slot = ui.painter().add(Shape::Noop);
         let (top, _) = ui.allocate_exact_size(vec2(width, tall), Sense::hover());
@@ -910,13 +1091,14 @@ impl Card {
             lamp(ui, pos2(row.min.x + 3.0, top.center().y), 6.0, id.with("card lamp"), lit, Pace::Lamp);
             row.min.x += 6.0 + 8.0;
         }
-        underlay(ui, row);
-        // The card takes clicks over its drag grip, and its keys take clicks over the card.
-        let back = ui.interact(top, id.with("card"), Sense::click());
-        let inner = head(ui, row);
+        underlay(ui, row, cx);
+        // The card takes clicks over its underlay, and its keys, made after it, over the card.
+        let back = ui.interact(top, id.with("card"), if clicks { Sense::click() } else { Sense::hover() });
+        let inner = head(ui, row, cx);
         // The fold: laid out in full under the card, shown as far as it has grown.
         let grown_id = id.with("fold height");
         let mut whole = top;
+        let mut folded = None;
         if open && folds {
             let full: Option<f32> = ui.data(|data| data.get_temp(grown_id));
             let part = match full {
@@ -936,7 +1118,7 @@ impl Card {
             let shows = Rect::from_min_size(room.min, vec2(width, shown));
             child.set_clip_rect(shows.intersect(ui.clip_rect()));
             child.spacing_mut().item_spacing = vec2(8.0, 7.0);
-            fold(&mut child);
+            folded = Some(fold(&mut child, cx));
             let measured = child.min_rect().max.y + 11.0 - room.min.y;
             if full != Some(measured) {
                 ui.data_mut(|data| data.insert_temp(grown_id, measured));
@@ -953,7 +1135,7 @@ impl Card {
         // The plate, behind all of it: the card's face, and under it the fold as the same plate
         // grown longer, with a dark hairline where the card ended.
         let corner = round(CARD_CORNER);
-        let hovered = folds && back.hovered();
+        let hovered = clicks && back.hovered();
         let mut shapes = vec![Shape::rect_filled(whole.translate(vec2(0.0, 1.0)), corner, Color32::BLACK)];
         let below = whole.max.y - top.max.y;
         if below > 0.0 {
@@ -967,26 +1149,39 @@ impl Card {
         shapes.push(top_light(top, corner, 0.06));
         ui.painter().set(slot, Shape::Vec(shapes));
         if back.has_focus() {
-            ui.painter().rect_stroke(whole.expand(2.0), CARD_CORNER + 2.0, Stroke::new(2.0, TEXT), StrokeKind::Outside);
+            focus_ring(ui.painter(), whole, CARD_CORNER);
         }
-        CardShown { inner, head: back }
+        let toggled = back.clicked() && !back.double_clicked() && !back.triple_clicked();
+        CardShown { inner, fold: folded, head: back, toggled }
     }
 }
 
-/// One row of a card's fold: `caption` in capitals, [`CAPTION`] wide, then a field [`FIELD`]
+/// Words drawn in `cell` say the whole of themselves on hover while they are cut short
+/// (`whole`), with Quick Help on or off; not cut, the cell says nothing.
+fn whole_on_hover(ui: &egui::Ui, cell: Rect, id: egui::Id, whole: Option<&str>) {
+    use crate::quick_help::Hint;
+    let Some(whole) = whole else { return };
+    ui.interact(cell, id, Sense::hover()).full_name(whole.to_owned());
+}
+
+/// One row of a card's fold: `caption` in capitals, [`CAPTION`] wide (cut short with "…" when
+/// it is longer, and then said whole on hover), then a field [`FIELD`]
 /// tall, which `field` draws in the rectangle it is given (a [`text_field`], a [`choice`], a
 /// key). Every change is kept on leaving the field or pressing Return: a fold has no Done key.
 pub fn fold_row<R>(ui: &mut egui::Ui, caption: &str, field: impl FnOnce(&mut egui::Ui, Rect) -> R) -> R {
     let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), FIELD), Sense::hover());
     let font = fixed_semibold(10.5);
     let words = crate::studio::spaced_within(ui, &caption.to_uppercase(), font, TEXT_DIM, 0.6, CAPTION);
+    let cell = Rect::from_min_size(row.min, vec2(CAPTION, row.height()));
+    whole_on_hover(ui, cell, ui.scope_id().with(("fold caption", caption)), words.elided.then_some(caption));
     ui.painter().galley(pos2(row.min.x, row.center().y - words.size().y / 2.0), words, TEXT_DIM);
     field(ui, row.with_min_x(row.min.x + CAPTION + 8.0))
 }
 
 /// A row of a fold for an on/off setting: what it is (`name`) and what it does (`about`, small
-/// and faint) at the left, [`off_on`] at the right. Returns the pair's responses and the
-/// choice, when a click changed it.
+/// and faint) at the left, [`off_on`] at the right. Words too long for their room are cut short
+/// with "…" and said whole on hover. Returns the pair's responses and the choice, when a click
+/// changed it.
 pub fn fold_switch(
     ui: &mut egui::Ui,
     id: egui::Id,
@@ -997,13 +1192,16 @@ pub fn fold_switch(
     let pair = off_on_width(ui);
     let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 32.0), Sense::hover());
     let room = row.width() - pair - 8.0;
-    let name = crate::studio::spaced_within(ui, name, crate::studio::semibold(12.5), TEXT, 0.0, room);
-    let about = crate::studio::spaced_within(ui, about, FontId::proportional(11.0), TEXT_FAINT, 0.0, room);
-    let block = name.size().y + about.size().y;
+    let name_line = crate::studio::spaced_within(ui, name, crate::studio::semibold(12.5), TEXT, 0.0, room);
+    let about_line = crate::studio::spaced_within(ui, about, FontId::proportional(11.0), TEXT_FAINT, 0.0, room);
+    let (name_tall, block) = (name_line.size().y, name_line.size().y + about_line.size().y);
     let top = row.center().y - block / 2.0;
-    let name_tall = name.size().y;
-    ui.painter().galley(pos2(row.min.x, top), name, TEXT);
-    ui.painter().galley(pos2(row.min.x, top + name_tall), about, TEXT_FAINT);
+    // Either line cut short, both are said whole on hover.
+    let whole = (name_line.elided || about_line.elided).then(|| format!("{name}\n{about}"));
+    let cell = Rect::from_min_size(pos2(row.min.x, top), vec2(room.max(0.0), block));
+    whole_on_hover(ui, cell, id.with("words"), whole.as_deref());
+    ui.painter().galley(pos2(row.min.x, top), name_line, TEXT);
+    ui.painter().galley(pos2(row.min.x, top + name_tall), about_line, TEXT_FAINT);
     off_on(ui, pos2(row.max.x - pair, row.center().y - ROCKER / 2.0), id, on)
 }
 
@@ -1014,8 +1212,11 @@ pub fn fold_switch(
 struct PageNow {
     /// What shows of the page.
     view: Rect,
-    /// Whether anything of the page has been drawn yet: its first heading stays put.
+    /// Whether a heading has been drawn, or the page said it begins without one.
     begun: bool,
+    /// Where the page's contents begin (it moves with the scrolling): only a heading that
+    /// starts there stays put.
+    top: f32,
     /// Where the heading that stays put ends.
     heading_ends: Option<f32>,
 }
@@ -1025,8 +1226,9 @@ fn page_id() -> egui::Id {
 }
 
 /// A tab's page: `contents`, scrolled when it is longer than its room, with no scroll bar.
-/// Its first [`heading`] stays put and the cards pass under it, fading over the 24 pt below
-/// it; a page that starts with a plate fades over its top 26 pt instead. At the foot the last
+/// A [`heading`] it starts with stays put and the cards pass under it, fading over the 24 pt
+/// below it; a page that starts with anything else (a plate, a notice) scrolls whole, and fades
+/// over its top 26 pt instead. At the foot the last
 /// 26 pt fade. Each fade shows only while there is more that way. `scrolled` puts the page
 /// that far down (a testing aid's). Returns what `contents` did.
 pub fn page<R>(
@@ -1036,7 +1238,7 @@ pub fn page<R>(
     contents: impl FnOnce(&mut egui::Ui) -> R,
 ) -> R {
     let view = ui.available_rect_before_wrap();
-    ui.data_mut(|data| data.insert_temp(page_id(), PageNow { view, begun: false, heading_ends: None }));
+    let begins = PageNow { view, begun: false, top: view.min.y, heading_ends: None };
     let mut area = egui::ScrollArea::vertical()
         .id_salt(salt)
         .auto_shrink([false, false])
@@ -1044,7 +1246,11 @@ pub fn page<R>(
     if let Some(down) = scrolled {
         area = area.vertical_scroll_offset(down);
     }
-    let shown = area.show(ui, contents);
+    let shown = area.show(ui, |ui| {
+        let top = ui.cursor().min.y;
+        ui.data_mut(|data| data.insert_temp(page_id(), PageNow { top, ..begins }));
+        contents(ui)
+    });
     let now: Option<PageNow> = ui.data(|data| data.get_temp(page_id()));
     ui.data_mut(|data| data.remove::<PageNow>(page_id()));
     let view = shown.inner_rect;
@@ -1089,16 +1295,24 @@ pub struct Heading {
 }
 
 /// A heading row: `title` in small capitals at the left and, where things can be added
-/// (`add`), a small + key at the right. The first one on a [`page`] is [`HEADING`] tall (the
-/// row it gives back is the lower [`SUBHEADING`] of that, where its words stand) and stays put
-/// while the page scrolls; a later one is [`SUBHEADING`] tall and scrolls with the cards. After the first heading, and whatever else is placed in its row, call
-/// [`under_heading`], so the cards pass under it.
+/// (`add`), a small + key at the right. One that a [`page`] starts with is [`HEADING`] tall
+/// (the row it gives back is the lower [`SUBHEADING`] of that, where its words stand) and stays
+/// put while the page scrolls; any other (a later one, or the first after a notice or a plate)
+/// is [`SUBHEADING`] tall and scrolls with the cards. After a page's first heading, and
+/// whatever else is placed in its row, call [`under_heading`], so the cards pass under it
+/// (it does nothing after a heading that scrolls).
 pub fn heading(ui: &mut egui::Ui, title: &str, add: bool) -> Heading {
     let now: Option<PageNow> = ui.data(|data| data.get_temp(page_id()));
-    let first = now.is_some_and(|now| !now.begun);
+    // Only the heading the page starts with stays put: one that comes after anything else (a
+    // notice, a plate) scrolls with it, and so never covers what is above it.
+    let first = now.is_some_and(|now| !now.begun && (ui.cursor().min.y - now.top).abs() < 0.5);
     let tall = if first { HEADING } else { SUBHEADING };
     if !first {
         ui.add_space(4.0);
+        if let Some(mut now) = now.filter(|now| !now.begun) {
+            now.begun = true;
+            ui.data_mut(|data| data.insert_temp(page_id(), now));
+        }
     }
     let (place, _) = ui.allocate_exact_size(vec2(ui.available_width(), tall), Sense::hover());
     // The first heading is drawn where the page's view begins, wherever the page has scrolled.
@@ -1245,6 +1459,7 @@ struct Sample {
     over: bool,
     counts: usize,
     name: String,
+    stops_at: String,
     made: Vec<String>,
 }
 
@@ -1277,10 +1492,10 @@ pub fn sample_page(ui: &mut egui::Ui) {
     let open = sample.open == Some(0);
     let lit = sample.running.then_some(OK);
     let card = Card::new(id.with(0)).open(open).lamp(lit);
-    let name = sample.name.clone();
     let shown = card.show(
         ui,
-        |ui, row| {
+        &mut sample,
+        |ui, row, sample| {
             let key_at = |place: f32| {
                 Rect::from_min_size(
                     pos2(row.max.x - 30.0 - place * 42.0 - 36.0, row.center().y - 17.0),
@@ -1289,7 +1504,8 @@ pub fn sample_page(ui: &mut egui::Ui) {
             };
             let readout =
                 Rect::from_min_size(pos2(key_at(1.0).min.x - 8.0 - 96.0, row.center().y - 14.0), vec2(96.0, 28.0));
-            ui.painter().text(row.left_center(), Align2::LEFT_CENTER, &name, crate::studio::semibold(13.0), TEXT);
+            let name = crate::studio::semibold(13.0);
+            ui.painter().text(row.left_center(), Align2::LEFT_CENTER, &sample.name, name, TEXT);
             window(ui.painter(), readout, 6.0);
             let amount = lit_amount(ui.ctx(), id.with("readout"), sample.running, Pace::Lamp);
             let ink = mixed(OK, TEXT_FAINT, amount);
@@ -1309,9 +1525,13 @@ pub fn sample_page(ui: &mut egui::Ui) {
                 menu_row(ui, None, None, "Delete").hint("Sample: a menu row.");
             });
         },
-        |ui| {
+        |ui, sample| {
             fold_row(ui, "Name", |ui, rect| {
-                text_field(ui, rect, id.with("name"), &mut sample.name, "Name").hint("Sample: a field.");
+                let edited = edit_field(ui, rect, id.with("name"), &sample.name, "Name");
+                edited.response.hint("Sample: a field that keeps what is typed when it is left.");
+                if let Some(name) = edited.kept {
+                    sample.name = name;
+                }
             });
             fold_row(ui, "Counts", |ui, rect| {
                 let field = choice(ui, rect, id.with("counts"), kinds[sample.counts], ChoiceLook::Window)
@@ -1331,20 +1551,39 @@ pub fn sample_page(ui: &mut egui::Ui) {
             if let Some(on) = chosen {
                 sample.over = on;
             }
+            // A field of figures, which may be emptied: then it means never.
+            fold_row(ui, "Stops at", |ui, rect| {
+                let field = EditField::new(id.with("stops at"), &sample.stops_at).faint("Never");
+                let edited = field.takes_empty().fixed_width().show(ui, rect);
+                edited.response.hint("Sample: a field of figures, which may be left empty.");
+                let changed = edited.kept.is_some();
+                if let Some(typed) = edited.kept {
+                    sample.stops_at = typed;
+                }
+                changed
+            })
         },
     );
-    if shown.head.hint("Sample: a click on a card opens its fold.").clicked() {
+    // What the fold gives back: here, whether its last field changed, which stops the count.
+    if shown.fold == Some(true) {
+        sample.running = false;
+    }
+    let toggled = shown.toggled();
+    shown.head.hint("Sample: a click on a card opens its fold.");
+    if toggled {
         sample.open = if open { None } else { Some(0) };
         if !open {
             // Opened, its name is ready to type over.
             select_all(ui, id.with("name"), &sample.name);
         }
     }
-    // A card as a message's: lamp, name, and a latching key that says Hide while it is up.
+    // A card as a message's: lamp, name, and a latching key that says Hide while it is up. It
+    // has nothing to fold out, and takes a click for its right-click menu only.
     let lit = sample.shown.then_some(HOT);
-    let shown = Card::new(id.with(1)).lamp(lit).plain().show(
+    let shown = Card::new(id.with(1)).lamp(lit).plain().pressed().show(
         ui,
-        |ui, row| {
+        &mut sample,
+        |ui, row, sample| {
             ui.painter().text(row.left_center(), Align2::LEFT_CENTER, "Welcome", crate::studio::semibold(13.0), TEXT);
             let wide = word_key_width(ui, &["Show", "Hide"]);
             let rect = Rect::from_min_size(pos2(row.max.x - wide, row.center().y - 16.0), vec2(wide, 30.0));
@@ -1355,7 +1594,7 @@ pub fn sample_page(ui: &mut egui::Ui) {
             }
             sample.shown
         },
-        |_| {},
+        |_, _| {},
     );
     let up = shown.inner;
     context_menu(&shown.head.no_hint(), |ui| {
@@ -1640,7 +1879,9 @@ mod tests {
                 no_heading(ui);
                 for at in 0..2 {
                     let id = egui::Id::unique(("slim card", at));
-                    let shown = Card::new(id).plain().tall(34.0).show(ui, |_, row| row, |_| {});
+                    let shown = Card::new(id).plain().tall(34.0).show(ui, &mut (), |_, row, ()| row, |_, ()| {});
+                    assert_eq!(shown.head.sense, Sense::hover(), "a plain card takes no click and no keyboard");
+                    assert!(shown.fold.is_none() && !shown.toggled());
                     drawn.push((shown.head.rect, shown.inner));
                 }
                 // With no heading there is nothing to pass under: the clip is left alone.
@@ -1655,5 +1896,253 @@ mod tests {
             assert!(card.contains_rect(*row), "the row for its contents is inside the card");
         }
         assert!(drawn[1].0.min.y >= drawn[0].0.max.y, "one under the other");
+    }
+    #[test]
+    fn only_a_heading_the_page_starts_with_stays_put() {
+        // As the Stage tab with a notice above its heading: the heading scrolls with the page,
+        // under the notice, and never covers it.
+        let ctx = egui::Context::default();
+        crate::studio::apply_style(&ctx);
+        let seen = std::cell::Cell::new((Rect::NOTHING, Rect::NOTHING, Rect::NOTHING, Rect::NOTHING));
+        let draw = |scrolled: f32, after_a_notice: bool| {
+            frame(&ctx, 0.0, Vec::new(), &mut |ui| {
+                let view = ui.available_rect_before_wrap();
+                page(ui, if after_a_notice { "notice first" } else { "heading first" }, Some(scrolled), |ui| {
+                    let notice = if after_a_notice {
+                        ui.allocate_exact_size(vec2(ui.available_width(), 40.0), Sense::hover()).0
+                    } else {
+                        Rect::NOTHING
+                    };
+                    let clip = ui.clip_rect();
+                    let row = heading(ui, "Stage", false).row;
+                    under_heading(ui);
+                    let clipped = ui.clip_rect() != clip;
+                    ui.allocate_exact_size(vec2(ui.available_width(), 2000.0), Sense::hover());
+                    seen.set((view, notice, row, if clipped { ui.clip_rect() } else { Rect::NOTHING }));
+                });
+            });
+        };
+        // The page starts with the heading: it stays at the top of the view however far the
+        // page has scrolled, and what follows passes under it.
+        for scrolled in [0.0, 300.0] {
+            draw(scrolled, false);
+            draw(scrolled, false);
+            let (view, _, row, clip) = seen.get();
+            assert_eq!(row.min.y, view.min.y + (HEADING - SUBHEADING), "scrolled {scrolled}");
+            assert_eq!(clip.min.y, row.max.y);
+        }
+        // After a notice it is an ordinary row under the notice, wherever the page is.
+        for scrolled in [0.0, 30.0] {
+            draw(scrolled, true);
+            draw(scrolled, true);
+            let (view, notice, row, clip) = seen.get();
+            assert_eq!(notice.min.y, view.min.y - scrolled, "the notice scrolls");
+            assert!(row.min.y >= notice.max.y, "the heading is under the notice: {row:?} {notice:?}");
+            assert_eq!(row.height(), SUBHEADING);
+            assert_eq!(clip, Rect::NOTHING, "nothing is clipped for a heading that scrolls");
+        }
+    }
+
+    #[test]
+    fn a_lamp_not_drawn_on_the_last_pass_is_at_its_target_at_once() {
+        let ctx = egui::Context::default();
+        let id = egui::Id::unique("lamp that comes and goes");
+        let mut seen = 0.0;
+        let draw = |ctx: &egui::Context, time: f64, lit: Option<bool>, seen: &mut f32| {
+            frame(ctx, time, Vec::new(), &mut |ui| {
+                if let Some(lit) = lit {
+                    *seen = lit_amount(ui.ctx(), id, lit, Pace::Lamp);
+                }
+            });
+        };
+        draw(&ctx, 0.0, Some(true), &mut seen);
+        assert_eq!(seen, 1.0);
+        // It goes dark while it is drawn: it fades.
+        draw(&ctx, 1.0, Some(false), &mut seen);
+        draw(&ctx, 1.0 + f64::from(LAMP_OFF) / 2.0, Some(false), &mut seen);
+        assert!(seen > 0.0 && seen < 1.0, "half way through its fade: {seen}");
+        // Its tab is closed for a pass, and it is lit meanwhile: opened again, it is lit, with
+        // no fade left over from before and none played now.
+        draw(&ctx, 1.3, None, &mut seen);
+        draw(&ctx, 1.31, Some(true), &mut seen);
+        assert_eq!(seen, 1.0);
+        // The same going dark while away.
+        draw(&ctx, 2.0, None, &mut seen);
+        draw(&ctx, 2.01, Some(false), &mut seen);
+        assert_eq!(seen, 0.0);
+    }
+
+    #[test]
+    fn a_pace_that_is_no_number_counts_as_nothing() {
+        assert_eq!(Pace::screens(f32::NAN), Pace::Screens(0.0));
+        assert_eq!(Pace::screens(f32::INFINITY), Pace::Screens(0.0));
+        assert_eq!(Pace::screens(-1.0), Pace::Screens(0.0));
+        assert_eq!(Pace::screens(9.0), Pace::Screens(LAMP_MAX));
+        // And a glide handed one is where it is going at once, and asks for no repaint.
+        let ctx = egui::Context::default();
+        let id = egui::Id::unique("glide with no number");
+        let mut seen = 0.0;
+        frame(&ctx, 0.0, Vec::new(), &mut |ui| seen = glide(ui.ctx(), id, 0.0, f32::NAN, Ease::Linear));
+        frame(&ctx, 0.1, Vec::new(), &mut |ui| seen = glide(ui.ctx(), id, 1.0, f32::NAN, Ease::Linear));
+        assert_eq!(seen, 1.0);
+    }
+
+    #[test]
+    fn the_reduce_motion_aid_reads_0_as_off() {
+        assert!(!reduce_motion_asked("0"));
+        assert!(!reduce_motion_asked(""));
+        assert!(reduce_motion_asked("1"));
+        assert!(reduce_motion_asked("yes"));
+        assert!(!system_reduces_motion(), "the tests never ask the computer");
+    }
+
+    /// Clicks at `at` (a press and a release), as events.
+    fn click_events(at: egui::Pos2) -> Vec<egui::Event> {
+        let button = |pressed: bool| egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        vec![egui::Event::PointerMoved(at), button(true), button(false)]
+    }
+
+    #[test]
+    fn a_card_is_toggled_by_a_click_on_its_own_and_not_by_the_rest_of_a_double_click() {
+        let ctx = egui::Context::default();
+        crate::studio::apply_style(&ctx);
+        let id = egui::Id::unique("card under test");
+        // What the head and the fold both change: one state, lent to each in turn.
+        let state = std::cell::RefCell::new((0_u32, 0_u32, false));
+        let toggles = std::cell::Cell::new(0);
+        let draw = |time: f64, events: Vec<egui::Event>| {
+            frame(&ctx, time, events, &mut |ui| {
+                let mut state = state.borrow_mut();
+                let open = state.2;
+                let shown = Card::new(id).open(open).show(
+                    ui,
+                    &mut *state,
+                    |_, _, state| state.0 += 1,
+                    |_, state| {
+                        state.1 += 1;
+                        "fold"
+                    },
+                );
+                assert_eq!(shown.fold, open.then_some("fold"));
+                if shown.toggled() {
+                    toggles.set(toggles.get() + 1);
+                    state.2 = !state.2;
+                }
+            });
+        };
+        let at = pos2(100.0, 20.0);
+        draw(0.0, Vec::new());
+        draw(1.0, click_events(at));
+        draw(1.01, Vec::new());
+        assert_eq!(toggles.get(), 1, "one click opens it");
+        // The second click of a double-click, and the third of a triple, change nothing.
+        draw(1.1, click_events(at));
+        draw(1.2, click_events(at));
+        assert_eq!(toggles.get(), 1);
+        // A click later on closes it.
+        draw(3.0, click_events(at));
+        assert_eq!(toggles.get(), 2);
+        let state = state.borrow();
+        assert!(state.0 >= 5 && state.1 >= 2, "the head and the fold both changed the one state: {state:?}");
+    }
+
+    #[test]
+    fn an_edit_field_keeps_a_draft_and_gives_it_back_once_when_left() {
+        let ctx = egui::Context::default();
+        crate::studio::apply_style(&ctx);
+        let id = egui::Id::unique("field under test");
+        let rect = Rect::from_min_size(pos2(10.0, 10.0), vec2(200.0, FIELD));
+        let mut name = "Sermon".to_owned();
+        let kept = std::cell::RefCell::new(Vec::new());
+        let draw = |time: f64, events: Vec<egui::Event>, name: &mut String, takes_empty: bool| {
+            frame(&ctx, time, events, &mut |ui| {
+                let field = EditField::new(id, name).faint("Name");
+                let field = if takes_empty { field.takes_empty() } else { field };
+                if let Some(typed) = field.show(ui, rect).kept {
+                    kept.borrow_mut().push(typed.clone());
+                    *name = typed;
+                }
+            });
+        };
+        let key = |key: egui::Key| egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let typed = |text: &str| vec![egui::Event::Text(text.to_owned())];
+        let select_all_key = || {
+            vec![egui::Event::Key {
+                key: egui::Key::A,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::COMMAND,
+            }]
+        };
+        // Typed into, it keeps a draft and changes nothing until it is left.
+        draw(0.0, Vec::new(), &mut name, false);
+        draw(1.0, click_events(rect.center()), &mut name, false);
+        draw(1.1, typed(" 2"), &mut name, false);
+        draw(1.2, Vec::new(), &mut name, false);
+        // Return keeps it, once.
+        draw(1.3, vec![key(egui::Key::Enter)], &mut name, false);
+        draw(1.4, Vec::new(), &mut name, false);
+        // Escape drops what was typed.
+        draw(2.0, click_events(rect.center()), &mut name, false);
+        draw(2.1, typed("zzz"), &mut name, false);
+        draw(2.2, vec![key(egui::Key::Escape)], &mut name, false);
+        draw(2.3, Vec::new(), &mut name, false);
+        // Emptied, a name is not taken.
+        draw(3.0, click_events(rect.center()), &mut name, false);
+        draw(3.1, select_all_key(), &mut name, false);
+        draw(3.2, vec![key(egui::Key::Backspace)], &mut name, false);
+        draw(3.3, vec![key(egui::Key::Enter)], &mut name, false);
+        draw(3.4, Vec::new(), &mut name, false);
+        let after_names = kept.borrow().len();
+        // Unless the field says an empty one means something.
+        draw(4.0, click_events(rect.center()), &mut name, true);
+        draw(4.1, select_all_key(), &mut name, true);
+        draw(4.2, vec![key(egui::Key::Backspace)], &mut name, true);
+        draw(4.3, vec![key(egui::Key::Enter)], &mut name, true);
+        let kept = kept.borrow();
+        assert_eq!(kept.len(), after_names + 1, "{kept:?}");
+        assert_eq!(kept.last().map(String::as_str), Some(""));
+        assert_eq!(after_names, 1, "kept once, by Return alone: {kept:?}");
+        assert!(kept[0].contains('2') && kept[0].contains("Sermon"), "{kept:?}");
+    }
+
+    #[test]
+    fn words_cut_short_in_a_fold_say_the_whole_on_hover_and_others_say_nothing() {
+        let ctx = egui::Context::default();
+        crate::studio::apply_style(&ctx);
+        let mut ids = Vec::new();
+        frame(&ctx, 0.0, Vec::new(), &mut |ui| {
+            ui.set_width(220.0);
+            for caption in ["Name", "A caption far too long for its room"] {
+                ids.push(ui.scope_id().with(("fold caption", caption)));
+                fold_row(ui, caption, |_, _| {});
+            }
+            // A field whose text the caller keeps says nothing of its own.
+            let mut typed = String::new();
+            let field = Rect::from_min_size(pos2(10.0, 120.0), vec2(200.0, FIELD));
+            text_field(ui, field, egui::Id::unique("field the caller keeps"), &mut typed, "Type a message");
+            let rect = Rect::from_min_size(pos2(10.0, 200.0), vec2(90.0, FIELD));
+            for (at, words) in ["Up", "Down to a time of day, which is long"].into_iter().enumerate() {
+                let id = egui::Id::unique(("choice under test", at));
+                crate::quick_help::tests::forget();
+                choice(ui, rect.translate(vec2(0.0, 40.0 * at as f32)), id, words, ChoiceLook::Window);
+                let said = crate::quick_help::tests::has_said(id);
+                assert_eq!(said, at == 1, "only the choice that is cut says its whole name");
+            }
+        });
+        assert!(ctx.read_response(ids[0]).is_none(), "a caption that fits takes no pointer");
+        assert!(ctx.read_response(ids[1]).is_some(), "a caption cut short says the whole on hover");
     }
 }

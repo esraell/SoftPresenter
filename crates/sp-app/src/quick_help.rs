@@ -220,6 +220,12 @@ pub mod tests {
         SEEN.with(|seen| seen.borrow_mut().insert(id.value()));
     }
 
+    /// Whether the control `id` has said anything (a hint, a reason, its whole name) since the
+    /// last [`forget`].
+    pub fn has_said(id: egui::Id) -> bool {
+        SEEN.with(|seen| seen.borrow().contains(&id.value()))
+    }
+
     /// Forgets which controls said what they do, before a drawing.
     pub fn forget() {
         SEEN.with(|seen| seen.borrow_mut().clear());

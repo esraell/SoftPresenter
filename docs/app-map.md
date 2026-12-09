@@ -694,7 +694,7 @@ drawn from the slides, with outlined, shadowed words and a translation line over
   see "Page N…"), `_HIDE_PICTURE_APPS=1` (as on a Mac where no app can
   open a presentation to draw it: the greyed As Pictures card, and the sheet with neither), `_HIDE_DECKLINK=1`, `_PRETEND_DECKLINK=1` (made-up
   DeckLink devices that play into nothing), `_TRACE_PREVIEW=1`, `_LIVE_TAB=NAME` (open a
-  tool tab; `kit` draws one of each part of the dashboard kit, `kit.rs`, in the first tab's place), `_REDUCE_MOTION=1` (the kit's lamps, keys and folds change at once, as with a system's reduce motion setting, which the app doesn't read yet), `_TAB_SCROLL=POINTS` (scroll the open tab down, for a picture of its foot),
+  tool tab; `kit` draws one of each part of the dashboard kit, `kit.rs`, in the first tab's place), `_REDUCE_MOTION=1` (the kit's lamps, keys and folds change at once, as with the system's reduce motion setting on; `=0` as with it off, whatever the computer is set to), `_TAB_SCROLL=POINTS` (scroll the open tab down, for a picture of its foot),
   `_LANGUAGE=ru|uk|en` (as if the computer were set to that language, for the Bible view's start),
   `_FIND_RETURN=WORDS` (types the words in the find box and presses Return once something is
   listed, in any test copy, so `sp` can be tried on what it opens and picks), `_FIND_DRAG=WORDS@X,Y`
