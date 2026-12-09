@@ -4463,6 +4463,58 @@ fn sent_alike(one: &std::collections::BTreeMap<String, f64>, other: &std::collec
     one.len() == other.len() && one.iter().all(|(id, mean)| other.get(id).is_some_and(|it| (it - mean).abs() < 0.3))
 }
 
+/// Waits until NDI and DeckLink, from a place in the log on, were both sent a picture unlike
+/// `before` (on every screen) that then stayed for a second and a half, and says what they were
+/// sent: for a slide just asked for whose picture isn't known yet, only what was on the screens
+/// before it. Unlike [`sent_rests_on`] it passes over pictures of what was there before, however
+/// long they stay: on a computer with no graphics card (Windows on GitHub's machines) the slide's
+/// own picture can come seconds after the command, with the picture before it, or the first step
+/// of a fade from it, sent meanwhile.
+fn sent_leaves(
+    run: &Run,
+    from: usize,
+    before: &std::collections::BTreeMap<String, f64>,
+    what: &str,
+) -> std::collections::BTreeMap<String, f64> {
+    let began = Instant::now();
+    let mut seen = (std::collections::BTreeMap::new(), Instant::now());
+    loop {
+        let log = run.log();
+        let sent = sent_pictures(log.get(from..).unwrap_or_default());
+        let last: std::collections::BTreeMap<String, f64> = sent.iter().cloned().collect();
+        let left = last.len() == before.len()
+            && last.iter().all(|(id, mean)| before.get(id).is_some_and(|it| (it - mean).abs() >= 0.3));
+        if last != seen.0 {
+            seen = (last, Instant::now());
+        } else if left && seen.1.elapsed() >= Duration::from_millis(1500) {
+            return last;
+        }
+        assert!(
+            began.elapsed() < Duration::from_secs(60),
+            "{what}: NDI and DeckLink were not sent a picture unlike {before:?} that stayed: {sent:?}{}",
+            run.context()
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+/// Puts the first slide of `copy_whose_screens_panic`'s song on, and says what NDI and DeckLink
+/// were sent with nothing on screen, and what they were sent of the slide. The slide's picture is
+/// the one that came after the command and is unlike the empty screens': read from the start of
+/// the log, as it was, the empty screens' pictures were already there, and on a computer that
+/// draws slowly they stayed the second and a half that was taken as settled, so the empty screen
+/// was taken for the first slide (and the slide itself, shown again later, for something else).
+fn first_slide_goes_on(
+    run: &Run,
+    copy: &Copy,
+) -> (std::collections::BTreeMap<String, f64>, std::collections::BTreeMap<String, f64>) {
+    let nothing = sent_rests_on(run, 0, "nothing on screen");
+    let from = run.log().len();
+    copy.ok(&["go", "Brighter"]);
+    let first = sent_leaves(run, from, &nothing, "the first slide");
+    (nothing, first)
+}
+
 /// Waits until the copy's log, from a place on, has these words, and says where they begin.
 fn wait_for_log(run: &Run, from: usize, words: &str, within: Duration) -> usize {
     let began = Instant::now();
@@ -4495,8 +4547,7 @@ fn the_screens_start_again_after_a_panic(name: &'static str, place: &str, dissol
     let late: &[(&str, &str)] = if late_window { &[("SOFTPRESENTER_SLOW_PRESENT", "150@Room")] } else { &[] };
     let copy = copy_whose_screens_panic(&run, &format!("{place}@2"), late);
     let restarted = "and were started again";
-    copy.ok(&["go", "Brighter"]);
-    let first = sent_rests_on(&run, 0, "the first slide");
+    let (_, first) = first_slide_goes_on(&run, &copy);
     assert!(!run.log().contains("[crash]"), "the screens panicked before the second slide{}", run.context());
     if dissolve {
         copy.ok(&["settings", "set", "transition=dissolve:2"]);
@@ -4598,8 +4649,7 @@ fn the_screens_cut_after_two_panics(name: &'static str, panics: &str) {
     let Some(run) = Run::new(name) else { return };
     let copy = copy_whose_screens_panic(&run, panics, &[("SOFTPRESENTER_FADE_CACHE", "1")]);
     let cuts = "[output] The screens switched to cuts only after two panics during fades.";
-    copy.ok(&["go", "Brighter"]);
-    let first = sent_rests_on(&run, 0, "the first slide");
+    let (_, first) = first_slide_goes_on(&run, &copy);
     copy.ok(&["settings", "set", "transition=dissolve:2"]);
 
     let from = run.log().len();
@@ -4666,11 +4716,7 @@ fn what_stops_the_screens_twice_is_taken_off_and_the_next_slide_goes_on() {
     let name = "what_stops_the_screens_twice_is_taken_off_and_the_next_slide_goes_on";
     let Some(run) = Run::new(name) else { return };
     let copy = copy_whose_screens_panic(&run, "draw:2@2", &[]);
-    let nothing = sent_rests_on(&run, 0, "nothing on screen");
-    let from = run.log().len();
-    copy.ok(&["go", "Brighter"]);
-    let first = sent_rests_on(&run, from, "the first slide");
-    assert!(!sent_alike(&first, &nothing), "the first slide shows nothing: {first:?}{}", run.context());
+    let (nothing, first) = first_slide_goes_on(&run, &copy);
     assert!(!run.log().contains("[crash]"), "the screens panicked before the second slide{}", run.context());
     // The second slide panics as it is drawn, and again as it is drawn after the restart.
     let from = run.log().len();
@@ -4714,8 +4760,7 @@ fn what_stops_the_screens_twice_is_taken_off_and_the_next_slide_goes_on() {
     let from = run.log().len();
     copy.ok(&["go", "Brighter"]);
     copy.assert_live("Brighter", 1);
-    let back = sent_rests_on(&run, from, "the first slide, shown after");
-    assert!(sent_alike(&back, &first), "the first slide again: {back:?}, not {first:?}{}", run.context());
+    sent_comes_to(&run, from, &first, "the first slide, shown after");
     let log = run.log();
     assert_eq!(log.matches("and were started again").count(), 2, "started again twice{}", run.context());
     assert!(!log.contains("are not started again"), "the screens stopped drawing{}", run.context());
@@ -4728,8 +4773,7 @@ fn a_take_off_clears_the_live_slide_without_drawing_the_operator_window() {
     let name = "a_take_off_clears_the_live_slide_without_drawing_the_operator_window";
     let Some(run) = Run::new(name) else { return };
     let copy = copy_whose_screens_panic(&run, "draw:2@2", &[("SOFTPRESENTER_STOP_DRAWING_AFTER", "0")]);
-    copy.ok(&["go", "Brighter"]);
-    sent_rests_on(&run, 0, "the first slide");
+    first_slide_goes_on(&run, &copy);
     copy.assert_live("Brighter", 1);
 
     let from = run.log().len();
@@ -4748,8 +4792,7 @@ fn a_slide_shown_while_the_screens_start_over_stays_when_the_one_before_is_taken
     let Some(run) = Run::new(name) else { return };
     // The second slide panics as it is drawn, twice; starting over takes three seconds each time.
     let copy = copy_whose_screens_panic(&run, "draw:2@2;slow-restart:2", &[]);
-    copy.ok(&["go", "Brighter"]);
-    let first = sent_rests_on(&run, 0, "the first slide");
+    let (_, first) = first_slide_goes_on(&run, &copy);
     let from = run.log().len();
     copy.ok(&["next"]);
     // The second panic: the screens are starting over, with the second slide to be taken off.
@@ -4763,8 +4806,7 @@ fn a_slide_shown_while_the_screens_start_over_stays_when_the_one_before_is_taken
     copy.assert_live("Brighter", 1);
     let off = wait_for_log(&run, from, "what was on screen was taken off", Duration::from_secs(60));
     // The slide asked for meanwhile is on NDI and DeckLink, and stays live in the window.
-    let after = sent_rests_on(&run, off, "the slide shown meanwhile");
-    assert!(sent_alike(&after, &first), "the first slide is on: {after:?}, not {first:?}{}", run.context());
+    sent_comes_to(&run, off, &first, "the slide shown meanwhile");
     let told = "The screens could not draw what was on them, so it was taken off.";
     let began = Instant::now();
     while !copy.ok(&["notices"]).text.contains(told) {
@@ -4869,8 +4911,7 @@ fn a_paused_video_is_on_the_screens_again_after_they_start_over() {
 /// (the second slide about to be taken off), for something to be asked meanwhile. The place in
 /// the log the second slide was asked for at.
 fn at_the_second_slow_restart(run: &Run, copy: &Copy) -> usize {
-    copy.ok(&["go", "Brighter"]);
-    sent_rests_on(run, 0, "the first slide");
+    first_slide_goes_on(run, copy);
     let from = run.log().len();
     copy.ok(&["next"]);
     let began = Instant::now();
@@ -4961,10 +5002,18 @@ fn a_take_off_leaves_the_stage_its_countdown() {
     copy.ok(&["screen", "set", "Band", "layout=Clock and Timer"]);
     // How bright the timer's part of the stage screen's last picture was, from a place on.
     let timer = |from: usize| stage_pictures(run.log().get(from..).unwrap_or_default()).last().map(|(_, timer)| *timer);
-    copy.ok(&["go", "Brighter"]);
-    sent_rests_on(&run, 0, "the first slide");
-    let before = timer(0).unwrap_or_else(|| panic!("the stage screen was sent nothing{}", run.context()));
-    assert!(before > 1.0, "the stage screen shows no timer ({before:.3}){}", run.context());
+    first_slide_goes_on(&run, &copy);
+    // The stage screen's picture with the timer on it is waited for: on a computer that draws
+    // slowly it can come after the audience screens' pictures of the slide.
+    let began = Instant::now();
+    let before = loop {
+        match timer(0) {
+            Some(timer) if timer > 1.0 => break timer,
+            _ if began.elapsed() < Duration::from_secs(60) => std::thread::sleep(Duration::from_millis(100)),
+            Some(timer) => panic!("the stage screen shows no timer ({timer:.3}){}", run.context()),
+            None => panic!("the stage screen was sent nothing{}", run.context()),
+        }
+    };
     let from = run.log().len();
     copy.ok(&["next"]);
     let off = wait_for_log(&run, from, "what was on screen was taken off", Duration::from_secs(60));
@@ -5047,8 +5096,7 @@ fn quitting_ends_though_the_screens_panic_as_they_are_told_to_stop() {
     let name = "quitting_ends_though_the_screens_panic_as_they_are_told_to_stop";
     let Some(run) = Run::new(name) else { return };
     let copy = copy_whose_screens_panic(&run, "shutdown", &[]);
-    copy.ok(&["go", "Brighter"]);
-    sent_rests_on(&run, 0, "the first slide");
+    first_slide_goes_on(&run, &copy);
     let quitted = copy.quit();
     assert!(!quitted.log.contains("and were started again"), "it was started again{}", run.context());
     assert!(
@@ -5066,8 +5114,7 @@ fn quitting_while_the_screens_start_again_ends_cleanly() {
     for round in 1..=3 {
         let Some(run) = Run::new(name) else { return };
         let copy = copy_whose_screens_panic(&run, "draw@2;slow-restart", &[]);
-        copy.ok(&["go", "Brighter"]);
-        sent_rests_on(&run, 0, "the first slide");
+        first_slide_goes_on(&run, &copy);
         let from = run.log().len();
         copy.ok(&["next"]);
         let crash = wait_for_log(&run, from, "[crash]", Duration::from_secs(60));
