@@ -217,6 +217,28 @@ pub fn builtin_layouts() -> Vec<ThemeTemplate> {
     .collect()
 }
 
+/// The look a stage box of a kind starts with: Add gives it, and Back to stage look gives it
+/// again. An item (the clock, a timer, the words now…) has its own: its box's look in the first
+/// built-in layout that shows it (font, weight, size, colour, alignment), whole, as that layout's
+/// object keeps it, and never where its box is or how big. A box linked to what no item shows
+/// (the date, the slide's label, the copyright line) has the plain stage look at 72 points, and
+/// words of the layout's own the plain stage look, as Add › Text gives them. Its minimum size is
+/// the layout's box's for that item, as it always was.
+pub fn starting_look(item: Option<&str>, linked: bool) -> TextStyle {
+    let built_in = item.and_then(|item| {
+        builtin_layouts()
+            .into_iter()
+            .flat_map(|layout| layout.objects)
+            .find(|object| item_of(object) == Some(item))
+            .and_then(|object| object.text_style().cloned())
+    });
+    match built_in {
+        Some(look) => look,
+        None if linked => TextStyle { size: Some(72.0), ..TextStyle::default() },
+        None => TextStyle::default(),
+    }
+}
+
 /// The order the items were drawn in before they were objects, back first: a layout saved
 /// then has its items made into objects in this order, so they overlap as they did.
 const DRAWN_BEFORE: [&str; 9] = [CLOCK, TIMER, NOW, NOTES, TITLE, GROUP, NEXT_LABEL, NEXT, MESSAGE];
@@ -1432,6 +1454,118 @@ Band: clock=TIME/None | timer=Some("TIMER")/None | stage-message=Some("Wrap up")
     fn drawn_look(layout: &ThemeTemplate, role: &str) -> BoxStyle {
         let object = object(layout, role);
         theme_for(layout).text_style(object.role.as_ref(), object.text_style().unwrap()).unwrap()
+    }
+
+    /// The look an object's words are drawn with under `theme` (the stage editor's, or a stage
+    /// screen's), as size, weight, colour, alignment and vertical alignment.
+    fn words_look(theme: &Theme, object: &Object) -> (f32, u16, Rgba, Align, VAlign) {
+        let look = theme.text_style(object.role.as_ref(), object.text_style().expect("words")).expect("drawn");
+        (look.size, look.weight, look.fill, look.align, look.valign)
+    }
+
+    /// Each kind of stage box starts with a look of its own: an item its box's look in the first
+    /// built-in layout that shows it, whole, as that layout's object keeps it; a box linked to
+    /// what no item shows the plain stage look at 72 points; words of the layout's own the plain
+    /// stage look, as Add › Text gives them.
+    #[test]
+    fn each_kind_of_stage_box_starts_with_a_look_of_its_own() {
+        let (white, grey, yellow, green) =
+            (Rgba::WHITE, Rgba::rgb(140, 140, 140), Rgba::rgb(255, 200, 60), Rgba::rgb(120, 220, 140));
+        let (centre, left, right, middle, top) =
+            (Align::Center, Align::Left, Align::Right, VAlign::Middle, VAlign::Top);
+        let looks = [
+            (NOW, (110.0, 700, white, centre, middle)),
+            (NEXT, (64.0, 700, yellow, centre, top)),
+            (NEXT_LABEL, (34.0, 600, grey, left, middle)),
+            (CLOCK, (64.0, 700, white, right, middle)),
+            (TIMER, (64.0, 700, green, left, middle)),
+            (NOTES, (56.0, 700, yellow, left, top)),
+            (TITLE, (56.0, 700, grey, centre, middle)),
+            (GROUP, (56.0, 700, grey, left, middle)),
+            (MESSAGE, (64.0, 700, white, centre, middle)),
+        ];
+        assert_eq!(looks.map(|(item, _)| item), ITEMS.map(|(item, _, _)| item), "every item has one");
+        for (item, expected) in looks {
+            let linked = item_link(item, &StageShows::default()).is_some();
+            let look = starting_look(Some(item), linked);
+            let drawn = look.over(&base_box());
+            assert_eq!((drawn.size, drawn.weight, drawn.fill, drawn.align, drawn.valign), expected, "{item}");
+            assert_eq!(drawn.font_family, sp_model::DEFAULT_FONT_FAMILY, "{item}");
+            // Whole, as a built-in layout's object keeps it, so it looks so over any box.
+            assert_eq!(look, TextStyle::all(&drawn), "{item}");
+        }
+        // A box linked to the date, the slide's label or the copyright line.
+        let linked = starting_look(None, true).over(&base_box());
+        assert_eq!((linked.size, linked.weight, linked.fill, linked.align), (72.0, 700, white, centre));
+        // Words of the layout's own.
+        assert!(starting_look(None, false).is_default());
+    }
+
+    /// A box added to a layout starts with its kind's look, in the middle of the stage, 800 by
+    /// 200: in the editor, saved, on the stage and opened again. A timer added to a layout that
+    /// had none is given a box with the built-in timer's least size too.
+    #[test]
+    fn a_box_added_to_a_stage_layout_has_its_kinds_look_in_the_editor_and_on_the_stage() {
+        // Words Only: a clock and the stage message, and no timer.
+        let layout = builtin_layouts().remove(1);
+        let timer_role = Role(TIMER.to_owned());
+        assert!(layout.style_for(&timer_role).is_none());
+        let (mut draft, theme) = draft_of(&layout);
+        let clock = crate::stage_editor::item_object(CLOCK);
+        let timer = crate::stage_editor::item_object(TIMER);
+        let date = crate::stage_editor::linked_object(TextLink::Date, "Date".to_owned());
+        let ids = [clock.id, timer.id, date.id];
+        [clock, timer, date].into_iter().for_each(|object| draft.add(object));
+        let (white, green) = (Rgba::WHITE, Rgba::rgb(120, 220, 140));
+        let expected = [
+            (64.0, 700, white, Align::Right, VAlign::Middle),
+            (64.0, 700, green, Align::Left, VAlign::Middle),
+            (72.0, 700, white, Align::Center, VAlign::Middle),
+        ];
+        let middle = SlideRect { x: 560.0, y: 440.0, w: 800.0, h: 200.0 };
+        let find = |objects: &[Object], id: Uuid| objects.iter().find(|o| o.id == id).cloned().expect("kept");
+        for (id, look) in ids.into_iter().zip(expected) {
+            let object = find(&draft.slide.objects, id);
+            assert_eq!(object.frame, Some(middle));
+            assert_eq!(words_look(&theme, &object), look, "in the editor");
+        }
+        let saved = with_slide(&layout, &draft.slide);
+        let stage = theme_for(&saved);
+        for (id, look) in ids.into_iter().zip(expected) {
+            assert_eq!(words_look(&stage, &find(&saved.objects, id)), look, "on the stage");
+        }
+        let built_in = builtin_layouts().remove(0);
+        let least = |layout: &ThemeTemplate| layout.style_for(&timer_role).expect("a timer box").min_size;
+        assert_eq!(least(&saved), least(&built_in));
+        let (reopened, theme) = draft_of(&saved);
+        for (id, look) in ids.into_iter().zip(expected) {
+            assert_eq!(words_look(&theme, &find(&reopened.slide.objects, id)), look, "opened again");
+        }
+    }
+
+    /// A layout saved before each kind had a look of its own, with a clock and a date box added
+    /// then (the plain stage look at 72 points): read, its objects are as the file has them, and
+    /// drawn as they were; opened in the editor and saved again unchanged, still so.
+    #[test]
+    fn a_stage_layout_saved_before_loads_and_draws_its_added_boxes_as_they_were() {
+        let text = include_str!("testdata/stage-layouts-added-before.json");
+        let file: Vec<ThemeTemplate> = serde_json::from_str(text).expect("it parses");
+        let loaded = read_layouts(text).expect("it reads");
+        assert_eq!(loaded, file.iter().map(normalized).collect::<Vec<_>>());
+        let layout = &loaded[0];
+        assert_eq!(layout.objects, file[0].objects, "nothing is given a new look");
+        let plain = (72.0, 700, Rgba::WHITE, Align::Center, VAlign::Middle);
+        let ids = [Uuid::from_u128(0xe001), Uuid::from_u128(0xe002)];
+        let find = |objects: &[Object], id: Uuid| objects.iter().find(|o| o.id == id).cloned().expect("kept");
+        for id in ids {
+            assert_eq!(words_look(&theme_for(layout), &find(&layout.objects, id)), plain, "on the stage");
+        }
+        let (draft, theme) = draft_of(layout);
+        let again = with_slide(layout, &draft.slide);
+        for id in ids {
+            assert_eq!(words_look(&theme, &find(&draft.slide.objects, id)), plain, "in the editor");
+            assert_eq!(words_look(&theme_for(&again), &find(&again.objects, id)), plain, "saved again");
+        }
     }
 
     #[test]

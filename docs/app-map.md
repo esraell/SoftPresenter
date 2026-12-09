@@ -240,7 +240,8 @@ show from here. Only the keys that clear reach the screens (`home_key_command` i
   its right-click menu for Rename, Duplicate, Delete. Over the canvas: the layout's name, Undo and Redo, and the
   Add toolbar (Text, Shape, Media, Web Page, NDI Source, AirPlay, Linked Text with the list every
   editor has, `add_bar::linked_choices`, Current Slide before Next Slide and Next Label after
-  it; a link the stage has an item for adds the item, `stage::item_for`; and Screen with the
+  it; a link the stage has an item for adds the item, `stage::item_for`, with that item's own
+  look, which Back to stage look gives it again, `stage::starting_look`; and Screen with the
   audience screens); under it two lines saying the keyboard edits here. The
   inspector, with nothing picked, is LAYOUT (its name, the stage screens using it); for an item
   the Text tab has, under Behind, the rows every linked box has: Shows (the item's name, or for

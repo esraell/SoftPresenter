@@ -3442,8 +3442,8 @@ fn text_tab(ui: &mut egui::Ui, state: &mut HomeState, theme: &Theme) {
             *style = copied.clone();
         }
         // More: let the theme decide the look again (on a slide), or give a stage layout's box
-        // the plain stage look again, and give every word the box's look again. Each is greyed
-        // where it has nothing to do.
+        // the look its kind starts with again, and give every word the box's look again. Each
+        // is greyed where it has nothing to do.
         let hint = if stage {
             t("inspector.text.more.stage", "More: back to the stage look, clear word styles")
         } else {
@@ -3458,7 +3458,10 @@ fn text_tab(ui: &mut egui::Ui, state: &mut HomeState, theme: &Theme) {
         more.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, hint));
         egui::Popup::menu(&more).show(|ui| {
             if !for_theme {
-                let plain = has_plain_look(stage, style, &base);
+                // On a stage, the look a new box of its kind has: an item's own, or the plain
+                // stage look (`stage::starting_look`).
+                let stage_look = stage.then(|| crate::stage::starting_look(item, linked));
+                let plain = has_plain_look(stage_look.as_ref(), style, &base);
                 let (words, hint) = match (stage, plain) {
                     (false, true) => (
                         t("inspector.text.reset", "Back to theme"),
@@ -3473,19 +3476,19 @@ fn text_tab(ui: &mut egui::Ui, state: &mut HomeState, theme: &Theme) {
                     ),
                     (true, true) => (
                         t("inspector.text.reset.stage", "Back to stage look"),
-                        t("inspector.text.plain.stage", "Has the plain stage look"),
+                        t("inspector.text.plain.stage", "Has the stage look"),
                     ),
                     (true, false) => (
                         t("inspector.text.reset.stage", "Back to stage look"),
                         t(
                             "inspector.text.reset.stage.hint",
-                            "Give this text the plain stage look again; words you styled one by one keep theirs",
+                            "Give this text the stage look again; words you styled one by one keep theirs",
                         ),
                     ),
                 };
                 let back = ui.add_enabled(!plain, egui::Button::new(words)).hint(hint).reason(hint);
                 if back.clicked() {
-                    *style = TextStyle::default();
+                    *style = stage_look.unwrap_or_default();
                     inspector.new_step = true;
                     ui.close();
                 }
@@ -3508,11 +3511,15 @@ fn text_tab(ui: &mut egui::Ui, state: &mut HomeState, theme: &Theme) {
 }
 
 /// Whether a text box already looks as Back to theme (on a slide) or Back to stage look (on a
-/// stage layout) would make it. A slide's box keeps only what it changed from its theme's box,
-/// `base`. A stage layout's keeps its whole look, so it is plain when that look is the plain
-/// stage look its editor starts from.
-fn has_plain_look(stage: bool, style: &TextStyle, base: &BoxStyle) -> bool {
-    if stage { style.over(base) == *base } else { style.is_default() }
+/// stage layout, whose box of that kind starts with `stage_look`) would make it. A slide's box
+/// keeps only what it changed from its theme's box, `base`. A stage layout's keeps its whole
+/// look (a box just added may keep only what it sets), so the two are compared as drawn over
+/// the box the stage editor starts from.
+fn has_plain_look(stage_look: Option<&TextStyle>, style: &TextStyle, base: &BoxStyle) -> bool {
+    match stage_look {
+        Some(look) => style.over(base) == look.over(base),
+        None => style.is_default(),
+    }
 }
 
 /// Puts the box's own value back in each setting a word can have.
@@ -5238,59 +5245,188 @@ mod tests {
         });
     }
 
+    /// Opens More at the foot of the Text tab (the dots after Copy style and Paste style) and
+    /// clicks Back to stage look, which a stage layout's box has in place of Back to theme.
+    fn back_to_stage_look(state: &mut HomeState, theme: &Theme) {
+        let (_, x, y) =
+            words_placed(state, theme).into_iter().find(|(said, ..)| said == "Paste style").expect("Paste style");
+        let middle = y as f32 + 6.0;
+        let more = keys_drawn(state, theme)
+            .into_iter()
+            .filter(|key| key.min.x > x as f32 && key.min.y - 1.0 <= middle && middle <= key.max.y + 1.0)
+            .max_by(|a, b| a.min.x.total_cmp(&b.min.x))
+            .expect("More");
+        let (ctx, mut time) = (crate::studio::tests::styled(), 0.0);
+        click_point(&ctx, &mut time, state, theme, more.center());
+        assert!(frame_with((&ctx, &mut time), state, theme, vec![], "Back to theme").is_none());
+        click_in(&ctx, &mut time, state, theme, "Back to stage look");
+    }
+
+    /// The box picked on a stage layout: its words' look as the stage editor draws them, and
+    /// whether its Back to stage look is greyed, as the Text tab decides it (the box already has
+    /// the look its kind starts with).
+    fn stage_box_look(state: &HomeState, theme: &Theme) -> (BoxStyle, bool) {
+        let object = state.editing.as_ref().and_then(|draft| draft.selected_object()).expect("picked");
+        let style = object.text_style().expect("words");
+        let base = theme.templates[0].object_text_base(object).expect("its box");
+        let kind = crate::stage::starting_look(crate::stage::item_of(object), object.link.is_some());
+        (style.over(&base), has_plain_look(Some(&kind), style, &base))
+    }
+
+    /// Picks the object with this id in the draft being edited.
+    fn pick_object(state: &mut HomeState, id: sp_model::Uuid) {
+        state.editing.as_mut().expect("editing").select_only(Some(id));
+    }
+
+    /// The id of the first object of the draft being edited that shows this item.
+    fn item_id(state: &HomeState, item: &str) -> sp_model::Uuid {
+        let draft = state.editing.as_ref().expect("editing");
+        draft.slide.objects.iter().find(|object| crate::stage::item_of(object) == Some(item)).expect(item).id
+    }
+
+    /// Changes the look of the box picked, as the Text tab's rows would.
+    fn restyle(state: &mut HomeState, change: impl FnOnce(&mut TextStyle)) {
+        let object = state.editing.as_mut().and_then(|draft| draft.selected_object_mut()).expect("picked");
+        if let ObjectKind::Text { style, .. } = &mut object.kind {
+            change(style);
+        }
+    }
+
     /// On a stage layout, More has Back to stage look, as a slide's box has Back to theme: it
-    /// gives the box the plain stage look again (a text box's default look). A layout keeps each
-    /// box's whole look, so one saved with the plain look and opened again has it too, and its
-    /// Back to stage look is greyed.
+    /// gives the box the look its kind starts with (`stage::starting_look`), for an item its
+    /// look in the first built-in layout that shows it, so a built-in clock stays at 64 points on
+    /// the right and a timer stays green. A layout keeps each box's whole look, so a built-in box
+    /// left as it came, or one put back, saved and opened again, has that look, and its Back to
+    /// stage look is greyed.
     #[test]
-    fn a_stage_boxs_more_menu_takes_it_back_to_the_plain_stage_look() {
+    fn a_stage_boxs_more_menu_takes_it_back_to_the_look_of_its_kind() {
+        use sp_model::{Align, Rgba};
         crate::i18n::with_language(crate::i18n::Language::English, || {
+            let green = Rgba::rgb(120, 220, 140);
             let mut state = HomeState { stage_layouts: crate::stage::builtin_layouts(), ..HomeState::default() };
             let theme = crate::stage::editor_theme(&state.stage_layouts[0]);
-            let mut draft = crate::stage_editor::draft(&state, 0).expect("a layout");
-            let clock = draft.slide.objects.iter().find(|object| object.is_clock()).expect("its clock").id;
-            draft.select_only(Some(clock));
-            state.editing = Some(draft);
-            let picked = |state: &HomeState| {
-                state.editing.as_ref().and_then(|draft| draft.selected_object().cloned()).expect("picked")
-            };
-            let style = |object: &sp_model::Object| object.text_style().cloned().expect("words");
-            let base = theme.templates[0].object_text_base(&picked(&state)).expect("its box");
-            // The layout's clock is smaller than the plain look, and on the right.
-            assert!(!has_plain_look(true, &style(&picked(&state)), &base));
-            // More: the dots after Copy style and Paste style, at the foot.
-            let (_, x, y) = words_placed(&mut state, &theme)
-                .into_iter()
-                .find(|(said, ..)| said == "Paste style")
-                .expect("Paste style");
-            let middle = y as f32 + 6.0;
-            let more = keys_drawn(&mut state, &theme)
-                .into_iter()
-                .filter(|key| key.min.x > x as f32 && key.min.y - 1.0 <= middle && middle <= key.max.y + 1.0)
-                .max_by(|a, b| a.min.x.total_cmp(&b.min.x))
-                .expect("More");
-            let (ctx, mut time) = (crate::studio::tests::styled(), 0.0);
-            click_point(&ctx, &mut time, &mut state, &theme, more.center());
-            assert!(frame_with((&ctx, &mut time), &mut state, &theme, vec![], "Back to theme").is_none());
-            click_in(&ctx, &mut time, &mut state, &theme, "Back to stage look");
-            let reset = style(&picked(&state));
-            assert!(reset.is_default(), "{reset:?}");
-            assert!(has_plain_look(true, &reset, &base));
-            assert_eq!(reset.over(&base).size, 96.0, "the plain stage look's size");
-            // Saved, and opened again: its whole look is kept, and it is the plain one.
+            state.editing = crate::stage_editor::draft(&state, 0);
+            // The layout's clock as it comes: 64 points, on the right, and already the clock's look.
+            let clock = item_id(&state, crate::stage::CLOCK);
+            pick_object(&mut state, clock);
+            let (drawn, plain) = stage_box_look(&state, &theme);
+            assert_eq!((drawn.size, drawn.align), (64.0, Align::Right));
+            assert!(plain, "a built-in clock has the clock's look");
+            // Made bigger and centred, Back to stage look gives it the clock's look again, as an
+            // undo step of its own.
+            restyle(&mut state, |style| (style.size, style.align) = (Some(100.0), Some(Align::Center)));
+            assert!(!stage_box_look(&state, &theme).1);
+            state.inspector.new_step = false;
+            back_to_stage_look(&mut state, &theme);
+            let (drawn, plain) = stage_box_look(&state, &theme);
+            assert_eq!((drawn.size, drawn.weight, drawn.fill, drawn.align), (64.0, 700, Rgba::WHITE, Align::Right));
+            assert!(plain);
+            assert!(state.inspector.new_step, "a step of its own for Undo");
+            // The timer, made white and bigger, is green again, 64 points, on the left.
+            let timer = item_id(&state, crate::stage::TIMER);
+            pick_object(&mut state, timer);
+            assert_eq!(stage_box_look(&state, &theme).0.fill, green);
+            restyle(&mut state, |style| (style.fill, style.size) = (Some(Rgba::WHITE), Some(90.0)));
+            back_to_stage_look(&mut state, &theme);
+            let (drawn, plain) = stage_box_look(&state, &theme);
+            assert_eq!((drawn.size, drawn.fill, drawn.align), (64.0, green, Align::Left));
+            assert!(plain);
+            // Saved, and opened again: each keeps its whole look, its kind's, so Back to stage
+            // look is greyed; and the stage draws them so.
             let saved =
                 crate::stage::with_slide(&state.stage_layouts[0], &state.editing.as_ref().expect("editing").slide);
             state.stage_layouts[0] = saved;
             let theme = crate::stage::editor_theme(&state.stage_layouts[0]);
-            let reopened = crate::stage_editor::draft(&state, 0).expect("a layout");
-            let object = reopened.slide.objects.iter().find(|object| object.is_clock()).expect("its clock");
-            let kept = style(object);
-            assert!(!kept.is_default(), "a stage layout keeps a box's whole look");
-            let base = theme.templates[0].object_text_base(object).expect("its box");
-            assert!(has_plain_look(true, &kept, &base), "{kept:?}");
-            // On a slide, only what the box changed is kept: there it is plain with nothing kept.
-            assert!(!has_plain_look(false, &kept, &base));
-            assert!(has_plain_look(false, &TextStyle::default(), &base));
+            let stage = crate::stage::theme_for(&state.stage_layouts[0]);
+            state.editing = crate::stage_editor::draft(&state, 0);
+            for (item, fill, align) in
+                [(crate::stage::CLOCK, Rgba::WHITE, Align::Right), (crate::stage::TIMER, green, Align::Left)]
+            {
+                let id = item_id(&state, item);
+                pick_object(&mut state, id);
+                let object = state.editing.as_ref().and_then(|draft| draft.selected_object()).expect("picked");
+                let kept = object.text_style().expect("words").clone();
+                assert!(!kept.is_default(), "a stage layout keeps a box's whole look");
+                let (drawn, plain) = stage_box_look(&state, &theme);
+                assert_eq!((drawn.size, drawn.fill, drawn.align), (64.0, fill, align), "{item}");
+                assert!(plain, "{item}: {kept:?}");
+                let on_stage = stage.text_style(object.role.as_ref(), &kept).expect("drawn");
+                assert_eq!((on_stage.size, on_stage.fill, on_stage.align), (64.0, fill, align), "{item}");
+                // On a slide, only what the box changed is kept: there it is plain with nothing kept.
+                let base = theme.templates[0].object_text_base(object).expect("its box");
+                assert!(!has_plain_look(None, &kept, &base));
+                assert!(has_plain_look(None, &TextStyle::default(), &base));
+            }
+        });
+    }
+
+    /// A box added to a stage layout starts with the look of its kind, so its Back to stage
+    /// look is greyed from the start: a clock the clock's (64 points, on the right), a timer the
+    /// timer's (green), a box linked to the date the plain stage look at 72 points, and words of
+    /// the layout's own the plain stage look, as before. A clock added before, with the plain
+    /// stage look at 72 points and saved so, is drawn as it was, and Back to stage look gives
+    /// it the clock's look.
+    #[test]
+    fn a_box_added_to_a_stage_has_its_kinds_look_and_back_to_stage_look_greyed() {
+        use sp_model::{Align, Rgba};
+        crate::i18n::with_language(crate::i18n::Language::English, || {
+            let green = Rgba::rgb(120, 220, 140);
+            let mut state = HomeState { stage_layouts: crate::stage::builtin_layouts(), ..HomeState::default() };
+            let theme = crate::stage::editor_theme(&state.stage_layouts[0]);
+            let mut draft = crate::stage_editor::draft(&state, 0).expect("a layout");
+            let clock = crate::stage_editor::item_object(crate::stage::CLOCK);
+            let timer = crate::stage_editor::item_object(crate::stage::TIMER);
+            let date = crate::stage_editor::linked_object(sp_model::TextLink::Date, "Date".to_owned());
+            let ids = [clock.id, timer.id, date.id];
+            [clock, timer, date].into_iter().for_each(|object| draft.add(object));
+            draft.add_text();
+            let words = draft.selected.expect("the words added");
+            state.editing = Some(draft);
+            let middle = sp_model::SlideRect { x: 560.0, y: 440.0, w: 800.0, h: 200.0 };
+            for (id, size, fill, align) in [
+                (ids[0], 64.0, Rgba::WHITE, Align::Right),
+                (ids[1], 64.0, green, Align::Left),
+                (ids[2], 72.0, Rgba::WHITE, Align::Center),
+                (words, 96.0, Rgba::WHITE, Align::Center),
+            ] {
+                pick_object(&mut state, id);
+                let object = state.editing.as_ref().and_then(|draft| draft.selected_object()).expect("picked");
+                if id != words {
+                    assert_eq!(object.frame, Some(middle), "in the middle of the stage, 800 by 200");
+                }
+                let before = object.text_style().cloned();
+                let (drawn, plain) = stage_box_look(&state, &theme);
+                assert_eq!((drawn.size, drawn.weight, drawn.fill, drawn.align), (size, 700, fill, align), "{id}");
+                assert!(plain, "{id}: Back to stage look is greyed on a box just added");
+                // Greyed, it does nothing.
+                back_to_stage_look(&mut state, &theme);
+                let object = state.editing.as_ref().and_then(|draft| draft.selected_object()).expect("picked");
+                assert_eq!(object.text_style().cloned(), before, "{id}");
+            }
+
+            // A layout saved before, with a clock and a date box added then (`stage.rs` reads the
+            // file so, and draws them as it did).
+            let file: Vec<sp_model::ThemeTemplate> =
+                serde_json::from_str(include_str!("testdata/stage-layouts-added-before.json")).expect("it reads");
+            state.stage_layouts = file.iter().map(crate::stage::normalized).collect();
+            let theme = crate::stage::editor_theme(&state.stage_layouts[0]);
+            state.editing = crate::stage_editor::draft(&state, 0);
+            let (clock, date) = (sp_model::Uuid::from_u128(0xe001), sp_model::Uuid::from_u128(0xe002));
+            // The clock: the plain stage look at 72 points, so Back to stage look is offered, and
+            // gives it the clock's look.
+            pick_object(&mut state, clock);
+            let (drawn, plain) = stage_box_look(&state, &theme);
+            assert_eq!((drawn.size, drawn.align), (72.0, Align::Center));
+            assert!(!plain);
+            back_to_stage_look(&mut state, &theme);
+            let (drawn, plain) = stage_box_look(&state, &theme);
+            assert_eq!((drawn.size, drawn.fill, drawn.align), (64.0, Rgba::WHITE, Align::Right));
+            assert!(plain);
+            // The date box has the look a new one has: greyed.
+            pick_object(&mut state, date);
+            let (drawn, plain) = stage_box_look(&state, &theme);
+            assert_eq!((drawn.size, drawn.align), (72.0, Align::Center));
+            assert!(plain);
         });
     }
 

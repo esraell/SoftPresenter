@@ -4,7 +4,7 @@
 //! and for what a stage object shows.
 
 use egui::{FontId, vec2};
-use sp_model::{Object, ObjectKind, Role, SlideRect, TextStyle};
+use sp_model::{Object, ObjectKind, Role, SlideRect};
 
 use crate::editor::EditDraft;
 use crate::home::HomeState;
@@ -369,8 +369,8 @@ pub fn screen_object_name(screen: Option<sp_model::Uuid>, screens: &[(sp_model::
     }
 }
 
-/// A new object showing one of the stage's items, in the middle of the stage, with the plain
-/// stage look at 72 points.
+/// A new object showing one of the stage's items, in the middle of the stage, with the item's
+/// own look ([`crate::stage::starting_look`]).
 pub fn item_object(role: &str) -> Object {
     let role = Role(role.to_owned());
     let mut object = Object::text(role.clone(), crate::stage::item_sample(&role));
@@ -384,19 +384,21 @@ pub fn item_object(role: &str) -> Object {
 }
 
 /// A new text box on a stage linked to what no item shows (the date, the slide's label, the
-/// copyright line), named `name`, saying what it is linked to: placed and sized as an item is.
+/// copyright line), named `name`, saying what it is linked to: placed and sized as an item is,
+/// with the plain stage look at 72 points.
 pub fn linked_object(link: sp_model::TextLink, name: String) -> Object {
     let mut object = Object::text(Role::primary(), crate::links::placeholder(link));
     (object.role, object.name, object.link) = (None, name, Some(link));
     placed_as_item(object)
 }
 
-/// A new stage object in the middle of the stage, 800 by 200, with the plain stage look at 72
-/// points.
+/// A new stage object in the middle of the stage, 800 by 200, with the look its kind starts
+/// with ([`crate::stage::starting_look`]): an item's own, or the plain stage look at 72 points.
 fn placed_as_item(mut object: Object) -> Object {
     object.frame = Some(SlideRect { x: 560.0, y: 440.0, w: 800.0, h: 200.0 });
+    let look = crate::stage::starting_look(crate::stage::item_of(&object), object.link.is_some());
     if let ObjectKind::Text { style, .. } = &mut object.kind {
-        *style = TextStyle { size: Some(72.0), ..TextStyle::default() };
+        *style = look;
     }
     object
 }

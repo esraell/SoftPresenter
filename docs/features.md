@@ -1559,7 +1559,11 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   the clock, a timer, the slide's notes, the song's title and group, the stage message), beside
   words of its own, shapes, pictures, videos, web pages and screen pictures, all from the Add
   toolbar over the layout (what it shows live under Linked Text, the same list as every editor's
-  with the current slide and the next label beside the next slide; the screens under Screen). A video on a stage layout plays there, looping and without its sound (the room hears the
+  with the current slide and the next label beside the next slide; the screens under Screen).
+  Linked Text adds in the middle of the stage, 800 by 200: an item with its own look, the one it
+  has in the first built-in layout that shows it (the clock 64 points and on the right, a timer
+  green, the next slide's words yellow); a box linked to the date, the slide's label or the
+  copyright line with the plain stage look at 72 points. A video on a stage layout plays there, looping and without its sound (the room hears the
   slide's), and a web page shows live, while a stage screen shows the layout. Objects are picked (Shift or Command for several, or a box dragged round them), moved,
   resized, nudged with the arrows (10 at a time, Shift for one pixel), lined up, spread out,
   brought forward or sent back, duplicated, copied, deleted, hidden and locked, with undo, and
@@ -2072,7 +2076,10 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   (a build) stays in place, greyed, while the switch is off, so
   nothing moves when a key is clicked. Copy style and Paste style are at the foot of the Text
   tab, with Back to theme and Clear word styles under the dots beside them (on a stage layout,
-  Back to stage look, which gives the box the plain stage look again). A shape's tab has a menu to change which shape it is, with each shape's picture, Fill, ending in the ramp to its gradient, Outline (a switch saying On or Off, with the Box tab's dots and panel), and Corners for a rectangle. In a template, a
+  Back to stage look, which gives the box the look a new box of its kind starts with: an item
+  its look in the first built-in layout that shows it, so a clock goes back to 64 points on the
+  right and a timer to green, wherever it is and however big; greyed when the box has that
+  look already). A shape's tab has a menu to change which shape it is, with each shape's picture, Fill, ending in the ramp to its gradient, Outline (a switch saying On or Off, with the Box tab's dots and panel), and Corners for a rectangle. In a template, a
   text box's tab has Holds: which of a slide's words it takes (the main language, the
   translation, a reference), or Fixed text, or a new kind of words named there. With nothing picked on a song's slide, the column
   shows the group the slide is in, with its colour and Change… (which opens the groups to choose
