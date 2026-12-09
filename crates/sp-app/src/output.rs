@@ -2378,6 +2378,7 @@ struct ScreenMotion<'a> {
     looks: &'a [(Uuid, crate::screens::Look)],
     has_video_picture: bool,
     announcement: Option<&'a Announcement>,
+    props: &'a [Slide],
     targets: &'a [Target],
     ndi_fades: &'a [NdiFade],
 }
@@ -2417,12 +2418,33 @@ impl ScreenMotion<'_> {
         if self.identify.iter().any(|(have, ..)| *have == id) {
             return true;
         }
+        // A web page box drawn now: its page is among the slide's pictures (see `sync_slide_video`).
+        let live_web_in = |objects: &[sp_model::Object]| {
+            objects.iter().filter(|object| !object.hidden).any(|object| {
+                let sp_model::ObjectKind::Web { url } = &object.kind else { return false };
+                let place = object.frame.unwrap_or(sp_model::WHOLE_SLIDE);
+                let key = sp_render::web_key(url, place.w, place.h);
+                self.frame.slide_video.iter().any(|(file, _)| *file == key)
+            })
+        };
+        // The boxes are on the slide (or its layout): a screen that doesn't show it now (its
+        // layer left out, or VoxLive's captions while it leaves them out) doesn't change with
+        // them, so a live display's pictures aren't drawn again for it.
+        let in_slide = (boxes || !self.frame.ndi.is_empty()) && slide_shown(&look, self.frame);
+        // Props and announcements can show web pages on a screen that leaves the slide out. Pages
+        // only: they never set a steady pace (`boxes_play`).
+        let overlay_pages = pages && !in_slide && !self.frame.slide_video.is_empty();
+        let in_props = overlay_pages && look.props && self.props.iter().any(|prop| live_web_in(&prop.objects));
+        let announced = self.announcement.filter(|shown| shown.on_slide_screens || !look.slides).is_some_and(|shown| {
+            shown.video.is_some()
+                || (overlay_pages
+                    && (live_web_in(&shown.slide.objects)
+                        || shown.theme.template_for(&shown.slide).is_some_and(|layout| live_web_in(&layout.objects))))
+        });
         let playing = Playing {
             behind: self.frame.video.is_some() || self.has_video_picture,
-            in_boxes: (boxes || !self.frame.ndi.is_empty()) && slide_shown(&look, self.frame),
-            announced: self
-                .announcement
-                .is_some_and(|shown| shown.video.is_some() && (shown.on_slide_screens || !look.slides)),
+            in_boxes: in_slide || in_props,
+            announced,
         };
         changes_with_video(&look, look.see_through.is_some(), playing)
     }
@@ -3890,6 +3912,7 @@ impl Output {
             looks: &self.looks,
             has_video_picture: self.video_picture.is_some(),
             announcement: self.announcement.as_ref(),
+            props: &self.overlay.props,
             targets: &self.targets,
             ndi_fades: &self.ndi_fades,
         }
@@ -8187,6 +8210,7 @@ mod tests {
             looks: &[],
             has_video_picture: false,
             announcement: None,
+            props: &[],
             targets: &[],
             ndi_fades: &[],
         };
@@ -8203,6 +8227,15 @@ mod tests {
         let looks = [(id, crate::screens::Look { voxlive: false, ..Default::default() })];
         let motion = ScreenMotion { looks: &looks, ..motion };
         assert!(!motion.ndi_moves(id) && !motion.ndi_moves_steadily(id), "this screen leaves the slide out");
+
+        // The same page in a prop on screen moves this screen, which shows props.
+        let props = [Slide::new(vec![sp_model::Object::web("https://example.org/listen/a".to_owned())])];
+        let motion = ScreenMotion { frame: &frame, props: &props, ..motion };
+        assert!(motion.ndi_moves(id), "draw when the prop's page changes");
+        assert!(!motion.ndi_moves_steadily(id), "a page never sets a steady pace");
+        let no_props = [(id, crate::screens::Look { voxlive: false, props: false, ..Default::default() })];
+        let motion = ScreenMotion { looks: &no_props, ..motion };
+        assert!(!motion.ndi_moves(id), "a screen that leaves props out doesn't follow the prop's page");
     }
 
     #[test]

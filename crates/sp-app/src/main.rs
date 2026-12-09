@@ -1114,15 +1114,15 @@ type WantedWeb = (String, String, u32, u32, bool);
 /// The pages the web page boxes want (`App::sync_web_pages`): the boxes
 /// of the slide on screen and the layout behind it (`live`), on the screens when `live_shown`
 /// (while it isn't, the slide on screen is VoxLive's captions and no screen going out shows
-/// them, so its boxes are only loaded ahead, as the rest are); those of the stage screens'
-/// layouts, on the screens; then those of the song open and the slide being edited (`ahead`),
+/// them, so its boxes are only loaded ahead); those of the other live layers (`layers`),
+/// on the screens; then those of the song open, the editor and the Props panel (`ahead`),
 /// loaded ahead. Each page once, on the screens if any box wants it there. A page that costs to
 /// open (a VoxLive screen's live display) is wanted on the screens only; loaded ahead, its free
 /// stand-in is wanted instead, for the operator's window.
 fn web_boxes_wanted(
     live: &[&[sp_model::Object]],
     live_shown: bool,
-    stage: &[sp_model::Object],
+    layers: &[&[sp_model::Object]],
     ahead: &[&[sp_model::Object]],
 ) -> Vec<WantedWeb> {
     fn boxes_in(objects: &[sp_model::Object], live: bool, into: &mut Vec<WantedWeb>) {
@@ -1147,8 +1147,9 @@ fn web_boxes_wanted(
     for objects in live {
         boxes_in(objects, live_shown, &mut wanted);
     }
-    // The stage screens' layouts are on screen too.
-    boxes_in(stage, true, &mut wanted);
+    for objects in layers {
+        boxes_in(objects, true, &mut wanted);
+    }
     for objects in ahead {
         boxes_in(objects, false, &mut wanted);
     }
@@ -1157,14 +1158,55 @@ fn web_boxes_wanted(
 
 /// The pages the screens wait for as they go on them (`WebBox::first`): VoxLive's live display,
 /// opened only then, where the slide on screen or the layout behind it shows it on the screens
-/// (`live`, `live_shown` as for [`web_boxes_wanted`]). Never a stage layout's: the stage
-/// screens show theirs whatever slide is up, so waiting for it would hold the room's slides.
+/// (`live`, `live_shown` as for [`web_boxes_wanted`]). The other layers arrive independently
+/// of the slide, so their pages can draw as they come.
 fn pages_waited_for(live: &[&[sp_model::Object]], live_shown: bool) -> Vec<String> {
     web_boxes_wanted(live, live_shown, &[], &[])
         .into_iter()
         .filter(|(_, url, .., on_screens)| *on_screens && web_costs(url))
         .map(|(key, ..)| key)
         .collect()
+}
+
+/// Collects the pages to open or keep, and the live slide's pages the screens wait for.
+fn web_pages_wanted(
+    show: &Show,
+    behind: Option<&Slide>,
+    voxlive_slot: usize,
+    state: Option<&HomeState>,
+    announcement: Option<&output::Announcement>,
+) -> (Vec<WantedWeb>, Vec<String>) {
+    let mut live: Vec<&[sp_model::Object]> = Vec::new();
+    if let Some((_, slide)) = show.live_slide() {
+        live.push(&slide.objects);
+        live.extend(behind.map(|layout| layout.objects.as_slice()));
+    }
+    let captions_wanted = !voxlive_captions(show, voxlive_slot, behind)
+        || state.is_none_or(|state| screens::voxlive_wanted(&state.screens, &stage::pictured(state)));
+    let stage = state.map(stage::shown_objects).unwrap_or_default();
+    let mut layers: Vec<&[sp_model::Object]> = vec![&stage];
+    let mut ahead: Vec<&[sp_model::Object]> = show
+        .presentations()
+        .get(show.selected())
+        .map(|song| song.slides().map(|(_, slide)| slide.objects.as_slice()).collect())
+        .unwrap_or_default();
+    if let Some(state) = state {
+        layers.extend(state.props_live.iter().map(|(prop, _)| prop.slide.objects.as_slice()));
+        ahead.extend(state.editing.as_ref().map(|draft| draft.slide.objects.as_slice()));
+        ahead.extend(state.props.iter().map(|prop| prop.slide.objects.as_slice()));
+    }
+    // The media is a picture and messages, copyright and test patterns generate their own
+    // objects. An announcement can draw web boxes from both its slide and its layout.
+    let announcement_layout = announcement.and_then(|shown| sp_render::layout_objects(&shown.slide, &shown.theme));
+    if let Some(shown) = announcement {
+        layers.push(&shown.slide.objects);
+        layers.extend(announcement_layout.as_ref().map(|layout| layout.objects.as_slice()));
+    }
+    let mut wanted = web_boxes_wanted(&live, captions_wanted, &layers, &ahead);
+    // Those on screen first, then as many loaded ahead as there is room for.
+    wanted.sort_by_key(|(.., live)| !*live);
+    wanted.truncate(MOST_WEB_PAGES);
+    (wanted, pages_waited_for(&live, captions_wanted))
 }
 
 /// Media bin items a pack brings in, as they come: the id each had where the pack was made, and
@@ -4890,44 +4932,26 @@ impl App {
         voxlive_captions(&self.show, self.voxlive_slot, self.live_layout_objects().as_ref())
     }
 
-    /// Opens the pages web page boxes want, and closes the rest. The boxes on the slide on screen
-    /// (and in the layout behind it) are on screen; the boxes of the song open in the window and
-    /// of the slide being edited are loaded ahead, so a page has loaded and drawn by the time its
-    /// slide is shown, rather than flashing in as it loads. A page is kept while it is wanted,
+    /// Opens the pages web page boxes want, and closes the rest. The boxes of the song open in
+    /// the window, the editor's draft and the Props panel are loaded ahead, so a page has loaded
+    /// and drawn by the time its box goes on screen. A page is kept while it is wanted,
     /// and never loaded again only because its slide is shown again. A VoxLive screen's live
     /// address (it starts a paid translation) is never loaded ahead, nor opened for the screens
-    /// while no screen going out shows VoxLive's captions (`screens::voxlive_wanted`): then the
-    /// boxes of the captions on screen are only loaded ahead, as their free test pattern. It is
-    /// closed as soon as it leaves every screen, and opened anew each time it goes back. True
-    /// when the pages on screen changed (the screens are then told of them by
-    /// `refresh_output`).
+    /// on the slide layer while no screen going out shows VoxLive's captions
+    /// (`screens::voxlive_wanted`): then the slide's boxes are only loaded ahead, as their free
+    /// test pattern. A live address closes as soon as it leaves every screen and opens anew
+    /// each time it goes back. True when the pages on screen changed (the screens are then told
+    /// of them by `refresh_output`).
     fn sync_web_pages(&mut self) -> bool {
         let behind = self.live_layout_objects();
-        let voxlive = voxlive_captions(&self.show, self.voxlive_slot, behind.as_ref());
-        let (mut wanted, waited_for) = {
-            let mut live: Vec<&[sp_model::Object]> = Vec::new();
-            if let Some((_, slide)) = self.show.live_slide() {
-                live.push(&slide.objects);
-                live.extend(behind.as_ref().map(|behind| behind.objects.as_slice()));
-            }
-            let state = self.running.as_ref().map(|running| &running.home_state);
-            let stage = state.map(stage::shown_objects).unwrap_or_default();
-            // Worked out only while the captions are up.
-            let captions_wanted =
-                !voxlive || state.is_none_or(|state| screens::voxlive_wanted(&state.screens, &stage::pictured(state)));
-            let mut ahead: Vec<&[sp_model::Object]> = self
-                .show
-                .presentations()
-                .get(self.show.selected())
-                .map(|song| song.slides().map(|(_, slide)| slide.objects.as_slice()).collect())
-                .unwrap_or_default();
-            ahead.extend(state.and_then(|state| state.editing.as_ref()).map(|draft| draft.slide.objects.as_slice()));
-            (web_boxes_wanted(&live, captions_wanted, &stage, &ahead), pages_waited_for(&live, captions_wanted))
-        };
+        let (wanted, waited_for) = web_pages_wanted(
+            &self.show,
+            behind.as_ref(),
+            self.voxlive_slot,
+            self.running.as_ref().map(|running| &running.home_state),
+            self.announcing.as_ref().map(|announcing| &announcing.shown),
+        );
         let now = Instant::now();
-        // Those on screen first, then as many loaded ahead as there is room for.
-        wanted.sort_by_key(|(.., live)| !*live);
-        wanted.truncate(MOST_WEB_PAGES);
         let unchanged = wanted.len() == self.web_pages.len()
             && wanted.iter().zip(&self.web_pages).all(|((key, .., live), web)| *key == web.key && *live == web.live);
         if unchanged {
@@ -17320,7 +17344,7 @@ mod tests {
         assert!(super::pages_waited_for(&[&captions.objects], false).is_empty());
         // A stage layout with VoxLive's live display has it on the screens whatever slide is up:
         // it is never waited for, so it never holds the room's slide.
-        let stage = super::web_boxes_wanted(&[], false, &captions.objects, &[]);
+        let stage = super::web_boxes_wanted(&[], false, &[&captions.objects], &[]);
         assert!(stage.iter().any(|(_, url, .., live)| *live && super::web_costs(url)), "{stage:?}");
         let song = sp_model::parse_song_text("Psalm", "The first verse\n");
         let verse = &song.groups[0].slides[0];
@@ -17328,6 +17352,91 @@ mod tests {
         // A free page on a slide is on the screens at once, as ever.
         let page = sp_model::Slide::new(vec![sp_model::Object::web("https://example.com/clock".to_owned())]);
         assert!(super::pages_waited_for(&[&page.objects], true).is_empty());
+    }
+
+    #[test]
+    fn live_prop_web_boxes_are_wanted_without_a_live_slide() {
+        let show = Show::new(Vec::new());
+        let mut state = HomeState::default();
+        for name in ["clock", "notices"] {
+            let mut prop = props::Prop::new(name.to_owned());
+            prop.slide.objects.push(sp_model::Object::web(format!("https://example.com/{name}")));
+            state.props_live.push((prop, Instant::now()));
+        }
+        assert!(show.live_slide().is_none());
+        let (wanted, waited) = web_pages_wanted(&show, None, 0, Some(&state), None);
+        let pages: Vec<_> = wanted.iter().map(|(_, url, .., live)| (url.as_str(), *live)).collect();
+        assert_eq!(pages, [("https://example.com/clock", true), ("https://example.com/notices", true)]);
+        assert!(waited.is_empty());
+        assert!(clear_overlays(&mut state, &Command::Clear(sp_engine::Layer::Props)));
+        assert!(web_pages_wanted(&show, None, 0, Some(&state), None).0.is_empty());
+    }
+
+    #[test]
+    fn prop_draft_and_panel_web_boxes_load_ahead_within_the_page_limit() {
+        let show = Show::new(Vec::new());
+        let mut state = HomeState::default();
+        for index in 0..MOST_WEB_PAGES {
+            let mut prop = props::Prop::new(format!("Prop {index}"));
+            prop.slide.objects.push(sp_model::Object::web(format!("https://example.com/prop/{index}")));
+            state.props.push(prop);
+        }
+        let mut draft = studio::prop_draft(&state, 0).unwrap();
+        draft.slide.objects.push(sp_model::Object::web("https://example.com/draft".to_owned()));
+        state.editing = Some(draft);
+        let live = state.props.last().unwrap().clone();
+        state.props_live.push((live, Instant::now()));
+
+        let (wanted, _) = web_pages_wanted(&show, None, 0, Some(&state), None);
+        assert_eq!(wanted.len(), MOST_WEB_PAGES);
+        assert_eq!(wanted[0].1, format!("https://example.com/prop/{}", MOST_WEB_PAGES - 1));
+        assert!(wanted[0].4);
+        assert!(wanted[1..].iter().all(|(.., live)| !live));
+        assert!(wanted.iter().any(|(_, url, ..)| url == "https://example.com/draft"));
+        assert!(wanted.iter().any(|(_, url, ..)| url == "https://example.com/prop/1"));
+    }
+
+    #[test]
+    fn clearing_a_voxlive_prop_releases_the_paid_page_and_keeps_the_panel_standin() {
+        let show = Show::new(Vec::new());
+        let mut state = HomeState::default();
+        let live_url = "https://voxlive.app/listen/grace/screen/abc2345";
+        let mut prop = props::Prop::new("Captions".to_owned());
+        prop.slide.objects.push(sp_model::Object::web(live_url.to_owned()));
+        state.props_live.push((prop.clone(), Instant::now()));
+        state.props.push(prop);
+
+        let (wanted, waited) = web_pages_wanted(&show, None, 0, Some(&state), None);
+        assert_eq!(wanted.len(), 2);
+        assert_eq!((wanted[0].1.as_str(), wanted[0].4), (live_url, true));
+        assert!(waited.is_empty());
+        assert!(clear_overlays(&mut state, &Command::Clear(sp_engine::Layer::Props)));
+        let (wanted, _) = web_pages_wanted(&show, None, 0, Some(&state), None);
+        assert_eq!(wanted.len(), 1);
+        assert_eq!(
+            (wanted[0].1.as_str(), wanted[0].4),
+            ("https://voxlive.app/listen/grace/screen/abc2345?demo=1", false)
+        );
+    }
+
+    #[test]
+    fn announcement_slide_and_layout_web_boxes_are_wanted_until_cleared() {
+        let show = Show::new(Vec::new());
+        let mut theme = Theme::builtin();
+        let mut slide = Slide::new(vec![sp_model::Object::web("https://example.com/announcement".to_owned())]);
+        slide.template = Some(theme.templates[0].id);
+        theme.templates[0].objects.push(sp_model::Object::web("https://example.com/layout".to_owned()));
+        let announcement = output::Announcement {
+            slide: Arc::new(slide),
+            theme: Arc::new(theme),
+            video: None,
+            on_slide_screens: false,
+        };
+        let (wanted, waited) = web_pages_wanted(&show, None, 0, None, Some(&announcement));
+        let pages: Vec<_> = wanted.iter().map(|(_, url, .., live)| (url.as_str(), *live)).collect();
+        assert_eq!(pages, [("https://example.com/announcement", true), ("https://example.com/layout", true)]);
+        assert!(waited.is_empty());
+        assert!(web_pages_wanted(&show, None, 0, None, None).0.is_empty());
     }
 
     #[test]
