@@ -112,7 +112,6 @@
   "tools.timer.from": "От",
   "tools.timer.stops_at": "Остановка на",
   "tools.timer.never": "Никогда",
-  "tools.timer.runs_over": "Идёт дальше (считает после конца)",
   "tools.message.paste_first": "Сначала скопируйте или вырежьте сообщение",
   "tools.message.no_words": "Слов пока нет",
   "tools.message.summary.leaves": "уходит через {seconds} с",

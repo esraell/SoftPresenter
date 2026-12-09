@@ -975,7 +975,9 @@ impl Sink for Pretend {
     fn send(&self, _width: u32, _height: u32, _rgba: &[u8], _alpha: bool) {
         let Ok(mut turn) = self.turn.lock() else { return };
         let (wait, next) = pretend_turn(*turn, Instant::now(), self.frame);
-        std::thread::sleep(wait);
+        if !wait.is_zero() {
+            std::thread::sleep(wait);
+        }
         *turn = next;
     }
 

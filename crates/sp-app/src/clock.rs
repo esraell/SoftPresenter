@@ -151,6 +151,35 @@ impl TimeForm {
         }
         Some((hour, minute, second))
     }
+
+    /// Also reads the short forms accepted by the timer field, keeping its current half of
+    /// the day for an unmarked 12-hour time.
+    pub fn parse_timer_time(&self, typed: &str, current_hour: u8) -> Option<(u8, u8, u8)> {
+        let selected_pm = self.twelve.then_some(current_hour >= 12);
+        let lower = typed.trim().to_ascii_lowercase();
+        let figures = lower.trim_end_matches(|c: char| c.is_ascii_alphabetic() || c == '.').trim_end();
+        let marker = lower[figures.len()..].trim_start();
+        let period = match marker {
+            "" => Some(""),
+            "a" | "a." | "am" | "am." | "a.m" | "a.m." => Some(" am"),
+            "p" | "p." | "pm" | "pm." | "p.m" | "p.m." => Some(" pm"),
+            _ => None,
+        };
+        if let Some(period) = period {
+            let digits = |s: &str| s.bytes().all(|b| b.is_ascii_digit());
+            let (hour, minute) = if let Some((hour, minute)) = figures.split_once([':', '.']) {
+                (hour, minute)
+            } else if (3..=4).contains(&figures.len()) && digits(figures) {
+                figures.split_at(figures.len() - 2)
+            } else {
+                (figures, "00")
+            };
+            if (1..=2).contains(&hour.len()) && minute.len() == 2 && digits(hour) && digits(minute) {
+                return self.parse_time_of_day(&format!("{hour}:{minute}{period}"), selected_pm);
+            }
+        }
+        self.parse_time_of_day(typed, selected_pm)
+    }
 }
 
 /// One time as the computer wrote it, taken apart: the words before its figures, the figures

@@ -112,7 +112,6 @@
   "tools.timer.from": "Від",
   "tools.timer.stops_at": "Зупиняється на",
   "tools.timer.never": "Ніколи",
-  "tools.timer.runs_over": "Іти понад час (рахувати далі після кінця)",
   "tools.message.paste_first": "Спершу скопіюйте або виріжте повідомлення",
   "tools.message.no_words": "Тексту ще немає",
   "tools.message.summary.leaves": "зникає через {seconds} с",

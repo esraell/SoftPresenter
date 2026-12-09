@@ -112,7 +112,6 @@
   "tools.timer.from": "Von",
   "tools.timer.stops_at": "Stoppt bei",
   "tools.timer.never": "Nie",
-  "tools.timer.runs_over": "Überziehen (zählt nach dem Ende weiter)",
   "tools.message.paste_first": "Kopiere oder schneide zuerst eine Nachricht aus",
   "tools.message.no_words": "Noch kein Text",
   "tools.message.summary.leaves": "bleibt {seconds}\u00a0s",

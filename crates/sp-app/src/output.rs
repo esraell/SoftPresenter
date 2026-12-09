@@ -3892,6 +3892,8 @@ impl Output {
                 let _ = tell.send(OutputMsg::NdiReceivers);
             };
             let log: sp_ndi::Log = Arc::new(|line: &str, problem: bool| {
+                // The sender must keep its next turn even when the log file is busy.
+                crate::applog::never_wait_on_this_thread();
                 if problem {
                     crate::applog::problem("ndi", line);
                 } else {

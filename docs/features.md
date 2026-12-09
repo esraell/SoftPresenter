@@ -1201,19 +1201,19 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
 - Enter and Space leave the live controls alone when those controls have keyboard focus. Click
   to clear a layer, show or hide a message or prop, run a macro, start or stop announcements,
   or use the live video controls. The show's own shortcuts still work.
-- **Timers** count down, count down to a time of day, or count up. Each is a card with its
-  name, its time in the fixed-width face (green, on a green-tinted card, while it runs),
-  Reset, Start or Stop, and
-  ⋯ with Edit… (its name, what it counts, whether it runs over) and Delete. A click on the card
-  itself opens its settings under it, as Edit… does (the card is lighter under the pointer, with
-  the pointing hand); a second click folds them away, and a click on another card opens that
-  one's. A click on one of the card's keys does only that key's thing. A new name is kept
-  on Return or leaving the field (Escape puts the old one back; a name another timer has is
-  refused, with a cue saying why), and every message that shows the timer takes the new name with it,
-  so a message on the screens goes on showing its time; `sp timer rename OLD to NEW` and
-  `timer set NAME name NEW` do the same. A time-of-day target follows the computer's 12- or
-  24-hour clock. Stop holds the time left on the card and the screens. Reset holds the time
-  left as of now, and Start updates it to the time left until the target.
+- **Timers** count down, count down to a time of day, or count up. Each card shows its name
+  and a window with its time. The lamp and the time turn green while the timer runs. The card
+  has Reset and Start or Stop keys, and ⋯ offers Duplicate and Delete. A duplicate starts
+  stopped at its beginning. Click the card to open its settings or fold them away. Opening
+  another card closes the first. The + makes a timer at once and selects its name for typing.
+  A new name is kept on Return or leaving the field. Escape restores the old name, and a cue
+  appears if another timer already has the name. Messages that show the timer take the new name
+  with it, so a message on the screens keeps showing its time. The commands
+  `sp timer rename OLD to NEW` and `timer set NAME name NEW` do the same. A time-of-day target follows the computer's 12- or
+  24-hour clock. Type a target such as `10:30`, `1030` or `7 pm`, or use the clock key to
+  step by an hour or to the next or previous five-minute mark. Stop holds the time left on
+  the card and the screens. Reset holds the time left as of now, and Start updates it to the
+  time left until the target.
 - **Messages** shown over the slides, with the time or a timer in them (the time on a 12-hour
   or a 24-hour clock as the computer is set, as a clock on Automatic shows it), an optional time to
   leave by themselves, and a look of their own such as a band, a box in the middle or a lower

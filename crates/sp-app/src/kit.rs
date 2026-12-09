@@ -779,12 +779,24 @@ pub fn menu_line(ui: &mut egui::Ui) {
 /// is empty. Returns the text box's response: keep what was typed when it `lost_focus()`
 /// (leaving it, or Return), and leave things as they were when Escape was what left it.
 pub fn text_field(ui: &mut egui::Ui, rect: Rect, id: egui::Id, text: &mut String, faint: &str) -> egui::Response {
+    text_field_in(ui, rect, id, text, faint, FontId::proportional(13.0))
+}
+
+/// The same window with a particular face, such as the fixed-width face for a time.
+pub fn text_field_in(
+    ui: &mut egui::Ui,
+    rect: Rect,
+    id: egui::Id,
+    text: &mut String,
+    faint: &str,
+    font: FontId,
+) -> egui::Response {
     window(ui.painter(), rect, 6.0);
     let inner = Rect::from_min_max(pos2(rect.min.x + 9.0, rect.min.y + 1.0), pos2(rect.max.x - 9.0, rect.max.y - 1.0));
     let field = egui::TextEdit::singleline(text)
         .id(id)
-        .hint_text(egui::RichText::new(faint).color(TEXT_FAINT))
-        .font(FontId::proportional(13.0))
+        .hint_text(egui::RichText::new(faint).font(font.clone()).color(TEXT_FAINT))
+        .font(font)
         .background_color(Color32::TRANSPARENT)
         .frame(egui::Frame::new())
         .align(Align2::LEFT_CENTER)
@@ -877,18 +889,30 @@ impl Card {
         head: impl FnOnce(&mut egui::Ui, Rect) -> R,
         fold: impl FnOnce(&mut egui::Ui),
     ) -> CardShown<R> {
+        self.show_with_underlay(ui, |_, _| {}, head, fold)
+    }
+
+    /// Like [`Self::show`], but registers a drag grip under the card's own click target.
+    pub fn show_with_underlay<R>(
+        self,
+        ui: &mut egui::Ui,
+        underlay: impl FnOnce(&egui::Ui, Rect),
+        head: impl FnOnce(&mut egui::Ui, Rect) -> R,
+        fold: impl FnOnce(&mut egui::Ui),
+    ) -> CardShown<R> {
         let Card { id, open, lamp: card_lamp, tall, folds } = self;
         let width = ui.available_width();
         let slot = ui.painter().add(Shape::Noop);
         let (top, _) = ui.allocate_exact_size(vec2(width, tall), Sense::hover());
-        // The card's own click is made first, so its keys, made after it, lie over it.
-        let back = ui.interact(top, id.with("card"), Sense::click());
         let mut row =
             Rect::from_min_max(pos2(top.min.x + 11.0, top.min.y + 7.0), pos2(top.max.x - 8.0, top.max.y - 7.0));
         if let Some(lit) = card_lamp {
             lamp(ui, pos2(row.min.x + 3.0, top.center().y), 6.0, id.with("card lamp"), lit, Pace::Lamp);
             row.min.x += 6.0 + 8.0;
         }
+        underlay(ui, row);
+        // The card takes clicks over its drag grip, and its keys take clicks over the card.
+        let back = ui.interact(top, id.with("card"), Sense::click());
         let inner = head(ui, row);
         // The fold: laid out in full under the card, shown as far as it has grown.
         let grown_id = id.with("fold height");

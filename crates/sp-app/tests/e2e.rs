@@ -3845,10 +3845,13 @@ fn a_30_fps_video_goes_out_evenly_from_an_ndi_screen_that_sends_59_94_a_second()
         let upto = &line[..line.find(before)?];
         upto.rsplit(|c: char| !c.is_ascii_digit()).next()?.parse().ok()
     };
-    let lines: Vec<(u32, u32, u32, u32)> = quitted
+    let source_lines: Vec<_> = quitted
         .log
         .lines()
         .filter(|line| line.contains("NDI \"Even video\" at ") && line.contains("59.94fps"))
+        .collect();
+    let lines: Vec<(u32, u32, u32, u32)> = source_lines
+        .iter()
         .filter_map(|line| {
             Some((
                 figure(line, " pictures sent")?,
@@ -3868,7 +3871,8 @@ fn a_30_fps_video_goes_out_evenly_from_an_ndi_screen_that_sends_59_94_a_second()
          {late} late, {skipped} passed over (a sleep of 5 ms took up to {slept:.0?})",
         lines.len()
     ));
-    assert!(lines.len() >= 3, "the video played for too few of the source's lines{}", run.context());
+    let timing = || source_lines.join("\n");
+    assert!(lines.len() >= 3, "the video played for too few of the source's lines\n{}{}", timing(), run.context());
     if slept > Duration::from_millis(30) && (late > 3 || again * 10 < sent * 9 || skipped > 3) {
         let why = format!("this computer was too busy to time pictures by (a sleep of 5 ms took {slept:.0?})");
         say_skipped(name, &why);
@@ -3876,11 +3880,12 @@ fn a_30_fps_video_goes_out_evenly_from_an_ndi_screen_that_sends_59_94_a_second()
     }
     assert!(
         late <= 3,
-        "{late} of {sent} pictures went out late ({again} repeated, {skipped} skipped, longest 5 ms sleep {slept:.0?}){}",
+        "{late} of {sent} pictures went out late ({again} repeated, {skipped} skipped, longest 5 ms sleep {slept:.0?})\n{}{}",
+        timing(),
         run.context()
     );
-    assert!(again * 10 >= sent * 9, "{again} sent again between {sent} new pictures{}", run.context());
-    assert!(skipped <= 3, "{skipped} of {sent} pictures were passed over{}", run.context());
+    assert!(again * 10 >= sent * 9, "{again} sent again between {sent} new pictures\n{}{}", timing(), run.context());
+    assert!(skipped <= 3, "{skipped} of {sent} pictures were passed over\n{}{}", timing(), run.context());
 }
 
 /// A screen's window uncovered while a fade is under way (another window going from over it, as

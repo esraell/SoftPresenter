@@ -2,7 +2,7 @@
 //! Audio and VoxLive.
 //!
 //! Each tab is a heading in small capitals and a list of cards. A card whose thing is on screen
-//! is tinted orange, one whose thing runs (a timer) green; its buttons keep their grey, and keep
+//! is marked in orange and a running timer lights a green lamp. The keys keep their grey and
 //! their width whatever they say, so nothing moves. What a card can do beyond its buttons is in
 //! its ⋯ menu, which a right-click on the card opens too. A timer's card itself takes a click,
 //! which opens the timer's settings under it (a second click folds them away); the card's keys
@@ -24,9 +24,9 @@ use crate::messages::Message;
 use crate::quick_help::Hint;
 use crate::screens::Kind;
 use crate::studio::{
-    CARD, CARD_RUNNING, CARD_RUNNING_HOVER, CARD_SHOWN, Flat, HOVER, PANEL, RADIUS_CARD, READY, TEXT, TEXT_DIM,
-    TEXT_FAINT, Thumb, clicked_by_pointer, fixed, fixed_semibold, flat_button, flat_button_width, icon_key,
-    own_picture, paint_spaced, quiet_icon, semibold, signature, spaced,
+    CARD, CARD_RUNNING, CARD_SHOWN, Flat, HOVER, PANEL, RADIUS_CARD, READY, TEXT, TEXT_DIM, TEXT_FAINT, Thumb,
+    clicked_by_pointer, fixed, fixed_semibold, flat_button, flat_button_width, own_picture, paint_spaced, quiet_icon,
+    semibold, signature, spaced,
 };
 use crate::timers::{self, Timer};
 
@@ -209,7 +209,7 @@ fn empty_note(ui: &mut egui::Ui, words: &str) {
 /// of the card grey that says its thing is on screen or running), round corners, and room
 /// round what it holds. The plate is drawn behind what the card holds, once they are laid out,
 /// so `contents` may change it through the `fill` it is given: a card whose face takes a click
-/// is drawn lighter while the pointer rests on it (see the timer's card).
+/// is drawn lighter while the pointer rests on it.
 fn card<R>(ui: &mut egui::Ui, fill: Color32, contents: impl FnOnce(&mut egui::Ui, &mut Color32) -> R) -> R {
     let behind = ui.painter().add(egui::Shape::Noop);
     let mut prepared = egui::Frame::new().inner_margin(CARD_MARGIN).begin(ui);
@@ -315,73 +315,6 @@ fn more_key(ui: &egui::Ui, rect: Rect, id: egui::Id) -> egui::Response {
     quiet_icon(ui, rect, id, Icon::More, 16.0, 0.6, None).hint(t("tools.more", "More"))
 }
 
-/// A field for a length of time. Returns `Some` once it is left with something that reads
-/// (`Some(None)` when it was emptied).
-fn clock_field(ui: &mut egui::Ui, id: egui::Id, current: Option<u32>, empty: &str) -> Option<Option<u32>> {
-    let shown = current.map(|seconds| timers::clock_text(i64::from(seconds))).unwrap_or_default();
-    let text = clock_edit(ui, id, shown, empty)?;
-    if text.trim().is_empty() { Some(None) } else { timers::parse_clock(&text).map(Some) }
-}
-
-/// Keeps the draft while the field has the keyboard and returns it when the field is left.
-fn clock_edit(ui: &mut egui::Ui, id: egui::Id, shown: String, empty: &str) -> Option<String> {
-    let mut text = ui.data(|data| data.get_temp::<String>(id)).unwrap_or(shown);
-    let response = ui
-        .add(egui::TextEdit::singleline(&mut text).id(id).background_color(PANEL).desired_width(96.0).hint_text(empty))
-        .hint(t("quickhelp.tools.timer.time", "The time, as minutes and seconds, or a time of day."));
-    if response.lost_focus() {
-        ui.data_mut(|data| data.remove::<String>(id));
-        return Some(text);
-    }
-    if response.has_focus() {
-        ui.data_mut(|data| data.insert_temp(id, text));
-    }
-    None
-}
-
-fn time_of_day_field(
-    ui: &mut egui::Ui,
-    id: egui::Id,
-    form: &crate::clock::TimeForm,
-    current: (u8, u8, u8),
-) -> Option<(u8, u8, u8)> {
-    let (hour, minute, second) = current;
-    let (h, m, s) = (u32::from(hour), u32::from(minute), u32::from(second));
-    let shown = if form.twelve && second == 0 { form.hours_minutes(h, m) } else { form.figures(h, m, s) };
-    let was_pm = hour >= 12;
-    let mut pm = was_pm;
-    let mut period = |ui: &mut egui::Ui| {
-        let font = egui::TextStyle::Button.resolve(ui.style());
-        let width = crate::studio::widest(ui, &[&form.am, &form.pm], &font) + 28.0;
-        let hint = t("quickhelp.tools.timer.period", "Choose whether the target time is AM or PM.");
-        egui::ComboBox::from_id_salt(id.with("period"))
-            .selected_text(if pm { form.pm.as_str() } else { form.am.as_str() })
-            .width(width)
-            .show_ui(ui, |ui| {
-                ui.selectable_value(&mut pm, false, form.am.as_str()).hint(hint);
-                ui.selectable_value(&mut pm, true, form.pm.as_str()).hint(hint);
-            })
-            .response
-            .hint(hint);
-    };
-    let typed = ui
-        .horizontal(|ui| {
-            if form.twelve && form.marker_first {
-                period(ui);
-            }
-            let typed = clock_edit(ui, id, shown, "");
-            if form.twelve && !form.marker_first {
-                period(ui);
-            }
-            typed
-        })
-        .inner;
-    let typed = typed.and_then(|text| form.parse_time_of_day(&text, form.twelve.then_some(pm)));
-    typed
-        .or_else(|| (pm != was_pm).then_some((hour % 12 + if pm { 12 } else { 0 }, minute, second)))
-        .filter(|&time| time != current)
-}
-
 /// How long until the clock's next whole second, when a running timer's readout is drawn again.
 /// Every timer, and the clock in the top bar, are drawn at the same moment, so the window is
 /// drawn once a second however many run; a timer started part way through a second shows its
@@ -396,170 +329,114 @@ fn until_next_second() -> Duration {
 enum TimerAsk {
     Toggle,
     Reset,
-    Edit,
+    Fold,
+    Duplicate,
     Delete,
 }
 
-/// A timer's menu, behind its ⋯ and a right-click on its card.
-fn timer_menu(ui: &mut egui::Ui, open: bool) -> Option<TimerAsk> {
-    let mut asked = None;
-    if ui.add(egui::Button::selectable(open, t("tools.menu.edit", "Edit…"))).clicked() {
-        asked = Some(TimerAsk::Edit);
-    }
-    ui.separator();
-    if ui.button(t("tools.menu.delete", "Delete")).clicked() {
-        asked = Some(TimerAsk::Delete);
-    }
-    asked
+fn timer_menu(ui: &mut egui::Ui) -> Option<TimerAsk> {
+    let duplicate = t("tools.menu.duplicate", "Duplicate");
+    let copy = kit::menu_row(ui, None, None, duplicate).hint(duplicate).clicked();
+    kit::menu_line(ui);
+    let delete = t("tools.menu.delete", "Delete");
+    let remove = kit::menu_row(ui, None, None, delete).hint(delete).clicked();
+    if copy { Some(TimerAsk::Duplicate) } else { remove.then_some(TimerAsk::Delete) }
 }
 
 fn timers_tab(ui: &mut egui::Ui, state: &mut HomeState) {
     let (_, add) = heading(ui, t("right.tab.timers", "Timers"), Some(t("tools.timer.new", "New timer")));
     kit::under_heading(ui);
+    let select_name = egui::Id::unique("select new timer name");
+    let frame = ui.ctx().cumulative_frame_nr();
+    let pending = ui.data_mut(|data| {
+        let (id, made_in) = data.get_temp::<(sp_model::Uuid, u64)>(select_name)?;
+        if frame == made_in {
+            return None;
+        }
+        data.remove::<(sp_model::Uuid, u64)>(select_name);
+        Some(id)
+    });
     if add {
         let base = t("tools.timer.default_name", "Timer");
         let name = kit::fresh_name(state.timers.iter().map(|timer| timer.name.as_str()), base);
         let timer = Timer::new(name);
         state.timer_open = Some(timer.id);
+        ui.data_mut(|data| data.insert_temp(select_name, (timer.id, frame)));
+        ui.ctx().request_repaint();
         state.timers.push(timer);
         state.timers_changed = true;
     }
     if state.timers.is_empty() {
-        empty_note(ui, t("tools.timer.none", "No timers. Press + to add one."));
+        kit::note(ui, t("tools.timer.none", "No timers. Press + to add one."));
         return;
     }
+    ui.spacing_mut().item_spacing.y = kit::CARD_APART;
     let now = Instant::now();
     let day = timers::seconds_into_day();
     let form = state.clock.known().clone();
-    let mut asked: Option<(usize, TimerAsk)> = None;
-    let next_tick = state.timers.iter().any(Timer::running).then(until_next_second);
+    let mut asked = None;
     for index in 0..state.timers.len() {
-        let id = state.timers[index].id;
-        let open = state.timer_open == Some(id);
-        let running = state.timers[index].running();
-        card(ui, if running { CARD_RUNNING } else { CARD }, |ui, fill| {
-            let timer = &state.timers[index];
-            let width = ui.available_width();
-            // The time, in the fixed-width face: room is kept for its longest (with a minus sign
-            // when the timer may run over), so the name beside it never moves.
-            let time_font = fixed(17.0);
-            let longest = if timer.allow_overrun { "-00:00:00" } else { "00:00:00" };
-            let time_wide = spaced(ui, longest, time_font.clone(), TEXT_DIM, -0.5).size().x;
-            let time = timer.text(now, day);
-            let ink = if running { READY } else { TEXT_DIM };
-            let name_wide = width - 3.0 * CARD_KEY - 4.0 * CARD_GAP - time_wide;
-            let name = fitted(ui, &timer.name, name_font(), TEXT, name_wide, 2);
-            let (row, _) = ui.allocate_exact_size(vec2(width, name.size().y.max(CARD_KEY)), Sense::hover());
-            // The card itself takes a click, which opens the timer's settings under it (or folds
-            // them away): it is lighter under the pointer, with the pointing hand. Its keys lie
-            // over it, so a click on one of them is that key's alone, and the card stays as it was.
-            let y = row.center().y;
-            let key = |place: f32| {
-                Rect::from_min_size(
-                    pos2(row.max.x - place * (CARD_KEY + CARD_GAP) - CARD_KEY, y - CARD_KEY / 2.0),
-                    vec2(CARD_KEY, CARD_KEY),
-                )
-            };
-            // Dragged by its name or its time, it is carried to a slide, which then starts the
-            // timer as it goes on screen.
-            let grip = Rect::from_min_max(
-                row.min - vec2(f32::from(CARD_MARGIN.left), f32::from(CARD_MARGIN.top)),
-                pos2(key(2.0).min.x - CARD_GAP, row.max.y + f32::from(CARD_MARGIN.bottom)),
-            );
-            carry_card(
+        let timer = &state.timers[index];
+        let id = timer.id;
+        let card_id = egui::Id::unique(("timer card", id));
+        let mut settings = None;
+        let shown = kit::Card::new(card_id)
+            .open(state.timer_open == Some(id))
+            .lamp(timer.running().then_some(kit::OK))
+            .show_with_underlay(
                 ui,
-                grip,
-                egui::Id::unique(("timer carried", id)),
-                crate::home::CardDrag::Timer(id),
-                &timer.name,
+                |ui, row| {
+                    let [reset, _, _] = timer_keys(row);
+                    carry_card(
+                        ui,
+                        row.with_max_x(reset.min.x - TIMER_GAP),
+                        egui::Id::unique(("timer carried", id)),
+                        crate::home::CardDrag::Timer(id),
+                        &timer.name,
+                    );
+                },
+                |ui, row| timer_head(ui, row, card_id, timer, now, day),
+                |ui| settings = Some(timer_settings(ui, timer, &form, pending == Some(id))),
             );
-            let back = card_back(ui, row, egui::Id::unique(("timer card", id)))
-                .on_hover_cursor(egui::CursorIcon::PointingHand);
-            if back.hovered() {
-                *fill = if running { CARD_RUNNING_HOVER } else { HOVER };
-            }
-            if numbered(ui, state, row, index) {
-                asked = Some((index, TimerAsk::Toggle));
-            }
-            ui.painter().galley(pos2(row.min.x, y - name.size().y / 2.0), name, TEXT);
-            let time_right = key(2.0).min.x - CARD_GAP;
-            paint_spaced(ui, pos2(time_right, y), Align2::RIGHT_CENTER, &time, time_font, ink, -0.5);
-            let reset = icon_key(ui, key(2.0), egui::Id::unique(("timer reset", id)), Icon::Back, 15.0, true)
-                .hint(t("tools.timer.reset", "Reset"));
-            if clicked_by_pointer(&reset) {
-                asked = Some((index, TimerAsk::Reset));
-            }
-            let (icon, hint) = if running {
-                (Icon::Pause, t("tools.timer.stop", "Stop"))
-            } else {
-                (Icon::Play, t("tools.timer.start", "Start"))
-            };
-            let start = icon_key(ui, key(1.0), egui::Id::unique(("timer start", id)), icon, 12.0, true).hint(hint);
-            if clicked_by_pointer(&start) {
-                asked = Some((index, TimerAsk::Toggle));
-            }
-            let more = more_key(ui, key(0.0), egui::Id::unique(("timer more", id)));
-            egui::Popup::menu(&more).show(|ui| {
-                if let Some(ask) = timer_menu(ui, open) {
-                    asked = Some((index, ask));
+        let head = shown.head.on_hover_cursor(egui::CursorIcon::PointingHand).hint(t(
+            "quickhelp.tools.timer.card",
+            "Open this timer's settings under the card, or fold them away. Dragged onto a slide, the timer starts when that slide goes on screen.",
+        )).status(timer.describe(&form));
+        if numbered_at(ui, &state.numbers, head.rect, index) {
+            asked = Some((index, TimerAsk::Toggle));
+        }
+        if let Some(action) = shown.inner {
+            asked = Some((index, action));
+        }
+        if timer_fold_clicked(ui, &head) {
+            asked = Some((index, TimerAsk::Fold));
+        }
+        if let Some(Some(action)) = kit::context_menu(&head, timer_menu) {
+            asked = Some((index, action));
+        }
+        if let Some((kind, overrun, renamed)) = settings {
+            let timer = &mut state.timers[index];
+            let kind_changed = kind != timer.kind;
+            if kind_changed || overrun != timer.allow_overrun {
+                let reset = std::mem::discriminant(&kind) != std::mem::discriminant(&timer.kind)
+                    || (kind_changed && matches!(kind, timers::Kind::CountdownTo { .. }) && !timer.running());
+                timer.kind = kind;
+                timer.allow_overrun = overrun;
+                if reset {
+                    timer.reset(day);
                 }
-            });
-            // A click opens the timer's settings, or folds them away. Only a click on its own: the
-            // later clicks of a double-click (as those used to opening the settings give) or a
-            // triple-click change nothing, since their first has done it.
-            if back.clicked() {
-                // A click on the same card within the double-click time is one of those later
-                // clicks: it changes nothing. Kept in egui's memory, by card.
-                let now = ui.input(|input| input.time);
-                let delay = ui.ctx().options(|options| options.input_options.max_double_click_delay);
-                let last_click = egui::Id::unique("timer card last click");
-                let last: Option<(usize, f64)> = ui.data(|data| data.get_temp(last_click));
-                if !last.is_some_and(|(card, at)| card == index && now - at < delay) {
-                    asked = Some((index, TimerAsk::Edit));
-                }
-                ui.data_mut(|data| data.insert_temp(last_click, (index, now)));
+                state.timers_changed = true;
+                ui.ctx().request_repaint();
             }
-            back.hint(t(
-                "quickhelp.tools.timer.card",
-                "Open this timer's settings under the card, or fold them away. Dragged onto a slide, the timer starts when that slide goes on screen.",
-            ))
-                .status(timer.describe(&form))
-                .context_menu(|ui| {
-                    if let Some(ask) = timer_menu(ui, open) {
-                        asked = Some((index, ask));
-                    }
-                });
-            if open {
-                let (changed, renamed) = timer_settings(ui, &mut state.timers[index], &form, day);
-                state.timers_changed |= changed;
-                if let Some(name) = renamed
-                    && let Err(problem) = state.rename_timer(index, &name)
-                {
-                    state.notices.refuse(problem);
-                }
-                ui.add_space(6.0);
-                let done = Rect::from_min_size(ui.cursor().min, vec2(64.0, 24.0));
-                ui.allocate_rect(done, Sense::hover());
-                if flat_button(
-                    ui,
-                    done,
-                    egui::Id::unique(("timer done", id)),
-                    t("tools.done", "Done"),
-                    FontId::proportional(11.5),
-                    Flat::Plain,
-                    true,
-                )
-                .hint(t("quickhelp.tools.done", "Fold this card\u{2019}s settings away."))
-                .clicked()
-                {
-                    state.timer_open = None;
-                }
+            if let Some(name) = renamed
+                && let Err(problem) = state.rename_timer(index, &name)
+            {
+                state.notices.refuse(problem);
             }
-        });
+        }
     }
-    // The readout of a running timer moves on once a second, and only while one runs.
-    if let Some(wait) = next_tick {
-        ui.ctx().request_repaint_after(wait + Duration::from_millis(5));
+    if asked.is_some() {
+        ui.ctx().request_repaint();
     }
     match asked {
         Some((index, TimerAsk::Toggle)) => {
@@ -571,138 +448,321 @@ fn timers_tab(ui: &mut egui::Ui, state: &mut HomeState) {
             }
         }
         Some((index, TimerAsk::Reset)) => state.timers[index].reset(day),
-        Some((index, TimerAsk::Edit)) => {
+        Some((index, TimerAsk::Fold)) => {
             let id = state.timers[index].id;
             state.timer_open = if state.timer_open == Some(id) { None } else { Some(id) };
         }
-        // At once: Undo puts it back.
+        Some((index, TimerAsk::Duplicate)) => {
+            let source = &state.timers[index];
+            let name = kit::fresh_name(state.timers.iter().map(|timer| timer.name.as_str()), &source.name);
+            let mut copy = Timer::new(name);
+            copy.kind = source.kind;
+            copy.allow_overrun = source.allow_overrun;
+            copy.reset(day);
+            state.timers.insert(index + 1, copy);
+            state.timers_changed = true;
+        }
         Some((index, TimerAsk::Delete)) => {
             state.delete_timer(index);
         }
         None => {}
     }
+    if state.timers.iter().any(Timer::running) {
+        ui.ctx().request_repaint_after(until_next_second() + Duration::from_millis(5));
+    }
 }
 
-/// A timer's settings, under its card while they are open: its name, what it counts, and
-/// whether it runs over. Returns true when one changed, and a new name once one is typed: it is
-/// kept on Return or leaving the field (Escape puts the old one back), and then given to the
-/// timer and the messages that show it together (see `HomeState::rename_timer`).
+const TIMER_GAP: f32 = 8.0;
+
+fn timer_keys(row: Rect) -> [Rect; 3] {
+    let slot = |right, size| Rect::from_center_size(pos2(right - size / 2.0, row.center().y), vec2(size, size));
+    let more = slot(row.max.x, 26.0);
+    let start = slot(more.min.x - TIMER_GAP, 34.0);
+    let reset = slot(start.min.x - TIMER_GAP, 34.0);
+    [reset, start, more]
+}
+
+fn timer_head(ui: &egui::Ui, row: Rect, card_id: egui::Id, timer: &Timer, now: Instant, day: u32) -> Option<TimerAsk> {
+    let [reset, start, more] = timer_keys(row);
+    let y = row.center().y;
+    let time_font = fixed(17.0);
+    let longest = if timer.allow_overrun { "-00:00:00" } else { "00:00:00" };
+    let wide = spaced(ui, longest, time_font.clone(), TEXT_DIM, 0.0).size().x + 20.0;
+    let right = reset.min.x - TIMER_GAP;
+    let readout = Rect::from_min_size(pos2(right - wide, y - 15.0), vec2(wide, 30.0));
+    let name = fitted(ui, &timer.name, name_font(), TEXT, readout.min.x - TIMER_GAP - row.min.x, 2);
+    ui.painter().galley(pos2(row.min.x, y - name.size().y / 2.0), name, TEXT);
+    kit::window(ui.painter(), readout, 6.0);
+    let running = timer.running();
+    let lit = kit::lit_amount(ui.ctx(), card_id.with("readout"), running, kit::Pace::Lamp);
+    let ink = kit::mixed(kit::OK, TEXT_DIM, lit);
+    paint_spaced(ui, readout.center(), Align2::CENTER_CENTER, &timer.text(now, day), time_font, ink, 0.0);
+    let id = timer.id;
+    let reset = kit::mark_key(ui, reset, egui::Id::unique(("timer reset", id)), Icon::Back, 15.0, true)
+        .hint(t("tools.timer.reset", "Reset"));
+    let (icon, hint) = if running {
+        (Icon::Pause, t("tools.timer.stop", "Stop"))
+    } else {
+        (Icon::Play, t("tools.timer.start", "Start"))
+    };
+    let start = kit::mark_key(ui, start, egui::Id::unique(("timer start", id)), icon, 12.0, false).hint(hint);
+    let more = more_key(ui, more, egui::Id::unique(("timer more", id)));
+    let menu = kit::menu(&more, timer_menu).flatten();
+    if clicked_by_pointer(&start) {
+        Some(TimerAsk::Toggle)
+    } else if clicked_by_pointer(&reset) {
+        Some(TimerAsk::Reset)
+    } else {
+        menu
+    }
+}
+
+fn timer_fold_clicked(ui: &egui::Ui, head: &egui::Response) -> bool {
+    if !head.clicked() {
+        return false;
+    }
+    if !clicked_by_pointer(head) {
+        return true;
+    }
+    // Later clicks of a double- or triple-click on the same card leave the fold alone.
+    let now = ui.input(|input| input.time);
+    let delay = ui.ctx().options(|options| options.input_options.max_double_click_delay);
+    let last_click = egui::Id::unique("timer card last click");
+    ui.data_mut(|data| {
+        let last: Option<(egui::Id, f64)> = data.get_temp(last_click);
+        data.insert_temp(last_click, (head.id, now));
+        !last.is_some_and(|(id, at)| id == head.id && now - at < delay)
+    })
+}
+
+/// Keeps a field's draft while it has the keyboard, then gives back what was committed.
+fn timer_draft(
+    ui: &mut egui::Ui,
+    rect: Rect,
+    id: egui::Id,
+    shown: String,
+    faint: &str,
+    hint: &str,
+    font: Option<FontId>,
+) -> Option<String> {
+    let draft_id = id.with("typed");
+    let mut text = ui.data(|data| data.get_temp::<String>(draft_id)).unwrap_or(shown);
+    let field = if let Some(font) = font {
+        kit::text_field_in(ui, rect, id, &mut text, faint, font)
+    } else {
+        kit::text_field(ui, rect, id, &mut text, faint)
+    }
+    .hint(hint);
+    let left = field.lost_focus();
+    if field.has_focus() && !left {
+        ui.data_mut(|data| data.insert_temp(draft_id, text));
+        None
+    } else {
+        ui.data_mut(|data| data.remove::<String>(draft_id));
+        if left {
+            ui.ctx().request_repaint();
+        }
+        (left && !ui.input(|input| input.key_pressed(egui::Key::Escape))).then_some(text)
+    }
+}
+
 fn timer_settings(
     ui: &mut egui::Ui,
-    timer: &mut Timer,
+    timer: &Timer,
     form: &crate::clock::TimeForm,
-    day: u32,
-) -> (bool, Option<String>) {
-    ui.add_space(8.0);
-    let mut changed = false;
-    let mut renamed = None;
-    egui::Grid::new(("timer settings", timer.id)).num_columns(2).spacing([10.0, 8.0]).show(ui, |ui| {
-        ui.label(egui::RichText::new(t("tools.timer.name", "Name")).color(TEXT_DIM));
-        // The name as typed so far, while the field has the keyboard.
-        let field_id = egui::Id::unique(("timer name", timer.id));
-        let draft_id = field_id.with("typed");
-        let mut typed = ui.data(|data| data.get_temp::<String>(draft_id)).unwrap_or_else(|| timer.name.clone());
-        let field = ui
-            .add(egui::TextEdit::singleline(&mut typed).id(field_id).background_color(PANEL).desired_width(160.0))
-            .hint(t("quickhelp.tools.timer.name", "This timer\u{2019}s name, as messages and the stage use it."));
-        if field.lost_focus() {
-            let escape = ui.input(|input| input.key_pressed(egui::Key::Escape));
-            if !escape && typed.trim() != timer.name {
-                renamed = Some(typed.trim().to_owned());
-            }
-            ui.data_mut(|data| data.remove::<String>(draft_id));
-        } else if field.has_focus() {
-            ui.data_mut(|data| data.insert_temp(draft_id, typed));
-        } else {
-            ui.data_mut(|data| data.remove::<String>(draft_id));
+    select_name: bool,
+) -> (timers::Kind, bool, Option<String>) {
+    use timers::Kind;
+    let id = egui::Id::unique(("timer settings", timer.id));
+    let name_id = egui::Id::unique(("timer name", timer.id));
+    let renamed = kit::fold_row(ui, t("tools.timer.name", "Name"), |ui, rect| {
+        if select_name {
+            kit::select_all(ui, name_id, &timer.name);
         }
-        ui.end_row();
-        ui.label(egui::RichText::new(t("tools.timer.counts", "Counts")).color(TEXT_DIM));
-        let (down_from, down_to, up) = (
-            t("tools.timer.kind.down_from", "Down from a length"),
-            t("tools.timer.kind.down_to", "Down to a time of day"),
-            t("tools.timer.kind.up", "Up"),
-        );
-        let kind_name = match timer.kind {
-            timers::Kind::Countdown { .. } => down_from,
-            timers::Kind::CountdownTo { .. } => down_to,
-            timers::Kind::Elapsed { .. } => up,
-        };
-        // Wide enough for the longest choice in the language set, beside the arrow.
-        let font = egui::TextStyle::Button.resolve(ui.style());
-        let wide = (crate::studio::widest(ui, &[down_from, down_to, up], &font) + 40.0).max(160.0);
-        egui::ComboBox::from_id_salt(("timer type", timer.id))
-            .selected_text(kind_name)
-            .width(wide)
-            .show_ui(ui, |ui| {
-                let choices = [
-                    (down_from, timers::Kind::Countdown { seconds: 300 }),
-                    (down_to, timers::Kind::CountdownTo { hour: 11, minute: 0, second: 0 }),
-                    (up, timers::Kind::Elapsed { start: 0, end: None }),
-                ];
-                for (name, kind) in choices {
-                    let same = std::mem::discriminant(&kind) == std::mem::discriminant(&timer.kind);
-                    if ui.add(egui::Button::selectable(same, name)).clicked() && !same {
-                        timer.kind = kind;
-                        timer.reset(day);
-                        changed = true;
-                    }
+        timer_draft(
+            ui,
+            rect,
+            name_id,
+            timer.name.clone(),
+            "",
+            t("quickhelp.tools.timer.name", "This timer’s name, as messages and the stage use it."),
+            None,
+        )
+    })
+    .filter(|name| name.trim() != timer.name);
+    let choices = [
+        (t("tools.timer.kind.down_from", "Down from a length"), Kind::Countdown { seconds: 300 }),
+        (t("tools.timer.kind.down_to", "Down to a time of day"), Kind::CountdownTo { hour: 11, minute: 0, second: 0 }),
+        (t("tools.timer.kind.up", "Up"), Kind::Elapsed { start: 0, end: None }),
+    ];
+    let selected = match timer.kind {
+        Kind::Countdown { .. } => 0,
+        Kind::CountdownTo { .. } => 1,
+        Kind::Elapsed { .. } => 2,
+    };
+    let picked = kit::fold_row(ui, t("tools.timer.counts", "Counts"), |ui, rect| {
+        let field = kit::choice(ui, rect, id.with("counts"), choices[selected].0, kit::ChoiceLook::Window).hint(t(
+            "quickhelp.tools.timer.kind",
+            "How this timer counts: down from a time, down to a time of day, or up.",
+        ));
+        kit::menu(&field, |ui| {
+            let mut picked = None;
+            for (index, (words, kind)) in choices.into_iter().enumerate() {
+                if kit::menu_row(ui, Some(index == selected), None, words).hint(words).clicked() && index != selected {
+                    picked = Some(kind);
                 }
-            })
-            .response
-            .hint(t(
-                "quickhelp.tools.timer.kind",
-                "How this timer counts: down from a time, down to a time of day, or up.",
-            ));
-        ui.end_row();
-        match timer.kind {
-            timers::Kind::Countdown { seconds } => {
-                ui.label(egui::RichText::new(t("tools.timer.length", "Length")).color(TEXT_DIM));
-                if let Some(Some(seconds)) =
-                    clock_field(ui, ui.scope_id().with(("duration", timer.id)), Some(seconds), "00:05:00")
-                {
-                    timer.kind = timers::Kind::Countdown { seconds };
-                    changed = true;
-                }
-                ui.end_row();
             }
-            timers::Kind::CountdownTo { hour, minute, second } => {
-                ui.label(egui::RichText::new(t("tools.timer.time", "Time")).color(TEXT_DIM));
-                if let Some((hour, minute, second)) =
-                    time_of_day_field(ui, ui.scope_id().with(("time", timer.id)), form, (hour, minute, second))
-                {
-                    timer.kind = timers::Kind::CountdownTo { hour, minute, second };
-                    if !timer.running() {
-                        timer.reset(day);
-                    }
-                    changed = true;
-                }
-                ui.end_row();
-            }
-            timers::Kind::Elapsed { start, end } => {
-                ui.label(egui::RichText::new(t("tools.timer.from", "From")).color(TEXT_DIM));
-                if let Some(Some(start)) =
-                    clock_field(ui, ui.scope_id().with(("start", timer.id)), Some(start), "00:00:00")
-                {
-                    timer.kind = timers::Kind::Elapsed { start, end };
-                    changed = true;
-                }
-                ui.end_row();
-                ui.label(egui::RichText::new(t("tools.timer.stops_at", "Stops at")).color(TEXT_DIM));
-                let never = t("tools.timer.never", "Never");
-                if let Some(end) = clock_field(ui, ui.scope_id().with(("end", timer.id)), end, never) {
-                    timer.kind = timers::Kind::Elapsed { start, end };
-                    changed = true;
-                }
-                ui.end_row();
-            }
-        }
+            picked
+        })
+        .flatten()
     });
-    changed |= ui
-        .checkbox(&mut timer.allow_overrun, t("tools.timer.runs_over", "Runs over (counts on past the end)"))
-        .hint(t("quickhelp.tools.timer.overrun", "Go on counting past the end, so a running-over shows."))
-        .changed();
-    (changed, renamed)
+    let kind = match picked.unwrap_or(timer.kind) {
+        Kind::Countdown { seconds } => {
+            let length = timer_duration(ui, t("tools.timer.length", "Length"), id.with("duration"), Some(seconds), "");
+            Kind::Countdown { seconds: length.flatten().unwrap_or(seconds) }
+        }
+        Kind::CountdownTo { hour, minute, second } => {
+            let (hour, minute, second) = kit::fold_row(ui, t("tools.timer.time", "Time"), |ui, rect| {
+                timer_time_field(ui, rect, id.with("time"), form, (hour, minute, second))
+            });
+            Kind::CountdownTo { hour, minute, second }
+        }
+        Kind::Elapsed { start, end } => {
+            let from = timer_duration(ui, t("tools.timer.from", "From"), id.with("start"), Some(start), "");
+            let stops = timer_duration(
+                ui,
+                t("tools.timer.stops_at", "Stops at"),
+                id.with("end"),
+                end,
+                t("tools.timer.never", "Never"),
+            );
+            Kind::Elapsed { start: from.flatten().unwrap_or(start), end: stops.unwrap_or(end) }
+        }
+    };
+    let (keys, overrun) = kit::fold_switch(
+        ui,
+        id.with("overrun"),
+        t("dash.timer.runs_over", "Runs over"),
+        t("dash.timer.runs_over.about", "Counts on past the end"),
+        timer.allow_overrun,
+    );
+    for key in keys {
+        key.hint(t("quickhelp.tools.timer.overrun", "Go on counting past the end, so a running-over shows."));
+    }
+    (kind, overrun.unwrap_or(timer.allow_overrun), renamed)
+}
+
+/// A duration, or an empty field when the timer may count with no end.
+fn timer_duration(
+    ui: &mut egui::Ui,
+    caption: &str,
+    id: egui::Id,
+    current: Option<u32>,
+    faint: &str,
+) -> Option<Option<u32>> {
+    let shown = current.map(|seconds| timers::clock_text(i64::from(seconds))).unwrap_or_default();
+    let typed = kit::fold_row(ui, caption, |ui, rect| {
+        timer_draft(ui, rect, id, shown, faint, timer_time_hint(), Some(fixed(13.0)))
+    })?;
+    if typed.trim().is_empty() { Some(None) } else { timers::parse_clock(&typed).map(Some) }
+}
+
+fn timer_time_hint() -> &'static str {
+    t("quickhelp.tools.timer.time", "The time, as minutes and seconds, or a time of day.")
+}
+
+fn timer_time_field(
+    ui: &mut egui::Ui,
+    rect: Rect,
+    id: egui::Id,
+    form: &crate::clock::TimeForm,
+    current: (u8, u8, u8),
+) -> (u8, u8, u8) {
+    let key = Rect::from_min_size(pos2(rect.max.x - 28.0, rect.min.y), vec2(28.0, rect.height()));
+    let field = rect.with_max_x(key.min.x - 6.0);
+    let (hour, minute, second) = current;
+    let typed =
+        timer_draft(ui, field, id, form.time_of_day(hour, minute, second), "", timer_time_hint(), Some(fixed(13.0)));
+    let time = typed.and_then(|text| form.parse_timer_time(&text, hour)).unwrap_or(current);
+    let clock = kit::mark_key(ui, key, id.with("pad"), Icon::Clock, 15.0, false)
+        .hint(t("dash.timer.pad", "Step the time with keys"));
+    let step = egui::Popup::from_toggle_button_response(&clock)
+        .anchor(field)
+        .align(egui::RectAlign::BOTTOM_START)
+        .gap(4.0)
+        .frame(kit::menu_frame())
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .show(|ui| timer_pad(ui, id, form, time))
+        .and_then(|popup| popup.inner);
+    step.map_or(time, |step| step_time(time, step))
+}
+
+#[derive(Clone, Copy)]
+enum TimeStep {
+    HourUp,
+    HourDown,
+    MinuteUp,
+    MinuteDown,
+    Period(bool),
+}
+
+fn step_time((hour, minute, _): (u8, u8, u8), step: TimeStep) -> (u8, u8, u8) {
+    let (hour, minute) = match step {
+        TimeStep::HourUp => ((hour + 1) % 24, minute),
+        TimeStep::HourDown => ((hour + 23) % 24, minute),
+        TimeStep::MinuteUp if minute >= 55 => ((hour + 1) % 24, 0),
+        TimeStep::MinuteUp => (hour, (minute / 5 + 1) * 5),
+        TimeStep::MinuteDown if minute == 0 => ((hour + 23) % 24, 55),
+        TimeStep::MinuteDown => (hour, (minute - 1) / 5 * 5),
+        TimeStep::Period(pm) => (hour % 12 + if pm { 12 } else { 0 }, minute),
+    };
+    (hour, minute, 0)
+}
+
+fn timer_pad(ui: &mut egui::Ui, id: egui::Id, form: &crate::clock::TimeForm, time: (u8, u8, u8)) -> Option<TimeStep> {
+    const WIDE: f32 = 44.0;
+    const GAP: f32 = 6.0;
+    const STEP: f32 = 22.0;
+    const WINDOW: f32 = 34.0;
+    let period_width = if form.twelve { kit::word_key_width(ui, &[&form.am, &form.pm]) + GAP } else { 0.0 };
+    let height = 2.0 * (STEP + GAP) + WINDOW;
+    let (rect, _) = ui.allocate_exact_size(vec2(2.0 * WIDE + GAP + period_width, height), Sense::hover());
+    let (hour, minute, _) = time;
+    let display_hour = if form.twelve { (hour + 11) % 12 + 1 } else { hour };
+    let mut picked = None;
+    for (column, value, up, down) in
+        [(0, display_hour, TimeStep::HourUp, TimeStep::HourDown), (1, minute, TimeStep::MinuteUp, TimeStep::MinuteDown)]
+    {
+        let x = rect.min.x + column as f32 * (WIDE + GAP);
+        let key = |y| Rect::from_min_size(pos2(x, rect.min.y + y), vec2(WIDE, STEP));
+        let up_key = kit::mark_key(ui, key(0.0), id.with(("pad up", column)), Icon::ChevronUp, 13.0, false)
+            .hint(t("dash.timer.pad.up", "Step up"));
+        let down_key =
+            kit::mark_key(ui, key(height - STEP), id.with(("pad down", column)), Icon::ChevronDown, 13.0, false)
+                .hint(t("dash.timer.pad.down", "Step down"));
+        let window = Rect::from_min_size(pos2(x, rect.min.y + STEP + GAP), vec2(WIDE, WINDOW));
+        kit::window(ui.painter(), window, 6.0);
+        ui.painter().text(window.center(), Align2::CENTER_CENTER, format!("{value:02}"), fixed(17.0), TEXT);
+        if up_key.clicked() {
+            picked = Some(up);
+        }
+        if down_key.clicked() {
+            picked = Some(down);
+        }
+    }
+    if form.twelve {
+        let x = rect.max.x - period_width + GAP;
+        let top = rect.center().y - STEP - GAP / 2.0;
+        let hint = t("quickhelp.tools.timer.period", "Choose whether the target time is AM or PM.");
+        for (pm, words, y) in [(false, &form.am, top), (true, &form.pm, top + STEP + GAP)] {
+            let key = Rect::from_min_max(pos2(x, y), pos2(rect.max.x, y + STEP));
+            if kit::word_key(ui, key, id.with(("pad period", pm)), words, pm == (hour >= 12), true).hint(hint).clicked()
+            {
+                picked = Some(TimeStep::Period(pm));
+            }
+        }
+    }
+    picked
 }
 
 /// Something asked of a message from its card.
@@ -3266,18 +3326,28 @@ mod tests {
                 _ => {}
             }
         }
+        let output = draw_output(ctx, show, state, events, time);
+        let mut texts = Vec::new();
+        let mut blocks = Vec::new();
+        output.shapes.iter().for_each(|clipped| walk(&clipped.shape, &mut texts, &mut blocks));
+        output.drop_without_applying_deltas();
+        (texts, blocks)
+    }
+
+    fn draw_output(
+        ctx: &egui::Context,
+        show: &sp_engine::Show,
+        state: &mut HomeState,
+        events: Vec<Event>,
+        time: f64,
+    ) -> egui::FullOutput {
         let raw = RawInput {
             screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(340.0, 1400.0))),
             time: Some(time),
             events,
             ..RawInput::default()
         };
-        let output = ctx.run_ui(raw, |ui| live_tabs(ui, show, state, &mut |_| None));
-        let mut texts = Vec::new();
-        let mut blocks = Vec::new();
-        output.shapes.iter().for_each(|clipped| walk(&clipped.shape, &mut texts, &mut blocks));
-        output.drop_without_applying_deltas();
-        (texts, blocks)
+        ctx.run_ui(raw, |ui| live_tabs(ui, show, state, &mut |_| None))
     }
 
     /// As `drawn`, giving only the text.
@@ -3294,6 +3364,152 @@ mod tests {
     /// A moment after the last frame.
     fn next(ctx: &egui::Context) -> f64 {
         ctx.input(|input| input.time) + 0.1
+    }
+
+    #[test]
+    fn timer_time_accepts_short_and_local_clock_forms() {
+        let day = crate::clock::TimeForm::default();
+        let twelve = crate::clock::TimeForm { twelve: true, pad_hour: false, ..day.clone() };
+        for (typed, expected) in [
+            ("10:30", (10, 30, 0)),
+            ("1030", (10, 30, 0)),
+            ("10.30", (10, 30, 0)),
+            ("7 pm", (19, 0, 0)),
+            ("7:15pm", (19, 15, 0)),
+            ("7:15 PM", (19, 15, 0)),
+            (" 7.15 p.m. ", (19, 15, 0)),
+            ("12 am", (0, 0, 0)),
+            ("12pm", (12, 0, 0)),
+            ("0730", (7, 30, 0)),
+            ("730", (7, 30, 0)),
+            ("7:5", (7, 5, 0)),
+            ("7:05:27", (7, 5, 27)),
+        ] {
+            for form in [&day, &twelve] {
+                assert_eq!(form.parse_timer_time(typed, 6), Some(expected), "{typed}");
+            }
+        }
+        for form in [&day, &twelve] {
+            for typed in ["25:00", "10:75", "13 pm", "abc", "123456", ""] {
+                assert_eq!(form.parse_timer_time(typed, 19), None, "{typed}");
+            }
+        }
+        assert_eq!(day.parse_timer_time("0730", 19), Some((7, 30, 0)));
+        assert_eq!(twelve.parse_timer_time("0730", 19), Some((19, 30, 0)));
+        let local = crate::clock::TimeForm { am: "vorm.".into(), pm: "nachm.".into(), marker_first: true, ..twelve };
+        assert_eq!(local.time_of_day(19, 5, 8), "nachm. 7:05:08");
+        assert_eq!(local.parse_timer_time("nachm. 7:05:08", 6), Some((19, 5, 8)));
+    }
+
+    #[test]
+    fn timer_pad_steps_and_wraps() {
+        use TimeStep::*;
+        for (time, step, expected) in [
+            ((7, 12, 5), MinuteUp, (7, 15, 0)),
+            ((7, 12, 5), MinuteDown, (7, 10, 0)),
+            ((23, 55, 5), MinuteUp, (0, 0, 0)),
+            ((0, 0, 5), MinuteDown, (23, 55, 0)),
+            ((23, 12, 5), HourUp, (0, 12, 0)),
+            ((0, 12, 5), HourDown, (23, 12, 0)),
+            ((7, 12, 5), Period(true), (19, 12, 0)),
+            ((19, 12, 5), Period(false), (7, 12, 0)),
+            ((12, 12, 5), Period(false), (0, 12, 0)),
+        ] {
+            assert_eq!(step_time(time, step), expected);
+        }
+    }
+
+    #[test]
+    fn timer_inks_change_without_latching_its_keys() {
+        fn readout(shapes: &[egui::Shape]) -> Option<Color32> {
+            shapes.iter().find_map(|shape| match shape {
+                egui::Shape::Text(text) if text.galley.text().matches(':').count() == 2 => Some(text.fallback_color),
+                egui::Shape::Vec(children) => readout(children),
+                _ => None,
+            })
+        }
+        let (ctx, show, mut state) = (egui::Context::default(), show(), HomeState::default());
+        let timer = Timer::new("Sermon".to_owned());
+        let id = timer.id;
+        state.timers.push(timer);
+        let verify = |state: &mut HomeState, time, ink| {
+            let output = draw_output(&ctx, &show, state, vec![], time);
+            assert_eq!(
+                output.shapes.iter().find_map(|clipped| readout(std::slice::from_ref(&clipped.shape))),
+                Some(ink)
+            );
+            output.drop_without_applying_deltas();
+            let (_, blocks) = drawn(&ctx, &show, state, vec![], next(&ctx));
+            let face = |part| {
+                let response = ctx.read_response(egui::Id::unique((part, id))).expect("timer key");
+                let (rect, color) = blocks
+                    .iter()
+                    .find(|(rect, _)| {
+                        rect.x_range() == response.rect.x_range()
+                            && rect.height() < response.rect.height()
+                            && rect.contains(response.rect.center())
+                            && rect.min.y <= response.rect.min.y + 1.0
+                    })
+                    .expect("key face");
+                (rect.translate(-response.rect.min.to_vec2()), *color)
+            };
+            let (reset, start) = (face("timer reset"), face("timer start"));
+            assert_eq!(reset, start);
+            assert_eq!(start.1, kit::KEY);
+        };
+        verify(&mut state, 0.1, TEXT_DIM);
+        state.timers[0].start(Instant::now());
+        frame(&ctx, &show, &mut state, vec![], next(&ctx));
+        verify(&mut state, 1.0, kit::OK);
+        state.timers[0].reset(0);
+        frame(&ctx, &show, &mut state, vec![], next(&ctx));
+        verify(&mut state, 2.0, TEXT_DIM);
+    }
+
+    #[test]
+    fn duplicating_a_timer_places_a_stopped_copy_after_it() {
+        let (ctx, show, mut state) = (egui::Context::default(), show(), HomeState::default());
+        let mut sermon = Timer::new("Sermon".to_owned());
+        sermon.allow_overrun = true;
+        sermon.start(Instant::now() - Duration::from_secs(20));
+        let id = sermon.id;
+        state.timers = vec![sermon, Timer::new("Walk-in".to_owned())];
+        click(&ctx, &show, &mut state, egui::Id::unique(("timer more", id)), vec2(0.0, 0.0));
+        let texts = frame(&ctx, &show, &mut state, vec![], next(&ctx));
+        point(&ctx, &show, &mut state, place_of(&texts, "Duplicate"), true);
+        let names: Vec<_> = state.timers.iter().map(|timer| timer.name.as_str()).collect();
+        assert_eq!(names, ["Sermon", "Sermon 2", "Walk-in"]);
+        let copy = &state.timers[1];
+        assert!(state.timers[0].running());
+        assert_ne!(copy.id, id);
+        assert_eq!(copy.kind, state.timers[0].kind);
+        assert!(copy.allow_overrun);
+        assert!(!copy.running());
+        assert_eq!(copy.text(Instant::now(), 0), "00:05:00");
+        assert!(state.timers_changed);
+    }
+
+    #[test]
+    fn adding_a_timer_selects_its_name_on_the_next_frame() {
+        let (ctx, show, mut state) = (egui::Context::default(), show(), HomeState::default());
+        state.timers.push(Timer::new("Timer".to_owned()));
+        click(&ctx, &show, &mut state, egui::Id::unique(("tab heading +", "Timers")), egui::Vec2::ZERO);
+        let timer = &state.timers[1];
+        assert_eq!(timer.name, "Timer 2");
+        assert_eq!(state.timer_open, Some(timer.id));
+        let name = egui::Id::unique(("timer name", timer.id));
+        assert!(ctx.memory(|memory| memory.has_focus(name)));
+        let words = vec![Event::Text("Prayer".to_owned())];
+        frame(&ctx, &show, &mut state, words, next(&ctx));
+        let enter = Event::Key {
+            key: egui::Key::Enter,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        };
+        frame(&ctx, &show, &mut state, vec![enter], next(&ctx));
+        assert_eq!(state.timers[1].name, "Prayer");
     }
 
     #[test]
@@ -3571,7 +3787,7 @@ mod tests {
         let (sermon, walk_in) = (state.timers[0].id, state.timers[1].id);
         let ctx = egui::Context::default();
         frame(&ctx, &show, &mut state, vec![], 0.0);
-        let card = |id| egui::Id::unique(("timer card", id));
+        let card = |id| egui::Id::unique(("timer card", id)).with("card");
         // A click on the card itself, on its name at its left.
         let on_card =
             |ctx: &egui::Context, state: &mut HomeState, id| click(ctx, &show, state, card(id), vec2(-100.0, 0.0));
@@ -3597,13 +3813,20 @@ mod tests {
         click(&ctx, &show, &mut state, egui::Id::unique(("timer start", sermon)), vec2(0.0, 0.0));
         assert!(state.timers[0].running(), "Start started it");
         assert_eq!(state.timer_open, Some(sermon), "and didn't fold the settings away");
-        // So does ⋯: it opens its menu, where Edit… still folds them away.
+        // The fold stays open when ⋯ opens its menu.
+        let fold = frame(&ctx, &show, &mut state, vec![], next(&ctx));
+        assert!(fold.iter().any(|(words, _)| words == "COUNTS"), "the settings are drawn");
+        assert!(!fold.iter().any(|(words, _)| words == "Done"), "the fold has no Done key");
+        assert!(ctx.read_response(egui::Id::unique(("timer done", sermon))).is_none());
         click(&ctx, &show, &mut state, egui::Id::unique(("timer more", sermon)), vec2(0.0, 0.0));
         let texts = frame(&ctx, &show, &mut state, vec![], next(&ctx));
-        let edit = place_of(&texts, "Edit…");
+        assert!(texts.iter().any(|(words, _)| words == "Duplicate"));
+        assert!(texts.iter().any(|(words, _)| words == "Delete"));
+        assert!(!texts.iter().any(|(words, _)| words == "Edit…"));
         assert_eq!(state.timer_open, Some(sermon), "⋯ opened its menu only");
-        point(&ctx, &show, &mut state, edit, true);
-        assert_eq!(state.timer_open, None, "Edit… in the menu folded them away");
+        click(&ctx, &show, &mut state, egui::Id::unique(("timer more", sermon)), vec2(0.0, 0.0));
+        on_card(&ctx, &mut state, sermon);
+        assert_eq!(state.timer_open, None, "a click on the card folds them away");
         // A double-click, as those used to opening the settings give, opens them too: its first
         // click did, and its second changes nothing.
         // One frame first: the fold just made moves the cards up, and the place must be this one's.
@@ -3630,8 +3853,7 @@ mod tests {
         assert_eq!(state.timer_open, Some(walk_in), "a double-click opens them, and they stay open");
         on_card(&ctx, &mut state, walk_in);
         assert_eq!(state.timer_open, None);
-        // The card shows it can be clicked: under the pointer it is lighter (the hover grey; the
-        // running card's own green, lighter), and over one of its keys it is not.
+        // The plate lightens under the pointer, and keeps its resting colour over a key.
         let center = ctx.read_response(card(walk_in)).expect("drawn").rect.center();
         let (name, key) = (
             center + vec2(-100.0, 0.0),
@@ -3649,8 +3871,8 @@ mod tests {
         assert!(!lighter(&mut state, key, hover), "not over one of its keys");
         click(&ctx, &show, &mut state, egui::Id::unique(("timer start", walk_in)), vec2(0.0, 0.0));
         assert!(state.timers[1].running());
-        assert!(lighter(&mut state, name, CARD_RUNNING_HOVER), "a running card keeps its green, lighter");
-        assert!(!lighter(&mut state, key, CARD_RUNNING_HOVER));
+        assert!(lighter(&mut state, name, hover), "a running card uses the same hover plate");
+        assert!(!lighter(&mut state, key, hover));
     }
 
     #[test]
@@ -4586,7 +4808,7 @@ mod tests {
             assert!(!state.timers[0].running() && state.timer_open.is_none(), "nor start or open a timer");
         }
         // A click on the timer's card still opens its settings.
-        click(&ctx, &show, &mut state, egui::Id::unique(("timer card", timer_id)), egui::Vec2::ZERO);
+        click(&ctx, &show, &mut state, egui::Id::unique(("timer card", timer_id)).with("card"), egui::Vec2::ZERO);
         assert_eq!(state.timer_open, Some(timer_id));
     }
 
