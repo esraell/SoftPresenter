@@ -62,8 +62,7 @@ pub fn find<'a>(theme: &'a Theme, version: Option<Uuid>, open: Uuid, song: &'a P
 /// function, with every build played and nothing hidden. Words the version's template has no
 /// box for are not on it.
 pub fn drawn(slide: &Slide, theme: &Theme, version: Option<Uuid>, title: Option<&str>) -> Arc<Slide> {
-    let values =
-        crate::links::Values { timers: &[], title, group: None, next: None, stage_message: None, copyright: None };
+    let values = crate::links::Values { title, ..Default::default() };
     let clock = sp_model::BuildClock::settled(slide.click_steps().len());
     crate::output::drawn_slide(slide, theme, version, clock, &values, false, None)
 }
@@ -144,14 +143,7 @@ mod tests {
         // The preview's slide is the screens' own, by the screens' own function: the same
         // slide, and no main words, which the version's template has no box for.
         let preview = drawn(slide, &theme, Some(concert), None);
-        let values = crate::links::Values {
-            timers: &[],
-            title: None,
-            group: None,
-            next: None,
-            stage_message: None,
-            copyright: None,
-        };
+        let values = crate::links::Values::default();
         let screen = crate::output::drawn_slide(
             slide,
             &theme,

@@ -1523,7 +1523,7 @@ impl TakenOff {
 /// count here either: a fault of theirs would otherwise be taken off for ever and never held.
 fn nothing_on(frame: &Frame, announcement: Option<&Announcement>, overlay: &Overlay) -> bool {
     let Frame { slide, media, video, slide_video, ndi, voxlive, .. } = frame;
-    let Overlay { message, props, copyright, stage_message: _, test_pattern: _, timers: _ } = overlay;
+    let Overlay { message, props, copyright, stage_message: _, test_pattern: _, timers: _, clock_12: _ } = overlay;
     slide.is_none()
         && media.is_none()
         && video.is_none()
@@ -7771,8 +7771,10 @@ mod tests {
             props: vec![(*slide_saying("Prop")).clone()],
             copyright: Some("Words: someone".to_owned()),
             test_pattern: None,
+            clock_12: false,
         };
         let emptied = over.clone().emptied();
+        assert!(!emptied.clock_12, "the clock keeps its 12 or 24 hours");
         assert!(emptied.message.is_none() && emptied.props.is_empty() && emptied.copyright.is_none());
         assert_eq!(emptied.stage_message.as_deref(), Some("Two minutes"), "the stage keeps its note");
         assert_eq!(emptied.timers, vec![timer], "and its countdown");

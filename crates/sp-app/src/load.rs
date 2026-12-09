@@ -1114,7 +1114,7 @@ mod tests {
         let playlists = &mut state.services;
         let item = crate::service::Item::song(&key, &paired.title);
         playlists.add(crate::service::Item::Header { name: "Songs".to_owned() });
-        assert_eq!(playlists.put_in(0, Some(0), vec![item.clone()]), [true]);
+        assert!(playlists.put_in(0, Some(0), vec![item.clone()]).is_some());
         let places = playlists.front().uids();
         let notices = &mut state.notices;
         let versions = [WrittenVersion::new(paired, written)];
