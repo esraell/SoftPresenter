@@ -62,7 +62,7 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   holds the graphics card long enough to risk the audience screens' pictures, the rest of that
   drag falls back to taking the size on once it has stopped changing for a moment.
 - **A refusal is a brief cue, not a notice.** When nothing happens and the operator should know
-  why ("That is the last slide of the playlist.", "There is no song to edit yet…"), a small
+  why ("That is the last slide of the playlist.", "There is nothing to edit yet…"), a small
   dark chip says so for about 2.4 seconds under the place of
   action: under what was clicked, or under the preview's readout when it was a key. It never
   goes in the list (the log keeps it).
@@ -535,7 +535,7 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   section, in Cyrillic or Latin, whatever the case, with ё as е, stress marks and punctuation
   ignored, and leaves out songs already in the library. **In development builds, with a
   songbook on the computer, the find box looks in the songbooks too**, on a thread of its own
-  (results come as they are ready, even while the song library is still searching): after the church's
+  (results come as they are ready, even while the library is still searching): after the church's
   own songs, under a quiet heading "From Worship Leader App", up to as many as the church's own
   leave room for among six songs, and always two, the operator's and the church's languages
   first. Each has its title, its first line as its slide shows it, its songbook's language
@@ -689,8 +689,8 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   the hover text. The ⋯ is always there, 4 from the row's end. Headers are small capital lines,
   with a ⋯ too. An item has **one menu**, the same from
   its row's ⋯, a right-click on the row, and the ⋯ (or a right-click) on its title bar over the
-  slides: Add Slide and Song ▸ (the song's own menu) for a song; Play on Announcements Layer
-  for a picture, a video or a media playlist; Fill with Song for a placeholder, Open on the
+  slides: Add Slide and Presentation ▸ (its own menu) for a song or other presentation; Play on Announcements Layer
+  for a picture, a video or a media playlist; Fill from the Library for a placeholder, Open on the
   Bible Page for a passage, Rename for a header or a placeholder; the Version section once a
   theme has a version; Move Up, Move Down and Remove from Playlist; and for a song, Delete Song
   from Library… last. Items
@@ -714,12 +714,12 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   screen from, else the open one, else the first), and a click on the other copy's slide puts it
   on screen from there. A Bible passage read again is the same. A song's pickers mark the songs
   the playlist has already ("In this playlist" at the right of the song, in Add to playlist ▸ A
-  Song and Fill with Song; "· in it already" after a playlist's name in Add to Playlist ▸), and
+  Presentation and Fill from the Library; "· in it already" after a playlist's name in Add to Playlist ▸), and
   adding one again puts it in again, with a quiet entry in the notices, so a second click by
   mistake is noticed (Remove from Playlist takes it out): "Added Two to Sunday again.". Nothing else is said
   for what was added where it is seen; an entry in the notices says where it went only when that
   is out of sight (another playlist, or the playlist in front while a library, the chooser or
-  the Bible page is showing): "Added Harbour Lights to Evening.", "Added 2 songs to Evening.".
+  the Bible page is showing): "Added Harbour Lights to Evening.", "Added 2 presentations to Evening.".
   Files dropped together that are the same song go in once.
 - **The dock** under the slides stays put while they scroll: a bar with the transition for all
   slides (Cut, Dissolve, or another from Advanced, in a switch of a fixed width), Continuous,
@@ -861,10 +861,10 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   to playlist; a placeholder from Add to playlist, named as it is made. In the slide area each is a bar with one tile: clicking a picture
   or video's tile shows it, a media playlist's plays it round and round; opening one from the
   list only scrolls to it, changing nothing on the screens (Next, Space or Enter then shows
-  it), and Continuous passes over them. A placeholder is filled with a song chosen from a list (its tile's
-  Choose a Song…, or Fill with Song in its right-click menu), or with a picture or video dropped
-  on it. A song the playlist has elsewhere already isn't moved into it: it stays where it is,
-  and a brief cue says it is there already. One whose picture, video or media playlist has gone is kept and shown faint. A playlist
+  it), and Continuous passes over them. A placeholder is filled with a presentation chosen from a list (its tile's
+  Choose a presentation…, or Fill from the Library in its right-click menu), or with a picture or video dropped
+  on it. A song the playlist has elsewhere already goes in all the same (sung again): the one
+  there stays where it is, and a quiet entry in the notices says so. One whose picture, video or media playlist has gone is kept and shown faint. A playlist
   holding any of these is saved as version 3 of the services file; one without is still written
   as version 2, which older SoftPresenters open.
 - Songs, a playlist's items, slides and media items are picked out as in the Finder (Ctrl in
@@ -1375,7 +1375,7 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   the item at their top. Its row in the playlist flashes orange for 1.2 seconds (held for 0.4,
   then fading) and is brought into view; a click on it opens it. One the playlist has already is refused with a cue under it, and a song dropped on a library
   is neither picked nor opened. Nothing goes on the screens. Dropped anywhere else,
-  nothing happens and the search stays open. Songs, Bible matches and catalog songs each stay
+  nothing happens and the search stays open. Library results, Bible matches and catalog songs each stay
   visible until their own results are ready. If Return waits for a search, it opens the result
   that was highlighted if it still matches. If that result is gone, the list stays open with
   its first row highlighted. The find box does not search playlists or media), a
