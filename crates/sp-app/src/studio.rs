@@ -8716,7 +8716,10 @@ pub mod tests {
             let mut state = HomeState { timers, ..HomeState::default() };
             // A window with little room before the clock: the time is whole (`frame` looks),
             // the place is said only if it and the time both fit, and a click still moves on.
-            for narrow in [1280.0, 1320.0, 1360.0, 1440.0] {
+            // The narrowest leaves about 76 points: room for the time ("00:10:00" is 60 to 62
+            // points with each system's fonts) but not for the place as well, with a margin
+            // either way, so no system's text widths decide the result.
+            for narrow in [1296.0, 1320.0, 1360.0, 1440.0] {
                 state.top_timer = None;
                 // The bar takes two frames to find its sizes in a window of another width.
                 draw(&ctx, &mut state, narrow, vec![]);
