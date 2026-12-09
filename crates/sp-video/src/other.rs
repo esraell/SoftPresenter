@@ -39,6 +39,12 @@ pub fn home_folder() -> Option<std::path::PathBuf> {
     None
 }
 
+/// Whether the computer is set to reduce motion: asked on macOS only here (Windows is asked
+/// through its own calls; the Linux desktops keep it where nothing here reads).
+pub fn reduce_motion() -> Option<bool> {
+    None
+}
+
 /// Display names come from the window system on other systems.
 pub fn display_names() -> Vec<(u32, String)> {
     Vec::new()

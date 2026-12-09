@@ -284,6 +284,17 @@ fn active_paths() -> Option<Vec<DISPLAYCONFIG_PATH_INFO>> {
     None
 }
 
+/// Whether Windows is set to show no animations inside windows (the "Animation effects" switch).
+pub fn reduce_motion() -> Option<bool> {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{SPI_GETCLIENTAREAANIMATION, SystemParametersInfoW};
+    let mut animates: windows_sys::core::BOOL = 1;
+    // SAFETY: for SPI_GETCLIENTAREAANIMATION the call writes one BOOL through the pointer, which
+    // points at `animates`, valid for the whole call; nothing is kept after it returns.
+    let asked =
+        unsafe { SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, std::ptr::from_mut(&mut animates).cast(), 0) };
+    (asked != 0).then_some(animates == 0)
+}
+
 /// The text of a fixed-size wide string, up to its first NUL.
 /// The user's location as Windows names it: `DE`, or `XX` when none is set.
 pub fn user_geo_name() -> Option<String> {

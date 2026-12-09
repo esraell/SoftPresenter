@@ -921,6 +921,12 @@ pub fn home_folder() -> Option<std::path::PathBuf> {
     (home.is_absolute() && home.is_dir()).then_some(home)
 }
 
+/// Whether System Settings › Accessibility › Display › Reduce motion is on: then the app's
+/// lamps, keys and folds change at once.
+pub fn reduce_motion() -> Option<bool> {
+    Some(objc2_app_kit::NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion())
+}
+
 /// The names macOS gives the connected displays ("HP 27f", "3DTV"), as System Settings shows
 /// them, each with its display id. Only the main thread may ask; elsewhere there are none.
 pub fn display_names() -> Vec<(u32, String)> {

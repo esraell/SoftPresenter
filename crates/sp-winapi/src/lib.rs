@@ -146,6 +146,19 @@ pub fn pretend_session_end(window: isize, close_app: bool) {
     let _ = (window, close_app);
 }
 
+/// Whether Windows is set to show no animations (Settings › Accessibility › Visual effects ›
+/// Animation effects, off): `None` where it can't be asked, and on other systems.
+pub fn reduce_motion() -> Option<bool> {
+    #[cfg(windows)]
+    {
+        windows::reduce_motion()
+    }
+    #[cfg(not(windows))]
+    {
+        None
+    }
+}
+
 /// The part of the monitor under this point that the taskbar leaves free, as `(x, y, width,
 /// height)` in pixels, or `None` where it can't be asked.
 pub fn work_area_at(x: i32, y: i32) -> Option<(i32, i32, u32, u32)> {
