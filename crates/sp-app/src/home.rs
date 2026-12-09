@@ -8931,6 +8931,7 @@ fn version_switch(ui: &mut egui::Ui, state: &mut HomeState) {
         inset: 3.0,
         track: crate::studio::CARD,
         idle: crate::studio::TEXT_DIM,
+        edge: None,
     };
     let labels: Vec<&str> =
         std::iter::once(t("themes.usual", "Usual")).chain(versions.iter().map(|(_, name)| name.as_str())).collect();
@@ -9868,6 +9869,7 @@ fn bible_switch_look() -> crate::studio::SwitchLook {
         inset: 3.0,
         track: crate::studio::CARD,
         idle: crate::studio::TEXT_DIM,
+        edge: None,
     }
 }
 
@@ -24164,31 +24166,56 @@ mod tests {
     }
 
     #[test]
-    fn the_status_button_sits_after_the_find_box_and_shows_what_waits() {
+    fn the_notices_key_stands_between_the_clock_and_audience_and_shows_what_waits() {
         use crate::notices::Look;
         let show = three_songs();
         let (ctx, mut state) = (egui::Context::default(), HomeState::default());
         let texts = frame_texts(&ctx, &show, &mut state, Vec::new(), 0.1);
         let button = notices_button(&ctx);
-        assert_eq!(button.size(), crate::notices::BUTTON, "52 by 30, whatever it shows");
-        let find = state.find_rect.expect("the find box is there");
-        assert!(button.min.x >= find.max.x && button.min.x - find.max.x <= 14.0, "{button:?} after {find:?}");
+        assert_eq!(button.height(), crate::studio::BAR_PIECE, "as tall as every piece of the bar");
+        // Left to right: the search, the clock, NOTICES, AUDIENCE.
+        let find = state.find_rect.expect("the search is there");
+        let place = |words: &str| {
+            texts.iter().find(|(text, _)| text == words).unwrap_or_else(|| panic!("no {words}: {texts:?}")).1
+        };
+        assert!(find.max.x < button.min.x, "{button:?} after {find:?}");
+        assert!(button.max.x < place("AUDIENCE").min.x, "{button:?} before Audience");
         assert_eq!(state.notices.look(), Look::Quiet);
-        assert!(texts_in(&texts, button).is_empty(), "nothing new: only the icon");
+        assert_eq!(texts_in(&texts, button), ["NOTICES"], "nothing new: its name alone");
         state.notices.info("Added Two to Evening.");
-        frame_texts(&ctx, &show, &mut state, Vec::new(), 0.2);
+        let texts = frame_texts(&ctx, &show, &mut state, Vec::new(), 0.2);
         assert_eq!(state.notices.look(), Look::New);
         assert_eq!(notices_button(&ctx), button, "it never moves or changes size");
+        assert_eq!(texts_in(&texts, button), ["NOTICES"], "something new: the lamp alone says so");
         state.notices.trouble("Couldn't save the playlists.");
         state.notices.trouble("Couldn't save the timers.");
         let texts = frame_texts(&ctx, &show, &mut state, Vec::new(), 0.3);
-        assert_eq!(texts_in(&texts, button), ["2"], "trouble: the count in its badge");
+        assert_eq!(texts_in(&texts, button), ["NOTICES", "2"], "trouble: how many, after the name");
         assert_eq!(notices_button(&ctx), button);
         state.notices.mark_seen();
-        state.notices.ask(crate::outside::Waiting::Song(1), "Two was changed outside SoftPresenter.");
+        state.notices.update("Version 0.9.1 is ready.");
         let texts = frame_texts(&ctx, &show, &mut state, Vec::new(), 0.4);
-        assert_eq!(texts_in(&texts, button), ["?"], "a question: ? in its badge");
+        assert_eq!(state.notices.look(), Look::Update);
+        assert_eq!(texts_in(&texts, button), ["NOTICES"], "an update: no number");
+        state.notices.ask(crate::outside::Waiting::Song(1), "Two was changed outside SoftPresenter.");
+        let texts = frame_texts(&ctx, &show, &mut state, Vec::new(), 0.5);
+        assert_eq!(texts_in(&texts, button), ["NOTICES", "?"], "a question: ? after the name");
         assert_eq!(notices_button(&ctx), button);
+    }
+
+    /// A click at a point of the window `frame_texts` draws (wider than `click_at`'s, and the
+    /// right end of the top bar, where the Notices key is, stands elsewhere in it).
+    fn click_wide(ctx: &egui::Context, show: &Show, state: &mut HomeState, at: egui::Pos2, time: &mut f64) {
+        let press = |pressed| Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        for events in [vec![Event::PointerMoved(at)], vec![press(true)], vec![press(false)], Vec::new()] {
+            *time += 0.1;
+            frame_texts(ctx, show, state, events, *time);
+        }
     }
 
     #[test]
@@ -24200,14 +24227,14 @@ mod tests {
         state.notices.trouble("SoftPresenter couldn't read Hymns.xml: it isn't a song file this app knows.");
         state.notices.ask(crate::outside::Waiting::Song(1), "Two was changed outside SoftPresenter.");
         state.notices.info("Added One to Evening.");
-        frame_events(&ctx, &show, &mut state, Vec::new(), time);
+        frame_texts(&ctx, &show, &mut state, Vec::new(), time);
         assert!(!crate::notices::list_open(&ctx), "a question never opens the list by itself");
         for _ in 0..3 {
             time += 0.5;
-            frame_events(&ctx, &show, &mut state, Vec::new(), time);
+            frame_texts(&ctx, &show, &mut state, Vec::new(), time);
         }
         assert!(!crate::notices::list_open(&ctx), "nor later");
-        click_at(&ctx, &show, &mut state, notices_button(&ctx).center(), &mut time);
+        click_wide(&ctx, &show, &mut state, notices_button(&ctx).center(), &mut time);
         assert!(crate::notices::list_open(&ctx), "a click on the button opens the list");
         let texts = frame_texts(&ctx, &show, &mut state, Vec::new(), time + 0.1);
         let head = texts.iter().position(|(drawn, _)| drawn == "Notices").expect("the list's heading");
@@ -24222,22 +24249,22 @@ mod tests {
         assert!(!state.notices.entries().any(|notice| notice.seen), "open, nothing is seen yet");
         // A click elsewhere closes it, and everything in it is seen, save the question.
         time += 0.2;
-        click_at(&ctx, &show, &mut state, pos2(640.0, 500.0), &mut time);
+        click_wide(&ctx, &show, &mut state, pos2(640.0, 500.0), &mut time);
         assert!(!crate::notices::list_open(&ctx));
         assert_eq!(state.notices.look(), Look::Question, "the question still waits");
         assert!(state.notices.entries().filter(|n| n.about.is_none()).all(|notice| notice.seen));
         // Clear All empties the list but keeps the question.
-        click_at(&ctx, &show, &mut state, notices_button(&ctx).center(), &mut time);
+        click_wide(&ctx, &show, &mut state, notices_button(&ctx).center(), &mut time);
         let texts = frame_texts(&ctx, &show, &mut state, Vec::new(), time + 0.1);
         let head = texts.iter().position(|(drawn, _)| drawn == "Notices").expect("the list's heading");
         let (_, clear) = texts.iter().skip(head).find(|(drawn, _)| drawn == "Clear All").unwrap();
-        click_at(&ctx, &show, &mut state, clear.center(), &mut time);
+        click_wide(&ctx, &show, &mut state, clear.center(), &mut time);
         assert_eq!(state.notices.entries().count(), 1, "only the question is left");
         assert!(crate::notices::list_open(&ctx), "Clear All is in the list: it stays open");
         // Its Reload answers it.
         let texts = frame_texts(&ctx, &show, &mut state, Vec::new(), time + 0.1);
         let (_, reload) = texts.iter().find(|(drawn, _)| drawn == "Reload").unwrap();
-        click_at(&ctx, &show, &mut state, reload.center(), &mut time);
+        click_wide(&ctx, &show, &mut state, reload.center(), &mut time);
         assert_eq!(state.waiting_choice, Some((crate::outside::Waiting::Song(1), true)));
     }
 
@@ -24265,9 +24292,9 @@ mod tests {
         // Refused just after a click: under what was clicked.
         let mut time = 4.0;
         let button = notices_button(&ctx);
-        click_at(&ctx, &show, &mut state, button.center(), &mut time);
+        click_wide(&ctx, &show, &mut state, button.center(), &mut time);
         state.notices.refuse("Two is already in Service.");
-        frame_events(&ctx, &show, &mut state, Vec::new(), time + 0.05);
+        frame_texts(&ctx, &show, &mut state, Vec::new(), time + 0.05);
         assert_eq!(state.notices.cue.as_ref().and_then(|cue| cue.under), Some(button));
     }
 

@@ -558,6 +558,7 @@ fn slides_page(ui: &mut egui::Ui, state: &mut HomeState, show: &Show) {
                 inset: 3.0,
                 track: PANEL,
                 idle: TEXT_DIM,
+                edge: None,
             };
             let labels = [
                 t("settings.window.grid", "Grid"),

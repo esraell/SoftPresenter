@@ -136,6 +136,7 @@ fn check_strip(ui: &mut egui::Ui, state: &mut HomeState) {
         inset: 3.0,
         track: CARD,
         idle: TEXT_DIM,
+        edge: None,
     };
     let patterns = [
         (None, t("settings.screens.pattern.off", "Off")),

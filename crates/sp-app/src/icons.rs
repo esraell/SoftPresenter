@@ -25,6 +25,8 @@ pub enum Icon {
     ChevronLeft,
     ChevronRight,
     Gear,
+    /// Two sliders, one over the other: Settings, in the bar along the top.
+    Sliders,
     Document,
     Library,
     Note,
@@ -108,7 +110,7 @@ pub enum Icon {
 
 /// Every icon, so a test can draw them all.
 #[cfg(test)]
-pub const ALL: [Icon; 73] = [
+pub const ALL: [Icon; 74] = [
     Icon::Search,
     Icon::Theme,
     Icon::Play,
@@ -127,6 +129,7 @@ pub const ALL: [Icon; 73] = [
     Icon::ChevronLeft,
     Icon::ChevronRight,
     Icon::Gear,
+    Icon::Sliders,
     Icon::Document,
     Icon::Library,
     Icon::Note,
@@ -364,6 +367,12 @@ pub fn paint(painter: &Painter, icon: Icon, rect: Rect, color: Color32) {
                 let a = i as f32 / 8.0 * std::f32::consts::TAU;
                 p.line(&[(0.5 + 0.3 * a.cos(), 0.5 + 0.3 * a.sin()), (0.5 + 0.43 * a.cos(), 0.5 + 0.43 * a.sin())]);
             }
+        }
+        Icon::Sliders => {
+            p.line(&[(0.14, 0.32), (0.86, 0.32)]);
+            p.line(&[(0.14, 0.68), (0.86, 0.68)]);
+            p.dot(0.64, 0.32, 0.1);
+            p.dot(0.36, 0.68, 0.1);
         }
         Icon::Document => {
             p.rect(0.12, 0.2, 0.88, 0.8, 0.07);

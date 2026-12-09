@@ -19,6 +19,7 @@ use crate::editor::EditDraft;
 use crate::home::{HomeState, SlideView, ThumbOf, matches_filter};
 use crate::i18n::{t, tf, tk, tn, ts};
 use crate::icons::{self, Icon};
+use crate::kit;
 use crate::quick_help::Hint;
 use crate::timers::Timer;
 
@@ -79,10 +80,6 @@ pub const KEY_LIT: Color32 = Color32::from_rgb(0x5e, 0x36, 0x2b);
 pub const KEY_LIT_EDGE: Color32 = Color32::from_rgb(0x50, 0x1a, 0x0b);
 /// The edge under Clear All while anything shows: the orange, 40% darker.
 pub const CLEAR_ALL_EDGE: Color32 = Color32::from_rgb(0x99, 0x2c, 0x10);
-/// The Audience and Stage keys while their screens are on: the green mixed 12% into a
-/// button's grey; and under the pointer.
-pub const SCREENS_ON: Color32 = Color32::from_rgb(0x30, 0x44, 0x37);
-pub const SCREENS_ON_HOVER: Color32 = Color32::from_rgb(0x3a, 0x4f, 0x41);
 /// Small words on the preview block's black.
 pub const SCREEN_DIM: Color32 = Color32::from_rgb(0xa3, 0xa3, 0x9c);
 
@@ -235,9 +232,12 @@ pub fn paint_light(painter: &egui::Painter, centre: egui::Pos2, lit: Option<Colo
 pub const ON_EDGE: Color32 = Color32::from_rgba_premultiplied(36, 36, 36, 36);
 
 /// The pill of a segmented switch or of a row of tabs: the chosen one is the lighter grey
-/// with a faint inner edge, the others are only their words.
-fn paint_pill(painter: &egui::Painter, cell: Rect, on: bool) {
-    if on {
+/// with a faint inner edge, the others are only their words. In a slider (`raised`) the chosen
+/// one is a raised cap.
+fn paint_pill(painter: &egui::Painter, cell: Rect, on: bool, raised: bool) {
+    if on && raised {
+        crate::kit::cap(painter, cell);
+    } else if on {
         let round = cell.height() / 2.0;
         painter.rect_filled(cell, round, SELECTED);
         painter.rect_stroke(cell, round, Stroke::new(1.0, ON_EDGE), StrokeKind::Inside);
@@ -245,7 +245,9 @@ fn paint_pill(painter: &egui::Painter, cell: Rect, on: bool) {
 }
 
 /// How a segmented switch is set: its face, the room between its letters, the room either side
-/// of each word, how tall a pill is, the room round the pills, and the track's colour.
+/// of each word, how tall a pill is, the room round the pills, and the track's colour. With an
+/// `edge` it is a slider: the track has that hairline round it, and the one in use is a raised
+/// cap.
 pub struct SwitchLook {
     pub font: FontId,
     pub spacing: f32,
@@ -254,32 +256,37 @@ pub struct SwitchLook {
     pub inset: f32,
     pub track: Color32,
     pub idle: Color32,
+    pub edge: Option<Color32>,
 }
 
 impl SwitchLook {
-    /// The switch between the views, in the bar along the top.
+    /// The slider between the views, in the bar along the top: 32 points tall, as every piece
+    /// of the bar.
     pub fn views() -> SwitchLook {
         SwitchLook {
             font: FontId::proportional(12.5),
             spacing: 0.0,
             pad: 15.0,
-            height: 26.9,
+            height: 26.0,
             inset: 3.0,
-            track: CARD,
+            track: PANEL,
             idle: TEXT_DIM,
+            edge: Some(LINE),
         }
     }
 
-    /// The small switch in the preview block's head, in capitals.
+    /// The small slider in the preview block's head, in capitals: the top bar's slider, 24
+    /// points tall.
     pub fn small_capitals() -> SwitchLook {
         SwitchLook {
-            font: fixed_semibold(11.0),
+            font: fixed_semibold(10.0),
             spacing: 0.7,
             pad: 9.0,
-            height: 17.0,
+            height: 20.0,
             inset: 2.0,
-            track: Color32::from_rgb(0x16, 0x16, 0x16),
+            track: Color32::from_rgb(0x11, 0x11, 0x11),
             idle: SCREEN_DIM,
+            edge: Some(Color32::from_rgba_premultiplied(23, 23, 23, 23)),
         }
     }
 }
@@ -305,6 +312,9 @@ pub fn pill_switch(
     // Laid out twice (once to measure, once to draw); the toolkit keeps each line it has set.
     let track = Rect::from_min_size(min, vec2(pill_switch_width(ui, labels, look), height));
     ui.painter().rect_filled(track, height / 2.0, look.track);
+    if let Some(edge) = look.edge {
+        ui.painter().rect_stroke(track, height / 2.0, Stroke::new(1.0, edge), StrokeKind::Inside);
+    }
     let reach = ((LEAST_CLICK - look.height) / 2.0).max(0.0);
     let mut clicked = None;
     let mut x = track.min.x + look.inset;
@@ -315,7 +325,7 @@ pub fn pill_switch(
         let mut response =
             ui.interact(cell.expand2(vec2(0.0, reach)), ui.scope_id().with((salt, index)), Sense::click());
         let on = chosen == Some(index);
-        paint_pill(ui.painter(), cell, on);
+        paint_pill(ui.painter(), cell, on, look.edge.is_some());
         let ink = if on || response.hovered() { TEXT } else { look.idle };
         paint_spaced(ui, cell.center(), Align2::CENTER_CENTER, label, look.font.clone(), ink, look.spacing);
         if let Some(hint) = hints.get(index) {
@@ -374,7 +384,7 @@ pub fn icon_switch(
         let mut response =
             ui.interact(cell.expand2(vec2(0.0, reach)), ui.scope_id().with((salt, index)), Sense::click());
         let on = chosen == Some(index);
-        paint_pill(ui.painter(), cell, on);
+        paint_pill(ui.painter(), cell, on, false);
         let ink = if on || response.hovered() { TEXT } else { TEXT_DIM };
         icons::paint(ui.painter(), *icon, Rect::from_center_size(cell.center(), egui::Vec2::splat(12.0)), ink);
         if let Some(hint) = hints.get(index) {
@@ -475,7 +485,7 @@ pub fn tab_switch(
             let sense = if is_off { Sense::hover() } else { Sense::click() };
             let mut response = ui.interact(cell.expand2(vec2(0.0, reach)), ui.scope_id().with((salt, index)), sense);
             let on = chosen == Some(index);
-            paint_pill(ui.painter(), cell, on);
+            paint_pill(ui.painter(), cell, on, false);
             let ink = match (is_off, on || response.hovered()) {
                 (true, _) => TEXT_FAINT,
                 (false, true) => TEXT,
@@ -521,25 +531,6 @@ pub fn shared_widths(room: f32, needs: &[f32]) -> Vec<f32> {
         return needs.iter().map(|need| room * need / total).collect();
     }
     needs.iter().map(|need| if *need > even { *need } else { even - (even - need) * short / spare }).collect()
-}
-
-/// How far a raised key stands above what it is on, and so how far it goes down when pressed.
-pub const KEY_TRAVEL: f32 = 3.0;
-
-/// A raised key (only the layer keys and Clear All are raised): a block standing on an edge
-/// 3 deep, drawn under it. While it is pressed the block goes down onto the edge. `rect` is the
-/// block at rest; the edge is drawn below it. Returns the response and where the block is this
-/// frame, to draw its light and its words on.
-pub fn raised_key(ui: &egui::Ui, rect: Rect, id: egui::Id, fill: Color32, edge: Color32) -> (egui::Response, Rect) {
-    let response = ui.interact(rect, id, Sense::click());
-    let down = response.is_pointer_button_down_on();
-    let painter = ui.painter();
-    let face = if down { rect.translate(vec2(0.0, KEY_TRAVEL)) } else { rect };
-    if !down {
-        painter.rect_filled(rect.translate(vec2(0.0, KEY_TRAVEL)), RADIUS_CARD, edge);
-    }
-    painter.rect_filled(face, RADIUS_CARD, fill);
-    (response, face)
 }
 
 /// Whether a control that changes what the screens show was pressed by the pointer alone: by a
@@ -1063,39 +1054,47 @@ pub fn find_box_id() -> egui::Id {
     egui::Id::unique("find box")
 }
 
-/// One of the two keys that switch the screens on and off: a light, the name, and ON or OFF
-/// (which keeps the room of the longer word, so the key is always as wide). Its right edge
-/// goes at `right`. Returns the key's response and its left edge.
+/// One of the two keys that switch the screens on and off: a lamp, the name in capitals, and
+/// ON or OFF (which keeps the room of the longer word, so the key is always as wide). On: a
+/// green lamp, a green tint and inner glow on the face, and a green ON. Off: a plain key, a dark
+/// lamp and a grey OFF. Its right edge goes at `right`. Returns the key's response and its left
+/// edge.
 fn screens_key(ui: &egui::Ui, bar: Rect, right: f32, id: &str, name: &str, on: bool) -> (egui::Response, f32) {
-    const PAD: f32 = 12.0;
+    const LEFT: f32 = 11.0;
+    const LAMP: f32 = 7.0;
     const BETWEEN: f32 = 8.0;
-    let font = FontId::proportional(13.0);
-    let state_font = fixed_semibold(11.0);
-    let name_wide = ui.painter().layout_no_wrap(name.to_owned(), font.clone(), TEXT).size().x;
+    const RIGHT: f32 = 12.0;
+    let font = fixed_semibold(11.0);
+    let name = name.to_uppercase();
+    let name_wide = spaced(ui, &name, font.clone(), TEXT, 0.66).size().x;
     let (on_word, off_word) =
         (t("topbar.screens.on", "On").to_uppercase(), t("topbar.screens.off", "Off").to_uppercase());
-    let state_wide = spaced(ui, &on_word, state_font.clone(), TEXT, 0.6)
+    let state_wide = spaced(ui, &on_word, font.clone(), TEXT, 0.66)
         .size()
         .x
-        .max(spaced(ui, &off_word, state_font.clone(), TEXT, 0.6).size().x);
-    let wide = PAD + 7.0 + BETWEEN + name_wide + BETWEEN + state_wide + PAD;
-    let rect = Rect::from_min_size(pos2(right - wide, bar.center().y - 16.0), vec2(wide, 32.0));
-    let response = ui.interact(rect, egui::Id::unique(("screens key", id)), Sense::click());
-    let fill = match (on, response.hovered()) {
-        (true, false) => SCREENS_ON,
-        (true, true) => SCREENS_ON_HOVER,
-        (false, false) => BUTTON,
-        (false, true) => BUTTON_HOVER,
-    };
-    let painter = ui.painter();
-    painter.rect_filled(rect, RADIUS_CARD, fill);
+        .max(spaced(ui, &off_word, font.clone(), TEXT, 0.66).size().x);
+    let wide = LEFT + LAMP + BETWEEN + name_wide + BETWEEN + state_wide + RIGHT;
+    let rect = Rect::from_min_size(pos2(right - wide, bar.center().y - BAR_PIECE / 2.0), vec2(wide, BAR_PIECE));
+    let id = egui::Id::unique(("screens key", id));
+    let response = ui.interact(rect, id, Sense::click());
+    // The tint comes and goes with the lamp.
+    let amount = kit::lit_amount(ui.ctx(), id.with("tint"), on, kit::Pace::Lamp);
+    let (hovered, down) = (response.hovered(), response.is_pointer_button_down_on());
+    kit::paint_bar_key(ui.painter(), rect, 9.0, false, Some((kit::OK, 0.20, amount)), hovered, down);
     let y = rect.center().y;
-    paint_light(painter, pos2(rect.min.x + PAD + 3.5, y), on.then_some(READY));
-    painter.text(pos2(rect.min.x + PAD + 7.0 + BETWEEN, y), Align2::LEFT_CENTER, name, font, TEXT);
+    let lamp = pos2(rect.min.x + LEFT + LAMP / 2.0, y);
+    kit::lamp(ui, lamp, LAMP, id.with("lamp"), on.then_some(kit::OK), kit::Pace::Lamp);
+    let at = pos2(lamp.x + LAMP / 2.0 + BETWEEN, y);
+    paint_spaced(ui, at, Align2::LEFT_CENTER, &name, font.clone(), TEXT, 0.66);
+    // The word changes at once; only the lamp and the tint fade.
     let (word, ink) = if on { (on_word, READY) } else { (off_word, TEXT_FAINT) };
-    paint_spaced(ui, pos2(rect.max.x - PAD - state_wide, y), Align2::LEFT_CENTER, &word, state_font, ink, 0.6);
+    paint_spaced(ui, pos2(rect.max.x - RIGHT - state_wide, y), Align2::LEFT_CENTER, &word, font, ink, 0.66);
     (response, rect.min.x)
 }
+
+/// How tall every piece of the bar along the top is: the slider, the search, the clock and
+/// the keys stand on one line.
+pub const BAR_PIECE: f32 = 32.0;
 
 fn pick_running_timer<'a>(
     timers: &'a [Timer],
@@ -1242,6 +1241,9 @@ fn running_timer_id() -> egui::Id {
 const RUNNING_TIMER_PLACE_APART: f32 = 8.0;
 
 const RUNNING_TIMER_MIN_WIDTH: f32 = 48.0;
+/// The room the search leaves before the clock for a running timer: its time ("00:10:00" is
+/// about 62 points wide) and the space either side.
+const TIMER_ROOM: f32 = 12.0 + 66.0 + 10.0 - 14.0;
 const RUNNING_TIMER_MAX_WIDTH: f32 = 280.0;
 
 /// Paints the timer's name and time at the right end of `room`. Whether the name was cut
@@ -1275,9 +1277,10 @@ fn paint_running_timer(ui: &egui::Ui, room: Rect, timer: &Timer, time: &str) -> 
     (cut, begins)
 }
 
-/// The bar along the top, lying on the window itself: the mark and the name; the switch
-/// between the views; the find box; and at the right the clock, the Audience and Stage keys,
-/// the keys' button and Settings.
+/// The bar along the top, lying on the window itself: the mark and the name; the slider
+/// between the views; the search; and at the right the clock, the NOTICES key, the AUDIENCE
+/// and STAGE keys, Quick Help's ? and Settings. Every piece is 32 points tall on one line.
+/// Nothing in the bar moves when pressed: a key here dims slightly instead.
 pub fn toolbar(ui: &mut egui::Ui, show: &Show, state: &mut HomeState, commands: &mut Vec<Command>) {
     let panel = egui::Panel::top("toolbar").resizable(false).show_separator_line(false).exact_size(TOP_BAR);
     panel.frame(Frame::new().fill(BG)).show(ui, |ui| {
@@ -1335,7 +1338,7 @@ pub fn toolbar(ui: &mut egui::Ui, show: &Show, state: &mut HomeState, commands: 
             crate::keys::hint(t("topbar.view.edit.hint", "Edit"), "3", false),
         ];
         let hints: Vec<&str> = hints.iter().map(String::as_str).collect();
-        let at = pos2(name.max.x + 14.0, middle - 16.45);
+        let at = pos2(name.max.x + 14.0, middle - BAR_PIECE / 2.0);
         // Nine letters at most: the mode tabs have a budget (Culto, Biblia, Editar).
         let views =
             [t("topbar.view.service", "Service"), t("topbar.view.bible", "Bible"), t("topbar.view.edit", "Edit")];
@@ -1380,35 +1383,27 @@ pub fn toolbar(ui: &mut egui::Ui, show: &Show, state: &mut HomeState, commands: 
         }
         open_edit_kind(show, state);
 
-        // From the right: Settings, the keys' button, Stage, Audience and the clock.
-        let gear = Rect::from_min_size(pos2(bar.max.x - 14.0 - 30.0, middle - 15.0), vec2(30.0, 30.0));
-        let response = ui.interact(gear, ui.scope_id().with("settings"), Sense::click());
-        if state.preferences_open {
-            ui.painter().rect_filled(gear, RADIUS, SELECTED);
-        } else if response.hovered() {
-            ui.painter().rect_filled(gear, RADIUS, CARD);
-        }
-        icons::paint(ui.painter(), Icon::Gear, Rect::from_center_size(gear.center(), vec2(16.0, 16.0)), TEXT_DIM);
+        // From the right: Settings, Quick Help's key, Stage, Audience, the notices and the
+        // clock. Settings and ? are square keys; one that is on (Settings open, Quick Help on)
+        // is the lighter grey with a hairline.
+        let side = vec2(BAR_PIECE, BAR_PIECE);
+        let gear = Rect::from_min_size(pos2(bar.max.x - 14.0 - BAR_PIECE, middle - BAR_PIECE / 2.0), side);
+        let open = state.preferences_open;
+        let response = kit::bar_key(ui, gear, ui.scope_id().with("settings"), 9.0, open, None);
+        let ink = if open || response.hovered() { TEXT } else { TEXT_DIM };
+        icons::paint(ui.painter(), Icon::Sliders, Rect::from_center_size(gear.center(), vec2(16.0, 16.0)), ink);
         let hint = crate::keys::hint(t("topbar.settings", "Settings"), ",", false);
         if response.hint(hint).clicked() {
             state.preferences_open = !state.preferences_open;
         }
 
-        // Quick Help: on, each control says what it does under the pointer; the key is lit (white,
-        // its mark dark) while it is. The list of every key is the keyboard's ? (and the Help menu
-        // on a Mac), no longer this key.
-        let keys = pos2(gear.min.x - 10.0 - 14.0, middle);
-        let response = ui.interact(
-            Rect::from_center_size(keys, egui::Vec2::splat(28.0)),
-            ui.scope_id().with("keys"),
-            Sense::click(),
-        );
-        let (fill, ink) = match (state.quick_help, response.hovered()) {
-            (true, hovered) => (if hovered { Color32::WHITE } else { TEXT }, PANEL),
-            (false, hovered) => (if hovered { HOVER } else { CARD }, TEXT_DIM),
-        };
-        ui.painter().circle_filled(keys, 14.0, fill);
-        ui.painter().text(keys, Align2::CENTER_CENTER, "?", fixed_semibold(13.0), ink);
+        // Quick Help: on, each control says what it does under the pointer; the key is lit while
+        // it is. The list of every key is the keyboard's ? (and the Help menu on a Mac), not
+        // this key.
+        let keys = Rect::from_min_size(pos2(gear.min.x - 10.0 - BAR_PIECE, gear.min.y), side);
+        let response = kit::bar_key(ui, keys, ui.scope_id().with("keys"), 9.0, state.quick_help, None);
+        let ink = if state.quick_help || response.hovered() { TEXT } else { TEXT_DIM };
+        ui.painter().text(keys.center(), Align2::CENTER_CENTER, "?", fixed_semibold(13.0), ink);
         let hint = if state.quick_help {
             t(
                 "topbar.quick_help.on",
@@ -1426,7 +1421,7 @@ pub fn toolbar(ui: &mut egui::Ui, show: &Show, state: &mut HomeState, commands: 
 
         let stage_on = state.stage_on;
         let (response, left) =
-            screens_key(ui, bar, keys.x - 14.0 - 10.0, "Stage", t("topbar.screens.stage", "Stage"), stage_on);
+            screens_key(ui, bar, keys.min.x - 10.0, "Stage", t("topbar.screens.stage", "Stage"), stage_on);
         if crate::keys::tags_shown(state) {
             crate::keys::corner_tag(ui.painter(), response.rect, &crate::keys::stage_key());
         }
@@ -1452,16 +1447,22 @@ pub fn toolbar(ui: &mut egui::Ui, show: &Show, state: &mut HomeState, commands: 
             commands.push(Command::SetOutputEnabled(!on));
         }
 
-        // The clock: the time of day to the second, in a dark window of its own, on a 12-hour or
+        // The NOTICES key, between the clock and Audience: always there and always as wide,
+        // whatever it shows, so nothing moves when a notice comes or goes.
+        let in_front = ui.input(|input| input.focused);
+        let form = state.clock.form(in_front).clone();
+        let wide = crate::notices::key_width(ui);
+        let notices = Rect::from_min_size(pos2(left - 10.0 - wide, middle - BAR_PIECE / 2.0), vec2(wide, BAR_PIECE));
+        crate::notices::button(ui, state, notices, &form);
+
+        // The clock: the time of day to the second, in a black window of its own, on a 12-hour or
         // a 24-hour clock as the computer is set, the figures alone (no AM or PM, as the design
-        // has it). Its box is as wide as its widest time (two figures for the hour), so nothing
-        // moves as time passes. The window is drawn again when the next second starts, and for
+        // has it). Its window is as wide as its widest time (two figures for the hour), so
+        // nothing moves as time passes. It is drawn again when the next second starts, and for
         // nothing else on its account.
         let now = chrono::Local::now();
         let (hour, minute, second) =
             (chrono::Timelike::hour(&now), chrono::Timelike::minute(&now), chrono::Timelike::second(&now));
-        let in_front = ui.input(|input| input.focused);
-        let form = state.clock.form(in_front).clone();
         let font = fixed(14.0);
         let figures = spaced(ui, &form.figures(hour, minute, second), font.clone(), TEXT, 0.6);
         let figures_wide = spaced(ui, &form.figures(0, 0, 0).replace('1', "0"), font.clone(), TEXT, 0.6)
@@ -1469,35 +1470,32 @@ pub fn toolbar(ui: &mut egui::Ui, show: &Show, state: &mut HomeState, commands: 
             .x
             .max(spaced(ui, &form.figures(10, 0, 0).replace('1', "0"), font, TEXT, 0.6).size().x);
         let wide = figures_wide + 24.0;
-        let clock = Rect::from_min_size(pos2(left - 10.0 - wide, middle - 14.5), vec2(wide, 29.0));
-        ui.painter().rect_filled(clock, RADIUS, Color32::BLACK);
-        ui.painter().rect_stroke(clock, RADIUS, Stroke::new(1.0, LINE), StrokeKind::Inside);
-        // The figures are in the middle of the box (the owner: "for the clock that shows, can
-        // you center it to the box its in"); the box keeps its width, so nothing around it moves,
+        let clock =
+            Rect::from_min_size(pos2(notices.min.x - 10.0 - wide, middle - BAR_PIECE / 2.0), vec2(wide, BAR_PIECE));
+        kit::window(ui.painter(), clock, 8.0);
+        // The figures are in the middle of the window (the owner: "for the clock that shows, can
+        // you center it to the box its in"); it keeps its width, so nothing around it moves,
         // and the time moves half a figure only when the hour gains or loses one.
         let at = pos2(clock.center().x - figures.size().x / 2.0, middle - figures.size().y / 2.0);
         ui.painter().galley(at, figures, TEXT);
         let into_second = u64::from(chrono::Timelike::nanosecond(&now) % 1_000_000_000);
         ui.ctx().request_repaint_after(std::time::Duration::from_nanos(1_000_000_000 - into_second));
 
-        // The find box takes the room between the views and the clock, up to its full width,
-        // less the notices' status button's, which comes after it (or after the views, when
-        // there is no room for the find box). The button is always there, the same size,
-        // whatever it shows, so nothing moves when a notice comes or goes.
-        let button = crate::notices::BUTTON;
-        let room = clock.min.x - 14.0 - (switch.max.x + 14.0) - (12.0 + button.x);
+        // The search takes the room between the views and the clock, up to its full width;
+        // where there is too little for it, it is left out.
+        // It leaves room before the clock for a running timer's time, while it can and still be
+        // 140 points wide; it is as wide whether a timer runs or not, so nothing moves when one
+        // starts.
+        let room = clock.min.x - 14.0 - (switch.max.x + 14.0);
         let mut free_from = switch.max.x + 14.0;
         if room >= 140.0 {
-            let find = Rect::from_min_size(pos2(switch.max.x + 14.0, middle - 17.0), vec2(room.min(300.0), 34.0));
+            let wide = if room - TIMER_ROOM >= 140.0 { room - TIMER_ROOM } else { room };
+            let size = vec2(wide.min(300.0), BAR_PIECE);
+            let find = Rect::from_min_size(pos2(switch.max.x + 14.0, middle - BAR_PIECE / 2.0), size);
             find_box(ui, state, find);
             free_from = find.max.x + 12.0;
         } else {
             state.find_rect = None;
-        }
-        let place = Rect::from_min_size(pos2(free_from, middle - button.y / 2.0), button);
-        if place.max.x <= clock.min.x - 10.0 {
-            crate::notices::button(ui, state, place, &form);
-            free_from = place.max.x + 10.0;
         }
         // A running timer, just before the clock: it takes only room nobody else uses, so
         // nothing moves when one starts or stops, and none is kept for it while none runs. Up
@@ -2195,9 +2193,11 @@ pub fn own_picture(
 fn find_box(ui: &mut egui::Ui, state: &mut HomeState, find: Rect) {
     let id = find_box_id();
     let focused = ui.memory(|memory| memory.has_focus(id));
-    ui.painter().rect_filled(find, 17.0, PANEL);
+    // The same pill as the slider's track beside it, so the two match.
+    let round = find.height() / 2.0;
+    ui.painter().rect_filled(find, round, PANEL);
     let edge = if focused { SELECTED } else { LINE };
-    ui.painter().rect_stroke(find, 17.0, Stroke::new(1.0, edge), StrokeKind::Inside);
+    ui.painter().rect_stroke(find, round, Stroke::new(1.0, edge), StrokeKind::Inside);
     // While a search is open the box holds its words; otherwise it is empty.
     let mut none = String::new();
     let open = state.library_search.is_some();
@@ -2245,8 +2245,9 @@ fn find_box(ui: &mut egui::Ui, state: &mut HomeState, find: Rect) {
     // The key that finds, at the right end, until the box has the keyboard (and again while it
     // rests after a drop, when `/` gives it the keyboard back).
     if !focused && (!open || state.search_resting) {
-        let cap = Rect::from_min_size(pos2(find.max.x - 30.0, find.center().y - 10.0), vec2(20.0, 20.0));
-        ui.painter().rect_filled(cap, 5.0, CARD);
+        // A small key cap: the key's face, lit along its top, on a black hairline.
+        let cap = Rect::from_min_size(pos2(find.max.x - 28.0, find.center().y - 10.0), vec2(20.0, 20.0));
+        kit::paint_bar_key(ui.painter(), cap, 5.0, false, None, false, false);
         ui.painter().text(cap.center(), Align2::CENTER_CENTER, "/", fixed(11.0), TEXT_DIM);
     }
     let hint = tf(
@@ -2390,7 +2391,7 @@ pub fn even_switch(
         let mut response =
             ui.interact(cell.expand2(vec2(0.0, reach)), ui.scope_id().with((salt, index)), Sense::click());
         let on = chosen == Some(index);
-        paint_pill(ui.painter(), cell, on);
+        paint_pill(ui.painter(), cell, on, false);
         let ink = if on || response.hovered() { TEXT } else { TEXT_DIM };
         ui.painter().text(cell.center(), Align2::CENTER_CENTER, *label, font.clone(), ink);
         if let Some(hint) = hints.get(index) {
@@ -5893,6 +5894,11 @@ const LEAST_PICTURE: f32 = 112.0;
 /// The height the line under the preview's readout takes (see [`next_line`]), always, so nothing
 /// moves when it says nothing.
 const NEXT_LINE: f32 = 16.0;
+/// A window less tall than this is a short one: the right column's keys are less tall in it.
+pub const SHORT_WINDOW: f32 = 780.0;
+/// The size of a layer key's name, and the least it is set at to fit its key.
+const LAYER_NAME: f32 = 11.0;
+const LAYER_NAME_LEAST: f32 = 8.5;
 /// How far in from the right column's panel what is in it stands, on every side.
 const RIGHT_INSET: f32 = 10.0;
 
@@ -5923,9 +5929,14 @@ pub fn right_column(
         const SIDE: f32 = RIGHT_INSET;
         let left = column.min.x + SIDE;
         let width = column.width() - 2.0 * SIDE;
-        // Everything down to Clear All has its own fixed place. In a short window the picture
-        // is less tall, which is the only thing that ever changes these places.
-        let fixed_height = 10.0 + 316.0 + NEXT_LINE + 12.0 + 44.0 + 10.0 + 44.0 + 13.0 + 50.0 + 14.0;
+        // Everything down to Clear All has its own fixed place. In a short window (under 780
+        // points tall) nothing is removed: the layer keys and Clear All are less tall, the
+        // room above the tab keys is less, and then the picture is less tall. Nothing else
+        // ever changes these places.
+        let short = ui.ctx().content_rect().height() < SHORT_WINDOW;
+        let (key_tall, clear_tall, above_tabs) = if short { (36.0, 40.0, 12.0) } else { (44.0, 50.0, 18.0) };
+        let fixed_height =
+            10.0 + 316.0 + NEXT_LINE + 12.0 + key_tall + 10.0 + key_tall + 13.0 + clear_tall + above_tabs;
         let short_by = (LEAST_BODY - (column.height() - SIDE - fixed_height)).clamp(0.0, 180.0 - LEAST_PICTURE);
         let block = Rect::from_min_size(pos2(left, column.min.y + 10.0), vec2(width, 316.0 + NEXT_LINE - short_by));
         // What shows, layer by layer. The screens show five of the layers; the sixth is heard.
@@ -5936,7 +5947,11 @@ pub fn right_column(
         let audio = state.audio_playing.track.is_some();
         let announcing = state.announcement_live.is_some();
         let on_screen = slide || media || props || message || announcing;
-        preview_block(ui, show, state, preview, block, on_screen);
+        // The screens' lamps follow the transition in use: a layer takes that long to come or
+        // go, and its lamp with it (at once with a cut, never slower than two seconds).
+        let with_slides = kit::Pace::screens(crate::slide_transition(show, state.transition).duration());
+        let with_media = kit::Pace::screens(state.media_transition.duration());
+        preview_block(ui, show, state, preview, block, on_screen, with_slides);
 
         // The six layer keys: each is lit while its layer shows, and clears that layer alone. They
         // stand in the order the screens stack the layers, from the back: the media, the slide,
@@ -5995,17 +6010,41 @@ pub fn right_column(
             ),
         ];
         for (place, ((name_key, name_english), layer, lit, hint)) in layers.into_iter().enumerate() {
-            let corner = pos2(left + (each + 7.0) * (place % 3) as f32, keys_top + 54.0 * (place / 3) as f32);
-            let rect = Rect::from_min_size(corner, vec2(each, 44.0));
-            let (fill, edge) = if lit { (KEY_LIT, KEY_LIT_EDGE) } else { (BUTTON, KEY_EDGE) };
-            let (response, face) = raised_key(ui, rect, egui::Id::unique(("layer key", place)), fill, edge);
-            paint_light(ui.painter(), pos2(face.min.x + 12.5, face.center().y), lit.then_some(TALLY));
-            let ink = if lit { TEXT } else { TEXT_FAINT };
+            let row = keys_top + (key_tall + 10.0) * (place / 3) as f32;
+            let rect = Rect::from_min_size(pos2(left + (each + 7.0) * (place % 3) as f32, row), vec2(each, key_tall));
+            let id = egui::Id::unique(("layer key", place));
+            let pace = match layer {
+                Layer::Media => with_media,
+                // Heard, not seen: its lamp lights as any other lamp does.
+                Layer::Audio => kit::Pace::Lamp,
+                _ => with_slides,
+            };
+            // Lit: the orange mixed into the face and the edge, a faint orange glow inside, and
+            // the lamp at the left.
+            let amount = kit::lit_amount(ui.ctx(), id, lit, pace);
+            let look = kit::Key::layer()
+                .coloured(kit::mixed(KEY_LIT, BUTTON, amount), kit::mixed(KEY_LIT_EDGE, KEY_EDGE, amount))
+                .glowing((amount > 0.0).then(|| TALLY.gamma_multiply(amount)));
+            let (response, face) = kit::key(ui, rect, id, &look);
+            kit::lamp(ui, pos2(face.min.x + 12.5, face.center().y), 7.0, id, lit.then_some(TALLY), pace);
+            let ink = kit::mixed(TEXT, TEXT_FAINT, amount);
             let at = pos2(face.min.x + 23.0, face.center().y);
-            // A layer key's word never shrinks and never ends in "...": where the language's
-            // usual word is too long for the key, its short form stands in.
-            let name = within(ui, name_key, name_english, fixed_semibold(11.0), 0.6, face.max.x - 8.0 - at.x, true);
-            paint_spaced(ui, at, Align2::LEFT_CENTER, &name, fixed_semibold(11.0), ink, 0.6);
+            let room = face.max.x - 8.0 - at.x;
+            // A layer key's word is never cut and never ends in "...": too wide, it is set
+            // smaller, down to 8.5 points; and where the language's usual word is too long
+            // even then, its short form stands in.
+            let usual = t(name_key, name_english).to_uppercase();
+            let wide_at = |size: f32| spaced(ui, &usual, fixed_semibold(size), ink, 0.6).size().x;
+            match kit::fitting_size(wide_at, LAYER_NAME, LAYER_NAME_LEAST, room) {
+                Some(size) => {
+                    paint_spaced(ui, at, Align2::LEFT_CENTER, &usual, fixed_semibold(size), ink, 0.6);
+                }
+                None => {
+                    let font = fixed_semibold(LAYER_NAME);
+                    let name = within(ui, name_key, name_english, font.clone(), 0.6, room, true);
+                    paint_spaced(ui, at, Align2::LEFT_CENTER, &name, font, ink, 0.6);
+                }
+            }
             // Only the pointer's click clears: never Return or Space on a key that has the
             // keyboard (its own key, Settings › Keys has it, still clears).
             let pressed =
@@ -6015,13 +6054,18 @@ pub fn right_column(
             }
         }
 
-        // Clear All: orange while any layer shows or plays, grey when none does, always in its
-        // place.
-        let any_live = on_screen || audio;
-        let rect = Rect::from_min_size(pos2(left, keys_top + 98.0 + 13.0), vec2(width, 50.0));
-        let (fill, edge, ink) =
-            if any_live { (TALLY, CLEAR_ALL_EDGE, Color32::WHITE) } else { (BUTTON, KEY_EDGE, TEXT_FAINT) };
-        let (response, face) = raised_key(ui, rect, egui::Id::unique("clear all"), fill, edge);
+        // Clear All: the one orange key, orange while anything shows or plays (a message on the
+        // stage screens too, which it takes off with the rest), a plain grey key when nothing
+        // does, always in its place. Pressed, what is left of its edge keeps its own colour:
+        // grey when it is grey, dark orange when it is orange.
+        let any_live = on_screen || audio || state.stage_message_live;
+        let rect = Rect::from_min_size(pos2(left, keys_top + 2.0 * key_tall + 10.0 + 13.0), vec2(width, clear_tall));
+        let id = egui::Id::unique("clear all");
+        let amount = kit::lit_amount(ui.ctx(), id, any_live, with_slides);
+        let look =
+            kit::Key::layer().coloured(kit::mixed(TALLY, BUTTON, amount), kit::mixed(CLEAR_ALL_EDGE, KEY_EDGE, amount));
+        let (response, face) = kit::key(ui, rect, id, &look);
+        let ink = kit::mixed(Color32::WHITE, TEXT_FAINT, amount);
         ui.painter().text(face.center(), Align2::CENTER_CENTER, t("right.clear_all", "Clear All"), semibold(15.0), ink);
         let pressed = response
             .hint(hint(t("right.clear_all.hint", "Clear All: take everything off the screens"), KeyAction::ClearAll));
@@ -6030,7 +6074,7 @@ pub fn right_column(
         }
 
         // Under Clear All: the tabs and the open one's contents.
-        let under = Rect::from_min_max(pos2(left, rect.max.y + 14.0), pos2(left + width, column.max.y - SIDE));
+        let under = Rect::from_min_max(pos2(left, rect.max.y + above_tabs), pos2(left + width, column.max.y - SIDE));
         column_body(ui, under, state, body);
     });
     round_corners(ui, column_panel(shown.response.rect, Column::Right));
@@ -6091,6 +6135,7 @@ fn preview_block(
     preview: crate::home::Preview,
     block: Rect,
     anything_shows: bool,
+    pace: kit::Pace,
 ) {
     let on = show.output_enabled();
     let on_screen = anything_shows && on;
@@ -6100,17 +6145,15 @@ fn preview_block(
 
     // The head.
     let head = block.min.y + 24.0;
+    // The lamp: orange while anything is on screen. It and the ring round the picture come
+    // and go with the transition, as the picture does; the words at the right change at once.
     let light = pos2(inner.min.x + 6.5, head);
-    if on_screen {
-        ui.painter().circle_filled(light, 6.5, TALLY.gamma_multiply(0.3));
-        ui.painter().circle_filled(light, 3.5, TALLY);
-    } else {
-        ui.painter().circle_filled(light, 3.5, Color32::from_rgb(0x3a, 0x3a, 0x3a));
-    }
+    let lamp_id = egui::Id::unique("preview lamp");
+    let lit = kit::lamp(ui, light, 7.0, lamp_id, on_screen.then_some(TALLY), pace);
     let (switch, picked) = pill_switch(
         ui,
         "preview of",
-        pos2(inner.min.x + 18.0, head - 10.5),
+        pos2(inner.min.x + 18.0, head - 12.0),
         &[&t("right.preview.audience", "Audience").to_uppercase(), &t("right.preview.stage", "Stage").to_uppercase()],
         &[
             t("right.preview.audience.hint", "Show what the audience screens show"),
@@ -6128,17 +6171,15 @@ fn preview_block(
     if state.preview_screen.is_some_and(|id| !state.screens.iter().any(|screen| screen.id == id)) {
         state.preview_screen = None;
     }
-    // With more than two screens, a small arrow opens a menu to look at one of them.
+    // With more than two screens, a small arrow key opens a menu to look at one of them; it
+    // stays down while one is looked at.
     if state.screens.len() > 2 {
-        let arrow = Rect::from_center_size(pos2(switch.max.x + 6.0 + 14.0, head), vec2(28.0, 28.0));
-        let response = ui.interact(arrow, ui.scope_id().with("look at one screen"), Sense::click());
-        let lit = state.preview_screen.is_some();
-        let back = Rect::from_center_size(arrow.center(), vec2(22.0, 22.0));
-        if lit || response.hovered() {
-            ui.painter().rect_filled(back, 6.0, if lit { SELECTED } else { Color32::from_rgb(0x26, 0x26, 0x26) });
-        }
-        let ink = if lit || response.hovered() { TEXT } else { SCREEN_DIM };
-        icons::paint(ui.painter(), Icon::ChevronDown, Rect::from_center_size(arrow.center(), vec2(12.0, 12.0)), ink);
+        let arrow = Rect::from_min_size(pos2(switch.max.x + 6.0, head - 12.0), vec2(26.0, 22.0));
+        let looking = state.preview_screen.is_some();
+        let look = kit::Key::small().corner(7.0).latched(looking);
+        let (response, face) = kit::key(ui, arrow, ui.scope_id().with("look at one screen"), &look);
+        let ink = if looking || response.hovered() { TEXT } else { SCREEN_DIM };
+        icons::paint(ui.painter(), Icon::ChevronDown, Rect::from_center_size(face.center(), vec2(12.0, 12.0)), ink);
         let response = response.hint(t("right.preview.look_at", "Look at one screen, as it draws the show"));
         egui::Popup::menu(&response).show(|ui| look_at_menu(ui, state));
     }
@@ -6191,8 +6232,13 @@ fn preview_block(
     } else if !on && !state.preview_stage {
         over_picture(ui, t("right.preview.audience_off", "The audience screens are off"), TEXT_DIM);
     }
-    let ring = if on_screen { Stroke::new(2.0, TALLY) } else { Stroke::new(1.0, Color32::from_rgb(0x2a, 0x2a, 0x2a)) };
+    // The ring: a grey hairline, and over it the orange one, as lit as the lamp is.
+    let ring = Stroke::new(1.0, Color32::from_rgb(0x2a, 0x2a, 0x2a));
     ui.painter().rect_stroke(picture, CORNER, ring, StrokeKind::Outside);
+    if lit > 0.0 {
+        let ring = Stroke::new(2.0, TALLY.gamma_multiply(lit));
+        ui.painter().rect_stroke(picture, CORNER, ring, StrokeKind::Outside);
+    }
 
     // The readout: where the song is, large, then the slide's group and the song.
     let readout =
@@ -6707,7 +6753,7 @@ pub fn dock_bar(ui: &mut egui::Ui, state: &mut HomeState) {
             // A little taller than it is drawn, so nothing to click is under 26 high.
             let reach = cell.expand2(vec2(0.0, (LEAST_CLICK - cell.height()) / 2.0));
             let response = ui.interact(reach, ui.scope_id().with(("transition", index)), Sense::click());
-            paint_pill(ui.painter(), cell, on);
+            paint_pill(ui.painter(), cell, on, false);
             let ink = if on || response.hovered() { TEXT } else { TEXT_DIM };
             if index == 2 {
                 // The name, cut short if it is long, and the arrow that says it opens a list.
@@ -6830,7 +6876,7 @@ pub fn dock_bar(ui: &mut egui::Ui, state: &mut HomeState) {
             let reach = cell.expand2(vec2(0.0, (LEAST_CLICK - cell.height()) / 2.0));
             let response = ui.interact(reach, ui.scope_id().with(("slide view", index)), Sense::click());
             let on = state.slide_view == view;
-            paint_pill(ui.painter(), cell, on);
+            paint_pill(ui.painter(), cell, on, false);
             let ink = if on || response.hovered() { TEXT } else { TEXT_DIM };
             icons::paint(ui.painter(), icon, Rect::from_center_size(cell.center(), vec2(13.0, 13.0)), ink);
             if response.hint(hint).clicked() {
@@ -9903,7 +9949,7 @@ pub mod tests {
             let preview = crate::home::Preview { amount: 1.0, ..Default::default() };
             let output = ctx.run_ui(input, |ui| {
                 crate::quick_help::set_on(ui.ctx(), state.quick_help);
-                preview_block(ui, show, state, preview, block, true)
+                preview_block(ui, show, state, preview, block, true, kit::Pace::Lamp)
             });
             drawn.clear();
             output.shapes.iter().for_each(|clipped| words(&clipped.shape, &mut drawn));
