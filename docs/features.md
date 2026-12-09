@@ -3357,7 +3357,10 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   The Pairing code field is eight cells in two fours with the dash between: typing fills them
   from the left in capitals, the dash is never typed, and a code pasted with or without its
   dash, with spaces or in small letters fills them all; it is sent as `XXXX-XXXX` either way.
-  A longer code pasted (up to 12 characters) is in a plain field and sent as it is. What can't
+  Filling the last cell, typed or pasted, connects by itself, as Connect does, once for a code:
+  one sent before (refused, then typed again) waits for Connect, and so does one filled in
+  while Connect is greyed. A longer code pasted (up to 12 characters) is in a plain field and
+  sent as it is, with Return or Connect. What can't
   be a code is never sent (Connect is greyed until the cells are full, and it stays in its
   field), and neither is any code while TimelyChurch's 429 to pairing lasts (the card says
   until when, and Connect is greyed until then); the store for secrets is shown to work before a code is spent.

@@ -931,9 +931,10 @@ fn timelychurch_page(ui: &mut egui::Ui, view: &mut crate::timelychurch::View) {
 }
 
 /// Connect to TimelyChurch: the pairing code an administrator made (TimelyChurch's address is
-/// built in); Return in the code connects too. What there is to say is said in one place, over
-/// the code; Connect is greyed until what is typed is as long as a code, and through a wait
-/// TimelyChurch asked for.
+/// built in); Return in the code connects too, and so does filling its last cell, typed or
+/// pasted, once for a code. What there is to say is said in one place, over the code; Connect
+/// is greyed until what is typed is as long as a code, and through a wait TimelyChurch asked
+/// for.
 fn timelychurch_connect(
     ui: &mut egui::Ui,
     view: &mut crate::timelychurch::View,
@@ -980,10 +981,20 @@ fn timelychurch_connect(
                 &[("least", &least.to_string()), ("most", &most.to_string())],
             )
         };
+        let filled_before = crate::timelychurch::code_filled(&view.typed_code);
         let field = code_row(ui, code, &rule, &mut view.typed_code);
         let mut connect = field.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
         let code = crate::timelychurch::code_to_send(&view.typed_code);
         let ready = code.is_some() && !pairing && view.pair_wait.is_none();
+        // The last cell filled, typed or pasted, connects as Connect does, but only once for a
+        // code (each wrong code sent counts against the computer's few tries an hour): one sent
+        // before, refused, waits for Connect, and so does a code filled in while Connect is
+        // greyed. A longer code, in the plain field, waits for Connect too: any length from 8 to
+        // 12 can be a code, so it is never known to be whole.
+        let filled = crate::timelychurch::code_filled(&view.typed_code);
+        let sent_before = |code: &str| view.sent.contains(&crate::timelychurch::code_fingerprint(code));
+        connect |=
+            filled.is_some() && filled != filled_before && code.as_deref().is_some_and(|code| !sent_before(code));
         let lead = if pairing { t("integrations.state.connecting", "Connecting…") } else { "" };
         let key = parts::Key::main(t("integrations.timelychurch.connect", "Connect"))
             .enabled(ready)
@@ -991,6 +1002,7 @@ fn timelychurch_connect(
         connect |= parts::keys_line(ui, "timelychurch connect", lead, &[key]).is_some();
         if let Some(code) = code.filter(|_| connect && ready) {
             view.typed_code.clear();
+            view.sent.push(crate::timelychurch::code_fingerprint(&code));
             *request = Some(crate::timelychurch::Request::Connect { code });
         }
     });
@@ -2646,12 +2658,16 @@ mod tests {
             click(&ctx, &mut services, "Connect");
             assert_eq!(services.timelychurch.request.take(), None, "thirteen characters aren't sent");
             services.timelychurch.typed_code.clear();
+            // Whole, it connects by itself (`filling_the_pairing_codes_last_cell_connects_once_for_a_code`).
             type_into(&ctx, &mut services, "Pairing code", "DEMO-2026");
-            assert_eq!(services.timelychurch.typed_code, "DEMO2026");
-            press_return(&ctx, &mut services);
             let connect = R::Connect { code: "DEMO-2026".to_owned() };
             assert_eq!(services.timelychurch.request.take(), Some(connect.clone()), "sent with its dash");
             assert!(services.timelychurch.typed_code.is_empty(), "the code isn't kept once asked");
+            // Typed again, it waits for Return or Connect.
+            type_into(&ctx, &mut services, "Pairing code", "demo2026");
+            assert_eq!(services.timelychurch.typed_code, "DEMO2026");
+            press_return(&ctx, &mut services);
+            assert_eq!(services.timelychurch.request.take(), Some(connect.clone()), "Return sends it");
             type_into(&ctx, &mut services, "Pairing code", "demo2026");
             click(&ctx, &mut services, "Connect");
             assert_eq!(services.timelychurch.request.take(), Some(connect));
@@ -2720,9 +2736,12 @@ mod tests {
             assert_eq!(code(&services), "7LQ3KFN");
             click(&ctx, &mut services, "Connect");
             assert_eq!(services.timelychurch.request.take(), None, "greyed until every cell is filled");
+            // The eighth fills the last cell, which connects; a ninth is left out.
             type_into(&ctx, &mut services, "Pairing code", "49");
-            assert_eq!(code(&services), "7LQ3KFN4", "a ninth is left out");
-            // Pasting takes the place of what is there, however the code was written.
+            let sent = R::Connect { code: "7LQ3-KFN4".to_owned() };
+            assert_eq!(services.timelychurch.request.take(), Some(sent), "the eight, in capitals, with the dash");
+            // Pasting takes the place of what is there, however the code was written (this code,
+            // sent already, then waits for Return).
             for pasted in ["7lq3-kfn4", "7LQ3KFN4", " 7LQ3 KFN4 ", "7LQ3\u{2013}KFN4\n"] {
                 services.timelychurch.typed_code = "ABC".to_owned();
                 type_into(&ctx, &mut services, "Pairing code", "");
@@ -2759,6 +2778,68 @@ mod tests {
             type_into(&ctx, &mut services, "Pairing code", "a1");
             let words = drawn(&ctx, &mut services, 740.0, vec![]);
             assert_eq!(cells_drawn(&words).len(), 2);
+        });
+    }
+
+    #[test]
+    fn filling_the_pairing_codes_last_cell_connects_once_for_a_code() {
+        use crate::timelychurch::Request as R;
+        crate::i18n::with_language(crate::i18n::Language::English, || {
+            let ctx = crate::studio::tests::styled();
+            let mut services = timelychurch_signed_out();
+            let connect = |code: &str| Some(R::Connect { code: code.to_owned() });
+            let text = |typed: &str| vec![egui::Event::Text(typed.to_owned())];
+            // Typed a letter at a time, nothing is sent until the last cell is filled, which
+            // connects as Connect does; the code isn't kept.
+            type_into(&ctx, &mut services, "Pairing code", "7");
+            for typed in ["l", "q", "3", "k", "f", "n"] {
+                drawn(&ctx, &mut services, 740.0, text(typed));
+                assert_eq!(services.timelychurch.request, None, "not whole yet at {typed:?}");
+            }
+            drawn(&ctx, &mut services, 740.0, text("4"));
+            assert_eq!(services.timelychurch.request.take(), connect("7LQ3-KFN4"), "the last cell filled");
+            assert!(services.timelychurch.typed_code.is_empty(), "the code isn't kept once asked");
+            // Refused, and typed or pasted again: a code is tried once by itself (TimelyChurch
+            // takes five wrong codes an hour), so it waits in its cells for Connect.
+            type_into(&ctx, &mut services, "Pairing code", "7lq3kfn4");
+            assert_eq!(services.timelychurch.request.take(), None, "tried once by itself");
+            assert_eq!(services.timelychurch.typed_code, "7LQ3KFN4", "it waits in its cells");
+            services.timelychurch.typed_code.clear();
+            type_into(&ctx, &mut services, "Pairing code", "");
+            drawn(&ctx, &mut services, 740.0, vec![egui::Event::Paste("7LQ3-KFN4".to_owned())]);
+            assert_eq!(services.timelychurch.request.take(), None, "pasted, the same");
+            click(&ctx, &mut services, "Connect");
+            assert_eq!(services.timelychurch.request.take(), connect("7LQ3-KFN4"), "Connect tries it again");
+            // A new code pasted over every cell connects by itself, as typed.
+            type_into(&ctx, &mut services, "Pairing code", "");
+            drawn(&ctx, &mut services, 740.0, vec![egui::Event::Paste(" abcd-2345 ".to_owned())]);
+            assert_eq!(services.timelychurch.request.take(), connect("ABCD-2345"), "a paste filling every cell");
+            // A longer code, in the plain field, waits for Return or Connect: any length from 8
+            // to 12 can be a code, so nothing is sent as it is typed.
+            type_into(&ctx, &mut services, "Pairing code", "");
+            drawn(&ctx, &mut services, 740.0, vec![egui::Event::Paste("WXYZ-23456".to_owned())]);
+            for typed in ["7", "8"] {
+                drawn(&ctx, &mut services, 740.0, text(typed));
+            }
+            assert_eq!(services.timelychurch.typed_code, "WXYZ-2345678");
+            assert_eq!(services.timelychurch.request.take(), None, "a longer code isn't sent by itself");
+            // While Connect is greyed (TimelyChurch asked to wait, or a code is being tried), the
+            // last cell filled sends nothing, and the code waits for Connect after.
+            for wait in [true, false] {
+                let mut services = if wait { timelychurch_asked_to_wait() } else { timelychurch_signed_out() };
+                if !wait {
+                    services.timelychurch.status = crate::timelychurch::Status::Pairing;
+                }
+                type_into(&ctx, &mut services, "Pairing code", "mnpq2345");
+                assert_eq!(services.timelychurch.request.take(), None, "greyed: nothing sent");
+                assert_eq!(services.timelychurch.typed_code, "MNPQ2345", "kept for after");
+                (services.timelychurch.pair_wait, services.timelychurch.status) =
+                    (None, crate::timelychurch::Status::NotConnected);
+                drawn(&ctx, &mut services, 740.0, vec![]);
+                assert_eq!(services.timelychurch.request.take(), None, "not when Connect is lit again");
+                click(&ctx, &mut services, "Connect");
+                assert_eq!(services.timelychurch.request.take(), connect("MNPQ-2345"));
+            }
         });
     }
 

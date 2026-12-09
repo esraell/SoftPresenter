@@ -128,6 +128,21 @@ pub fn code_to_send(typed: &str) -> Option<String> {
     (CODE_LENGTH.contains(&typed.chars().count()) && !typed.chars().any(char::is_control)).then(|| typed.to_owned())
 }
 
+/// The letters and figures the card's cells hold, when they fill every cell: a code's eight,
+/// which connect by themselves once the last is typed or pasted ([`View::sent`]); `None` for
+/// fewer, and for what the plain field holds.
+pub fn code_filled(typed: &str) -> Option<String> {
+    code_cells(typed).filter(|marks| marks.chars().count() == CODE_MARKS)
+}
+
+/// What the card keeps of a pairing code it has sent, to know it again without keeping the
+/// code ([`View::sent`]): a fingerprint, with a key made afresh each time the app starts.
+pub fn code_fingerprint(code: &str) -> u64 {
+    use std::hash::BuildHasher;
+    static KEY: std::sync::OnceLock<std::hash::RandomState> = std::sync::OnceLock::new();
+    KEY.get_or_init(std::hash::RandomState::new).hash_one(code)
+}
+
 /// The source's name in a song's mark and in the keys.
 pub const SOURCE: &str = "timelychurch";
 /// What the app calls it.

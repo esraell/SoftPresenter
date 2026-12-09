@@ -35,8 +35,8 @@ for trying, behind a testing switch.)
    Devices (the Devices button at the top right of Setlists) and makes a code in the
    Presentation apps card. It works once, within 15 minutes.
 3. **Type it in SoftPresenter.** Settings › Integrations › TimelyChurch, the Pairing code
-   field, then Connect (or `echo "$CODE" | sp timelychurch connect`). There is nothing else to
-   set: TimelyChurch's address is built in.
+   field: the code's last character typed connects (or Connect, or `echo "$CODE" | sp
+   timelychurch connect`). There is nothing else to set: TimelyChurch's address is built in.
 4. **Wait a moment.** The services of the next four weeks come in as playlists, and their songs
    into a library named TimelyChurch; after that SoftPresenter keeps them in step by itself.
    Check Now asks at once.
@@ -67,7 +67,11 @@ dash, with spaces, in small letters (`7lq3-kfn4`, `7LQ3KFN4` and ` 7LQ3 KFN4 ` a
 cells). However it was typed, the code is sent as TimelyChurch writes it: `XXXX-XXXX`, in
 capitals (`timelychurch::code_to_send`, which the card and `sp timelychurch connect` share).
 Under the field's name the card says "It works once, within 15 minutes of being made", and
-Connect is greyed until every cell is filled.
+Connect is greyed until every cell is filled. Filling the last cell, typed or pasted, connects
+by itself, as Connect does, but only once for a code: a code sent before (refused, then typed
+or pasted again) waits for Connect, and so does one filled in while Connect is greyed (a wait
+TimelyChurch asked for, or a code being tried), so no wrong code is tried twice without the
+person asking. The card keeps only a fingerprint of each code it sent, never the code.
 
 TimelyChurch's file allows a code of 8 to 12 characters (`minLength` and `maxLength`), with no
 other rule. A longer code pasted, or one with other marks, isn't squeezed into the cells: the

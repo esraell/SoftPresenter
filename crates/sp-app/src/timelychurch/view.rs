@@ -1,7 +1,8 @@
 //! What Settings › Integrations › TimelyChurch shows (a copy of the connection's state, made
 //! again only when it changes) and asks for. The pairing code typed is never kept here once
-//! it is sent: Connect takes it, and so does leaving the page. One that can't be a code (too
-//! short or too long) is never sent, and stays in its field to be put right.
+//! it is sent: Connect takes it, and so does leaving the page; only a fingerprint of each code
+//! sent is kept ([`View::sent`]). One that can't be a code (too short or too long) is never
+//! sent, and stays in its field to be put right.
 
 use super::sync::Status;
 
@@ -29,6 +30,11 @@ pub struct View {
     pub pair_wait: Option<String>,
     /// Why the last Connect wasn't started (no code, a testing address that can't be used).
     pub problem: Option<String>,
+    /// The pairing codes the card has sent since the app started, as fingerprints
+    /// ([`super::code_fingerprint`]), kept when the page is left: filling the last cell connects
+    /// by itself only with a code not sent before, so one refused and typed again waits for
+    /// Connect (TimelyChurch takes five wrong codes an hour from a computer).
+    pub sent: Vec<u64>,
     /// The playlists made from TimelyChurch's services, soonest first.
     pub services: Vec<ServiceRow>,
     /// Songs shown in services that TimelyChurch hasn't been told of yet.
