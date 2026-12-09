@@ -99,8 +99,8 @@ the others do (Import › Slides… itself still brings them into the library on
   about song words and details, and keep their names (with `presentation text|info|…` accepted
   too, so nobody has to remember which is which).
 - `sp presentation new TITLE --blank [TEMPLATE]` is new, for the Blank start.
-- Replies in words follow the window: "Made the presentation River." A reply about words or
-  details still says song.
+- Replies in words stay as they were ("Made the song River."); only a presentation made with no
+  words says "Made the presentation River." A reply about words or details still says song.
 - MCP tools keep their names (assistants' set-ups name them); their descriptions are reworded,
   and `mcp/policy.rs` lists the new command words beside the old.
 - The phone page's own words are built from the app's tables (the harvest), never edited by

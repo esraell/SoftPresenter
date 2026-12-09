@@ -783,7 +783,8 @@ enum PlaylistStep {
     Offer(String),
     /// TimelyChurch's service makes it as it was made again: the offer goes.
     Withdraw,
-    /// An older baseline matches the first occurrences. Record the full service, with repeats.
+    /// An older baseline matches the first occurrences, or the whole service (one with no
+    /// repeats). Record the full service, with repeats.
     UpdateBaseline,
 }
 
@@ -792,7 +793,15 @@ fn playlist_step(playlist: &Service, made: &Service) -> PlaylistStep {
     let Some(origin) = &playlist.origin else { return PlaylistStep::Nothing };
     let fresh = playlist_fingerprint(made);
     if fresh == origin.made {
-        return if origin.newer.is_some() { PlaylistStep::Withdraw } else { PlaylistStep::Nothing };
+        return if origin.newer.is_some() {
+            PlaylistStep::Withdraw
+        } else if !origin.keeps_repeats {
+            // An older baseline equal to the whole service holds every item: marked as full, a
+            // reprise added later is offered after a local edit, not taken as the old baseline.
+            PlaylistStep::UpdateBaseline
+        } else {
+            PlaylistStep::Nothing
+        };
     }
     if playlist_fingerprint(playlist) == origin.made {
         return PlaylistStep::Remake;
@@ -1000,6 +1009,27 @@ mod checks {
         assert!(updated.origin.as_ref().unwrap().keeps_repeats);
         assert_eq!(playlist_step(updated, &unchanged), PlaylistStep::Nothing);
         assert!(matches!(playlist_step(updated, &playlist(&["a", "b", "a", "a"])), PlaylistStep::Offer(_)));
+    }
+
+    #[test]
+    fn an_old_baseline_of_a_service_with_no_repeats_is_marked_full_then_offers_a_reprise() {
+        let mut old = playlist(&["opening", "a", "b"]);
+        let origin: ServiceOrigin = serde_json::from_value(serde_json::json!({
+            "source": "timelychurch",
+            "key": "church/setlist/1",
+            "made": playlist_fingerprint(&old),
+        }))
+        .expect("an origin saved before repeats were kept");
+        old.origin = Some(origin);
+        let unchanged = playlist(&["opening", "a", "b"]);
+        // The service is as it was: the baseline is marked as full, once, quietly.
+        assert_eq!(playlist_step(&old, &unchanged), PlaylistStep::UpdateBaseline);
+        save_baseline(old.origin.as_mut().unwrap(), playlist_fingerprint(&unchanged));
+        assert_eq!(playlist_step(&old, &unchanged), PlaylistStep::Nothing);
+        // Edited here, then a reprise added in TimelyChurch: offered, not taken as the baseline.
+        let edited = Service { items: playlist(&["opening", "b", "a"]).items, ..old };
+        let reprise = playlist(&["opening", "a", "b", "a"]);
+        assert_eq!(playlist_step(&edited, &reprise), PlaylistStep::Offer(playlist_fingerprint(&reprise)));
     }
 
     #[test]
