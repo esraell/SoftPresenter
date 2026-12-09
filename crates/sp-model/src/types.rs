@@ -272,11 +272,11 @@ pub struct StageShows {
     /// Automatic is written as nothing, so a layout saved with it reads as before anywhere.
     #[serde(default, skip_serializing_if = "is_automatic")]
     pub timer_format: crate::TimerFormat,
-    /// The clock on a 24-hour clock, not a 12-hour one.
-    #[serde(default, skip_serializing_if = "is_false")]
+    /// Read from older stage layouts, then moved into the clock link.
+    #[serde(default, skip_serializing)]
     pub hours_24: bool,
-    /// The clock with its seconds.
-    #[serde(default, skip_serializing_if = "is_false")]
+    /// Read from older stage layouts, then moved into the clock link.
+    #[serde(default, skip_serializing)]
     pub seconds: bool,
     /// How many lines of the slide's notes show, from the top; 0 shows them all.
     #[serde(default, skip_serializing_if = "is_zero_lines")]
@@ -291,7 +291,7 @@ pub struct StageShows {
 
 impl StageShows {
     pub fn is_default(&self) -> bool {
-        *self == StageShows::default()
+        StageShows { hours_24: false, seconds: false, ..*self } == StageShows::default()
     }
 }
 
@@ -582,6 +582,10 @@ pub struct Object {
 }
 
 impl Object {
+    pub fn is_clock(&self) -> bool {
+        matches!(self.link, Some(crate::TextLink::Clock { .. })) && matches!(self.kind, ObjectKind::Text { .. })
+    }
+
     /// A text object that follows the theme for its role.
     pub fn text(role: Role, text: impl Into<String>) -> Object {
         let name = role.label();
@@ -886,6 +890,9 @@ pub struct Slide {
     /// laid out as ever. Set on the copy the audience screens draw, never saved.
     #[serde(skip)]
     pub end_mark: Option<f32>,
+    /// The time written in the theme layout's clocks for this drawing, by object id.
+    #[serde(skip)]
+    pub layout_clock_text: Vec<(Uuid, String)>,
 }
 
 impl Slide {
@@ -978,6 +985,7 @@ impl Slide {
             check: None,
             words_hidden: false,
             end_mark: None,
+            layout_clock_text: Vec::new(),
         }
     }
 

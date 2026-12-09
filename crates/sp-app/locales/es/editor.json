@@ -54,7 +54,6 @@
   "editor.item.timer": "Temporizador",
   "editor.item.timer.this": "Muestra el tiempo de este temporizador, esté en marcha o no.",
   "editor.item.timer.first.about": "Muestra el tiempo del primer temporizador en marcha, y nada mientras no haya ninguno.",
-  "editor.item.clock": "Reloj",
   "editor.item.clock.12": "12 horas",
   "editor.item.clock.24": "24 horas",
   "editor.item.clock.seconds": "Segundos",

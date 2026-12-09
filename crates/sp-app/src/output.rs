@@ -204,11 +204,19 @@ pub(crate) fn filled_announcement(
     shown: Announcement,
     timers: &[crate::timers::Timer],
     stage_message: Option<&str>,
+    clock: crate::clock::Reading,
 ) -> Announcement {
-    let values = crate::links::Values { timers, stage_message, ..crate::links::Values::default() };
+    let values = crate::links::Values { timers, stage_message, clock, ..crate::links::Values::default() };
+    let has_layout_clock = crate::links::layout_clocks_tick(&shown.slide, &shown.theme, None);
     match crate::links::fill(&shown.slide, &values) {
-        std::borrow::Cow::Borrowed(_) => shown,
-        std::borrow::Cow::Owned(filled) => Announcement { slide: Arc::new(filled), ..shown },
+        std::borrow::Cow::Borrowed(_) if !has_layout_clock => shown,
+        filled => {
+            let mut filled = filled.into_owned();
+            if has_layout_clock {
+                crate::links::fill_layout_clocks(&mut filled, &shown.theme, clock);
+            }
+            Announcement { slide: Arc::new(filled), ..shown }
+        }
     }
 }
 
@@ -255,6 +263,7 @@ pub(crate) fn drawn_slide(
     let (built, moving) = of.built(theme, clock);
     let filled = crate::links::fill(&built, values);
     let mut drawn = filled.into_owned();
+    crate::links::fill_layout_clocks(&mut drawn, theme, values.clock);
     drawn.words_hidden = words_hidden;
     // The mark comes once every build on the slide has played: after the last lines a click
     // brings, never over words still coming in.
@@ -297,6 +306,7 @@ pub struct Overlay {
     pub message: Option<(String, crate::messages::Look)>,
     pub stage_message: Option<String>,
     pub timers: Vec<crate::timers::Timer>,
+    pub clock_12: bool,
     /// The props on screen, in the order they were put on.
     pub props: Vec<Slide>,
     /// The copyright line of the song on screen, when it is to be shown.
@@ -3841,6 +3851,7 @@ impl Output {
         let theme = screen_theme(&self.themes, id, &frame.theme);
         let values = crate::links::Values {
             timers: &self.overlay.timers,
+            clock: crate::clock::Reading::now(self.overlay.clock_12),
             title: frame.about.title.as_deref(),
             group: frame.about.group.as_deref(),
             next: frame.next.as_deref(),
@@ -3864,7 +3875,7 @@ impl Output {
             .announcement
             .clone()
             .filter(|shown| look.announcements && (shown.on_slide_screens || !look.slides))
-            .map(|shown| filled_announcement(shown, &self.overlay.timers, self.overlay.stage_message.as_deref()));
+            .map(|shown| filled_announcement(shown, &self.overlay.timers, values.stage_message, values.clock));
         (media.filter(|_| look.media), slide, over, theme, announcement)
     }
 
@@ -5279,13 +5290,27 @@ impl Output {
     /// the next slide too, where that slide has a box showing a timer): on the slide, a prop or
     /// the Announcements layer.
     fn links_tick(&self) -> bool {
+        let slide = self.frame.slide.as_deref();
+        let layouts_tick = slide.is_some_and(|slide| {
+            crate::links::layout_clocks_tick(slide, &self.frame.theme, self.frame.version)
+                || self
+                    .themes
+                    .iter()
+                    .any(|(_, theme)| crate::links::layout_clocks_tick(slide, theme, self.frame.version))
+        });
+        let announcement_ticks = self
+            .announcement
+            .as_ref()
+            .is_some_and(|shown| crate::links::layout_clocks_tick(&shown.slide, &shown.theme, None));
         self.frame.enabled
-            && audience_links_tick(
-                self.frame.slide.as_deref(),
-                self.frame.next.as_deref(),
-                &self.overlay.props,
-                self.announcement.as_ref().map(|shown| &*shown.slide),
-            )
+            && (layouts_tick
+                || announcement_ticks
+                || audience_links_tick(
+                    slide,
+                    self.frame.next.as_deref(),
+                    &self.overlay.props,
+                    self.announcement.as_ref().map(|shown| &*shown.slide),
+                ))
     }
 
     /// True for a stage screen.
@@ -6325,7 +6350,7 @@ mod tests {
     }
 
     fn no_values() -> crate::links::Values<'static> {
-        crate::links::Values { timers: &[], title: None, group: None, next: None, stage_message: None, copyright: None }
+        crate::links::Values::default()
     }
 
     /// A text box linked to `link`, with the words a box linked before keeps.
@@ -6369,7 +6394,7 @@ mod tests {
         let slide = Slide::new(vec![
             sp_model::Object::text(sp_model::Role::primary(), "Welcome"),
             linked(shows_timer, "[Timer: Sermon]"),
-            linked(sp_model::TextLink::Clock, "[Clock]"),
+            linked(sp_model::TextLink::CLOCK, "[Clock]"),
             linked(sp_model::TextLink::SongTitle, "[Song Title]"),
         ]);
         let shown = Announcement {
@@ -6378,14 +6403,14 @@ mod tests {
             video: None,
             on_slide_screens: true,
         };
-        let filled = filled_announcement(shown.clone(), &[timer], None);
+        let filled = filled_announcement(shown.clone(), &[timer], None, Default::default());
         let words: Vec<&str> = filled.slide.objects.iter().filter_map(sp_model::Object::as_text).collect();
         assert_eq!(words[..2], ["Welcome", "25:00"]);
         assert_eq!(words[2].matches(':').count(), 1, "the time of day: {words:?}");
         assert_eq!(words[3], "", "not the song on screen's title");
         assert!(Arc::ptr_eq(&filled.theme, &shown.theme));
         // A timer deleted shows nothing, as on a slide.
-        let filled = filled_announcement(shown, &[], None);
+        let filled = filled_announcement(shown, &[], None, Default::default());
         assert_eq!(filled.slide.objects[1].as_text(), Some(""));
         // One with nothing linked is handed back as it is.
         let plain = Announcement {
@@ -6394,7 +6419,61 @@ mod tests {
             video: None,
             on_slide_screens: true,
         };
-        assert!(Arc::ptr_eq(&filled_announcement(plain.clone(), &[], None).slide, &plain.slide));
+        assert!(Arc::ptr_eq(&filled_announcement(plain.clone(), &[], None, Default::default()).slide, &plain.slide));
+    }
+
+    #[test]
+    fn clocks_draw_their_format_on_slides_props_announcements_and_themes() {
+        use sp_model::{ClockFormat, ClockHours, Object, Role, TextLink};
+        let time = chrono::NaiveTime::from_hms_opt(15, 4, 5).unwrap();
+        let theme = Theme::builtin();
+        for (hours, twelve, minutes, seconds) in [
+            (ClockHours::Automatic, true, "3:04", "3:04:05"),
+            (ClockHours::Automatic, false, "15:04", "15:04:05"),
+            (ClockHours::TwelveHour, false, "3:04", "3:04:05"),
+            (ClockHours::TwentyFourHour, true, "15:04", "15:04:05"),
+        ] {
+            let clock = crate::clock::Reading { time, twelve };
+            let values = crate::links::Values { clock, ..Default::default() };
+            for (seconds, expected) in [(false, minutes), (true, seconds)] {
+                let mut object = Object::text(Role::primary(), "[Clock]");
+                object.link = Some(TextLink::Clock { format: Some(ClockFormat { hours, seconds }) });
+                let slide = Slide::new(vec![object.clone()]);
+                let read: Slide = serde_json::from_str(&serde_json::to_string(&slide).unwrap()).unwrap();
+                assert_eq!(read, slide);
+                let drawn = |slide: &Slide, theme: &Theme| {
+                    drawn_slide(slide, theme, None, sp_model::BuildClock::settled(0), &values, false, None)
+                };
+                assert_eq!(drawn(&read, &theme).objects[0].as_text(), Some(expected), "reloaded slide");
+
+                let overlay = Overlay { props: vec![slide.clone()], ..Default::default() };
+                let prop = overlay.audience_layer(&crate::screens::Look::default(), &values, true, false).unwrap();
+                assert_eq!(prop.objects[0].as_text(), Some(expected), "prop");
+
+                let shown = Announcement {
+                    slide: Arc::new(slide),
+                    theme: Arc::new(theme.clone()),
+                    video: None,
+                    on_slide_screens: true,
+                };
+                let shown = filled_announcement(shown, &[], None, clock);
+                assert_eq!(shown.slide.objects[0].as_text(), Some(expected), "announcement");
+
+                let mut theme = theme.clone();
+                let mut layout = theme.templates[0].as_slide("Words");
+                layout.objects.push(object.clone());
+                theme.templates[0] = theme.templates[0].with_slide(&layout);
+                let theme = Theme::from_json(&theme.to_json()).unwrap();
+                let mut song = Slide::new(vec![Object::text(Role::primary(), "Song")]);
+                song.template = Some(theme.templates[0].id);
+                assert!(crate::links::layout_clocks_tick(&song, &theme, None));
+                let drawn = drawn(&song, &theme);
+                let layer = sp_render::layout_objects(&drawn, &theme).unwrap();
+                let clock_box = layer.objects.iter().find(|o| o.id == object.id).unwrap();
+                assert_eq!(clock_box.as_text(), Some(expected), "theme");
+                assert_eq!(clock_box.link, object.link, "theme round trip");
+            }
+        }
     }
 
     #[test]

@@ -376,6 +376,9 @@ pub fn item_object(role: &str) -> Object {
     let role = Role(role.to_owned());
     let mut object = Object::text(role.clone(), crate::stage::item_sample(&role));
     object.name = crate::stage::item_name(&role).to_owned();
+    if role.0 == crate::stage::CLOCK {
+        object.link = Some(sp_model::TextLink::CLOCK);
+    }
     object.frame = Some(rect);
     if let ObjectKind::Text { style, .. } = &mut object.kind {
         *style = TextStyle { size: Some(72.0), ..TextStyle::default() };
@@ -434,8 +437,8 @@ pub fn layout_panel(ui: &mut egui::Ui, state: &mut HomeState) {
 }
 
 /// The settings of the item a stage object shows, at the head of the inspector's Text tab:
-/// which timer and which parts of its time, the clock's form, how many lines of the notes,
-/// which words of a slide.
+/// which timer and which parts of its time, how many lines of the notes, which words of a slide.
+/// Clock settings use the inspector's shared rows.
 pub fn item_settings(ui: &mut egui::Ui, object: &mut Object, timers: &[(sp_model::Uuid, String)]) {
     let Some(item) = crate::stage::item_of(object) else { return };
     let role = Role(item.to_owned());
@@ -493,27 +496,7 @@ pub fn item_settings(ui: &mut egui::Ui, object: &mut Object, timers: &[(sp_model
             };
             ui.label(egui::RichText::new(note).size(11.5).color(TEXT_FAINT));
         }
-        "clock" => {
-            ui.horizontal(|ui| {
-                ui.label(egui::RichText::new(t("editor.item.clock", "Clock")).size(12.5).color(TEXT_DIM));
-                if ui
-                    .add(egui::Button::selectable(!shows.hours_24, t("editor.item.clock.12", "12-hour")))
-                    .hint(t("quickhelp.stage.clock12", "Show the time on a 12-hour clock."))
-                    .clicked()
-                {
-                    shows.hours_24 = false;
-                }
-                if ui
-                    .add(egui::Button::selectable(shows.hours_24, t("editor.item.clock.24", "24-hour")))
-                    .hint(t("quickhelp.stage.clock24", "Show the time on a 24-hour clock."))
-                    .clicked()
-                {
-                    shows.hours_24 = true;
-                }
-                ui.checkbox(&mut shows.seconds, t("editor.item.clock.seconds", "Seconds"))
-                    .hint(t("quickhelp.stage.seconds", "Show the seconds too."));
-            });
-        }
+        "clock" => {}
         "notes" => {
             ui.horizontal(|ui| {
                 ui.label(egui::RichText::new(t("editor.item.notes.lines", "Lines")).size(12.5).color(TEXT_DIM));

@@ -189,8 +189,6 @@
   "quickhelp.slides.view.table": "Mostrar las diapositivas como una tabla, con sus grupos y teclas.",
   "quickhelp.slides.view.words": "Mostrar las diapositivas como una lista con su letra.",
   "quickhelp.stage.bible": "Qué traducciones de un pasaje de la Biblia muestra este cuadro.",
-  "quickhelp.stage.clock12": "Mostrar la hora en formato de 12 horas.",
-  "quickhelp.stage.clock24": "Mostrar la hora en formato de 24 horas.",
   "quickhelp.stage.corners": "Lo redondeadas que son las esquinas de la imagen.",
   "quickhelp.stage.label": "Un texto sobre la imagen que dice qué pantalla es.",
   "quickhelp.stage.lines": "Cuántas líneas de las notas se ven; con 0 se ven todas.",

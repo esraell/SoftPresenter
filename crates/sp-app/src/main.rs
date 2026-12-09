@@ -518,6 +518,7 @@ fn overlay_update(
         sent.message.as_ref().map(|(text, look)| (text, *look)) == message
             && sent.stage_message.as_ref() == stage_message
             && sent.timers == state.timers
+            && sent.clock_12 == state.clock.known().twelve
             && sent.props.iter().eq(live_props())
             && sent.copyright == copyright
             && sent.test_pattern == state.test_pattern
@@ -526,6 +527,7 @@ fn overlay_update(
         message: message.map(|(text, look)| (text.clone(), look)),
         stage_message: stage_message.cloned(),
         timers: state.timers.clone(),
+        clock_12: state.clock.known().twelve,
         props: live_props().cloned().collect(),
         copyright,
         test_pattern: state.test_pattern,
@@ -6607,13 +6609,16 @@ impl App {
         let state = &running.home_state;
         // The Announcements layer with its linked text filled in, as on the screens.
         let stage_message = state.stage_message_live.then_some(state.stage_message.as_str());
-        let announcement = announcement.map(|shown| output::filled_announcement(shown, &state.timers, stage_message));
+        let clock = clock::Reading::now(state.clock.known().twelve);
+        let announcement =
+            announcement.map(|shown| output::filled_announcement(shown, &state.timers, stage_message, clock));
         // The slide as far as its builds have got, with nothing moving, and its linked text filled in.
         let step = self.show.build_step();
         let next_slide = self.show.upcoming_slide();
         let copyright = running.overlay_sent.as_ref().and_then(|sent| sent.copyright.clone());
         let values = links::Values {
             timers: &state.timers,
+            clock,
             title: about.title.as_deref(),
             group: about.group.as_deref(),
             next: next_slide,
@@ -12416,13 +12421,19 @@ impl App {
                 return (draft.at, (**shown).clone());
             }
             let mut slide = draft.slide.clone();
-            // A box showing a timer: its time now, or for a timer deleted a plain `[Timer]`
-            // (never the `[Timer: name]` an older box keeps as its words).
+            // A timer shows its time now. A configured clock uses a sample in its chosen format.
             for object in &mut slide.objects {
-                if let Some(link @ sp_model::TextLink::Timer { id, format }) = object.link {
-                    let words = links::timer_value(id, format, &running.home_state.timers)
-                        .unwrap_or_else(|| links::placeholder(link));
-                    object.set_text(&words);
+                match object.link {
+                    Some(link @ sp_model::TextLink::Timer { id, format }) => {
+                        let words = links::timer_value(id, format, &running.home_state.timers)
+                            .unwrap_or_else(|| links::placeholder(link));
+                        object.set_text(&words);
+                    }
+                    Some(sp_model::TextLink::Clock { format: Some(format) }) => {
+                        let clock = clock::Reading::sample(running.home_state.clock.known().twelve);
+                        object.set_text(&clock.text(Some(format)));
+                    }
+                    _ => {}
                 }
             }
             (draft.at, slide)
@@ -14123,11 +14134,15 @@ impl App {
         // Linked text showing the time or a timer keeps the preview ticking: on the slide, a prop
         // or the Announcements layer (and a box showing the next slide, where it shows a timer).
         let next = self.show.upcoming_slide();
-        let links_tick = self.show.live_slide().is_some_and(|(_, slide)| links::ticks(slide, next))
-            || self.running.as_ref().is_some_and(|running| {
-                running.home_state.props_live.iter().any(|(prop, _)| links::ticks(&prop.slide, next))
-            })
-            || self.announcing.as_ref().is_some_and(|announcing| links::ticks(&announcing.shown.slide, None));
+        let links_tick = self.show.live_slide().is_some_and(|(_, slide)| {
+            let version = self.running.as_ref().and_then(|r| r.home_state.version_switch.version());
+            links::ticks(slide, next) || links::layout_clocks_tick(slide, self.live_theme(), version)
+        }) || self.running.as_ref().is_some_and(|running| {
+            running.home_state.props_live.iter().any(|(prop, _)| links::ticks(&prop.slide, next))
+        }) || self.announcing.as_ref().is_some_and(|announcing| {
+            let shown = &announcing.shown;
+            links::ticks(&shown.slide, None) || links::layout_clocks_tick(&shown.slide, &shown.theme, None)
+        });
         // The copyright line of the song on screen, on the slides Settings says.
         let copyright_line = self.running.as_ref().and_then(|running| self.copyright_line_now(&running.home_state));
         let Some(running) = self.running.as_mut() else {
@@ -14171,6 +14186,7 @@ impl App {
             }
             return;
         };
+        let clock_changed = running.overlay_sent.as_ref().is_some_and(|sent| sent.clock_12 != overlay.clock_12);
         let message_changed = running.overlay_sent.as_ref().is_none_or(|sent| {
             sent.message != overlay.message || sent.props != overlay.props || sent.copyright != overlay.copyright
         });
@@ -14180,7 +14196,7 @@ impl App {
         running.overlay_sent = Some(overlay);
         if message_changed {
             self.refresh_output();
-        } else if switched || stage_tick || running.preview_shows_stage {
+        } else if switched || stage_tick || clock_changed || running.preview_shows_stage {
             // The stage picture shows timers and the stage message, so any change redraws it.
             self.refresh_preview(switched);
         }
@@ -17694,7 +17710,7 @@ mod tests {
             style.scroll = Some(sp_model::Scroll::Left);
         }
         let mut clock = sp_model::Object::text(sp_model::Role("clock".to_owned()), "[Clock]");
-        clock.link = Some(sp_model::TextLink::Clock);
+        clock.link = Some(sp_model::TextLink::CLOCK);
         clock.frame = Some(sp_model::SlideRect { x: 60.0, y: 40.0, w: 600.0, h: 120.0 });
         fourth.objects.push(clock);
         std::fs::write(load::song_file_for(std::path::Path::new(&path)), sp_model::to_json(&song)).unwrap();
@@ -19896,8 +19912,7 @@ mod tests {
     /// The slide on screen as an audience screen draws it from the frame (`output::drawn_slide`),
     /// as the Program preview's audience picture does too.
     fn audience(show: &Show) -> Option<Arc<Slide>> {
-        let values =
-            links::Values { timers: &[], title: None, group: None, next: None, stage_message: None, copyright: None };
+        let values = links::Values::default();
         let clock = sp_model::BuildClock::settled(show.build_step());
         let theme = Theme::builtin();
         frame_slide(show)

@@ -54,7 +54,6 @@
   "editor.item.timer": "Таймер",
   "editor.item.timer.this": "Показує час цього таймера, запущений він чи ні.",
   "editor.item.timer.first.about": "Показує час першого запущеного таймера, а коли жодного не запущено — нічого.",
-  "editor.item.clock": "Годинник",
   "editor.item.clock.12": "12-годинний",
   "editor.item.clock.24": "24-годинний",
   "editor.item.clock.seconds": "Секунди",

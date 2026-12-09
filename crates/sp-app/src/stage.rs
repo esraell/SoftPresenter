@@ -15,8 +15,8 @@
 use std::borrow::Cow;
 
 use sp_model::{
-    Align, BIBLE_TEMPLATE, BoxStyle, Object, ObjectKind, Rgba, Role, Slide, SlideRect, StageShows, StageWords,
-    TextStyle, Theme, ThemeTemplate, Uuid, VAlign,
+    Align, BIBLE_TEMPLATE, BoxStyle, ClockFormat, ClockHours, Object, ObjectKind, Rgba, Role, Slide, SlideRect,
+    StageShows, StageWords, TextLink, TextStyle, Theme, ThemeTemplate, Uuid, VAlign,
 };
 
 use crate::i18n::{t, tf};
@@ -28,7 +28,7 @@ pub const STAGE_SLOT: usize = usize::MAX - 2;
 const NOW: &str = "now";
 const NEXT_LABEL: &str = "next-label";
 const NEXT: &str = "next";
-const CLOCK: &str = "clock";
+pub(crate) const CLOCK: &str = "clock";
 pub(crate) const TIMER: &str = "timer";
 const MESSAGE: &str = "stage-message";
 const NOTES: &str = "notes";
@@ -219,6 +219,20 @@ fn item_object(layout: Uuid, style: &BoxStyle) -> Object {
     object
 }
 
+/// Move a clock item's old settings into its link. Older layouts always chose 12 or 24
+/// hours explicitly, including the box-only layouts and the built-in layouts.
+fn link_clock(object: &mut Object) {
+    if item_of(object) != Some(CLOCK) {
+        return;
+    }
+    if !matches!(object.link, Some(TextLink::Clock { format: Some(_) })) {
+        let hours = if object.shows.hours_24 { ClockHours::TwentyFourHour } else { ClockHours::TwelveHour };
+        object.link = Some(TextLink::Clock { format: Some(ClockFormat { hours, seconds: object.shows.seconds }) });
+    }
+    object.shows.hours_24 = false;
+    object.shows.seconds = false;
+}
+
 /// A layout's objects, back first: those it keeps, then an object for each item it has a box
 /// for and no object (a layout saved before items were objects), in the order they were drawn.
 pub fn objects(layout: &ThemeTemplate) -> Cow<'_, [Object]> {
@@ -228,11 +242,18 @@ pub fn objects(layout: &ThemeTemplate) -> Cow<'_, [Object]> {
         .filter(|role| !has_object(role))
         .filter_map(|role| layout.boxes.iter().find(|style| style.role.0 == *role))
         .collect();
-    if missing.is_empty() {
+    let needs_clock_link = |object: &Object| {
+        item_of(object) == Some(CLOCK)
+            && (!matches!(object.link, Some(TextLink::Clock { format: Some(_) }))
+                || object.shows.hours_24
+                || object.shows.seconds)
+    };
+    if missing.is_empty() && !layout.objects.iter().any(needs_clock_link) {
         return Cow::Borrowed(&layout.objects);
     }
     let mut all = layout.objects.clone();
     all.extend(missing.into_iter().map(|style| item_object(layout.id, style)));
+    all.iter_mut().for_each(link_clock);
     Cow::Owned(all)
 }
 
@@ -277,7 +298,7 @@ pub fn as_slide(layout: &ThemeTemplate) -> Slide {
             let mut object = object.clone();
             let (item, shows) = (item_of(&object), object.shows);
             if let Some(item) = item {
-                object.set_text(&sample_for(item, &shows));
+                object.set_text(&sample_for(item, &shows, object.link));
             }
             object
         })
@@ -293,6 +314,7 @@ pub fn with_slide(layout: &ThemeTemplate, slide: &Slide) -> ThemeTemplate {
     let mut objects = Vec::with_capacity(slide.objects.len());
     for object in &slide.objects {
         let mut kept = object.clone();
+        link_clock(&mut kept);
         kept.shown_paragraphs = None;
         let item = item_of(object);
         if let ObjectKind::Text { text, style, spans } = &mut kept.kind {
@@ -672,28 +694,13 @@ fn turned_with(item: &Object, frame: SlideRect, band: SlideRect) -> SlideRect {
     SlideRect { x: x - band.w / 2.0, y: y - band.h / 2.0, ..band }
 }
 
-/// The time on a clock item, in the form it asks for: on a 12-hour clock without seconds, as
-/// stage screens always showed it, unless it says otherwise.
-fn clock_text(shows: &sp_model::StageShows) -> String {
-    let form = match (shows.hours_24, shows.seconds) {
-        (false, false) => "%-I:%M",
-        (false, true) => "%-I:%M:%S",
-        (true, false) => "%H:%M",
-        (true, true) => "%H:%M:%S",
-    };
-    chrono::Local::now().format(form).to_string()
-}
-
 /// The words an item stands in with in the editor.
-fn sample_for(item: &str, shows: &sp_model::StageShows) -> String {
+fn sample_for(item: &str, shows: &sp_model::StageShows, link: Option<TextLink>) -> String {
     match item {
-        CLOCK => match (shows.hours_24, shows.seconds) {
-            (false, false) => "10:42",
-            (false, true) => "10:42:15",
-            (true, false) => "22:42",
-            (true, true) => "22:42:15",
+        CLOCK => {
+            let Some(TextLink::Clock { format }) = link else { return "10:42".to_owned() };
+            crate::clock::Reading::sample(false).text(format)
         }
-        .to_owned(),
         // The timer's stand-in, in the parts of its time the item shows.
         TIMER => crate::timers::format_timer(24 * 60 + 10, shows.timer_format),
         NOTES if shows.lines > 0 => (1..=shows.lines)
@@ -831,7 +838,6 @@ fn item_value(
     about: &About,
 ) -> Option<String> {
     match item {
-        CLOCK => Some(clock_text(shows)),
         TIMER => {
             // Its time alone, in the parts the item shows: the timer is chosen in the editor,
             // and its name is not drawn.
@@ -866,8 +872,20 @@ pub fn slide(
     about: &About,
     layout: &ThemeTemplate,
 ) -> Slide {
+    slide_at(now, next, overlay, about, layout, crate::clock::Reading::now(overlay.clock_12))
+}
+
+fn slide_at(
+    now: Option<&Slide>,
+    next: Option<&Slide>,
+    overlay: &crate::output::Overlay,
+    about: &About,
+    layout: &ThemeTemplate,
+    clock: crate::clock::Reading,
+) -> Slide {
     let values = crate::links::Values {
         timers: &overlay.timers,
+        clock,
         title: about.title.as_deref(),
         group: about.group.as_deref(),
         next,
@@ -885,6 +903,11 @@ pub fn slide(
     for object in objects(layout).iter() {
         let mut object = object.clone();
         match item_of(&object).filter(|_| !object.hidden) {
+            Some(CLOCK) => {
+                if let Some(TextLink::Clock { format }) = object.link {
+                    object.set_text(&clock.text(format));
+                }
+            }
             Some(item) => {
                 let blocks = item_blocks(item, &object.shows, now, next, overlay, about);
                 if let Some(blocks) = blocks.as_ref().filter(|blocks| blocks.len() > 1) {
@@ -1444,14 +1467,51 @@ Band: clock=TIME/None | timer=Some("TIMER")/None | stage-message=Some("Wrap up")
         let clock = text(&layout, CLOCK).unwrap();
         assert_eq!(clock.matches(':').count(), 1);
         let item = layout.objects.iter_mut().find(|o| o.role == Some(Role(CLOCK.to_owned()))).unwrap();
-        item.shows.hours_24 = true;
-        item.shows.seconds = true;
+        item.link =
+            Some(TextLink::Clock { format: Some(ClockFormat { hours: ClockHours::TwentyFourHour, seconds: true }) });
         let clock = text(&layout, CLOCK).unwrap();
         assert_eq!((clock.len(), clock.matches(':').count()), (8, 2), "{clock}");
         // Saved and read again, the settings stay; an object that has none writes none.
         let read: ThemeTemplate = serde_json::from_str(&serde_json::to_string(&layout).unwrap()).unwrap();
         assert_eq!(read, layout);
         assert!(!serde_json::to_string(&builtin_layouts()).unwrap().contains("\"shows\""));
+    }
+
+    #[test]
+    fn stage_clocks_migrate_and_draw_every_format() {
+        let layout = builtin_layouts().remove(0);
+        let time = chrono::NaiveTime::from_hms_opt(15, 4, 5).unwrap();
+        let draw = |layout: &ThemeTemplate, twelve| {
+            let clock = crate::clock::Reading { time, twelve };
+            let picture = slide_at(None, None, &Default::default(), &About::default(), layout, clock);
+            picture.objects.iter().find(|o| item_of(o) == Some(CLOCK)).unwrap().as_text().unwrap().to_owned()
+        };
+        for (hours_24, seconds, text) in
+            [(false, false, "3:04"), (false, true, "3:04:05"), (true, false, "15:04"), (true, true, "15:04:05")]
+        {
+            let mut older = serde_json::to_value(vec![&layout]).unwrap();
+            let clock = &mut older[0]["objects"][0];
+            clock.as_object_mut().unwrap().remove("link");
+            clock["shows"] = serde_json::json!({ "hours_24": hours_24, "seconds": seconds });
+            let migrated = read_layouts(&older.to_string()).unwrap();
+            assert_eq!(draw(&migrated[0], hours_24), text);
+            let saved = layouts_to_save_at("stage-layouts.json".into(), &migrated);
+            let saved = String::from_utf8((saved.content)()).unwrap();
+            assert!(!saved.contains("hours_24"));
+            assert!(!saved.contains("\"shows\""));
+            let read = read_layouts(&saved).unwrap();
+            assert_eq!(draw(&read[0], hours_24), text);
+            assert_eq!(read, migrated);
+        }
+        let mut edited = as_slide(&layout);
+        for (twelve, seconds, expected) in
+            [(true, false, "3:04"), (true, true, "3:04:05"), (false, false, "15:04"), (false, true, "15:04:05")]
+        {
+            let clock = edited.objects.iter_mut().find(|o| item_of(o) == Some(CLOCK)).unwrap();
+            clock.link = Some(TextLink::Clock { format: Some(ClockFormat { hours: ClockHours::Automatic, seconds }) });
+            let kept = with_slide(&layout, &edited);
+            assert_eq!(draw(&kept, twelve), expected);
+        }
     }
 
     #[test]
@@ -1467,6 +1527,7 @@ Band: clock=TIME/None | timer=Some("TIMER")/None | stage-message=Some("Wrap up")
         // Words of the layout's own linked to a timer, as a box linked before keeps them.
         let mut linked = Object::text(Role("words".to_owned()), "[Timer: Walk in]");
         linked.link = Some(sp_model::TextLink::Timer { id: walk_in.id, format: sp_model::TimerFormat::Automatic });
+        let linked_id = linked.id;
         layout.objects.push(linked);
         let timers = vec![sermon, walk_in];
         let overlay = crate::output::Overlay { timers: timers.clone(), ..Default::default() };
@@ -1475,7 +1536,7 @@ Band: clock=TIME/None | timer=Some("TIMER")/None | stage-message=Some("Wrap up")
         let item = still.objects.iter().find(|o| item_of(o) == Some(TIMER)).expect("the timer item");
         assert!(!item.hidden);
         assert_eq!(item.as_text(), Some("30:00"), "the time it starts from, not 28:25");
-        let words = still.objects.iter().find(|o| o.link.is_some()).and_then(Object::as_text);
+        let words = still.objects.iter().find(|o| o.id == linked_id).and_then(Object::as_text);
         assert_eq!(words, Some("01:30"), "in the box's own format");
         assert_eq!(still.objects.iter().filter(|o| shows_a_timer(o)).count(), 2);
         assert!(!still.objects.iter().any(|o| o.as_text().is_some_and(|t| t.contains("Sermon") || t.contains("Walk"))));
@@ -1501,7 +1562,7 @@ Band: clock=TIME/None | timer=Some("TIMER")/None | stage-message=Some("Wrap up")
         };
         // And a box showing the time, which shows it too, never `[Clock]`.
         let mut clock = Object::text(Role::primary(), "[Clock]");
-        clock.link = Some(sp_model::TextLink::Clock);
+        clock.link = Some(sp_model::TextLink::CLOCK);
         let now = Slide::new(vec![Object::text(Role::primary(), "One"), timer_box(sermon.id), clock]);
         let next =
             Slide::new(vec![Object::text(Role::primary(), "Two"), timer_box(sermon.id), timer_box(Uuid::new_v4())]);

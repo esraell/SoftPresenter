@@ -135,8 +135,8 @@ impl Kind {
 }
 
 /// The kinds `editor` can add, in the toolbar's order. A template's text boxes are its boxes
-/// for words, which keep a look and a place but nothing linked, so a template has no Linked
-/// Text; it has its boxes for words instead, and only a stage layout shows a screen's picture.
+/// for words, with a clock also available in that menu. Only a stage layout shows a screen's
+/// picture.
 pub fn kinds(editor: Editor) -> Vec<Kind> {
     Kind::ALL
         .into_iter()
@@ -542,6 +542,11 @@ fn words_box_menu(ui: &mut egui::Ui, draft: Option<&mut EditDraft>) {
             add_words_box(draft, role, name);
             ui.close();
         }
+    }
+    let clock = crate::inspector::link_name(sp_model::TextLink::CLOCK);
+    if ui.button(clock).hint(t("inspector.clock.add", "Add a clock that shows the time on this layout.")).clicked() {
+        add_linked(draft, sp_model::TextLink::CLOCK, clock.to_owned());
+        ui.close();
     }
 }
 

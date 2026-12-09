@@ -16,11 +16,38 @@ pub enum TimerFormat {
     SecondsOnly,
 }
 
+/// Which hour cycle a clock uses.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ClockHours {
+    #[default]
+    Automatic,
+    TwelveHour,
+    TwentyFourHour,
+}
+
+/// How a clock box shows the time of day.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ClockFormat {
+    pub hours: ClockHours,
+    pub seconds: bool,
+}
+
+impl ClockFormat {
+    pub const AUTOMATIC: Self = Self { hours: ClockHours::Automatic, seconds: false };
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "to", rename_all = "snake_case")]
 pub enum TextLink {
     /// The time of day.
-    Clock,
+    Clock {
+        // Omitted by older linked clocks, which always drew unpadded 12-hour time.
+        // The inspector offers Automatic for these until a format is chosen.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        format: Option<ClockFormat>,
+    },
     /// Today's date.
     Date,
     /// A timer's time, by the timer's id.
@@ -46,9 +73,11 @@ pub enum TextLink {
 }
 
 impl TextLink {
+    pub const CLOCK: Self = Self::Clock { format: Some(ClockFormat::AUTOMATIC) };
+
     /// The links that need nothing more to choose, in menu order. A timer is chosen by name.
     pub const SIMPLE: [TextLink; 9] = [
-        TextLink::Clock,
+        Self::CLOCK,
         TextLink::Date,
         TextLink::SongTitle,
         TextLink::Group,
@@ -61,7 +90,7 @@ impl TextLink {
 
     pub fn name(self) -> &'static str {
         match self {
-            TextLink::Clock => "Clock",
+            TextLink::Clock { .. } => "Clock",
             TextLink::Date => "Date",
             TextLink::Timer { .. } => "Timer",
             TextLink::SongTitle => "Song Title",
@@ -76,7 +105,7 @@ impl TextLink {
 
     /// True when what it shows changes as time passes, so the screens redraw it each second.
     pub fn ticks(self) -> bool {
-        matches!(self, TextLink::Clock | TextLink::Timer { .. })
+        matches!(self, TextLink::Clock { .. } | TextLink::Timer { .. })
     }
 }
 

@@ -5,8 +5,8 @@
 
 use egui::{Align, Align2, Color32, FontId, Frame, Layout, Rect, Sense, Stroke, pos2, vec2};
 use sp_model::{
-    Align as TextAlign, BoxStyle, Caps, LineTransform, MediaItem, ObjectKind, Rgba, SLIDE_HEIGHT, SLIDE_WIDTH, Scaling,
-    TextStyle, Theme, TimerFormat, VAlign,
+    Align as TextAlign, BoxStyle, Caps, ClockFormat, ClockHours, LineTransform, MediaItem, ObjectKind, Rgba,
+    SLIDE_HEIGHT, SLIDE_WIDTH, Scaling, TextStyle, Theme, TimerFormat, VAlign,
 };
 use sp_render::object_frame;
 
@@ -164,7 +164,7 @@ fn fit_name(fit: sp_model::ImageFit) -> &'static str {
 pub fn link_name(link: sp_model::TextLink) -> &'static str {
     use sp_model::TextLink;
     match link {
-        TextLink::Clock => t("inspector.link.clock", "Clock"),
+        TextLink::Clock { .. } => t("inspector.link.clock", "Clock"),
         TextLink::Date => t("inspector.link.date", "Date"),
         TextLink::Timer { .. } => t("inspector.link.timer_kind", "Timer"),
         TextLink::SongTitle => t("inspector.link.song_title", "Song Title"),
@@ -2693,6 +2693,46 @@ pub(crate) fn timer_format_menu(ui: &mut egui::Ui, width: f32, format: &mut Time
     .hint(t("inspector.timer_format.hint", "Choose which parts of the timer to show."))
 }
 
+fn clock_captions() -> [&'static str; 2] {
+    [t("inspector.clock.hours", "Hours"), t("editor.item.clock.seconds", "Seconds")]
+}
+
+fn clock_rows(ui: &mut egui::Ui, column: f32, saved: &mut Option<ClockFormat>) {
+    let [hours, seconds] = clock_captions();
+    let format = saved.unwrap_or_default();
+    let room = control_room(column);
+    let choices = [
+        (ClockHours::Automatic, t("inspector.timer_format.automatic", "Automatic")),
+        (ClockHours::TwelveHour, t("editor.item.clock.12", "12-hour")),
+        (ClockHours::TwentyFourHour, t("editor.item.clock.24", "24-hour")),
+    ];
+    row(ui, column, hours, |ui| {
+        let shown = choices.iter().find(|(have, _)| *have == format.hours).map_or("", |(_, name)| name);
+        dropdown(ui, room, egui::ComboBox::from_id_salt("clock hours").selected_text(shown), |ui| {
+            for (hours, name) in choices {
+                if ui.selectable_label(format.hours == hours, name).clicked() {
+                    *saved = Some(ClockFormat { hours, ..format });
+                }
+            }
+        })
+        .hint(t("inspector.clock.hours.hint", "Choose 12-hour or 24-hour time, or follow this computer’s setting."));
+    });
+    row(ui, column, seconds, |ui| {
+        let on = t("settings.on", "On");
+        let off = t("settings.off", "Off");
+        let shown = if format.seconds { on } else { off };
+        dropdown(ui, room, egui::ComboBox::from_id_salt("clock seconds").selected_text(shown), |ui| {
+            let mut seconds = format.seconds;
+            ui.selectable_value(&mut seconds, false, off);
+            ui.selectable_value(&mut seconds, true, on);
+            if seconds != format.seconds {
+                *saved = Some(ClockFormat { seconds, ..format });
+            }
+        })
+        .hint(t("quickhelp.stage.seconds", "Show the seconds too."));
+    });
+}
+
 /// Where the inspector's scrolling body keeps the top of its rows, each frame.
 fn body_top_id() -> egui::Id {
     egui::Id::unique("inspector body top")
@@ -2742,19 +2782,18 @@ fn text_tab(ui: &mut egui::Ui, state: &mut HomeState, theme: &Theme) {
     let Some(object) = draft.selected_object_mut() else {
         return nothing_selected(ui);
     };
-    // A stage item: what it shows, and that item's own settings (which timer, the clock's form).
+    // A stage item: what it shows, and any settings specific to the stage.
     let stage_item = stage && crate::stage::item_of(object).is_some();
     if stage_item {
         crate::stage_editor::item_settings(ui, object, &timers);
     }
-    let role = object.role.clone();
     let object_id = object.id;
     let linked = object.link.is_some();
+    let clock = object.is_clock();
+    let base = template.and_then(|template| template.object_text_base(object));
     let auto_start = on_song_slide && matches!(object.link, Some(sp_model::TextLink::Timer { .. }));
     let ObjectKind::Text { text, style, spans } = &mut object.kind else { return };
-    let Some(base) = template.and_then(|template| template.text_style(role.as_ref(), &TextStyle::default())) else {
-        return;
-    };
+    let Some(base) = base else { return };
     let picked = words_selected.filter(|(id, ..)| *id == object_id);
     // What the rows below change: the words picked, or the whole box.
     match picked {
@@ -2795,7 +2834,10 @@ fn text_tab(ui: &mut egui::Ui, state: &mut HomeState, theme: &Theme) {
     if shows {
         captions.push(t("inspector.row.shows", "Shows"));
     }
-    if for_theme && boxes == 1 {
+    if clock {
+        captions.extend(clock_captions());
+    }
+    if for_theme && boxes == 1 && !clock {
         captions.push(t("inspector.row.holds", "Holds"));
     }
     // Auto-start's caption counts only while it has its row (decided where the Format row is
@@ -2929,6 +2971,10 @@ fn text_tab(ui: &mut egui::Ui, state: &mut HomeState, theme: &Theme) {
                     link = None;
                 }
                 for option in sp_model::TextLink::SIMPLE {
+                    let option = match (option, link) {
+                        (sp_model::TextLink::Clock { .. }, Some(clock @ sp_model::TextLink::Clock { .. })) => clock,
+                        _ => option,
+                    };
                     if ui.add(egui::Button::selectable(link == Some(option), link_name(option))).clicked() {
                         link = Some(option);
                     }
@@ -3015,10 +3061,16 @@ fn text_tab(ui: &mut egui::Ui, state: &mut HomeState, theme: &Theme) {
         }
     }
 
+    if let Some(sp_model::TextLink::Clock { format }) = &mut object.link {
+        let before = *format;
+        clock_rows(ui, column, format);
+        inspector.new_step |= *format != before;
+    }
+
     // In a template: which of a slide's words the box holds, or that it holds none (fixed
     // text: its own words, the same on every slide). No two boxes hold the same words. A kind
     // of the template's own is made here, on purpose and by name, and nowhere else.
-    if for_theme && boxes == 1 {
+    if for_theme && boxes == 1 && !clock {
         let mut holds = object.role.clone();
         let mut new_kind = None;
         row(ui, column, t("inspector.row.holds", "Holds"), |ui| {
@@ -4045,6 +4097,60 @@ mod tests {
             output.drop_without_applying_deltas();
         }
         words
+    }
+
+    #[test]
+    fn clock_rows_are_shared_by_every_editor() {
+        crate::i18n::with_language(crate::i18n::Language::English, || {
+            let theme = Theme::builtin();
+            let assert_rows = |state: &mut HomeState, theme: &Theme, hours| {
+                let words = words_drawn(state, theme);
+                for word in ["HOURS", "SECONDS", hours, "Off"] {
+                    assert!(words.iter().any(|said| said == word), "missing {word}: {words:?}");
+                }
+            };
+            // Announcements are edited as regular presentation slides.
+            for title in ["Song", "Announcements"] {
+                let show = Show::new(vec![Arc::new(parse_song_text(title, "Words"))]);
+                let mut state = editing_text(InspectorTab::Own, false, false);
+                let mut draft = EditDraft::of(&show, sp_engine::SlideRef { presentation: 0, slide: 0 }).unwrap();
+                draft.select_only(Some(draft.slide.objects[0].id));
+                draft.selected_object_mut().unwrap().link = Some(sp_model::TextLink::CLOCK);
+                state.editing = Some(draft);
+                assert_rows(&mut state, &theme, "Automatic");
+            }
+
+            let mut state = editing_text(InspectorTab::Own, false, false);
+            let mut prop = crate::props::Prop::new("Clock".to_owned());
+            prop.slide.objects[0].link = Some(sp_model::TextLink::CLOCK);
+            let mut draft = EditDraft::of_slide(prop.slide, 0);
+            draft.at.presentation = crate::props::PROP_SLOT;
+            draft.select_only(Some(draft.slide.objects[0].id));
+            state.editing = Some(draft);
+            assert_rows(&mut state, &theme, "Automatic");
+
+            let mut theme = theme;
+            let mut layout = theme.templates[0].as_slide("Words");
+            let mut clock = sp_model::Object::text(sp_model::Role("clock".to_owned()), "[Clock]");
+            clock.link = Some(sp_model::TextLink::CLOCK);
+            let id = clock.id;
+            layout.objects.push(clock);
+            theme.templates[0] = theme.templates[0].with_slide(&layout);
+            let mut draft = EditDraft::of_template(&theme.templates[0], 0);
+            draft.select_only(Some(id));
+            state.editing = Some(draft);
+            state.theme_edit = Some(crate::home::ThemeEdit::of(0, theme.clone()));
+            assert_rows(&mut state, &theme, "Automatic");
+
+            state.theme_edit = None;
+            state.stage_layouts = crate::stage::builtin_layouts();
+            let mut draft = crate::stage_editor::draft(&state, 0).unwrap();
+            let clock = draft.slide.objects.iter().find(|object| object.is_clock()).unwrap().id;
+            draft.select_only(Some(clock));
+            state.editing = Some(draft);
+            let stage_theme = crate::stage::editor_theme(&state.stage_layouts[0]);
+            assert_rows(&mut state, &stage_theme, "12-hour");
+        });
     }
 
     #[test]

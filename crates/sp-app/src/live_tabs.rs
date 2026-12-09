@@ -2773,6 +2773,7 @@ impl<'a> StagePictures<'a> {
         let overlay = crate::output::Overlay {
             stage_message: state.stage_message_live.then(|| state.stage_message.clone()),
             timers: state.timers.clone(),
+            clock_12: state.clock.known().twelve,
             ..Default::default()
         };
         StagePictures { now, next, about, overlay }

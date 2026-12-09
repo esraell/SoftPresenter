@@ -308,7 +308,13 @@ fn layout_slide(slide: &Slide, theme: &Theme, in_front: Option<bool>) -> Option<
         .iter()
         .filter(|object| in_front.is_none_or(|front| template.in_front.contains(&object.id) == front))
         .filter(|object| !object.hidden && !slide.objects.iter().any(|own| own.id == object.id))
-        .cloned()
+        .map(|object| {
+            let mut object = object.clone();
+            if let Some((_, text)) = slide.layout_clock_text.iter().find(|(id, _)| *id == object.id) {
+                object.set_text(text);
+            }
+            object
+        })
         .collect();
     if objects.is_empty() {
         return None;
@@ -837,7 +843,13 @@ fn draw_objects(
         let Some(template) = template else { continue };
         let rect = object.frame.unwrap_or_else(|| template.place_for(object.role.as_ref()));
         // A text box set to fit its text grows or shrinks about its middle to the text's height.
-        let text_look = object.text_style().and_then(|style| template.text_style(object.role.as_ref(), style));
+        let text_look = object.text_style().and_then(|style| {
+            if object.is_clock() {
+                template.object_text_base(object).map(|base| style.over(&base))
+            } else {
+                template.text_style(object.role.as_ref(), style)
+            }
+        });
         let rect = match (&object.kind, &text_look) {
             (ObjectKind::Text { text, spans, .. }, Some(look)) if look.scaling == Scaling::ContainerUpOrDown => {
                 fitted_container(fonts, text, spans, look, rect)

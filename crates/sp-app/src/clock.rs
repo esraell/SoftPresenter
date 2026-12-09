@@ -10,6 +10,48 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+/// A time of day and the computer's choice of 12- or 24-hour time for linked clocks.
+#[derive(Clone, Copy, Debug)]
+pub struct Reading {
+    pub time: chrono::NaiveTime,
+    pub twelve: bool,
+}
+
+impl Default for Reading {
+    fn default() -> Self {
+        Self::now(false)
+    }
+}
+
+impl Reading {
+    pub fn now(twelve: bool) -> Self {
+        Self { time: chrono::Local::now().time(), twelve }
+    }
+
+    pub fn sample(twelve: bool) -> Self {
+        Self { time: chrono::NaiveTime::from_hms_opt(22, 42, 15).expect("sample time"), twelve }
+    }
+
+    pub fn text(self, format: Option<sp_model::ClockFormat>) -> String {
+        use sp_model::ClockHours;
+        let (twelve, seconds) = format.map_or((true, false), |format| {
+            let twelve = match format.hours {
+                ClockHours::Automatic => self.twelve,
+                ClockHours::TwelveHour => true,
+                ClockHours::TwentyFourHour => false,
+            };
+            (twelve, format.seconds)
+        });
+        let pattern = match (twelve, seconds) {
+            (true, false) => "%-I:%M",
+            (true, true) => "%-I:%M:%S",
+            (false, false) => "%H:%M",
+            (false, true) => "%H:%M:%S",
+        };
+        self.time.format(pattern).to_string()
+    }
+}
+
 /// How a time of day is written.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TimeForm {

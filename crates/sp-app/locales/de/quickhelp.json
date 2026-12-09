@@ -189,8 +189,6 @@
   "quickhelp.slides.view.table": "Die Folien als Tabelle anzeigen, mit ihren Teilen und Tasten.",
   "quickhelp.slides.view.words": "Die Folien als Liste mit ihrem Text anzeigen.",
   "quickhelp.stage.bible": "Welche Übersetzungen einer Bibelstelle dieses Feld zeigt.",
-  "quickhelp.stage.clock12": "Die Uhrzeit im 12-Stunden-Format zeigen.",
-  "quickhelp.stage.clock24": "Die Uhrzeit im 24-Stunden-Format zeigen.",
   "quickhelp.stage.corners": "Wie rund die Ecken des Bilds sind.",
   "quickhelp.stage.label": "Text über dem Bild, der sagt, welcher Bildschirm es ist.",
   "quickhelp.stage.lines": "Wie viele Zeilen der Notizen erscheinen; 0 zeigt alle.",

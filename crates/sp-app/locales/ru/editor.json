@@ -54,7 +54,6 @@
   "editor.item.timer": "Таймер",
   "editor.item.timer.this": "Показывает время этого таймера, идёт он или нет.",
   "editor.item.timer.first.about": "Показывает время первого запущенного таймера, а пока ни один не идёт — ничего.",
-  "editor.item.clock": "Часы",
   "editor.item.clock.12": "12-часовой",
   "editor.item.clock.24": "24-часовой",
   "editor.item.clock.seconds": "Секунды",

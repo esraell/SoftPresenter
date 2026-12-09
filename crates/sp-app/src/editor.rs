@@ -138,7 +138,7 @@ fn contains(frame: SlideRect, rotation: f32, point: (f32, f32)) -> bool {
 
 /// A text box, which on a theme's layout is one of its boxes for the words.
 fn is_text(object: &Object) -> bool {
-    matches!(object.kind, ObjectKind::Text { .. })
+    matches!(object.kind, ObjectKind::Text { .. }) && !object.is_clock()
 }
 
 /// The topmost object under a point, in slide units.

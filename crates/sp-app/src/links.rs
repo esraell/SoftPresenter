@@ -4,7 +4,7 @@
 use std::borrow::Cow;
 use std::time::Instant;
 
-use sp_model::{Slide, TextLink, TimerFormat};
+use sp_model::{Slide, TextLink, Theme, ThemeTemplate, TimerFormat, Uuid};
 
 use crate::timers::{self, Timer};
 
@@ -12,6 +12,7 @@ use crate::timers::{self, Timer};
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Values<'a> {
     pub timers: &'a [Timer],
+    pub clock: crate::clock::Reading,
     pub title: Option<&'a str>,
     pub group: Option<&'a str>,
     pub next: Option<&'a Slide>,
@@ -29,7 +30,7 @@ pub fn timer_value(id: sp_model::Uuid, format: TimerFormat, timers: &[Timer]) ->
 pub fn value(link: TextLink, slide: &Slide, values: &Values) -> String {
     let owned = |text: Option<&str>| text.unwrap_or("").to_owned();
     match link {
-        TextLink::Clock => chrono::Local::now().format("%-I:%M").to_string(),
+        TextLink::Clock { format } => values.clock.text(format),
         TextLink::Date => chrono::Local::now().format("%A, %-d %B %Y").to_string(),
         TextLink::Timer { id, format } => timer_value(id, format, values.timers).unwrap_or_default(),
         TextLink::SongTitle => owned(values.title),
@@ -64,6 +65,35 @@ pub fn fill<'s>(slide: &'s Slide, values: &Values) -> Cow<'s, Slide> {
         }
     }
     Cow::Owned(filled)
+}
+
+/// Fill a theme layout's clocks while leaving them in the layout's drawing order.
+pub fn fill_layout_clocks(slide: &mut Slide, theme: &Theme, clock: crate::clock::Reading) {
+    if !theme.all_templates().any(layout_has_clocks) {
+        slide.layout_clock_text.clear();
+        return;
+    }
+    slide.layout_clock_text = theme
+        .template_for(slide)
+        .into_iter()
+        .flat_map(|template| &template.objects)
+        .filter_map(|object| match object.link {
+            Some(TextLink::Clock { format }) if !object.hidden => Some((object.id, clock.text(format))),
+            _ => None,
+        })
+        .collect();
+}
+
+fn layout_has_clocks(template: &ThemeTemplate) -> bool {
+    template.objects.iter().any(|object| !object.hidden && object.is_clock())
+}
+
+pub fn layout_clocks_tick(slide: &Slide, theme: &Theme, version: Option<Uuid>) -> bool {
+    theme.all_templates().any(layout_has_clocks)
+        && version
+            .and_then(|version| theme.version_template_for(slide, version))
+            .or_else(|| theme.template_for(slide))
+            .is_some_and(layout_has_clocks)
 }
 
 /// The slide with each box linked to a timer showing its time now, in the box's format, as the
@@ -149,11 +179,32 @@ mod tests {
     use sp_model::{Object, Role};
 
     #[test]
+    fn old_slide_clocks_keep_their_display_and_round_trip() {
+        let old = r#"{
+            "id": "00000000-0000-0000-0000-000000000001",
+            "name": "Clock",
+            "kind": "text",
+            "text": "[Clock]",
+            "link": { "to": "clock" }
+        }"#;
+        let object: Object = serde_json::from_str(old).unwrap();
+        let Some(TextLink::Clock { format }) = object.link else { panic!("clock link") };
+        assert_eq!(format.unwrap_or_default(), sp_model::ClockFormat::AUTOMATIC);
+        let slide = Slide::new(vec![object]);
+        let time = chrono::NaiveTime::from_hms_opt(15, 4, 5).unwrap();
+        let values = Values { clock: crate::clock::Reading { time, twelve: false }, ..Default::default() };
+        assert_eq!(fill(&slide, &values).objects[0].as_text(), Some("3:04"));
+        let read: Slide = serde_json::from_str(&serde_json::to_string(&slide).unwrap()).unwrap();
+        assert_eq!(read, slide);
+        assert_eq!(fill(&read, &values).objects[0].as_text(), Some("3:04"));
+    }
+
+    #[test]
     fn linked_boxes_show_their_values_and_others_keep_their_words() {
         let mut timer = Timer::new("Sermon".to_owned());
         timer.start(Instant::now());
         let mut clock = Object::text(Role::primary(), "[Clock]");
-        clock.link = Some(TextLink::Clock);
+        clock.link = Some(TextLink::CLOCK);
         let mut countdown = Object::text(Role::translation(), "[Timer]");
         countdown.link = Some(TextLink::Timer { id: timer.id, format: TimerFormat::Automatic });
         let mut title = Object::text(Role("title".to_owned()), "[Song Title]");
@@ -177,7 +228,7 @@ mod tests {
             placeholder(TextLink::Timer { id: sp_model::Uuid::nil(), format: TimerFormat::Automatic }),
             "[Timer]"
         );
-        assert_eq!(placeholder(TextLink::Clock), "[Clock]");
+        assert_eq!(placeholder(TextLink::CLOCK), "[Clock]");
     }
 
     /// A box linked to a timer, with the words a box linked before this change kept: the
@@ -197,7 +248,7 @@ mod tests {
         let mut walk_in = Timer::new("Walk-in".to_owned());
         walk_in.kind = timers::Kind::Elapsed { start: 90, end: None };
         let mut clock = Object::text(Role("clock".to_owned()), "[Clock]");
-        clock.link = Some(TextLink::Clock);
+        clock.link = Some(TextLink::CLOCK);
         let gone = sp_model::Uuid::new_v4();
         let slide = Slide::new(vec![
             timer_box(sermon.id, TimerFormat::Automatic),

@@ -13885,7 +13885,7 @@ mod tests {
         let clock = open.place("Clock").expect("what linked text shows is offered");
         add_bar_click(&ctx, &show, &mut state, window, clock.center(), &mut time);
         let linked = drafted(&state).last().cloned().expect("added");
-        assert_eq!((linked.link, linked.name.as_str()), (Some(sp_model::TextLink::Clock), "Clock"));
+        assert_eq!((linked.link, linked.name.as_str()), (Some(sp_model::TextLink::CLOCK), "Clock"));
         assert_eq!(drafted(&state).len(), before.len() + 2);
         // Undo takes them away in turn.
         for (n, left) in [(1, before.len() + 1), (2, before.len())] {

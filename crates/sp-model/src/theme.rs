@@ -439,7 +439,7 @@ fn usual_line_height() -> f32 {
 }
 
 /// One layout of a theme: a set of named boxes, each with its place and its look, and any other
-/// objects (shapes, pictures, videos, fixed text) drawn behind the words on every slide that uses
+/// objects (shapes, pictures, videos, clocks, fixed text) drawn behind the words on every slide that uses
 /// it, or in front of them. A slide is drawn with one template.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ThemeTemplate {
@@ -447,7 +447,7 @@ pub struct ThemeTemplate {
     pub id: Uuid,
     pub name: String,
     pub boxes: Vec<BoxStyle>,
-    /// Shapes, pictures and videos, in order from the back, behind the slide's own objects (but
+    /// Shapes, pictures, videos and clocks, in order from the back, behind the slide's own objects (but
     /// for those `in_front` names). A text object here is fixed text: words typed into the
     /// template itself, the same on every slide drawn with it, carrying its whole look
     /// ([`ThemeTemplate::is_fixed_text`]). It has no role, so no slide's words ever go in it.
@@ -962,8 +962,9 @@ impl ThemeTemplate {
     /// Whether an object is fixed text: a text object with no role, which a template keeps
     /// among its `objects` with its own words. A text object with a role is a box for a slide's
     /// words, and keeps none.
+    /// Linked text (a clock) is not fixed text: it shows what its link says, not typed words.
     pub fn is_fixed_text(object: &Object) -> bool {
-        object.role.is_none() && matches!(object.kind, ObjectKind::Text { .. })
+        object.role.is_none() && object.link.is_none() && matches!(object.kind, ObjectKind::Text { .. })
     }
 
     /// What a new text box of this template holds, in order of choice: the main words, then a
@@ -971,6 +972,12 @@ impl ThemeTemplate {
     /// box added when both are taken holds fixed text. Never a role made from the box's name.
     pub fn new_box_roles(&self) -> [Role; 2] {
         [Role::primary(), if self.bible { Role::reference() } else { Role::translation() }]
+    }
+
+    /// The base look of an object, including a layout clock on a layout with no boxes for words.
+    pub fn object_text_base(&self, object: &Object) -> Option<BoxStyle> {
+        self.text_style(object.role.as_ref(), &TextStyle::default())
+            .or_else(|| object.is_clock().then(|| (*FREE_FORM_TEXT).clone()))
     }
 
     /// Where an object with this role sits when it has no place of its own.
@@ -1057,13 +1064,13 @@ impl ThemeTemplate {
         (2..).map(|n| Role(format!("{}-{n}", base.0))).find(|role| !taken(role)).unwrap_or(base)
     }
 
-    /// Its shapes, pictures and videos drawn behind the slide's words (`in_front` false), or
+    /// Its objects drawn behind the slide's words (`in_front` false), or
     /// those drawn in front of them, in order from the back.
     pub fn objects_on(&self, in_front: bool) -> impl Iterator<Item = &Object> {
         self.objects.iter().filter(move |object| self.in_front.contains(&object.id) == in_front)
     }
 
-    /// The template as a slide the editor can work on: its shapes, pictures, videos and fixed
+    /// The template as a slide the editor can work on: its shapes, pictures, videos, clocks and fixed
     /// text behind the words, then a text box for each of its boxes, saying `sample` (the app's
     /// sample words, "Text" in English: a template's boxes keep no words of their own, so they
     /// are never saved), carrying the box's whole look, place and name, then those in front of
@@ -1096,12 +1103,21 @@ impl ThemeTemplate {
     /// look and its name; two boxes cannot share a role (the first on the slide keeps it). A
     /// text box with no role is fixed text: it is kept with its words, carrying its whole look
     /// (so it never changes with the Main box's), and never given a role from its name. Shapes,
-    /// pictures, videos and fixed text are kept in order: behind the words, or in front of them
+    /// pictures, videos, clocks and fixed text are kept in order: behind the words, or in front of them
     /// if a box for words is behind them on the slide.
     pub fn with_slide(&self, slide: &Slide) -> ThemeTemplate {
         let mut boxes: Vec<BoxStyle> = Vec::new();
         let (mut objects, mut front): (Vec<Object>, Vec<Object>) = (Vec::new(), Vec::new());
         for object in &slide.objects {
+            if object.is_clock() {
+                let mut clock = object.clone();
+                let style = clock.text_style_mut().expect("clock text style");
+                let base = self.object_text_base(object).expect("clock text base");
+                *style = TextStyle::all(&style.over(&base));
+                clock.frame = Some(object.frame.unwrap_or_else(|| self.place_for(object.role.as_ref())));
+                if boxes.is_empty() { &mut objects } else { &mut front }.push(clock);
+                continue;
+            }
             let (ObjectKind::Text { style, .. }, Some(role)) = (&object.kind, object.role.clone()) else {
                 let mut kept = object.clone();
                 if let ObjectKind::Text { style, .. } = &mut kept.kind

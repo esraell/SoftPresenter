@@ -189,8 +189,6 @@
   "quickhelp.slides.view.table": "Показать слайды таблицей, с их частями и клавишами.",
   "quickhelp.slides.view.words": "Показать слайды списком их слов.",
   "quickhelp.stage.bible": "Какие переводы отрывка из Библии показывает этот блок.",
-  "quickhelp.stage.clock12": "Показывать время в 12-часовом формате.",
-  "quickhelp.stage.clock24": "Показывать время в 24-часовом формате.",
   "quickhelp.stage.corners": "Насколько скруглены углы картинки.",
   "quickhelp.stage.label": "Подпись поверх картинки: какой это экран.",
   "quickhelp.stage.lines": "Сколько строк заметок показывать; 0 — все.",
