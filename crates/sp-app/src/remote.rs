@@ -1382,7 +1382,7 @@ impl crate::App {
         if wrong >= WRONG_TO_SAY && !self.remote.wrong_said {
             self.remote.wrong_said = true;
             if let Some(running) = self.running.as_mut() {
-                running.home_state.notices.secure(crate::notices::Kind::Trouble, wrong_notice());
+                running.home_state.notices.secure(crate::notices::Kind::Warning, wrong_notice());
                 running.home_window.request_redraw();
             }
         } else if wrong == 0 {

@@ -1294,6 +1294,9 @@ impl crate::App {
         if let Some(running) = self.running.as_mut().filter(|_| !reported) {
             if found.trouble() {
                 running.home_state.notices.trouble(found.notice());
+            } else if found.page().is_some() {
+                // A newer version is out: the Notices key's blue lamp.
+                running.home_state.notices.update(found.notice());
             } else {
                 running.home_state.notices.info(found.notice());
             }
@@ -1321,6 +1324,9 @@ impl crate::App {
         {
             if trouble {
                 running.home_state.notices.trouble(words);
+            } else if matches!(status().fetch, Some(Fetch::Ready { .. })) {
+                // A version is ready to go in: the Notices key's blue lamp.
+                running.home_state.notices.update(words);
             } else {
                 running.home_state.notices.info(words);
             }

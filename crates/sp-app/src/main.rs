@@ -8608,11 +8608,12 @@ impl App {
         }
     }
 
-    /// Testing aid: SOFTPRESENTER_NOTICES fills the notices for each look of the status button,
+    /// Testing aid: SOFTPRESENTER_NOTICES fills the notices for each look of the NOTICES key,
     /// a few frames after the start, in a quiet run as in a capture: `new` (information only),
-    /// `trouble`, `ask` (the song shown changed outside SoftPresenter), `list` (all of them, with
-    /// the list open), `refuse` (a key refused, again every two seconds so a picture finds its
-    /// cue). Nothing else is changed: no file is read or written for it.
+    /// `trouble`, `warn` (a warning), `update` (a version ready), `ask` (the song shown changed
+    /// outside SoftPresenter), `list` (all of them, with the list open), `refuse` (a key refused,
+    /// again every two seconds so a picture finds its cue). Nothing else is changed: no file is
+    /// read or written for it.
     fn notices_testing_aid(&mut self) {
         static LAST_REFUSAL: std::sync::Mutex<Option<Instant>> = std::sync::Mutex::new(None);
         let Some(look) = testing_aids::var("SOFTPRESENTER_NOTICES") else { return };
@@ -8641,6 +8642,12 @@ impl App {
         // The notice a church sees when the playlists can't be written to a full disk.
         if matches!(look.as_str(), "trouble" | "list") {
             notices.trouble(service::not_saved(&std::io::Error::from(std::io::ErrorKind::StorageFull)));
+        }
+        if matches!(look.as_str(), "warn" | "list") {
+            notices.warning("Wrong passwords keep coming to Remote Control. Somebody may be guessing.");
+        }
+        if matches!(look.as_str(), "update" | "list") {
+            notices.update("Version 0.9.1 is ready.");
         }
         if matches!(look.as_str(), "list") {
             egui::Popup::open_id(&running.egui_ctx, notices::list_id());

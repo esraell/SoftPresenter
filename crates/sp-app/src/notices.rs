@@ -1,14 +1,17 @@
 //! Notices: one system for everything the window has to tell the operator (the owner's choice,
 //! 22 November 2026: "it saves on real estate and has all messages in one place").
 //!
-//! A status button in the top bar opens the list (`studio::notices_button`). Three kinds of
-//! entry go in it:
-//! - **trouble**, counted in amber: the app stopped answering, an output stopped, a file that
-//!   couldn't be read or written;
-//! - **questions**, counted in amber with "?" until answered (today a song or theme changed
+//! The NOTICES key in the top bar opens the list ([`button`]). Its lamp says what is waiting,
+//! the most pressing first. Five kinds of entry go in the list:
+//! - **trouble**, a red lamp, counted: something went wrong (the app stopped answering, an
+//!   output stopped, a file that couldn't be read or written);
+//! - **warnings**, an amber lamp, counted: nothing broke, but something needs a look (wrong
+//!   passwords coming again and again from a remote page);
+//! - **questions**, an amber lamp with "?" until answered (today a song or theme changed
 //!   outside SoftPresenter, with Reload and Keep mine); they never open the list by themselves;
+//! - **updates**, a blue lamp: a newer version is out, or one is ready to go in;
 //! - **information** about what happened out of sight (added to another playlist, a file read
-//!   or written, a Bible installed), with a quiet dot.
+//!   or written, a Bible installed), a white lamp.
 //!
 //! A **refusal** (why nothing happened: "Press Enter to put the picked verse on screen") is not an entry. It is a cue
 //! under the place of action for a moment, and never kept. A confirmation of what the
@@ -18,9 +21,10 @@
 //! is to a web page. Every entry and every refusal goes in the log as well.
 
 use crate::i18n::{t, tf};
+use crate::kit;
 use crate::outside::Waiting;
 use crate::quick_help::Hint;
-use crate::studio::{CARD, CARE, LINE, TEXT, TEXT_DIM, TEXT_FAINT};
+use crate::studio::{CARE, LINE, TEXT, TEXT_DIM, TEXT_FAINT};
 use egui::{Align2, Color32, FontId, Rect, Sense, Stroke, pos2, vec2};
 use serde::Serialize;
 use std::collections::HashMap;
@@ -59,10 +63,19 @@ pub const AS_WRITTEN: &str = "import:as-written";
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Kind {
-    /// Something that happened out of sight: a quiet dot on the button.
+    /// Something that happened out of sight, new to read: a white lamp on the key.
     Info,
-    /// Something went wrong: counted in amber on the button.
+    /// Something went wrong: a red lamp, counted.
     Trouble,
+    /// Nothing went wrong, but something needs a look: an amber lamp, counted. Sent to a
+    /// remote page as "trouble", which is how that page draws it until it has a look of its own
+    /// for it.
+    #[serde(rename = "trouble")]
+    Warning,
+    /// A newer version is out, or one is ready to go in: a blue lamp. Sent to a remote page as
+    /// "info", for the same reason.
+    #[serde(rename = "info")]
+    Update,
     /// Something waits for an answer: amber, with "?", until answered. Sent as "ask", the
     /// design's word for it.
     #[serde(rename = "ask")]
@@ -119,17 +132,51 @@ impl Cue {
     }
 }
 
-/// How the status button looks.
+/// What the NOTICES key's lamp says is waiting, the most pressing first.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Look {
-    /// Nothing new: a quiet list icon.
+    /// Nothing new: the lamp is dark.
     Quiet,
-    /// New information: a small grey dot.
+    /// Something new to read: a white lamp.
     New,
-    /// Trouble not yet seen, or questions with it: amber, with how many.
-    Trouble(usize),
-    /// Only questions: amber, with "?".
+    /// An update not yet seen: a blue lamp.
+    Update,
+    /// Only questions: an amber lamp, with "?".
     Question,
+    /// A warning not yet seen, or questions with it: an amber lamp, with how many need a look.
+    Warning(usize),
+    /// Trouble not yet seen: a red lamp, with how many need a look (trouble, warnings and
+    /// questions together).
+    Trouble(usize),
+}
+
+/// The lamp's colours that only the NOTICES key uses: red, something went wrong; blue, an
+/// update is ready. Amber is the app's own ([`CARE`]), and white is the ink. Orange is never
+/// used here: it means on screen.
+pub const WENT_WRONG: Color32 = Color32::from_rgb(0xff, 0x3b, 0x4e);
+pub const UPDATE_READY: Color32 = Color32::from_rgb(0x3d, 0x8b, 0xff);
+
+impl Look {
+    /// The lamp's colour (none: dark), which is also the colour of the number after the name.
+    pub fn lamp(self) -> Option<Color32> {
+        match self {
+            Look::Quiet => None,
+            Look::New => Some(TEXT),
+            Look::Update => Some(UPDATE_READY),
+            Look::Question | Look::Warning(_) => Some(CARE),
+            Look::Trouble(_) => Some(WENT_WRONG),
+        }
+    }
+
+    /// What follows the name: how many need a look, or "?" for questions alone. An update and
+    /// something new have none.
+    pub fn count(self) -> Option<String> {
+        match self {
+            Look::Trouble(count) | Look::Warning(count) => Some(count.min(99).to_string()),
+            Look::Question => Some("?".to_owned()),
+            _ => None,
+        }
+    }
 }
 
 /// The list of notices, newest first, and the cue of the last refusal.
@@ -158,7 +205,18 @@ impl Notices {
         self.push(Kind::Info, text.into(), None, Vec::new());
     }
 
-    /// Something that went wrong: in the list, counted in amber.
+    /// Nothing went wrong, but something needs a look: in the list, counted, with an amber
+    /// lamp.
+    pub fn warning(&mut self, text: impl Into<String>) {
+        self.push(Kind::Warning, text.into(), None, Vec::new());
+    }
+
+    /// A newer version is out, or one is ready to go in: in the list, with a blue lamp.
+    pub fn update(&mut self, text: impl Into<String>) {
+        self.push(Kind::Update, text.into(), None, Vec::new());
+    }
+
+    /// Something that went wrong: in the list, counted, with a red lamp.
     pub fn trouble(&mut self, text: impl Into<String>) {
         self.push(Kind::Trouble, text.into(), None, Vec::new());
     }
@@ -430,16 +488,24 @@ impl Notices {
         self.entries().cloned().collect()
     }
 
-    /// How the status button looks now.
+    /// What the NOTICES key's lamp says now: the most pressing of what is waiting.
     pub fn look(&self) -> Look {
-        let unseen = || self.list.iter().filter(|notice| !notice.seen);
+        let unseen = |kind: Kind| self.list.iter().filter(|notice| !notice.seen && notice.kind == kind).count();
         let questions = self.list.iter().filter(|notice| notice.kind == Kind::Question).count();
-        let trouble = unseen().filter(|notice| notice.kind == Kind::Trouble).count();
-        match (questions, trouble) {
-            (0, 0) if unseen().next().is_some() => Look::New,
-            (0, 0) => Look::Quiet,
-            (_, 0) => Look::Question,
-            (questions, trouble) => Look::Trouble(questions + trouble),
+        let (trouble, warnings) = (unseen(Kind::Trouble), unseen(Kind::Warning));
+        let need_a_look = questions + trouble + warnings;
+        if trouble > 0 {
+            Look::Trouble(need_a_look)
+        } else if warnings > 0 {
+            Look::Warning(need_a_look)
+        } else if questions > 0 {
+            Look::Question
+        } else if unseen(Kind::Update) > 0 {
+            Look::Update
+        } else if unseen(Kind::Info) > 0 {
+            Look::New
+        } else {
+            Look::Quiet
         }
     }
 
@@ -466,7 +532,8 @@ impl Notices {
             self.list.remove(at);
         }
         crate::applog::event(if kind == Kind::Question { "question" } else { "notice" }, &text);
-        crate::reports::stats::notice(kind == Kind::Trouble);
+        // A warning counts with trouble there, as it did when it was said as trouble.
+        crate::reports::stats::notice(matches!(kind, Kind::Trouble | Kind::Warning));
         self.next += 1;
         self.list.insert(0, Notice { id: self.next, kind, text, time, seen: false, actions, about, secure: false });
         let mut kept = 0;
@@ -623,8 +690,29 @@ fn without_error_number(said: &str) -> &str {
     }
 }
 
-/// The status button's size, in points: it never changes size or place.
-pub const BUTTON: egui::Vec2 = egui::vec2(52.0, 30.0);
+/// The key's parts: the room at its left, its lamp, the room between its parts, and the room
+/// at its right.
+const KEY_LEFT: f32 = 11.0;
+const KEY_LAMP: f32 = 7.0;
+const KEY_BETWEEN: f32 = 8.0;
+const KEY_RIGHT: f32 = 12.0;
+
+/// The key's name, as it is set: capitals in the fixed-width face.
+fn key_name(ui: &egui::Ui, ink: Color32) -> std::sync::Arc<egui::Galley> {
+    let name = t("notices.title", "Notices").to_uppercase();
+    crate::studio::spaced(ui, &name, crate::studio::fixed_semibold(11.0), ink, 0.66)
+}
+
+/// The room kept after the name for the number: two figures' worth, always, so the key never
+/// changes width.
+fn key_count_room(ui: &egui::Ui) -> f32 {
+    crate::studio::spaced(ui, "00", crate::studio::fixed_semibold(11.0), TEXT, 0.0).size().x
+}
+
+/// How wide the NOTICES key is in the language set: the same whatever it shows.
+pub fn key_width(ui: &egui::Ui) -> f32 {
+    KEY_LEFT + KEY_LAMP + KEY_BETWEEN + key_name(ui, TEXT).size().x + KEY_BETWEEN + key_count_room(ui) + KEY_RIGHT
+}
 
 /// How wide the list is, and how tall it grows before it scrolls.
 const LIST_WIDE: f32 = 380.0;
@@ -633,10 +721,7 @@ const LIST_HIGH: f32 = 460.0;
 const LIST_FILL: Color32 = Color32::from_rgb(0x1f, 0x1f, 0x1f);
 /// The line between two entries.
 const ROW_LINE: Color32 = Color32::from_rgb(0x2a, 0x2a, 0x2a);
-/// The amber mixed 20% into a card's grey (the button with trouble), a little more under the
-/// pointer; and 9% into the list's grey (a question's row).
-const AMBER_WELL: Color32 = Color32::from_rgb(0x4f, 0x43, 0x1c);
-const AMBER_WELL_HOVER: Color32 = Color32::from_rgb(0x5a, 0x4c, 0x1d);
+/// The amber mixed 9% into the list's grey (a question's row).
 const AMBER_ROW: Color32 = Color32::from_rgb(0x33, 0x2e, 0x1c);
 /// The dark words on amber, and the grey of an information mark.
 const ON_AMBER: Color32 = Color32::from_rgb(0x11, 0x11, 0x11);
@@ -658,10 +743,14 @@ pub fn list_open(ctx: &egui::Context) -> bool {
     egui::Popup::is_id_open(ctx, list_id())
 }
 
-/// The status button in the top bar's slot, `rect` ([`BUTTON`] in size), and the list it
-/// opens. Drawn with the painter only, it takes no room in any layout, and nothing on it moves
-/// or asks for the window to be drawn again. Closing the list (the button again, a click
-/// elsewhere, or Escape) marks everything seen.
+/// The NOTICES key in the top bar, in `rect` ([`key_width`] wide, as tall as the bar's pieces), and the list it
+/// opens under it. A named key with a lamp: dark with nothing new, white with something new
+/// to read, blue with an update, amber with a warning or a question, red when something went
+/// wrong. With red, amber or blue the key's face takes a faint tint and inner glow of that
+/// colour, and a number (or ?) in that colour follows the name; the number's room is always
+/// kept, so the key never changes width. Drawn with the painter only, it takes no room in any
+/// layout. Closing the list (the key again, a click elsewhere, or Escape) marks everything
+/// seen.
 pub fn button(ui: &mut egui::Ui, state: &mut crate::home::HomeState, rect: Rect, form: &crate::clock::TimeForm) {
     let response = ui.interact(rect, button_id(), Sense::click());
     // Escape closes the list, and it is taken here, so nothing drawn after (the playlist
@@ -671,51 +760,35 @@ pub fn button(ui: &mut egui::Ui, state: &mut crate::home::HomeState, rect: Rect,
     }
     let open = list_open(ui.ctx());
     let look = state.notices.look();
-    let lit = open || response.hovered();
-    let (fill, ink) = match look {
-        Look::Trouble(_) | Look::Question => (if lit { AMBER_WELL_HOVER } else { AMBER_WELL }, CARE),
-        _ if lit => (CARD, TEXT),
-        _ => (Color32::TRANSPARENT, TEXT_FAINT),
-    };
-    let painter = ui.painter();
-    painter.rect_filled(rect, rect.height() / 2.0, fill);
-    // The icon and what goes with it (a dot, or a badge), side by side in the middle.
-    let badge = match look {
-        Look::Trouble(count) => Some(count.min(99).to_string()),
-        Look::Question => Some("?".to_owned()),
-        _ => None,
-    };
-    let badge = badge.map(|words| painter.layout_no_wrap(words, crate::studio::fixed_semibold(11.5), ON_AMBER));
-    let beside = match (&badge, look) {
-        (Some(galley), _) => (galley.size().x + 8.0).max(18.0),
-        (None, Look::New) => 7.0,
-        _ => 0.0,
-    };
-    let icon = 15.0;
-    let wide = icon + if beside > 0.0 { 5.0 + beside } else { 0.0 };
-    let left = rect.center().x - wide / 2.0;
-    let icon_rect = Rect::from_center_size(pos2(left + icon / 2.0, rect.center().y), egui::Vec2::splat(icon));
-    crate::icons::paint(painter, crate::icons::Icon::Notices, icon_rect, ink);
-    let beside_at = pos2(icon_rect.max.x + 5.0, rect.center().y);
-    if let Some(galley) = badge {
-        let pill = Rect::from_min_size(pos2(beside_at.x, beside_at.y - 9.0), vec2(beside, 18.0));
-        painter.rect_filled(pill, 9.0, CARE);
-        // The figure's own ink in the middle of the pill, not its line's box: a line keeps room
-        // below for letters that hang, which figures don't have, so a figure centred by its box
-        // sat high in the pill (on a Windows PC at 175% plainly so).
-        let ink = galley.mesh_bounds;
-        let at = if ink.is_positive() {
-            pill.center() - ink.center().to_vec2()
-        } else {
-            pill.center() - galley.size() / 2.0
-        };
-        painter.galley(at, galley, ON_AMBER);
-    } else if look == Look::New {
-        painter.circle_filled(pos2(beside_at.x + 3.5, beside_at.y), 3.5, TEXT_DIM);
+    // The lamp lights and dies away as every lamp does, and the tint of the face with it. What
+    // is new to read lights the lamp alone: white is not a colour the face takes.
+    let lit = look.lamp();
+    let tinted = lit.filter(|_| look != Look::New);
+    let tint_id = button_id().with("tint");
+    let amount = kit::lit_amount(ui.ctx(), tint_id, tinted.is_some(), kit::Pace::Lamp);
+    if let Some(colour) = tinted {
+        ui.data_mut(|data| data.insert_temp(tint_id, colour));
+    }
+    let tint = ui.data(|data| data.get_temp::<Color32>(tint_id)).map(|colour| (colour, 0.09, amount));
+    let (hovered, down) = (response.hovered(), response.is_pointer_button_down_on());
+    kit::paint_bar_key(ui.painter(), rect, 9.0, open, tint, hovered, down);
+    let y = rect.center().y;
+    let lamp_at = pos2(rect.min.x + KEY_LEFT + KEY_LAMP / 2.0, y);
+    kit::lamp(ui, lamp_at, KEY_LAMP, button_id().with("lamp"), lit, kit::Pace::Lamp);
+    let ink = if open || hovered || lit.is_some() { TEXT } else { TEXT_DIM };
+    let name = key_name(ui, ink);
+    let name_at = pos2(lamp_at.x + KEY_LAMP / 2.0 + KEY_BETWEEN, y - name.size().y / 2.0);
+    let name_ends = name_at.x + name.size().x;
+    ui.painter().galley(name_at, name, ink);
+    if let (Some(count), Some(colour)) = (look.count(), lit) {
+        let font = crate::studio::fixed_semibold(11.0);
+        ui.painter().text(pos2(name_ends + KEY_BETWEEN, y), Align2::LEFT_CENTER, count, font, colour);
     }
     let hint = match look {
         Look::Question => t("notices.button.question", "A question is waiting: click to answer it"),
         Look::Trouble(_) => t("notices.button.trouble", "Something went wrong: click to see"),
+        Look::Warning(_) => t("dash.notices.warning", "A warning: click to see"),
+        Look::Update => t("dash.notices.update", "An update is ready: click to see"),
         Look::New => t("notices.button.new", "New notices"),
         Look::Quiet => t("notices.title", "Notices"),
     };
@@ -1017,8 +1090,9 @@ pub fn draw_cue(ctx: &egui::Context, cue: &mut Option<Cue>, under: impl FnOnce()
 const CUE_FILL: Color32 = Color32::from_rgb(0x2a, 0x2a, 0x2a);
 const CUE_EDGE: Color32 = Color32::from_rgb(0x3a, 0x3a, 0x3a);
 
-/// An entry's mark, centred on `at`: an amber dot for trouble, a grey one for information, and
-/// an amber disc with "?" for a question.
+/// An entry's mark, centred on `at`, in the colours of the key's lamp: a red dot for trouble, an
+/// amber one for a warning, a blue one for an update, a grey one for information, and an amber
+/// disc with "?" for a question.
 fn paint_mark(painter: &egui::Painter, at: egui::Pos2, kind: Kind) {
     match kind {
         Kind::Question => {
@@ -1026,7 +1100,13 @@ fn paint_mark(painter: &egui::Painter, at: egui::Pos2, kind: Kind) {
             painter.text(at, Align2::CENTER_CENTER, "?", crate::studio::fixed_semibold(10.0), ON_AMBER);
         }
         Kind::Trouble => {
+            painter.circle_filled(at, 5.0, WENT_WRONG);
+        }
+        Kind::Warning => {
             painter.circle_filled(at, 5.0, CARE);
+        }
+        Kind::Update => {
+            painter.circle_filled(at, 5.0, UPDATE_READY);
         }
         Kind::Info => {
             painter.circle_filled(at, 5.0, INFO_MARK);
@@ -1101,6 +1181,46 @@ mod tests {
         assert_eq!(notices.look(), Look::Question, "a question is never seen: it waits for its answer");
         notices.trouble("Couldn't read Hymns.xml.");
         assert_eq!(notices.look(), Look::Trouble(2), "with trouble too, both are counted");
+    }
+
+    #[test]
+    fn the_lamp_says_the_most_pressing_of_what_waits() {
+        let mut notices = Notices::default();
+        assert_eq!((notices.look().lamp(), notices.look().count()), (None, None), "nothing new: dark");
+        notices.info("Added One to Evening.");
+        assert_eq!(notices.look(), Look::New);
+        assert_eq!((notices.look().lamp(), notices.look().count()), (Some(TEXT), None), "white, no number");
+        notices.update("Version 0.9.1 is ready.");
+        assert_eq!(notices.look(), Look::Update, "an update comes before what is only new");
+        assert_eq!((notices.look().lamp(), notices.look().count()), (Some(UPDATE_READY), None), "blue, no number");
+        notices.warning("Wrong passwords keep coming.");
+        assert_eq!(notices.look(), Look::Warning(1), "a warning before an update: amber, counted");
+        assert_eq!((notices.look().lamp(), notices.look().count()), (Some(CARE), Some("1".to_owned())));
+        notices.ask(Waiting::Song(1), "One was changed outside SoftPresenter.");
+        assert_eq!(notices.look(), Look::Warning(2), "a question is counted with it");
+        notices.trouble("Couldn't save the timers.");
+        assert_eq!(notices.look(), Look::Trouble(3), "trouble first: red, and all three need a look");
+        assert_eq!((notices.look().lamp(), notices.look().count()), (Some(WENT_WRONG), Some("3".to_owned())));
+        // Closing the list marks all but the question seen: amber with "?" is left.
+        notices.mark_seen();
+        assert_eq!(notices.look(), Look::Question);
+        assert_eq!((notices.look().lamp(), notices.look().count()), (Some(CARE), Some("?".to_owned())));
+        // Orange means on screen, and is never a notice's colour.
+        for look in [Look::New, Look::Update, Look::Question, Look::Warning(1), Look::Trouble(1)] {
+            assert_ne!(look.lamp(), Some(crate::studio::TALLY), "{look:?}");
+        }
+    }
+
+    #[test]
+    fn a_remote_page_is_sent_the_kinds_it_knows() {
+        // The phone page draws three kinds. Until it has a look for the other two, a warning
+        // goes to it as trouble and an update as information, which is what they were.
+        let sent = |kind: Kind| serde_json::to_string(&kind).unwrap();
+        assert_eq!(sent(Kind::Info), "\"info\"");
+        assert_eq!(sent(Kind::Trouble), "\"trouble\"");
+        assert_eq!(sent(Kind::Question), "\"ask\"");
+        assert_eq!(sent(Kind::Warning), "\"trouble\"");
+        assert_eq!(sent(Kind::Update), "\"info\"");
     }
 
     #[test]
