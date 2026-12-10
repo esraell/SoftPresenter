@@ -6584,7 +6584,14 @@ const VIDEO_ROOM_ADDED: f32 = VIDEO_ROOM - 30.0;
 const PREVIEW_HEIGHT: f32 = 316.0 + VIDEO_ROOM_ADDED;
 const VIDEO_FOLD_PADDING: f32 = 8.0;
 const VIDEO_FOLD_GAP: f32 = 4.0;
-const VIDEO_FOLD_HEIGHT: f32 = 7.0 * kit::FIELD + 6.0 * VIDEO_FOLD_GAP + 2.0 * VIDEO_FOLD_PADDING;
+/// The box's FILE and GONE rows, as the design has them: a line of words each, less tall than
+/// the rows of keys.
+const VIDEO_FILE_ROW: f32 = 17.0;
+const VIDEO_GONE_ROW: f32 = 15.0;
+/// The box's six rows, as the design has them: FILE, GONE, then AT THE END, JUMP, VOLUME, and
+/// STARTS AT with ENDS AT on one row.
+const VIDEO_FOLD_HEIGHT: f32 =
+    VIDEO_FILE_ROW + VIDEO_GONE_ROW + 4.0 * kit::FIELD + 5.0 * VIDEO_FOLD_GAP + 2.0 * VIDEO_FOLD_PADDING;
 const VIDEO_EDGE: Color32 = Color32::from_gray(46);
 
 fn video_fold_room(state: &HomeState) -> f32 {
@@ -6752,15 +6759,6 @@ fn video_handle(
     clicked_by_pointer(&response)
 }
 
-fn video_readout(ui: &egui::Ui, field: Rect, value: &str) {
-    kit::window(ui.painter(), field, 5.0);
-    let shown = spaced_within(ui, value, fixed(11.0), TEXT, 0.0, field.width() - 16.0);
-    if shown.elided {
-        ui.interact(field, ui.scope_id().with(("video readout", value)), Sense::hover()).full_name(value);
-    }
-    ui.painter().galley(pos2(field.min.x + 8.0, field.center().y - shown.size().y / 2.0), shown, TEXT);
-}
-
 fn video_choices<T: Copy>(
     ui: &egui::Ui,
     field: Rect,
@@ -6807,18 +6805,34 @@ fn video_controls(
     ui.spacing_mut().item_spacing.y = VIDEO_FOLD_GAP;
     let (start, end) = video.bounds();
     let time = |at: Option<f64>| at.map_or_else(|| "–".to_owned(), video_clock);
-    video_fold_row(&mut ui, t("videocontrols.file", "FILE"), |ui, field| video_readout(ui, field, &video.name));
-    video_fold_row(&mut ui, t("videocontrols.gone", "GONE"), |ui, field| {
-        let middle = field.center().x;
-        video_readout(ui, field.with_max_x(middle - 35.0), &video_clock(video.position - start));
-        ui.painter().text(
-            pos2(middle - 27.0, field.center().y),
+    // FILE: its name, cut short with "…" when long and said whole on hover.
+    kit::fold_row_with_caption_size(&mut ui, t("videocontrols.file", "FILE"), VIDEO_FILE_ROW, 9.0, |ui, field| {
+        let name = spaced_within(ui, &video.name, semibold(12.5), TEXT, 0.0, field.width());
+        if name.elided {
+            ui.interact(field, ui.scope_id().with("video file"), Sense::hover()).full_name(&video.name);
+        }
+        ui.painter().galley(pos2(field.min.x, field.center().y - name.size().y / 2.0), name, TEXT);
+    });
+    // GONE at the left, LENGTH and its time at the right.
+    kit::fold_row_with_caption_size(&mut ui, t("videocontrols.gone", "GONE"), VIDEO_GONE_ROW, 9.0, |ui, field| {
+        let middle = field.center().y;
+        let painter = ui.painter();
+        painter.text(
+            pos2(field.min.x, middle),
             Align2::LEFT_CENTER,
-            t("videocontrols.length", "LENGTH"),
-            fixed_semibold(10.5),
+            video_clock(video.position - start),
+            fixed(13.0),
             TEXT_DIM,
         );
-        video_readout(ui, field.with_min_x(middle + 27.0), &time(end.map(|end| end - start)));
+        let length = painter.text(
+            pos2(field.max.x, middle),
+            Align2::RIGHT_CENTER,
+            time(end.map(|end| end - start)),
+            fixed(13.0),
+            TEXT_DIM,
+        );
+        let caption = spaced(ui, t("videocontrols.length", "LENGTH"), fixed_semibold(9.0), TEXT_DIM, 0.6);
+        painter.galley(pos2(length.min.x - 6.0 - caption.size().x, middle - caption.size().y / 2.0), caption, TEXT_DIM);
     });
     let end_action = video_fold_row(&mut ui, t("videocontrols.at_the_end", "AT THE END"), |ui, field| {
         let options = [
@@ -6854,29 +6868,22 @@ fn video_controls(
     let volume = video_fold_row(&mut ui, t("videocontrols.volume", "VOLUME"), |ui, field| {
         video_volume(ui, level, video.muted, field).map(VideoRequest::Volume)
     });
-    let starts = video_fold_row(&mut ui, t("videocontrols.starts_at", "STARTS AT"), |ui, field| {
-        video_point(
-            ui,
-            field,
-            time(Some(start)),
-            t("videocontrols.start_here", "START HERE"),
-            end.is_some_and(|end| video.position < end),
-            false,
-            VideoRequest::MarkStart,
-        )
-    });
-    let ends = video_fold_row(&mut ui, t("videocontrols.ends_at", "ENDS AT"), |ui, field| {
-        video_point(
-            ui,
-            field,
-            time(end),
-            t("videocontrols.end_here", "END HERE"),
-            end.is_some() && video.position > start,
-            video.settings.starts_at.is_some() || video.settings.ends_at.is_some(),
-            VideoRequest::MarkEnd,
-        )
-    });
-    end_action.or(jump).or(volume).or(starts).or(ends)
+    // STARTS AT and ENDS AT on one row, each with its key, and × once either is set.
+    let (points, _) = ui.allocate_exact_size(vec2(ui.available_width(), kit::FIELD), Sense::hover());
+    let points = video_points(
+        &ui,
+        points,
+        [
+            (t("videocontrols.starts_at", "STARTS AT"), time(Some(start))),
+            (t("videocontrols.ends_at", "ENDS AT"), time(end)),
+        ],
+        [
+            (t("videocontrols.start_here", "START HERE"), end.is_some_and(|end| video.position < end)),
+            (t("videocontrols.end_here", "END HERE"), end.is_some() && video.position > start),
+        ],
+        video.settings.starts_at.is_some() || video.settings.ends_at.is_some(),
+    );
+    end_action.or(jump).or(volume).or(points)
 }
 
 /// Settings › Sound's row for video sound, as the design's routing strip draws it, with what the
@@ -6952,31 +6959,55 @@ fn video_volume(ui: &egui::Ui, level: u8, dim: bool, field: Rect) -> Option<u8> 
     (now != volume).then_some(now)
 }
 
-fn video_point(
+/// The box's last row, as the design has it: STARTS AT over its time, START HERE, ENDS AT over
+/// its time, END HERE (`points`: each caption and time; `keys`: each key's words and whether it
+/// can be used), and × at the end while a point is set (`can_reset`), which plays the whole
+/// video again. The two keys share the room the rest leaves.
+fn video_points(
     ui: &egui::Ui,
-    field: Rect,
-    time: String,
-    words: &str,
-    can_set: bool,
+    row: Rect,
+    points: [(&str, String); 2],
+    keys: [(&str, bool); 2],
     can_reset: bool,
-    set: crate::home::VideoRequest,
 ) -> Option<crate::home::VideoRequest> {
-    let wide = kit::word_key_width(ui, &[words]);
-    let key = field.with_min_x(field.max.x - wide - 28.0).with_max_x(field.max.x - 28.0).shrink2(vec2(0.0, 1.0));
-    video_readout(ui, field.with_max_x(key.min.x - 6.0), &time);
-    let response = kit::word_key(ui, key, ui.scope_id().with(words), words, false, can_set);
-    if clicked_by_pointer(&response) {
-        return Some(set);
+    use crate::home::VideoRequest;
+    const GAP: f32 = 6.0;
+    const RESET: f32 = 24.0;
+    let stacks = points.map(|(caption, time)| {
+        let caption = spaced(ui, caption, fixed_semibold(8.5), TEXT_FAINT, 0.6);
+        let time = spaced(ui, &time, fixed(13.0), TEXT_DIM, 0.0);
+        let wide = caption.size().x.max(time.size().x);
+        (caption, time, wide)
+    });
+    let reset_room = if can_reset { GAP + RESET } else { 0.0 };
+    let taken = stacks[0].2 + stacks[1].2 + 4.0 * GAP + reset_room;
+    let key_wide = ((row.width() - taken) / 2.0).max(1.0);
+    let mut x = row.min.x;
+    let mut asked = None;
+    for (((caption, time, wide), (words, can_set)), set) in
+        stacks.into_iter().zip(keys).zip([VideoRequest::MarkStart, VideoRequest::MarkEnd])
+    {
+        let tall = caption.size().y + time.size().y;
+        let top = row.center().y - tall / 2.0;
+        ui.painter().galley(pos2(x, top), caption.clone(), TEXT_FAINT);
+        ui.painter().galley(pos2(x, top + caption.size().y), time, TEXT_DIM);
+        x += wide + GAP;
+        let key = Rect::from_min_size(pos2(x, row.min.y + 1.0), vec2(key_wide, row.height() - 2.0));
+        if clicked_by_pointer(&kit::word_key(ui, key, ui.scope_id().with(words), words, false, can_set)) {
+            asked = Some(set);
+        }
+        // The design's room before the second point.
+        x = key.max.x + 2.0 * GAP;
     }
     if can_reset {
-        let clear = field.with_min_x(field.max.x - 24.0);
-        let reset = ui.interact(clear, ui.scope_id().with((words, "reset")), Sense::click());
+        let clear = row.with_min_x(row.max.x - RESET);
+        let reset = ui.interact(clear, ui.scope_id().with("video points reset"), Sense::click());
         ui.painter().text(clear.center(), Align2::CENTER_CENTER, "×", fixed(15.0), TEXT_DIM);
         if clicked_by_pointer(&reset.hint(t("videocontrols.reset_points", "Play the whole video"))) {
-            return Some(crate::home::VideoRequest::ResetPoints);
+            asked = Some(VideoRequest::ResetPoints);
         }
     }
-    None
+    asked
 }
 
 /// How tall the open media strip is: its top margin, its head, the room under that, a picture
@@ -10512,12 +10543,12 @@ pub mod tests {
             video_frames(&video, &frames).into_iter().flatten().next()
         };
         assert_eq!(click(40.0, 35.0), Some(VideoRequest::TogglePause));
-        assert_eq!(click(120.0, 168.0), Some(VideoRequest::Restart));
-        assert_eq!(click(305.0, 168.0), Some(VideoRequest::Seek(15.0)));
-        assert_eq!(click(243.0, 136.0), Some(VideoRequest::EndAction(sp_model::VideoEnd::Loop)));
+        assert_eq!(click(120.0, 144.0), Some(VideoRequest::Restart));
+        assert_eq!(click(305.0, 144.0), Some(VideoRequest::Seek(15.0)));
+        assert_eq!(click(243.0, 112.0), Some(VideoRequest::EndAction(sp_model::VideoEnd::Loop)));
         assert_eq!(click(302.0, 35.0), Some(VideoRequest::Muted(true)));
-        assert_eq!(click(275.0, 232.0), Some(VideoRequest::MarkStart));
-        assert_eq!(click(275.0, 264.0), Some(VideoRequest::MarkEnd));
+        assert_eq!(click(130.0, 208.0), Some(VideoRequest::MarkStart));
+        assert_eq!(click(280.0, 208.0), Some(VideoRequest::MarkEnd));
         assert_eq!(click(138.5, 35.0), Some(VideoRequest::Seek(50.0)));
     }
 
@@ -10528,7 +10559,7 @@ pub mod tests {
     fn volume_is_one_level_that_the_next_video_keeps() {
         use crate::home::VideoRequest;
         let first = announced_video("Walk-in.mp4");
-        let at = pos2(140.0, 200.0);
+        let at = pos2(140.0, 176.0);
         let frames = [vec![Event::PointerMoved(at)], vec![press(at, true)], vec![press(at, false)], vec![]];
         let Some(Some(VideoRequest::Volume(level))) = video_frames(&first, &frames).into_iter().find(Option::is_some)
         else {
@@ -10620,11 +10651,11 @@ pub mod tests {
             let frames = [vec![Event::PointerMoved(at)], vec![press(at, true)], vec![press(at, false)], vec![]];
             video_frames(&video, &frames).into_iter().flatten().next()
         };
-        assert_eq!(click(166.0, 168.0), Some(VideoRequest::Seek(12.0)));
-        assert_eq!(click(306.0, 168.0), Some(VideoRequest::Seek(20.0)));
+        assert_eq!(click(166.0, 144.0), Some(VideoRequest::Seek(12.0)));
+        assert_eq!(click(306.0, 144.0), Some(VideoRequest::Seek(20.0)));
         assert_eq!(click(72.0, 35.0), Some(VideoRequest::Seek(12.0)));
         assert_eq!(click(204.0, 35.0), Some(VideoRequest::Seek(20.0)));
-        assert_eq!(click(318.0, 264.0), Some(VideoRequest::ResetPoints));
+        assert_eq!(click(318.0, 208.0), Some(VideoRequest::ResetPoints));
     }
 
     #[test]
