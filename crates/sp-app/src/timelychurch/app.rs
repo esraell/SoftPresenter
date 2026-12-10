@@ -517,15 +517,17 @@ impl crate::App {
         let Some(mark) = self.show.presentations().get(live.presentation).and_then(|song| song.catalog.clone()) else {
             return;
         };
-        let front = services.front();
+        let Some((front, key)) =
+            here.item.and_then(|item| running.home_state.song_at_playlist_item(&self.show, live.presentation, item))
+        else {
+            return;
+        };
         let Some(origin) = front.origin.as_ref().filter(|o| o.source == super::SOURCE && !o.removed) else { return };
-        // From the playlist itself: a song it holds.
-        let holds = here.item.and_then(|at| front.items.get(at)).is_some_and(|item| {
-            matches!(item, crate::service::Item::Song { key, .. }
-                if running.home_state.song_keys.get(live.presentation) == Some(key))
-        });
         let today = today().format("%Y-%m-%d").to_string();
-        if mark.source != super::SOURCE || !holds || origin.date.as_deref().is_some_and(|date| date != today) {
+        if mark.source != super::SOURCE
+            || running.home_state.song_keys.get(live.presentation).map(String::as_str) != Some(key)
+            || origin.date.as_deref().is_some_and(|date| date != today)
+        {
             return;
         }
         let Some((church, song, arrangement)) = super::parse_song_key(&mark.key) else { return };

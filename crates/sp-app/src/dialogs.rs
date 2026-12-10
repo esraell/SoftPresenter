@@ -613,6 +613,10 @@ pub enum For {
     ExportTo {
         export: Box<pack::Export>,
     },
+    /// Where to save the CSV for the chosen dates.
+    SongReport {
+        text: String,
+    },
     /// What to do with a song pack's songs that are here already (asked once for all of them),
     /// with the command line's job for it, if any.
     PackSame {
@@ -662,6 +666,7 @@ impl Purpose for For {
             For::LocateMedia { .. } => "Locate Media",
             For::ExportVideos { .. } => "Export Songs (videos?)",
             For::ExportTo { .. } => "Export Songs (where?)",
+            For::SongReport { .. } => "Save Song Report",
             For::PackSame { .. } => "Import Song Pack (songs here already?)",
             For::ImportPictures => "Import Pictures as Slides",
             For::ImportPresentations => "Import a Presentation",
@@ -735,6 +740,11 @@ impl crate::App {
                 }
                 _ => {}
             },
+            For::SongReport { text } => {
+                if let Some(to) = answer.paths().into_iter().next() {
+                    self.write_song_report(&to, &text);
+                }
+            }
             For::ExportTo { export } => {
                 if let Some(to) = answer.paths().into_iter().next() {
                     let said = self.write_pack(*export, to);

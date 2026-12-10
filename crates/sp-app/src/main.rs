@@ -98,6 +98,7 @@ mod setup;
 mod show_cli;
 mod slide_cli;
 mod song_ids;
+mod song_report;
 mod songbooks;
 mod stage;
 mod stage_editor;
@@ -3489,6 +3490,8 @@ struct App {
     /// The frame the screens were last sent: what they keep, as to the slide, while a page that
     /// has just gone on them is still to draw (`Frame::held_for_page`).
     frame_sent: Option<Frame>,
+    song_history: song_report::History,
+    live_song_report: Option<song_report::Source>,
     /// The wait for the video on screen's first picture, from when it was opened: the screens
     /// keep what they showed until it comes, for at most `video_wait::LIMIT` (`None` for a video
     /// ready at once, or none).
@@ -4081,6 +4084,9 @@ impl App {
                 output_changed = true;
                 any = true;
             }
+            if matches!(command, Command::First | Command::Last) && running.home_state.song_report_from.is_none() {
+                running.home_state.report_from_open_playlist_item(&self.show, self.show.selected());
+            }
             let changes = self.show.apply(command);
             reselected |= changes.reselected;
             output_changed |= changes.slides || changes.media || changes.output_enabled || changes.builds;
@@ -4093,7 +4099,23 @@ impl App {
         if self.show.live().is_some() && self.show.live() != live_before {
             self.announcements_off_for_slide();
         }
-        if reselected || self.show.live() != live_before {
+        let live = self.show.live();
+        let source = self.running.as_mut().and_then(|r| r.home_state.song_report_from.take());
+        if reselected || live != live_before {
+            if let Some(live) = live {
+                if let Some(item) = source {
+                    self.live_song_report = item.and_then(|item| {
+                        let state = &self.running.as_ref()?.home_state;
+                        song_report::Source::new(&self.show, state, live.presentation, item)
+                    });
+                } else if let Some(source) = &mut self.live_song_report {
+                    if source.presentation == live.presentation {
+                        source.pending = true;
+                    } else {
+                        self.live_song_report = None;
+                    }
+                }
+            }
             if !self.themes_on_screen.is_empty() {
                 let was = self.live_theme().clone();
                 self.themes_on_screen.clear();
@@ -4107,6 +4129,7 @@ impl App {
         if output_changed {
             self.refresh_output();
         }
+        self.count_song_report_use();
         any |= output_changed;
         // A slide that has just gone on screen does what it says. One reached by another slide's
         // actions counts one step further along a chain, which stops after a few steps.
@@ -6381,10 +6404,12 @@ impl App {
         };
         match running::enter(&stops, listed, picked) {
             Some(running::Do::Show(command)) => {
-                if let Some(at) = picked
-                    && let Some(running) = self.running.as_mut()
-                {
-                    running.home_state.pick_taken(&self.show, at);
+                if let Some(running) = self.running.as_mut() {
+                    if let Some(at) = picked {
+                        running.home_state.pick_taken(&self.show, at);
+                    } else if listed == running::Listed::Library {
+                        running.home_state.show_from_item(None);
+                    }
                 }
                 self.apply(vec![picked_command.unwrap_or(command)]);
             }
@@ -6467,6 +6492,7 @@ impl App {
         // A screen changed from the command line reaches the screens now, not at the window's
         // next redraw (which an idle or hidden window may not have for a while).
         self.sync_screens(el);
+        self.count_song_report_use();
         self.sync_panels(el);
         // And the remote pages hear of what it changed now, not once the window has been drawn
         // for it, which the loop does before it comes round to the state for pages (a second or
@@ -6560,7 +6586,7 @@ impl App {
             running.home_state.services.chosen = Some(item);
         }
         if !matches!(stops.get(item), Some(running::Stop::Media(_))) {
-            running.home_state.live_item = Some(item);
+            running.home_state.show_from_item(Some(item));
         }
         Some(commands)
     }
@@ -14387,6 +14413,13 @@ impl App {
         if action == A::ImportLibraryFolder {
             return self.choose_library_folder_to_import();
         }
+        if action == A::SongReport {
+            if let Some(running) = self.running.as_mut() {
+                running.home_state.song_report_sheet = Some(home::SongReportSheet::default());
+                running.home_window.request_redraw();
+            }
+            return;
+        }
         if action == A::ExportSongs {
             let picked = self.running.as_ref().map(|r| r.home_state.picked_songs.clone()).unwrap_or_default();
             let songs = if picked.is_empty() { vec![self.show.selected()] } else { picked };
@@ -14545,7 +14578,12 @@ impl App {
             A::StageLayouts => state.edit_kind_request = Some(home::EditKind::Stage),
             A::NewSong => state.new_song = true,
             // Handled above, before the window's state is borrowed.
-            A::CheckForUpdates | A::Import | A::ImportLibraryFolder | A::ReloadSongs | A::ExportSongs => {}
+            A::CheckForUpdates
+            | A::Import
+            | A::ImportLibraryFolder
+            | A::ReloadSongs
+            | A::ExportSongs
+            | A::SongReport => {}
             A::NewSlide => {
                 let song = match (&state.editing, &state.theme_edit) {
                     (Some(draft), None) => draft.at.presentation,
@@ -14673,7 +14711,15 @@ impl App {
     /// had its say over a slide picked (`pick_key`).
     fn key_press(&mut self, key: &Pressed, press: KeyPress) {
         match press {
-            KeyPress::Letter(command) => self.apply(vec![command]),
+            KeyPress::Letter(command) => {
+                if self.show.cursor().is_none()
+                    && let Command::GoTo(at) = command
+                    && let Some(running) = self.running.as_mut()
+                {
+                    running.home_state.report_from_open_playlist_item(&self.show, at.presentation);
+                }
+                self.apply(vec![command]);
+            }
             KeyPress::Action(action) => {
                 if !self.pick_key(key, action) {
                     self.key_action(action);
@@ -16172,6 +16218,9 @@ impl ApplicationHandler<AppEvent> for App {
                         home::ExportRequest::Playlist(at) => self.export_from_window(&[], Some(at)),
                     }
                 }
+                if let Some(range) = self.running.as_mut().and_then(|r| r.home_state.song_report_save.take()) {
+                    self.save_song_report(range);
+                }
                 self.finish_bible_jobs();
                 self.finish_bible_work();
                 // Reload or Keep mine, chosen in the bar for a file changed outside the app.
@@ -16329,6 +16378,7 @@ impl ApplicationHandler<AppEvent> for App {
         let catalog_at = self.tick_catalog();
         let songbooks_at = self.tick_free_songbooks();
         let find_at = self.tick_find_songs();
+        self.count_song_report_use();
         let timelychurch_at = self.tick_timelychurch();
         let audio_at = self.tick_audio();
         let announce_at = self.tick_announcements();
@@ -16964,6 +17014,8 @@ fn main() -> ExitCode {
     start_steps::mark("command socket started");
     let show = Show::new(songs.into_iter().map(Arc::new).collect());
     start_steps::mark("show made");
+    let song_history =
+        if options.list_displays { song_report::History::default() } else { song_report::History::at_start() };
     // A picture read on a reader's thread wakes the window's thread to take it in.
     let bin_pictures = {
         let proxy = std::sync::Mutex::new(event_loop.create_proxy());
@@ -17064,6 +17116,8 @@ fn main() -> ExitCode {
         video_leaving: None,
         media_on_screens: (None, sp_model::ImageFit::Fill),
         frame_sent: None,
+        song_history,
+        live_song_report: None,
         video_wait: None,
         slide_videos: Vec::new(),
         slide_video_refused: std::collections::HashSet::new(),

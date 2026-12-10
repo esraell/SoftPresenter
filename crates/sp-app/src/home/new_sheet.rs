@@ -417,8 +417,8 @@ fn card_in(ui: &mut egui::Ui, rect: Rect, title: &str, line: &str, ringed: bool,
     response.hint(hint).clicked()
 }
 
-/// The sheet’s frame.
-fn sheet_frame() -> Frame {
+/// The sheet’s frame, and the Song Report’s.
+pub(super) fn sheet_frame() -> Frame {
     Frame::new().fill(PANEL).stroke(Stroke::new(1.0, LINE)).corner_radius(14.0).inner_margin(egui::Margin {
         left: 18,
         right: 18,
@@ -428,7 +428,7 @@ fn sheet_frame() -> Frame {
 }
 
 /// The title row: the title, and a close key on the right. Says whether it was closed.
-fn title_row(ui: &mut egui::Ui, title: &str) -> bool {
+pub(super) fn title_row(ui: &mut egui::Ui, title: &str) -> bool {
     let mut closed = false;
     ui.horizontal(|ui| {
         ui.label(egui::RichText::new(title).font(crate::studio::semibold(15.0)).color(TEXT));

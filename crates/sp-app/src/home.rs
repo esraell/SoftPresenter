@@ -26,9 +26,11 @@ pub(crate) mod settings;
 mod slides;
 pub(crate) use new_sheet::playlist_listed;
 pub use new_sheet::{NewFiles, NewStart, SlidesChoice};
+mod song_report_sheet;
 pub use settings::{Pane, settings_ui};
 pub use slides::{arrangement_name, chorus_after_name};
 use slides::{found_grid, slide_area, slide_grid};
+pub use song_report_sheet::SongReportSheet;
 
 /// The pills that hold toolbar items, and text fields.
 const FIELD: Color32 = crate::studio::CARD;
@@ -461,6 +463,10 @@ pub struct HomeState {
     /// The playlist item whose slide went on screen last (a click on it, or a key starting
     /// it), so a song the playlist holds twice is known to be on screen from the right place.
     pub live_item: Option<usize>,
+    /// The source named by the next live command, if it explicitly starts from an item or the library.
+    pub song_report_from: Option<Option<usize>>,
+    pub song_report_sheet: Option<SongReportSheet>,
+    pub song_report_save: Option<crate::song_report::Range>,
     /// What Next will put on screen, in words, for the line under the preview (`studio::next_line`);
     /// worked out by the app when what it depends on changes (`App::next_up`). `None` says nothing.
     pub next_line: Option<String>,
@@ -2366,6 +2372,9 @@ impl Default for HomeState {
             list_kind: crate::kept::ListKind::All,
             live_row_seen: None,
             live_item: None,
+            song_report_from: None,
+            song_report_sheet: None,
+            song_report_save: None,
             next_line: None,
             spotlight: None,
             spotlight_scroll: 0,
@@ -2852,6 +2861,7 @@ impl HomeState {
     /// or passage the playlist has twice, the copy it was picked in ([`HomeState::item_on_screen`]),
     /// though the other may be on screen now.
     pub fn pick_taken(&mut self, show: &Show, at: SlideRef) {
+        self.song_report_from = Some(None);
         if !self.playlist_open || self.bible_open {
             return;
         }
@@ -2870,7 +2880,15 @@ impl HomeState {
             _ => false,
         };
         if holds {
-            self.live_item = Some(open);
+            self.show_from_item(Some(open));
+        }
+    }
+
+    /// Marks a show command as coming from this item, or directly from the library.
+    pub fn show_from_item(&mut self, item: Option<usize>) {
+        self.song_report_from = Some(item);
+        if item.is_some() {
+            self.live_item = item;
         }
     }
 
@@ -2980,6 +2998,7 @@ impl HomeState {
         !self.confirm_delete_songs.is_empty()
             || !self.confirm_delete_media.is_empty()
             || self.confirm_delete_theme.is_some()
+            || self.song_report_sheet.is_some()
     }
 
     /// Whether the Theme Editor is to be closed now: it was asked to leave (its own way out, or
@@ -3105,6 +3124,30 @@ impl HomeState {
             .flatten()
             .find(|item| holds.contains(item))
             .or_else(|| holds.first().copied())
+    }
+
+    /// The first/last and group keys can start the song opened in the Service view.
+    pub fn report_from_open_playlist_item(&mut self, show: &Show, presentation: usize) {
+        if self.edit_kind().is_some() || self.bible_open {
+            return;
+        }
+        let item = self
+            .services
+            .chosen
+            .filter(|&item| self.playlist_open && self.song_at_playlist_item(show, presentation, item).is_some());
+        self.song_report_from = Some(item);
+    }
+
+    /// The playlist and its song's key if this item holds the presentation.
+    pub fn song_at_playlist_item(
+        &self,
+        show: &Show,
+        presentation: usize,
+        item: usize,
+    ) -> Option<(&crate::service::Service, &str)> {
+        let front = self.services.front();
+        let crate::service::Item::Song { key, .. } = front.items.get(item)? else { return None };
+        (crate::studio::playlist_song(show, self, key) == Some(presentation)).then_some((front, key.as_str()))
     }
 
     /// Whether an Escape pressed now belongs to something over the window (a menu, a question,
@@ -3572,6 +3615,7 @@ fn home_view(
     version_sheet(ui, state);
     confirm_delete_song(ui, show, state);
     confirm_delete_media(ui, show, state);
+    song_report_sheet::show(ui, state);
     // Delete (or Backspace) deletes what is picked out in the list last clicked: what Undo
     // brings back at once (slides, playlist items), the rest after asking; with neither list
     // last clicked, the slide picked out by a right-click.

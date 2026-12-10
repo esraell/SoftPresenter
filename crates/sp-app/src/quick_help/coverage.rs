@@ -233,6 +233,16 @@ fn cases() -> Vec<(String, Vec<Silent>)> {
         };
         case(&format!("New Presentation, {start:?}"), home(&show, &mut state));
     }
+    // The Song Report window: on This month, and on Custom range with its date fields, with
+    // dates it can use and with dates it can't (Save CSV… greyed).
+    for (name, sheet) in [
+        ("This month", crate::home::SongReportSheet::default()),
+        ("Custom range", crate::home::SongReportSheet::custom("2026-11-01", "2026-11-30")),
+        ("dates out of order", crate::home::SongReportSheet::custom("2026-11-30", "2026-11-01")),
+    ] {
+        let mut state = HomeState { song_report_sheet: Some(sheet), ..HomeState::default() };
+        case(&format!("Song Report, {name}"), home(&show, &mut state));
+    }
     // The Screens window.
     let mut state = HomeState::default();
     case("Screens window", screens(&mut state));

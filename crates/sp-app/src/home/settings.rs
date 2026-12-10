@@ -508,7 +508,28 @@ fn slides_page(ui: &mut egui::Ui, state: &mut HomeState, show: &Show) {
         t("settings.copyright.title", "Copyright line"),
         t("settings.copyright.about", "Where the small line under a song\u{2019}s words shows"),
         None,
-        |ui| copyright(ui, state, show),
+        |ui| {
+            copyright(ui, state, show);
+            // Where the Song Report is on Windows and Linux; a Mac has File › Song Report….
+            #[cfg(not(target_os = "macos"))]
+            {
+                let choose = t("song_report.choose_dates", "Choose Dates…");
+                let size = parts::key_size(ui, choose);
+                let about = t(
+                    "song_report.about",
+                    "Count how often each song was shown, for a date range, to send to your licence",
+                );
+                row(ui, t("song_report.title", "Song Report"), about, size, |ui, place| {
+                    if parts::key(ui, place, ui.scope_id().with("song report"), choose, false)
+                        .hint(t("song_report.choose_dates.hint", "Choose the dates, then where to save the report"))
+                        .clicked()
+                    {
+                        state.preferences_open = false;
+                        state.song_report_sheet = Some(super::SongReportSheet::default());
+                    }
+                });
+            }
+        },
     );
     card(
         ui,

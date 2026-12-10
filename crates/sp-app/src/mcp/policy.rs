@@ -98,6 +98,7 @@ pub fn kind_of(args: &[String]) -> Result<Kind, String> {
     let shape = match (word(0), count) {
         // Reading.
         ("status" | "screens" | "songs" | "playlists" | "media" | "messages" | "bibles", 1) => Some(Kind::Reads),
+        ("songs", _) if word(1) == "report" && crate::song_report::valid_options(&args[2..]) => Some(Kind::Reads),
         ("job", 2) if number(1) => Some(Kind::Reads),
         ("search", 2) if name(1) => Some(Kind::Reads),
         ("song", 3) if matches!(word(1), "text" | "info") && name(2) => Some(Kind::Reads),
@@ -242,6 +243,15 @@ mod tests {
         // Making things needs neither.
         let make = words(&["playlist", "new", "Sunday"]);
         assert_eq!(decide(reading, &make, &not_asked()), Ok(Kind::Prepares));
+    }
+
+    #[test]
+    fn song_reports_need_prepare_and_are_read_only() {
+        let args = words(&["songs", "report", "--from", "2026-11-01", "--csv"]);
+        let call = McpCall { tool: "song_report".to_owned(), asked: false, check: false };
+        assert_eq!(decide(Switches { allowed: true, screens: false }, &args, &call), Ok(Kind::Reads));
+        assert_eq!(decide(Switches::default(), &args, &call), Err(SWITCHED_OFF.to_owned()));
+        assert!(kind_of(&words(&["songs", "report", "--to", "some-file"])).is_err());
     }
 
     #[test]

@@ -3052,6 +3052,14 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   Dissolve and Fade as keys with a picture of each, and More… for every kind with its time and
   direction), and Carry on to the next item (Continuous) On or Off; then In your window, Grid,
   Words only or Table, how a song's slides are laid out in the window, and Interface size.
+- **Song Report for CCLI.** A song shown on an audience screen from a playlist is recorded
+  once per playlist item per local day. A reprise in its own item counts separately. The local
+  history keeps the time, song details and playlist name. On startup, entries older than two
+  years are dropped from `song-uses.jsonl` in the data folder. Choose **File › Song Report…** on
+  a Mac, or Choose Dates… in **Settings › Slides › Song Report** on Windows and Linux, to save a
+  CSV for this month, last month, the last three months or a custom date range. It lists each song's title, CCLI Song
+  #, authors and count, with the church's CCLI licence number in the first comment line. Songs
+  without a CCLI number appear last.
 - **The end of a song's mark** (Settings › Slides › End of a song, or `sp settings set
   end_mark=on|off`; off until switched on): three stars, `*    *    *`, under the words of a
   song's last slide. The card shows a small slide with the first

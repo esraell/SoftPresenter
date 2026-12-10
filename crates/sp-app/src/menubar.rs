@@ -11,6 +11,7 @@ use crate::i18n::{t, tk};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
     ExportSongs,
+    SongReport,
     ReloadSongs,
     Settings,
     InstallCommandLine,
@@ -205,6 +206,7 @@ pub const COMMANDS: &[(&str, &[Entry])] = &[
             Do(Action::FreeSongbooks, "Free Songbooks…", None),
             Line,
             Do(Action::ExportSongs, "Export Songs…", None),
+            Do(Action::SongReport, "Song Report…", None),
             Do(Action::ReloadSongs, "Reload Songs from Their Files", None),
             Line,
             Do(Action::CloseWindow, "Close Window", cmd('W')),
@@ -402,6 +404,7 @@ pub const MENUS: &[(&str, &[Entry])] = &[
             Do(Action::Import, "Import…", None),
             Do(Action::ImportLibraryFolder, "Import Folder…", None),
             Do(Action::FreeSongbooks, "Free Songbooks…", None),
+            Do(Action::SongReport, "Song Report…", None),
             Line,
             Do(Action::CloseWindow, "Close Window", cmd('W')),
         ],
@@ -539,6 +542,7 @@ fn item_words(action: Action) -> Option<Words> {
         A::Import => tk("menubar.file.import", "Import…"),
         A::ImportLibraryFolder => tk("menubar.file.import_folder", "Import Folder…"),
         A::FreeSongbooks => tk("menubar.file.free_songbooks", "Free Songbooks…"),
+        A::SongReport => tk("menubar.file.song_report", "Song Report…"),
         A::CloseWindow => tk("menubar.file.close_window", "Close Window"),
         A::Undo => tk("menubar.edit.undo", "Undo"),
         A::Redo => tk("menubar.edit.redo", "Redo"),
@@ -1154,7 +1158,14 @@ mod tests {
         assert_eq!(&app[..2], &[Entry::System(System::About), Do(Action::CheckForUpdates, "Check for Updates…", None)]);
         assert_eq!(
             labels("File"),
-            ["New Presentation\u{2026}", "Import\u{2026}", "Import Folder…", "Free Songbooks…", "Close Window"]
+            [
+                "New Presentation\u{2026}",
+                "Import\u{2026}",
+                "Import Folder…",
+                "Free Songbooks…",
+                "Song Report…",
+                "Close Window"
+            ]
         );
         assert_eq!(labels("View"), ["Service", "Bible", "Edit"]);
         assert_eq!(

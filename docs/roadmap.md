@@ -28,10 +28,10 @@ Size: S = under a day, M = days, L = a week or more. Sunday: how much it matters
     music.** · M
 11. **More on stage.** A video countdown, and the current or next slide as a picture. · M
 
-Next in line: the network API, with the whole app in a browser and a phone remote, spell check, CCLI usage
-reporting, editable key mappings, adding time to a running timer, and Russian and Ukrainian
-menus. Tested Windows and Linux builds are left out of the ranking because they are a port
-rather than a feature, but no church on Windows can use the app without them.
+Next in line: the network API, with the whole app in a browser and a phone remote, spell check,
+editable key mappings, adding time to a running timer, and Russian and Ukrainian menus. Tested
+Windows and Linux builds are left out of the ranking because they are a port rather than a
+feature, but no church on Windows can use the app without them.
 
 ## Running a service
 
@@ -190,7 +190,6 @@ rather than a feature, but no church on Windows can use the app without them.
 - **Importing from a church's existing presentation software**, so a library can move over in one go: songs, playlists and their media. (started: ProPresenter 7 songs, library folders and song bundles, with groups, arrangements, labels, notes and copyright details, and a bundle's pictures and videos; not yet playlists, or the pictures and videos a plain song document names) · M · High
 - **SongSelect inside the app.** Search, preview and import from the search panel (⌘F). May need CCLI's agreement. · L · Medium
 - **Cue, stream and hidden items in a playlist.** A cue (an action on its own), a video or audio stream, and items hidden from the running order. (started: playlists hold songs, saved passages, headers, pictures and videos, media playlists and placeholders) · M · Low
-- **CCLI usage reporting.** Each song shown is logged, then exported or reported automatically. (started: CCLI song numbers and the licence number) · M · Medium
 - **Playlist templates.** Save a service's shape and start next week from it. · S–M · Medium
 - **Arrangement and key chosen per playlist item.** The same song sung differently in two services. (started: one chosen arrangement per song) · S–M · Medium
 - **Planning Center Services.** A plan becomes a playlist, its items match songs in the library, and its sequences become arrangements. · L · Medium

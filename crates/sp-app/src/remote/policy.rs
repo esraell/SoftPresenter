@@ -133,7 +133,7 @@ pub const OPEN_SUBCOMMANDS: &[(&str, &[&str])] = &[
     ("songbook", &[""]),
     // Listing the library's songs is open; looking through the computer's folders for songs,
     // and bringing them in, are done at the computer.
-    ("songs", &[""]),
+    ("songs", &["", "report"]),
     ("settings", &["", "set"]),
     ("screen", &["add", "set", "delete"]),
     (
@@ -877,6 +877,16 @@ mod tests {
                 OPEN.contains(&word.as_str()) || CLOSED.contains(&word.as_str()),
                 "{word} is neither open nor closed to the remote page"
             );
+        }
+    }
+
+    #[test]
+    fn song_reports_are_readable_by_control_only() {
+        for line in ["songs report", "songs report --from 2026-11-01 --to 2026-11-30 --csv"] {
+            let args = words(line);
+            assert!(crate::control::only_reads(&args));
+            assert_eq!(refusal(Role::Control, &args), None);
+            assert!(refusal(Role::Buttons, &args).is_some());
         }
     }
 

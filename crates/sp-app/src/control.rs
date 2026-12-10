@@ -774,7 +774,7 @@ pub fn only_reads(args: &[String]) -> bool {
     let alone = args.len() == 1;
     match word(0).as_str() {
         // `songs find` looks, `songs find --import` brings songs in.
-        "songs" => alone || (word(1) == "find" && !args.iter().any(|w| w == "--import")),
+        "songs" => alone || word(1) == "report" || (word(1) == "find" && !args.iter().any(|w| w == "--import")),
         "" | "help" | "status" | "slides" | "playlists" | "libraries" | "themes" | "screens" | "timers"
         | "messages" | "props" | "macros" | "groups" | "displays" | "decklink" | "bibles" | "search" | "job"
         | "songbooks" => true,
@@ -1210,6 +1210,8 @@ Presentations (songs among them), libraries and playlists
   song import FILE… | FOLDER…  import songs (text, lyric, ChordPro, rich text, Word, .pro,
                                .proBundle); a folder becomes a library of its name
                                --as-written keeps the written layout without pairing languages
+  songs report [--from DATE] [--to DATE] [--csv]
+                               show song use totals for inclusive dates (YYYY-MM-DD)
   songs find [--in FOLDER]…    look for songbooks, libraries and song files on this computer
                                (Documents, Downloads, Desktop, SoftProjector's folder, and
                                each FOLDER), as Settings › Song files does: lists each,
@@ -1606,6 +1608,8 @@ impl crate::App {
             "songs" => {
                 if args.get(1).is_some_and(|w| w.eq_ignore_ascii_case("find")) {
                     self.ctl_songs_find(args)
+                } else if args.get(1).is_some_and(|w| w.eq_ignore_ascii_case("report")) {
+                    self.ctl_song_report(&args[2..])
                 } else {
                     Ok(self.ctl_songs())
                 }
@@ -2391,6 +2395,7 @@ impl crate::App {
             Some(number) => return Err(no_such_slide(&song.title, song.slide_count(), &number.to_string())),
             None => song.order().into_iter().find(|s| song.slide(*s).is_some_and(|(_, sl)| sl.enabled)).unwrap_or(0),
         };
+        self.with_state(|state| state.show_from_item(None));
         self.apply(vec![Command::Select(at), Command::GoTo(SlideRef { presentation: at, slide })]);
         Ok(Reply::done(self.live_words()))
     }
@@ -2458,7 +2463,7 @@ impl crate::App {
                 }
                 // On screen from this item before it goes up, so the theme version it follows
                 // is this item's (of a song the playlist has twice, this copy's).
-                self.with_state(|state| state.live_item = Some(item));
+                self.with_state(|state| state.show_from_item(Some(item)));
                 self.apply(vec![Command::GoTo(SlideRef { presentation: at, slide: number - 1 })]);
             }
             _ => self.start_item_as(item, false, false),

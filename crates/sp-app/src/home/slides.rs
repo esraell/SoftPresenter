@@ -578,8 +578,8 @@ impl SlideDeck {
         }
         if self.item.is_some() {
             state.services.chosen = self.item;
-            state.live_item = self.item;
         }
+        state.show_from_item(self.item);
     }
 
     /// Picks a slide of the deck for Enter, as a click does when set to a double-click (Settings
@@ -1611,8 +1611,8 @@ fn draw_slides(
                                 commands.push(Command::GoToStep { presentation: which, step });
                                 if deck.item.is_some() {
                                     state.services.chosen = deck.item;
-                                    state.live_item = deck.item;
                                 }
+                                state.show_from_item(deck.item);
                             }
                             None => deck.show_slide(show, state, index, commands),
                         },
@@ -3006,8 +3006,8 @@ fn arrangement_strip(
             commands.push(Command::GoToStep { presentation: index, step: place.first });
             if deck.item.is_some() {
                 state.services.chosen = deck.item;
-                state.live_item = deck.item;
             }
+            state.show_from_item(deck.item);
         }
         response.context_menu(|ui| {
             if let Some(changed) = piece_menu(ui, arrangement, chip, count) {

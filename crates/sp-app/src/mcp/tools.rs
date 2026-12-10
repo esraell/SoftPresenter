@@ -105,6 +105,24 @@ pub const TOOLS: &[Tool] = &[
         },
     },
     Tool {
+        name: "song_report",
+        title: "Read the song report",
+        description: "Song use totals and CCLI numbers for an inclusive date range. With no dates, reads all retained history.",
+        need: Need::Reads,
+        screens: false,
+        idempotent: true,
+        schema: || {
+            object(
+                json!({
+                    "from": {"type": "string", "description": "First date, YYYY-MM-DD."},
+                    "to": {"type": "string", "description": "Last date, YYYY-MM-DD."},
+                    "csv": {"type": "boolean", "description": "Return the report text as CSV."}
+                }),
+                &[],
+            )
+        },
+    },
+    Tool {
         name: "read_song",
         title: "Read a song",
         description: "A song's words as song text (each section in square brackets, a blank line between slides, its translation under a line of --), with its id, title and details (artist, author, CCLI number).",
@@ -621,6 +639,20 @@ pub fn run(tool: &Tool, args: &Args, app: &dyn App) -> Answer {
     let answered = match tool.name {
         "get_status" => only(args, tool, &[]).and_then(|()| status(app, tool.name)),
         "search_songs" => only(args, tool, &["query", "limit"]).and_then(|()| search_songs(args, app, tool.name)),
+        "song_report" => only(args, tool, &["from", "to", "csv"]).and_then(|()| {
+            let mut command = words(&["songs", "report"]);
+            for (key, flag) in [("from", "--from"), ("to", "--to")] {
+                if let Some(date) = optional_word(args, key, 10)? {
+                    command.extend([flag.to_owned(), date]);
+                }
+            }
+            match args.get("csv") {
+                Some(Value::Bool(true)) => command.push("--csv".to_owned()),
+                Some(Value::Bool(false)) | None => (),
+                Some(_) => return Err("csv is true or false.".to_owned()),
+            }
+            reply_answer(ask(app, tool.name, command))
+        }),
         "read_song" => only(args, tool, &["song"]).and_then(|()| read_song(args, app, tool.name)),
         "look_up_bible" => only(args, tool, &["reference"])
             .and_then(|()| word(args, "reference", 200))

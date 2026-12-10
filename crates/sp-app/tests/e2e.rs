@@ -8199,3 +8199,86 @@ fn slides_whose_macros_set_each_other_going_stop_and_the_log_says_so_once() {
     copy.assert_live("Alpha", 2);
     copy.quit().assert_clean(&run);
 }
+
+#[test]
+fn song_report_counts_live_playlist_items_and_reprises_only() {
+    let Some(run) = Run::new("song_report_counts_live_playlist_items_and_reprises_only") else { return };
+    let pictures = run.file("Picture Deck");
+    std::fs::create_dir(&pictures).unwrap();
+    write_png(&pictures.join("Picture.png"), [30, 90, 200]);
+
+    let copy = run.start(&[]);
+    copy.ok(&["settings", "set", "ccli_licence=12345"]);
+    copy.ok(&["song", "new", "River", "--words", "[Verse 1]\nThe river\n\n[Chorus]\nThe water"]);
+    copy.ok(&["song", "info", "River", "author=River Writer", "publisher=River Press", "year=2020", "ccli=4321"]);
+    copy.ok(&["song", "new", "Morning", "--words", "A new morning"]);
+    copy.ok(&["song", "import", &pictures.to_string_lossy()]);
+    copy.wait_for("the picture deck imported", Duration::from_secs(15), |_| {
+        copy.ok(&["songs"]).text.contains("Picture Deck")
+    });
+    copy.ok(&["bible", "rows", "KJV"]);
+    copy.ok(&["playlist", "new", "Sunday"]);
+    for song in ["River", "River", "Morning", "Picture Deck"] {
+        copy.ok(&["playlist", "add", song, "to", "Sunday"]);
+    }
+    copy.ok(&["playlist", "passage", "John 3:16-17", "in", "Sunday"]);
+
+    let path = run.data.join("song-uses.jsonl");
+    copy.ok(&["playlist", "go", "1", "in", "Sunday"]);
+    copy.ok(&["view", "edit"]);
+    copy.ok(&["slide", "River", "1"]);
+    assert!(copy.status()["live"].is_null(), "the editor and the preview left the screens alone");
+    assert!(!path.exists(), "no use was recorded");
+    copy.ok(&["view", "service"]);
+    copy.ok(&["go", "River", "1"]);
+    assert!(!path.exists(), "a direct library show is outside the report");
+    copy.ok(&["clear", "slide"]);
+    copy.ok(&["test", "bars"]);
+    copy.ok(&["playlist", "go", "1", "1", "in", "Sunday"]);
+    assert!(!path.exists(), "the audience sees the test pattern");
+    copy.ok(&["clear", "slide"]);
+    copy.ok(&["test", "off"]);
+    copy.ok(&["audience", "off"]);
+    copy.ok(&["playlist", "go", "1", "1", "in", "Sunday"]);
+    assert!(!path.exists(), "the live slide was only in the preview");
+    copy.ok(&["clear", "slide"]);
+    copy.ok(&["audience", "on"]);
+
+    copy.ok(&["playlist", "go", "1", "1", "in", "Sunday"]);
+    copy.ok(&["playlist", "go", "1", "2", "in", "Sunday"]);
+    copy.ok(&["clear", "slide"]);
+    copy.ok(&["playlist", "go", "1", "1", "in", "Sunday"]);
+    assert_eq!(std::fs::read_to_string(&path).unwrap().lines().count(), 1);
+    // The reprise can start on the very slide already on screen.
+    copy.ok(&["playlist", "go", "2", "1", "in", "Sunday"]);
+    copy.ok(&["playlist", "go", "3", "1", "in", "Sunday"]);
+    copy.ok(&["playlist", "go", "4", "1", "in", "Sunday"]);
+    copy.ok(&["playlist", "go", "5", "1", "in", "Sunday"]);
+
+    let report = copy.ok(&["songs", "report"]);
+    assert_eq!(report.text, "River: 2 (4321)\nMorning: 1 (no CCLI number)");
+    let future = copy.ok(&["songs", "report", "--from", "9999-12-31", "--to", "9999-12-31"]);
+    assert_eq!(future.text, "No song uses in this range.");
+    let saved = std::fs::read_to_string(path).unwrap();
+    let uses: Vec<Value> = saved.lines().map(|line| serde_json::from_str(line).unwrap()).collect();
+    assert_eq!(uses.len(), 3, "{uses:?}");
+    assert_ne!(uses[0]["item"], uses[1]["item"], "{uses:?}");
+    assert_eq!(uses[0]["playlist"], "Sunday");
+    assert_eq!(uses[0]["authors"], "River Writer");
+    assert!(uses[0]["copyright"].as_str().unwrap().contains("© 2020 River Press"));
+    assert!(chrono::DateTime::parse_from_rfc3339(uses[0]["shown_at"].as_str().unwrap()).is_ok());
+    let mut cli = run.program();
+    cli.args(["songs", "report", "--csv"]);
+    let (status, stdout, stderr, _) = run_to_end(cli, None, COMMAND_WITHIN);
+    assert!(status.is_some_and(|status| status.success()), "{stderr}");
+    assert_eq!(
+        stdout.lines().collect::<Vec<_>>(),
+        [
+            "# CCLI licence number: 12345",
+            "Title,CCLI Song #,Authors,Count",
+            "\"River\",\"4321\",\"River Writer\",2",
+            "\"Morning\",\"no CCLI number\",\"\",1",
+        ]
+    );
+    copy.quit().assert_clean(&run);
+}

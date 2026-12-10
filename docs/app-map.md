@@ -132,6 +132,12 @@ says how far it is with `updates::report` (bytes of bytes, ready, failed and why
 what Update and Restart does with `updates::set_install`, and stops when the row's Cancel asks
 (`updates::cancel_asked`).
 
+**File › Song Report…** opens the date range sheet and then the system's save window for a CSV.
+On Windows and Linux the same sheet opens from Choose Dates… in **Settings › Slides › Song Report**.
+`sp menu SongReport` opens it and `sp songs report` reads the totals. The app keeps the live time,
+song details and playlist name in `song-uses.jsonl` in the data folder (`song_report.rs`).
+Playlist item IDs keep reprises separate and carry the day's count through a restart or reorder.
+
 ### Keys in the Edit view
 
 The keyboard is the editor's: Space, the arrows, Home, End, Enter and the letters never run the
