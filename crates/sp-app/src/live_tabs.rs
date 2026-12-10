@@ -2858,13 +2858,6 @@ fn small_select(ui: &egui::Ui, rect: Rect, id: egui::Id, words: &str) -> egui::R
     response
 }
 
-/// A tick, as the layout in use has before its name.
-fn paint_tick(painter: &egui::Painter, rect: Rect, ink: Color32) {
-    let at = |x: f32, y: f32| pos2(rect.min.x + x * rect.width(), rect.min.y + y * rect.height());
-    let points = vec![at(0.12, 0.55), at(0.4, 0.8), at(0.9, 0.22)];
-    painter.add(egui::Shape::line(points, egui::Stroke::new(1.8, ink)));
-}
-
 /// What the stage would show now, to draw a picture of each stage layout with: the slide on
 /// screen and the next, the song's title and the group, the stage message and the timers. The
 /// Stage tab and the Edit view's list of layouts draw them the same way, and share them.
@@ -2918,6 +2911,15 @@ impl<'a> StagePictures<'a> {
     }
 }
 
+fn stage_heading(ui: &mut egui::Ui, id: &str, words: &str, hint: &str) -> bool {
+    let (row, _) = heading(ui, t("right.tab.stage", "Stage"), None);
+    let wide = kit::word_key_width(ui, &[words]);
+    let rect = Rect::from_min_size(pos2(row.max.x - wide, row.center().y - 13.0), vec2(wide, 24.0));
+    let key = kit::word_key(ui, rect, egui::Id::unique(id), words, false, true).hint(hint);
+    kit::under_heading(ui);
+    key.clicked()
+}
+
 /// The Stage tab with no stage screen set up: the key that adds one at the heading's right
 /// (where the other tabs have their +), one line saying there is none, and the layouts as
 /// pictures of what a stage screen would show now, so a first-timer sees what a stage screen
@@ -2929,21 +2931,17 @@ fn no_stage_screen(ui: &mut egui::Ui, show: &sp_engine::Show, state: &mut HomeSt
     // The tab is drawn in a scroll area as tall as the column's room (`live_tabs`), whose foot
     // has the room the tab ends with (the gap after its last row, and 4 points).
     let bottom = ui.max_rect().max.y - GAP - 4.0;
-    let (row, _) = heading(ui, t("right.tab.stage", "Stage"), None);
-    let font = FontId::proportional(11.5);
-    let add = t("tools.stage.add_screen", "Add a Stage Screen…");
-    let wide = flat_button_width(ui, &[add], &font, 9.0);
-    let rect = Rect::from_min_size(pos2(row.max.x - wide, row.center().y - 12.0), vec2(wide, 24.0));
-    if flat_button(ui, rect, egui::Id::unique("stage add screen"), add, font, Flat::Plain, true)
-        .hint(t(
+    if stage_heading(
+        ui,
+        "stage add screen",
+        t("tools.stage.add_screen", "Add a Stage Screen…"),
+        t(
             "quickhelp.tools.stage.add_screen",
             "Add a stage screen and open it in the Screens window, to choose where it goes.",
-        ))
-        .clicked()
-    {
+        ),
+    ) {
         add_stage_screen(state);
     }
-    kit::under_heading(ui);
     let these = t(
         "tools.stage.none",
         "There is no stage screen yet. Add one to show the people on stage one of these layouts.",
@@ -2953,10 +2951,10 @@ fn no_stage_screen(ui: &mut egui::Ui, show: &sp_engine::Show, state: &mut HomeSt
     let note = ui.painter().layout(these.to_owned(), FontId::proportional(12.0), TEXT_FAINT, wrap);
     let first_row = ui.cursor().min.y + note.size().y + GAP + layout_tile_size(wrap).2;
     if first_row <= bottom {
-        empty_note(ui, these);
+        kit::note(ui, these);
         layout_tiles(ui, show, state, thumb, None, Some(bottom));
     } else {
-        empty_note(
+        kit::note(
             ui,
             t(
                 "tools.stage.none_short",
@@ -2966,12 +2964,17 @@ fn no_stage_screen(ui: &mut egui::Ui, show: &sp_engine::Show, state: &mut HomeSt
     }
 }
 
+const STAGE_TILE_GAP: f32 = 8.0;
+const STAGE_TILE_INSET: f32 = 6.0;
+const STAGE_TILE_NAME_TALL: f32 = 17.0;
+
 /// A layout tile's width, its picture's size and its height, in a column `width` wide: two
 /// tiles across, 8 points apart, each a picture of the stage over the layout's name.
 fn layout_tile_size(width: f32) -> (f32, egui::Vec2, f32) {
-    let tile_wide = (width - 8.0) / 2.0;
-    let picture = vec2(tile_wide - 12.0, (tile_wide - 12.0) * 9.0 / 16.0);
-    (tile_wide, picture, 6.0 + picture.y + 6.0 + 17.0 + 8.0)
+    let tile_wide = (width - STAGE_TILE_GAP) / 2.0;
+    let picture_wide = tile_wide - 2.0 * STAGE_TILE_INSET;
+    let picture = vec2(picture_wide, picture_wide * 9.0 / 16.0);
+    (tile_wide, picture, picture.y + STAGE_TILE_NAME_TALL + 3.0 * STAGE_TILE_INSET)
 }
 
 /// Adds a stage screen and opens it in the Screens window, as that window's + under Stage does.
@@ -2988,7 +2991,7 @@ fn add_stage_screen(state: &mut HomeState) {
 
 /// Every layout as a tile with a picture of what the stage would show in it now, two across,
 /// all the same height. With stage screens (`screens` is the layout they all show, or none when
-/// they differ) the one in use is outlined, with a tick, and a click or its number switches:
+/// they differ) the one in use is outlined, with a green lamp, and a click or its number switches:
 /// the layout asked for is returned. With no stage screen (`None`) the tiles are pictures only.
 /// With a `bottom`, only the rows that end above it are drawn: never a row cut in half.
 fn layout_tiles(
@@ -3006,48 +3009,44 @@ fn layout_tiles(
     let width = ui.available_width();
     let (tile_wide, picture, tile_tall) = layout_tile_size(width);
     let mut switch_to = None;
-    let mut row = Rect::NOTHING;
-    for (place, layout) in state.stage_layouts.iter().enumerate() {
-        if place % 2 == 0 {
-            let space = if place > 0 { 1.0 } else { 0.0 };
-            if bottom.is_some_and(|bottom| ui.cursor().min.y + space + tile_tall > bottom) {
-                break;
+    for (row_number, layouts) in state.stage_layouts.chunks(2).enumerate() {
+        let space = if row_number == 0 { 0.0 } else { STAGE_TILE_GAP - ui.spacing().item_spacing.y };
+        if bottom.is_some_and(|bottom| ui.cursor().min.y + space + tile_tall > bottom) {
+            break;
+        }
+        ui.add_space(space);
+        let (row, _) = ui.allocate_exact_size(vec2(width, tile_tall), Sense::hover());
+        for (column, layout) in layouts.iter().enumerate() {
+            let tile = Rect::from_min_size(
+                row.min + vec2((tile_wide + STAGE_TILE_GAP) * column as f32, 0.0),
+                vec2(tile_wide, tile_tall),
+            );
+            let id = egui::Id::unique(("stage layout tile", layout.id));
+            let response = screens.map(|_| ui.interact(tile, id, Sense::click()));
+            let on = screens.flatten() == Some(layout.id);
+            let hovered = response.as_ref().is_some_and(egui::Response::hovered);
+            ui.painter().add(kit::plate_shape(tile, 8.0, on || hovered));
+            if on {
+                let edge = egui::Stroke::new(1.0, Color32::from_white_alpha(36));
+                ui.painter().rect_stroke(tile, 8.0, edge, egui::StrokeKind::Inside);
             }
-            ui.add_space(space);
-            row = ui.allocate_exact_size(vec2(width, tile_tall), Sense::hover()).0;
-        }
-        let tile = Rect::from_min_size(
-            pos2(row.min.x + (tile_wide + 8.0) * (place % 2) as f32, row.min.y),
-            vec2(tile_wide, tile_tall),
-        );
-        let response =
-            screens.map(|_| ui.interact(tile, egui::Id::unique(("stage layout tile", layout.id)), Sense::click()));
-        let on = screens.flatten() == Some(layout.id);
-        let hovered = response.as_ref().is_some_and(egui::Response::hovered);
-        let fill = if on || hovered { crate::studio::BUTTON } else { CARD };
-        ui.painter().rect_filled(tile, 10.0, fill);
-        if on {
-            let edge = egui::Stroke::new(2.0, crate::studio::SELECTED);
-            ui.painter().rect_stroke(tile, 10.0, edge, egui::StrokeKind::Inside);
-        }
-        let shot = Rect::from_min_size(tile.min + vec2(6.0, 6.0), picture);
-        pictures.paint(ui, thumb, shot, 5.0, layout);
-        let name_y = shot.max.y + 6.0 + 8.5;
-        let mut left = tile.min.x + 9.0;
-        if on {
-            paint_tick(ui.painter(), Rect::from_center_size(pos2(left + 6.0, name_y), vec2(12.0, 12.0)), READY);
-            left += 17.0;
-        }
-        let (font, ink) = if on { (semibold(12.5), TEXT) } else { (FontId::proportional(12.5), TEXT_DIM) };
-        let name = fitted(ui, &layout.name, font, ink, tile.max.x - 9.0 - left, 1);
-        ui.painter().galley(pos2(left, name_y - name.size().y / 2.0), name, ink);
-        let Some(response) = response else { continue };
-        let picked = numbered_at(ui, &state.numbers, tile, place);
-        let hint = tf("tools.stage.switch_to", "Switch the stage to {name}", &[("name", &layout.name)]);
-        // Only the pointer's click or its number switches: never Return or Space on a tile while
-        // it has the keyboard.
-        if clicked_by_pointer(&response.hint(hint)) || picked {
-            switch_to = Some(layout.id);
+            let shot = Rect::from_min_size(tile.min + egui::Vec2::splat(STAGE_TILE_INSET), picture);
+            pictures.paint(ui, thumb, shot, 4.0, layout);
+            let name_y = shot.max.y + STAGE_TILE_INSET + STAGE_TILE_NAME_TALL / 2.0;
+            let lamp = pos2(shot.min.x + 3.0, name_y);
+            kit::lamp(ui, lamp, 6.0, id.with("lamp"), on.then_some(kit::OK), kit::Pace::Lamp);
+            let left = lamp.x + 3.0 + STAGE_TILE_INSET;
+            let ink = if on { TEXT } else { TEXT_DIM };
+            let name = fitted(ui, &layout.name, FontId::proportional(12.0), ink, shot.max.x - left, 1);
+            ui.painter().galley(pos2(left, name_y - name.size().y / 2.0), name, ink);
+            let Some(response) = response else { continue };
+            let picked = numbered_at(ui, &state.numbers, tile, row_number * 2 + column);
+            let hint = tf("tools.stage.switch_to", "Switch the stage to {name}", &[("name", &layout.name)]);
+            // Only the pointer's click or its number switches: never Return or Space on a tile
+            // while it has the keyboard.
+            if clicked_by_pointer(&response.hint(hint)) || picked {
+                switch_to = Some(layout.id);
+            }
         }
     }
     switch_to
@@ -3060,6 +3059,14 @@ fn stage_tab(ui: &mut egui::Ui, show: &sp_engine::Show, state: &mut HomeState, t
         no_stage_screen(ui, show, state, thumb);
         return;
     }
+    if stage_heading(
+        ui,
+        "stage edit layouts",
+        t("tools.stage.edit_layouts", "Edit layouts…"),
+        t("tools.stage.edit_layouts.hint", "Lay out what the stage screens show"),
+    ) {
+        state.edit_kind_request = Some(crate::home::EditKind::Stage);
+    }
     // Which stage screens the layouts are for: all of them, or the one chosen (kept by the
     // window). With one stage screen there is nothing to choose.
     let chosen_id = egui::Id::unique("stage screen chosen");
@@ -3067,31 +3074,26 @@ fn stage_tab(ui: &mut egui::Ui, show: &sp_engine::Show, state: &mut HomeState, t
         .data(|data| data.get_temp::<sp_model::Uuid>(chosen_id))
         .filter(|id| stages.iter().any(|&at| state.screens[at].id == *id));
     if stages.len() > 1 {
-        // The heading and the picker share a row: short forms where the usual words don't fit.
-        let room = ui.available_width() - 150.0 - 8.0;
-        let which = tk("tools.stage.which_screen", "Which stage screen");
-        let (row, _) = heading(ui, &fitting(ui, which, &[], fixed_semibold(11.5), 0.6, room, true), None);
-        let all = tk("tools.stage.all_screens", "All stage screens");
-        let all_words = fitting(ui, all, &[], FontId::proportional(11.5), 0.0, 150.0 - 30.0, false);
+        let all = t("tools.stage.all_screens", "All stage screens");
         let words = chosen
             .and_then(|id| state.screens.iter().find(|screen| screen.id == id))
-            .map_or(all_words.as_str(), |screen| screen.name.as_str());
-        let rect = Rect::from_min_size(pos2(row.max.x - 150.0, row.center().y - 12.0), vec2(150.0, 24.0));
-        let picker = small_select(ui, rect, egui::Id::unique("stage screen picker"), words)
-            .hint(t("quickhelp.tools.stage.screen", "Which stage screens the layouts below are for."));
-        egui::Popup::menu(&picker).show(|ui| {
-            if ui.add(egui::Button::selectable(chosen.is_none(), t(all.0, all.1))).clicked() {
+            .map_or(all, |screen| screen.name.as_str());
+        let hint = t("quickhelp.tools.stage.screen", "Which stage screens the layouts below are for.");
+        let picker = kit::fold_row(ui, t("right.tab.stage", "Stage"), |ui, rect| {
+            kit::choice(ui, rect, egui::Id::unique("stage screen picker"), words, kit::ChoiceLook::Key).hint(hint)
+        });
+        kit::menu(&picker, |ui| {
+            if kit::menu_row(ui, Some(chosen.is_none()), None, all).hint(hint).clicked() {
                 ui.data_mut(|data| data.remove::<sp_model::Uuid>(chosen_id));
             }
             for &at in &stages {
                 let screen = &state.screens[at];
-                if ui.add(egui::Button::selectable(chosen == Some(screen.id), screen.name.as_str())).clicked() {
-                    let id = screen.id;
-                    ui.data_mut(|data| data.insert_temp(chosen_id, id));
+                if kit::menu_row(ui, Some(chosen == Some(screen.id)), None, &screen.name).hint(hint).clicked() {
+                    ui.data_mut(|data| data.insert_temp(chosen_id, screen.id));
                 }
             }
         });
-        kit::under_heading(ui);
+        kit::fold_row(ui, t("tools.stage.layout", "Layout"), |_, _| {});
     }
     let targets: Vec<usize> =
         stages.iter().copied().filter(|&at| chosen.is_none_or(|id| state.screens[at].id == id)).collect();
@@ -3112,35 +3114,8 @@ fn stage_tab(ui: &mut egui::Ui, show: &sp_engine::Show, state: &mut HomeState, t
                 "The stage screens are off. The layout still changes, ready for when it is on.",
             )
         };
-        egui::Frame::new()
-            .corner_radius(RADIUS_CARD as u8)
-            .stroke(egui::Stroke::new(1.0, crate::studio::LINE))
-            .inner_margin(egui::Margin::symmetric(11, 8))
-            .show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.label(egui::RichText::new(words).size(12.5).color(crate::studio::CARE));
-            });
+        kit::note(ui, words);
     }
-    let title = if stages.len() > 1 {
-        t("tools.stage.layout", "Layout").to_owned()
-    } else {
-        tf("tools.stage.layout_of", "{screen} \u{b7} Layout", &[("screen", &state.screens[stages[0]].name)])
-    };
-    let (row, _) = heading(ui, &title, None);
-    let font = FontId::proportional(11.5);
-    let edit_layouts = t("tools.stage.edit_layouts", "Edit layouts…");
-    let wide = flat_button_width(ui, &[edit_layouts], &font, 9.0);
-    let rect = Rect::from_min_size(pos2(row.max.x - wide, row.center().y - 12.0), vec2(wide, 24.0));
-    if flat_button(ui, rect, egui::Id::unique("stage edit layouts"), edit_layouts, font, Flat::Plain, true)
-        .hint(t("tools.stage.edit_layouts.hint", "Lay out what the stage screens show"))
-        .clicked()
-    {
-        state.edit_kind_request = Some(crate::home::EditKind::Stage);
-    }
-    kit::under_heading(ui);
-
-    // Every layout as a tile with a picture of what the stage would show in it now; the one in
-    // use is outlined, with a tick. One click switches.
     if let Some(layout) = layout_tiles(ui, show, state, thumb, Some(same.then_some(shown)), None) {
         for &at in &targets {
             state.screens[at].stage_layout = Some(layout);
@@ -4254,6 +4229,84 @@ mod tests {
         assert!(state.screens_changed);
     }
 
+    #[test]
+    fn stage_layout_tiles_are_two_across_at_every_column_width() {
+        use crate::screens::{Output, Screen};
+        let show = show();
+        let mut state = HomeState { live_tab: 4, ..HomeState::default() };
+        state.screens = vec![Screen::stage("Band".to_owned(), Output::Window)];
+        state.stage_layouts = crate::stage::builtin_layouts();
+        state.stage_layouts.truncate(3);
+        for width in (280..=400).map(|width| width as f32) {
+            let ctx = egui::Context::default();
+            let (pictures, _) = frame_sized(&ctx, &show, &mut state, vec2(width, 1400.0));
+            assert_eq!(pictures, 3);
+            let tile = |index: usize| {
+                let id = egui::Id::unique(("stage layout tile", state.stage_layouts[index].id));
+                ctx.read_response(id).expect("a tile").rect
+            };
+            let (first, second, third) = (tile(0), tile(1), tile(2));
+            assert_eq!(first.size(), second.size());
+            assert_eq!(first.size(), third.size());
+            assert_eq!(first.min.y, second.min.y);
+            assert_eq!(first.min.x, third.min.x);
+            assert_eq!(second.min.x - first.max.x, 8.0);
+            assert_eq!(third.min.y - first.max.y, 8.0);
+            assert_eq!(first.width(), (width - 8.0) / 2.0);
+        }
+    }
+
+    #[test]
+    fn pressing_and_switching_a_stage_layout_tile_keeps_it_in_place() {
+        use crate::screens::{Output, Screen};
+        let show = show();
+        let mut state = HomeState { live_tab: 4, ..HomeState::default() };
+        state.screens = vec![Screen::stage("Band".to_owned(), Output::Window)];
+        let ctx = egui::Context::default();
+        let texts = frame(&ctx, &show, &mut state, vec![], next(&ctx));
+        let layout = state.stage_layouts[1].id;
+        let name = state.stage_layouts[1].name.clone();
+        let name_at = place_of(&texts, &name);
+        let id = egui::Id::unique(("stage layout tile", layout));
+        let response = || ctx.read_response(id).expect("the tile");
+        let rest = response().rect;
+        let at = rest.center();
+        let button = |pressed| Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        frame(&ctx, &show, &mut state, vec![Event::PointerMoved(at)], next(&ctx));
+        let pressed = frame(&ctx, &show, &mut state, vec![button(true)], next(&ctx));
+        assert!(response().is_pointer_button_down_on());
+        assert_eq!(response().rect, rest);
+        assert_eq!(place_of(&pressed, &name), name_at);
+        frame(&ctx, &show, &mut state, vec![button(false)], next(&ctx));
+        let chosen = frame(&ctx, &show, &mut state, vec![], next(&ctx));
+        assert_eq!(state.screens[0].stage_layout, Some(layout));
+        assert_eq!(response().rect, rest);
+        assert_eq!(place_of(&chosen, &name), name_at);
+    }
+
+    #[test]
+    fn edit_layouts_is_at_the_right_of_the_stage_heading() {
+        use crate::screens::{Output, Screen};
+        let show = show();
+        let mut state = HomeState { live_tab: 4, ..HomeState::default() };
+        state.screens = vec![Screen::stage("Band".to_owned(), Output::Window)];
+        let ctx = egui::Context::default();
+        let (_, texts) = frame_with_pictures(&ctx, &show, &mut state);
+        let id = egui::Id::unique("stage edit layouts");
+        let key = ctx.read_response(id).expect("Edit layouts").rect;
+        let stage = t("right.tab.stage", "Stage").to_uppercase();
+        let (_, heading) = texts.iter().rfind(|(said, _)| *said == stage).expect("the Stage heading");
+        assert!(heading.max.x < key.min.x);
+        assert!(key.y_range().contains(heading.center().y));
+        click(&ctx, &show, &mut state, id, egui::Vec2::ZERO);
+        assert_eq!(state.edit_kind_request, Some(crate::home::EditKind::Stage));
+    }
+
     /// One frame of the tabs as [`frame`] runs it, counting the pictures of a slide with a theme
     /// of its own (a stage layout's) that were asked for. Returns the count and the words drawn.
     fn frame_with_pictures(
@@ -4261,16 +4314,16 @@ mod tests {
         show: &sp_engine::Show,
         state: &mut HomeState,
     ) -> (usize, Vec<(String, Rect)>) {
-        frame_sized(ctx, show, state, 1400.0)
+        frame_sized(ctx, show, state, vec2(340.0, 1400.0))
     }
 
-    /// A frame of the tabs in a column 340 points wide and `tall` high: how many pictures of
-    /// their own were drawn, and every text with where it was drawn.
+    /// A frame of the tabs at `size`: how many pictures of their own were drawn, and every text
+    /// with where it was drawn.
     fn frame_sized(
         ctx: &egui::Context,
         show: &sp_engine::Show,
         state: &mut HomeState,
-        tall: f32,
+        size: egui::Vec2,
     ) -> (usize, Vec<(String, Rect)>) {
         fn walk(shape: &egui::Shape, into: &mut Vec<(String, Rect)>) {
             match shape {
@@ -4280,7 +4333,7 @@ mod tests {
             }
         }
         let raw = RawInput {
-            screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(340.0, tall))),
+            screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), size)),
             time: Some(next(ctx)),
             ..RawInput::default()
         };
@@ -4337,7 +4390,8 @@ mod tests {
             // With a stage screen the layouts can be switched.
             let (pictures, texts) = frame_with_pictures(&ctx, &show, &mut state);
             assert_eq!(pictures, layouts.len());
-            assert!(has(&texts, "STAGE SCREEN 1 \u{b7} LAYOUT"));
+            assert!(has(&texts, "Edit layouts\u{2026}"));
+            assert!(!has(&texts, "LAYOUT"), "with one stage screen the tiles need no caption");
             assert!(!has(&texts, "STAGE MESSAGE"), "the message field lives in Messages");
             assert!(!has(&texts, "Add a Stage Screen\u{2026}"));
             click(&ctx, &show, &mut state, egui::Id::unique(("stage layout tile", layouts[1].id)), vec2(0.0, 0.0));
@@ -4360,7 +4414,7 @@ mod tests {
                 let key = ctx.read_response(egui::Id::unique("stage add screen")).expect("the key").rect;
                 let words = t("tools.stage.add_screen", "Add a Stage Screen\u{2026}");
                 let said = texts.iter().find(|(said, _)| said == words).map(|(_, rect)| *rect).expect("its words");
-                // The key's words have its 9 points either side, the heading ends short of the
+                // The key's words have room either side, the heading ends short of the
                 // key, and nothing passes the column or is cut short.
                 assert!(
                     said.min.x >= key.min.x + 8.0 && said.max.x <= key.max.x - 8.0,
@@ -4412,7 +4466,8 @@ mod tests {
                 for tall in (200..=1000).step_by(6).map(|tall| tall as f32) {
                     let mut state = HomeState { live_tab: 4, ..HomeState::default() };
                     state.screens = vec![Screen::new("Room".to_owned(), Output::Window)];
-                    let (pictures, texts) = frame_sized(&egui::Context::default(), &show, &mut state, tall);
+                    let (pictures, texts) =
+                        frame_sized(&egui::Context::default(), &show, &mut state, vec2(340.0, tall));
                     let has = |wanted: &str| texts.iter().any(|(said, _)| said == wanted);
                     // Nothing goes on past the column's foot: a row is shown whole or not at all.
                     for (said, rect) in &texts {

@@ -1315,20 +1315,16 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   A jump is heard within about 50 ms. Each minute something plays, the log says how many 5 ms
   blocks went short because decoding fell behind (0 is right) and the least sound that was
   ready ahead (`[audio] last minute: …`).
-- **Stage**: with more than one stage screen, a chooser of which (All stage screens to begin
-  with); then every stage layout as a tile with a picture of what the stage would show in it
-  now (drawn by the screens' renderer, again when the slide, the stage message or the clock's
-  minute changes; a timer shows the time it starts from, never its name), the one in use outlined with a
-  tick, and one click switches the screens chosen to it. A note says so when those screens are
-  off. With no stage screen set up, the tab's heading has Add a Stage
-  Screen… at its right (where the other tabs have their +), which adds a stage screen that goes
-  nowhere yet and opens it in the Screens window to choose where it goes; under it one line
-  says there is no stage screen yet, and the layouts are shown as the same picture of what a
-  stage screen would show now. Only the rows of pictures that fit the column whole are shown,
-  so the tab never scrolls and no row is cut off; where none fits (the smallest window), the
-  line says what a stage screen shows instead. Those tiles are pictures only (nothing to
-  switch), and Edit layouts… comes with the first stage screen
-  (`live_tabs::no_stage_screen`).
+- **Stage**: Edit layouts… sits at the right of the heading. With more than one stage screen,
+  the chooser starts on All stage screens and can be set to one screen. Layouts are shown two
+  across, each with its name, a lamp and a picture of what the stage would show now. The layout
+  in use has a green lamp and a light outline. One click switches the chosen screens to that
+  layout. A note says when those screens are off. The pictures update when the slide, stage
+  message or clock's minute changes. A timer in a picture shows the time it starts from.
+  Before the first stage screen is set up, Add a Stage Screen… sits at the right of the heading
+  and opens the new screen in the Screens window to choose where it goes. The layout tiles are
+  previews in this view. Only whole rows that fit are shown. If there is room for only the note,
+  it says what a stage screen can show.
 - A slide can carry the same actions as a macro, done when it goes on screen (its menu's
   Actions › Add Action offers them in the same groups as a macro's + Add a step).
 - **A slide can run a macro, and start a timer, when it goes on screen.** Drag a macro's card
