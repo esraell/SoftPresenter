@@ -111,7 +111,7 @@ under Settings › About › What's new. In short:
    your Bibles, the screens): on its Screens step, choose the display the
    congregation sees (the projector or TV) and a stage display if there is one. The Mac's main
    display, where you work, is never filled; on a Mac with one display, the screen opens in a
-   window. Later, the Screens window (Option-Command-1) changes them and adds more, including
+   window. Later, Settings › Screens (Option-Command-1) changes them and adds more, including
    screens sent over NDI. Identify Screens shows each screen's name on it.
 2. **Bring in the songs.** New Presentation (Command-N) takes the words pasted in: a line in square
    brackets starts a group, a blank line starts a new slide, and a line with only `--`

@@ -36,7 +36,7 @@ fn key_hint() -> &'static str {
 
 /// The background rows for the screen at `index` (an audience screen), under its look. True
 /// when anything was changed. `status` is what each screen is doing, and whether it is going
-/// out, as the Screens window shows it.
+/// out, as Settings › Screens shows it.
 pub fn background_rows(ui: &mut egui::Ui, screens: &mut [Screen], index: usize, status: &[(String, bool)]) -> bool {
     let Some(screen) = screens.get(index).filter(|screen| screen.kind == Kind::Audience) else { return false };
     let mut look = screen.look;
@@ -51,7 +51,7 @@ pub fn background_rows(ui: &mut egui::Ui, screens: &mut [Screen], index: usize, 
         .collect();
     ui.add_space(4.0);
     if look.key_of.is_none() && !keyed {
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.label(egui::RichText::new(t("screens.background", "Background")).color(TEXT_DIM))
                 .hint(background_hint());
             ui.add_space(8.0);
@@ -68,7 +68,7 @@ pub fn background_rows(ui: &mut egui::Ui, screens: &mut [Screen], index: usize, 
         });
         if let Some(alpha) = look.see_through {
             ui.add_space(4.0);
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.label(egui::RichText::new(t("screens.background.edges", "Soft edges")).color(TEXT_DIM))
                     .hint(colours_hint());
                 ui.add_space(8.0);
@@ -84,7 +84,7 @@ pub fn background_rows(ui: &mut egui::Ui, screens: &mut [Screen], index: usize, 
         }
     }
     ui.add_space(4.0);
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         ui.label(egui::RichText::new(t("screens.key", "Key")).color(TEXT_DIM)).hint(key_hint());
         ui.add_space(8.0);
         let fill_name = |fill: sp_model::Uuid| {

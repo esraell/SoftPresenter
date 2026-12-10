@@ -2,9 +2,7 @@
 //! them: how many are going out and how many need attention; the check strip (mark each screen
 //! with its name and colour, a test pattern on every screen); the audience and stage screens'
 //! switches and Details; then a card for each screen, audience screens first, and one that adds
-//! a screen. A card opens that screen in the Screens window, where everything about it is set,
-//! until the design's setup in place (its questions need what each screen is for, which the app
-//! doesn't keep yet) is agreed.
+//! a screen. A card opens the screen's editor in the same Settings section.
 
 use egui::{Color32, FontId, Rect, Sense, Stroke, StrokeKind, pos2, vec2};
 use sp_engine::Show;
@@ -540,10 +538,7 @@ fn grid(ui: &mut egui::Ui, state: &mut HomeState, show: &Show, order: &[(usize, 
         opened = Some(state.screens.len() - 1);
     }
     if let Some(index) = opened {
-        state.screen_selected = index;
-        state.ndi_draft = None;
-        state.settings_open = true;
-        state.screens_to_front = true;
+        state.configure_screens(Some(index));
     }
 }
 
@@ -554,10 +549,10 @@ fn draw_card(ui: &egui::Ui, rect: Rect, card: &CardView, screen: &Screen, identi
     let hint = match crate::keys::screens_key() {
         Some(key) => tf(
             "settings.screens.open.key",
-            "Set up {name} in the Screens window ({key})",
+            "Set up {name} in Settings › Screens ({key})",
             &[("name", &screen.name), ("key", &key)],
         ),
-        None => tf("settings.screens.open", "Set up {name} in the Screens window", &[("name", &screen.name)]),
+        None => tf("settings.screens.open", "Set up {name} in Settings › Screens", &[("name", &screen.name)]),
     };
     let response = response.hint(hint);
     let mut asked = response.clicked().then_some(CardAsked::Open);
@@ -579,7 +574,7 @@ fn draw_card(ui: &egui::Ui, rect: Rect, card: &CardView, screen: &Screen, identi
     let nowhere = screen.output == Output::Off;
     // Why it doesn't simply switch on, always.
     let switch = if nowhere {
-        switch.greyed(t("settings.screens.off.hint", "Choose where it goes, in the Screens window"))
+        switch.greyed(t("settings.screens.off.hint", "Choose where it goes in Settings › Screens"))
     } else {
         switch.hint(t("quickhelp.screens.switch", "Switch this screen on or off."))
     };
@@ -928,14 +923,16 @@ mod tests {
         let words = drawn(&mut state, &show, 1100.0, vec![]);
         click(&mut state, &show, key_beside(&words, "Main projector"));
         assert!(state.screens[0].on && state.screens[0].output == Output::Window, "back as it was");
-        assert!(!state.settings_open, "nothing to choose");
+        assert!(!state.screen_details_open, "nothing to choose");
         state.screen_status[0] = ("In a window".to_owned(), true);
         // Going nowhere yet, On asks where it goes, in the Screens window.
         let words = drawn(&mut state, &show, 1100.0, vec![]);
         click(&mut state, &show, key_beside(&words, "Spare"));
         assert_eq!(state.screens[1].output, Output::Off, "nothing is guessed");
-        assert!(state.settings_open && state.screen_selected == 1 && state.screens_to_front);
-        state.settings_open = false;
+        assert!(state.screens_settings_open() && state.screen_details_open && state.screen_selected == 1);
+        let details = drawn(&mut state, &show, 1100.0, vec![]);
+        click(&mut state, &show, place(&details, "All screens").center());
+        assert!(!state.screen_details_open);
         // A display that isn't plugged in: a window, for now.
         let words = drawn(&mut state, &show, 1100.0, vec![]);
         click(&mut state, &show, place(&words, "Use a window for now").center());
@@ -943,13 +940,19 @@ mod tests {
         // A click on a card opens it in the Screens window.
         let words = drawn(&mut state, &show, 1100.0, vec![]);
         click(&mut state, &show, place(&words, "Confidence monitor").center() - vec2(0.0, 60.0));
-        assert!(state.settings_open && state.screen_selected == 3);
+        assert!(state.screens_settings_open() && state.screen_details_open && state.screen_selected == 3);
+        let details = drawn(&mut state, &show, 1100.0, vec![]);
+        click(&mut state, &show, place(&details, "All screens").center());
+        assert!(!state.screen_details_open);
         // Add a screen: a new audience screen that goes nowhere, opened to be set up.
         let words = drawn(&mut state, &show, 1100.0, vec![]);
         click(&mut state, &show, place(&words, "Add a screen").center());
         assert_eq!(state.screens.len(), 5);
         assert_eq!((state.screens[4].kind, &state.screens[4].output), (Kind::Audience, &Output::Off));
         assert_eq!(state.screen_selected, 4);
+        let details = drawn(&mut state, &show, 1100.0, vec![]);
+        click(&mut state, &show, place(&details, "All screens").center());
+        assert!(!state.screen_details_open);
         // Details and the stage screens' switch.
         let words = drawn(&mut state, &show, 1100.0, vec![]);
         let details = place(&words, "DETAILS");

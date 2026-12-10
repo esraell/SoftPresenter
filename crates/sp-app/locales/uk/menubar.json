@@ -1,4 +1,5 @@
 {
+  "menubar.screens.configure": "Налаштувати екрани…",
   "_note": "Ukrainian; see topbar.json and docs/translating.md. The Mac's menu bar (menubar.rs): the menus' titles and items as the menu bar draws them, and the items macOS runs (About, Services, Hide, Minimize...), in the names Apple's own Ukrainian menus use (Файл, Редагування, Перегляд, Вікно, Довідка; Відмінити, Скопіювати, Вставити і допасувати стиль; Сховати решту, Усі наперед). One exception: Apple says Параметри… where the app's own window is Налаштування, so the menu says Налаштування… too. Only the items the menu bar shows are here: the other commands stay English, for sp menu.",
   "menubar.app.about": "Про SoftPresenter",
   "menubar.app.hide": "Сховати SoftPresenter",

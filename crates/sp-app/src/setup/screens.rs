@@ -1,6 +1,6 @@
 //! The setup's Screens step: which display the congregation sees, a stage display for the band
 //! if there is another, Identify Screens, and NDI beside it (the key that opens the Install NDI
-//! window, or that NDI is here). Each choice is the Screens window's own, and goes there at once.
+//! window, or that NDI is here). Each choice is applied at once and appears in Settings › Screens.
 
 use egui::{Align2, RichText, Sense, vec2};
 
@@ -90,10 +90,10 @@ pub(super) enum OneDisplayChoice {
     /// In a window for now, and on a TV or projector as soon as one is plugged in (Automatic).
     Automatic,
     /// Only in a window, even with a TV or projector plugged in: shown only while it is the
-    /// screen's output (an earlier setup gave it, and the Screens window can).
+    /// screen's output (an earlier setup gave it, and Settings › Screens can).
     Window,
     Ndi,
-    /// Shown nowhere for now: off, or anything the Screens window gave that the step doesn't offer.
+    /// Shown nowhere for now: off, or anything Settings › Screens gave that the step doesn't offer.
     NotNow,
 }
 
@@ -200,8 +200,8 @@ pub fn step(ui: &mut egui::Ui, state: &mut HomeState) {
             ui,
             lit == OneDisplayChoice::NotNow,
             t("setup.screens.not_now", "Not now"),
-            t("setup.screens.not_now.detail", "Choose in the Screens window later"),
-            t("setup.screens.not_now.detail", "Choose in the Screens window later"),
+            t("setup.screens.not_now.detail", "Choose later in Settings › Screens"),
+            t("setup.screens.not_now.detail", "Choose later in Settings › Screens"),
         )
         .clicked()
         {
@@ -236,8 +236,8 @@ pub fn step(ui: &mut egui::Ui, state: &mut HomeState) {
         ui,
         current.is_none(),
         t("setup.screens.not_now", "Not now"),
-        t("setup.screens.not_now.display", "Choose a display later in the Screens window"),
-        t("setup.screens.not_now.display", "Choose a display later in the Screens window"),
+        t("setup.screens.not_now.display", "Choose a display later in Settings › Screens"),
+        t("setup.screens.not_now.display", "Choose a display later in Settings › Screens"),
     )
     .clicked()
     {

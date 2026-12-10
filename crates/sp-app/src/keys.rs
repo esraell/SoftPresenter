@@ -305,7 +305,7 @@ pub fn frame(ctx: &egui::Context, state: &mut HomeState, voxlive: bool) -> Optio
     if let Some(numbers) = state.numbers.as_mut() {
         numbers.picked = None;
         let left = numbers.since + NUMBERS_FOR - now;
-        if left <= 0.0 || state.edit_kind().is_some() {
+        if left <= 0.0 || (!state.preferences_open && state.edit_kind().is_some()) {
             state.numbers = None;
         } else {
             ctx.request_repaint_after(std::time::Duration::from_secs_f64(left));
@@ -323,8 +323,9 @@ pub fn frame(ctx: &egui::Context, state: &mut HomeState, voxlive: bool) -> Optio
         || !state.bible.options.details.is_empty()
         || state.alert_open()
         || state.setup.is_some()
-        || state.typing_in_find()
-        || state.settings_open
+        || (state.typing_in_find() && !state.preferences_open)
+        || state.settings_dialog_open()
+        || crate::home::removing_screen(ctx, state)
     {
         return None;
     }
@@ -349,7 +350,7 @@ pub fn frame(ctx: &egui::Context, state: &mut HomeState, voxlive: bool) -> Optio
     if menu_open {
         return None;
     }
-    let editing = state.edit_kind().is_some();
+    let editing = !state.preferences_open && state.edit_kind().is_some();
     let mut ask = None;
     ctx.input_mut(|input| {
         if question_mark(input) {

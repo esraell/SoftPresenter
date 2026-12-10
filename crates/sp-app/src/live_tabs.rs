@@ -2951,7 +2951,7 @@ fn no_stage_screen(ui: &mut egui::Ui, show: &sp_engine::Show, state: &mut HomeSt
         t("tools.stage.add_screen", "Add a Stage Screen…"),
         t(
             "quickhelp.tools.stage.add_screen",
-            "Add a stage screen and open it in the Screens window, to choose where it goes.",
+            "Add a stage screen and open it in Settings › Screens to choose where it goes.",
         ),
     ) {
         add_stage_screen(state);
@@ -2991,16 +2991,13 @@ fn layout_tile_size(width: f32) -> (f32, egui::Vec2, f32) {
     (tile_wide, picture, picture.y + STAGE_TILE_NAME_TALL + 3.0 * STAGE_TILE_INSET)
 }
 
-/// Adds a stage screen and opens it in the Screens window, as that window's + under Stage does.
+/// Adds a stage screen and opens its editor in Settings › Screens.
 /// It goes nowhere until it is told where, so nothing changes on any display by surprise.
 fn add_stage_screen(state: &mut HomeState) {
     let name = crate::screens::next_name(&state.screens, Kind::Stage);
     state.screens.push(crate::screens::Screen::stage(name, crate::screens::Output::Off));
     state.screens_changed = true;
-    state.screen_selected = state.screens.len() - 1;
-    state.ndi_draft = None;
-    state.settings_open = true;
-    state.screens_to_front = true;
+    state.configure_screens(Some(state.screens.len() - 1));
 }
 
 /// Every layout as a tile with a picture of what the stage would show in it now, two across,
@@ -4783,7 +4780,7 @@ mod tests {
             assert_eq!(state.screens.len(), 2);
             let added = &state.screens[1];
             assert_eq!((added.kind, &added.output, added.name.as_str()), (Kind::Stage, &Output::Off, "Stage Screen 1"));
-            assert!(state.screens_changed && state.settings_open && state.screens_to_front);
+            assert!(state.screens_changed && state.screens_settings_open() && state.screen_details_open);
             assert_eq!(state.screen_selected, 1);
             assert_eq!(state.screens[0], room, "the audience screen is as it was");
             // With a stage screen the layouts can be switched.

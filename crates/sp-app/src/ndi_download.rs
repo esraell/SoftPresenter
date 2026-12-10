@@ -258,13 +258,11 @@ pub enum Step {
     Install,
 }
 
-/// Where the Settings window and the home window each show the Install NDI window.
+/// Which part of the operator’s window opened the Install NDI sheet.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Place {
     Home,
     Settings,
-    /// The Screens window, where a screen's own settings are.
-    Screens,
 }
 
 /// How far installing NDI has got.

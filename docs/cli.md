@@ -1475,6 +1475,9 @@ an AI assistant can't use these: whether a computer sends reports is decided at 
 
 Any command that starts a job takes `--wait`, and then prints the job's result and exits with
 its code. Menu items that open a window or a file chooser open it on the Mac, as a click does.
+
+`sp menu Settings` opens Settings in the operator’s window. `sp menu ConfigureScreens` opens the
+selected screen’s editor in Settings › Screens. The live preview and show controls stay available.
 `sp menu WhatsNew` opens the What's new window over Settings › About, on every system.
 
 ## Updates

@@ -1338,9 +1338,6 @@ impl crate::App {
     fn redraw_for_updates(&self) {
         if let Some(running) = self.running.as_ref() {
             running.home_window.request_redraw();
-            for panel in &running.panels {
-                panel.window.request_redraw();
-            }
         }
     }
 

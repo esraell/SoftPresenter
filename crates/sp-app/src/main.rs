@@ -340,126 +340,6 @@ const FRAME: Duration = Duration::from_micros(16_667);
 /// The id of the sample song the app starts with.
 const SAMPLE_SONG_ID: Uuid = Uuid::from_u128(0x7361_6d70_6c65_5f73_6f6e_6700_0000_0001);
 
-/// Opens the Screens window: a window of its own, drawn with its own interface.
-fn open_panel_window(
-    el: &ActiveEventLoop,
-    running: &mut Running,
-    quiet: bool,
-    kind: Panel,
-) -> Result<PanelWindow, String> {
-    // Settings has its list of pages beside each page, as the home window has its columns, so it
-    // opens wider and keeps room for both.
-    let (size, least): ((f64, f64), (f64, f64)) = match kind {
-        Panel::Screens => ((780.0, 640.0), (640.0, 440.0)),
-        Panel::Settings => ((1040.0, 720.0), (820.0, 560.0)),
-    };
-    // It opens as much larger as the home window draws everything (its interface size), so it
-    // has the room its pages were drawn for at that size, within the display it opens on.
-    let zoom = f64::from(running.home_state.zoom_now);
-    let display = running.home_window.current_monitor().map(|monitor| {
-        let points = monitor.size().to_logical::<f64>(monitor.scale_factor());
-        (points.width * 0.9, points.height * 0.9)
-    });
-    let grown = |points: f64, room: Option<f64>| (points * zoom).min(room.unwrap_or(f64::MAX)).max(points);
-    let size = (grown(size.0, display.map(|d| d.0)), grown(size.1, display.map(|d| d.1)));
-    // Testing aid: SOFTPRESENTER_SETTINGS_SIZE=1100x700 opens the Settings window at that size
-    // (points), to see its pages at the sizes the design was drawn at; SOFTPRESENTER_SCREENS_SIZE
-    // does the same for the Screens window.
-    let asked_size = |switch: &str| {
-        testing_aids::var(switch).and_then(|asked| {
-            let (w, h) = asked.split_once('x')?;
-            Some((w.trim().parse::<f64>().ok()?, h.trim().parse::<f64>().ok()?))
-        })
-    };
-    let size = match kind {
-        Panel::Settings => asked_size("SOFTPRESENTER_SETTINGS_SIZE").unwrap_or(size),
-        Panel::Screens => asked_size("SOFTPRESENTER_SCREENS_SIZE").unwrap_or(size),
-    };
-    let attrs = app_window(Window::default_attributes())
-        .with_title(kind.title())
-        .with_inner_size(winit::dpi::LogicalSize::new(size.0, size.1))
-        .with_min_inner_size(winit::dpi::LogicalSize::new(least.0.min(size.0), least.1.min(size.1)));
-    let attrs = if quiet {
-        attrs.with_active(false).with_window_level(winit::window::WindowLevel::AlwaysOnBottom)
-    } else {
-        attrs
-    };
-    let window = Arc::new(el.create_window(attrs).map_err(|e| {
-        crate::i18n::tf(
-            "notices.panel.not_opened",
-            "Could not open the Screens window: {error}",
-            &[("error", &e.to_string())],
-        )
-    })?);
-    let surface = running.context.instance.create_surface(window.clone()).map_err(|e| {
-        crate::i18n::tf(
-            "notices.panel.not_drawn",
-            "Could not draw the Screens window: {error}",
-            &[("error", &e.to_string())],
-        )
-    })?;
-    let format = surface_format(&surface, running.context.devices[running.device_id].adapter())?;
-    let size = window.inner_size();
-    let config = wgpu::SurfaceConfiguration {
-        usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
-        format,
-        width: size.width.max(1),
-        height: size.height.max(1),
-        present_mode: wgpu::PresentMode::AutoVsync,
-        color_space: wgpu::SurfaceColorSpace::Auto,
-        desired_maximum_frame_latency: 2,
-        alpha_mode: wgpu::CompositeAlphaMode::Auto,
-        view_formats: vec![],
-    };
-    let longest_side = running.gpu.device.limits().max_texture_dimension_2d;
-    let set_up = surface_setup::SetUp::new(config, longest_side, Instant::now(), |config| {
-        surface_setup::set_up(&running.gpu.device, &surface, config, surface_setup::Of::Panel)
-    });
-    let ctx = egui::Context::default();
-    studio::apply_style(&ctx);
-    let state = egui_winit::State::new(
-        ctx.clone(),
-        egui::ViewportId::ROOT,
-        &window,
-        Some(window.scale_factor() as f32),
-        None,
-        Some(running.gpu.device.limits().max_texture_dimension_2d as usize),
-    );
-    let renderer = egui_wgpu::Renderer::new(&running.gpu.device, format, egui_wgpu::RendererOptions::default());
-    Ok(PanelWindow {
-        kind,
-        window,
-        surface,
-        set_up,
-        ctx,
-        state,
-        renderer,
-        next_repaint: None,
-        frames: 0,
-        least: egui::vec2(least.0 as f32, least.1 as f32),
-        zoom_watch: interface_size::Watch::default(),
-    })
-}
-
-/// Sets a window of its own's interface size: the home window's, as far as it has room for its
-/// least size (see `interface_size::panel_zoom`), once a new size has settled. Returns how long
-/// to wait before looking again while it settles.
-fn follow_panel_zoom(panel: &mut PanelWindow, home: f32) -> Option<Duration> {
-    let (size, scale) = (panel.window.inner_size(), panel.window.scale_factor());
-    let seen = interface_size::Seen::panel((size.width, size.height), scale, home);
-    match panel.zoom_watch.due(seen, Instant::now()) {
-        interface_size::Due::Done => None,
-        interface_size::Due::After(wait) => Some(wait),
-        interface_size::Due::Now => {
-            panel.zoom_watch.applied(seen);
-            let points = size.to_logical::<f32>(scale);
-            let zoom = interface_size::panel_zoom(home, egui::vec2(points.width, points.height), panel.least);
-            panel.ctx.options_mut(|options| options.zoom_factor = zoom);
-            None
-        }
-    }
-}
-
 /// Where the show is, for timing a slide that goes on by itself: the slide on screen, how many
 /// of its click builds are done, and its place in the play order.
 type AdvanceAt = (sp_engine::SlideRef, usize, Option<(usize, usize)>);
@@ -1899,15 +1779,18 @@ fn template_names(theme: &Theme) -> Vec<(Uuid, String)> {
     theme.slide_templates().map(|template| (template.id, template.name.clone())).collect()
 }
 
-/// Whether Escape has something in the window to close (a pop-up, the Settings window, the
+/// Whether Escape has something in the window to close (a pop-up, Settings, the
 /// Bible page's Options or Bibles window, the sheet asking what a Bible file is, the setup, the
 /// playlist chooser, the Reflow editor), which it closes instead of clearing the screens.
 fn escape_closes_something(state: &home::HomeState, ctx: &egui::Context) -> bool {
     // A search left open after a drop gave the keys back closes too.
-    something_over_the_window(state, ctx) || state.show_view_overlay_open() || state.library_search.is_some()
+    state.preferences_open
+        || something_over_the_window(state, ctx)
+        || state.show_view_overlay_open()
+        || state.library_search.is_some()
 }
 
-/// Whether something is open over the window: a pop-up, the Settings window, the Bible page's
+/// Whether something is open over the window: a pop-up, the Bible page's
 /// Options or Bibles window, the sheet asking what a Bible file is, the setup.
 fn something_over_the_window(state: &home::HomeState, ctx: &egui::Context) -> bool {
     window_over_the_window(state) || egui::Popup::is_any_open(ctx)
@@ -1915,9 +1798,9 @@ fn something_over_the_window(state: &home::HomeState, ctx: &egui::Context) -> bo
 
 /// Whether a window or a sheet is open over the window (not a pop-up).
 fn window_over_the_window(state: &home::HomeState) -> bool {
-    state.settings_open
-        || state.key_sheet
-        || end_look::over_the_operators_window(state)
+    state.key_sheet
+        || state.settings_dialog_open()
+        || (!state.preferences_open && end_look::over_the_operators_window(state))
         || state.bible.options.open
         || state.bible.options.manage_open
         || !state.bible.options.details.is_empty()
@@ -2047,7 +1930,7 @@ fn show_key_command(
         return None;
     }
     let press = held_down(show_key_press(key, &state.keys, show, f_keys)?, repeat);
-    if state.edit_kind().is_some() {
+    if !state.preferences_open && state.edit_kind().is_some() {
         let escape = matches!(key.logical, Key::Named(NamedKey::Escape));
         let clears = matches!(press, KeyPress::Action(action) if action.group() == ActionGroup::Clear);
         let escape_f_or_period = state
@@ -2078,7 +1961,8 @@ fn f_row(key: &Pressed) -> bool {
 /// (open, before it has drawn with the keyboard too) or Scripture Lookup. In every other text
 /// field (a song's words, a name, a title) every key is the field's, the F keys too.
 fn typing_with_f_rows(state: &home::HomeState, ctx: &egui::Context) -> bool {
-    state.typing_in_find() || ctx.memory(|memory| memory.has_focus(home::scripture_lookup_id()))
+    !state.preferences_open
+        && (state.typing_in_find() || ctx.memory(|memory| memory.has_focus(home::scripture_lookup_id())))
 }
 
 /// What an F row set to `action` does while the find box or Scripture Lookup has the keyboard
@@ -2186,10 +2070,16 @@ fn add_key(show: &Show, state: &mut home::HomeState) {
 /// (`typed_key`). A search left open after a drop has given the keys back to the show
 /// (`HomeState::search_resting`).
 fn show_key_held_back(state: &home::HomeState, ctx: &egui::Context, key: &Pressed, f_keys: bool) -> bool {
-    if state.key_sheet || end_look::over_the_operators_window(state) || (state.typing_in_find() && !f_row(key)) {
+    if state.key_sheet
+        || state.settings_dialog_open()
+        || home::removing_screen(ctx, state)
+        || (!state.preferences_open
+            && (end_look::over_the_operators_window(state) || (state.typing_in_find() && !f_row(key))))
+    {
         return true;
     }
-    if state.bible_open
+    if !state.preferences_open
+        && state.bible_open
         && let Key::Character(typed) = &key.logical
         && !opens_find(&key.logical)
         && (typed.chars().next().is_some_and(char::is_alphanumeric) || state.keys.row_of(key, f_keys).is_none())
@@ -2319,7 +2209,7 @@ fn pick_key_for(
 /// Enter takes it (`App::enter_key`).
 fn pick_key_press(show: &Show, state: &mut home::HomeState, key: &Pressed, action: KeyAction) -> running::PickKey {
     let picked = state.pick(show);
-    let editing = state.edit_kind().is_some();
+    let editing = !state.preferences_open && state.edit_kind().is_some();
     let bible = state.bible_arrows_pick(show);
     let decided = pick_key_for(key, action, picked.is_some(), bible, show.live().is_some(), editing);
     match (decided, picked) {
@@ -2344,7 +2234,8 @@ fn pick_key_press(show: &Show, state: &mut home::HomeState, key: &Pressed, actio
 /// Whether `/` is free to open the find box: the keyboard is not in a text field, the Edit view
 /// is not open, and no sheet, question or menu is up.
 fn find_key_is_free(state: &home::HomeState, ctx: &egui::Context) -> bool {
-    !ctx.text_edit_focused()
+    !state.preferences_open
+        && !ctx.text_edit_focused()
         && !state.key_sheet
         && state.edit_kind().is_none()
         && state.new_song_sheet.is_none()
@@ -2358,8 +2249,13 @@ fn find_key_is_free(state: &home::HomeState, ctx: &egui::Context) -> bool {
 fn enter_key_is_free(state: &home::HomeState, ctx: &egui::Context) -> bool {
     !ctx.text_edit_focused()
         && ctx.memory(|memory| memory.focused().is_none())
-        && state.edit_kind().is_none()
-        && !window_over_the_window(state)
+        && (state.preferences_open || state.edit_kind().is_none())
+        && !state.key_sheet
+        && !(if state.preferences_open {
+            state.settings_dialog_open() || home::removing_screen(ctx, state)
+        } else {
+            window_over_the_window(state)
+        })
         && !popup_takes_show_keys(ctx)
         && state.new_song_sheet.is_none()
         && !state.alert_open()
@@ -3012,8 +2908,6 @@ fn says_window_in_use(event: &WindowEvent) -> bool {
 
 /// A window drawn with the interface toolkit, and what is needed to draw one frame in it.
 struct UiTarget<'a> {
-    /// Which window it is.
-    of: surface_setup::Of,
     surface: &'a wgpu::Surface<'static>,
     /// How the surface is set up. A frame is drawn only while it is set up at the size the
     /// frame is made for (see `surface_setup`).
@@ -3037,7 +2931,7 @@ fn paint_ui(
     target: UiTarget<'_>,
     mut full: egui::FullOutput,
 ) -> (Vec<egui::ClippedPrimitive>, egui_wgpu::ScreenDescriptor, repaints::PaintTimes) {
-    let UiTarget { of, surface, set_up, renderer, ctx, label, offscreen, captured } = target;
+    let UiTarget { surface, set_up, renderer, ctx, label, offscreen, captured } = target;
     let mut times = repaints::PaintTimes::default();
     let mut step = Instant::now();
     let mut lap = |into: &mut Duration| {
@@ -3083,7 +2977,7 @@ fn paint_ui(
     lap(&mut times.upload);
     let next = ask.then(|| {
         // Testing aid: SOFTPRESENTER_WINDOW_NOT_SHOWN (see `surface_setup::not_shown_aid`).
-        if surface_setup::not_shown_aid(of) {
+        if surface_setup::not_shown_aid() {
             Some(wgpu::CurrentSurfaceTexture::Timeout)
         } else {
             output::next_texture(surface)
@@ -3092,7 +2986,7 @@ fn paint_ui(
     lap(&mut times.acquire);
     if ask {
         let timed_out = matches!(next, Some(Some(wgpu::CurrentSurfaceTexture::Timeout)));
-        surface_setup::asked(set_up, of, timed_out, times.acquire, Instant::now());
+        surface_setup::asked(set_up, timed_out, times.acquire, Instant::now());
     }
     let frame = match next {
         // Drawn off the window (only into the capture's own picture), or not set up.
@@ -3145,10 +3039,8 @@ fn paint_ui(
         lap(&mut times.submit);
         gpu.queue.present(frame);
         lap(&mut times.present);
-        if of == surface_setup::Of::Operator {
-            repaints::presented();
-        }
-        surface_setup::race_aid_drew(of, screen.size_in_pixels);
+        repaints::presented();
+        surface_setup::race_aid_drew(screen.size_in_pixels);
     } else if hand_over || !full.textures_delta.set.is_empty() {
         // No frame to draw into (the window is hidden or covered). The interface's data for
         // this frame, or its textures' changes, have already been handed to the GPU queue, and
@@ -3166,65 +3058,6 @@ fn paint_ui(
     // The toolkit insists on being told its texture changes were applied.
     full.textures_delta.clear();
     (jobs, screen, times)
-}
-
-/// Which window of its own a panel window is.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Panel {
-    Screens,
-    Settings,
-}
-
-impl Panel {
-    const ALL: [Panel; 2] = [Panel::Screens, Panel::Settings];
-
-    fn title(self) -> &'static str {
-        match self {
-            Panel::Screens => crate::i18n::t("notices.window.screens", "Screens"),
-            Panel::Settings => crate::i18n::t("notices.window.settings", "Settings"),
-        }
-    }
-
-    /// True while the window is asked for.
-    fn wanted(self, state: &HomeState) -> bool {
-        match self {
-            Panel::Screens => state.settings_open,
-            Panel::Settings => state.preferences_open,
-        }
-    }
-
-    /// Says the window is no longer wanted, as closing it does.
-    fn close(self, state: &mut HomeState) {
-        match self {
-            Panel::Screens => {
-                state.settings_open = false;
-                state.identify = false;
-            }
-            Panel::Settings => {
-                state.preferences_open = false;
-                state.keys_card.stop();
-                crate::end_look::settings_closed(state);
-            }
-        }
-    }
-}
-
-/// A window of its own with its own interface: Screens, or Settings.
-struct PanelWindow {
-    kind: Panel,
-    window: Arc<Window>,
-    surface: wgpu::Surface<'static>,
-    /// How its surface is set up (see `surface_setup`).
-    set_up: surface_setup::SetUp,
-    ctx: egui::Context,
-    state: egui_winit::State,
-    renderer: egui_wgpu::Renderer,
-    next_repaint: Option<Instant>,
-    frames: u32,
-    /// Its least size in points, which its interface size never lays it out under, and what
-    /// that size is worked out from (see `interface_size::panel_zoom`).
-    least: egui::Vec2,
-    zoom_watch: interface_size::Watch,
 }
 
 /// Everything that exists once the windows are open.
@@ -3281,8 +3114,6 @@ struct Running {
     /// its order changed), the slide is sent again.
     end_mark_sent: Option<f32>,
     output: Option<OutputHandle>,
-    /// The Screens and Settings windows, while they are open.
-    panels: Vec<PanelWindow>,
     /// Testing aid: the first VoxLive look has been opened for a capture.
     capture_look_opened: bool,
     gpu: Gpu,
@@ -3797,9 +3628,7 @@ struct App {
 
 impl App {
     fn start(&mut self, el: &ActiveEventLoop) -> Result<Option<Running>, String> {
-        // macOS opens a new window as a tab of a full-screen window (System Settings' "prefer
-        // tabs in full screen"), which put the Settings and Screens windows over the whole
-        // screen. SoftPresenter's windows are never tabs.
+        // Keep an output window separate from the operator's window on macOS.
         #[cfg(target_os = "macos")]
         {
             use winit::platform::macos::ActiveEventLoopExtMacOS;
@@ -4020,7 +3849,7 @@ impl App {
         };
         let longest_side = gpu.device.limits().max_texture_dimension_2d;
         let home_set_up = surface_setup::SetUp::new(home_config, longest_side, Instant::now(), |config| {
-            surface_setup::set_up(&gpu.device, &home_surface, config, surface_setup::Of::Operator)
+            surface_setup::set_up(&gpu.device, &home_surface, config)
         });
 
         let egui_ctx = egui::Context::default();
@@ -4105,7 +3934,6 @@ impl App {
             overlay_sent: None,
             end_mark_sent: None,
             output: Some(output),
-            panels: Vec::new(),
             capture_look_opened: false,
             gpu,
             egui_ctx,
@@ -5733,9 +5561,7 @@ impl App {
                 }
             }
             if let Some(running) = self.running.as_ref() {
-                for panel in &running.panels {
-                    panel.window.request_redraw();
-                }
+                running.home_window.request_redraw();
             }
         }
         // The preview paints the look as it is changed (and again each second, in case the page
@@ -5767,9 +5593,8 @@ impl App {
             if let Some(frame) = preview.page.frames().next() {
                 look.preview = Some(frame);
                 look.fresh = true;
-                for panel in &running.panels {
-                    panel.window.request_redraw();
-                }
+                // The look is shown in Settings, in the operator's window.
+                running.home_window.request_redraw();
             }
             let next = if settling { Duration::from_millis(100) } else { Duration::from_secs(1) };
             at = [at, Some(now + next)].into_iter().flatten().min();
@@ -5842,9 +5667,6 @@ impl App {
                 view.schema = self.voxlive.schema.clone();
                 view.key_hint = self.voxlive.key_hint();
                 running.home_window.request_redraw();
-                for panel in &running.panels {
-                    panel.window.request_redraw();
-                }
             }
         }
         at
@@ -6723,7 +6545,6 @@ impl App {
         // next redraw (which an idle or hidden window may not have for a while).
         self.sync_screens(el);
         self.count_song_report_use();
-        self.sync_panels(el);
         // And the remote pages hear of what it changed now, not once the window has been drawn
         // for it, which the loop does before it comes round to the state for pages (a second or
         // more on a computer that draws with its processor). A refusal changed nothing.
@@ -12764,7 +12585,7 @@ impl App {
             *identify_sent = names;
         }
 
-        // What each screen is doing, for the Screens window.
+        // What each screen is doing, for Settings › Screens.
         let mut starting = false;
         let status_before = std::mem::take(&mut home_state.screen_status);
         home_state.screen_status = list
@@ -12800,7 +12621,7 @@ impl App {
             })
             .collect();
         // A DeckLink output that was playing and has stopped (its device taken away, say) is
-        // told to the operator, once, beside the Screens window's own line.
+        // told to the operator, once, beside its line in Settings › Screens.
         let playing: Vec<Uuid> = list
             .iter()
             .zip(&placed)
@@ -12830,10 +12651,8 @@ impl App {
                 *shown = false;
             }
         }
-        if home_state.screen_status != status_before {
-            for panel in running.panels.iter().filter(|panel| panel.kind == Panel::Screens) {
-                panel.window.request_redraw();
-            }
+        if home_state.screens_settings_open() && home_state.screen_status != status_before {
+            running.home_window.request_redraw();
         }
         // Starting NDI takes a moment on the output thread; look again shortly.
         if starting || ndi_moved {
@@ -13055,10 +12874,6 @@ impl App {
             running.egui_ctx.options_mut(|options| options.zoom_factor = zoom);
             let (w, h) = (points.x, points.y);
             applog::event("window", &format!("interface size {:.0}% for {w:.0}x{h:.0} points", zoom * 100.0));
-            // Settings and Screens follow it (and Settings says it).
-            for panel in &running.panels {
-                panel.window.request_redraw();
-            }
         }
         running.home_state.zoom_now = zoom;
         let pictures = interface_size::picture_scale(scale as f32 * zoom);
@@ -13184,9 +12999,8 @@ impl App {
                 let configuring = Instant::now();
                 // Not yet its turn after a failure: kept, and looked at again at the next drawing.
                 if !home_set_up.behind(size) || home_set_up.due(size, configuring) {
-                    home_set_up.follow(size, configuring, |config| {
-                        surface_setup::set_up(&gpu.device, home_surface, config, surface_setup::Of::Operator)
-                    });
+                    home_set_up
+                        .follow(size, configuring, |config| surface_setup::set_up(&gpu.device, home_surface, config));
                     if settled {
                         *home_resize_held_back = false;
                     } else if configuring.elapsed() > LIVE_RESIZE_WAIT {
@@ -13366,7 +13180,6 @@ impl App {
         repaints::wake_after(&mut running.next_repaint, delay, why);
 
         let target = UiTarget {
-            of: surface_setup::Of::Operator,
             surface: home_surface,
             set_up: home_set_up,
             renderer: egui_renderer,
@@ -13441,7 +13254,7 @@ impl App {
                 let state = &mut running.home_state;
                 state.ndi_available = state.ndi_download.demo(&demo, ndi_download::Place::Home);
             }
-            // Testing aid: open the Settings window.
+            // Testing aid: open Settings in the operator's window.
             if running.frames == GO_LIVE_AT + 2
                 && let Ok(pane) = std::env::var("SOFTPRESENTER_CAPTURE_PREFERENCES")
             {
@@ -13535,9 +13348,9 @@ impl App {
                     }
                 }
             }
-            // Testing aid: open Settings.
+            // Testing aid: open the selected screen's settings.
             if running.frames == GO_LIVE_AT + 2 && std::env::var_os("SOFTPRESENTER_CAPTURE_SETTINGS").is_some() {
-                running.home_state.settings_open = true;
+                running.home_state.configure_screens(None);
             }
             // Testing aid: arrange the first song Verse, Chorus, Verse, Chorus, and show the
             // second chorus.
@@ -14167,123 +13980,6 @@ impl App {
         commands
     }
 
-    /// Opens the Screens and Settings windows when they are asked for, and closes them when
-    /// they are not.
-    fn sync_panels(&mut self, el: &ActiveEventLoop) {
-        let quiet = self.quiet();
-        let Some(running) = self.running.as_mut() else {
-            return;
-        };
-        // The What's new window goes with the Settings window it is drawn over.
-        if !running.home_state.preferences_open {
-            running.home_state.whats_new.close();
-        }
-        let state = &running.home_state;
-        running.panels.retain(|panel| panel.kind.wanted(state));
-        for kind in Panel::ALL {
-            if !kind.wanted(&running.home_state) || running.panels.iter().any(|panel| panel.kind == kind) {
-                continue;
-            }
-            match open_panel_window(el, running, quiet, kind) {
-                Ok(panel) => {
-                    panel.window.request_redraw();
-                    running.panels.push(panel);
-                }
-                Err(problem) => {
-                    kind.close(&mut running.home_state);
-                    running.home_state.notices.trouble(problem);
-                }
-            }
-        }
-        // A card in Settings › Screens brings the Screens window in front, where it may be
-        // behind (never in a quiet run, whose windows stay behind everything).
-        if std::mem::take(&mut running.home_state.screens_to_front)
-            && !quiet
-            && let Some(panel) = running.panels.iter().find(|panel| panel.kind == Panel::Screens)
-        {
-            panel.window.focus_window();
-        }
-    }
-
-    /// Draws one frame of a panel window and returns what was asked for in it.
-    fn draw_panel(&mut self, id: WindowId) -> Vec<Command> {
-        let output_on = self.show.output_enabled();
-        let show = &self.show;
-        let Some(running) = self.running.as_mut() else {
-            return Vec::new();
-        };
-        let Running { panels, gpu, home_state, .. } = running;
-        let Some(panel) = panels.iter_mut().find(|panel| panel.window.id() == id) else {
-            return Vec::new();
-        };
-        let settling = follow_panel_zoom(panel, home_state.zoom_now);
-        // The surface follows the window, and one whose last set-up was lost is set up again
-        // (see `surface_setup`); until that works nothing is drawn into it.
-        let inner = panel.window.inner_size();
-        let window_size = (inner.width, inner.height);
-        let (surface, device) = (&panel.surface, &gpu.device);
-        panel.set_up.follow(window_size, Instant::now(), |config| {
-            surface_setup::set_up(device, surface, config, surface_setup::Of::Panel)
-        });
-        let mut raw_input = panel.state.take_egui_input(&panel.window);
-        // Laid out for the surface's size while that is not the window's (see the home window).
-        if inner.width > 0 && inner.height > 0 && panel.set_up.size() != window_size {
-            let points = panel.window.scale_factor() as f32 * panel.ctx.zoom_factor();
-            let (w, h) = (panel.set_up.size().0 as f32 / points, panel.set_up.size().1 as f32 / points);
-            raw_input.screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(w, h)));
-        }
-        let mut commands = Vec::new();
-        let kind = panel.kind;
-        let mut full = panel.ctx.run_ui(raw_input, |ui| match kind {
-            Panel::Screens => commands.extend(home::screens_ui(ui, home_state, output_on)),
-            Panel::Settings => home::settings_ui(ui, home_state, show),
-        });
-        panel.state.handle_platform_output(&panel.window, std::mem::take(&mut full.platform_output));
-        let delay = full.viewport_output.get(&egui::ViewportId::ROOT).map_or(Duration::MAX, |v| v.repaint_delay);
-        let delay = settling.map_or(delay, |wait| delay.min(wait));
-        panel.next_repaint = Instant::now().checked_add(delay.max(FRAME));
-        let target = UiTarget {
-            of: surface_setup::Of::Panel,
-            surface: &panel.surface,
-            set_up: &mut panel.set_up,
-            renderer: &mut panel.renderer,
-            ctx: &panel.ctx,
-            label: "panel window",
-            offscreen: None,
-            captured: self.options.capture_home.is_some(),
-        };
-        let (jobs, screen, _) = paint_ui(gpu, target, full);
-        // A surface still to be set up has the window drawn again when its next try is due.
-        if let Some(at) = panel.set_up.next_try(window_size, Instant::now()) {
-            panel.next_repaint = Some(panel.next_repaint.map_or(at, |next| next.min(at)));
-        }
-        // Or when a surface left alone, its window not being shown, is next asked for a picture.
-        if let Some(at) = panel.set_up.next_ask_after(Instant::now()) {
-            panel.next_repaint = Some(panel.next_repaint.map_or(at, |next| next.min(at)));
-        }
-        panel.frames += 1;
-        // Testing aid: a capture run with a panel asked for also saves that window, every
-        // frame once it has settled, so the last one saved is the latest.
-        let ending = match kind {
-            Panel::Screens => "screens.png",
-            Panel::Settings => "settings.png",
-        };
-        if let Some(path) = &self.options.capture_home
-            && panel.frames >= 2
-            && let Err(e) = capture(
-                gpu,
-                &panel.renderer,
-                &jobs,
-                &screen,
-                panel.set_up.config().format,
-                &path.with_extension(ending),
-            )
-        {
-            eprintln!("Could not save the {} window: {e}", kind.title());
-        }
-        commands
-    }
-
     /// Carries out a change asked for from a slide's right-click menu, the keys over the Edit
     /// view's slides, or Delete.
     fn handle_slide_request(&mut self) {
@@ -14728,8 +14424,7 @@ impl App {
         if action == A::CheckForUpdates {
             // Settings › About shows that it is checking, and then the answer.
             if let Some(running) = self.running.as_mut() {
-                running.home_state.preferences_open = true;
-                running.home_state.preferences_pane = home::Pane::About;
+                running.home_state.open_settings_at(home::Pane::About);
                 running.home_window.request_redraw();
             }
             return self.check_for_updates(None);
@@ -14741,44 +14436,11 @@ impl App {
             }
             return;
         }
-        // Typing actions in a window of its own (Settings, say) go to that window, not the main
-        // one: Paste there pasted into nothing, and Undo undid a song.
-        let focused = self.focused;
-        if matches!(action, A::Cut | A::Copy | A::Paste | A::PasteMatchStyle | A::SelectAll | A::Undo | A::Redo)
-            && let Some(running) = self.running.as_mut()
-            && let Some(panel) = running.panels.iter_mut().find(|panel| Some(panel.window.id()) == focused)
-        {
-            let pasted = matches!(action, A::Paste | A::PasteMatchStyle)
-                .then(|| panel.state.clipboard_text())
-                .flatten()
-                .filter(|text| !text.is_empty());
-            let command = egui::Modifiers::COMMAND;
-            let events = &mut panel.state.egui_input_mut().events;
-            let key = |events: &mut Vec<egui::Event>, key: egui::Key, modifiers: egui::Modifiers| {
-                for pressed in [true, false] {
-                    events.push(egui::Event::Key { key, physical_key: Some(key), pressed, repeat: false, modifiers });
-                }
-            };
-            match action {
-                A::Cut => events.push(egui::Event::Cut),
-                A::Copy => events.push(egui::Event::Copy),
-                A::Paste | A::PasteMatchStyle => {
-                    if let Some(text) = pasted {
-                        events.push(egui::Event::Paste(text.replace("\r\n", "\n")));
-                    }
-                }
-                A::SelectAll => key(events, egui::Key::A, command),
-                A::Undo => key(events, egui::Key::Z, command),
-                _ => key(events, egui::Key::Z, command | egui::Modifiers::SHIFT),
-            }
-            panel.window.request_redraw();
-            return;
-        }
         // In the Service view and on the Bible page (which has no undo of its own), with nothing
         // being typed, Undo and Redo step through the changes made to songs.
         let in_show = self.running.as_ref().is_some_and(|r| {
             let state = &r.home_state;
-            state.edit_kind().is_none() && !r.egui_ctx.text_edit_focused()
+            !state.preferences_open && state.edit_kind().is_none() && !r.egui_ctx.text_edit_focused()
         });
         if in_show && matches!(action, A::Undo | A::Redo) {
             return self.undo_show(action == A::Redo);
@@ -14799,7 +14461,7 @@ impl App {
         };
         let command = egui::Modifiers::COMMAND;
         // A change to the selected objects is made by the editor, in its own frame.
-        let request = |which| state.editing.is_some().then_some(which);
+        let request = |which| (!state.preferences_open && state.editing.is_some()).then_some(which);
         match action {
             A::DeselectAll
             | A::Bold
@@ -14872,8 +14534,11 @@ impl App {
                     .outcome(cli_install::install().map(|done| cli_install::installed_words(&done, cfg!(windows))));
                 state.command_line = Default::default();
             }
-            A::ConfigureScreens => state.settings_open = true,
-            A::SetUp => state.setup = Some(setup::Setup::new()),
+            A::ConfigureScreens => state.configure_screens(None),
+            A::SetUp => {
+                state.close_settings();
+                state.setup = Some(setup::Setup::new());
+            }
             A::StageLayouts => state.edit_kind_request = Some(home::EditKind::Stage),
             A::NewSong => state.new_song = true,
             // Handled above, before the window's state is borrowed.
@@ -14895,12 +14560,8 @@ impl App {
                 }
             }
             A::CloseWindow => {
-                // The front-most thing that can close: the Screens window, a question, or a
-                // screen's own window, which switches that screen off.
-                if state.settings_open {
-                    state.settings_open = false;
-                    state.identify = false;
-                } else if state.alert_open() {
+                // A screen's own window closes by switching that screen off.
+                if state.alert_open() {
                     state.confirm_delete_theme = None;
                     state.confirm_delete_songs.clear();
                     state.confirm_delete_media.clear();
@@ -15103,14 +14764,11 @@ impl App {
                 home::SlideView::Table => A::TableView,
             };
             let output_on = self.show.output_enabled();
-            // A field being typed in, or a window of its own with the keyboard (Settings), has
-            // an undo of its own: Undo and Redo stay on for it.
-            let in_panel = running.panels.iter().any(|panel| Some(panel.window.id()) == self.focused);
             // The menus' words follow the language set (cheap when it hasn't changed).
             menu.follow_language();
             menu.set_enabled(&menubar::Greying {
-                editing: state.editing.is_some(),
-                typing: running.egui_ctx.text_edit_focused() || in_panel,
+                editing: !state.preferences_open && state.editing.is_some(),
+                typing: running.egui_ctx.text_edit_focused(),
                 can_undo: state.can_undo(false),
                 can_redo: state.can_undo(true),
                 style_copied: state.inspector.copied_style.is_some(),
@@ -15974,8 +15632,10 @@ impl ApplicationHandler<AppEvent> for App {
             }
             AppEvent::DeckLink => {
                 self.sync_screens(el);
-                for panel in self.running.iter().flat_map(|r| r.panels.iter()) {
-                    panel.window.request_redraw();
+                if let Some(running) = &self.running
+                    && running.home_state.screens_settings_open()
+                {
+                    running.home_window.request_redraw();
                 }
                 return;
             }
@@ -16031,10 +15691,6 @@ impl ApplicationHandler<AppEvent> for App {
             if let Some(menu) = self.menu.as_mut() {
                 menu.forget_ticks();
             }
-            self.sync_panels(el);
-            for panel in self.running.iter().flat_map(|r| r.panels.iter()) {
-                panel.window.request_redraw();
-            }
         }
     }
 
@@ -16058,7 +15714,7 @@ impl ApplicationHandler<AppEvent> for App {
             WindowEvent::Focused(true) => self.focused = Some(id),
             _ => {}
         }
-        // Add a Key (Settings › Keys) is listening: the Settings window's next key is its own, by
+        // Add a Key (Settings › Keys) is listening: the operator's next key is its own, by
         // its place on the keyboard, and reaches nothing else in that window. The menus' items
         // are greyed meanwhile (`tick_menu`), so a shortcut does nothing but get its sentence.
         // It listens only while Settings is open on Keys (`keys_card::listening`): a page
@@ -16066,13 +15722,12 @@ impl ApplicationHandler<AppEvent> for App {
         if let WindowEvent::KeyboardInput { event: key, .. } = &event
             && let Some(running) = self.running.as_mut()
             && home::settings::keys_card::listening(&running.home_state)
-            && let Some(panel) =
-                running.panels.iter().find(|panel| panel.window.id() == id && panel.kind == Panel::Settings)
+            && running.home_window.id() == id
         {
             if key.state == ElementState::Pressed && !key.repeat {
                 home::settings::keys_card::key_pressed(&mut running.home_state, &Pressed::of(key, self.held));
             }
-            panel.window.request_redraw();
+            running.home_window.request_redraw();
             // The menus' items come back as it stops listening.
             self.tick_menu();
             return;
@@ -16083,90 +15738,28 @@ impl ApplicationHandler<AppEvent> for App {
             && let WindowEvent::KeyboardInput { event: key, .. } = &event
             && key.state == ElementState::Pressed
             && let winit::keyboard::PhysicalKey::Code(code) = key.physical_key
-            && menubar::claims(code, self.held, self.running.as_ref().is_some_and(|r| r.home_state.editing.is_some()))
+            && menubar::claims(
+                code,
+                self.held,
+                self.running.as_ref().is_some_and(|r| !r.home_state.preferences_open && r.home_state.editing.is_some()),
+            )
         {
             return;
         }
-        // Add a Key stops listening when the Settings window loses the keyboard, and the menus'
+        // Add a Key stops listening when the operator’s window loses the keyboard, and the menus'
         // items come back.
         if matches!(event, WindowEvent::Focused(false))
             && let Some(running) = self.running.as_mut()
             && running.home_state.keys_card.listening
-            && let Some(panel) =
-                running.panels.iter().find(|panel| panel.window.id() == id && panel.kind == Panel::Settings)
+            && running.home_window.id() == id
         {
             running.home_state.keys_card.stop();
-            panel.window.request_redraw();
+            running.home_window.request_redraw();
             self.tick_menu();
         }
         let Some(running) = self.running.as_mut() else {
             return;
         };
-        if let Some(at) = running.panels.iter().position(|panel| panel.window.id() == id) {
-            let panel = &mut running.panels[at];
-            if says_window_in_use(&event) {
-                panel.set_up.stirred();
-            }
-            match &event {
-                WindowEvent::CloseRequested => {
-                    panel.kind.close(&mut running.home_state);
-                    running.panels.remove(at);
-                    running.home_window.request_redraw();
-                }
-                // Its surface takes the new size before the next frame (`draw_panel`).
-                WindowEvent::Resized(_) => {
-                    panel.window.request_redraw();
-                }
-                WindowEvent::RedrawRequested => {
-                    let size_before = self.running.as_ref().map(|running| running.home_state.interface_size);
-                    let sheet_before = self.running.as_ref().is_some_and(|running| running.home_state.key_sheet);
-                    let commands = self.draw_panel(id);
-                    self.apply(commands);
-                    // Add a Key (Settings › Keys) greys the menus' items while it listens.
-                    self.tick_menu();
-                    // A theme's end mark changed in its window, opened from Settings › Slides.
-                    if self.running.as_ref().is_some_and(|running| running.home_state.theme_request.is_some()) {
-                        self.handle_themes();
-                    }
-                    // Every key (Settings › Keys) opens the list of keys, which is the operator's
-                    // window's: that window comes forward to show it.
-                    let quiet = self.quiet();
-                    if let Some(running) = self.running.as_ref()
-                        && running.home_state.key_sheet
-                        && !sheet_before
-                    {
-                        running.home_window.request_redraw();
-                        if !quiet {
-                            running.home_window.focus_window();
-                        }
-                    }
-                    // Another Interface size chosen in Settings: the main window takes it at once.
-                    if let Some(running) = self.running.as_ref()
-                        && size_before != Some(running.home_state.interface_size)
-                    {
-                        running.home_window.request_redraw();
-                    }
-                    // A key in Settings that does what a menu item does (Check for updates) is
-                    // carried out as the main window draws, as its own menus' are.
-                    if let Some(running) = self.running.as_ref()
-                        && running.home_state.menu_asked.is_some()
-                    {
-                        running.home_window.request_redraw();
-                    }
-                    // Settings may have asked for a songbook.
-                    self.handle_songbooks();
-                    // Or for a search for songs on this computer, or what it found.
-                    self.handle_find_songs();
-                    self.sync_screens(el);
-                }
-                _ => {
-                    if panel.state.on_window_event(&panel.window, &event).repaint {
-                        panel.window.request_redraw();
-                    }
-                }
-            }
-            return;
-        }
         if let Some(screen) = running.screen_windows.iter().find(|have| have.window.id() == id).map(|have| have.screen)
         {
             let mut check_displays = false;
@@ -16540,7 +16133,6 @@ impl ApplicationHandler<AppEvent> for App {
                 }
                 self.update_canvas();
                 self.sync_screens(el);
-                self.sync_panels(el);
                 self.sync_overlay();
                 // Undo and Redo follow what the work above did to the history at once.
                 self.note_show_history(true);
@@ -16753,21 +16345,12 @@ impl ApplicationHandler<AppEvent> for App {
             running.next_repaint = None;
             running.home_window.request_redraw_for(|| repaints::Why::Timer(repaints::timer()));
         }
-        let mut panel_at: Option<Instant> = None;
-        for panel in &mut running.panels {
-            if panel.next_repaint.is_some_and(|at| at <= Instant::now()) {
-                panel.next_repaint = None;
-                panel.window.request_redraw();
-            }
-            panel_at = [panel_at, panel.next_repaint].into_iter().flatten().min();
-        }
         // Once thumbnails and previews have stopped being drawn, their painter gives back the
         // GPU memory a heavy slide made it take.
         let thumbs_rest_at = running.thumbs.rest_when_settled(Instant::now());
         // Each clock by the name the log gives it (`repaints`).
         let wake = [
             (running.next_repaint, "the window's next drawing"),
-            (panel_at, "a panel window's next drawing"),
             (thumbs_rest_at, "the thumbnails' painter resting"),
             (save_at, "saving"),
             (settings_at, "settings to save"),
@@ -19523,6 +19106,68 @@ mod tests {
         let mut keyboard = Keyboard::new(state);
         keyboard.draw();
         keyboard
+    }
+
+    #[test]
+    fn settings_clear_all_and_show_keys_keep_working() {
+        let mut keyboard = listed_keyboard(|state| {
+            state.screens = vec![screens::Screen::new("Room".to_owned(), screens::Output::Window)];
+            state.configure_screens(Some(0));
+        });
+        assert_eq!(keyboard.live(), Some((0, 0)));
+        keyboard.press(Key::Named(NamedKey::ArrowRight));
+        assert_eq!(keyboard.live(), Some((0, 1)));
+        keyboard.press(Key::Named(NamedKey::ArrowLeft));
+        assert_eq!(keyboard.live(), Some((0, 0)));
+        keyboard.f_keys = true;
+        keyboard.press(Key::Named(NamedKey::F1));
+        assert_eq!(keyboard.live(), None, "the show’s clear key works in Settings");
+        keyboard.show.apply(Command::GoTo(sp_engine::SlideRef { presentation: 0, slide: 0 }));
+
+        let name = egui::Id::unique(("screen name", keyboard.state.screens[0].id));
+        let field = keyboard.ctx.read_response(name).expect("screen name is drawn").rect.center();
+        keyboard.click(field);
+        assert!(keyboard.ctx.text_edit_focused());
+        keyboard.press(Key::Named(NamedKey::F1));
+        keyboard.press(Key::Named(NamedKey::Escape));
+        keyboard.draw();
+        assert!(keyboard.state.preferences_open, "Escape belongs to the field");
+        assert_eq!(keyboard.live(), Some((0, 0)), "a key in the field never clears the screens");
+
+        assert!(keyboard.ctx.read_response(egui::Id::unique(("layer key", 5usize))).is_some());
+        assert!(keyboard.ctx.read_response(egui::Id::unique(("live tab key", 0usize))).is_some());
+        let clear = keyboard.ctx.read_response(egui::Id::unique("clear all")).expect("Clear All is drawn");
+        keyboard.click(clear.rect.center());
+        assert_eq!(keyboard.live(), None);
+        assert!(keyboard.state.preferences_open);
+        keyboard.press(Key::Named(NamedKey::Escape));
+        keyboard.draw();
+        assert!(!keyboard.state.preferences_open);
+        assert_eq!(keyboard.state.services.chosen, Some(0), "the same song is open");
+    }
+
+    #[test]
+    fn configure_screens_keeps_the_selected_screen_and_uses_the_main_window() {
+        let source = include_str!("main.rs").split_once(concat!("mod ", "tests {")).unwrap().0;
+        assert!(source.contains("A::ConfigureScreens => state.configure_screens(None)"));
+        assert_eq!(source.matches(concat!(".create_", "window(")).count(), 2, "operator and output windows");
+        assert_eq!(menubar::action_of("ConfigureScreens"), Some(menubar::Action::ConfigureScreens));
+
+        let mut keyboard = listed_keyboard(|state| {
+            state.screens.push(screens::Screen::stage("Confidence monitor".to_owned(), screens::Output::Off));
+            state.screen_selected = state.screens.len() - 1;
+        });
+        keyboard.waiting.push(egui::Event::Key {
+            key: egui::Key::Num1,
+            physical_key: Some(egui::Key::Num1),
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers { alt: true, ..egui::Modifiers::COMMAND },
+        });
+        keyboard.draw();
+        assert!(keyboard.state.screens_settings_open() && keyboard.state.screen_details_open);
+        assert_eq!(keyboard.state.screens[keyboard.state.screen_selected].name, "Confidence monitor");
+        assert!(keyboard.words.iter().any(|(words, _)| words == "All screens"));
     }
 
     #[test]

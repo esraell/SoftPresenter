@@ -1304,6 +1304,16 @@ fn paint_running_timer(ui: &egui::Ui, room: Rect, timer: &Timer, time: &str) -> 
 /// and STAGE keys, Quick Help's ? and Settings. Every piece is 32 points tall on one line.
 /// Nothing in the bar moves when pressed: a key here dims slightly instead.
 pub fn toolbar(ui: &mut egui::Ui, show: &Show, state: &mut HomeState, commands: &mut Vec<Command>) {
+    toolbar_at(ui, show, state, commands, chrono::Local::now().time());
+}
+
+fn toolbar_at(
+    ui: &mut egui::Ui,
+    show: &Show,
+    state: &mut HomeState,
+    commands: &mut Vec<Command>,
+    now: chrono::NaiveTime,
+) {
     let panel = egui::Panel::top("toolbar").resizable(false).show_separator_line(false).exact_size(TOP_BAR);
     panel.frame(Frame::new().fill(BG)).show(ui, |ui| {
         let bar = ui.max_rect();
@@ -1375,7 +1385,7 @@ pub fn toolbar(ui: &mut egui::Ui, show: &Show, state: &mut HomeState, commands: 
             at,
             &views,
             &hints,
-            ORDER.iter().position(|shown| *shown == view),
+            ORDER.iter().position(|shown| !state.preferences_open && *shown == view),
             &SwitchLook::views(),
         );
         // With Show Keys on Buttons: each view's key beside it (Command-1, 2 and 3; Ctrl
@@ -1389,8 +1399,12 @@ pub fn toolbar(ui: &mut egui::Ui, show: &Show, state: &mut HomeState, commands: 
         // A click on the view that is open does nothing. Asked for by name (the View menu, the
         // command line), Edit is the slide editor and Themes the Theme Editor, whichever kind
         // of the Edit view is open.
-        let clicked = clicked.map(|place| ORDER[place]).filter(|to| *to != view);
-        match clicked.or(state.view_request.take()) {
+        let clicked = clicked.map(|place| ORDER[place]).filter(|to| state.preferences_open || *to != view);
+        let requested = clicked.or(state.view_request.take());
+        if requested.is_some() || state.edit_kind_request.is_some() {
+            state.close_settings();
+        }
+        match requested {
             Some(1) if kind != Some(EditKind::Slides) => state.edit_kind_request = Some(EditKind::Slides),
             Some(3) if kind != Some(EditKind::Themes) => state.edit_kind_request = Some(EditKind::Themes),
             Some(to @ (0 | 2)) if to != view || kind.is_some() => {
@@ -1416,12 +1430,17 @@ pub fn toolbar(ui: &mut egui::Ui, show: &Show, state: &mut HomeState, commands: 
         let side = vec2(BAR_PIECE, BAR_PIECE);
         let gear = Rect::from_min_size(pos2(bar.max.x - 14.0 - BAR_PIECE, middle - BAR_PIECE / 2.0), side);
         let open = state.preferences_open;
-        let response = kit::bar_key(ui, gear, ui.scope_id().with("settings"), 9.0, open, None);
+        let response = kit::bar_key(ui, gear, egui::Id::unique("settings key"), 9.0, open, None);
         let ink = if open || response.hovered() { TEXT } else { TEXT_DIM };
         icons::paint(ui.painter(), Icon::Sliders, Rect::from_center_size(gear.center(), vec2(16.0, 16.0)), ink);
         let hint = crate::keys::hint(t("topbar.settings", "Settings"), ",", false);
         if response.hint(hint).clicked() {
-            state.preferences_open = !state.preferences_open;
+            if open {
+                state.close_settings();
+            } else {
+                state.preferences_open = true;
+            }
+            ui.ctx().request_repaint();
         }
 
         // Quick Help: on, each control says what it does under the pointer; the key is lit while
@@ -1487,7 +1506,6 @@ pub fn toolbar(ui: &mut egui::Ui, show: &Show, state: &mut HomeState, commands: 
         // has it). Its window is as wide as its widest time (two figures for the hour), so
         // nothing moves as time passes. It is drawn again when the next second starts, and for
         // nothing else on its account.
-        let now = chrono::Local::now();
         let (hour, minute, second) =
             (chrono::Timelike::hour(&now), chrono::Timelike::minute(&now), chrono::Timelike::second(&now));
         let font = fixed(14.0);
@@ -1606,8 +1624,7 @@ pub fn toolbar(ui: &mut egui::Ui, show: &Show, state: &mut HomeState, commands: 
                     tf("topbar.canva.hint", "{detail} (Settings › Integrations › Canva Sync)", &[("detail", &detail)]);
                 let shown = if cut { shown.full_name(said) } else { shown.hint(said) };
                 if shown.clicked() {
-                    state.preferences_open = true;
-                    state.preferences_pane = crate::home::Pane::Integrations;
+                    state.open_settings_at(crate::home::Pane::Integrations);
                     state.canva.open = true;
                 }
             }
@@ -1656,8 +1673,7 @@ pub fn toolbar(ui: &mut egui::Ui, show: &Show, state: &mut HomeState, commands: 
                     },
                 );
                 if shown.hint(hint).clicked() {
-                    state.preferences_open = true;
-                    state.preferences_pane = crate::home::Pane::PhoneRemote;
+                    state.open_settings_at(crate::home::Pane::PhoneRemote);
                 }
             }
         }
@@ -2242,7 +2258,7 @@ fn find_box(ui: &mut egui::Ui, state: &mut HomeState, find: Rect) {
     // the box had drawn with the keyboard, goes into it (the app keeps those keys from the show,
     // `show_key_held_back` in `main.rs`). Asked only when it hasn't the keyboard, as asking
     // interrupts a composition being typed.
-    if open && !focused && !state.search_resting {
+    if open && !focused && !state.search_resting && !state.preferences_open {
         ui.memory_mut(|memory| memory.request_focus(id));
     }
     let text = state.library_search.as_mut().map_or(&mut none, |(words, _)| words);
@@ -2272,6 +2288,9 @@ fn find_box(ui: &mut egui::Ui, state: &mut HomeState, find: Rect) {
     }
     // A click on the box gives it the keyboard again, with its words, after a drop gave it back.
     if response.has_focus() {
+        if response.clicked() {
+            state.close_settings();
+        }
         state.search_resting = false;
     }
     // The key that finds, at the right end, until the box has the keyboard (and again while it
@@ -6078,6 +6097,14 @@ pub fn right_column(
             if clicked_by_pointer(&pressed) {
                 commands.push(Command::Clear(layer));
             }
+            pressed.context_menu(|ui| {
+                if ui.button(t("menubar.screens.configure", "Configure Screens…")).clicked() {
+                    let selected =
+                        state.preview_screen.and_then(|id| state.screens.iter().position(|screen| screen.id == id));
+                    state.configure_screens(selected);
+                    ui.close();
+                }
+            });
         }
 
         // Clear All: the one orange key, orange while anything shows or plays (a message on the
@@ -11401,7 +11428,9 @@ pub mod tests {
             ..RawInput::default()
         };
         let mut commands = Vec::new();
-        let output = ctx.run_ui(raw, |ui| toolbar(ui, show, state, &mut commands));
+        // Keep the wall clock away from the next second while egui's animation time advances.
+        let now = chrono::NaiveTime::from_hms_opt(12, 0, 0).expect("test clock time");
+        let output = ctx.run_ui(raw, |ui| toolbar_at(ui, show, state, &mut commands, now));
         let again = drawn_again_in(&output);
         output.drop_without_applying_deltas();
         again

@@ -1,4 +1,5 @@
 {
+  "menubar.screens.configure": "Настроить экраны…",
   "_note": "Russian; see topbar.json. The Mac's menu bar: the menus' titles and items as drawn, in the wording the Mac itself uses in Russian (Правка, Справка, Завершить…); `sp menu` keeps the English names.",
   "menubar.file": "Файл",
   "menubar.edit": "Правка",

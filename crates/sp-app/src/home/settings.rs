@@ -1,10 +1,10 @@
-//! The Settings window (Cmd+,), regrouped as the design has it (25 November): its pages in four
+//! The Settings view (Cmd+,), regrouped as the design has it (25 November): its pages in four
 //! groups down the left (The room, On screen, Connect, Advanced), each row ending in how its page
 //! stands, and the page chosen beside them. Every page shows the thing first, one main control
 //! and a line of words, with the rest under More.
 
-use egui::{Align, Align2, FontId, Frame, Layout, Rect, Sense, Stroke, StrokeKind, pos2, vec2};
-use sp_engine::Show;
+use egui::{Align, Align2, FontId, Layout, Rect, Sense, Stroke, StrokeKind, pos2, vec2};
+use sp_engine::{Command, Show};
 
 use super::{HomeState, Page, open_page};
 use crate::quick_help::Hint;
@@ -16,8 +16,8 @@ mod screens_page;
 use crate::i18n::{t, tf, tk, tn};
 use crate::icons::{self, Icon};
 use crate::studio::{
-    BG, CARD, Flat, GAP, PANEL, RADIUS, RADIUS_PANEL, READY, ROW_HOVER, TEXT, TEXT_DIM, TEXT_FAINT, fixed,
-    fixed_semibold, flat_button, paint_light, paint_spaced, semibold, spaced, within,
+    CARD, Flat, PANEL, RADIUS, READY, ROW_HOVER, TEXT, TEXT_DIM, TEXT_FAINT, fixed, fixed_semibold, flat_button,
+    paint_light, paint_spaced, semibold, spaced, within,
 };
 use parts::{Pick, Picture, card, note, on_off, on_off_size, picks, row, row_unlined};
 
@@ -263,9 +263,32 @@ const ROW: f32 = 34.0;
 const CAPS: f32 = 11.5;
 const CAPS_SPACING: f32 = 0.575;
 
-/// The Settings window's contents: the list of pages down the left, in a panel of its own, and the
-/// chosen page beside it, as the home window's columns are.
+pub(super) fn sidebar(ui: &mut egui::Ui, state: &mut HomeState, show: &Show) {
+    use crate::studio::{self, Column};
+    let list = egui::Panel::left("settings sections")
+        .resizable(false)
+        .show_separator_line(false)
+        .exact_size(studio::column_outer(LIST_WIDTH))
+        .frame(studio::column_frame(Column::Left))
+        .show(ui, |ui| pane_list(ui, state, show));
+    studio::round_corners(ui, studio::column_panel(list.response.rect, Column::Left));
+}
+
+pub(super) fn middle(ui: &mut egui::Ui, state: &mut HomeState, show: &Show, commands: &mut Vec<Command>) {
+    use crate::studio::{self, Column};
+    let panel = studio::column_panel(ui.available_rect_before_wrap(), Column::Middle);
+    egui::CentralPanel::default().frame(studio::column_frame(Column::Middle)).show(ui, |ui| {
+        page_ui(ui, state, show, commands);
+    });
+    studio::round_corners(ui, panel);
+    dialogs(ui.ctx(), state, show);
+}
+
+/// Draws the same list and pages in isolation for the Settings component tests.
+#[cfg(test)]
 pub fn settings_ui(ui: &mut egui::Ui, state: &mut HomeState, show: &Show) {
+    use crate::studio::{BG, GAP, RADIUS_PANEL};
+    use egui::Frame;
     crate::quick_help::set_on(ui.ctx(), state.quick_help);
     egui::CentralPanel::default().frame(Frame::new().fill(BG).inner_margin(GAP)).show(ui, |ui| {
         let whole = ui.max_rect();
@@ -278,8 +301,12 @@ pub fn settings_ui(ui: &mut egui::Ui, state: &mut HomeState, show: &Show) {
         pane_list(&mut inside, state, show);
         let mut inside = ui.new_child(egui::UiBuilder::new().max_rect(page).layout(Layout::top_down(Align::Min)));
         inside.set_clip_rect(page);
-        page_ui(&mut inside, state, show);
+        page_ui(&mut inside, state, show, &mut Vec::new());
     });
+    dialogs(ui.ctx(), state, show);
+}
+
+fn dialogs(ctx: &egui::Context, state: &mut HomeState, show: &Show) {
     // A theme's end mark, opened from Slides: over this window while that page is in view.
     if state.preferences_pane == Pane::Slides {
         // Testing aid: SOFTPRESENTER_CAPTURE_PREFERENCES=end-look opens Slides with the window
@@ -290,17 +317,17 @@ pub fn settings_ui(ui: &mut egui::Ui, state: &mut HomeState, show: &Show) {
         {
             crate::end_look::open(state, state.theme_for_songs, crate::end_look::Door::Settings);
         }
-        crate::end_look::window(ui.ctx(), state, show, crate::end_look::Door::Settings);
+        crate::end_look::window(ctx, state, show, crate::end_look::Door::Settings);
     } else {
         crate::end_look::settings_closed(state);
     }
     // The What's new window, over the whole of Settings, from About.
-    crate::whats_new::window(ui.ctx(), &mut state.whats_new);
+    crate::whats_new::window(ctx, &mut state.whats_new);
     // The Install NDI window, from NDI's card.
-    crate::ndi_download::window::window(ui.ctx(), &mut state.ndi_download, crate::ndi_download::Place::Settings);
+    crate::ndi_download::window::window(ctx, &mut state.ndi_download, crate::ndi_download::Place::Settings);
     // The Report a Problem or Ask for Something window: from Report or Request… under the list,
     // About's row, and the last card of Integrations.
-    crate::report_request::window(ui.ctx(), &mut state.report_request, crate::report_request::Place::Settings);
+    crate::report_request::window(ctx, &mut state.report_request, crate::report_request::Place::Settings);
 }
 
 /// The list: "Settings", the groups and their rows, and Report or Request… under them.
@@ -338,7 +365,10 @@ fn pane_list(ui: &mut egui::Ui, state: &mut HomeState, show: &Show) {
                 let (place, _) = ui.allocate_exact_size(vec2(panel.width(), ROW), Sense::hover());
                 let row = Rect::from_min_size(pos2(left, place.min.y), vec2(width, ROW));
                 if list_row(ui, row, pane, state, show) {
-                    state.preferences_pane = pane;
+                    state.open_settings_at(pane);
+                    if pane == Pane::Screens {
+                        state.screen_details_open = false;
+                    }
                 }
                 ui.add_space(1.0);
             }
@@ -432,7 +462,7 @@ fn list_row(ui: &mut egui::Ui, row: Rect, pane: Pane, state: &HomeState, show: &
 }
 
 /// The page: its name at the top, and what it holds under it, scrolling.
-fn page_ui(ui: &mut egui::Ui, state: &mut HomeState, show: &Show) {
+fn page_ui(ui: &mut egui::Ui, state: &mut HomeState, show: &Show, commands: &mut Vec<Command>) {
     let panel = ui.max_rect();
     let pane = state.preferences_pane;
     let title = spaced(ui, pane.name(), semibold(26.0), TEXT, -0.78);
@@ -440,12 +470,28 @@ fn page_ui(ui: &mut egui::Ui, state: &mut HomeState, show: &Show) {
     ui.painter().galley(pos2(panel.min.x + 28.0, panel.min.y + 22.0), title, TEXT);
     let body = Rect::from_min_max(pos2(panel.min.x, panel.min.y + 22.0 + title_height + 14.0), panel.max);
     let mut inside = ui.new_child(egui::UiBuilder::new().max_rect(body).layout(Layout::top_down(Align::Min)));
+    inside.set_clip_rect(ui.clip_rect().intersect(body));
+    if pane == Pane::Screens && state.screen_details_open {
+        let words = t("settings.screens.back", "All screens");
+        let wide = crate::kit::word_key_width(&inside, &[words]);
+        let (place, _) = inside.allocate_exact_size(vec2(body.width(), 40.0), Sense::hover());
+        let back = Rect::from_min_size(place.min + vec2(20.0, 0.0), vec2(wide, 30.0));
+        if crate::kit::word_key(&inside, back, inside.scope_id().with("all screens"), words, false, true).clicked() {
+            state.screen_details_open = false;
+            ui.ctx().request_repaint();
+        } else {
+            commands.extend(super::screens_ui(&mut inside, state, show.output_enabled()));
+        }
+        return;
+    }
     egui::ScrollArea::vertical().id_salt(("settings page", pane as u8)).auto_shrink([false, false]).show(
         &mut inside,
         |ui| {
-            let width = (body.width() - 56.0).clamp(0.0, PAGE_WIDTH);
+            let inset = if body.width() < 500.0 { 16.0 } else { 28.0 };
+            let width = (body.width() - 2.0 * inset).clamp(0.0, PAGE_WIDTH);
             ui.horizontal_top(|ui| {
-                ui.add_space(28.0);
+                ui.spacing_mut().item_spacing.x = 0.0;
+                ui.add_space(inset);
                 ui.vertical(|ui| {
                     ui.set_width(width);
                     ui.set_max_width(width);
@@ -485,7 +531,7 @@ fn pane_contents(ui: &mut egui::Ui, state: &mut HomeState, show: &Show, pane: Pa
                 ndi,
                 &mut state.report_request,
             ) {
-                state.preferences_pane = Pane::Screens;
+                state.open_settings_at(Pane::Screens);
             }
         }
         Pane::AiAssistants => crate::mcp::pane::page(ui, &mut state.mcp),
@@ -602,7 +648,7 @@ fn slides_page(ui: &mut egui::Ui, state: &mut HomeState, show: &Show) {
                     state.slide_view = views[at];
                 }
             });
-            interface_size_row(ui, state, &look);
+            interface_size_row(ui, state, look);
         },
     );
 }
@@ -610,7 +656,7 @@ fn slides_page(ui: &mut egui::Ui, state: &mut HomeState, show: &Show) {
 /// The Interface size row: Automatic, 80%, 90%, 100%, 125%, 150% or 175%, and what the windows
 /// are drawn at now (which a fixed size the main window has no room for is not). The switch goes under
 /// the words when the page is too narrow for both.
-fn interface_size_row(ui: &mut egui::Ui, state: &mut HomeState, look: &crate::studio::SwitchLook) {
+fn interface_size_row(ui: &mut egui::Ui, state: &mut HomeState, mut look: crate::studio::SwitchLook) {
     use crate::interface_size::InterfaceSize;
     let labels: Vec<String> = InterfaceSize::ALL
         .iter()
@@ -631,22 +677,27 @@ fn interface_size_row(ui: &mut egui::Ui, state: &mut HomeState, look: &crate::st
     } else {
         tf("settings.size.about", "How large the buttons and words are in your windows. Now {size}", &[("size", &now)])
     };
-    let size = vec2(crate::studio::pill_switch_width(ui, &labels, look), look.height + 2.0 * look.inset);
+    let size = vec2(crate::studio::pill_switch_width(ui, &labels, &look), look.height + 2.0 * look.inset);
     let title = t("settings.size", "Interface size");
     let mut clicked = None;
     // Quick Help: each size says what the row says.
     let hints = vec![note.as_str(); labels.len()];
     if ui.available_width() - size.x - 16.0 >= 220.0 {
         row(ui, title, &note, size, |ui, place| {
-            clicked = crate::studio::pill_switch(ui, "interface size", place.min, &labels, &hints, chosen, look).1;
+            clicked = crate::studio::pill_switch(ui, "interface size", place.min, &labels, &hints, chosen, &look).1;
         });
     } else {
         row(ui, title, &note, egui::Vec2::ZERO, |_, _| {});
-        let (place, _) = ui.allocate_exact_size(vec2(ui.available_width(), size.y + 12.0), Sense::hover());
-        clicked = crate::studio::pill_switch(ui, "interface size", place.min, &labels, &hints, chosen, look).1;
+        let across = ui.available_width();
+        // Keep all seven choices on one track by sharing the width to lose across their padding.
+        let excess = (size.x - across).max(0.0);
+        look.pad = (look.pad - excess / (2.0 * labels.len() as f32)).max(0.0);
+        let (place, _) = ui.allocate_exact_size(vec2(across, size.y + 12.0), Sense::hover());
+        clicked = crate::studio::pill_switch(ui, "interface size", place.min, &labels, &hints, chosen, &look).1;
     }
     if let Some(at) = clicked {
         state.interface_size = InterfaceSize::ALL[at];
+        ui.ctx().request_repaint();
     }
 }
 
@@ -715,7 +766,7 @@ fn copyright(ui: &mut egui::Ui, state: &mut HomeState, show: &Show) {
 
 /// "Your church's CCLI licence" and its field, in the fixed-width face.
 fn licence(ui: &mut egui::Ui, state: &mut HomeState) {
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing.x = 12.0;
         ui.label(
             egui::RichText::new(t("settings.copyright.licence", "Your church\u{2019}s CCLI licence")).color(TEXT_DIM),
@@ -1310,7 +1361,7 @@ fn about_page(ui: &mut egui::Ui, state: &mut HomeState) {
         Some(Some(AboutKey::Page(page))) => open_page(state, page),
         Some(Some(AboutKey::Ask)) => state.report_request.open(None),
         Some(Some(AboutKey::SetUp)) => {
-            state.preferences_open = false;
+            state.close_settings();
             state.menu_asked = Some(crate::menubar::Action::SetUp);
         }
         Some(None) => crate::whats_new::open_over_about(state),
@@ -1416,6 +1467,7 @@ fn group_uses(state: &mut HomeState, show: &Show) -> std::sync::Arc<Vec<usize>> 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::studio::GAP;
 
     #[test]
     fn every_page_is_in_one_group_and_can_be_asked_for_by_name() {
@@ -1810,6 +1862,115 @@ mod tests {
                 }
             });
         }
+    }
+
+    #[test]
+    fn every_settings_page_fits_and_scrolls_in_the_smallest_main_window() {
+        use crate::studio::{LEFT_WIDTH, RIGHT_WIDTH, TOP_BAR};
+        use egui::{Event, Modifiers, MouseWheelUnit, RawInput};
+
+        fn visible_words(shape: &egui::Shape, clip: Rect, page: Rect, out: &mut Vec<(String, Rect)>) {
+            match shape {
+                egui::Shape::Text(text) if !text.galley.text().trim().is_empty() => {
+                    let bounds = text.visual_bounding_rect();
+                    if page.contains(bounds.center()) && bounds.intersects(clip) {
+                        // Compare what is actually drawn. A few labels have their own clip,
+                        // such as screen names and readouts.
+                        let drawn = bounds.intersect(clip);
+                        if drawn.is_positive() {
+                            out.push((text.galley.text().to_owned(), drawn));
+                        }
+                    }
+                }
+                egui::Shape::Vec(shapes) => {
+                    shapes.iter().for_each(|shape| visible_words(shape, clip, page, out));
+                }
+                _ => {}
+            }
+        }
+
+        crate::i18n::with_language(crate::i18n::Language::English, || {
+            let show = Show::new(Vec::new());
+            let screen = Rect::from_min_size(pos2(0.0, 0.0), vec2(1100.0, 700.0));
+            let page = Rect::from_min_max(
+                pos2(LEFT_WIDTH + 2.0 * GAP, TOP_BAR),
+                pos2(1100.0 - RIGHT_WIDTH - 2.0 * GAP, 700.0 - GAP),
+            );
+            for (pane, details) in Pane::all().map(|pane| (pane, false)).chain([(Pane::Screens, true)]) {
+                let ctx = crate::studio::tests::styled();
+                let mut state = HomeState {
+                    preferences_open: true,
+                    preferences_pane: pane,
+                    screen_details_open: details,
+                    ..HomeState::default()
+                };
+                let mut first = Vec::new();
+                let mut scrolled = false;
+                for step in 0..14 {
+                    let events = if step > 1 {
+                        vec![
+                            Event::PointerMoved(pos2(page.min.x + 5.0, page.center().y)),
+                            Event::MouseWheel {
+                                unit: MouseWheelUnit::Point,
+                                delta: vec2(0.0, -195.0),
+                                modifiers: Modifiers::NONE,
+                                phase: egui::TouchPhase::Move,
+                                source: egui::MouseWheelSource::Wheel,
+                            },
+                        ]
+                    } else {
+                        vec![]
+                    };
+                    let raw = RawInput {
+                        screen_rect: Some(screen),
+                        events,
+                        time: Some(f64::from(step) * 0.2),
+                        ..RawInput::default()
+                    };
+                    let output = ctx.run_ui(raw, |ui| {
+                        super::super::home_ui(
+                            ui,
+                            &show,
+                            &mut state,
+                            &sp_model::Theme::builtin(),
+                            &mut |_| None,
+                            super::super::Preview::default(),
+                            None,
+                        );
+                    });
+                    assert!(state.preview_painted, "{pane:?}: preview");
+                    assert_eq!(output.viewport_output.len(), 1, "{pane:?}: one viewport");
+                    let mut words = Vec::new();
+                    for painted in &output.shapes {
+                        visible_words(&painted.shape, painted.clip_rect, page, &mut words);
+                    }
+                    assert!(words.iter().any(|(label, _)| label == pane.name()), "{pane:?}: page heading");
+                    assert!(words.len() > 2, "{pane:?}: content");
+                    for (i, (label, bounds)) in words.iter().enumerate() {
+                        assert!(
+                            bounds.min.x >= page.min.x - 1.0 && bounds.max.x <= page.max.x + 1.0,
+                            "{pane:?}: {label} at {bounds:?}"
+                        );
+                        for (other, there) in &words[..i] {
+                            let overlap = bounds.intersect(*there);
+                            assert!(
+                                overlap.width() <= 3.0 || overlap.height() <= 3.0,
+                                "{pane:?}: {label:?} at {bounds:?} overlaps {other:?} at {there:?}",
+                            );
+                        }
+                    }
+                    if step == 1 {
+                        first.clone_from(&words);
+                    } else if step > 1 {
+                        scrolled |= first != words;
+                    }
+                    output.drop_without_applying_deltas();
+                }
+                if matches!(pane, Pane::Keys | Pane::Slides | Pane::Groups) {
+                    assert!(scrolled, "{pane:?}: the middle scrolls");
+                }
+            }
+        });
     }
 
     #[test]

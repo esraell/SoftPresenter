@@ -446,8 +446,7 @@ fn sheet_rect(screen: Rect, content: f32) -> Rect {
 /// What the What's new key and action do (Settings › About's key, Help › What's New on a Mac,
 /// `sp menu WhatsNew`): Settings opens at About, with the window over it, on the version running.
 pub fn open_over_about(state: &mut crate::home::HomeState) {
-    state.preferences_open = true;
-    state.preferences_pane = crate::home::Pane::About;
+    state.open_settings_at(crate::home::Pane::About);
     // The update work passes the version coming here instead, while one is downloading or ready,
     // and that build's changelog with it: the one built in never has a version newer than itself.
     state.whats_new.open(crate::updates::VERSION);

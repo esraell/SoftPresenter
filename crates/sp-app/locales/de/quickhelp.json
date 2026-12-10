@@ -206,7 +206,7 @@
   "quickhelp.tools.message.name": "Der Name dieser Nachricht in der Liste.",
   "quickhelp.tools.message.token": "Die Uhr oder einen Timer in den Text einfügen; der Wert bleibt aktuell, solange die Nachricht gezeigt wird.",
   "quickhelp.tools.message.words": "Der Text, den diese Nachricht auf den Bildschirmen zeigt.",
-  "quickhelp.tools.stage.add_screen": "Einen Bildschirm auf der Bühne hinzufügen und im Fenster „Bildschirme“ öffnen, um zu wählen, wohin er geht.",
+  "quickhelp.tools.stage.add_screen": "Einen Bildschirm auf der Bühne hinzufügen und in den Einstellungen unter „Bildschirme“ öffnen, um zu wählen, wohin er geht.",
   "quickhelp.tools.stage.message": "Text nur für die Bildschirme auf der Bühne, etwa eine Notiz für die Band.",
   "quickhelp.tools.stage.screen": "Für welche Bildschirme auf der Bühne die Layouts darunter gelten.",
   "quickhelp.tools.timer.card": "Die Einstellungen dieses Timers unter der Karte öffnen oder zuklappen. Auf eine Folie gezogen, startet der Timer, wenn diese Folie auf den Bildschirm kommt.",

@@ -1,4 +1,5 @@
 {
+  "menubar.screens.configure": "Bildschirme konfigurieren…",
   "_note": "German (du, lower case; German capitalisation; „…“ for quotation marks), not yet reviewed by a German speaker. The glossary is in docs/translating.md. The Mac's menu bar (menubar.rs): the menus' titles and items as drawn, and the items macOS runs, in Apple's own German as AppKit, Notes and Calendar on the Mac write them (Ablage, Bearbeiten, Darstellung, Fenster, Hilfe; Einsetzen, Einsetzen und Stil anpassen; Im Dock ablegen, Zoomen, Vollbildmodus; „Einstellungen\u00a0…“ and „Suchen\u00a0…“ with Apple's no-break space before the ellipsis); the app's own items follow the glossary (Neues Lied, Importieren…, Tasten…); `sp menu` keeps the English names.",
   "menubar.file": "Ablage",
   "menubar.edit": "Bearbeiten",

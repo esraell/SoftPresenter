@@ -2445,9 +2445,6 @@ impl crate::App {
             view.quiet = quiet;
             if changed || client.phase.busy() {
                 running.home_window.request_redraw();
-                for panel in &running.panels {
-                    panel.window.request_redraw();
-                }
             }
         }
         let files_at = (!self.canva.old_files.is_empty()).then(|| Instant::now() + Duration::from_secs(1));

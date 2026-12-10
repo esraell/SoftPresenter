@@ -1,5 +1,4 @@
-//! How the surface of a window drawn with the interface toolkit (the operator's window, Screens,
-//! Settings) is really set up, kept apart from the size its window has.
+//! How the operator's window surface is set up, kept apart from the size its window has.
 //!
 //! Setting a surface up waits for the GPU to come idle, and is lost when the screens' thread
 //! hands in work at that moment (see `output::configure`). A lost set-up leaves the surface as
@@ -303,37 +302,18 @@ impl SetUp {
     }
 }
 
-/// Which window a surface belongs to.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Of {
-    /// The operator's (home) window.
-    Operator,
-    /// Screens or Settings.
-    Panel,
-}
-
-impl Of {
-    fn words(self) -> &'static str {
-        match self {
-            Of::Operator => "the operator's window",
-            Of::Panel => "the Screens or Settings window",
-        }
-    }
-}
-
 /// What a window's surface said when asked for its next picture, and how long it took to say
 /// it, noted in `set_up` ([`SetUp::kept_waiting`], [`SetUp::came_at_once`]) and said in the
 /// log when the window stops being shown and when it is shown again.
-pub(crate) fn asked(set_up: &mut SetUp, of: Of, timed_out: bool, took: Duration, now: Instant) {
+pub(crate) fn asked(set_up: &mut SetUp, timed_out: bool, took: Duration, now: Instant) {
     if timed_out || (cfg!(target_os = "linux") && took >= KEPT_WAITING) {
         if let Some(wait) = set_up.kept_waiting(now) {
             crate::applog::event(
                 "window",
                 &format!(
-                    "{} isn't being shown: its next picture {} {:.1} s. It is laid out as before, and its surface \
+                    "The operator's window isn't being shown: its next picture {} {:.1} s. It is laid out as before, and its surface \
                      is asked for a picture again after {:.0} s, then less and less often (up to {:.0} s apart), or \
                      when the window is used.",
-                    of.words(),
                     if timed_out { "had not come after" } else { "took" },
                     took.as_secs_f64(),
                     wait.as_secs_f64(),
@@ -344,7 +324,10 @@ pub(crate) fn asked(set_up: &mut SetUp, of: Of, timed_out: bool, took: Duration,
     } else if let Some(lasted) = set_up.came_at_once(now) {
         crate::applog::event(
             "window",
-            &format!("{} is shown again, {:.0} s after its pictures stopped coming.", of.words(), lasted.as_secs_f64()),
+            &format!(
+                "The operator's window is shown again, {:.0} s after its pictures stopped coming.",
+                lasted.as_secs_f64()
+            ),
         );
     }
 }
@@ -352,15 +335,15 @@ pub(crate) fn asked(set_up: &mut SetUp, of: Of, timed_out: bool, took: Duration,
 /// Testing aid: SOFTPRESENTER_WINDOW_NOT_SHOWN=<seconds> has the operator's window's surface
 /// give no picture from that many seconds after the start: each time it is asked it waits a
 /// second and gives none, as a Linux Wayland desktop does for a window it shows nowhere.
-/// Screens and Settings are left alone. True when this asking is one of those (the second has
+/// True when this asking is one of those (the second has
 /// been waited then).
-pub(crate) fn not_shown_aid(of: Of) -> bool {
+pub(crate) fn not_shown_aid() -> bool {
     static FROM: std::sync::OnceLock<Option<Instant>> = std::sync::OnceLock::new();
     let from = FROM.get_or_init(|| {
         let after = crate::testing_aids::var("SOFTPRESENTER_WINDOW_NOT_SHOWN")?.trim().parse::<f32>().ok()?;
         Instant::now().checked_add(Duration::try_from_secs_f32(after).ok()?)
     });
-    if of != Of::Operator || from.is_none_or(|from| Instant::now() < from) {
+    if from.is_none_or(|from| Instant::now() < from) {
         return false;
     }
     std::thread::sleep(Duration::from_secs(1));
@@ -372,11 +355,7 @@ pub(crate) fn set_up(
     device: &wgpu::Device,
     surface: &wgpu::Surface<'static>,
     config: &wgpu::SurfaceConfiguration,
-    of: Of,
 ) -> bool {
-    if of == Of::Panel {
-        return crate::output::configure(device, surface, config);
-    }
     if race_aid_loses() {
         crate::applog::event("window", "Testing aid: a set-up of the operator's window's surface was lost");
         return false;
@@ -434,12 +413,8 @@ pub(crate) fn race_aid_start(window: (u32, u32)) -> (u32, u32) {
 /// Testing aid: says once, for SOFTPRESENTER_SURFACE_RACE, that a frame was drawn into the
 /// operator's window's surface after its lost set-ups, and at what size, so a test knows the
 /// window was really drawn (a window covered by others is given no picture on a Mac).
-pub(crate) fn race_aid_drew(of: Of, size: [u32; 2]) {
-    if of == Of::Operator
-        && race_aid_asked() > 0
-        && RACE_OVER.load(Ordering::Relaxed)
-        && !RACE_DREW.swap(true, Ordering::Relaxed)
-    {
+pub(crate) fn race_aid_drew(size: [u32; 2]) {
+    if race_aid_asked() > 0 && RACE_OVER.load(Ordering::Relaxed) && !RACE_DREW.swap(true, Ordering::Relaxed) {
         crate::applog::event(
             "window",
             &format!("Testing aid: the operator's window was drawn at {}x{} after its lost set-ups", size[0], size[1]),
@@ -645,11 +620,11 @@ mod tests {
         let start = Instant::now();
         let mut set_up = SetUp::new(config(800, 600), 8192, start, |_| true);
         let now = start + KEPT_WAITING;
-        asked(&mut set_up, Of::Operator, false, KEPT_WAITING, now);
+        asked(&mut set_up, false, KEPT_WAITING, now);
         assert_eq!(set_up.may_ask(now), !cfg!(target_os = "linux"));
 
         let mut set_up = SetUp::new(config(800, 600), 8192, start, |_| true);
-        asked(&mut set_up, Of::Operator, true, FRAME, now);
+        asked(&mut set_up, true, FRAME, now);
         assert_eq!(set_up.next_ask(), Some(now + ASK_AGAIN_AFTER));
     }
 

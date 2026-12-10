@@ -511,6 +511,10 @@ impl ReportRequest {
         }
     }
 
+    pub fn shown_in(&self, place: Place) -> bool {
+        self.shown && self.place == place
+    }
+
     /// Puts the window away, keeping what is typed; once sent, it opens empty next time.
     pub fn close(&mut self) {
         self.shown = false;
@@ -889,7 +893,7 @@ fn key_width(ui: &egui::Ui, words: &str) -> f32 {
 /// The window, over the window of `ctx` (the one `place` names), while it is shown there.
 pub fn window(ctx: &egui::Context, ask: &mut ReportRequest, place: Place) {
     ask.poll();
-    if !ask.shown || ask.place != place {
+    if !ask.shown_in(place) {
         return;
     }
     // Testing aid: `demo("live-send")` presses Send once the gathering is in.

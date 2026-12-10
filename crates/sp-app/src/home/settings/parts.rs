@@ -127,12 +127,19 @@ fn keyed_head(ui: &mut egui::Ui, title: &str, about: &str, key: &str) -> bool {
     let title = lines(ui, title, semibold(15.0), TEXT, f32::INFINITY, TITLE_LINE);
     let font = FontId::proportional(11.5);
     let key_size = vec2(widest(ui, &[key], &font) + 18.0, 24.0);
-    let room = (width - title.size().x - key_size.x - 2.0 * HEAD_BETWEEN).max(60.0);
-    let about = words(ui, &about.to_uppercase(), fixed(CAPS), TEXT_FAINT, CAPS_SPACING, room);
-    let height = title.size().y.max(about.size().y + 2.0).max(key_size.y);
+    let room = width - title.size().x - key_size.x - 2.0 * HEAD_BETWEEN;
+    let under = room < 60.0;
+    let about =
+        words(ui, &about.to_uppercase(), fixed(CAPS), TEXT_FAINT, CAPS_SPACING, if under { width } else { room });
+    let head = title.size().y.max(key_size.y);
+    let height = if under { head + 4.0 + about.size().y } else { head.max(about.size().y + 2.0) };
     let (place, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
     let title_height = title.size().y;
-    let about_at = pos2(place.min.x + title.size().x + HEAD_BETWEEN, place.min.y + 2.0);
+    let about_at = if under {
+        pos2(place.min.x, place.min.y + head + 4.0)
+    } else {
+        pos2(place.min.x + title.size().x + HEAD_BETWEEN, place.min.y + 2.0)
+    };
     ui.painter().galley(place.min, title, TEXT);
     ui.painter().galley(about_at, about, TEXT_FAINT);
     let at = Rect::from_min_size(
@@ -278,16 +285,18 @@ fn inked_row(
     draw: impl FnOnce(&mut egui::Ui, Rect),
 ) -> Rect {
     let width = ui.available_width();
-    let room = note_room(width, control.x);
+    let stacked = control.x > 0.0 && width - control.x - 16.0 < 80.0;
+    let room = if stacked { width } else { note_room(width, control.x) };
     let (label, note, text) = row_words(ui, label, ink, note, room);
-    let inner = text.max(control.y);
+    let inner = if stacked { text + 8.0 + control.y } else { text.max(control.y) };
     let (place, _) = ui.allocate_exact_size(vec2(width, inner + 24.0), Sense::hover());
     if lined {
         ui.painter().hline(place.x_range(), place.min.y + 0.5, Stroke::new(1.0, LINE));
     }
-    let top = place.min.y + 12.0 + (inner - text) / 2.0;
+    let top = place.min.y + 12.0 + if stacked { 0.0 } else { (inner - text) / 2.0 };
     paint_row_words(ui, pos2(place.min.x, top), ink, label, note);
-    let at = pos2(place.max.x - control.x, place.min.y + 12.0 + (inner - control.y) / 2.0);
+    let control_top = if stacked { top + text + 8.0 } else { place.min.y + 12.0 + (inner - control.y) / 2.0 };
+    let at = pos2(place.max.x - control.x, control_top);
     draw(ui, Rect::from_min_size(at, control));
     Rect::from_min_size(pos2(place.min.x, top), vec2(room, text))
 }

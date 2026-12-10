@@ -110,15 +110,12 @@ pub fn home_zoom(size: InterfaceSize, window: Vec2) -> f32 {
         InterfaceSize::Automatic => automatic(window),
         InterfaceSize::Percent(percent) => f32::from(percent) / 100.0,
     };
-    // `room` is never under 1: it only holds back a factor over 1.
-    wanted.min(room(window, HOME_LEAST)).max(wanted.min(1.0))
+    fit_zoom(wanted, window, HOME_LEAST)
 }
 
-/// The factor a window of its own (Settings, Screens) draws at: the home window's, so every
-/// window looks the same, as far as it has room for its least size (the home window's 80% or
-/// 90% always has it).
-pub fn panel_zoom(home: f32, window: Vec2, least: Vec2) -> f32 {
-    home.min(room(window, least)).max(home.min(1.0))
+fn fit_zoom(wanted: f32, window: Vec2, least: Vec2) -> f32 {
+    // `room` is never under 1: it only holds back a factor over 1.
+    wanted.min(room(window, least)).max(wanted.min(1.0))
 }
 
 /// How much larger than their usual size the window's pictures of slides are drawn (thumbnails
@@ -137,7 +134,7 @@ pub fn scaled((w, h): (u32, u32), scale: f32) -> (u32, u32) {
 }
 
 /// What a window's factor is worked out from: its size in pixels, its display's scale, and what
-/// is asked for (the setting, or for a window of its own, the home window's factor).
+/// is asked for (the Interface size setting).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Seen {
     size: (u32, u32),
@@ -148,10 +145,6 @@ pub struct Seen {
 impl Seen {
     pub fn home(size: (u32, u32), scale: f64, setting: InterfaceSize) -> Seen {
         Seen { size, scale: scale.to_bits(), asked: setting.number() }
-    }
-
-    pub fn panel(size: (u32, u32), scale: f64, home: f32) -> Seen {
-        Seen { size, scale: scale.to_bits(), asked: (home * 1000.0).round() as u32 }
     }
 }
 
@@ -278,11 +271,11 @@ mod tests {
         }
         let at_80 = vec2(1920.0, 1080.0) / home_zoom(InterfaceSize::Percent(80), vec2(1920.0, 1080.0));
         assert!((at_80.x - 2400.0).abs() < 0.5 && (at_80.y - 1350.0).abs() < 0.5, "{at_80:?}");
-        // Settings and Screens follow it, at any size of their own, smaller than their least too.
+        // The width and height constraint also preserves smaller requested factors.
         let least = vec2(820.0, 560.0);
         for window in [vec2(1040.0, 720.0), vec2(820.0, 560.0), vec2(700.0, 500.0), vec2(2400.0, 1600.0)] {
-            assert!(close(panel_zoom(0.8, window, least), 0.8), "{window:?}");
-            assert!(close(panel_zoom(0.9, window, least), 0.9), "{window:?}");
+            assert!(close(fit_zoom(0.8, window, least), 0.8), "{window:?}");
+            assert!(close(fit_zoom(0.9, window, least), 0.9), "{window:?}");
         }
     }
 
@@ -314,12 +307,12 @@ mod tests {
     }
 
     #[test]
-    fn a_window_of_its_own_follows_the_home_window_as_far_as_it_has_room() {
+    fn the_window_fits_the_requested_zoom_as_far_as_it_has_room() {
         let least = vec2(820.0, 560.0);
-        assert!(close(panel_zoom(1.6, vec2(1664.0, 1152.0), least), 1.6));
-        assert!(close(panel_zoom(1.6, vec2(1040.0, 720.0), least), 1.25), "made smaller: as much as fits");
-        assert!(close(panel_zoom(1.0, vec2(2000.0, 1400.0), least), 1.0), "never larger than the home window");
-        assert!(close(panel_zoom(1.6, vec2(700.0, 500.0), least), 1.0));
+        assert!(close(fit_zoom(1.6, vec2(1664.0, 1152.0), least), 1.6));
+        assert!(close(fit_zoom(1.6, vec2(1040.0, 720.0), least), 1.25), "made smaller: as much as fits");
+        assert!(close(fit_zoom(1.0, vec2(2000.0, 1400.0), least), 1.0), "never larger than requested");
+        assert!(close(fit_zoom(1.6, vec2(700.0, 500.0), least), 1.0));
     }
 
     #[test]

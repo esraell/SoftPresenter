@@ -748,10 +748,17 @@ pub fn pane(ui: &mut egui::Ui, view: &mut View) {
     ui.add_space(12.0);
 
     crate::studio::caption(ui, t("mirror.name.caption", "THE NAME DEVICES SEE"));
-    ui.horizontal(|ui| {
-        let field = ui.add(egui::TextEdit::singleline(&mut view.name).desired_width(300.0).char_limit(NAME_MOST)).hint(
-            t("quickhelp.mirror.name", "The name phones and iPads see when they look for a screen to mirror to."),
-        );
+    ui.horizontal_wrapped(|ui| {
+        let field = ui
+            .add(
+                egui::TextEdit::singleline(&mut view.name)
+                    .desired_width(ui.available_width().min(300.0))
+                    .char_limit(NAME_MOST),
+            )
+            .hint(t(
+                "quickhelp.mirror.name",
+                "The name phones and iPads see when they look for a screen to mirror to.",
+            ));
         let entered = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
         let changed = clean_name(&view.name) != view.name_now;
         let use_it = ui

@@ -443,9 +443,7 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   sentence keeps three lines' room from the start, so choosing a folder moves nothing; with
   three folders or more it names the first two and counts the others ("…, Choir, Youth and 3 more
   folders."). The keys stay beside the words only where one folder of an ordinary name (28
-  letters) fits in those three lines beside them (a Settings window 980 to 1030 points wide or
-  more, by language); in
-  a narrower Settings window they go under the sentence, at its left, and the sentence has the
+  letters) fits in those three lines beside them. On a narrower Settings page they go under the sentence, at its left, and the sentence has the
   card's whole width. The window's width and the language decide which, never the folders chosen.
   One folder of an ordinary name comes whole; a longer one, or the two named among several, is
   cut in its middle with "…" where the sentence would take more than its three lines, never to
@@ -1348,7 +1346,7 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   layout. A note says when those screens are off. The pictures update when the slide, stage
   message or clock's minute changes. A timer in a picture shows the time it starts from.
   Before the first stage screen is set up, Add a Stage Screen… sits at the right of the heading
-  and opens the new screen in the Screens window to choose where it goes. The layout tiles are
+  and opens the new screen in Settings › Screens to choose where it goes. The layout tiles are
   previews in this view. Only whole rows that fit are shown. If there is room for only the note,
   it says what a stage screen can show.
 - A slide can carry the same actions as a macro, done when it goes on screen (its menu's
@@ -1523,7 +1521,7 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
     (Ctrl or Alt) is the menus': each says so in a sentence, and it goes on listening. On a
     Mac the menus' items are greyed while it listens, so Command-Q there only gets its
     sentence. Esc, a
-    click anywhere else, or leaving the Settings window stops it. Reset to Defaults takes the
+    click anywhere else, or leaving Settings stops it. Reset to Defaults takes the
     added keys out; choosing a layout leaves them.
   - **The list of keys (`?`)** writes these keys as the table has them now: one row for each
     action that has keys, "Button only" for a clear no key does, and one row for the keys set
@@ -2509,18 +2507,18 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
 ## Screens
 - Any number of audience screens, each sent to a display, a window, the network over NDI, or
   a Blackmagic Design DeckLink card's output (SDI or HDMI), all showing the same picture, set up in the
-  Screens window (**Option-Command-1**).
+  screen editor in Settings › Screens (**Option-Command-1**).
 - **A screen switched off keeps where it goes.** Its card's On key in Settings › Screens, Off
-  under Output in the Screens window, the X on a screen that fills a display, closing a
+  under Output in the screen editor in Settings › Screens, the X on a screen that fills a display, closing a
   screen's window and `sp screen set SCREEN output=off` all do the same: the screen stops going
   out but keeps its display or window, its NDI name, sound and rate, and its DeckLink output,
-  format and keyer, and On brings it back exactly as it was (in the Screens window, choosing
+  format and keyer, and On brings it back exactly as it was (in the screen editor in Settings › Screens, choosing
   where it went does too; choosing somewhere else sends it there, switched on). A display or
   window screen switched off shows nothing and closes its window; one on NDI or a DeckLink
   output goes on sending, black (clear for a see-through screen, with no sound), as every
   screen of its kind does while the kind is switched off, so a stream or switcher keeps it as
   a source. Its status says "Switched off", or "Off · sending black". A screen with nowhere to
-  go yet (a new one, or one saved going nowhere) is set up in the Screens window first; its
+  go yet (a new one, or one saved going nowhere) is set up in the screen editor in Settings › Screens first; its
   card's On key opens it there. Its − asks before a screen goes ("Remove the screen
   “Lobby”? Nothing more is sent to it, and its settings go. This can't be undone."), as Undo
   can't bring a screen back.
@@ -2676,7 +2674,7 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   and can play it; else in 1080i59.94, the usual HD format for SDI where power is 60 Hz (else
   1080i50, else the device's first 1080-line format). Set it to what the switcher or projector
   expects; a screen keeps the format it has, whatever Desktop Video Setup is changed to later.
-  Under the format, the Screens window says where it comes from ("1080p30, as Desktop Video
+  Under the format, the screen editor in Settings › Screens says where it comes from ("1080p30, as Desktop Video
   Setup has it"; "1080i59.94, the usual HD format: Desktop Video Setup sets none"; or for
   another, "720p50, set in SoftPresenter: Desktop Video Setup sets none"), and so do `sp
   screens`, `sp decklink` and `decklink-check`. Where Desktop Video Setup has another format
@@ -2694,13 +2692,13 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   does on the other screens, as it does over NDI, and a video behind it keeps moving through
   the fade. A device that stops, is taken away or has its profile
   changed in Desktop Video Setup is opened again every two seconds until it plays; the operator
-  is told when one stops, the Screens window and `sp screens` say what each is doing, and the
+  is told when one stops, the screen editor in Settings › Screens and `sp screens` say what each is doing, and the
   log has a line each minute for each output: frames played, late and dropped, and the new
   pictures it was given. A quiet run (a
   test) never opens a card. Windows has no DeckLink outputs yet.
 - **Keying with a DeckLink card.** Where the card can key (a DeckLink Duo 2 can once Desktop
   Video Setup pairs its connectors: one sub-device, full duplex), keying is one choice, the
-  first of a DeckLink audience screen's settings in the Screens window: **Keyer: Off** (no
+  first of a DeckLink audience screen's settings in the screen editor in Settings › Screens: **Keyer: Off** (no
   keying: the picture goes out whole, as a display shows it), **Fill and key** (two cables to a
   switcher's keyer: the card sends the picture on one connector and its key on the one paired
   with it, on a Duo 2 fill on SDI 2 and key on SDI 1, in step), or **Over the card's input**
@@ -2731,7 +2729,7 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
 - Stage screens for the people on stage: the words on screen now, the next slide's words, the
   time, a running timer and the stage message.
 - **The frame rate of an NDI screen.** Each screen sent over NDI says how many pictures a second
-  it sends, chosen under **Frame rate** in the Screens window: 29.97 (as new and existing
+  it sends, chosen under **Frame rate** in the screen editor in Settings › Screens: 29.97 (as new and existing
   screens are), 30, 59.94, 60, 25 or 50 (`sp screen set SCREEN rate=59.94`; `sp screens` says a
   rate other than 29.97, and its JSON has `rate`), kept in `screens.json`. Choose the rate the
   equipment that shows the screen plays at: a decoder, switcher or television at 59.94 or 29.97
@@ -2751,7 +2749,7 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   sound of videos (behind the words, in a box on a slide, on the Announcements layer) and the
   audio playlists, crossfades and all, as loud as the speakers play it, so the operator's
   mute and volume apply to both and a muted video is silent on the stream too. On unless
-  switched off: each NDI screen has **Sound: Send what plays** in the Screens window
+  switched off: each NDI screen has **Sound: Send what plays** in the screen editor in Settings › Screens
   (`sp screen set SCREEN sound=on|off`; `sp screens` says "no sound" for one switched off),
   kept in `screens.json`. The sound is stereo at 48,000 samples a second, mixed once for all
   NDI screens and sent in blocks of 20 ms, each at the moment its sound is heard and carrying
@@ -2785,7 +2783,7 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   screens draw it at. A window that shows the same picture at 1920 × 1080 has each step copied
   back as it painted it, so the fade is not drawn twice; otherwise the fade is drawn for NDI
   as for a window (the two slides once each into textures and then blended, or from the slides
-  while a video moves). Stage screens still change at once. The Screens window and `sp screens`
+  while a video moves). Stage screens still change at once. The screen editor in Settings › Screens and `sp screens`
   say how many receivers each NDI screen has, or that nobody is watching. The number is NDI's
   own (NDI's monitor app, for one, counts as two receivers); with an NDI too old to count
   them, the screen is drawn and sent all the time.
@@ -2937,7 +2935,7 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   screen), so a stream keeps its source. A
   screen in a window opens on a display the operator doesn't work on when there is one.
 - A screen keeps the display it was set to, by name. If that display isn't connected, the
-  Screens window shows it as disconnected and the screen shows nothing anywhere (it never
+  screen editor in Settings › Screens shows it as disconnected and the screen shows nothing anywhere (it never
   jumps to another display); it goes back to its display as soon as it is connected again.
 - A screen never strays onto the operator's display. When a projector is switched off or its
   cable drops, the system moves that screen's window onto the main display; SoftPresenter
@@ -2949,8 +2947,8 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   swap places in the list. (Macs: the system's own word that displays changed; elsewhere the
   displays are looked at once a second.)
   Identify Screens marks each screen with its name, a border and a wash of its own colour that
-  breathes a few times to catch the eye (the Screens window shows each screen's colour beside
-  it). While it is on, however it was started (the menu bar or the Screens window), the row
+  breathes a few times to catch the eye (the screen editor in Settings › Screens shows each screen's colour beside
+  it). While it is on, however it was started (the menu bar or the screen editor in Settings › Screens), the row
   under the preview says "Identifying the screens: the room sees it" with **Stop**, which ends it,
   before anything else that plays; choosing Identify Screens again ends it too. The Screens menu
   puts a test pattern
@@ -2959,7 +2957,7 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   lobby screen might show only the media), its colour where nothing is drawn, and how much of
   each edge to cover for a screen that cuts them off.
 - **VoxLive captions, per screen.** While VoxLive is connected and has screens, each audience
-  screen's look has a line of its own under the layers in the Screens window: VoxLive captions,
+  screen's look has a line of its own under the layers in the screen editor in Settings › Screens: VoxLive captions,
   On or Off, with a sentence saying what it does ("On: this screen shows the captions while
   VoxLive is live." or "Off: while captions are live elsewhere, this screen shows nothing in
   place of the slide."; the line keeps the room of the longer of the two, so switching moves
@@ -3022,7 +3020,7 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   Soft edges chooses how a partly solid pixel's colour is sent, Straight (the usual, and NDI's
   own way) or Premultiplied, for whatever the switcher expects. A display or window can't show
   see-through, so there the screen shows its picture solid: the colours as they are, or
-  premultiplied (as over black). The Screens window's small picture of the screen has a
+  premultiplied (as over black). The screen editor’s small picture of the screen has a
   chequerboard behind it; the Program preview shows the room's picture, not the see-through one.
 - **Key and fill.** For a switcher that takes the words and their shape as two inputs, another
   audience screen can be made the Key of a see-through one: it shows how solid each pixel of
@@ -3032,7 +3030,7 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   included: on two displays or windows, from the picture painted for the fill's window as it is
   given it; on two NDI names, from the same pixels read back from the GPU once and handed to
   both together. A key whose fill is not going out, or is on the other kind of output (one NDI,
-  one a display), shows black, which keys nothing in, and the Screens window and `sp screens`
+  one a display), shows black, which keys nothing in, and the screen editor in Settings › Screens and `sp screens`
   say why; the key of a solid screen is all white. Two displays, or two NDI names, still go out
   each on its own clock, so unless the outputs are locked together a switcher may get the two
   up to a frame apart; over NDI, one see-through screen (which carries its own alpha) has no
@@ -3060,7 +3058,7 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   the slide before on screen. The log says when a window's picture took a twentieth of a
   second or longer to come, and how long.
 
-<img src="images/screens.png" alt="The Screens window" width="620">
+<img src="images/screens.png" alt="Output, theme, layers and background controls for a screen" width="620">
 
 ## Copyright and settings
 - **The app in other languages** (`i18n.rs`, tables in `crates/sp-app/locales/`; how to add words:
@@ -3075,7 +3073,7 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   layer keys, Clear All, the tool tabs and what is in them), the Bible view, the Bibles window,
   the Edit view (its lists, tools, inspector with its NDI Source section, an NDI box's tag on
   the slide, stage layouts and Edit Words), the Themes view, the
-  find box's results, Settings (every page and what each row of its list says), the Screens window (the list, each screen's output,
+  find box's results, Settings (every page and what each row of its list says), the screen editor in Settings › Screens (the list, each screen's output,
   look, background, key and DeckLink rows, and what each screen is doing, which `sp screens`
   gives in English), the first-start setup, the New Presentation sheet, the confirmation
   sheets, the notices list and everything said in it, and the Mac's menu bar (it changes with the
@@ -3266,14 +3264,16 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   have and they stay sharp. It is the
   toolkit's own zoom: the words are drawn afresh at the new size, never stretched, and the
   slides' thumbnails and both previews are drawn larger with it (up to twice their usual size,
-  only on a display that has the pixels for it), so they stay sharp. Settings and the Screens
-  window draw at the same size, opening that much larger within the display (as far as each has
-  room for its least size). A new window size takes effect once it has stayed the same for a
+  only on a display that has the pixels for it), so they stay sharp. Settings uses the same
+  interface size as the rest of the operator’s window. A new window size takes effect once it has stayed the same for a
   moment, not at every step of a drag. A choice shows at once and is kept with the settings. The
   screens never change; the phone's remote page has its own size. The toolkit's own Command-plus,
   minus and 0 no longer change the size (Command-plus and minus make a slide's words bigger and
   smaller, as the Format menu says).
-- **A Settings window** (Cmd+,), its pages in four groups down the left, each row ending in how
+- **Settings in the main window** (Cmd+, or Ctrl+,), with its pages in four groups down the left
+  and each page scrolling in the middle. The top bar, preview, layer keys, Clear All and tool
+  tabs stay available. Press the Settings key again, or Escape with no field or menu active,
+  to return to the previous view. Each section’s row ends in how
   its page stands in the fixed-width face, with a green light when something is on: **The room**
   (Screens, "3 of 4 on"; AirPlay, On or Off), **On screen** (Slides, with the transition
   for all slides; Groups, each group's colour, name, key and how many slides use it; Language,
@@ -3281,9 +3281,8 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   connected"; AI assistants, Off, Can prepare or Runs screens; Phone remote, Off or how many
   people are connected) and **Advanced** (Keys, Command line, Song files, About), with Set up
   SoftPresenter… under them. There is no General page: its copyright line is in Slides, its
-  Language in Language, its Reload songs in Song files. The window opens at 1040 × 720 and keeps
-  at least 820 × 560, room for the list beside a page in every language (the list scrolls when the
-  window is shorter than it).
+  Language in Language, and its Reload songs in Song files. The sections scroll independently
+  of the page at the main window’s minimum size of 1100 × 700.
 - **Settings › Screens** is a page of cards: how many screens are going out ("2 of 4 going out"),
   and how many need attention, in amber; the check strip (Identify, and the test patterns Off,
   Colour bars, Grid and White, which everyone watching sees); All audience screens and All stage
@@ -3297,12 +3296,11 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   screen, and, while the screens are identified, its colour and name as the screen shows them),
   its colour, its name and an On key, what it is doing (green going out, grey off, amber for
   trouble: never Off's grey), and its kind and where it goes. The On key is the screen's own
-  switch, as Off under Output in the Screens window is: off, it keeps where it goes, and on, it
+  switch, as Off under Output in the screen editor in Settings › Screens is: off, it keeps where it goes, and on, it
   is back as it was (see Screens); a screen with nowhere to go yet has the key open it in the
-  Screens window to choose where. A screen on a display
+  screen editor in Settings › Screens to choose where. A screen on a display
   that isn't plugged in has **Use a window for now**. A click on a card opens that screen in the
-  Screens window (bringing the window in front), where everything about it is set, and the
-  dashed **Add a screen** card adds an audience screen that goes nowhere until it is told where,
+  editor in the middle column. **All screens** returns to the cards. The dashed **Add a screen** card adds an audience screen that goes nowhere until it is told where,
   opened there to be set up.
 - **Integrations** (Settings): the services SoftPresenter works with, each the same card, two
   across where there is room: its logo (VoxLive's and TimelyChurch's, the owner's own; Canva's
@@ -3820,7 +3818,7 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   names every file moved; the window says how many went, only when some did.
 - **What the menu bar did is in the window too, on every system** (Windows and Linux have no menu
   bar; the design has none either): Settings › Screens has Identify and the test patterns (Off,
-  Colour bars, Grid, White: everyone watching sees them), and its cards open the Screens window;
+  Colour bars, Grid, White: everyone watching sees them), and its cards open the screen editor in Settings › Screens;
   Settings › Song files has Find songs on this computer, then Read them
   again (Reload songs) and says what happens when a song was changed elsewhere; Settings › Keys
   has Show keys on buttons; Settings has Report or Request… under its list (the Report a Problem

@@ -1,4 +1,5 @@
 {
+  "menubar.screens.configure": "Configurar pantallas…",
   "_note": "Español de España; see topbar.json. The Mac's menu bar (menubar.rs): the menus' titles and items as the menu bar draws them, and the items macOS runs (About, Services, Hide, Minimize...), in the names Apple's own Spanish menus use (Archivo, Edición, Visualización, Ventana, Ayuda; Pegar y adaptar estilo). lang-tables.js rows were used where they exist (Deshacer, Rehacer, Ajustes, Culto, Biblia, Editar, Cerrar, Eliminar). Only the items the menu bar shows are here: the other commands stay English, for sp menu.",
   "menubar.file": "Archivo",
   "menubar.edit": "Edición",

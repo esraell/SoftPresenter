@@ -537,6 +537,7 @@ fn item_words(action: Action) -> Option<Words> {
     Some(match action {
         A::CheckForUpdates => tk("menubar.app.check_updates", "Check for Updates…"),
         A::Settings => tk("menubar.app.settings", "Settings…"),
+        A::ConfigureScreens => tk("menubar.screens.configure", "Configure Screens…"),
         A::Quit => tk("menubar.app.quit", "Quit SoftPresenter"),
         A::NewSong => tk("menubar.file.new_song", "New Presentation\u{2026}"),
         A::Import => tk("menubar.file.import", "Import…"),

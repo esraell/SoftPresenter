@@ -625,9 +625,6 @@ impl crate::App {
         if *view != fresh {
             *view = fresh;
             running.home_window.request_redraw();
-            for panel in &running.panels {
-                panel.window.request_redraw();
-            }
         }
     }
 

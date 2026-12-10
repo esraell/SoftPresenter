@@ -27,7 +27,9 @@ mod slides;
 pub(crate) use new_sheet::playlist_listed;
 pub use new_sheet::{NewFiles, NewStart, SlidesChoice};
 mod song_report_sheet;
-pub use settings::{Pane, settings_ui};
+pub use settings::Pane;
+#[cfg(test)]
+pub use settings::settings_ui;
 pub use slides::{arrangement_name, chorus_after_name};
 use slides::{found_grid, slide_area, slide_grid};
 pub use song_report_sheet::SongReportSheet;
@@ -522,9 +524,6 @@ pub struct HomeState {
     /// Settings › Screens' Details: a technical line on every screen's card (kept with the
     /// preferences).
     pub screens_details: bool,
-    /// The Screens window is asked to come in front (a card in Settings › Screens was clicked
-    /// while it was open behind).
-    pub screens_to_front: bool,
     /// Slides of a deck whose pictures are still being drawn, with the number of the page each
     /// shows: their strips say "Page 3…" until it is.
     pub pages_waiting: std::collections::HashMap<sp_model::Uuid, usize>,
@@ -630,7 +629,7 @@ pub struct HomeState {
     /// A view asked for from the menu bar: 0 Show, 1 Edit, 2 Bible, 3 Themes. The toolbar
     /// takes it as if its tab had been clicked.
     pub view_request: Option<usize>,
-    /// True while the Settings window is open, and which of its panes is showing.
+    /// Settings covers the current view while preserving its state.
     pub preferences_open: bool,
     pub preferences_pane: Pane,
     /// Settings › Integrations: VoxLive's state, and what is asked of it.
@@ -665,8 +664,8 @@ pub struct HomeState {
     pub media_countdown_wake: Option<(sp_model::Uuid, std::time::Instant)>,
     /// New copyright details for a song, from its Info pop-over.
     pub copyright_request: Option<(usize, sp_model::Copyright)>,
-    /// True while the Screens window is open.
-    pub settings_open: bool,
+    /// Settings › Screens is showing the editor for the selected screen.
+    pub screen_details_open: bool,
     /// The displays connected now, kept up to date by the app.
     pub displays: Vec<DisplayInfo>,
     /// The displays the operator works on (the home window's and the main one), by their
@@ -2268,7 +2267,7 @@ impl Default for HomeState {
             fonts: std::sync::Arc::default(),
             recent_fonts: Vec::new(),
             bible_open: false,
-            settings_open: false,
+            screen_details_open: false,
             displays: Vec::new(),
             operator_displays: Vec::new(),
             view_request: None,
@@ -2400,7 +2399,6 @@ impl Default for HomeState {
             zoom_now: 1.0,
             show_interface_size: false,
             screens_details: false,
-            screens_to_front: false,
             pages_waiting: std::collections::HashMap::new(),
             slides_choice: None,
             new_files: None,
@@ -2541,6 +2539,59 @@ impl HomeState {
     /// Every theme as the window calls it ([`HomeState::theme_shown`]), in their order.
     pub fn themes_shown(&self) -> Vec<String> {
         (0..self.theme_names.len()).filter_map(|at| self.theme_shown(at)).collect()
+    }
+
+    pub fn screens_settings_open(&self) -> bool {
+        self.preferences_open && self.preferences_pane == Pane::Screens
+    }
+
+    pub fn open_settings_at(&mut self, pane: Pane) {
+        if self.preferences_open && pane != self.preferences_pane {
+            self.leave_settings_page();
+        }
+        self.preferences_pane = pane;
+        self.preferences_open = true;
+    }
+
+    /// Opens the selected screen in Settings. With no new selection, keep the last one.
+    pub fn configure_screens(&mut self, selected: Option<usize>) {
+        self.open_settings_at(Pane::Screens);
+        if let Some(selected) = selected {
+            self.screen_selected = selected;
+            self.ndi_draft = None;
+        }
+        self.screen_details_open = true;
+    }
+
+    pub fn close_settings(&mut self) {
+        if self.preferences_open {
+            self.preferences_open = false;
+            self.leave_settings_page();
+        }
+    }
+
+    fn leave_settings_page(&mut self) {
+        if self.preferences_pane == Pane::Screens {
+            self.identify = false;
+            self.screen_details_open = false;
+        }
+        self.keys_card.stop();
+        self.whats_new.close();
+        crate::end_look::settings_closed(self);
+        if self.report_request.shown_in(crate::report_request::Place::Settings) {
+            self.report_request.close();
+        }
+        if matches!(self.ndi_download.shown_in(), Some(crate::ndi_download::Place::Settings)) {
+            self.ndi_download.hide();
+        }
+    }
+
+    pub fn settings_dialog_open(&self) -> bool {
+        self.preferences_open
+            && (self.whats_new.is_open()
+                || self.report_request.shown
+                || self.ndi_download.shown_in().is_some()
+                || self.end_look.is_some_and(|open| open.door == crate::end_look::Door::Settings))
     }
 
     /// Which kind of the Edit view is open, if it is: the one answer to "is the editor open".
@@ -3064,6 +3115,7 @@ impl HomeState {
     /// `/`, Command-F or Find in the menu: the find box takes the keyboard, empty; or, with a
     /// search left open after a drop gave the keys back, with its words still there.
     pub fn open_find(&mut self) {
+        self.close_settings();
         if !self.search_resting || self.library_search.is_none() {
             self.library_search = Some((String::new(), 0));
         }
@@ -3605,6 +3657,42 @@ fn home_view(
     state.lists.songs.check(show, &state.song_keys, hidden, &state.removed_songs);
     // Text boxes are dark wells in the lighter side columns.
     ui.visuals_mut().extreme_bg_color = FIELD;
+    let settings_id = egui::Id::unique("settings visible");
+    let (settings_was_open, settings_was_typing) =
+        ui.data(|data| data.get_temp::<(bool, bool)>(settings_id)).unwrap_or_default();
+    if ui.input(|input| command_key_once(input, egui::Key::Comma)) {
+        state.preferences_open = true;
+    }
+    if ui.input(|input| {
+        input.events.iter().any(|event| {
+            matches!(event, egui::Event::Key { key, physical_key, pressed: true, repeat: false, modifiers }
+                if (*key == egui::Key::Num1 || *physical_key == Some(egui::Key::Num1))
+                    && modifiers.command && modifiers.alt && !modifiers.shift)
+        })
+    }) {
+        state.configure_screens(None);
+    }
+    if state.preferences_open && !settings_was_open {
+        ui.memory_mut(|memory| {
+            if let Some(focused) = memory.focused() {
+                memory.surrender_focus(focused);
+            }
+        });
+    }
+    if state.preferences_open
+        && !settings_was_typing
+        && !ui.ctx().text_edit_focused()
+        && !egui::Popup::is_any_open(ui.ctx())
+        && !state.key_sheet
+        && !state.settings_dialog_open()
+        && !state.alert_open()
+        && state.new_song_sheet.is_none()
+        && state.setup.is_none()
+        && !removing_screen(ui.ctx(), state)
+        && ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
+    {
+        state.close_settings();
+    }
     // The keys for getting around: the views, the tool tabs and their numbers, the screens.
     let voxlive =
         state.voxlive_slot.and_then(|slot| show.presentations().get(slot)).is_some_and(|v| v.slide_count() > 0);
@@ -3626,6 +3714,9 @@ fn home_view(
     // A press that ends on a slider or a menu leaves the keyboard to the show again.
     release_focus(ui.ctx());
     crate::studio::toolbar(ui, show, state, &mut commands);
+    if !state.screens_settings_open() || !state.screen_details_open {
+        ui.data_mut(|data| data.remove::<sp_model::Uuid>(removing_screen_id()));
+    }
     // The Install NDI window, opened from the setup's Screens step or from an NDI Source box,
     // stands in the setup's place while it is shown; left, the setup is back at its step.
     let installing_ndi = state.ndi_download.shown_in() == Some(crate::ndi_download::Place::Home);
@@ -3635,9 +3726,6 @@ fn home_view(
     crate::ndi_download::window::window(ui.ctx(), &mut state.ndi_download, crate::ndi_download::Place::Home);
     // The report window, when it was opened over this window rather than Settings.
     crate::report_request::window(ui.ctx(), &mut state.report_request, crate::report_request::Place::Home);
-    if ui.input(|input| command_key(input, egui::Key::Comma, false)) {
-        state.preferences_open = true;
-    }
     // Command-F searches the library (on the Mac the menu bar's Find does this).
     if ui.input(|input| command_key(input, egui::Key::F, false)) {
         state.open_find();
@@ -3696,6 +3784,21 @@ fn home_view(
     confirm_delete_song(ui, show, state);
     confirm_delete_media(ui, show, state);
     song_report_sheet::show(ui, state);
+    if state.preferences_open {
+        settings::sidebar(ui, state, show);
+        crate::studio::right_column(ui, show, state, preview, &mut commands, |ui, state| {
+            crate::live_tabs::live_tabs(ui, show, state, &mut *thumb);
+        });
+        settings::middle(ui, state, show, &mut commands);
+        crate::keys::key_sheet(ui.ctx(), state);
+        if !settings_was_open {
+            ui.ctx().request_repaint();
+        }
+        let typing = ui.ctx().text_edit_focused();
+        ui.data_mut(|data| data.insert_temp(settings_id, (true, typing)));
+        return commands;
+    }
+    ui.data_mut(|data| data.remove::<(bool, bool)>(settings_id));
     // Delete (or Backspace) deletes what is picked out in the list last clicked: what Undo
     // brings back at once (slides, playlist items), the rest after asking; with neither list
     // last clicked, the slide picked out by a right-click.
@@ -8009,6 +8112,12 @@ fn removing_screen_id() -> egui::Id {
     egui::Id::unique("removing screen")
 }
 
+pub fn removing_screen(ctx: &egui::Context, state: &HomeState) -> bool {
+    state.screens_settings_open()
+        && state.screen_details_open
+        && ctx.data(|data| data.get_temp::<sp_model::Uuid>(removing_screen_id()).is_some())
+}
+
 /// The question the Screens window's − asks, as Undo can't bring a screen back, and the removing
 /// once it is answered. Returns true when the screen went.
 fn confirm_remove_screen(ui: &mut egui::Ui, state: &mut HomeState) -> bool {
@@ -8050,9 +8159,12 @@ pub fn screens_ui(ui: &mut egui::Ui, state: &mut HomeState, output_on: bool) -> 
     state.screen_selected = state.screen_selected.min(state.screens.len().saturating_sub(1));
 
     // The list of screens, with + and − under it, as Mac lists have.
-    egui::Panel::left("screen list")
-        .resizable(false)
-        .exact_size(214.0)
+    let list = if ui.available_width() >= 640.0 {
+        egui::Panel::left("screen list").exact_size(214.0)
+    } else {
+        egui::Panel::top("screen list above").exact_size(158.0)
+    };
+    list.resizable(false).show_separator_line(false)
         .frame(Frame::new().fill(PANEL).inner_margin(egui::Margin { left: 12, right: 12, top: 14, bottom: 12 }))
         .show(ui, |ui| {
             egui::Panel::bottom("screen list buttons").resizable(false).frame(Frame::new()).show(ui, |ui| {
@@ -8193,7 +8305,7 @@ pub fn screens_ui(ui: &mut egui::Ui, state: &mut HomeState, output_on: bool) -> 
         let index = state.screen_selected;
         let Some(screen) = state.screens.get(index).cloned() else { return };
         let (status, shown) = state.screen_status.get(index).cloned().unwrap_or_default();
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.label(egui::RichText::new(screen.name.as_str()).font(crate::studio::semibold(18.0)).color(TEXT));
             let what = if screen.kind == Kind::Stage {
                 t("screens.detail.stage_size", "Stage  ·  1920 × 1080")
@@ -8247,7 +8359,11 @@ pub fn screens_ui(ui: &mut egui::Ui, state: &mut HomeState, output_on: bool) -> 
                 ui.label(egui::RichText::new(t("screens.row.name", "Name")).color(TEXT_DIM));
                 let mut name = screen.name.clone();
                 if ui
-                    .add(egui::TextEdit::singleline(&mut name).desired_width(f32::INFINITY))
+                    .add(
+                        egui::TextEdit::singleline(&mut name)
+                            .id(egui::Id::unique(("screen name", screen.id)))
+                            .desired_width(f32::INFINITY),
+                    )
                     .hint(t("quickhelp.screens.name", "This screen\u{2019}s name, as the lists and Identify show it."))
                     .changed()
                 {
@@ -8412,7 +8528,7 @@ pub fn screens_ui(ui: &mut egui::Ui, state: &mut HomeState, output_on: bool) -> 
                     );
                     ui.label(egui::RichText::new(words).size(11.5).color(Color32::from_rgb(255, 170, 120)));
                     if ui.small_button(crate::ndi_download::install_key()).clicked() {
-                        state.ndi_download.open(crate::ndi_download::Place::Screens);
+                        state.ndi_download.open(crate::ndi_download::Place::Settings);
                     }
                 }
                 ui.hyperlink_to(egui::RichText::new("ndi.video").size(11.5), sp_ndi::DOWNLOAD_URL)
@@ -8425,7 +8541,7 @@ pub fn screens_ui(ui: &mut egui::Ui, state: &mut HomeState, output_on: bool) -> 
             crate::studio::caption(ui, &t("screens.look", "Look").to_uppercase());
             ui.add_space(4.0);
             // The theme its slides are drawn with: the main theme, or one of its own.
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.label(egui::RichText::new(t("screens.look.theme", "Theme")).color(TEXT_DIM))
                     .hint(t("screens.look.theme.hover", "The same words, laid out by this theme on this screen"));
                 ui.add_space(8.0);
@@ -8493,7 +8609,7 @@ pub fn screens_ui(ui: &mut egui::Ui, state: &mut HomeState, output_on: bool) -> 
                 voxlive_row(ui, &mut look.voxlive, index);
             }
             ui.add_space(4.0);
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.label(egui::RichText::new(t("screens.look.colour", "Colour")).color(TEXT_DIM)).hint(t(
                     "screens.look.colour.hover",
                     "Shown where nothing is drawn: around the slide, and when the screen is clear",
@@ -8513,7 +8629,7 @@ pub fn screens_ui(ui: &mut egui::Ui, state: &mut HomeState, output_on: bool) -> 
                 }
             });
             ui.add_space(4.0);
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.label(egui::RichText::new(t("screens.look.edges", "Cover edges")).color(TEXT_DIM)).hint(t(
                     "screens.look.edges.hover",
                     "How much of each edge to cover, in the slide's pixels, for a screen that cuts them off",
@@ -8559,8 +8675,6 @@ pub fn screens_ui(ui: &mut egui::Ui, state: &mut HomeState, output_on: bool) -> 
         });
     });
     state.screens_changed |= changed;
-    // The Install NDI window, from a screen sent over NDI where NDI isn't installed.
-    crate::ndi_download::window::window(ui.ctx(), &mut state.ndi_download, crate::ndi_download::Place::Screens);
     commands
 }
 
@@ -14642,6 +14756,57 @@ mod tests {
         columns.sort_by(|a, b| a.min.x.total_cmp(&b.min.x));
         columns.dedup_by(|a, b| (a.min.x - b.min.x).abs() < 1.0);
         (columns, zoom, ctx.pixels_per_point(), texts)
+    }
+
+    #[test]
+    fn the_settings_key_and_command_comma_open_settings_and_return_to_the_edit_draft() {
+        let (show, mut state) = song_open(&[("Verse 1", 3)], 1);
+        let ctx = crate::studio::tests::styled();
+        let before = state.editing.as_ref().expect("song open").at;
+        let key_id = egui::Id::unique("settings key");
+        let mut clock = 0.0;
+        let mut frame = |state: &mut HomeState, events| {
+            clock += 0.2;
+            let raw = RawInput {
+                screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1100.0, 700.0))),
+                events,
+                time: Some(clock),
+                ..RawInput::default()
+            };
+            let output = ctx.run_ui(raw, |ui| {
+                home_ui(ui, &show, state, &Theme::builtin(), &mut |_| None, Preview::default(), None);
+            });
+            assert_eq!(output.viewport_output.len(), 1);
+            let key = ctx.read_response(key_id).expect("the Settings key").rect;
+            let on = output.shapes.iter().any(|clipped| {
+                matches!(&clipped.shape, egui::Shape::Rect(shape) if shape.rect == key && shape.fill == crate::kit::SEL)
+            });
+            output.drop_without_applying_deltas();
+            (key.center(), on)
+        };
+        let (gear, lit) = frame(&mut state, vec![]);
+        assert!(!lit);
+        let click = |pressed| Event::PointerButton {
+            pos: gear,
+            pressed,
+            button: egui::PointerButton::Primary,
+            modifiers: Modifiers::NONE,
+        };
+
+        frame(&mut state, vec![Event::PointerMoved(gear), click(true)]);
+        frame(&mut state, vec![click(false)]);
+        assert!(state.preferences_open);
+        assert!(frame(&mut state, vec![]).1, "the Settings key is on");
+        frame(&mut state, vec![click(true)]);
+        frame(&mut state, vec![click(false)]);
+        assert!(!state.preferences_open);
+        assert_eq!(state.editing.as_ref().expect("returned to Edit").at, before);
+
+        frame(&mut state, pressed(Key::Comma, Modifiers::COMMAND));
+        assert!(state.preferences_open && frame(&mut state, vec![]).1);
+        frame(&mut state, pressed(Key::Escape, Modifiers::NONE));
+        assert!(!state.preferences_open);
+        assert_eq!(state.editing.as_ref().expect("returned to Edit").at, before);
     }
 
     /// The owner, full screen on the church's Mac mini: "i think its too zoomed". At 80% and 90%
@@ -23744,7 +23909,7 @@ mod tests {
         ];
         for selected in 0..screens.len() + 1 {
             let mut state = HomeState {
-                settings_open: true,
+                screen_details_open: true,
                 screen_selected: selected,
                 screens: screens.clone(),
                 displays: vec![
@@ -23818,7 +23983,7 @@ mod tests {
     /// address is never opened).
     fn with_voxlive() -> HomeState {
         let mut state = HomeState {
-            settings_open: true,
+            screen_details_open: true,
             screens: vec![
                 Screen::new("Room".to_owned(), Output::Window),
                 Screen::new("Stream".to_owned(), Output::Ndi("Church".to_owned())),
@@ -24084,15 +24249,18 @@ mod tests {
         crate::i18n::with_language(crate::i18n::Language::English, || {
             let ctx = egui::Context::default();
             let data = std::env::temp_dir().join(format!("softpresenter-screens-ndi-{}", std::process::id()));
+            let show = Show::new(Vec::new());
             let mut state = HomeState {
-                settings_open: true,
+                preferences_open: true,
+                preferences_pane: Pane::Screens,
+                screen_details_open: true,
                 screens: vec![Screen::new("Stream".to_owned(), Output::Ndi("Main".to_owned()))],
                 ndi_available: false,
                 ndi_download: crate::ndi_download::NdiDownload::in_folder(data),
                 ..HomeState::default()
             };
             let mut draw = |ui: &mut egui::Ui| {
-                screens_ui(ui, &mut state, true);
+                settings_ui(ui, &mut state, &show);
             };
             let words = crate::ndi_download::testing::drawn(&ctx, Vec::new(), &mut draw);
             assert!(
@@ -24100,15 +24268,15 @@ mod tests {
                 "{words:?}"
             );
             assert!(crate::ndi_download::testing::click(&ctx, "Install NDI\u{2026}", &mut draw), "the key is drawn");
-            // The same window, over the Screens window, at its first step.
+            // The same window, over Settings › Screens, at its first step.
             let words = crate::ndi_download::testing::drawn(&ctx, Vec::new(), &mut draw);
             assert!(words.iter().any(|(text, _)| text.contains("NDI sends video over your network")), "{words:?}");
-            assert_eq!(state.ndi_download.shown_in(), Some(crate::ndi_download::Place::Screens));
+            assert_eq!(state.ndi_download.shown_in(), Some(crate::ndi_download::Place::Settings));
             // With NDI here, the line and its key are gone.
             state.ndi_download.cancel();
             state.ndi_available = true;
             let mut draw = |ui: &mut egui::Ui| {
-                screens_ui(ui, &mut state, true);
+                settings_ui(ui, &mut state, &show);
             };
             let words = crate::ndi_download::testing::drawn(&ctx, Vec::new(), &mut draw);
             assert!(!words.iter().any(|(text, _)| text.contains("Install NDI")), "{words:?}");
@@ -24129,8 +24297,12 @@ mod tests {
         let ctx = egui::Context::default();
         let screens =
             vec![Screen::new("Main".to_owned(), Output::Automatic), Screen::new("Lobby".to_owned(), Output::Window)];
-        let mut state =
-            HomeState { settings_open: true, screen_selected: 1, screens: screens.clone(), ..HomeState::default() };
+        let mut state = HomeState {
+            screen_details_open: true,
+            screen_selected: 1,
+            screens: screens.clone(),
+            ..HomeState::default()
+        };
         // The − asked about the lobby: the question is open, and nothing has gone yet.
         ctx.data_mut(|data| data.insert_temp(removing_screen_id(), screens[1].id));
         let frame = |state: &mut HomeState, key| {
