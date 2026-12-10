@@ -85,7 +85,8 @@ those it left alone (`[testing]`).
 | `SOFTPRESENTER_OPEN_ITEM=<n>` | Open the nth item of the playlist in front, as a click does |
 | `SOFTPRESENTER_PICK=songs:0,2` | Pick out songs, media items (`media:0,1`) or the playlist's items (`items:1,3`) by place, as Command-clicks do |
 | `SOFTPRESENTER_DROP=<files>` | Drop files on the window (several separated as in PATH), as dragging from the Finder does |
-| `SOFTPRESENTER_DROP_AT=X,Y` | Where in the window (points) the dropped files land |
+| `SOFTPRESENTER_IMPORT_FILES=<files>` | Supply the file chooser’s answer when Import is chosen (several paths separated as in PATH). Use with `sp menu Import` or the Import button |
+| `SOFTPRESENTER_DROP_AT=X,Y` | Where in the window (points) the dropped files land; `none` says nothing of where, as Windows and X11 don't (pictures and videos alone then go into the media bin) |
 | `SOFTPRESENTER_HOVER=<files>` | Files held over the window, so the place they would land lights up |
 | `SOFTPRESENTER_OPEN_DIALOG=add-media` | A few frames in, open the media bin's Add window (the system's file window) as a click on the empty bin does, to see that the window, `sp` and the screens go on while it is open. The log says `[dialog] Add Media opened`, and once it is closed how long it was open, how many files were chosen and how many times the window was drawn meanwhile |
 | `SOFTPRESENTER_DIALOG_OWNED=1` | On Windows, a file window or question has the app's window as its owner, as the system's usual way has it, to compare with the app's own way (none): Windows then switches the app's window off while it is open, so it takes no clicks and no drops |

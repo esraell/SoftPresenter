@@ -14,6 +14,8 @@
   "menubar.app.quit": "SoftPresenter beenden",
   "menubar.file.new_song": "Neue Präsentation…",
   "menubar.file.import": "Importieren…",
+  "menubar.file.import_folder": "Ordner importieren…",
+  "menubar.file.free_songbooks": "Kostenlose Liederbücher…",
   "menubar.file.close_window": "Fenster schließen",
   "menubar.edit.undo": "Widerrufen",
   "menubar.edit.redo": "Wiederholen",

@@ -1,18 +1,25 @@
 //! The **New Presentation** window (Command-N): a name, then how to start. **Words** typed or
 //! pasted (split into slides and parts, as an imported song's are), **Blank slides** (an empty
 //! slide drawn with a template of the theme), or **Files** (pictures, or a presentation file or
-//! a PDF, through the same file windows as Import › Slides…). A song's details (its author, its
+//! a PDF). A song's details (its author, its
 //! CCLI song number) are asked for only once there are words. Enter in the name creates;
 //! Escape or Cancel closes.
 
-use egui::{Align, Align2, FontId, Layout, Rect, Sense, vec2};
+use egui::{Align, Align2, FontId, Frame, Layout, Rect, Sense, Stroke, StrokeKind, vec2};
 
-use super::import_sheet::{self, SlidesChoice};
 use super::{HomeState, NewSong};
 use crate::i18n::t;
+use crate::icons::Icon;
 use crate::kept::ListKind;
 use crate::quick_help::Hint;
-use crate::studio::{Emphasis, TEXT_DIM};
+use crate::studio::{CARD, Emphasis, HOVER, LINE, PANEL, TEXT, TEXT_DIM};
+
+/// What kind of files to choose from New Presentation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SlidesChoice {
+    Pictures,
+    Presentation,
+}
 
 /// How a new presentation starts.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -90,12 +97,12 @@ pub fn new_sheet(ui: &mut egui::Ui, state: &mut HomeState) {
         .collapsible(false)
         .resizable(false)
         .fade_in(false)
-        .frame(import_sheet::frame())
+        .frame(sheet_frame())
         .anchor(Align2::CENTER_CENTER, [0.0, -30.0])
         .show(ui.ctx(), |ui| {
             ui.set_width(WIDE);
             ui.spacing_mut().item_spacing = vec2(BETWEEN, 10.0);
-            if import_sheet::title_row(ui, t("dialogs.new", "New Presentation")) {
+            if title_row(ui, t("dialogs.new", "New Presentation")) {
                 decided = Some(false);
             }
             let from_files = sheet.start == NewStart::Files;
@@ -153,7 +160,7 @@ pub fn new_sheet(ui: &mut egui::Ui, state: &mut HomeState) {
             for (place, (which, (title, line, hint))) in NewStart::ALL.into_iter().zip(cards).enumerate() {
                 let at = row.min + vec2(place as f32 * (wide + BETWEEN), 0.0);
                 let card = Rect::from_min_size(at, vec2(wide, row.height()));
-                if import_sheet::card_in(ui, card, title, line, sheet.start == which, false, true, Some(hint)) {
+                if card_in(ui, card, title, line, sheet.start == which, hint) {
                     sheet.start = which;
                 }
             }
@@ -194,7 +201,7 @@ pub fn new_sheet(ui: &mut egui::Ui, state: &mut HomeState) {
     let start = sheet.start;
     let made = match (files, decided) {
         (Some(choice), _) => {
-            // The file window opens as Import › Slides… opens it; what is made from the files
+            // The file chooser opens for the chosen kind; what is made from the files
             // takes the name typed, and goes into the playlist listed, as words do.
             let asked = state.new_song_sheet.take().unwrap_or_default();
             let name = Some(asked.file_name.trim().to_owned()).filter(|name| !name.is_empty());
@@ -226,7 +233,7 @@ pub fn new_sheet(ui: &mut egui::Ui, state: &mut HomeState) {
 
 /// The playlist the left column lists, and the place in it a new presentation goes: after its
 /// open item (at its end, with none open). `None` while a library is listed.
-fn playlist_listed(state: &HomeState) -> Option<crate::PlaylistSpot> {
+pub(crate) fn playlist_listed(state: &HomeState) -> Option<crate::PlaylistSpot> {
     state.playlist_open.then(|| {
         let services = &state.services;
         let (index, name) = (services.front_at(), services.front().name.clone());
@@ -355,7 +362,7 @@ fn blank_start(ui: &mut egui::Ui, sheet: &mut NewSong, theme_names: &[String], t
     );
 }
 
-/// Starting with files: the two kinds Import › Slides… takes, each a card that opens its file
+/// Starting with files: each card opens the corresponding file
 /// window. Says which was pressed.
 fn files_start(ui: &mut egui::Ui) -> Option<SlidesChoice> {
     let mut chosen = None;
@@ -374,17 +381,14 @@ fn files_start(ui: &mut egui::Ui) -> Option<SlidesChoice> {
         (
             SlidesChoice::Presentation,
             t("import.presentation", "A presentation"),
-            t(
-                "import.presentation.line",
-                "A .pptx, .ppsx, .key, .odp, .ppt or .pps file, or a PDF. You choose how it comes in",
-            ),
+            t("import.presentation.line", "A .pptx, .ppsx, .key, .odp, .ppt or .pps file, or a PDF"),
             t("quickhelp.new.presentation", "Choose a presentation file or a PDF to make slides from."),
         ),
     ];
     for (place, (which, title, line, hint)) in cards.into_iter().enumerate() {
         let at = row.min + vec2(place as f32 * (wide + BETWEEN), 0.0);
         let card = Rect::from_min_size(at, vec2(wide, row.height()));
-        if import_sheet::card_in(ui, card, title, line, false, false, true, Some(hint)) {
+        if card_in(ui, card, title, line, false, hint) {
             chosen = Some(which);
         }
     }
@@ -397,6 +401,48 @@ fn files_start(ui: &mut egui::Ui) -> Option<SlidesChoice> {
         .color(TEXT_DIM),
     );
     chosen
+}
+
+fn card_in(ui: &mut egui::Ui, rect: Rect, title: &str, line: &str, ringed: bool, hint: &str) -> bool {
+    let id = ui.scope_id().with(("start card", title));
+    let response = ui.interact(rect, id, Sense::click());
+    let fill = if response.hovered() { HOVER } else { CARD };
+    ui.painter().rect_filled(rect, crate::studio::RADIUS_CARD, fill);
+    if ringed {
+        ui.painter().rect_stroke(rect, crate::studio::RADIUS_CARD, Stroke::new(2.0, TEXT), StrokeKind::Inside);
+    }
+    ui.painter().text(rect.min + vec2(14.0, 13.0), Align2::LEFT_TOP, title, crate::studio::semibold(13.0), TEXT);
+    let words = ui.painter().layout(line.to_owned(), egui::FontId::proportional(12.0), TEXT_DIM, rect.width() - 28.0);
+    ui.painter().with_clip_rect(rect.shrink(1.0)).galley(rect.min + vec2(14.0, 35.0), words, TEXT_DIM);
+    response.hint(hint).clicked()
+}
+
+/// The sheet’s frame.
+fn sheet_frame() -> Frame {
+    Frame::new().fill(PANEL).stroke(Stroke::new(1.0, LINE)).corner_radius(14.0).inner_margin(egui::Margin {
+        left: 18,
+        right: 18,
+        top: 16,
+        bottom: 16,
+    })
+}
+
+/// The title row: the title, and a close key on the right. Says whether it was closed.
+fn title_row(ui: &mut egui::Ui, title: &str) -> bool {
+    let mut closed = false;
+    ui.horizontal(|ui| {
+        ui.label(egui::RichText::new(title).font(crate::studio::semibold(15.0)).color(TEXT));
+        ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
+            let (close, _) = ui.allocate_exact_size(vec2(22.0, 22.0), Sense::hover());
+            if crate::studio::quiet_icon(ui, close, ui.scope_id().with("close"), Icon::Close, 11.0, 0.7, None)
+                .hint(t("import.close", "Close"))
+                .clicked()
+            {
+                closed = true;
+            }
+        });
+    });
+    closed
 }
 
 #[cfg(test)]

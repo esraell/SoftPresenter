@@ -171,7 +171,8 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   FILE.sppack [--no-videos]` makes one: the songs (or a playlist with its songs), the themes
   they set for themselves, and their pictures and videos (offered with their size, and left out
   on request). No path or user name from the computer goes in. Opening one (drop it on the
-  window, File › Import Songs › A Song Bundle…, or `sp song import FILE.sppack`) brings the songs into the library,
+  window, the Import files button or File › Import…, or `sp song import FILE.sppack`) brings the
+  songs into the library (into the library listed or aimed at, if any, never into a playlist),
   their pictures into Images and videos into Media, the themes they need as new themes (a song
   using the main theme takes on this computer's), and the playlist as a new playlist, with its
   pictures and videos (into the media bin) and its media playlists (with theirs; one this
@@ -260,18 +261,26 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   verse, see above); once there are words it also asks for the author and the CCLI song number.
   **Blank slides**: one empty slide drawn with a template of the theme, Blank first. **Files**:
   pictures (together one presentation), or a presentation file or a PDF, chosen in a file
-  window as Import › Slides… has them; one presentation made takes a name typed, and several
+  window; one presentation made takes a name typed, and several
   files are each named after their file. Made while the left column
   lists a playlist, the song goes into that playlist too, right after its open item (at its
   end when none is open), and opens there, its slides at the top of the slides, as a file
   dropped below that item does; nothing goes on screen. `sp song new` makes it in the library only.
-- **Importing songs.** File › Import Songs offers them by kind of file (and so does the import
-  button over the left column): **A Library Folder…** (each folder in it becomes a library),
-  **A Song Bundle…** (`.proBundle` bundles and SoftPresenter's song packs, with their pictures
-  and videos), **Song Files…** (songs SoftPresenter saved, `.pro` documents, ChordPro and lyric
-  files, songbooks) and **Words from Text…** (plain text, rich text, Word and OpenDocument
-  files, a song from each). Dropping files on the window, `sp song import FILE…`, or song
-  files named on the command line take any of them. It reads plain text in any common encoding
+- **Importing files.** The **Import files** button and File › **Import…** (on a Mac) open the
+  same file chooser. Choose songs, songbooks, song packs, presentations, PDFs, pictures or videos
+  together and each comes in according to its format. Imported items go into the playlist listed
+  in the left column, after the open item or at the end with no item open. They keep their file
+  order, the first is picked and brought into view, and nothing goes on screen. More than 30 songs
+  at once wait, as a drop's do: the notices ask "Add 31 songs to the playlist Sunday?", Add or
+  Library Only, and they are in the library meanwhile. With a library listed, the imported
+  presentations join that library, and the first is picked and brought into view. All
+  Presentations works the same way. The left column stays on its list. One Undo removes the
+  batch from its destination (songs added later with Add aren't part of it). A song pack is the
+  exception: it comes in as it always has, with its own playlist (see Song packs). A file of a
+  kind the import doesn't know by its ending is looked into: a Bible is installed, whatever its
+  ending. **Import Folder…** (in the chooser under the left column's name, and File › Import
+  Folder… on a Mac) brings a whole folder across as libraries.
+  It reads plain text in any common encoding
   (UTF-8, UTF-16, and the older Windows ones for Russian, Ukrainian and Western European
   languages), the lyric files song services give (title, sections, and a footer whose song
   number, writers and copyright go into the song's details; a church's own licence number is
@@ -321,21 +330,12 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
     kept in step with the song catalog or TimelyChurch are left alone, and so is a song whose
     file changed outside the app. Run again, it finds nothing left to change. Done at the
     computer only: not from a remote page or an AI assistant.
-- **Slides from a presentation file, a PDF or pictures.** File › Import Slides… (or Import ›
-  Slides… beside the songs) opens a sheet with two cards: **Pictures as slides** and **A
-  presentation** (a `.pptx`, `.ppsx`, `.key`, `.odp`, `.ppt` or `.pps` file, or a PDF). Dropping
-  the file or a folder of pictures on the window, or `sp song import`, comes in the same way. A
-  PDF asks nothing. Any other presentation opens the sheet **Import “Sermon.pptx”**, two cards
-  side by side: **As Slides** (words stay words, ready to edit; read straight from the file, with
-  no app started) and **As Pictures** (the exact look, each slide a picture, drawn unseen by an
-  app on this computer that can open the file, and closed again). The way that kind of file came
-  in last time is ringed and marked "Last time"; the first time a `.pptx` or `.ppsx` is ringed
-  As Slides. Enter takes the ringed card, a click takes either, Escape or Cancel closes it (the
-  show's keys wait meanwhile, so Escape clears nothing). A card that can't be used is greyed and
-  gives its reason in place of its line ("Only .pptx and .ppsx files can come in as slides", "No
-  app on this computer can open .key files to draw them"); with neither possible the sheet is
-  that one paragraph and OK. Several files are asked about one at a time. `sp song import FILE
-  --as slides|pictures` says it without the sheet.
+- **Slides from a presentation file, a PDF or pictures.** Import automatically reads `.pptx`
+  and `.ppsx` as editable slides. A PDF on macOS or Windows becomes a presentation with a slide
+  per page. Pictures selected together become one presentation at the place of the first picture
+  selected, one slide per picture in selection order. A legacy presentation format (`.key`,
+  `.odp`, `.ppt` or `.pps`) comes in as picture slides when a compatible app can open it.
+  `sp song import FILE --as slides|pictures` can specify the presentation format to use.
   - **As Slides** maps each slide's text boxes (the font, size, bold, italic, underline, colour,
     alignment, line spacing and bullets most of a box's letters have), pictures (cropped as the
     slide crops them), solid, gradient and picture backgrounds, rectangles, rounded rectangles,
@@ -362,9 +362,7 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
     are tried, best first, by the kind of file), so its slides look exactly as that app draws
     them. The app is started without a window and without coming to the front where it allows
     that; macOS asks once to allow it, an app SoftPresenter started is closed again, and one
-    that was already open is left alone. With none installed the card is greyed and says so (no
-    app is named: the words are "No app on this computer can open .key files to draw them"), and
-    for a `.pptx` As Slides is offered.
+    that was already open is left alone. If no compatible app is installed, the notice says which file could not be opened.
   - **A PDF or pictures** become one picture slide each, in a new presentation named after the
     file or folder, saved in the Images folder so the deck keeps working when the file moves.
     The presentation appears at once with all its slides; the pages (drawn at up to 1920 × 1080
@@ -379,8 +377,10 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
     Pictures in a folder go in the order people number them (Slide2 before Slide10). A 40-page
     PDF takes about 0.07 seconds where it took 0.4 seconds one page at a time.
 - **Bringing songs across from SoftProjector.** Its database (`spData.sqlite`), an exported
-  songbook (`.sps`) or a songbook downloaded for it, dropped on the window or chosen in File › Import Songs › Song Files…: each songbook
-  becomes a library of its name, each song keeps its number before its title (so "123" still
+  songbook (`.sps`) or a songbook downloaded for it, dropped on the window or chosen with the Import files button (File › Import… on a Mac): the
+  songs go into the list shown.
+  A songbook brought in through first-start setup or the command line can keep its own library.
+  Each song keeps its number before its title (so "123" still
   finds it), its lyricist and composer, its verses, choruses and other parts as groups (a
   "&Куплет" part as more slides of its verse), and the arrangement "Chorus after each verse"
   (see Arrangements; songs imported before were given it as "As sung"), which repeats the
@@ -472,9 +472,9 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   ("2 new · 1 found twice"); what came in says those came in once ("7 found in more than one
   place came in once"), never that they were in the library already. `sp songs find [--in FOLDER]…` lists the same,
   numbered, and `sp songs find --import N…|NAME` brings them in (at the computer only).
-- **Bringing a library across from ProPresenter 7.** File › Import Songs › A Library Folder… opens
-  its Libraries folder; choose song documents, one library, or the folder of all of them. Each folder becomes a
-  library of the same name. Each song is named as its file is ("12 - Amazing Grace", hymn
+- **Bringing a library across from ProPresenter 7.** Import Folder… (in the chooser under the
+  left column's name, and File › Import Folder… on a Mac) opens its Libraries folder. Choose one
+  library or the folder of all of them. Each folder becomes a library of the same name. Each song is named as its file is ("12 - Amazing Grace", hymn
   number and all), the name kept right in the libraries seen; the name a document keeps inside
   (often its first line as first typed, a name garbled long ago, or another song's) is used
   only when the file's name has no letter or digit. Songs brought across
@@ -502,8 +502,8 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   slides."; "…its slides have nothing on them"), and the log counts empty files apart. A library
   of 4,372 songs comes across in about a third of a second.
 - **Song bundles from ProPresenter 7** (`.proBundle`, one song or several, with their pictures
-  and videos) come in wherever a `.pro` document does: File › Import Songs › A Song Bundle… or
-  A Library Folder…, a folder of them, dropping them on the window, or `sp song import`. Every
+  and videos) come in wherever a `.pro` document does: the Import files button (File › Import… on a Mac),
+  Import Folder…, dropping them on the window, or `sp song import`. Every
   song in a bundle comes across as a `.pro` document does, in the
   order of the bundle's entries (a bundle records no order of its own; the ones seen list their
   songs by name); each picture or video a slide shows is copied into the library's Media folder
@@ -576,8 +576,7 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   together over the years and share free on a public page (Russian: Песнь Возрождения 3300, 3055
   and 2001, Песнь Возрождения Совета Церквей 2006, Звуки неба 2010; Ukrainian: Євангельські Пісні,
   Пісні Спасенних, Псалмоспіви; Czech: Kancionály CB, Laudate, Vánoce; Slovak: Slovenské chvály;
-  German: Gemeinschafts Lieder Buch; English: Christian Hymns, Worship Songs). Import Songs ›
-  **Free Songbooks…** (the ↓ button over the library; File › Import… on a Mac) opens a window
+  German: Gemeinschafts Lieder Buch; English: Christian Hymns, Worship Songs). **Free Songbooks…** in the library chooser or on the Mac’s File menu opens a window
   that lists them by language, the language SoftPresenter speaks and the computer's first (so a
   Czech, Slovak or German computer sees its songbooks after the English ones), each with its songs
   and download size, Install (with how far its download has got), or Remove once installed
@@ -594,7 +593,7 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   one expected is refused before it is read, nothing past it is read, and its SHA-256 is checked
   before anything is written; a file that has changed on the site is refused, saying a copy the
   church trusts can be brought in with Song Files…. Its songs then come in through the songbook
-  import File › Import Songs uses: a library named after the songbook, each song with its number
+  songbook importer: a library named after the songbook, each song with its number
   before its title, a song the library has already (word for word, under the same title) not added
   twice. They come in once nothing is on screen, without choosing a song or closing anything; a
   notice says how many. Each song is marked with the songbook it came from, so an installed
@@ -604,38 +603,13 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   NAME` and `sp songbook remove NAME --yes`; installing and removing are done at the computer, not
   from the remote page or by an AI assistant. See [cli.md](cli.md#free-songbooks) and
   [licences/free-songbooks.md](licences/free-songbooks.md).
-- **Dropping files from the Finder lands them where the pointer is.** Song files of every
-  kind (song documents and bundles, text, lyric and ChordPro files, songbooks, song packs,
-  folders of songs) always go to the songs, never into the media bin: dropped on a playlist (a
-  row of the chooser, or the open playlist, where they go after the item under the pointer)
-  they come into the library and into that playlist; on a library (a row of the chooser, or the
-  song list) into that library; anywhere else into the library shown, as before. A song the
-  library has already still goes into the playlist or library dropped on. More than 30 songs
-  from one drop on a playlist (a folder of them, a large bundle's songs read later counting
-  with the rest) come into the library, but go into the playlist only on the operator's word:
-  the notices ask "Add 31 songs to the playlist Sunday?" with Add, which puts them where they
-  were dropped, and Library Only; until it is answered they are in the library only, and the
-  window stays as it was. On a Mac, a file macOS won't let the app open (one dragged straight
-  out of a chat program's own folder) is asked for again with the system's Open window, opened
-  in its folder, naming it, and choosing files only: only a file of a dropped file's name is
-  taken from it (a copy saved to Downloads too), never a folder or another file, and the
-  notice says so when something else was chosen. A song pack's songs
-  go into the library it is dropped on, or the library shown, never a playlist (a pack brings
-  its own), so playlists don't light up for a pack. Pictures and videos
-  go into the media bin, and into a playlist they are dropped on; in the Edit view, onto the
-  slide. A presentation, a PDF or a folder of pictures dropped on a playlist is made into slides
-  in the library and goes into that playlist where it was dropped, opened there once made, the
-  left column staying on the playlist. Dropped on a playlist that isn't the one open in the left
-  column (another playlist's row in the chooser, or any playlist's while a library is listed),
-  songs and slides go in at its end and nothing else changes: the left column, the open
-  playlist and its open item, and the song shown stay as they were, and the notice says which
-  playlist they went into. Several files dropped together each go their own way. While files are over the
-  window, the place they would land has an ink outline (and the open playlist a line where
-  they go in); while song files are over it the chooser shows above the list, as it does while
-  songs are dragged in the window, and with nothing in particular under the pointer the library
-  they would go to is outlined (its song list, or its row in the chooser). The media strip opens
-  and lights up for pictures and videos only; songs over it go to the library shown, which is
-  outlined. On macOS the window asks the system where the pointer is while files are over it
+- **Dropping files on the window** uses the same importer as the Import files button. The listed
+  playlist or library gets the files. A playlist or library explicitly aimed at in the chooser
+  takes the drop without changing the left column; a song pack still makes its own playlist.
+  Drop pictures and videos directly on the media strip to add them to the bin, or on a slide in
+  the editor to add them there. The target lights up as files are dragged. On a Mac, the system's file chooser lets you choose a dropped
+  file that macOS refused to open, such as a file dragged from a chat app's own folder.
+  On macOS the window asks the system where the pointer is while files are over it
   (redrawing at most 30 times a second, for at most a minute of one drag), as the window
   library doesn't say. On a Linux Wayland desktop (Ubuntu's default) the window library says
   nothing of dragged files at all, so SoftPresenter hears of them itself, through the
@@ -644,8 +618,9 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   the drag, they land where the pointer is as on a Mac (seen at display scales of 1 and
   1.5). What was dragged that isn't a file on the computer (a web address, a file on
   another computer) is left out, and the log says how many. On Windows and on Linux under X11
-  the window can't tell where the pointer is, so there songs go to the library shown and
-  pictures to the media bin, as before, and only those places light up.
+  the window can't tell where the pointer is, so nothing can be aimed at: pictures and videos
+  dropped alone go into the media bin (onto the slide in the editor), and the media strip lights
+  up for them; anything else goes to the listed playlist or library.
   Sections are found from lines naming them ("Verse 1", "Chorus:", "Bridge", "Куплет 1",
   "Припев", "Приспів", German's "Strophe 1", "Vers 2", "Refrain", "Brücke", "Vorspiel",
   "Zwischenspiel", "Schluss"…; a German name that is also a word starts a part only alone or
@@ -653,7 +628,7 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   shared out evenly (eight lines make two slides of four). A song the library already has,
   word for word under the same title, isn't added twice.
 - The left column lists one thing at a time, a playlist or a library, and says which in a small
-  label at its top (with a button there that imports songs or slides). Under the label is the
+  label at its top (with an Import files button). Under the label is the
   name of what is listed (a long one ends in …, and shows whole on hover); a click on it opens
   the **chooser**, which puts the list away and
   shows only things to open: the playlists first (each with how many items it has), then the
@@ -897,8 +872,7 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   nothing, in one step Undo takes back whole (they come back picked); only the slides picked in one song, the song of the slide
   picked last, never slides of another song. In a song list or a media strip, Delete asks
   first ("This can't be undone."), then deletes what is picked.
-- Pictures and videos dropped on the window, or chosen with the media bin's +, go into the media
-  bin. In All Media, click the dashed **Add** tile after the last item (as big as a picture,
+- Pictures and videos dropped on the media strip or chosen with its + go into the media bin. In All Media, click the dashed **Add** tile after the last item (as big as a picture,
   16 by 9) or drop files on it.
   Files in the bin are kept between runs and can be shown behind the words. Delete, or Delete…
   on an item's right-click menu, takes it out of the bin after asking (the file stays where it is).
@@ -3036,7 +3010,7 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   the slide, stage layouts and Edit Words), the Themes view, the
   find box's results, Settings (every page and what each row of its list says), the Screens window (the list, each screen's output,
   look, background, key and DeckLink rows, and what each screen is doing, which `sp screens`
-  gives in English), the first-start setup, the Import Slides sheets, the confirmation
+  gives in English), the first-start setup, the New Presentation sheet, the confirmation
   sheets, the notices list and everything said in it, and the Mac's menu bar (it changes with the
   language at once; `sp menu` keeps the English names). Still English: what NDI, the DeckLink
   driver or a video file says in its own words when something fails, shown as it comes; a word
@@ -3798,9 +3772,6 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
 - On Windows the little triangle on menu buttons (Advanced, Shapes, Add, + Add's arrow) is drawn
   from Segoe UI Symbol; before, it showed as an empty box. The list of fonts no longer shows a
   Mac's private faces (names beginning with a dot).
-- Importing songs: File › Import Songs › A Library Folder… on Windows and Linux first asks "A
-  Folder…" or "Files…" (a Mac's one file window takes both), so a single song document or
-  bundle can be chosen as well as a folder of libraries.
 - **Check for Updates.** SoftPresenter › Check for Updates… on a Mac (under About, as other Mac
   apps have it), and on every system the Updates row of Settings › About, asks once whether there
   is a newer version: never in the background, only when asked, one check at a time (a second
@@ -3843,8 +3814,8 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   its version, and the About panel leaves out the bundle's number after it, so it reads 0.9.0-dev.15
   alone.
 - A Mac's menu bar has six short menus, only what a Mac user expects: SoftPresenter (About,
-  Check for Updates…, Settings…, Services, Hide, Quit), File (New Presentation…, Import…, which opens the import menu over the
-  left column, Close Window), Edit (Undo, Redo, Cut, Copy, Paste, Paste and Match Style, Delete,
+  Check for Updates…, Settings…, Services, Hide, Quit), File (New Presentation…, Import…, Import Folder…, Free Songbooks…,
+  Close Window), Edit (Undo, Redo, Cut, Copy, Paste, Paste and Match Style, Delete,
   Select All, Find…), View (Service, Bible, Edit, with ⌘1, ⌘2, ⌘3, and Enter Full Screen), Window
   (the system's) and Help (SoftPresenter Help, What's New in SoftPresenter, Keys…, Report an
   Issue…). Format, Arrange, Insert,

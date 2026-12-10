@@ -21,12 +21,11 @@ use crate::screens::{Kind, Output, Screen};
 use crate::icons::{self, Icon};
 use crate::quick_help::Hint;
 
-mod import_sheet;
 mod new_sheet;
 pub(crate) mod settings;
 mod slides;
-pub use import_sheet::{AskImport, ImportAnswer, ImportFile, SlidesChoice};
-pub use new_sheet::{NewFiles, NewStart};
+pub(crate) use new_sheet::playlist_listed;
+pub use new_sheet::{NewFiles, NewStart, SlidesChoice};
 pub use settings::{Pane, settings_ui};
 pub use slides::{arrangement_name, chorus_after_name};
 use slides::{found_grid, slide_area, slide_grid};
@@ -516,30 +515,18 @@ pub struct HomeState {
     /// The Screens window is asked to come in front (a card in Settings › Screens was clicked
     /// while it was open behind).
     pub screens_to_front: bool,
-    /// The presentation file the sheet asks about: as slides or as pictures.
-    pub ask_import: Option<AskImport>,
-    /// The answer: the file, and how it is to come in. Taken by the app.
-    pub import_answer: Option<ImportAnswer>,
     /// Slides of a deck whose pictures are still being drawn, with the number of the page each
     /// shows: their strips say "Page 3…" until it is.
     pub pages_waiting: std::collections::HashMap<sp_model::Uuid, usize>,
-    /// The sheet Import › Slides… opens is showing.
-    pub slides_sheet: bool,
-    /// What it was answered with. Taken by the app.
+    /// Files chosen from the New window, with the name and playlist it used.
     pub slides_choice: Option<SlidesChoice>,
-    /// With `slides_choice` from the New window's Files start: the name typed there and the
-    /// playlist listed, for the slides made from the files chosen. `None` from Import › Slides….
     pub new_files: Option<NewFiles>,
-    /// How each kind of presentation file was last brought in, by kind (`pptx`) and then
-    /// `slides` or `pictures`; kept in the settings.
-    pub import_as: std::collections::BTreeMap<String, String>,
+    pub song_scroll_to: Option<usize>,
     pub key_tags_for_capture: bool,
     /// The list of every key is open.
     pub key_sheet: bool,
     /// The What's new window, over the Settings window (`whats_new.rs`).
     pub whats_new: crate::whats_new::View,
-    /// File › Import… was chosen: the import menu over the left column opens (once it is drawn).
-    pub import_menu_request: bool,
     /// Open the menu of the slide on screen, as its "more" button does (modifier-O): the frame
     /// it was asked in, as the slide may first need to be scrolled into view.
     pub live_menu: Option<u64>,
@@ -2397,17 +2384,13 @@ impl Default for HomeState {
             show_interface_size: false,
             screens_details: false,
             screens_to_front: false,
-            ask_import: None,
-            import_answer: None,
             pages_waiting: std::collections::HashMap::new(),
-            slides_sheet: false,
             slides_choice: None,
             new_files: None,
-            import_as: std::collections::BTreeMap::new(),
+            song_scroll_to: None,
             key_tags_for_capture: false,
             key_sheet: false,
             whats_new: crate::whats_new::View::default(),
-            import_menu_request: false,
             live_menu: None,
 
             top_timer: None,
@@ -2997,8 +2980,6 @@ impl HomeState {
         !self.confirm_delete_songs.is_empty()
             || !self.confirm_delete_media.is_empty()
             || self.confirm_delete_theme.is_some()
-            || self.ask_import.is_some()
-            || self.slides_sheet
     }
 
     /// Whether the Theme Editor is to be closed now: it was asked to leave (its own way out, or
@@ -3266,7 +3247,6 @@ impl HomeState {
             screens_details: self.screens_details,
             edit_backdrop: self.edit_backdrop.code().to_owned(),
             language: crate::i18n::choice().code().to_owned(),
-            import_as: self.import_as.clone(),
             interface_size: self.interface_size.code(),
             recent_fonts: self.recent_fonts.clone(),
             ..crate::service::Prefs::default()
@@ -3317,7 +3297,6 @@ impl HomeState {
         self.screens_details = prefs.screens_details;
         self.edit_backdrop = EditBackdrop::from_code(&prefs.edit_backdrop);
         crate::i18n::set_choice(crate::i18n::Choice::from_code(&prefs.language));
-        self.import_as = prefs.import_as.clone();
         self.interface_size = crate::interface_size::InterfaceSize::from_code(&prefs.interface_size);
         self.recent_fonts = prefs.recent_fonts.clone();
     }
@@ -3555,7 +3534,7 @@ fn home_view(
         state.new_song_sheet = Some(NewSong { title, focus: true, ..NewSong::default() });
     }
     new_sheet::new_sheet(ui, state);
-    // The Free Songbooks window, from the import menu (its downloads go on when it is closed).
+    // The Free Songbooks window, from the File menu (its downloads go on when it is closed).
     if state.free_songbooks.open {
         crate::free_songbooks::window(ui.ctx(), &mut state.free_songbooks);
     }
@@ -3593,8 +3572,6 @@ fn home_view(
     version_sheet(ui, state);
     confirm_delete_song(ui, show, state);
     confirm_delete_media(ui, show, state);
-    import_sheet::ask_import_sheet(ui, state);
-    import_sheet::slides_sheet(ui, state);
     // Delete (or Backspace) deletes what is picked out in the list last clicked: what Undo
     // brings back at once (slides, playlist items), the rest after asking; with neither list
     // last clicked, the slide picked out by a right-click.
@@ -8473,26 +8450,7 @@ fn missing_font_notice(ui: &mut egui::Ui, missing: &[String]) {
     ));
 }
 
-/// Asks before a theme is deleted, since it cannot be brought back.
 /// Asks before taking a song out of the library.
-impl HomeState {
-    /// How a kind of presentation file (`pptx`) came in last time; `None` if it never has.
-    pub fn kept_import(&self, kind: &str) -> Option<crate::deck::ImportAs> {
-        self.import_as.get(kind).and_then(|name| crate::deck::ImportAs::from_name(name))
-    }
-
-    /// How a kind of presentation file (`pptx`) was last brought in; slides until it has been
-    /// brought in as pictures.
-    pub fn import_choice(&self, kind: &str) -> crate::deck::ImportAs {
-        self.kept_import(kind).unwrap_or(crate::deck::ImportAs::Slides)
-    }
-
-    /// Remembers how a kind of presentation file was brought in.
-    pub fn remember_import(&mut self, kind: &str, how: crate::deck::ImportAs) {
-        self.import_as.insert(kind.to_owned(), how.name().to_owned());
-    }
-}
-
 fn confirm_delete_song(ui: &mut egui::Ui, show: &Show, state: &mut HomeState) {
     if state.confirm_delete_songs.is_empty() {
         return;
@@ -24064,6 +24022,25 @@ mod tests {
         }
     }
 
+    /// Import Folder… is in the chooser, the menu where libraries are picked and added: the one
+    /// way to it in the window where there is no File menu (Windows and Linux).
+    #[test]
+    fn the_chooser_offers_import_folder() {
+        let show = three_songs();
+        for playlist_open in [false, true] {
+            let ctx = egui::Context::default();
+            let mut state = HomeState { playlist_open, chooser_open: true, ..HomeState::default() };
+            frame_texts(&ctx, &show, &mut state, vec![], 0.0);
+            let texts = frame_texts(&ctx, &show, &mut state, vec![], 0.1);
+            let at = drawn_at(&texts, "Import Folder\u{2026}").expect("Import Folder… in the chooser");
+            let (down, up) = click_events(at);
+            frame_events(&ctx, &show, &mut state, down, 0.2);
+            frame_events(&ctx, &show, &mut state, up, 0.3);
+            assert_eq!(state.menu_asked, Some(crate::menubar::Action::ImportLibraryFolder), "{playlist_open}");
+            assert!(!state.chooser_open, "the chooser is put away");
+        }
+    }
+
     #[test]
     fn escape_puts_the_chooser_away_and_cancels_the_reflow_editor() {
         use crate::studio::tests::key;
@@ -24418,15 +24395,6 @@ mod tests {
         assert_eq!(state.notices.look(), crate::notices::Look::Quiet, "closed: seen");
     }
 
-    fn presentation_ask(
-        path: &str,
-        slides_ok: bool,
-        pictures_ok: bool,
-        kept: Option<crate::deck::ImportAs>,
-    ) -> AskImport {
-        AskImport { path: path.into(), playlist: None, name: None, later: Vec::new(), slides_ok, pictures_ok, kept }
-    }
-
     fn click_events(at: egui::Pos2) -> (Vec<Event>, Vec<Event>) {
         let button = |pressed| Event::PointerButton {
             pos: at,
@@ -24435,216 +24403,6 @@ mod tests {
             modifiers: Modifiers::NONE,
         };
         (vec![Event::PointerMoved(at), button(true)], vec![button(false)])
-    }
-
-    #[test]
-    fn the_import_sheets_cards_are_ringed_greyed_and_marked_by_what_can_be_done() {
-        use crate::deck::ImportAs::{Pictures, Slides};
-        // The first time, a .pptx is ringed As Slides; nothing is marked.
-        let first = presentation_ask("/x/Sermon.pptx", true, true, None);
-        assert_eq!(first.ringed(), Some(Slides));
-        assert_eq!(first.reason(Slides), None);
-        assert_eq!(first.foot(), "Enter takes the one ringed. The choice is kept for .pptx files");
-        // What came in last time is ringed instead, whatever it was.
-        assert_eq!(presentation_ask("/x/Sermon.pptx", true, true, Some(Pictures)).ringed(), Some(Pictures));
-        assert_eq!(presentation_ask("/x/Sermon.pptx", true, true, Some(Slides)).ringed(), Some(Slides));
-        // A kept choice that can't be done now is not ringed: the one that can is.
-        assert_eq!(presentation_ask("/x/Sermon.pptx", true, false, Some(Pictures)).ringed(), Some(Slides));
-        // A .key can only be pictures: As Slides is greyed, with its reason.
-        let key = presentation_ask("/x/Easter.key", false, true, None);
-        assert_eq!(key.ringed(), Some(Pictures));
-        assert_eq!(key.reason(Slides).as_deref(), Some("Only .pptx and .ppsx files can come in as slides"));
-        assert_eq!(key.reason(Pictures), None);
-        assert_eq!(key.foot(), "Enter takes the one ringed. The choice is kept for .key files");
-        // And with no app to draw it, As Pictures is greyed, with its reason.
-        let none = presentation_ask("/x/Sermon.pptx", true, false, None);
-        assert_eq!(none.reason(Pictures).as_deref(), Some("No app on this computer can open .pptx files to draw them"));
-        // Neither: one paragraph.
-        let neither = presentation_ask("/x/Easter.key", false, false, None);
-        assert_eq!(neither.ringed(), None);
-        assert_eq!(
-            neither.nothing_words(),
-            "No app on this computer can open .key files to draw them, so \u{201c}Easter.key\u{201d} can\u{2019}t come in. \
-             Saved as .pptx, it could come in as slides."
-        );
-    }
-
-    #[test]
-    fn the_import_sheet_shows_its_words_and_takes_enter_a_click_or_escape() {
-        use crate::deck::ImportAs::{Pictures, Slides};
-        let (ctx, show) = (egui::Context::default(), three_songs());
-        let all_words = |texts: &[(String, Rect)]| texts.iter().map(|(t, _)| t.clone()).collect::<Vec<_>>().join("|");
-        let mut state = HomeState {
-            ask_import: Some(presentation_ask("/x/Sermon.pptx", true, true, Some(Pictures))),
-            ..HomeState::default()
-        };
-        let mut time = 0.0;
-        let mut frame = |state: &mut HomeState, events: Vec<Event>| {
-            time += 0.1;
-            frame_texts(&ctx, &show, state, events, time)
-        };
-        frame(&mut state, vec![]);
-        let texts = frame(&mut state, vec![]);
-        let words = all_words(&texts);
-        assert!(words.contains("Import \u{201c}Sermon.pptx\u{201d}"), "{words}");
-        assert!(words.contains("As Slides") && words.contains("As Pictures"));
-        assert!(words.contains("ENTER TAKES THE ONE RINGED. THE CHOICE IS KEPT FOR .PPTX FILES"), "{words}");
-        assert!(words.contains("LAST TIME"), "kept: marked");
-        assert!(words.contains("Words stay words, ready to edit. Read straight from the file in a moment."));
-        assert!(state.alert_open(), "the show's keys wait while it asks");
-        // Enter takes the ringed card, which is what came in last time.
-        frame(&mut state, pressed(Key::Enter, Modifiers::NONE));
-        let answer = state.import_answer.take().expect("Enter answers");
-        assert_eq!((answer.how, state.ask_import.is_none()), (Some(Pictures), true));
-        assert_eq!(state.kept_import("pptx"), Some(Pictures));
-        // A click takes either: here the one that isn't ringed.
-        state.ask_import = Some(presentation_ask("/x/Sermon.pptx", true, true, Some(Pictures)));
-        frame(&mut state, vec![]);
-        let texts = frame(&mut state, vec![]);
-        let at = drawn_at(&texts, "As Slides").expect("the card's title");
-        let (down, up) = click_events(at + vec2(20.0, 30.0));
-        frame(&mut state, down);
-        frame(&mut state, up);
-        assert_eq!(state.import_answer.take().expect("a click answers").how, Some(Slides));
-        // The first time nothing is marked.
-        state.ask_import = Some(presentation_ask("/x/Sermon.pptx", true, true, None));
-        frame(&mut state, vec![]);
-        let texts = frame(&mut state, vec![]);
-        assert!(!all_words(&texts).contains("LAST TIME"));
-        // Escape closes it and answers nothing.
-        frame(&mut state, pressed(Key::Escape, Modifiers::NONE));
-        assert!(state.ask_import.is_none() && state.import_answer.is_none());
-        // Cancel does the same.
-        state.ask_import = Some(presentation_ask("/x/Sermon.pptx", true, true, None));
-        frame(&mut state, vec![]);
-        let texts = frame(&mut state, vec![]);
-        let cancel = drawn_at(&texts, "Cancel").expect("Cancel");
-        let (down, up) = click_events(cancel);
-        frame(&mut state, down);
-        frame(&mut state, up);
-        assert!(state.ask_import.is_none() && state.import_answer.is_none());
-    }
-
-    #[test]
-    fn dismissing_a_named_import_does_not_name_the_next_import_of_the_same_file() {
-        let (ctx, show) = (egui::Context::default(), three_songs());
-        let unnamed = presentation_ask("/x/Sermon.pptx", true, false, None);
-        let named = AskImport { name: Some("Sunday Sermon".to_owned()), ..unnamed.clone() };
-        let mut state = HomeState { ask_import: Some(named.clone()), ..HomeState::default() };
-        frame_events(&ctx, &show, &mut state, vec![], 0.0);
-        frame_events(&ctx, &show, &mut state, pressed(Key::Escape, Modifiers::NONE), 0.1);
-        assert!(state.ask_import.is_none() && state.import_answer.is_none());
-
-        state.ask_import = Some(unnamed);
-        frame_events(&ctx, &show, &mut state, vec![], 0.2);
-        frame_events(&ctx, &show, &mut state, pressed(Key::Enter, Modifiers::NONE), 0.3);
-        let answer = state.import_answer.take().expect("the file was accepted");
-        assert_eq!(answer.path, named.path);
-        assert_eq!(answer.how, Some(crate::deck::ImportAs::Slides));
-        assert_eq!(answer.name, None);
-
-        state.ask_import = Some(named);
-        frame_events(&ctx, &show, &mut state, vec![], 0.4);
-        frame_events(&ctx, &show, &mut state, pressed(Key::Enter, Modifiers::NONE), 0.5);
-        assert_eq!(state.import_answer.take().and_then(|answer| answer.name).as_deref(), Some("Sunday Sermon"));
-    }
-
-    #[test]
-    fn a_greyed_card_gives_its_reason_in_place_of_its_line_and_cant_be_clicked() {
-        let (ctx, show) = (egui::Context::default(), three_songs());
-        let mut state = HomeState {
-            ask_import: Some(presentation_ask("/x/Easter.key", false, true, None)),
-            ..HomeState::default()
-        };
-        let mut time = 0.0;
-        let mut frame = |state: &mut HomeState, events: Vec<Event>| {
-            time += 0.1;
-            frame_texts(&ctx, &show, state, events, time)
-        };
-        frame(&mut state, vec![]);
-        let texts = frame(&mut state, vec![]);
-        let words: Vec<&str> = texts.iter().map(|(t, _)| t.as_str()).collect();
-        assert!(words.contains(&"Only .pptx and .ppsx files can come in as slides"), "{words:?}");
-        assert!(!words.iter().any(|w| w.contains("Read straight from the file")), "its line is gone");
-        let at = drawn_at(&texts, "As Slides").expect("title");
-        let (down, up) = click_events(at + vec2(20.0, 30.0));
-        frame(&mut state, down);
-        frame(&mut state, up);
-        assert!(state.import_answer.is_none() && state.ask_import.is_some(), "a greyed card takes no click");
-        // Enter takes the ringed one: pictures.
-        frame(&mut state, pressed(Key::Enter, Modifiers::NONE));
-        assert_eq!(state.import_answer.take().and_then(|a| a.how), Some(crate::deck::ImportAs::Pictures));
-    }
-
-    #[test]
-    fn with_neither_way_possible_the_sheet_is_a_paragraph_and_ok() {
-        let (ctx, show) = (egui::Context::default(), three_songs());
-        let ask = AskImport {
-            later: vec![ImportFile { path: "/x/Next.key".into(), playlist: None, name: None }],
-            ..presentation_ask("/x/Easter.key", false, false, None)
-        };
-        let mut state = HomeState { ask_import: Some(ask), ..HomeState::default() };
-        let mut time = 0.0;
-        let mut frame = |state: &mut HomeState, events: Vec<Event>| {
-            time += 0.1;
-            frame_texts(&ctx, &show, state, events, time)
-        };
-        frame(&mut state, vec![]);
-        let texts = frame(&mut state, vec![]);
-        let words: Vec<&str> = texts.iter().map(|(t, _)| t.as_str()).collect();
-        assert!(words.iter().any(|w| w.starts_with("No app on this computer can open .key files to draw them, so")));
-        assert!(words.contains(&"OK") && !words.contains(&"As Slides"), "{words:?}");
-        frame(&mut state, pressed(Key::Enter, Modifiers::NONE));
-        let answer = state.import_answer.take().expect("OK answers");
-        assert_eq!(answer.how, None);
-        assert_eq!(
-            answer.later,
-            vec![ImportFile { path: "/x/Next.key".into(), playlist: None, name: None }],
-            "the others still get asked"
-        );
-    }
-
-    #[test]
-    fn escape_over_the_import_sheet_closes_it_and_leaves_what_is_on_screen() {
-        let (ctx, mut show) = (egui::Context::default(), three_songs());
-        show.apply(Command::GoTo(SlideRef { presentation: 1, slide: 0 }));
-        let mut state = HomeState {
-            ask_import: Some(presentation_ask("/x/Sermon.pptx", true, true, None)),
-            ..HomeState::default()
-        };
-        frame_commands(&ctx, &show, &mut state, vec![], 0.0);
-        assert!(state.escape_taken_above(&ctx), "Escape is the sheet's");
-        let commands = frame_commands(&ctx, &show, &mut state, pressed(Key::Escape, Modifiers::NONE), 0.1);
-        assert!(state.ask_import.is_none(), "it closes");
-        assert!(commands.is_empty(), "and puts nothing on screen or off it: {commands:?}");
-        assert!(show.live().is_some());
-    }
-
-    #[test]
-    fn the_slides_sheet_offers_pictures_or_a_presentation() {
-        let (ctx, show) = (egui::Context::default(), three_songs());
-        let mut state = HomeState { slides_sheet: true, ..HomeState::default() };
-        let mut time = 0.0;
-        let mut frame = |state: &mut HomeState, events: Vec<Event>| {
-            time += 0.1;
-            frame_texts(&ctx, &show, state, events, time)
-        };
-        frame(&mut state, vec![]);
-        let texts = frame(&mut state, vec![]);
-        let words: Vec<&str> = texts.iter().map(|(t, _)| t.as_str()).collect();
-        assert!(words.contains(&"Import Slides") && words.contains(&"Pictures as slides"));
-        assert!(words.contains(&"A .pptx, .ppsx, .key, .odp, .ppt or .pps file, or a PDF. You choose how it comes in"));
-        let at = drawn_at(&texts, "A presentation").expect("card");
-        let (down, up) = click_events(at + vec2(10.0, 30.0));
-        frame(&mut state, down);
-        frame(&mut state, up);
-        assert_eq!(state.slides_choice.take(), Some(SlidesChoice::Presentation));
-        assert!(!state.slides_sheet);
-        // Escape closes it with no answer.
-        state.slides_sheet = true;
-        frame(&mut state, vec![]);
-        frame(&mut state, pressed(Key::Escape, Modifiers::NONE));
-        assert!(!state.slides_sheet && state.slides_choice.is_none());
     }
 
     #[test]

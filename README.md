@@ -19,9 +19,9 @@ Website: [softpresenter.com](https://softpresenter.com)
 - **The Bible done right.** Type a reference in English, Russian, Ukrainian, German or Spanish, and the translations line up verse by verse, even where they number verses differently.
 - **Light on the computer.** Built to run well on a modest laptop; the screens never wait for the operator's window.
 - **Works with your stream.** NDI, Blackmagic DeckLink, stage screens, and a screen laid out as a lower third.
-- **Brings your songs and slides with you.** SoftProjector, text, ChordPro, Word, and PowerPoint files as editable slides or as pictures.
+- **Brings your songs and slides with you.** SoftProjector, text, ChordPro, Word, and PowerPoint files as editable slides.
 
-> **Coming from SoftProjector?** Its database (`spData.sqlite`), an exported songbook (`.sps`) or a downloaded one, zipped or not, comes straight across: each songbook becomes a library, each song keeps its number, its verses and choruses, and an arrangement that repeats the chorus after every verse, as SoftProjector does. Drop the file on the window; its Bibles (`.spb`) install the same way.
+> **Coming from SoftProjector?** Its database (`spData.sqlite`), an exported songbook (`.sps`) or a downloaded one, zipped or not, comes straight across. Drop the file on the window to add its songs to the playlist or library you have open. Each song keeps its number, verses, choruses and an arrangement that repeats the chorus after every verse. Its Bibles (`.spb`) install the same way.
 
 ## What it looks like
 
@@ -36,17 +36,11 @@ Website: [softpresenter.com](https://softpresenter.com)
   </tr>
   <tr>
     <td width="50%"><img src="docs/images/lower-third.jpg" alt="A stream screen laid out as a lower third: two lines of English in white with the Russian under them in grey, low on a blurred picture of a room with soft lights that stands in for the camera"></td>
-    <td width="50%"><img src="docs/images/import-sheet.png" alt="The sheet that opens when a presentation file is dropped on the window, Import Sunday Sermon.pptx, with two cards: As Slides, ringed, and As Pictures"></td>
+    <td width="50%"><img src="docs/images/styled-words.png" alt="The slide editor with one box holding a bold reference, an italic line and one word in gold"></td>
   </tr>
   <tr>
     <td align="center">A livestream lower third, from a screen of its own (here over a stand-in for the camera picture)</td>
-    <td align="center">A presentation comes in as slides or as pictures</td>
-  </tr>
-  <tr>
-    <td colspan="2" align="center"><img src="docs/images/styled-words.png" width="50%" alt="The slide editor with one box holding words styled differently: a bold reference, an italic line and one word in gold, with the Text tab of the inspector open"></td>
-  </tr>
-  <tr>
-    <td colspan="2" align="center">Words styled inside one box</td>
+    <td align="center">Words styled inside one box</td>
   </tr>
 </table>
 
@@ -77,9 +71,8 @@ under Settings › About › What's new. In short:
   with Latin, Cyrillic and Greek, is built in, so slides look the same on every computer. A
   song's last slide can end with a mark (`*  *  *`), under each language when a translation
   shows, and part names follow the app's language.
-- **Presentations.** A `.pptx` comes in as slides you can edit, read straight from the file, or
-  as pictures of its slides drawn by an app on the Mac that can open it; PDFs and folders of
-  pictures come in as slides.
+- **Presentations.** A `.pptx` comes in as slides you can edit. PDFs and pictures
+  come in as slides too. Import puts them into the playlist or library you have open.
 - **Bible.** Four Bibles come with the app and seventy-seven more, in 29 languages, install from
   its Bibles window; up to four translations on one slide, and book names in English, Russian,
   Ukrainian and German.
@@ -122,8 +115,9 @@ under Settings › About › What's new. In short:
    screens sent over NDI. Identify Screens shows each screen's name on it.
 2. **Bring in the songs.** New Presentation (Command-N) takes the words pasted in: a line in square
    brackets starts a group, a blank line starts a new slide, and a line with only `--`
-   separates the main language from the translation. Songs you already have come in with
-   File › Import Songs, or by dropping their files on the window: text (see
+   separates the main language from the translation. Songs you already have come in with the
+   Import files button over the left column (File › Import… on a Mac) or by dropping their files
+   on the window: text (see
    [the format](#song-text-files)), ChordPro, rich text, Word, lyric-service files, and whole
    libraries from SoftProjector and other presentation software, keeping each song's groups
    and arrangements (and, from other presentation software, the pictures and videos behind its
@@ -134,14 +128,15 @@ under Settings › About › What's new. In short:
 3. **Build the running order.** Make a playlist with the + beside PLAYLISTS (say "Sunday
    Morning"), drag songs into it in order (the find box keeps its search, so you can drag one
    after another), and add headers to group them. Sermon and notice
-   slides that arrive as presentation or PDF files come in with File › Import Slides… or by
-   dropping them on the window. A `.pptx` asks whether to bring it in as slides you can edit
-   or as pictures; a PDF becomes a picture for each page.
+   slides that arrive as presentation or PDF files come in with the Import files button or by
+   dropping them on the window. A `.pptx` becomes editable slides, and a PDF becomes a slide per page.
 4. **Add the readings.** Control-B goes to the Bible page from anywhere. Type a reference such
    as `John 3:16-18` and the chapter fills as you type, or click a book, a chapter and a
    verse; nothing goes on screen until you click a verse or press Enter on the one picked. Pick
    a second translation for the next row, and add the passage to the playlist with one click.
-5. **Add pictures and videos.** Drop them on the window to put them in the media bin. For a
+5. **Add pictures and videos to the bin.** On a Mac (and a Linux Wayland desktop), drop them on
+   the media strip; on Windows and Linux under X11, which don't say where a drop lands, pictures
+   and videos dropped by themselves anywhere on the window go into the bin. For a
    loop before the service, group them in a media playlist and press Play in its view, or
    right-click a song, picture or video and choose Play on Announcements Layer.
 6. **Choose what the stage sees.** In the Stage tab, give each stage screen a layout: Words and

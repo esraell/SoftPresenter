@@ -101,7 +101,7 @@ fn picture_slide(file: String, name: String, width: u32, height: u32) -> sp_mode
 }
 
 /// A presentation of slides, named.
-fn presentation(title: String, slides: Vec<sp_model::Slide>) -> Presentation {
+pub(crate) fn presentation(title: String, slides: Vec<sp_model::Slide>) -> Presentation {
     Presentation {
         id: Uuid::new_v4(),
         title,
@@ -126,13 +126,6 @@ pub enum ImportAs {
 }
 
 impl ImportAs {
-    pub fn name(self) -> &'static str {
-        match self {
-            ImportAs::Slides => "slides",
-            ImportAs::Pictures => "pictures",
-        }
-    }
-
     pub fn from_name(name: &str) -> Option<ImportAs> {
         match name.trim().to_lowercase().as_str() {
             "slides" => Some(ImportAs::Slides),
@@ -142,7 +135,7 @@ impl ImportAs {
     }
 }
 
-/// The kind of presentation file this is, for remembering how its kind is brought in: `pptx`
+/// The kind of presentation file this is, grouped by format: `pptx`
 /// (which `.ppsx` is too), `ppt` (and `.pps`), `odp` or `key`.
 pub fn kind_of(path: &Path) -> &'static str {
     let ending = path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
@@ -195,6 +188,11 @@ impl Source {
 /// folder.
 pub fn chosen_pictures(mut files: Vec<PathBuf>) -> Source {
     files.sort_by(|a, b| natural_order(&a.to_string_lossy(), &b.to_string_lossy()));
+    ordered_pictures(files)
+}
+
+/// Pictures chosen together, keeping the order supplied by the chooser or drop.
+pub fn ordered_pictures(files: Vec<PathBuf>) -> Source {
     let title = files
         .first()
         .and_then(|f| f.parent())
@@ -718,8 +716,13 @@ impl Decks {
     /// made, to redraw the window. A deck already being made isn't started twice.
     pub fn start(&mut self, source: Source, wake: impl Fn() + Send + Sync + 'static) {
         let path = source.key();
+        self.start_as(path, source, wake);
+    }
+
+    /// Starts a deck under its import batch's key, even if another import chose the same source.
+    pub fn start_as(&mut self, path: PathBuf, source: Source, wake: impl Fn() + Send + Sync + 'static) -> bool {
         if self.busy.contains(&path) {
-            return;
+            return false;
         }
         self.busy.push(path.clone());
         let (tx, fills) = (self.tx.clone(), Mutex::new(self.fills_tx.clone()));
@@ -746,9 +749,11 @@ impl Decks {
                 }
             }
         };
-        if std::thread::Builder::new().name("making slides".to_owned()).spawn(work).is_err() {
+        let started = std::thread::Builder::new().name("making slides".to_owned()).spawn(work).is_ok();
+        if !started {
             self.busy.retain(|busy| *busy != path);
         }
+        started
     }
 
     /// Takes up the decks an earlier run left with pictures still to be drawn (it was quit before
@@ -1085,7 +1090,7 @@ mod tests {
     }
 
     #[test]
-    fn how_a_kind_of_file_comes_in_is_remembered_and_only_a_pptx_can_be_slides() {
+    fn presentation_formats_and_which_can_be_read_as_slides() {
         assert_eq!(ImportAs::from_name("Slides"), Some(ImportAs::Slides));
         assert_eq!(ImportAs::from_name("pictures"), Some(ImportAs::Pictures));
         assert_eq!(ImportAs::from_name("photos"), None);
@@ -1099,16 +1104,6 @@ mod tests {
             (kind_of(Path::new("a.ppsx")), kind_of(Path::new("a.pps")), kind_of(Path::new("a.key"))),
             ("pptx", "ppt", "key")
         );
-
-        let mut state = crate::home::HomeState::default();
-        assert_eq!(state.import_choice("pptx"), ImportAs::Slides, "slides until told otherwise");
-        state.remember_import("pptx", ImportAs::Pictures);
-        // It is kept in the settings and comes back with them, for its own kind only.
-        let saved = serde_json::to_string(&state.prefs()).unwrap();
-        let mut next = crate::home::HomeState::default();
-        next.apply_prefs(&serde_json::from_str(&saved).unwrap());
-        assert_eq!(next.import_choice("pptx"), ImportAs::Pictures);
-        assert_eq!(next.import_choice("odp"), ImportAs::Slides);
     }
 
     #[test]

@@ -3,7 +3,7 @@
 //! Songbooks window's and the setup's asks, and bringing a songbook's songs into the library.
 //!
 //! A download, its check and reading the file run on a thread of their own; the songs then come
-//! into the library on the main thread through `App::take_songs`, as File › Import Songs brings
+//! into the library on the main thread through `App::take_songs`, as File › Import brings
 //! a songbook's, and only while nothing is on screen (the songs wait until then, and the window
 //! says so). Nothing about the window changes when they come: no song is chosen, nothing open is
 //! closed.
@@ -185,7 +185,7 @@ impl crate::App {
         }
     }
 
-    /// Brings a songbook's songs into the library as File › Import Songs brings a songbook's
+    /// Brings a songbook's songs into the library as File › Import brings a songbook's
     /// (`take_songs`): each into the Songs folder and into a library named after the songbook
     /// (made if there isn't one); one the library has already, word for word under the same
     /// title, isn't added again, and goes into that library too. The window is left as it is.

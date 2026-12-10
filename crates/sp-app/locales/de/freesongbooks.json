@@ -1,7 +1,7 @@
 {
   "_note": "German (du, lower case; German capitalisation; „…“ for quotation marks), not yet reviewed by a German speaker. The glossary is in docs/translating.md. The free songbooks shared by churches (kostenlose Liederbücher, die Gemeinden teilen): their window, the import menu's item, the setup's part, and what installing and removing one says; a songbook named in a sentence takes the head noun Liederbuch, and songbook names are content.",
   "freesongbooks.menu": "Kostenlose Liederbücher…",
-  "freesongbooks.menu.hint": "Kostenlose Liederbücher, die Gemeinden teilen, zum Herunterladen",
+  "freesongbooks.menu.hint": "Kostenlose Liederbücher von Gemeinden zum Herunterladen",
   "freesongbooks.window.title": "Kostenlose Liederbücher",
   "freesongbooks.window.done": "Fertig",
   "freesongbooks.window.about": "Kostenlose Liederbücher, die Gemeinden teilen. „Installieren“ lädt eines von der Seite herunter, die es teilt, und seine Lieder kommen als eigene Bibliothek zu deinen Liedern, jedes mit seiner Nummer.",
@@ -18,7 +18,7 @@
   "freesongbooks.held": "Heruntergeladen · die Lieder kommen dazu, sobald nichts live ist",
   "freesongbooks.installed_row": "Installiert · {songs}",
   "freesongbooks.setup.heading": "Kostenlose Liederbücher, die Gemeinden teilen",
-  "freesongbooks.changed": "Die Datei des Liederbuchs {name} hat sich auf der Seite, die es teilt, geändert, seit diese Version von SoftPresenter erschienen ist, deshalb wurde es nicht installiert. Eine Kopie, der du vertraust, kannst du über „Lieder importieren › Lieddateien…“ hereinholen.",
+  "freesongbooks.changed": "Die Datei des Liederbuchs {name} hat sich auf der Seite, die es teilt, geändert, seit diese Version von SoftPresenter erschienen ist, deshalb wurde es nicht installiert. Eine Kopie, der du vertraust, kannst du mit der Schaltfläche „Dateien importieren“ (auf dem Mac Ablage › Importieren…) hereinholen.",
   "freesongbooks.not_https": "Die Adresse des Liederbuchs ist nicht sicher (kein https), deshalb wurde nichts heruntergeladen.",
   "freesongbooks.answered": "Die Seite, die das Liederbuch {name} teilt, antwortete mit {code} statt mit dem Liederbuch.",
   "freesongbooks.unreachable": "Die Seite, die das Liederbuch teilt, war nicht erreichbar: {error}",

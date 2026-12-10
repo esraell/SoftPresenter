@@ -1,7 +1,7 @@
 {
   "_note": "Español de España; see topbar.json. The free songbooks shared by churches (free_songbooks.rs, free_songbooks_cli.rs): the Free Songbooks window, its item in the import menu, its part of the setup's Free Songs step, and what installing and removing one says. Songbook names are content and stay as they are.",
   "freesongbooks.menu": "Cancioneros gratis…",
-  "freesongbooks.menu.hint": "Cancioneros gratis que comparten las iglesias, para descargar",
+  "freesongbooks.menu.hint": "Cancioneros gratuitos compartidos por iglesias, para descargar",
   "freesongbooks.window.title": "Cancioneros gratis",
   "freesongbooks.window.done": "Hecho",
   "freesongbooks.window.about": "Cancioneros gratis que comparten las iglesias. Instalar descarga uno de la página que lo comparte, y sus canciones pasan a tu biblioteca, en una biblioteca propia, cada una con su número.",
@@ -18,7 +18,7 @@
   "freesongbooks.held": "Descargado · sus canciones entran cuando no haya nada en pantalla",
   "freesongbooks.installed_row": "Instalado · {songs}",
   "freesongbooks.setup.heading": "Cancioneros gratis que comparten las iglesias",
-  "freesongbooks.changed": "El archivo de {name} en el sitio que lo comparte ha cambiado desde que se hizo esta versión de SoftPresenter, así que no se ha instalado. Una copia de confianza se puede traer con Importar canciones › Archivos de canciones…",
+  "freesongbooks.changed": "El archivo de {name} en el sitio que lo comparte ha cambiado desde que se hizo esta versión de SoftPresenter, así que no se ha instalado. Una copia de confianza se puede traer con el botón «Importar archivos» (en un Mac, Archivo › Importar…).",
   "freesongbooks.not_https": "La dirección del cancionero no es segura (https), así que no se ha descargado nada.",
   "freesongbooks.answered": "El sitio que comparte {name} ha respondido {code}, no el cancionero.",
   "freesongbooks.unreachable": "No se ha podido llegar al sitio que comparte el cancionero: {error}",

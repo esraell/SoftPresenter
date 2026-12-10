@@ -1113,9 +1113,6 @@ pub struct Prefs {
     /// `ru` or `uk`.
     #[serde(default)]
     pub language: String,
-    /// How each kind of presentation file was last brought in (`pptx`: `slides` or `pictures`).
-    #[serde(default)]
-    pub import_as: std::collections::BTreeMap<String, String>,
     /// How large the operator's windows draw everything: `auto` (larger in a big window, the
     /// default), or a percentage: `80`, `90`, `100`, `125`, `150` or `175`.
     #[serde(default)]
@@ -1195,7 +1192,6 @@ impl Default for Prefs {
             screens_details: false,
             edit_backdrop: String::new(),
             language: String::new(),
-            import_as: std::collections::BTreeMap::new(),
             interface_size: String::new(),
             recent_fonts: Vec::new(),
         }

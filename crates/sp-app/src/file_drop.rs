@@ -2,25 +2,22 @@
 //! the pointer they would land in, the ink outline that shows it, and where each goes when they
 //! are dropped.
 //!
-//! Song files (every song format, song packs and bundles, folders of them) always go to the
-//! songs, never into the media bin. Dropped on a playlist (a row of the chooser, or the open
-//! playlist, after the item under the pointer) they come into the library and go into that
-//! playlist; on a library (a row of the chooser, or the song list) into that library; anywhere
-//! else into the library shown. Pictures and videos go into the media bin, and into a playlist
-//! they are dropped on. The media strip takes pictures and videos only: songs over it go to the
-//! songs as if dropped anywhere else, and the strip doesn't light up for them. While song files
-//! are over the window the chooser shows above the list, as it does while songs are carried in
-//! the window, so any playlist or library can be aimed at.
+//! Imported files go to the playlist or library listed, or to a playlist or library explicitly
+//! aimed at in the chooser. The media strip accepts a direct drop of pictures and videos, and
+//! the editor accepts them onto the slide. While files are over the window, the target lights up.
+//! A song pack goes nowhere it is dropped: its songs come into the library, and its playlist as a
+//! new playlist (`App::open_pack`).
 //!
 //! The window library (winit 0.30) says when files come over the window and when they are
 //! dropped, but not where the pointer is, and sends no movement in between, on macOS, Windows
 //! and X11; egui's pointer, fed by it, stays where it was or is gone. On macOS the pointer's
 //! place on the screen is read from the system each frame while files are over the window
 //! (CoreGraphics' event location, a safe call) and turned into the window's points. On Windows
-//! and X11 there is no live position, so nothing counts as under the pointer: songs go to the
-//! library shown and pictures to the media bin, as before, and only those places light up. The
-//! system's own drop cursor can't change from place to place either: the window library accepts
-//! the drag as a whole.
+//! and X11 there is no live position, so nothing counts as under the pointer: pictures and videos
+//! alone go into the media bin (onto the slide in the editor), as before, and the media strip
+//! lights up for them ([`straight_to_media`]); anything else goes to the listed playlist or
+//! library. The system's own drop cursor can't change from place to place either: the window
+//! library accepts the drag as a whole.
 //!
 //! On a Wayland desktop (Ubuntu's default) the window library says nothing of dragged files at
 //! all. There the app hears of them through the clipboard each of its windows has
@@ -317,7 +314,16 @@ pub fn target_at(places: &[Place], files: &[(PathBuf, Kind)], pointer: Option<Po
 pub fn place_at<'a>(places: &'a [Place], pointer: Pos2, kinds: &[Kind]) -> Option<&'a Place> {
     places
         .iter()
-        .filter(|place| place.hit.contains(pointer) && kinds.iter().any(|kind| place.target.takes(*kind)))
+        .filter(|place| {
+            place.hit.contains(pointer)
+                && match place.target {
+                    DropTarget::MediaStrip => !kinds.is_empty() && kinds.iter().all(|kind| *kind == Kind::Media),
+                    DropTarget::Library(_) => {
+                        kinds.iter().any(|kind| place.target.takes(*kind) || matches!(kind, Kind::Slides | Kind::Media))
+                    }
+                    _ => kinds.iter().any(|kind| place.target.takes(*kind)),
+                }
+        })
         .min_by(|a, b| a.hit.area().total_cmp(&b.hit.area()))
 }
 
@@ -353,13 +359,9 @@ pub fn offer(ui: &egui::Ui, state: &mut HomeState, mut place: Place) {
     }
 }
 
-/// Notes a library's row in the chooser (`None` for All Songs). While a playlist is listed, the
-/// row of the library shown is where songs land when dropped on no particular place (with a
-/// library listed, its song list is).
+/// Notes a library's row in the chooser (`None` for All Songs).
 pub fn offer_library_row(ui: &egui::Ui, state: &mut HomeState, row: Rect, library: Option<Uuid>) {
-    let place = Place::onto(row, DropTarget::Library(library));
-    let lands = state.playlist_open && state.library_shown == library;
-    offer(ui, state, if lands { place.where_songs_land() } else { place });
+    offer(ui, state, Place::onto(row, DropTarget::Library(library)));
 }
 
 /// Whether song files are coming and the system says where the pointer is, so the chooser
@@ -373,19 +375,31 @@ pub fn media_coming(state: &HomeState) -> bool {
     state.drop_hover && state.file_drag.has(Kind::Media)
 }
 
-/// Whether the media strip lights up: pictures or videos are coming and would land in it (it
-/// is under the pointer, or nothing under the pointer takes them).
+/// Whether pictures or videos would land in the media strip: they are aimed at it, or they come
+/// alone and the system doesn't say where the pointer is ([`straight_to_media`]).
 pub fn strip_lit(state: &HomeState) -> bool {
+    let drag = &state.file_drag;
     media_coming(state)
-        && state
-            .file_drag
-            .hit
-            .as_ref()
-            .is_none_or(|place| place.target == DropTarget::MediaStrip || !place.target.takes(Kind::Media))
+        && (drag.hit.as_ref().is_some_and(|place| place.target == DropTarget::MediaStrip)
+            || straight_to_media(&drag.files, None, drag.pointer.is_some(), false))
 }
 
-/// Draws the ink outline on the place under the pointer and, for songs with no particular
-/// place under it, on the song list they land in.
+/// Whether dropped files go straight to the media rather than through the import: pictures and
+/// videos alone, dropped on the media strip (into the media bin), on the editor (onto the slide),
+/// or where the system doesn't say where the pointer is (Windows and X11), so the strip can't be
+/// aimed at: into the media bin there, as they always went.
+pub fn straight_to_media(
+    files: &[(PathBuf, Kind)],
+    target: Option<&DropTarget>,
+    positioned: bool,
+    editing: bool,
+) -> bool {
+    !files.is_empty()
+        && files.iter().all(|(_, kind)| *kind == Kind::Media)
+        && (!positioned || editing || target == Some(&DropTarget::MediaStrip))
+}
+
+/// Draws the outline where the files will go.
 pub fn paint(ctx: &egui::Context, state: &HomeState) {
     if !state.drop_hover {
         return;
@@ -400,15 +414,32 @@ pub fn paint(ctx: &egui::Context, state: &HomeState) {
             painter.line_segment([pos2(left, y), pos2(right, y)], ink);
         }
     };
-    let hit = drag.hit.as_ref().filter(|place| place.target != DropTarget::MediaStrip);
-    if let Some(place) = hit {
-        light(place);
-    }
-    let songs_placed = drag.hit.as_ref().is_some_and(|place| {
-        drag.files.iter().any(|(_, kind)| matches!(kind, Kind::Song | Kind::Pack) && place.target.takes(*kind))
+    let listed = drag.places.iter().find(|place| place.songs_land);
+    let playlist = state.services.front_at();
+    let open_row = drag.places.iter().find(|place| {
+        state.services.chosen.is_some()
+            && place.target == (DropTarget::Playlist { index: playlist, after: state.services.chosen })
     });
-    if drag.has_songs() && !songs_placed {
-        drag.places.iter().filter(|place| place.songs_land).for_each(light);
+    match drag.hit.as_ref() {
+        Some(place) if place.target == DropTarget::MediaStrip => {}
+        Some(place)
+            if state.playlist_open
+                && matches!(place.target, DropTarget::Playlist { index, .. } if index == playlist) =>
+        {
+            if let Some(place) = open_row.or(listed) {
+                light(place);
+            }
+        }
+        Some(place) => light(place),
+        // Into the media bin: the strip lights itself (`strip_lit`).
+        None if straight_to_media(&drag.files, None, drag.pointer.is_some(), false) => {}
+        // A song pack alone goes into the library and a playlist of its own: nothing listed lights.
+        None if drag.has(Kind::Song) || drag.has(Kind::Slides) || drag.has(Kind::Media) => {
+            if let Some(place) = open_row.filter(|_| state.playlist_open).or(listed) {
+                light(place);
+            }
+        }
+        None => {}
     }
 }
 
@@ -533,6 +564,9 @@ impl DeckDrops {
         });
         let at = match sibling_slot {
             Some(slot) => services.put_in_at(playlist, slot, item)?,
+            None if playlist != services.front_at() && spot.after.is_some() => {
+                services.put_in_at(playlist, spot.after? + 1, item)?
+            }
             None => services.put_in(playlist, spot.after, vec![item])?.start,
         };
         if let Some(DropSlot { batch, order }) = spot.drop
@@ -710,6 +744,25 @@ mod tests {
     }
 
     #[test]
+    fn pictures_dropped_with_no_pointer_go_into_the_media_bin_as_before() {
+        let pictures = vec![(PathBuf::from("Sky.png"), Kind::Media), (PathBuf::from("Waves.mov"), Kind::Media)];
+        let mixed = vec![(PathBuf::from("Sky.png"), Kind::Media), (PathBuf::from("Psalm.txt"), Kind::Song)];
+        let playlist = DropTarget::Playlist { index: 0, after: None };
+        // Windows and X11 say nothing of where the pointer is: pictures and videos alone go into
+        // the media bin, wherever they would have been aimed; with anything else, the import.
+        assert!(straight_to_media(&pictures, None, false, false));
+        assert!(!straight_to_media(&mixed, None, false, false));
+        assert!(!straight_to_media(&[], None, false, false));
+        // Where the pointer is known, only the strip and the editor take them straight.
+        assert!(!straight_to_media(&pictures, None, true, false), "over nothing: the import, to the list in front");
+        assert!(!straight_to_media(&pictures, Some(&playlist), true, false), "aimed at a playlist: the import");
+        assert!(straight_to_media(&pictures, Some(&DropTarget::MediaStrip), true, false));
+        assert!(straight_to_media(&pictures, None, true, true), "in the editor: onto the slide");
+        // Into the bin, with no playlist: as master routed a drop on no place.
+        assert_eq!(route(&pictures, None).media_playlist, None);
+    }
+
+    #[test]
     fn a_dropped_song_file_never_becomes_media() {
         for song in [
             "Harbour Lights.proBundle",
@@ -768,9 +821,11 @@ mod tests {
         let into = route(&files, Some(&playlist));
         assert_eq!((into.slides, into.slides_to), (vec![PathBuf::from("Talk.pptx")], Some(playlist.clone())));
         assert_eq!(into.songs_to, Some(playlist.clone()));
-        // Elsewhere they go to the library shown, as before; a library doesn't light up for them.
+        // A library can be explicitly targeted by the same files.
         let id = Uuid::new_v4();
-        assert_eq!(route(&files, Some(&DropTarget::Library(Some(id)))).slides_to, None);
+        let library = DropTarget::Library(Some(id));
+        let places = vec![Place::onto(list, library.clone())];
+        assert_eq!(target_at(&places, &files, Some(list.center())), Some(library));
         assert_eq!(route(&files, Some(&DropTarget::MediaStrip)).slides_to, None);
         assert_eq!(route(&files, None).slides_to, None);
         assert!(!DropTarget::Library(None).takes(Kind::Slides) && !DropTarget::MediaStrip.takes(Kind::Slides));
@@ -920,7 +975,18 @@ mod tests {
         let strip = place_of(&state, &DropTarget::MediaStrip).expect("the strip, now pictures come");
         state.file_drag.pointer = Some(strip.center());
         frame(&ctx, &show, &mut state);
-        assert!(strip_lit(&state));
+        assert!(!strip_lit(&state), "a mixed batch goes to the listed destination together");
+        state.file_drag.files.retain(|(_, kind)| *kind == Kind::Media);
+        frame(&ctx, &show, &mut state);
+        assert!(strip_lit(&state), "pictures alone can be added directly to the media strip");
+        // Where the system doesn't say where the pointer is (Windows, X11), pictures alone go
+        // into the media bin, and the strip lights up for them; with a song among them, not.
+        state.file_drag.pointer = None;
+        frame(&ctx, &show, &mut state);
+        assert!(strip_lit(&state), "pictures alone, no pointer: the media bin");
+        state.file_drag.add(PathBuf::from("Harbour Lights.pro"));
+        frame(&ctx, &show, &mut state);
+        assert!(!strip_lit(&state), "a song among them, no pointer: the import, to the list in front");
         let songs_only = FileDrag {
             files: vec![(PathBuf::from("Harbour Lights.proBundle"), Kind::Song)],
             places: state.file_drag.places.clone(),
@@ -948,11 +1014,10 @@ mod tests {
             .filter(|place| matches!(place.target, DropTarget::Playlist { after: Some(_), .. }))
             .collect();
         assert_eq!(rows.len(), 3, "{:?}", state.file_drag.places);
-        // With a playlist listed, a song dropped on nothing in particular lands in the library
-        // shown (All Songs), whose row in the chooser lights up.
+        // With a playlist listed, a song dropped on nothing in particular lands in the listed playlist.
         let lands: Vec<&DropTarget> =
             state.file_drag.places.iter().filter(|place| place.songs_land).map(|place| &place.target).collect();
-        assert_eq!(lands, [&DropTarget::Library(None)]);
+        assert_eq!(lands, [&DropTarget::Playlist { index: 0, after: None }]);
         let second = rows[1].hit.center();
         assert_eq!(landing(&state, Some(second)), Some(DropTarget::Playlist { index: 0, after: Some(1) }));
         // Below the last item: at the end.

@@ -1,7 +1,7 @@
 {
   "_note": "Russian; see topbar.json. The free songbooks shared by churches (free_songbooks.rs, free_songbooks_cli.rs): the Free Songbooks window, its item in the import menu, its part of the setup's Free Songs step, and what installing and removing one says. A songbook is a сборник; songbook names are content and stay as they are.",
   "freesongbooks.menu": "Бесплатные сборники…",
-  "freesongbooks.menu.hint": "Бесплатные сборники, которыми делятся церкви, — для скачивания",
+  "freesongbooks.menu.hint": "Бесплатные сборники, которыми поделились церкви, для скачивания",
   "freesongbooks.window.title": "Бесплатные сборники",
   "freesongbooks.window.done": "Готово",
   "freesongbooks.window.about": "Бесплатные сборники, которыми делятся церкви. «Установить» скачивает сборник со страницы, где им делятся, и его песни попадают в вашу библиотеку — в отдельную библиотеку, каждая со своим номером.",
@@ -18,7 +18,7 @@
   "freesongbooks.held": "Скачан · песни добавятся, когда на экранах ничего не будет",
   "freesongbooks.installed_row": "Установлен · {songs}",
   "freesongbooks.setup.heading": "Бесплатные сборники, которыми делятся церкви",
-  "freesongbooks.changed": "Файл сборника {name} на сайте, где им делятся, изменился с тех пор, как вышла эта версия SoftPresenter, поэтому он не установлен. Копию, которой вы доверяете, можно добавить через «Импорт песен › Файлы песен…»",
+  "freesongbooks.changed": "Файл сборника {name} на сайте, где им делятся, изменился с тех пор, как вышла эта версия SoftPresenter, поэтому он не установлен. Копию, которой вы доверяете, можно добавить кнопкой «Импорт файлов» (на Mac — «Файл › Импорт…»).",
   "freesongbooks.not_https": "Адрес сборника не защищённый (не https), поэтому ничего не скачано.",
   "freesongbooks.answered": "Сайт, где делятся сборником {name}, ответил {code}, а не прислал сборник.",
   "freesongbooks.unreachable": "Не удалось связаться с сайтом, где делятся сборником: {error}",

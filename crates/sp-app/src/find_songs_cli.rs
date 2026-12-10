@@ -5,7 +5,7 @@
 //! The window and `sp` share one search and one list, so `sp songs find --import 2` brings in
 //! the second row the window lists. An import reads its sources again on a thread of its own,
 //! through the import's own readers, and its songs come into the library on the main thread
-//! through `App::take_song`, as File › Import Songs takes them, a few milliseconds' worth at a
+//! through `App::take_song`, as File › Import takes them, a few milliseconds' worth at a
 //! time, so neither the window nor the screens ever wait: each source into a library of its
 //! name, with only its new songs (`only_new`: a song the library has stays where it is).
 

@@ -1,7 +1,7 @@
 {
   "_note": "Ukrainian; see topbar.json and docs/translating.md. The free songbooks shared by churches (free_songbooks.rs, free_songbooks_cli.rs): the Free Songbooks window (Безкоштовні збірники), its item in the import menu, its part of the setup's Free Songs step, and what installing and removing one says. Songbook names are content and stay as they are. {songs} is a counted phrase («5 пісень»), so it stands after a colon where a verb would have to agree with it; the Trash is Смітник, as Apple's Ukrainian names it.",
   "freesongbooks.menu": "Безкоштовні збірники…",
-  "freesongbooks.menu.hint": "Безкоштовні збірники, якими діляться церкви, для завантаження",
+  "freesongbooks.menu.hint": "Безкоштовні збірники від церков, доступні для завантаження",
   "freesongbooks.window.title": "Безкоштовні збірники",
   "freesongbooks.window.done": "Готово",
   "freesongbooks.window.about": "Безкоштовні збірники, якими діляться церкви. «Встановити» завантажує збірник зі сторінки, що ним ділиться, а його пісні потрапляють до вашої бібліотеки, в окрему бібліотеку, кожна зі своїм номером.",
@@ -18,7 +18,7 @@
   "freesongbooks.held": "Завантажено · пісні додадуться, коли на екрані нічого не буде",
   "freesongbooks.installed_row": "Встановлено · {songs}",
   "freesongbooks.setup.heading": "Безкоштовні збірники, якими діляться церкви",
-  "freesongbooks.changed": "Файл збірника {name} на сайті, що ним ділиться, змінився відтоді, як вийшла ця версія SoftPresenter, тому його не встановлено. Копію, якій ви довіряєте, можна додати через «Імпортувати пісні › Файли пісень…».",
+  "freesongbooks.changed": "Файл збірника {name} на сайті, що ним ділиться, змінився відтоді, як вийшла ця версія SoftPresenter, тому його не встановлено. Копію, якій ви довіряєте, можна додати кнопкою «Імпортувати файли» (на Mac — Файл › Імпортувати…).",
   "freesongbooks.not_https": "Адреса збірника не захищена (https), тому нічого не завантажено.",
   "freesongbooks.answered": "Сайт, що ділиться збірником {name}, відповів {code} замість збірника.",
   "freesongbooks.unreachable": "Не вдалося звʼязатися із сайтом, що ділиться збірником: {error}",

@@ -688,6 +688,34 @@ fn write_png(path: &Path, rgb: [u8; 3]) {
     picture.save_with_format(path, image::ImageFormat::Png).expect("the picture");
 }
 
+/// A one-page PDF with a blue rectangle.
+#[cfg(any(target_os = "macos", windows))]
+fn write_import_pdf(path: &Path) {
+    let drawing = "0.2 0.4 0.8 rg 10 10 180 100 re f";
+    let mut bytes = b"%PDF-1.4\n".to_vec();
+    let stream = format!("<< /Length {} >>\nstream\n{drawing}\nendstream", drawing.len());
+    let mut offsets = Vec::new();
+    for (at, object) in [
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Count 1 /Kids [3 0 R] >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 320 180] /Resources << >> /Contents 4 0 R >>",
+        &stream,
+    ]
+    .iter()
+    .enumerate()
+    {
+        offsets.push(bytes.len());
+        bytes.extend(format!("{} 0 obj\n{object}\nendobj\n", at + 1).bytes());
+    }
+    let xref = bytes.len();
+    bytes.extend(b"xref\n0 5\n0000000000 65535 f \n");
+    for offset in offsets {
+        bytes.extend(format!("{offset:010} 00000 n \n").bytes());
+    }
+    bytes.extend(format!("trailer\n<< /Size 5 /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n").bytes());
+    std::fs::write(path, bytes).expect("the PDF");
+}
+
 /// A WAV file of `seconds` of silence (mono, 16 bits, 8000 samples a second).
 fn write_wav(path: &Path, seconds: u32) {
     let rate = 8000u32;
@@ -5534,6 +5562,308 @@ fn media_moved_in_the_bin_keeps_showing_and_its_order_survives_a_restart() {
     // The order is the bin's own, written by the library's writer: the next start has it.
     let copy = run.start(&[]);
     assert_eq!(copy.ok(&["media"]).data, serde_json::json!(["Green.png", "Red.png", "Blue.png"]));
+    copy.quit().assert_clean(&run);
+}
+
+#[test]
+fn import_files_land_after_the_open_item_or_at_the_end_and_undo_together() {
+    let Some(run) = Run::new("import_files_land_after_the_open_item_or_at_the_end_and_undo_together") else { return };
+    let first = run.file("First import.sppres");
+    let second = run.file("Second import.txt");
+    std::fs::write(&first, sp_model::to_json(&sp_model::parse_song_text("First import", "[Verse 1]\nHere we sing")))
+        .expect("the song document");
+    std::fs::write(&second, "[Verse 1]\nAnd here again").expect("the text file");
+    let paths = std::env::join_paths([first, second]).unwrap();
+    let copy = run.start(&[("SOFTPRESENTER_IMPORT_FILES", paths.to_str().unwrap())]);
+    for list in ["With an open item", "With no open item"] {
+        copy.ok(&["playlist", "new", list]);
+        copy.ok(&["playlist", "add", "Sample song", "to", list]);
+        copy.ok(&["playlist", "header", "Closing", "in", list]);
+        copy.ok(&["playlist", "open", list]);
+        let open = list == "With an open item";
+        if open {
+            copy.ok(&["playlist", "go", "1", "1"]);
+        } else {
+            copy.ok(&["clear", "all"]);
+            assert!(copy.status()["playlist"]["item"].is_null());
+        }
+        let live = copy.live();
+        copy.ok(&["menu", "Import"]);
+        let status = copy.wait_for("the import's first song picked", Duration::from_secs(15), |status| {
+            status["playlist"]["item_last_opened"] == "First import"
+        });
+        assert_eq!(status["playlist"]["listed"], true);
+        assert_eq!(status["playlist"]["name"], list);
+        assert_eq!(status["selected_song"], "First import");
+        assert_eq!(copy.live(), live, "the import leaves the screens alone");
+        let titles = || {
+            copy.ok(&["playlist", list])
+                .data
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|item| item["title"].as_str().unwrap().to_owned())
+                .collect::<Vec<_>>()
+        };
+        let expected = if open {
+            ["Sample song", "First import", "Second import", "Closing"]
+        } else {
+            ["Sample song", "Closing", "First import", "Second import"]
+        };
+        assert_eq!(titles(), expected);
+        copy.ok(&["undo"]);
+        assert_eq!(titles(), ["Sample song", "Closing"]);
+        copy.ok(&["redo"]);
+        assert_eq!(titles(), expected);
+    }
+    copy.quit().assert_clean(&run);
+}
+
+#[test]
+fn import_files_join_the_listed_library_and_one_undo_removes_them() {
+    let Some(run) = Run::new("import_files_join_the_listed_library_and_one_undo_removes_them") else { return };
+    let first = run.file("Imported lyrics.txt");
+    let second = run.file("Imported chords.cho");
+    std::fs::write(&first, "[Verse 1]\nA light on the hill").expect("the text file");
+    std::fs::write(&second, "{title: Imported chords}\n{start_of_verse}\nAnother light\nAhead\n{end_of_verse}\n")
+        .expect("the ChordPro song");
+    let paths = std::env::join_paths([first, second]).unwrap();
+    let copy = run.start(&[("SOFTPRESENTER_IMPORT_FILES", paths.to_str().unwrap())]);
+    copy.ok(&["library", "new", "Hymns"]);
+    copy.ok(&["library", "open", "Hymns"]);
+    copy.ok(&["menu", "Import"]);
+    let status = copy.wait_for("the library import selected", Duration::from_secs(15), |status| {
+        status["selected_song"] == "Imported lyrics"
+    });
+    assert_eq!(status["playlist"]["listed"], false);
+    assert!(status["live"].is_null());
+    let titles = || {
+        copy.ok(&["library", "Hymns"])
+            .data
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| item["title"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(titles(), ["Imported lyrics", "Imported chords"]);
+    std::fs::write(run.file("Imported lyrics.txt"), "[Verse 1]\nWords for a second import")
+        .expect("the replacement text file");
+    copy.ok(&["menu", "Import"]);
+    assert_eq!(titles(), ["Imported lyrics", "Imported chords", "Imported lyrics"]);
+    copy.ok(&["undo"]);
+    assert_eq!(titles(), ["Imported lyrics", "Imported chords"]);
+    copy.ok(&["undo"]);
+    assert!(titles().is_empty());
+    copy.quit().assert_clean(&run);
+}
+
+#[test]
+fn undo_from_all_songs_removes_the_imported_files_across_a_restart() {
+    let Some(run) = Run::new("undo_from_all_songs_removes_the_imported_files_across_a_restart") else { return };
+    let first = run.file("First library import.txt");
+    let second = run.file("Second library import.txt");
+    std::fs::write(&first, "[Verse 1]\nFrom the first file").expect("first song");
+    std::fs::write(&second, "[Verse 1]\nFrom the second file").expect("second song");
+    let paths = std::env::join_paths([first, second]).unwrap();
+    let copy = run.start(&[("SOFTPRESENTER_IMPORT_FILES", paths.to_str().unwrap())]);
+    copy.ok(&["library", "open", "all"]);
+    copy.ok(&["menu", "Import"]);
+    let status = copy.wait_for("first song picked", Duration::from_secs(15), |status| {
+        status["selected_song"] == "First library import"
+    });
+    assert_eq!(status["playlist"]["listed"], false);
+    let songs = || copy.ok(&["songs"]).text;
+    assert!(songs().contains("First library import") && songs().contains("Second library import"));
+    copy.ok(&["undo"]);
+    assert!(!songs().contains("First library import") && !songs().contains("Second library import"));
+    copy.ok(&["redo"]);
+    assert!(songs().contains("First library import") && songs().contains("Second library import"));
+    copy.ok(&["undo"]);
+    copy.quit().assert_clean(&run);
+    let copy = run.start(&[]);
+    assert!(!copy.ok(&["songs"]).text.contains("library import"));
+    copy.quit().assert_clean(&run);
+}
+
+#[cfg(any(target_os = "macos", windows))]
+#[test]
+fn a_mixed_drop_imports_the_song_pdf_and_ordered_picture_slides_without_a_question() {
+    let Some(run) = Run::new("a_mixed_drop_imports_the_song_pdf_and_ordered_picture_slides_without_a_question") else {
+        return;
+    };
+    let song = run.file("Welcome.sppres");
+    let pdf = run.file("Sermon.pdf");
+    let pictures = run.file("Picture Slides");
+    std::fs::create_dir(&pictures).expect("picture folder");
+    let first = pictures.join("Zebra.png");
+    let second = pictures.join("Apple.png");
+    std::fs::write(&song, sp_model::to_json(&sp_model::parse_song_text("Welcome import", "[Verse 1]\nWe welcome you")))
+        .expect("the song document");
+    write_import_pdf(&pdf);
+    write_png(&first, [0, 0, 255]);
+    write_png(&second, [255, 0, 0]);
+    let paths = std::env::join_paths([song, pdf, first, second]).unwrap();
+    let copy = run.start(&[]);
+    copy.ok(&["playlist", "new", "Mixed files"]);
+    copy.ok(&["playlist", "header", "Opening", "in", "Mixed files"]);
+    copy.ok(&["playlist", "open", "Mixed files"]);
+    copy.quit().assert_clean(&run);
+
+    let copy = run.start(&[("SOFTPRESENTER_DROP", paths.to_str().unwrap()), ("SOFTPRESENTER_DROP_AT", "500,200")]);
+    let status = copy.wait_for("the mixed drop picked", Duration::from_secs(25), |status| {
+        status["selected_song"] == "Welcome import"
+    });
+    assert_eq!(status["playlist"]["listed"], true);
+    assert_eq!(status["playlist"]["name"], "Mixed files");
+    assert_eq!(status["playlist"]["item_last_opened"], "Welcome import");
+    assert!(status["live"].is_null());
+    let titles = || {
+        copy.ok(&["playlist", "Mixed files"])
+            .data
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| item["title"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(titles(), ["Opening", "Welcome import", "Sermon", "Picture Slides"]);
+    copy.ok(&["undo"]);
+    assert_eq!(titles(), ["Opening"]);
+    copy.quit().assert_clean(&run);
+    let sermon = sp_model::from_json(&song_file_with(&run.data, "Sermon").expect("the PDF deck")).unwrap();
+    assert_eq!(sermon.slide_count(), 1);
+    assert!(matches!(sermon.groups[0].slides[0].objects[0].kind, sp_model::ObjectKind::Image { .. }));
+    let photos = sp_model::from_json(&song_file_with(&run.data, "Picture Slides").expect("the picture deck")).unwrap();
+    let names: Vec<_> = photos.slides().map(|(_, slide)| slide.objects[0].name.as_str()).collect();
+    assert_eq!(names, ["Zebra", "Apple"]);
+}
+
+/// Waits until `ready` holds, asking again every tenth of a second, for at most `within`.
+fn wait_until(run: &Run, what: &str, within: Duration, mut ready: impl FnMut() -> bool) {
+    let began = Instant::now();
+    while !ready() {
+        assert!(began.elapsed() < within, "{what}: not within {within:?}{}", run.context());
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+/// A song pack imported with All Presentations listed comes in as a pack always has: its songs
+/// into the library and its playlist as a new playlist; the left column stays where it was.
+#[test]
+fn a_pack_imported_with_all_songs_listed_brings_its_own_playlist() {
+    let Some(run) = Run::new("a_pack_imported_with_all_songs_listed_brings_its_own_playlist") else { return };
+    // The pack, made by a copy of its own (another computer's library).
+    let elsewhere = run.beside();
+    let words = elsewhere.file("Harbour Hymn.txt");
+    std::fs::write(&words, "[Verse 1]\nA lantern on the harbour wall").expect("the song");
+    let pack = run.file("Harbour.sppack");
+    let other = elsewhere.start(&[]);
+    other.ok(&["song", "import", &words.to_string_lossy()]);
+    other.ok(&["playlist", "new", "Harbour Evening"]);
+    other.ok(&["playlist", "add", "Harbour Hymn", "to", "Harbour Evening"]);
+    other.ok(&["song", "export", "Harbour Hymn", "--playlist", "Harbour Evening", "--to", &pack.to_string_lossy()]);
+    other.quit().assert_clean(&elsewhere);
+
+    let copy = run.start(&[("SOFTPRESENTER_IMPORT_FILES", &pack.to_string_lossy())]);
+    copy.ok(&["library", "open", "all"]);
+    copy.ok(&["menu", "Import"]);
+    let playlists = || copy.ok(&["playlists"]).data.to_string();
+    wait_until(&run, "the pack's playlist", Duration::from_secs(15), || playlists().contains("Harbour Evening"));
+    let items: Vec<String> = copy
+        .ok(&["playlist", "Harbour Evening"])
+        .data
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| item["title"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(items, ["Harbour Hymn"]);
+    assert!(copy.ok(&["songs"]).text.contains("Harbour Hymn"));
+    let notices = copy.ok(&["notices"]).text;
+    assert!(notices.contains("Imported 1 song: Harbour Hymn."), "{notices}");
+    assert!(!notices.contains("Skipped"), "{notices}");
+    assert_eq!(copy.status()["playlist"]["listed"], false, "All Presentations stays listed");
+    copy.quit().assert_clean(&run);
+}
+
+/// More than thirty songs imported with a playlist listed wait for the operator's word, as a
+/// drop's do: the notices ask, they are in the library meanwhile, and Add puts them in.
+#[test]
+fn more_than_thirty_songs_imported_into_a_playlist_wait_for_add() {
+    let Some(run) = Run::new("more_than_thirty_songs_imported_into_a_playlist_wait_for_add") else { return };
+    let files: Vec<PathBuf> = (1..=31)
+        .map(|n| {
+            let file = run.file(&format!("Hymn {n:02}.txt"));
+            std::fs::write(&file, format!("[Verse 1]\nA line written for hymn {n}")).expect("a song");
+            file
+        })
+        .collect();
+    let paths = std::env::join_paths(&files).unwrap();
+    let copy = run.start(&[("SOFTPRESENTER_IMPORT_FILES", paths.to_str().unwrap())]);
+    copy.ok(&["playlist", "new", "Sunday"]);
+    copy.ok(&["playlist", "header", "Opening", "in", "Sunday"]);
+    copy.ok(&["playlist", "open", "Sunday"]);
+    copy.ok(&["menu", "Import"]);
+    let asked = "Add 31 songs to the playlist Sunday?";
+    let question =
+        || copy.ok(&["notices"]).data.as_array().unwrap().iter().find(|notice| notice["text"] == asked).cloned();
+    wait_until(&run, "the question", Duration::from_secs(20), || question().is_some());
+    let count = |list: &str| copy.ok(&["playlist", list]).data.as_array().map_or(0, Vec::len);
+    assert_eq!(count("Sunday"), 1, "only the header until Add");
+    let songs = copy.ok(&["songs"]).text;
+    assert!(songs.contains("Hymn 01") && songs.contains("Hymn 31"), "in the library meanwhile");
+    assert_eq!(copy.status()["playlist"]["name"], "Sunday");
+    let id = question().unwrap()["id"].to_string();
+    copy.ok(&["notices", "answer", &id, "drop:add"]);
+    assert_eq!(count("Sunday"), 32, "Add puts them in");
+    copy.quit().assert_clean(&run);
+}
+
+/// Pictures dropped where the system doesn't say where the pointer is (Windows and X11, which
+/// the switch stands in for) go into the media bin, as they always did there, not into the list
+/// in front as slides.
+#[test]
+fn pictures_dropped_with_no_pointer_go_into_the_media_bin() {
+    let Some(run) = Run::new("pictures_dropped_with_no_pointer_go_into_the_media_bin") else { return };
+    let (lake, hills) = (run.file("Lake.png"), run.file("Hills.png"));
+    write_png(&lake, [0, 0, 255]);
+    write_png(&hills, [0, 255, 0]);
+    let copy = run.start(&[]);
+    copy.ok(&["playlist", "new", "Evening"]);
+    copy.ok(&["playlist", "header", "Opening", "in", "Evening"]);
+    copy.ok(&["playlist", "open", "Evening"]);
+    let presentations = copy.ok(&["songs"]).data.as_array().map_or(0, Vec::len);
+    copy.quit().assert_clean(&run);
+
+    let paths = std::env::join_paths([lake, hills]).unwrap();
+    let copy = run.start(&[("SOFTPRESENTER_DROP", paths.to_str().unwrap()), ("SOFTPRESENTER_DROP_AT", "none")]);
+    let bin = || copy.ok(&["media"]).text;
+    wait_until(&run, "the pictures in the media bin", Duration::from_secs(25), || {
+        let bin = bin();
+        bin.contains("Lake.png") && bin.contains("Hills.png")
+    });
+    assert_eq!(copy.ok(&["playlist", "Evening"]).data.as_array().map_or(0, Vec::len), 1, "the playlist as it was");
+    assert_eq!(copy.ok(&["songs"]).data.as_array().map_or(0, Vec::len), presentations, "no slides made of them");
+    copy.quit().assert_clean(&run);
+}
+
+/// A file whose ending says nothing the import knows is looked into, as a dropped one is: a
+/// Bible in it is installed, rather than the file being refused as no kind of song.
+#[test]
+fn an_imported_file_of_no_known_kind_is_looked_into_for_a_bible() {
+    let Some(run) = Run::new("an_imported_file_of_no_known_kind_is_looked_into_for_a_bible") else { return };
+    let book = run.file("Genesis.bk");
+    std::fs::write(
+        &book,
+        "\\id GEN A book written for this test\n\\h Genesis\n\\c 1\n\\v 1 Words written for this test.\n",
+    )
+    .expect("the book");
+    let copy = run.start(&[("SOFTPRESENTER_IMPORT_FILES", &book.to_string_lossy())]);
+    copy.ok(&["menu", "Import"]);
+    let notices = || copy.ok(&["notices"]).text;
+    wait_until(&run, "the Bible read", Duration::from_secs(15), || notices().contains("Reading Genesis.bk"));
+    assert!(!notices().contains("isn't a kind of file songs come in"), "{}", notices());
     copy.quit().assert_clean(&run);
 }
 

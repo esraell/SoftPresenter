@@ -3279,12 +3279,8 @@ fn nothing_open(ui: &mut egui::Ui, show: &Show, state: &mut HomeState) {
             {
                 state.new_song = true;
             }
-            if ui
-                .button(t("slides.empty.import", "Import\u{2026}"))
-                .hint(t("left.import", "Import songs or slides"))
-                .clicked()
-            {
-                state.menu_asked = Some(Action::ImportSongs);
+            if ui.button(t("slides.empty.import", "Import\u{2026}")).hint(t("left.import", "Import files")).clicked() {
+                state.menu_asked = Some(Action::Import);
             }
         });
         if playlist {

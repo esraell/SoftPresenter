@@ -37,12 +37,6 @@ pub enum Choose {
     File,
     Files,
     Folder,
-    /// (Only where a window can't take files and folders at once.)
-    #[cfg_attr(target_os = "macos", allow(dead_code))]
-    Folders,
-    /// Files and folders in one window, which only a Mac has.
-    #[cfg(target_os = "macos")]
-    FilesOrFolders,
     /// Where to save a file.
     Save,
 }
@@ -75,13 +69,6 @@ impl Files {
 
     pub fn file_name(mut self, name: String) -> Files {
         self.file_name = Some(name);
-        self
-    }
-
-    /// The same window choosing something else (a folder instead of files, say).
-    #[cfg_attr(target_os = "macos", allow(dead_code))]
-    pub fn choosing(mut self, choose: Choose) -> Files {
-        self.choose = choose;
         self
     }
 }
@@ -490,7 +477,6 @@ impl Built {
                 Choose::File => dialog.pick_file().into_iter().collect(),
                 Choose::Files => dialog.pick_files().unwrap_or_default(),
                 Choose::Folder => dialog.pick_folder().into_iter().collect(),
-                Choose::Folders => dialog.pick_folders().unwrap_or_default(),
                 Choose::Save => dialog.save_file().into_iter().collect(),
             }),
             Built::Question(dialog, buttons) => {
@@ -535,14 +521,6 @@ fn mac_sheet(window: Window, parent: &dyn Parent) -> std::pin::Pin<Box<dyn Futur
                 Choose::Folder => {
                     let chosen = dialog.pick_folder();
                     Box::pin(async move { handle(chosen.await) })
-                }
-                Choose::Folders => {
-                    let chosen = dialog.pick_folders();
-                    Box::pin(async move { handles(chosen.await) })
-                }
-                Choose::FilesOrFolders => {
-                    let chosen = dialog.pick_files_or_folders();
-                    Box::pin(async move { handles(chosen.await) })
                 }
                 Choose::Save => {
                     let chosen = dialog.save_file();
@@ -642,18 +620,14 @@ pub enum For {
         library: Option<Uuid>,
         job: Option<u64>,
     },
-    /// Import › Slides › Pictures.
+    /// Pictures chosen from New Presentation.
     ImportPictures,
-    /// Import › Slides › A presentation.
+    /// Presentation files or PDFs chosen from New Presentation.
     ImportPresentations,
-    /// Song files, bundles, words or library folders to import; `setup` when the first-start
-    /// setup asked (its page then says how it went).
-    ImportSongs {
-        setup: bool,
-    },
-    /// Where a file window takes files or a folder but not both: which, then that window.
-    #[cfg(not(target_os = "macos"))]
-    LibraryFilesOrFolder(Files),
+    ImportFiles(crate::file_import::Destination),
+    ImportFolder,
+    /// The first-start setup's song chooser.
+    ImportSongs,
     /// The files of a drop that macOS wouldn't let the app open (each with the system's number
     /// for its refusal), to be chosen here instead, and the place they were dropped on (a
     /// playlist with the name it had, to find it again by).
@@ -691,9 +665,9 @@ impl Purpose for For {
             For::PackSame { .. } => "Import Song Pack (songs here already?)",
             For::ImportPictures => "Import Pictures as Slides",
             For::ImportPresentations => "Import a Presentation",
-            For::ImportSongs { .. } => "Import Songs",
-            #[cfg(not(target_os = "macos"))]
-            For::LibraryFilesOrFolder(_) => "Import a Library Folder (folder or files?)",
+            For::ImportFiles(_) => "Import Files",
+            For::ImportFolder => "Import Folder",
+            For::ImportSongs => "Import Songs",
             #[cfg(target_os = "macos")]
             For::DroppedAgain { .. } => "Choose Dropped Files macOS Refused",
         }
@@ -809,21 +783,22 @@ impl crate::App {
                         deck_name: asked.name.filter(|_| files.len() == 1),
                         ..crate::SongsTo::default()
                     };
-                    self.import_slides_asking(&files, &to);
+                    self.import_songs_to(&files, &to);
                 }
             }
-            For::ImportSongs { setup } => {
+            For::ImportFiles(to) => self.import_files(answer.paths(), to),
+            For::ImportFolder => {
                 let paths = answer.paths();
                 if !paths.is_empty() {
-                    self.import_songs_chosen(&paths, setup);
+                    self.import_songs(&paths);
                 }
             }
-            #[cfg(not(target_os = "macos"))]
-            For::LibraryFilesOrFolder(files) => match answer.button() {
-                Some(0) => self.ask(For::ImportSongs { setup: false }, Window::Files(files.choosing(Choose::Folders))),
-                Some(1) => self.ask(For::ImportSongs { setup: false }, Window::Files(files.choosing(Choose::Files))),
-                _ => {}
-            },
+            For::ImportSongs => {
+                let paths = answer.paths();
+                if !paths.is_empty() {
+                    self.import_songs_chosen(&paths);
+                }
+            }
             #[cfg(target_os = "macos")]
             For::DroppedAgain { refused, target, playlist } => {
                 self.dropped_chosen(&refused, target, playlist.as_deref(), answer.paths());

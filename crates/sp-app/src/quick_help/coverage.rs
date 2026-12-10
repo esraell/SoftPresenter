@@ -115,6 +115,10 @@ fn cases() -> Vec<(String, Vec<Silent>)> {
     // The left column listing a playlist.
     let mut state = HomeState { playlist_open: true, ..HomeState::default() };
     case("Show view, a playlist", home(&show, &mut state));
+    // The chooser the name over the left column opens: the playlists, the libraries, Import
+    // Folder… and Free Songbooks….
+    let mut state = HomeState { chooser_open: true, ..HomeState::default() };
+    case("Show view, the chooser", home(&show, &mut state));
     // The Bible view.
     let mut state = HomeState { bible_open: true, ..HomeState::default() };
     case("Bible view", home(&show, &mut state));

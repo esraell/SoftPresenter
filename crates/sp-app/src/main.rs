@@ -33,6 +33,7 @@ mod end_look;
 mod end_mark;
 mod ffmpeg_fetch;
 mod file_drop;
+mod file_import;
 mod find;
 mod find_songs;
 mod find_songs_cli;
@@ -1259,6 +1260,11 @@ struct BibleWork {
 /// finish. A bundle carries where its songs go, and the library named after the folder it was
 /// in, if any.
 enum PackJob {
+    /// A song bundle chosen or dropped with other files, opened for its import batch.
+    Import {
+        key: PathBuf,
+        result: Box<Result<file_import::OpenedBundle, String>>,
+    },
     Wrote {
         job: u64,
         result: Result<String, String>,
@@ -1287,7 +1293,7 @@ pub struct SongsTo {
     /// A playlist they are added to as well.
     pub playlist: Option<PlaylistSpot>,
     /// How presentation files come in (as slides, or as pictures), when it was said; otherwise
-    /// as each kind was last brought in.
+    /// as editable slides where the format supports them.
     pub deck_as: Option<deck::ImportAs>,
     /// How to read plain text with Latin and Cyrillic lyrics.
     pub text_mode: sp_model::SongTextMode,
@@ -1724,8 +1730,12 @@ fn imported_line(
 /// told `listening`. `None` where the system can't say.
 fn file_drop_pointer(window: &Window, ctx: &egui::Context, listening: &file_drop::Listening) -> Option<egui::Pos2> {
     // Testing aid: SOFTPRESENTER_DROP_AT=X,Y puts the pointer there, in the window's points,
-    // for files dragged over or dropped on the window.
+    // for files dragged over or dropped on the window; `none` says nothing of where it is, as
+    // Windows and X11 don't.
     if let Some(at) = testing_aids::var("SOFTPRESENTER_DROP_AT") {
+        if at.trim() == "none" {
+            return None;
+        }
         let (x, y) = at.split_once(',')?;
         return Some(egui::pos2(x.trim().parse().ok()?, y.trim().parse().ok()?));
     }
@@ -3409,11 +3419,11 @@ struct App {
     decks_resumed: bool,
     /// The playlist each deck being made goes into too (it was dropped on it), by its file.
     decks_to: HashMap<PathBuf, PlaylistSpot>,
+    file_imports: Vec<file_import::Batch>,
     /// The name typed in the New window for the slides made from one file chosen there, by the
     /// file: the presentation takes it in place of the file's name.
     decks_named: HashMap<PathBuf, String>,
-    /// What the New window's Files start asked of the files being chosen (`None` for Import ›
-    /// Slides…), from when their file window opens until it is answered.
+    /// What New Presentation asked for, from when its file chooser opens until it is answered.
     new_files: Option<home::NewFiles>,
     /// Active batches of presentations dropped together onto a playlist, so they land in drop order.
     deck_drops: file_drop::DeckDrops,
@@ -6966,7 +6976,7 @@ impl App {
             "drop",
             &format!("{} dropped at {pointer:?} (window points) on {target:?}", files.len() + held.len()),
         );
-        self.take_in_dropped(&files, target.as_ref());
+        self.take_in_dropped(&files, target.as_ref(), pointer.is_some());
         #[cfg(target_os = "macos")]
         if !refused.is_empty() {
             self.ask_for_dropped(refused, target);
@@ -7047,12 +7057,29 @@ impl App {
                 running.home_state.services.list.iter().map(|playlist| playlist.name.as_str()).collect();
             file_drop::target_later(target, playlist, &names)
         });
-        self.take_in_dropped(&files, target.as_ref());
+        // A Mac always says where the pointer was.
+        self.take_in_dropped(&files, target.as_ref(), true);
     }
 
     /// Takes dropped files in, each by what it is, to the place dropped on where it takes them
-    /// (see [`App::finish_drop`]).
-    fn take_in_dropped(&mut self, files: &[(PathBuf, file_drop::Kind)], target: Option<&file_drop::DropTarget>) {
+    /// (see [`App::finish_drop`]): pictures and videos alone into the media bin or onto the slide
+    /// in the editor ([`file_drop::straight_to_media`]), anything else through the import, to
+    /// where it is aimed or the list in front. `positioned` when the system said where the
+    /// pointer was (not on Windows or X11).
+    fn take_in_dropped(
+        &mut self,
+        files: &[(PathBuf, file_drop::Kind)],
+        target: Option<&file_drop::DropTarget>,
+        positioned: bool,
+    ) {
+        let editing = self.running.as_ref().is_some_and(|r| r.home_state.editing.is_some());
+        if !file_drop::straight_to_media(files, target, positioned, editing) {
+            let to = self.running.as_ref().map_or_else(file_import::Destination::default, |running| {
+                file_import::Destination::dropped(&running.home_state, target)
+            });
+            self.import_files(files.iter().map(|(path, _)| path.clone()).collect(), to);
+            return;
+        }
         let route = file_drop::route(files, target);
         // Pictures first and songs last, so that what is said about the songs stays in sight.
         let mut media_to = route.media_playlist;
@@ -7067,7 +7094,7 @@ impl App {
         }
         if !route.slides.is_empty() {
             let to = self.songs_to(route.slides_to.as_ref());
-            self.import_slides_asking(&route.slides, &to);
+            self.import_songs_to(&route.slides, &to);
         }
         if !route.songs.is_empty() {
             let mut to = self.songs_to(route.songs_to.as_ref());
@@ -7840,6 +7867,8 @@ impl App {
         let removed = self.history.step_removed(redo)?;
         let done = if removed.in_a_theme() {
             self.redo_theme_removed(&removed, !redo)
+        } else if let removed::Removed::Import(added) = &removed {
+            self.redo_file_import(added, redo)
         } else if let removed::Removed::Samples(added) = &removed {
             // An add: Undo takes it away, Redo puts it back.
             self.redo_samples(added, redo)
@@ -9444,6 +9473,13 @@ impl App {
             // A bundle's songs are said as any import's are (`say_imported`), once.
             let mut said_already = false;
             let (job, result) = match done {
+                PackJob::Import { key, result } => {
+                    if let Some(entry) = self.file_imports.iter_mut().find_map(|batch| batch.pending(&key)) {
+                        *entry = file_import::Entry::Bundle(result);
+                    }
+                    self.finish_file_imports();
+                    continue;
+                }
                 PackJob::Wrote { job, result } => (job, result),
                 PackJob::Opened { job, result, same, library } => match *result {
                     // Some of its songs are here already: the job ends with the answer.
@@ -10150,7 +10186,7 @@ impl App {
                     ));
                     continue;
                 }
-                match self.deck_mode(path, deck_to.deck_as) {
+                match file_import::presentation_mode(path, deck_to.deck_as) {
                     deck::ImportAs::Slides => {
                         let source = deck::Source::Presentation { path: path.clone(), mode: deck::ImportAs::Slides };
                         done.decks.push(source.name());
@@ -10179,7 +10215,17 @@ impl App {
                 songs.push(path.clone());
             }
         }
-        let files = load::files_to_import(&songs);
+        self.import_song_documents(&songs, to, started, done)
+    }
+
+    fn import_song_documents(
+        &mut self,
+        songs: &[PathBuf],
+        to: &SongsTo,
+        started: Instant,
+        mut done: Imported,
+    ) -> Imported {
+        let files = load::files_to_import(songs);
         // Each file is one song, but a songbook (SoftProjector's) is many, each going into a
         // library named after its songbook.
         let mut read: Vec<SongRead> = Vec::new();
@@ -11053,7 +11099,7 @@ impl App {
         let Some(request) = self.running.as_mut().and_then(|r| r.home_state.setup_request.take()) else { return };
         match request {
             // The answer comes later: its page says how it went then (`import_songs_chosen`).
-            setup::SetupRequest::ChooseSongFiles => self.choose_songs_to_import(true),
+            setup::SetupRequest::ChooseSongFiles => self.choose_songs_to_import(),
         }
     }
 
@@ -11077,9 +11123,20 @@ impl App {
                 running.home_state.pages_waiting.extend(waiting);
             }
         }
+        let filled = self.decks.filled();
         let finished = self.decks.finished();
         let had_finished = !finished.is_empty();
         for (path, made) in finished {
+            let made = match self.file_imports.iter_mut().find_map(|batch| batch.pending(&path)) {
+                Some(entry) => {
+                    if let (Ok(made), Some(running)) = (&made, self.running.as_mut()) {
+                        running.home_state.pages_waiting.extend(made.waiting.iter().copied());
+                    }
+                    *entry = file_import::Entry::Deck(Box::new(made));
+                    continue;
+                }
+                None => made,
+            };
             let name = path.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
             // The playlist it was dropped on, if it was.
             let spot = self.decks_to.remove(&path);
@@ -11130,7 +11187,8 @@ impl App {
         if had_finished {
             self.prune_deck_drops();
         }
-        for filled in self.decks.filled() {
+        self.finish_file_imports();
+        for filled in filled {
             match filled {
                 deck::Fill::Page { slide, file } => {
                     sp_render::forget_picture(&file);
@@ -11164,134 +11222,12 @@ impl App {
         }
     }
 
-    /// How a presentation file comes in: as the person said, else as its kind was last brought
-    /// in, else as slides where the file can be read directly. A file that can't be read
-    /// directly only comes in as pictures.
-    fn deck_mode(&self, path: &std::path::Path, asked: Option<deck::ImportAs>) -> deck::ImportAs {
-        if !deck::reads_as_slides(path) {
-            return deck::ImportAs::Pictures;
-        }
-        asked.unwrap_or_else(|| {
-            self.running
-                .as_ref()
-                .map_or(deck::ImportAs::Slides, |running| running.home_state.import_choice(deck::kind_of(path)))
-        })
-    }
-
-    /// Imports files that make slides (from the menu or a drop), into the playlist `to` names
-    /// too, if any (they were dropped on it). PDFs and folders of pictures come in at once; each
-    /// presentation file is asked about in turn, by the sheet that says how it can come in: as
-    /// slides, or as pictures. When several are dropped together onto a playlist, they keep their
-    /// drop order across both groups.
-    fn import_slides_asking(&mut self, files: &[PathBuf], to: &SongsTo) {
-        self.prune_deck_drops();
-        let spots: Vec<Option<PlaylistSpot>> = match &to.playlist {
-            Some(spot) => self.deck_drops.assign(spot, files.len()).into_iter().map(Some).collect(),
-            None => vec![None; files.len()],
-        };
-        let mut presentations = Vec::new();
-        let mut others = Vec::new();
-        for (path, playlist) in files.iter().cloned().zip(spots) {
-            let file = home::ImportFile { path, playlist, name: to.deck_name.clone() };
-            if deck::is_presentation_file(&file.path) {
-                presentations.push(file);
-            } else {
-                others.push(file);
-            }
-        }
-        if !others.is_empty() {
-            self.start_other_slides(others);
-        }
-        self.ask_next_import(presentations);
-    }
-
-    /// Starts the PDFs and folders of pictures from a slide drop or file dialog, each with its
-    /// own playlist spot from the drop. Anything else falls back to the usual song import.
-    fn start_other_slides(&mut self, others: Vec<home::ImportFile>) {
-        let mut done = Imported::default();
-        let mut rest = Vec::new();
-        for home::ImportFile { path, playlist, name } in others {
-            if deck::is_pdf(&path) || (path.is_dir() && deck::pictures_in(&path).is_some()) {
-                let source = deck::Source::File(path);
-                done.decks.push(source.name());
-                self.start_deck_to(source, &SongsTo { playlist, deck_name: name, ..SongsTo::default() });
-            } else {
-                rest.push((path, playlist));
-            }
-        }
-        if !done.decks.is_empty() {
-            self.say_imported(&done);
-        }
-        for (path, playlist) in rest {
-            self.import_songs_to(&[path], &SongsTo { playlist, ..SongsTo::default() });
-        }
-    }
-
-    /// Drops any presentation-drop batches that no waiting sheet or running deck belongs to.
+    /// Drops presentation placement batches that have no decks still being made.
     fn prune_deck_drops(&mut self) {
-        let mut live: Vec<u64> = self.decks_to.values().filter_map(|spot| spot.drop.map(|slot| slot.batch)).collect();
-        if let Some(running) = self.running.as_ref() {
-            let state = &running.home_state;
-            let batch_of = |spot: Option<&PlaylistSpot>| spot.and_then(|s| s.drop).map(|d| d.batch);
-            if let Some(ask) = &state.ask_import {
-                live.extend(batch_of(ask.playlist.as_ref()));
-                live.extend(ask.later.iter().filter_map(|file| batch_of(file.playlist.as_ref())));
-            }
-            if let Some(answer) = &state.import_answer {
-                live.extend(batch_of(answer.playlist.as_ref()));
-                live.extend(answer.later.iter().filter_map(|file| batch_of(file.playlist.as_ref())));
-            }
-        }
-        self.deck_drops.keep(live);
+        self.deck_drops.keep(self.decks_to.values().filter_map(|spot| spot.drop.map(|slot| slot.batch)));
     }
 
-    /// Opens the sheet for the first of these presentation files (each with the playlist it was
-    /// dropped on, if it was), the rest waiting behind it (behind the one the sheet is already
-    /// asking about, if there is one).
-    fn ask_next_import(&mut self, mut waiting: Vec<home::ImportFile>) {
-        if waiting.is_empty() {
-            return;
-        }
-        let Some(running) = self.running.as_mut() else {
-            // No window to ask in: each comes in the way it was last, or as slides.
-            for home::ImportFile { path, playlist, name } in waiting {
-                self.import_songs_to(&[path], &SongsTo { playlist, deck_name: name, ..SongsTo::default() });
-            }
-            return;
-        };
-        if let Some(open) = running.home_state.ask_import.as_mut() {
-            open.later.append(&mut waiting);
-            return;
-        }
-        let home::ImportFile { path, playlist, name } = waiting.remove(0);
-        running.home_state.ask_import = Some(home::AskImport {
-            slides_ok: deck::reads_as_slides(&path),
-            pictures_ok: convert::program_for(&path).is_some(),
-            kept: running.home_state.kept_import(deck::kind_of(&path)),
-            path,
-            playlist,
-            name,
-            later: waiting,
-        });
-        running.home_window.request_redraw();
-    }
-
-    /// Carries out the answer to the question of how a presentation is to come in, then asks
-    /// about the next file chosen with it.
-    fn handle_import_answer(&mut self) {
-        let Some(answer) = self.running.as_mut().and_then(|r| r.home_state.import_answer.take()) else {
-            return;
-        };
-        if let Some(how) = answer.how {
-            let to =
-                SongsTo { deck_as: Some(how), playlist: answer.playlist, deck_name: answer.name, ..SongsTo::default() };
-            self.import_songs_to(&[answer.path], &to);
-        }
-        self.ask_next_import(answer.later);
-        self.prune_deck_drops();
-    }
-
-    /// Carries out what Import › Slides… was answered with.
+    /// Opens the file chooser requested by New Presentation.
     fn handle_slides_choice(&mut self) {
         let Some(running) = self.running.as_mut() else { return };
         if running.home_state.slides_choice.is_some() {
@@ -11314,8 +11250,7 @@ impl App {
         self.ask(dialogs::For::ImportPictures, dialogs::Window::Files(window));
     }
 
-    /// Asks for presentation files and PDFs: a PDF becomes a presentation at once, and each
-    /// presentation file is asked about.
+    /// Asks for presentation files and PDFs for New Presentation.
     fn choose_presentations_to_import(&mut self) {
         let mut endings = deck::DECK_ENDINGS.to_vec();
         endings.push(deck::PDF_ENDING);
@@ -11327,54 +11262,24 @@ impl App {
         self.ask(dialogs::For::ImportPresentations, dialogs::Window::Files(window));
     }
 
-    /// Import Songs › Song Files…: asks which song files to import (songs saved by SoftPresenter,
-    /// song documents, ChordPro and lyric files, songbooks), and imports them.
-    fn choose_songs_to_import(&mut self, setup: bool) {
-        self.choose_to_import(
+    /// Chooses song files for first-start setup.
+    fn choose_songs_to_import(&mut self) {
+        let kind = crate::i18n::t("notices.dialog.filter.song_files", "Song files");
+        let endings = load::song_file_endings();
+        let window = dialogs::Files::new(
+            dialogs::Choose::Files,
             crate::i18n::t("notices.dialog.import_song_files", "Import Song Files"),
-            crate::i18n::t("notices.dialog.filter.song_files", "Song files"),
-            &load::song_file_endings(),
-            setup,
-        );
-    }
-
-    /// Import Songs › A Song Bundle…: asks for song bundles and song packs (songs with the
-    /// pictures and videos they show), and imports them.
-    fn choose_bundles_to_import(&mut self) {
-        self.choose_to_import(
-            crate::i18n::t("notices.dialog.import_bundle", "Import a Song Bundle"),
-            crate::i18n::t("notices.dialog.filter.bundles", "Song bundles and song packs"),
-            &load::bundle_endings(),
-            false,
-        );
-    }
-
-    /// Import Songs › Words from Text…: asks for text, rich-text and Word files, and makes a song
-    /// of each one's words.
-    fn choose_words_to_import(&mut self) {
-        self.choose_to_import(
-            crate::i18n::t("notices.dialog.import_words", "Import Words from Text"),
-            crate::i18n::t("notices.dialog.filter.words", "Text, rich-text and Word files"),
-            &load::words_endings(),
-            false,
-        );
-    }
-
-    /// Asks for files with these endings, under a window title and the kind of file the filter
-    /// names (with the endings after it), and imports them; `setup` when the first-start setup
-    /// asked.
-    fn choose_to_import(&mut self, title: &str, kind: &str, endings: &[&str], setup: bool) {
-        let window =
-            dialogs::Files::new(dialogs::Choose::Files, title).filter(&load::filter_name(kind, endings), endings);
-        self.ask(dialogs::For::ImportSongs { setup }, dialogs::Window::Files(window));
+        )
+        .filter(&load::filter_name(kind, &endings), &endings);
+        self.ask(dialogs::For::ImportSongs, dialogs::Window::Files(window));
     }
 
     /// Imports the song files chosen; for the first-start setup, its page then says how it went,
     /// as the notices do.
-    fn import_songs_chosen(&mut self, paths: &[PathBuf], setup: bool) {
+    fn import_songs_chosen(&mut self, paths: &[PathBuf]) {
         let mark = self.running.as_ref().map_or(0, |r| r.home_state.notices.mark());
         self.import_songs(paths);
-        if setup && let Some(running) = self.running.as_mut() {
+        if let Some(running) = self.running.as_mut() {
             let said = running.home_state.notices.said_since(mark).map(str::to_owned);
             if let Some(setup) = running.home_state.setup.as_mut() {
                 setup.songs_said = said;
@@ -11383,51 +11288,19 @@ impl App {
         }
     }
 
-    /// Import Songs › A Library Folder…: asks for a library folder or the folder of libraries,
-    /// or for song documents and bundles, and imports them, each folder becoming a library.
-    /// Opens at the usual place for such libraries, when that folder is there. A Mac's file
-    /// window takes song documents and folders at once; elsewhere a file window takes one kind
-    /// or the other, so first a question says which (as the song pack's question does).
+    /// Chooses a folder of song documents or libraries.
     fn choose_library_folder_to_import(&mut self) {
-        let documents = [load::PRO_ENDING, load::PRO_BUNDLE_ENDINGS[0], load::PRO_BUNDLE_ENDINGS[1]];
-        #[cfg(target_os = "macos")]
-        let choose = dialogs::Choose::FilesOrFolders;
-        #[cfg(not(target_os = "macos"))]
-        let choose = dialogs::Choose::Files;
-        let mut window =
-            dialogs::Files::new(choose, crate::i18n::t("notices.dialog.import_folder", "Import a Library Folder"))
-                .filter(
-                    &load::filter_name(
-                        crate::i18n::t("notices.dialog.filter.documents", "Song documents and bundles"),
-                        &documents,
-                    ),
-                    &documents,
-                );
+        let mut window = dialogs::Files::new(
+            dialogs::Choose::Folder,
+            crate::i18n::t("notices.dialog.import_folder", "Import a Library Folder"),
+        );
         if let Some(home) = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")) {
             let libraries = PathBuf::from(home).join("Documents").join("ProPresenter").join("Libraries");
             if libraries.is_dir() {
                 window = window.directory(libraries);
             }
         }
-        #[cfg(target_os = "macos")]
-        self.ask(dialogs::For::ImportSongs { setup: false }, dialogs::Window::Files(window));
-        #[cfg(not(target_os = "macos"))]
-        {
-            let question = dialogs::Question {
-                title: crate::i18n::t("notices.dialog.import_folder", "Import a Library Folder").to_owned(),
-                words: crate::i18n::t(
-                    "notices.dialog.folder_or_files",
-                    "Import a folder of song documents (each folder in it becomes a library), or song documents and bundles themselves?",
-                )
-                .to_owned(),
-                buttons: [
-                    crate::i18n::t("notices.dialog.a_folder", "A Folder\u{2026}").to_owned(),
-                    crate::i18n::t("notices.dialog.files", "Files\u{2026}").to_owned(),
-                    crate::i18n::t("notices.dialog.cancel", "Cancel").to_owned(),
-                ],
-            };
-            self.ask(dialogs::For::LibraryFilesOrFolder(window), dialogs::Window::Question(question));
-        }
+        self.ask(dialogs::For::ImportFolder, dialogs::Window::Files(window));
     }
 
     /// Puts a song into the library and gives it a file in the Songs folder; `rename` leaves
@@ -13542,7 +13415,7 @@ impl App {
                 running.home_state.library_search = Some((words, 0));
             }
             // Testing aid: SOFTPRESENTER_FREE_SONGBOOKS=1 opens the Free Songbooks window, as its
-            // item in the import menu does.
+            // item in the File menu does.
             if running.frames == GO_LIVE_AT + 2 && std::env::var_os("SOFTPRESENTER_FREE_SONGBOOKS").is_some() {
                 running.home_state.free_songbooks.open = true;
             }
@@ -14508,24 +14381,11 @@ impl App {
         if action == A::Quit {
             return self.quit(el);
         }
-        if action == A::ImportSongs {
-            return self.choose_songs_to_import(false);
+        if action == A::Import {
+            return self.choose_files_to_import();
         }
         if action == A::ImportLibraryFolder {
             return self.choose_library_folder_to_import();
-        }
-        if action == A::ImportBundle {
-            return self.choose_bundles_to_import();
-        }
-        if action == A::ImportWords {
-            return self.choose_words_to_import();
-        }
-        if action == A::ImportSlides {
-            if let Some(running) = self.running.as_mut() {
-                running.home_state.slides_sheet = true;
-                running.home_window.request_redraw();
-            }
-            return;
         }
         if action == A::ExportSongs {
             let picked = self.running.as_ref().map(|r| r.home_state.picked_songs.clone()).unwrap_or_default();
@@ -14685,14 +14545,7 @@ impl App {
             A::StageLayouts => state.edit_kind_request = Some(home::EditKind::Stage),
             A::NewSong => state.new_song = true,
             // Handled above, before the window's state is borrowed.
-            A::CheckForUpdates
-            | A::ImportSongs
-            | A::ImportLibraryFolder
-            | A::ImportBundle
-            | A::ImportWords
-            | A::ImportSlides
-            | A::ReloadSongs
-            | A::ExportSongs => {}
+            A::CheckForUpdates | A::Import | A::ImportLibraryFolder | A::ReloadSongs | A::ExportSongs => {}
             A::NewSlide => {
                 let song = match (&state.editing, &state.theme_edit) {
                     (Some(draft), None) => draft.at.presentation,
@@ -14734,11 +14587,7 @@ impl App {
                     running.egui_state.egui_input_mut().events.push(egui::Event::Paste(text.replace("\r\n", "\n")));
                 }
             }
-            // The import menu over the left column, in the Service view.
-            A::Import => {
-                state.view_request = Some(0);
-                state.import_menu_request = true;
-            }
+            A::FreeSongbooks => state.free_songbooks.open = true,
             A::KeysSheet => state.key_sheet = true,
             A::ShowView => state.view_request = Some(0),
             A::EditView => state.view_request = Some(1),
@@ -16295,7 +16144,6 @@ impl ApplicationHandler<AppEvent> for App {
                 self.handle_versions();
                 self.handle_songs();
                 self.handle_decks();
-                self.handle_import_answer();
                 self.handle_slides_choice();
                 self.handle_setup();
                 self.handle_songbooks();
@@ -17196,6 +17044,7 @@ fn main() -> ExitCode {
         decks: deck::Decks::default(),
         decks_resumed: false,
         decks_to: HashMap::new(),
+        file_imports: Vec::new(),
         decks_named: HashMap::new(),
         new_files: None,
         deck_drops: file_drop::DeckDrops::default(),

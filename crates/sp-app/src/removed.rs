@@ -103,6 +103,7 @@ pub enum Removed {
     /// Not a delete but an add, kept the same way so one Undo takes it away (and Redo puts it
     /// back): the sample backgrounds that were added to the media bin, with their playlist.
     Samples(Box<crate::samples::Added>),
+    Import(Box<crate::file_import::Added>),
 }
 
 /// Puts `thing` back at `at` in `list` (at its end if the list has since grown shorter).
@@ -135,6 +136,7 @@ impl Removed {
             Removed::Version { version, .. } => ("version", &version.name),
             Removed::MediaPlaylistFiles { name, .. } => ("media playlist", name),
             Removed::Samples(_) => ("media", crate::samples::PLAYLIST_NAME),
+            Removed::Import(_) => ("import", ""),
         }
     }
 
@@ -171,6 +173,9 @@ impl Removed {
             )),
             _ => None,
         };
+        if matches!(self, Removed::Import(_)) {
+            return if back { "Undid the import." } else { "Redid the import." }.to_owned();
+        }
         if self.is_samples() {
             // An add: Undo (`back`) takes it away, and Redo puts it back.
             return if back { "Took the sample backgrounds away." } else { "Put the sample backgrounds back." }
@@ -194,6 +199,11 @@ impl Removed {
             Removed::Items(_) | Removed::MediaPlaylistFiles { .. } => {
                 tf("notices.undo.changed", "{name} has changed since, so that can't be undone.", &[("name", name)])
             }
+            Removed::Import(_) => t(
+                "notices.undo.import_changed",
+                "The playlist or library the import went into has changed since, so that can't be done.",
+            )
+            .to_owned(),
             Removed::Samples(_) => {
                 t("notices.undo.samples_changed", "The sample backgrounds have changed since, so that can't be done.")
                     .to_owned()
@@ -351,7 +361,7 @@ impl Removed {
                 true
             }
             // The app keeps the themes, and puts these back itself (see `redo_in_theme`).
-            Removed::Template { .. } | Removed::Version { .. } | Removed::Samples(_) => false,
+            Removed::Template { .. } | Removed::Version { .. } | Removed::Samples(_) | Removed::Import(_) => false,
         }
     }
 
@@ -392,7 +402,7 @@ impl Removed {
 /// Puts items taken out of a playlist back where they were (`back`), picked out again in the
 /// playlist in front, or takes them out again (a redo). False when the playlist has changed so
 /// much that they can't be (it is gone, renamed, or the items aren't where they were).
-fn redo_items(state: &mut HomeState, removed: &RemovedItems, back: bool) -> bool {
+pub(crate) fn redo_items(state: &mut HomeState, removed: &RemovedItems, back: bool) -> bool {
     let Some(playlist) = state.services.list.get(removed.playlist).filter(|list| list.name == removed.name) else {
         return false;
     };

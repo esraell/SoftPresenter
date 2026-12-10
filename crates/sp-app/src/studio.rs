@@ -3168,64 +3168,12 @@ pub fn library(ui: &mut egui::Ui, show: &Show, state: &mut HomeState, commands: 
         cap(ui, pos2(head.min.x + 8.0, head.min.y + 14.0), Align2::LEFT_CENTER, label, TEXT_DIM);
         let place =
             Rect::from_min_size(pos2(head.max.x - 8.0 - ICON_BUTTON, head.min.y), egui::Vec2::splat(ICON_BUTTON));
-        let import = icon_button(ui, place, ui.scope_id().with("import"), Icon::Import, 1.0, false)
-            .hint(t("left.import", "Import songs or slides"));
-        // File › Import… of the menu bar opens this menu.
-        if std::mem::take(&mut state.import_menu_request) {
-            egui::Popup::open_id(ui.ctx(), egui::Popup::default_response_id(&import));
+        if icon_button(ui, place, ui.scope_id().with("import"), Icon::Import, 1.0, false)
+            .hint(t("left.import", "Import files"))
+            .clicked()
+        {
+            state.menu_asked = Some(crate::menubar::Action::Import);
         }
-        egui::Popup::menu(&import).show(|ui| {
-            use crate::menubar::Action;
-            // Songs by kind of file, as File › Import Songs has them; then slides.
-            crate::live_tabs::menu_heading(ui, t("left.import.songs", "Import Songs"));
-            for entry in crate::menubar::IMPORT_SONGS {
-                let crate::menubar::Entry::Do(action, _, _) = *entry else { continue };
-                let hint = match action {
-                    Action::ImportLibraryFolder => {
-                        t("left.import.folder.hint", "A folder of song documents; each folder in it becomes a library")
-                    }
-                    Action::ImportBundle => t(
-                        "left.import.bundle.hint",
-                        "Song bundles and song packs: songs with the pictures and videos they show",
-                    ),
-                    Action::ImportWords => {
-                        t("left.import.words.hint", "Text, rich-text and Word files: a song from each")
-                    }
-                    _ => t("left.import.documents.hint", "Song documents, ChordPro and lyric files, and songbooks"),
-                };
-                let words = match action {
-                    Action::ImportLibraryFolder => t("left.import.folder", "A Library Folder\u{2026}"),
-                    Action::ImportBundle => t("left.import.bundle", "A Song Bundle\u{2026}"),
-                    Action::ImportWords => t("left.import.words", "Words from Text\u{2026}"),
-                    _ => t("left.import.documents", "Song Files\u{2026}"),
-                };
-                if ui.button(words).hint(hint).clicked() {
-                    state.menu_asked = Some(action);
-                    ui.close();
-                }
-            }
-            // Songbooks shared by churches, downloaded when one is chosen (`free_songbooks`).
-            if ui
-                .button(t("freesongbooks.menu", "Free Songbooks\u{2026}"))
-                .hint(t("freesongbooks.menu.hint", "Free songbooks shared by churches, to download"))
-                .clicked()
-            {
-                state.free_songbooks.open = true;
-                ui.close();
-            }
-            ui.separator();
-            if ui
-                .button(t("left.import.slides", "Slides\u{2026}"))
-                .hint(t(
-                    "left.import.slides.hint",
-                    "Pictures as slides, or a presentation (.pptx, .ppsx, .key, .odp, .ppt, .pps or a PDF)",
-                ))
-                .clicked()
-            {
-                state.menu_asked = Some(Action::ImportSlides);
-                ui.close();
-            }
-        });
         // The name of what is listed: a click opens the chooser, or puts it away.
         let (row, name) = ui.allocate_exact_size(vec2(width, 39.6), Sense::click());
         let middle = row.min.y + 16.8;
@@ -3869,6 +3817,26 @@ fn chooser(ui: &mut egui::Ui, show: &Show, state: &mut HomeState) {
     if let Some(id) = delete {
         state.delete_library(id);
     }
+    // A whole folder brought across as libraries, as File › Import Folder… does on a Mac: the
+    // one way to it in the window on Windows and Linux.
+    if state.chooser_open
+        && ui
+            .button(t("left.import.folder", "Import Folder…"))
+            .hint(t("left.import.folder.hint", "A folder of song documents; each folder in it becomes a library"))
+            .clicked()
+    {
+        state.chooser_open = false;
+        state.menu_asked = Some(crate::menubar::Action::ImportLibraryFolder);
+    }
+    if state.chooser_open
+        && ui
+            .button(t("freesongbooks.menu", "Free Songbooks…"))
+            .hint(t("freesongbooks.menu.hint", "Free songbooks shared by churches, to download"))
+            .clicked()
+    {
+        state.chooser_open = false;
+        state.free_songbooks.open = true;
+    }
     ui.add_space(8.0);
 }
 /// The name of the first library a song is in, shown at the right of its row in a playlist.
@@ -4156,7 +4124,7 @@ fn library_songs(ui: &mut egui::Ui, show: &Show, state: &mut HomeState, commands
     // ↑ and ↓ open the song above or below in the list, as a click on it does; with Shift they
     // pick out the songs on the way, as the Finder does. Not while typing, with the song search
     // open, editing, or on the Bible page.
-    let mut scroll_to = None;
+    let mut scroll_to = state.song_scroll_to.take().and_then(|song| shown.iter().position(|at| *at == song));
     if list_keys_work(ui, state) && !shown.is_empty() {
         let (up, down, shift) = ui.input(|input| {
             (input.key_pressed(egui::Key::ArrowUp), input.key_pressed(egui::Key::ArrowDown), input.modifiers.shift)
@@ -5776,10 +5744,10 @@ fn playlist_items(ui: &mut egui::Ui, show: &Show, state: &mut HomeState, command
         state.item_picks.made_in(&state.services);
         state.picking = crate::home::Picking::Items;
     }
-    // Files dragged from the Finder: into the playlist, after the item under the pointer.
+    // Files dragged from the Finder: the open playlist and its rows are drop targets.
     let (area, current) = (list.inner_rect, state.services.current);
     let target = |after| crate::file_drop::DropTarget::Playlist { index: current, after };
-    crate::file_drop::offer(ui, state, crate::file_drop::Place::onto(area, target(None)));
+    crate::file_drop::offer(ui, state, crate::file_drop::Place::onto(area, target(None)).where_songs_land());
     for (row, item) in rows.iter().zip(&row_items) {
         let place = crate::file_drop::Place::onto(row.intersect(area), target(Some(*item)));
         crate::file_drop::offer(ui, state, place.outlining(area).line_at(row.max.y.min(area.max.y)));

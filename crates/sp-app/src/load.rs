@@ -487,7 +487,7 @@ pub fn files_to_import(paths: &[PathBuf]) -> Vec<(PathBuf, Option<String>)> {
 /// for a system whose dialogs tell the two apart.
 pub const PRO_BUNDLE_ENDINGS: [&str; 2] = ["proBundle", BUNDLE_ENDING];
 
-/// File › Import Songs › Song Files…: songs saved by SoftPresenter, song documents, ChordPro and
+/// Song chooser extensions: songs saved by SoftPresenter, song documents, ChordPro and
 /// lyric files, and songbooks.
 pub fn song_file_endings() -> Vec<&'static str> {
     let mut endings = vec![SONG_EXTENSION, OLD_SONG_EXTENSION, PRO_ENDING];
@@ -497,7 +497,7 @@ pub fn song_file_endings() -> Vec<&'static str> {
     endings
 }
 
-/// File › Import Songs › A Song Bundle…: song bundles and song packs, songs with the pictures and
+/// Archive extensions: song bundles and song packs, songs with the pictures and
 /// videos they show.
 pub fn bundle_endings() -> Vec<&'static str> {
     let mut endings = PRO_BUNDLE_ENDINGS.to_vec();
@@ -505,7 +505,7 @@ pub fn bundle_endings() -> Vec<&'static str> {
     endings
 }
 
-/// File › Import Songs › Words from Text…: plain text, rich text, and Word and OpenDocument files.
+/// Word and text document extensions: plain text, rich text, and Word and OpenDocument files.
 pub fn words_endings() -> Vec<&'static str> {
     let mut endings = vec!["txt", "text", RICH_TEXT_ENDING];
     endings.extend(DOCUMENT_ENDINGS);
@@ -662,7 +662,7 @@ fn import_other(path: &Path, mode: SongTextMode) -> Result<ImportedFile, String>
     if is_songbook(path) {
         return Err(tf(
             "notices.import.many_songs",
-            "{name} holds many songs: import it with File › Import Songs › Song Files… or by dropping it on the window.",
+            "{name} holds many songs: import it with the Import files button (File › Import… on a Mac) or by dropping it on the window.",
             &[("name", &name)],
         ));
     }
