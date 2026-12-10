@@ -8467,6 +8467,10 @@ pub fn screens_ui(ui: &mut egui::Ui, state: &mut HomeState, output_on: bool) -> 
                 ui.add_space(8.0);
                 let layer = t("quickhelp.screens.layer", "Show or hide this layer on this screen.");
                 ui.checkbox(&mut look.slides, t("screens.look.slides", "Slides")).hint(layer);
+                ui.checkbox(&mut look.translation, t("screens.look.translation", "Translation")).hint(t(
+                    "quickhelp.screens.translation",
+                    "Show songs\u{2019} translation on this screen. Off: this screen shows songs in their main language only, however each song was made.",
+                ));
                 ui.checkbox(&mut look.media, t("screens.look.media", "Media")).hint(layer);
                 ui.checkbox(&mut look.props, t("screens.look.props", "Props")).hint(layer);
                 ui.checkbox(&mut look.messages, t("screens.look.messages", "Messages")).hint(layer);
@@ -23878,6 +23882,81 @@ mod tests {
             assert!(state.screens[1].look.voxlive && state.screens_changed, "and on again");
             assert!(words.iter().any(|(text, ..)| text.starts_with("On: ")));
         });
+    }
+
+    #[test]
+    fn a_click_on_a_screens_translation_tick_leaves_songs_translation_off_that_screen_alone() {
+        crate::i18n::with_language(crate::i18n::Language::English, || {
+            let ctx = crate::studio::tests::styled();
+            let mut state = with_voxlive();
+            state.screen_selected = 1;
+            let click = |at: egui::Pos2| {
+                let press = |pressed| Event::PointerButton {
+                    pos: at,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: Modifiers::NONE,
+                };
+                vec![vec![Event::PointerMoved(at)], vec![press(true)], vec![press(false)], Vec::new()]
+            };
+            let tick = |words: &[(String, Rect, usize)]| {
+                words.iter().find(|(text, ..)| text == "Translation").expect("the tick").1.center()
+            };
+            let words = screens_window(&ctx, &mut state, 1100.0, Vec::new());
+            let words = screens_window(&ctx, &mut state, 1100.0, click(tick(&words)));
+            assert!(!state.screens[1].look.translation && state.screens_changed, "ticked off, and saved");
+            assert!(state.screens[0].look.translation, "that screen alone");
+            assert!(state.screens[1].look.slides && state.screens[1].look.media, "its layers as they were");
+            state.screens_changed = false;
+            screens_window(&ctx, &mut state, 1100.0, click(tick(&words)));
+            assert!(state.screens[1].look.translation && state.screens_changed, "and on again");
+        });
+    }
+
+    #[test]
+    fn a_screens_translation_tick_sits_right_after_slides_in_the_row_in_every_language() {
+        use crate::i18n::Language;
+        for language in Language::ALL {
+            crate::i18n::with_language(language, || {
+                let (slides, translation, media, announcements) = (
+                    t("screens.look.slides", "Slides"),
+                    t("screens.look.translation", "Translation"),
+                    t("screens.look.media", "Media"),
+                    t("screens.look.announcements", "Announcements"),
+                );
+                for width in [1100.0, 780.0, 640.0] {
+                    let said = format!("{language:?} at {width} wide");
+                    let ctx = crate::studio::tests::styled();
+                    let mut state = with_voxlive();
+                    state.screen_selected = 1;
+                    let words = screens_window(&ctx, &mut state, width, Vec::new());
+                    let tick = words
+                        .iter()
+                        .find(|(text, ..)| text == translation)
+                        .unwrap_or_else(|| panic!("{said}: the tick isn't drawn"))
+                        .1;
+                    let in_its_row = |word: &str| {
+                        words
+                            .iter()
+                            .find(|(text, rect, _)| text == word && (rect.center().y - tick.center().y).abs() < 2.0)
+                            .unwrap_or_else(|| panic!("{said}: {word} isn't in the tick's row"))
+                            .1
+                    };
+                    assert!(in_its_row(slides).right() < tick.left(), "{said}: after Slides");
+                    assert!(tick.right() < in_its_row(media).left(), "{said}: before Media");
+                    // The whole row fits a wide window. (In a narrower one, the Screens window's
+                    // 780 and 640, it runs past the edge: one row, as the design has it.)
+                    if width >= 1100.0 {
+                        let last = in_its_row(announcements);
+                        assert!(
+                            last.right() <= width,
+                            "{said}: the row ends at {} in a window {width} wide",
+                            last.right()
+                        );
+                    }
+                }
+            });
+        }
     }
 
     #[test]

@@ -267,11 +267,11 @@ impl crate::App {
         Ok(Reply::done(format!("Added the {} screen {name}, on {said}.", if stage { "stage" } else { "audience" })))
     }
 
-    /// `screen set SCREEN key=value…`: name, output, kind, layers, voxlive, color, edges, theme,
-    /// layout, background, alpha, key.
+    /// `screen set SCREEN key=value…`: name, output, kind, layers, voxlive, translation, color,
+    /// edges, theme, layout, background, alpha, key.
     fn screen_set(&mut self, words: &[String]) -> Result<Reply, String> {
         let usage = "screen set SCREEN name=… output=display:NAME|window|ndi:NAME|decklink:NAME|automatic|off mode=FORMAT keyer=off|external|internal kind=audience|stage \
-                     layers=slides,media,props,messages,announcements voxlive=on|off color=#RRGGBB edges=LEFT,TOP,RIGHT,BOTTOM theme=THEME|main layout=STAGE-LAYOUT \
+                     layers=slides,media,props,messages,announcements voxlive=on|off translation=on|off color=#RRGGBB edges=LEFT,TOP,RIGHT,BOTTOM theme=THEME|main layout=STAGE-LAYOUT \
                      background=solid|see-through alpha=straight|premultiplied key=SCREEN|none sound=on|off rate=29.97|30|59.94|60|25|50";
         let at = words.iter().position(|w| w.contains('=')).filter(|at| *at > 0).ok_or(usage)?;
         let theme_names: Vec<(sp_model::Uuid, String)> = self.themes.iter().map(|t| (t.id, t.name.clone())).collect();
@@ -288,6 +288,7 @@ impl crate::App {
         let (mut background, mut alpha): (Option<bool>, Option<crate::screens::Alpha>) = (None, None);
         let mut keyer_given = None;
         let mut voxlive_given = false;
+        let mut translation_given = false;
         for setting in &words[at..] {
             let (key, value) = setting.split_once('=').ok_or(usage)?;
             match key.to_lowercase().as_str() {
@@ -449,6 +450,18 @@ impl crate::App {
                     );
                     voxlive_given = true;
                 }
+                "translation" => {
+                    screen.look.translation = on_off(key, value)?;
+                    said.push(
+                        if screen.look.translation {
+                            "shows songs' translation"
+                        } else {
+                            "shows songs in their main language only"
+                        }
+                        .to_owned(),
+                    );
+                    translation_given = true;
+                }
                 "color" | "colour" => {
                     screen.look.color = crate::slide_cli::parse_color(value)
                         .ok_or_else(|| format!("{value} isn't a colour: #RRGGBB, #RRGGBBAA or a colour's name."))?;
@@ -496,6 +509,13 @@ impl crate::App {
         if voxlive_given && screen.kind != Kind::Audience {
             return Err(format!(
                 "{} is a stage screen, which never shows VoxLive's captions; the switch is for an audience screen.",
+                screen.name
+            ));
+        }
+        // A stage screen's layout shows the words as they are; the tick is an audience screen's.
+        if translation_given && screen.kind != Kind::Audience {
+            return Err(format!(
+                "{} is a stage screen, whose layout shows the words as they are; songs' translation is left out on an audience screen.",
                 screen.name
             ));
         }

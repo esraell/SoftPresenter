@@ -299,6 +299,13 @@ pub struct Look {
     /// the switch shows the captions. Show Everything leaves it as it is.
     #[serde(skip_serializing_if = "is_on")]
     pub voxlive: bool,
+    /// Whether it shows songs' translation. Off (a stream in one language, say), a song's slide
+    /// is drawn without its translation and the translation's reference, however the song was
+    /// made, and laid out by its theme as a slide in one language (`output::in_languages_shown`).
+    /// A Bible slide is drawn as ever. On unless switched off, so only "off" is written, and a
+    /// look saved before the switch shows the translation. Show Everything leaves it as it is.
+    #[serde(skip_serializing_if = "is_on")]
+    pub translation: bool,
     pub color: Rgba,
     /// Left, top, right, bottom, in slide units.
     pub mask: [f32; 4],
@@ -357,6 +364,7 @@ impl Default for Look {
             messages: true,
             announcements: true,
             voxlive: true,
+            translation: true,
             color: Rgba::BLACK,
             mask: [0.0; 4],
             see_through: None,
@@ -371,14 +379,21 @@ impl Look {
     }
 
     /// Every layer, black, nothing covered: the look given back by Show Everything, which keeps
-    /// whether the screen is see-through or a key, and whether it shows VoxLive's captions, so a
-    /// stream never turns solid by it, nor gets the captions back.
+    /// whether the screen is see-through or a key, whether it shows VoxLive's captions and
+    /// whether it shows songs' translation, so a stream never turns solid by it, nor gets the
+    /// captions or a second language back.
     pub fn everything(self) -> Look {
-        Look { see_through: self.see_through, key_of: self.key_of, voxlive: self.voxlive, ..Look::default() }
+        Look {
+            see_through: self.see_through,
+            key_of: self.key_of,
+            voxlive: self.voxlive,
+            translation: self.translation,
+            ..Look::default()
+        }
     }
 
-    /// True when it shows every layer, black, nothing covered, whatever its background and its
-    /// VoxLive captions switch.
+    /// True when it shows every layer, black, nothing covered, whatever its background, its
+    /// VoxLive captions switch and its Translation tick.
     pub fn shows_everything(&self) -> bool {
         self.everything() == *self
     }
@@ -1117,6 +1132,39 @@ mod tests {
         let everything = changed.everything();
         assert!(!changed.shows_everything() && everything.shows_everything());
         assert!(everything.slides && everything.media && !everything.voxlive, "the layers back, the captions not");
+    }
+
+    #[test]
+    fn a_screen_shows_songs_translation_unless_ticked_off_and_only_off_is_written() {
+        // Saved before the tick: with no look, and with a look of its own.
+        let old = r#"{"format":"softpresenter-screens","version":1,"screens":[
+            {"id":"6f0e1c52-8d1e-4d39-9f38-1a2b3c4d5e01","name":"Main","output":"window"},
+            {"id":"6f0e1c52-8d1e-4d39-9f38-1a2b3c4d5e02","name":"Stream","output":{"ndi":"Church"},
+             "look":{"slides":true,"media":false,"props":true,"messages":true,"announcements":true,
+                     "color":{"r":0,"g":0,"b":0,"a":255},"mask":[0.0,0.0,0.0,0.0]}}]}"#;
+        let screens = from_json(old).expect("an old file opens");
+        assert!(screens.iter().all(|screen| screen.look.translation), "both show the translation, as before");
+        assert!(!screens[1].look.media, "and keep what they said");
+        // A new screen shows it, and writes nothing of it.
+        let mut stream = Screen::new("Stream".to_owned(), Output::Ndi("Church".to_owned()));
+        assert!(stream.look.translation && stream.look.is_default());
+        assert!(!serde_json::to_string(&stream).unwrap().contains("translation"), "on is not written");
+        // Ticked off: written, read back, and a look of its own, so the screens are told it.
+        stream.look.translation = false;
+        assert!(!stream.look.is_default(), "sent to the screens as a look of its own");
+        let text = to_json(std::slice::from_ref(&stream));
+        assert!(text.contains("\"translation\": false"), "{text}");
+        assert_eq!(from_json(&text), Ok(vec![stream.clone()]));
+        // Show Everything gives back the layers only: it never puts a second language back on a
+        // stream.
+        assert!(stream.look.shows_everything(), "nothing there for Show Everything to give back");
+        let everything = Look { media: false, ..stream.look }.everything();
+        assert!(everything.media && !everything.translation, "the layers back, the translation not");
+        // The operator's preview of the room shows the translation, whatever the room's screen
+        // leaves out.
+        let mut room = Screen::new("Room".to_owned(), Output::Window);
+        room.look.translation = false;
+        assert!(room_look(&[room]).translation);
     }
 
     #[test]

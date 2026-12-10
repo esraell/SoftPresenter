@@ -194,6 +194,7 @@
   "settings.screens.tech.every_layer": "alle Ebenen",
   "settings.screens.tech.no_layers": "keine Ebenen",
   "settings.screens.tech.no_voxlive": "keine VoxLive-Untertitel",
+  "settings.screens.tech.no_translation": "Lieder ohne Übersetzung",
   "settings.screens.tech.edges": "Ränder {edges}",
   "settings.screens.tech.colour": "Farbe {hex}",
   "settings.updates.label": "Updates",
