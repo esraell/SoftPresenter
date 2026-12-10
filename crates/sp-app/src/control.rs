@@ -1401,7 +1401,6 @@ Screens and settings
                                key=SCREEN|none (shows that screen's key: white where solid)
                                sound=on|off (an NDI screen sends what the app plays; on)
                                voxlive=on|off (off: nothing in place of VoxLive's captions)
-                               translation=on|off (off: songs in their main language only)
   screen SCREEN voxlive on|off the same, the short way
   screen delete SCREEN --yes
   settings                     the choices kept between runs
@@ -2675,9 +2674,6 @@ impl crate::App {
                 if screen.kind == crate::screens::Kind::Audience && !screen.look.voxlive {
                     line.push_str("; no VoxLive captions");
                 }
-                if screen.kind == crate::screens::Kind::Audience && !screen.look.translation {
-                    line.push_str("; songs without translation");
-                }
                 if matches!(screen.output, crate::screens::Output::Ndi(_)) && !screen.sound {
                     line.push_str("; no sound");
                 }
@@ -2721,9 +2717,6 @@ impl crate::App {
                     // Whether it shows VoxLive's captions while they are on screen (an audience
                     // screen's switch; a stage screen never does).
                     "voxlive": audience.then_some(screen.look.voxlive),
-                    // Whether it shows songs' translation (an audience screen's tick; a stage
-                    // screen's layout shows the words as they are).
-                    "translation": audience.then_some(screen.look.translation),
                     "sound": matches!(screen.output, crate::screens::Output::Ndi(_)).then_some(screen.sound),
                     "rate": matches!(screen.output, crate::screens::Output::Ndi(_)).then(|| screen.rate.name()),
                     "key_trouble": trouble(at),

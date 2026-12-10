@@ -3663,41 +3663,6 @@ fn sp_switches_a_screens_voxlive_captions() {
     copy.quit().assert_clean(&run);
 }
 
-/// Each audience screen's Translation tick: read from the screens' file (on for a screen saved
-/// before it), said by `sp screens`, and set by `screen set SCREEN translation=on|off`; a stage
-/// screen has none.
-#[test]
-fn sp_ticks_songs_translation_off_a_screen_and_on_again() {
-    let Some(run) = Run::new("sp_ticks_songs_translation_off_a_screen_and_on_again") else { return };
-    // Saved before the tick (the room's), and with it off (the stream's).
-    let screens = r#"{"format":"softpresenter-screens","version":1,"screens":[
-        {"id":"6f0e1c52-8d1e-4d39-9f38-1a2b3c4d5e01","name":"Room","output":"window"},
-        {"id":"6f0e1c52-8d1e-4d39-9f38-1a2b3c4d5e02","name":"Stream","output":"off","look":{"translation":false}},
-        {"id":"6f0e1c52-8d1e-4d39-9f38-1a2b3c4d5e04","name":"Stage","output":"off","kind":"stage"}]}"#;
-    std::fs::create_dir_all(&run.data).expect("the copy's data folder");
-    std::fs::write(run.data.join("screens.json"), screens).expect("the screens' file");
-    let copy = run.start(&[]);
-    let ticks = |copy: &Copy<'_>| {
-        let reply = copy.ok(&["screens"]);
-        let list = reply.data.as_array().cloned().unwrap_or_default();
-        (list.iter().map(|screen| screen["translation"].clone()).collect::<Vec<Value>>(), reply.text)
-    };
-    let (now, text) = ticks(&copy);
-    assert_eq!(now, [Value::Bool(true), Value::Bool(false), Value::Null], "{text}");
-    assert!(text.lines().any(|line| line.contains("Stream") && line.contains("songs without translation")), "{text}");
-    assert!(!text.lines().any(|line| line.contains("Room") && line.contains("translation")), "{text}");
-    let said = copy.ok(&["screen", "set", "Stream", "translation=on"]);
-    assert!(said.text.contains("shows songs' translation"), "{}", said.text);
-    let said = copy.ok(&["screen", "set", "Room", "translation=off"]);
-    assert!(said.text.contains("shows songs in their main language only"), "{}", said.text);
-    assert_eq!(ticks(&copy).0, [Value::Bool(false), Value::Bool(true), Value::Null]);
-    // A stage screen's layout shows the words as they are; a word other than on or off isn't taken.
-    copy.refused(&["screen", "set", "Stage", "translation=off"], "stage screen");
-    copy.refused(&["screen", "set", "Stream", "translation=maybe"], "translation is on or off");
-    assert_eq!(ticks(&copy).0, [Value::Bool(false), Value::Bool(true), Value::Null]);
-    copy.quit().assert_clean(&run);
-}
-
 /// `sp settings set interface_size=80|90` chooses the smaller interface sizes as Settings ›
 /// Slides › In your window does: said by `sp settings` as chosen, kept in the settings file by
 /// its percentage and between runs; a size it doesn't offer is refused with the ones it does.

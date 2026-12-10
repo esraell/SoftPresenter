@@ -295,89 +295,6 @@ pub(crate) fn slide_shown(look: &crate::screens::Look, frame: &Frame) -> bool {
     look.slides && (look.voxlive || !frame.voxlive)
 }
 
-/// The slide on screen as an audience screen with this look lays it out, before it is drawn
-/// ([`drawn_slide`]): on a screen that leaves songs' translation out
-/// ([`crate::screens::Look::translation`]), without the words whose role is the translation or
-/// the translation's reference, wherever they sit (a box moved or resized on the slide too).
-/// They go before the screen's theme (`theme`) picks the slide's template, so it picks its
-/// template for one language and the main words sit where that puts them; a template the slide
-/// names gives way to the theme's choice when it has a box for the translation. Words with no
-/// role (a text box typed into on the slide) are the slide's own and stay. A Bible slide is
-/// drawn as ever: its languages follow the screen's theme. The same slide, unchanged, on a
-/// screen that shows the translation, and on a slide that has none.
-pub(crate) fn in_languages_shown<'a>(
-    look: &crate::screens::Look,
-    slide: &'a Slide,
-    theme: &Theme,
-) -> std::borrow::Cow<'a, Slide> {
-    let Some(goes) = translation_left_out(look, slide) else { return std::borrow::Cow::Borrowed(slide) };
-    let mut shown = slide.clone();
-    shown.objects.retain(|object| !goes(object));
-    if shown.template.is_some()
-        && theme.template_for(slide).is_some_and(|named| named.style_for(&sp_model::Role::translation()).is_some())
-    {
-        shown.template = None;
-    }
-    std::borrow::Cow::Owned(shown)
-}
-
-/// The words a screen with this look leaves out of a slide ([`in_languages_shown`]): those
-/// whose role is a song's translation or the translation's reference. `None` when it leaves
-/// nothing out: on a screen that shows the translation, on a Bible slide, and on a slide with
-/// no translation.
-fn translation_left_out(
-    look: &crate::screens::Look,
-    slide: &Slide,
-) -> Option<impl Fn(&sp_model::Object) -> bool + use<>> {
-    use sp_model::Role;
-    if look.translation || slide.template == Some(sp_model::BIBLE_TEMPLATE) {
-        return None;
-    }
-    let left_out = [Role::translation(), Role::translation_reference()];
-    let goes = move |object: &sp_model::Object| object.role.as_ref().is_some_and(|role| left_out.contains(role));
-    slide.objects.iter().any(&goes).then_some(goes)
-}
-
-/// Where a slide is in its builds on a screen with this look, which draws it without the words
-/// it leaves out ([`in_languages_shown`]): a click that sets a left-out box's build going counts
-/// there as everywhere and brings nothing on, so each build the screen shows comes on the same
-/// click as on every other screen. When the last click brought only left-out words, what came
-/// before it there is done, as it is on the screens that show them.
-fn clock_in_languages_shown(
-    look: &crate::screens::Look,
-    slide: &Slide,
-    clock: sp_model::BuildClock,
-) -> sp_model::BuildClock {
-    let Some(goes) = translation_left_out(look, slide) else { return clock };
-    let steps = slide.click_steps();
-    let clicked = &steps[..clock.step.min(steps.len())];
-    let here = |step: &(usize, bool)| !goes(&slide.objects[step.0]);
-    let step = clicked.iter().filter(|step| here(step)).count() + clock.step.saturating_sub(steps.len());
-    let last_here = clock.step <= steps.len() && clicked.last().is_some_and(here);
-    sp_model::BuildClock { step, since_step: if last_here { clock.since_step } else { f32::MAX }, ..clock }
-}
-
-/// The slide on screen as an audience screen with this look draws it, as far as its builds
-/// have got (`clock`, as for every screen): without a song's translation when the look leaves
-/// it out ([`in_languages_shown`]), each build it shows coming on the click it comes on
-/// everywhere ([`clock_in_languages_shown`]), then as [`drawn_slide`] draws it, in the version
-/// that is on, with its linked text filled in, without its words while they are hidden. The end
-/// of a song's mark comes on the click it comes on everywhere too: once every build on the
-/// slide has played, a left-out box's included.
-pub(crate) fn screen_slide(
-    look: &crate::screens::Look,
-    slide: &Slide,
-    frame: &Frame,
-    theme: &Theme,
-    clock: sp_model::BuildClock,
-    values: &crate::links::Values,
-) -> Arc<Slide> {
-    let shown = in_languages_shown(look, slide, theme);
-    let end_mark = frame.end_mark.filter(|_| builds_played(slide, clock));
-    let clock = clock_in_languages_shown(look, slide, clock);
-    drawn_slide(&shown, theme, frame.version, clock, values, frame.words_hidden, end_mark)
-}
-
 /// The copyright line over the slide on an audience screen (and the Program preview's picture
 /// of one), as a slide: it goes with the slide's words, so there is none on a screen that leaves
 /// the slide out (`slides`), nor while the words are hidden. The stage screens show the line
@@ -2653,14 +2570,12 @@ impl ScreenMotion<'_> {
                 || (live_pages
                     && self.frame.slide.as_ref().is_some_and(|slide| {
                         let theme = screen_theme(self.themes, id, &self.frame.theme);
-                        // Laid out as this screen lays it out (see `content_for`).
-                        let slide = in_languages_shown(&look, slide, &theme);
                         let layout = self
                             .frame
                             .version
-                            .and_then(|version| theme.version_template_for(&slide, version))
-                            .or_else(|| theme.template_for(&slide));
-                        slide_has_page(&slide, layout, true)
+                            .and_then(|version| theme.version_template_for(slide, version))
+                            .or_else(|| theme.template_for(slide));
+                        slide_has_page(slide, layout, true)
                     })));
         // Props and announcements can show web pages on a screen that leaves the slide out. Pages
         // only: they never set a steady pace (`boxes_play`).
@@ -4202,16 +4117,14 @@ impl Output {
         // copyright line goes with its words.
         let slide_shown = slide_shown(&look, frame);
         let over = self.overlay.audience_layer(&look, &values, slide_shown, frame.words_hidden).map(Arc::new);
-        // The slide as far as its builds have got, with its linked text filled in; without a
-        // song's translation when the look leaves it out, its builds on the same clicks as
-        // everywhere; in the version that is on, when this screen's theme has it for the slide's
-        // kind; without its words while they are hidden; with the end of a song's mark when it
-        // is due. (A stage screen never gets here: no mark, as no copyright line.)
-        let slide = frame
-            .slide
-            .as_ref()
-            .filter(|_| slide_shown)
-            .map(|slide| screen_slide(&look, slide, frame, &theme, self.build_clock(), &values));
+        // The slide as far as its builds have got, with its linked text filled in; in the
+        // version that is on, when this screen's theme has it for the slide's kind; without its
+        // words while they are hidden; with the end of a song's mark when it is due. (A stage
+        // screen never gets here: no mark, as no copyright line.)
+        let slide = frame.slide.as_ref().filter(|_| slide_shown).map(|slide| {
+            let clock = self.build_clock();
+            drawn_slide(slide, &theme, frame.version, clock, &values, frame.words_hidden, frame.end_mark)
+        });
         let media = self.video_picture.clone().or_else(|| frame.media.clone());
         let announcement = self
             .announcement
@@ -8610,147 +8523,6 @@ mod tests {
         let themes = vec![(stream, lower.clone())];
         assert_eq!(screen_theme(&themes, stream, &main).name, "Lower third");
         assert_eq!(screen_theme(&themes, audience, &main).name, "Built-in");
-    }
-
-    #[test]
-    fn a_screen_without_songs_translation_lays_a_song_out_in_its_themes_template_for_one_language() {
-        use crate::screens::Look;
-        use sp_model::{BIBLE_TEMPLATE, BuildClock, Object, Role, SlideRect};
-        let theme = Theme::builtin();
-        let (two, one) = (theme.templates[0].id, theme.templates[1].id);
-        assert!(theme.templates[0].style_for(&Role::translation()).is_some(), "Two languages");
-        assert!(theme.templates[1].style_for(&Role::translation()).is_none(), "One language");
-        let room = Look::default();
-        let stream = Look { translation: false, ..Look::default() };
-        // The slide as a screen with that look draws it, and the template its theme draws it with.
-        let drawn = |look: &Look, slide: &Slide| {
-            let shown = in_languages_shown(look, slide, &theme);
-            let drawn = drawn_slide(&shown, &theme, None, BuildClock::settled(0), &no_values(), false, None);
-            let template = theme.template_for(&drawn).map(|template| template.id);
-            (drawn, template)
-        };
-        let roles = |slide: &Slide| slide.objects.iter().map(|object| object.role.clone()).collect::<Vec<_>>();
-        let song = Slide::new(vec![
-            Object::text(Role::primary(), "Main words"),
-            Object::text(Role::translation(), "Translated words"),
-        ]);
-        // The room: both languages, laid out for two.
-        let (both, template) = drawn(&room, &song);
-        assert_eq!((roles(&both), template), (vec![Some(Role::primary()), Some(Role::translation())], Some(two)));
-        // The stream: the main words alone, in the theme's template for one language.
-        let (main, template) = drawn(&stream, &song);
-        assert_eq!((roles(&main), template), (vec![Some(Role::primary())], Some(one)));
-        // The translation's box moved on the slide (a place of its own), its reference in one
-        // too, and a text box typed into on the slide: the translation goes all the same, the
-        // slide's own words stay.
-        let mut made = song.clone();
-        made.objects[1].frame = Some(SlideRect { x: 100.0, y: 700.0, w: 1720.0, h: 250.0 });
-        made.objects.push(Object {
-            frame: Some(SlideRect { x: 100.0, y: 960.0, w: 1720.0, h: 80.0 }),
-            ..Object::text(Role::translation_reference(), "Translated title")
-        });
-        let typed = Object {
-            role: None,
-            frame: Some(SlideRect { x: 100.0, y: 40.0, w: 600.0, h: 100.0 }),
-            ..Object::text(Role::primary(), "Welcome")
-        };
-        made.objects.push(typed.clone());
-        let (main, template) = drawn(&stream, &made);
-        assert_eq!((roles(&main), template), (vec![Some(Role::primary()), None], Some(one)));
-        assert!(main.objects.iter().any(|object| object.id == typed.id), "the slide's own words stay");
-        let (all, _) = drawn(&room, &made);
-        assert_eq!(all.objects.len(), 4, "the room keeps every one");
-        // A slide that names the template for two languages: the theme picks for the main words
-        // alone on the stream, and the room keeps the one named.
-        let named = Slide { template: Some(two), ..song.clone() };
-        assert_eq!(drawn(&stream, &named).1, Some(one));
-        assert_eq!(drawn(&room, &named).1, Some(two));
-        // One the slide names without a box for the translation stays named.
-        let named_one = Slide { template: Some(one), ..song.clone() };
-        assert_eq!(in_languages_shown(&stream, &named_one, &theme).template, Some(one));
-        // A Bible slide with two translations is drawn as ever: its languages follow the theme.
-        let verse = Slide {
-            template: Some(BIBLE_TEMPLATE),
-            ..Slide::new(vec![
-                Object::text(Role::primary(), "The verse"),
-                Object::text(Role::reference(), "Book 1:1"),
-                Object::text(Role::translation(), "The verse again"),
-                Object::text(Role::translation_reference(), "Book 1:1, again"),
-            ])
-        };
-        assert!(matches!(in_languages_shown(&stream, &verse, &theme), std::borrow::Cow::Borrowed(_)));
-        assert_eq!(drawn(&stream, &verse).0.objects.len(), 4);
-        // A song in one language, and every slide on a screen that shows the translation: the
-        // same slide, not a copy.
-        let alone = Slide::new(vec![Object::text(Role::primary(), "Main words")]);
-        assert!(matches!(in_languages_shown(&stream, &alone, &theme), std::borrow::Cow::Borrowed(_)));
-        assert!(matches!(in_languages_shown(&room, &made, &theme), std::borrow::Cow::Borrowed(_)));
-    }
-
-    #[test]
-    fn a_screen_without_songs_translation_brings_each_build_on_the_click_every_screen_does() {
-        use crate::screens::Look;
-        use sp_model::{Build, BuildClock, BuildEffect, Object, Role, SlideRect};
-        let theme = Theme::builtin();
-        let room = Look::default();
-        let stream = Look { translation: false, ..Look::default() };
-        let on_click = Some(Build { on_click: true, ..Build::of(BuildEffect::Dissolve) });
-        // A song's slide: its main words there with the slide, then a box of its own that builds
-        // in on a click, and the translation's, which builds in on a click too.
-        let main = Object::text(Role::primary(), "Main words");
-        let translation = Object { build_in: on_click, ..Object::text(Role::translation(), "Translated words") };
-        let welcome = Object {
-            role: None,
-            frame: Some(SlideRect { x: 100.0, y: 40.0, w: 600.0, h: 100.0 }),
-            build_in: on_click,
-            ..Object::text(Role::primary(), "Welcome")
-        };
-        let floor = crate::end_mark::floor(false);
-        // How each box shows on a screen with this look at this point in the builds (`None`:
-        // not on it at all; else how much of it is in), and whether the end of a song's mark is.
-        let drawn = |look: &Look, slide: &Slide, clock: BuildClock| {
-            let slide = Arc::new(slide.clone());
-            let frame = Frame { end_mark: Some(floor), ..frame_with(&slide) };
-            let drawn = screen_slide(look, &slide, &frame, &theme, clock, &no_values());
-            let shows = |words: &str| {
-                drawn
-                    .objects
-                    .iter()
-                    .find(|object| object.as_text() == Some(words))
-                    .map(|object| if object.hidden { 0.0 } else { object.opacity })
-            };
-            ((shows("Translated words"), shows("Welcome")), drawn.end_mark.is_some())
-        };
-        let coming = |step| BuildClock { step, since_on: Some(60.0), since_step: 0.05 };
-        // The translation's build first, then the box's: the stream counts the translation's
-        // click though it shows nothing then, and brings the box in on the second, as the room.
-        let first = Slide::new(vec![main.clone(), translation.clone(), welcome.clone()]);
-        assert_eq!(first.click_steps().len(), 2);
-        let both = [(Some(0.0), Some(0.0)), (Some(1.0), Some(0.0)), (Some(1.0), Some(1.0))];
-        let one = [(None, Some(0.0)), (None, Some(0.0)), (None, Some(1.0))];
-        for step in 0..3 {
-            assert_eq!(drawn(&room, &first, BuildClock::settled(step)).0, both[step], "the room, {step} clicks");
-            assert_eq!(drawn(&stream, &first, BuildClock::settled(step)).0, one[step], "the stream, {step} clicks");
-        }
-        // The second click's build under way: coming in on both.
-        let ((_, room_box), _) = drawn(&room, &first, coming(2));
-        let ((_, stream_box), _) = drawn(&stream, &first, coming(2));
-        assert!(room_box.is_some_and(|amount| amount > 0.0 && amount < 1.0), "{room_box:?}");
-        assert_eq!(stream_box, room_box);
-        // A click past the last brings nothing more, there as here.
-        assert_eq!(drawn(&stream, &first, BuildClock::settled(3)).0, one[2]);
-        // The box first, the translation last: on the stream the box comes on the first click
-        // and is in, whole, while the translation comes on the room's screen on the second.
-        let last = Slide::new(vec![main.clone(), welcome.clone(), translation.clone()]);
-        assert_eq!(drawn(&stream, &last, BuildClock::settled(1)).0, (None, Some(1.0)));
-        assert_eq!(drawn(&stream, &last, coming(2)).0, (None, Some(1.0)), "the box isn't brought in again");
-        assert_eq!(drawn(&room, &last, coming(2)).0.1, Some(1.0));
-        // The end of the song's mark comes on the last click on every screen, the translation's
-        // too, though the stream shows nothing new then.
-        for (look, name) in [(&room, "the room"), (&stream, "the stream")] {
-            assert!(!drawn(look, &last, BuildClock::settled(1)).1, "{name}: not before the last click");
-            assert!(drawn(look, &last, BuildClock::settled(2)).1, "{name}: after it");
-        }
     }
 
     #[test]

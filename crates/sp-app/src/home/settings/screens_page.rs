@@ -457,10 +457,6 @@ fn technical(screen: &Screen, state: &HomeState) -> Vec<String> {
     if !look.voxlive {
         parts.push(t("settings.screens.tech.no_voxlive", "no VoxLive captions").to_owned());
     }
-    // So are songs' translation, left out on this screen.
-    if !look.translation {
-        parts.push(t("settings.screens.tech.no_translation", "songs without translation").to_owned());
-    }
     if look.mask.iter().any(|edge| *edge > 0.0) {
         let edges: Vec<String> = look.mask.iter().map(|edge| format!("{}", edge.round() as i32)).collect();
         parts.push(tf("settings.screens.tech.edges", "edges {edges}", &[("edges", &edges.join("\u{b7}"))]));
@@ -887,26 +883,6 @@ mod tests {
             state.screens.push(stream.clone());
             let said = line(&stream, &state);
             assert!(said.ends_with("every layer \u{b7} no VoxLive captions"), "outside the layers' count: {said}");
-        });
-    }
-
-    #[test]
-    fn details_say_a_screen_leaves_songs_translation_out_beside_its_layers() {
-        crate::i18n::with_language(crate::i18n::Language::English, || {
-            let mut state = state();
-            let screen = Screen::new("Stream".to_owned(), Output::Window);
-            let line = |screen: &Screen, state: &HomeState| technical(screen, state)[1].clone();
-            assert!(!line(&screen, &state).contains("translation"), "{}", line(&screen, &state));
-            let stream = Screen {
-                look: crate::screens::Look { translation: false, ..crate::screens::Look::default() },
-                ..screen
-            };
-            state.screens.push(stream.clone());
-            let said = line(&stream, &state);
-            assert!(
-                said.ends_with("every layer \u{b7} songs without translation"),
-                "outside the layers' count: {said}"
-            );
         });
     }
 

@@ -2996,24 +2996,6 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   shows. A stage screen has no switch: it shows the words of the slide on screen, and the captions
   have none. `sp screen SCREEN voxlive on|off` (or `screen set SCREEN voxlive=on|off`) sets it,
   and `sp screens` says it.
-- **Songs' translation, per screen.** Each audience screen's look has a Translation tick in its
-  Shows row, right after Slides ("Show songs' translation on this screen."). Unticked (a stream
-  in one language while the room sees two, say), that screen draws a song's slide without its
-  translation's box and the translation's reference, wherever they are: a translation box
-  moved or resized on the slide goes too. A song with both languages in one box shows both
-  there. They go before the screen's theme picks the slide's template, so it picks its
-  template for one language and the main words sit where that puts them; a slide that names a
-  template with a translation box gets the theme's choice on that screen instead. Words with no
-  role, a text box typed into on the slide, stay. A translation box's build on a click still
-  takes its click there, showing nothing, so every other build comes on the same click as on
-  the other screens, and the end of a song's mark too. A Bible slide is drawn as ever (its
-  languages follow the screen's theme), and so are announcements and props.
-  The other screens, the Program preview of what the room sees, the slide thumbnails and the
-  stage screens' layouts keep both languages; looking at that screen in the Program preview
-  shows it as it draws it. It is ticked for every screen until unticked, screens saved before it
-  included; Show Everything leaves it as it is, and Settings › Screens' Details say "songs
-  without translation" beside the layers. `sp screen set SCREEN translation=on|off` sets it,
-  and `sp screens` says it.
 - A font is opened the first time a slide uses it, once for the screens, the thumbnails and the
   editor together; fonts no slide uses are never opened. A large font costs memory only for the
   letters used: on a Mac the emoji font and the other large fonts the computer comes with are

@@ -8648,10 +8648,6 @@ pub fn screens_ui(ui: &mut egui::Ui, state: &mut HomeState, output_on: bool) -> 
                 ui.horizontal_wrapped(|ui| {
                     let layer = t("quickhelp.screens.layer", "Show or hide this layer on this screen.");
                     ui.checkbox(&mut look.slides, t("screens.look.slides", "Slides")).hint(layer);
-                    ui.checkbox(&mut look.translation, t("screens.look.translation", "Translation")).hint(t(
-                        "quickhelp.screens.translation",
-                        "Show songs\u{2019} translation on this screen. Off: this screen leaves out the translation\u{2019}s box, wherever it is on the slide; a song with both languages in one box shows both.",
-                    ));
                     ui.checkbox(&mut look.media, t("screens.look.media", "Media")).hint(layer);
                     ui.checkbox(&mut look.props, t("screens.look.props", "Props")).hint(layer);
                     ui.checkbox(&mut look.messages, t("screens.look.messages", "Messages")).hint(layer);
@@ -24164,35 +24160,6 @@ mod tests {
         });
     }
 
-    #[test]
-    fn a_click_on_a_screens_translation_tick_leaves_songs_translation_off_that_screen_alone() {
-        crate::i18n::with_language(crate::i18n::Language::English, || {
-            let ctx = crate::studio::tests::styled();
-            let mut state = with_voxlive();
-            state.screen_selected = 1;
-            let click = |at: egui::Pos2| {
-                let press = |pressed| Event::PointerButton {
-                    pos: at,
-                    button: egui::PointerButton::Primary,
-                    pressed,
-                    modifiers: Modifiers::NONE,
-                };
-                vec![vec![Event::PointerMoved(at)], vec![press(true)], vec![press(false)], Vec::new()]
-            };
-            let tick = |words: &[(String, Rect, usize)]| {
-                words.iter().find(|(text, ..)| text == "Translation").expect("the tick").1.center()
-            };
-            let words = screens_window(&ctx, &mut state, 1100.0, Vec::new());
-            let words = screens_window(&ctx, &mut state, 1100.0, click(tick(&words)));
-            assert!(!state.screens[1].look.translation && state.screens_changed, "ticked off, and saved");
-            assert!(state.screens[0].look.translation, "that screen alone");
-            assert!(state.screens[1].look.slides && state.screens[1].look.media, "its layers as they were");
-            state.screens_changed = false;
-            screens_window(&ctx, &mut state, 1100.0, click(tick(&words)));
-            assert!(state.screens[1].look.translation && state.screens_changed, "and on again");
-        });
-    }
-
     /// The Screens window's words as [`screens_window`] draws them with no events, each with the
     /// rectangle it is shown within (its clip): words outside it are cut.
     fn screens_window_clipped(ctx: &egui::Context, state: &mut HomeState, width: f32) -> Vec<(String, Rect, Rect)> {
@@ -24222,10 +24189,9 @@ mod tests {
     }
 
     /// The Look's Shows row in every language, at widths it may be given (the Screens window
-    /// opens 780 wide and goes down to 640): its ticks in their order, Translation right after
-    /// Slides, and those that don't fit the width on the next line, under the first tick, with
-    /// the same spacing; none ever cut. Only what holds with any fonts is asserted, never where
-    /// a line breaks.
+    /// opens 780 wide and goes down to 640): its ticks in their order, and those that don't fit
+    /// the width on the next line, under the first tick, with the same spacing; none ever cut.
+    /// Only what holds with any fonts is asserted, never where a line breaks.
     #[test]
     fn a_screens_shows_row_puts_ticks_that_dont_fit_under_the_first_and_cuts_none_in_every_language() {
         use crate::i18n::Language;
@@ -24235,7 +24201,6 @@ mod tests {
                 let shows = t("screens.look.shows", "Shows");
                 let ticks = [
                     t("screens.look.slides", "Slides"),
-                    t("screens.look.translation", "Translation"),
                     t("screens.look.media", "Media"),
                     t("screens.look.props", "Props"),
                     t("screens.look.messages", "Messages"),
@@ -24306,8 +24271,9 @@ mod tests {
                 }
             });
         }
-        // At 640 wide, beside the list of screens, the six ticks are too wide for one line in any
-        // font: so the lines after the first were checked, in every language.
+        // At 640 wide, beside the list of screens, the five ticks are too wide for one line in any
+        // language (in one line, the last ends 45 to 116 points past the edge with the app's
+        // fonts): so the lines after the first were checked, in every language.
         assert!(wrapped >= Language::ALL.len(), "the row went on to a next line only {wrapped} times");
     }
 
