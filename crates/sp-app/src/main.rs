@@ -14580,8 +14580,10 @@ impl App {
             }
         };
         let command = egui::Modifiers::COMMAND;
-        // A change to the selected objects is made by the editor, in its own frame.
-        let request = |which| (!state.preferences_open && state.editing.is_some()).then_some(which);
+        // A change to the selected objects is made by the editor, in its own frame: none while
+        // Settings covers it.
+        let editor_there = !state.preferences_open && state.editing.is_some();
+        let request = |which| editor_there.then_some(which);
         match action {
             A::DeselectAll
             | A::Bold
@@ -14629,9 +14631,9 @@ impl App {
                     _ => E::UnlockAll,
                 });
             }
-            A::InsertText => state.edit_request = Some(home::EditRequest::AddText),
-            A::AlignObjects(edge) => state.edit_request = Some(home::EditRequest::AlignObjects(edge)),
-            A::Flip(across) => state.edit_request = Some(home::EditRequest::Flip(across)),
+            A::InsertText => state.edit_request = request(home::EditRequest::AddText),
+            A::AlignObjects(edge) => state.edit_request = request(home::EditRequest::AlignObjects(edge)),
+            A::Flip(across) => state.edit_request = request(home::EditRequest::Flip(across)),
             A::NewWindowedOutput => {
                 // A new audience screen in a window of its own.
                 let name = screens::next_name(&state.screens, screens::Kind::Audience);
@@ -14640,10 +14642,10 @@ impl App {
             }
             A::InsertShape(at) => {
                 if let Some(shape) = sp_model::Shape::ALL.get(usize::from(at)) {
-                    state.edit_request = Some(home::EditRequest::AddShape(*shape));
+                    state.edit_request = request(home::EditRequest::AddShape(*shape));
                 }
             }
-            A::InsertPicture => state.picture_request = state.editing.is_some() && state.theme_edit.is_none(),
+            A::InsertPicture => state.picture_request = editor_there && state.theme_edit.is_none(),
             A::Quit => {}
             A::Settings => state.preferences_open = true,
             A::InstallCommandLine => {
@@ -14680,7 +14682,8 @@ impl App {
                 }
             }
             A::CloseWindow => {
-                // A screen's own window closes by switching that screen off.
+                // A screen's own window closes by switching that screen off; Settings (Screens
+                // too, one of its pages), open in the main window, closes as its window did.
                 if state.alert_open() {
                     state.confirm_delete_theme = None;
                     state.confirm_delete_songs.clear();
@@ -14691,6 +14694,8 @@ impl App {
                 {
                     closed.on = false;
                     state.screens_changed = true;
+                } else if state.preferences_open {
+                    state.close_settings();
                 }
             }
             A::Undo => press(egui::Key::Z, command),
@@ -19283,6 +19288,36 @@ mod tests {
         keyboard.pause();
         keyboard.press(Key::Named(NamedKey::Space));
         assert_eq!(keyboard.live(), Some((0, 1)), "Space goes on once Settings is closed");
+    }
+
+    /// The menu bar's changes to the editor's objects wait for no Settings: while it is open over
+    /// the editor, the editor isn't there to make them. Close Window (Command-W) closes Settings.
+    #[test]
+    fn settings_holds_the_editors_menu_items_back_and_close_window_closes_it() {
+        let source = include_str!("main.rs").split_once(concat!("mod ", "tests {")).unwrap().0;
+        let (_, actions) = source.split_once("fn menu_action(").expect("menu_action");
+        let (actions, _) = actions.split_once("\n    }\n").expect("its end");
+        assert!(actions.contains("let editor_there = !state.preferences_open && state.editing.is_some();"));
+        assert!(actions.contains("let request = |which| editor_there.then_some(which);"));
+        for item in [
+            "A::InsertText => state.edit_request = request(home::EditRequest::AddText),",
+            "A::AlignObjects(edge) => state.edit_request = request(home::EditRequest::AlignObjects(edge)),",
+            "A::Flip(across) => state.edit_request = request(home::EditRequest::Flip(across)),",
+            "state.edit_request = request(home::EditRequest::AddShape(*shape));",
+            "A::InsertPicture => state.picture_request = editor_there && state.theme_edit.is_none(),",
+        ] {
+            assert!(actions.contains(item), "{item}");
+        }
+        assert!(!actions.contains("state.edit_request = Some("), "every change to the objects asks `request`");
+        let (_, close) = actions.split_once("A::CloseWindow => {").expect("Close Window");
+        let (close, _) = close.split_once("A::Undo =>").expect("its end");
+        assert!(close.contains("} else if state.preferences_open {\n                    state.close_settings();"));
+        // As Settings closes by its key: Screens' identifying stops with it.
+        let mut state = home::HomeState::default();
+        state.configure_screens(None);
+        state.identify = true;
+        state.close_settings();
+        assert!(!state.preferences_open && !state.identify);
     }
 
     #[test]

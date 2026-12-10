@@ -3574,6 +3574,17 @@ pub fn command_key_once(input: &egui::InputState, key: egui::Key) -> bool {
     })
 }
 
+/// Whether Command-Option-1, Screens › Configure Screens…'s key, was pressed (at 1's place, on any
+/// layout). On a Mac only (`mac`): elsewhere Ctrl and Alt together are AltGr on many keyboards,
+/// which types a letter at that place.
+fn configure_screens_pressed(input: &egui::InputState, mac: bool) -> bool {
+    mac && input.events.iter().any(|event| {
+        matches!(event, egui::Event::Key { key, physical_key, pressed: true, repeat: false, modifiers }
+            if (*key == egui::Key::Num1 || *physical_key == Some(egui::Key::Num1))
+                && modifiers.command && modifiers.alt && !modifiers.shift)
+    })
+}
+
 fn panel_frame(fill: Color32, margin: i8) -> Frame {
     Frame::new().fill(fill).inner_margin(margin)
 }
@@ -3665,13 +3676,7 @@ fn home_view(
     if ui.input(|input| command_key_once(input, egui::Key::Comma)) {
         state.preferences_open = true;
     }
-    if ui.input(|input| {
-        input.events.iter().any(|event| {
-            matches!(event, egui::Event::Key { key, physical_key, pressed: true, repeat: false, modifiers }
-                if (*key == egui::Key::Num1 || *physical_key == Some(egui::Key::Num1))
-                    && modifiers.command && modifiers.alt && !modifiers.shift)
-        })
-    }) {
+    if ui.input(|input| configure_screens_pressed(input, cfg!(target_os = "macos"))) {
         state.configure_screens(None);
     }
     if state.preferences_open && !settings_was_open {
@@ -16441,6 +16446,33 @@ mod tests {
             home_ui(ui, show, state, &Theme::builtin(), &mut |_| None, Preview::default(), None);
         });
         output.drop_without_applying_deltas();
+    }
+
+    #[test]
+    fn command_option_1_configures_the_screens_on_a_mac_only() {
+        let ctx = egui::Context::default();
+        let pressed = |key: egui::Key, physical: Option<egui::Key>, modifiers: egui::Modifiers| {
+            let raw = egui::RawInput {
+                events: vec![egui::Event::Key { key, physical_key: physical, pressed: true, repeat: false, modifiers }],
+                ..Default::default()
+            };
+            let mut seen = None;
+            ctx.run_ui(raw, |ui| {
+                seen = Some(ui.input(|input| [true, false].map(|mac| configure_screens_pressed(input, mac))));
+            })
+            .drop_without_applying_deltas();
+            seen.expect("a pass was run")
+        };
+        let both = egui::Modifiers::COMMAND | egui::Modifiers::ALT;
+        assert_eq!(pressed(egui::Key::Num1, Some(egui::Key::Num1), both), [true, false], "a Mac only");
+        // At 1's place on a layout where it types something else.
+        assert_eq!(pressed(egui::Key::Exclamationmark, Some(egui::Key::Num1), both), [true, false]);
+        assert_eq!(pressed(egui::Key::Num1, None, egui::Modifiers::COMMAND), [false, false], "not without Option");
+        let with_shift = both | egui::Modifiers::SHIFT;
+        assert_eq!(pressed(egui::Key::Num1, None, with_shift), [false, false], "nor with Shift");
+        // The window asks as the computer it runs on.
+        let source = include_str!("home.rs").split_once(concat!("mod ", "tests {")).expect("tests").0;
+        assert!(source.contains("configure_screens_pressed(input, cfg!(target_os = \"macos\"))"));
     }
 
     #[test]
