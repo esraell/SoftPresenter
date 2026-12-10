@@ -1071,16 +1071,22 @@ fn voxlive_web_address(url: &str) -> bool {
     })
 }
 
-/// A web address as a web view reads it, to tell which page it loads: the scheme and host in
-/// lower case, without a name and password, a port that is the scheme's own (`:443`, `:0443`,
-/// a bare `:`) or a dot at the end; the path with `\` read as `/`, a letter, digit or `-._~`
-/// written as `%xx` read as itself, and `.` and `..` segments resolved; no query or fragment.
-/// An address without a scheme is given back as it is.
+/// A web address as a web view reads it, to tell which page it loads: any `/` and `\` just
+/// after `://` passed over; the scheme and host in lower case, the host's full-width letters,
+/// digits and stops (`ｖｏｘｌｉｖｅ．ａｐｐ`) read as plain ones, without a name and password, a
+/// port that is the scheme's own (`:443`, `:0443`, a bare `:`) or a dot at the end; the path
+/// with `\` read as `/`, a letter, digit or `-._~` written as `%xx` read as itself, and `.` and
+/// `..` segments resolved; no query or fragment. An address without a scheme is given back as
+/// it is. (A web box refuses a website named in other letters or with `%xx` anyway: see
+/// `sp_video::web::allowed`.)
 fn web_address_as_read(url: &str) -> String {
     let url: String = url.trim().chars().filter(|c| !matches!(c, '\t' | '\n' | '\r')).collect();
+    let Some((scheme, after)) = url.split_once("://") else { return url };
+    let url = format!("{scheme}://{}", after.trim_start_matches(['/', '\\']));
     let Some((scheme, _, rest)) = sp_video::web::parts(&url) else { return url };
     let scheme = scheme.to_ascii_lowercase();
-    let mut host = percent_unreserved(&web_host(&url).to_ascii_lowercase());
+    let host: String = web_host(&url).chars().map(full_width_as_plain).collect();
+    let mut host = percent_unreserved(&host.to_ascii_lowercase());
     if let Some((name, port)) = host.rsplit_once(':')
         && port.bytes().all(|b| b.is_ascii_digit())
     {
@@ -1096,6 +1102,16 @@ fn web_address_as_read(url: &str) -> String {
     let host = host.trim_end_matches('.');
     let path = rest.split(['?', '#']).next().unwrap_or("").replace('\\', "/");
     format!("{scheme}://{host}{}", without_dot_segments(&percent_unreserved(&path.to_ascii_lowercase())))
+}
+
+/// A full-width letter, digit or sign, or an ideographic stop (`ｖ`, `．`, `。`), as the plain one
+/// a web view reads it as in a website's name.
+fn full_width_as_plain(c: char) -> char {
+    match c {
+        '\u{FF01}'..='\u{FF5E}' => char::from_u32(u32::from(c) - 0xFEE0).unwrap_or(c),
+        '\u{3002}' | '\u{FF61}' => '.',
+        _ => c,
+    }
 }
 
 /// Text with each `%xx` that stands for a letter, digit or `-._~` written as that character (in
@@ -17984,6 +18000,14 @@ mod tests {
             "https://voxlive.app/%2e/listen/grace/screen/abc2345",
             "https://vox%6Cive.app/listen/grace/screen/abc2345",
             "https://eu.voxlive.app/listen/grace/screen/abc2345",
+            // A web view passes over `/` and `\` after `://`, and reads full-width as plain
+            // (a web box refuses both spellings: see `sp_video::web::allowed`).
+            r"https://\voxlive.app/listen/grace/screen/abc2345",
+            r"https://\/voxlive.app/listen/grace/screen/abc2345",
+            "https:///voxlive.app/listen/grace/screen/abc2345",
+            "https://ｖｏｘｌｉｖｅ．ａｐｐ/listen/grace/screen/abc2345",
+            "https://ＶＯＸＬＩＶＥ.APP/listen/grace/screen/abc2345",
+            "https://voxlive。app/listen/grace/screen/abc2345",
         ] {
             assert!(super::voxlive_web_address(address), "{address}");
             assert!(super::web_costs(address), "{address}");
@@ -18020,6 +18044,8 @@ mod tests {
             ("https://exa\tmple.com/x", "https://example.com/x"),
             ("https://example.com/%zz/%4", "https://example.com/%zz/%4"),
             ("example.com/a", "example.com/a"),
+            (r"https://\\example.com/a", "https://example.com/a"),
+            ("https://ＥＸＡＭＰＬＥ．ｃｏｍ/a", "https://example.com/a"),
         ] {
             assert_eq!(super::web_address_as_read(written), read, "{written}");
         }

@@ -129,11 +129,16 @@ pub fn host(address: &str) -> &str {
 }
 
 /// True for an address a page may be loaded from or go to: `https`, or plain `http` on this
-/// computer (127.0.0.1, localhost, [::1]). No name and password in it.
+/// computer (127.0.0.1, localhost, [::1]). No name and password in it, and the website named in
+/// plain letters (see [`plain_name`]). Its website is read as [`parts`] reads it, as a web view
+/// does, so `https://\name` names none.
 pub fn allowed(address: &str) -> bool {
-    let Some((scheme, rest)) = address.split_once("://") else { return false };
-    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
-    if authority.is_empty() || authority.contains('@') || address.chars().any(char::is_control) {
+    let Some((scheme, authority, _)) = parts(address) else { return false };
+    if authority.is_empty()
+        || authority.contains('@')
+        || address.chars().any(char::is_control)
+        || !plain_name(authority)
+    {
         return false;
     }
     match scheme.to_ascii_lowercase().as_str() {
@@ -143,14 +148,24 @@ pub fn allowed(address: &str) -> bool {
     }
 }
 
+/// Whether a website's name (with its port) is written in plain ASCII without `%`. A web view
+/// reads a name in other letters, or written with `%xx`, as another one (full-width
+/// `ｖｏｘｌｉｖｅ．ａｐｐ` as `voxlive.app`), so the name read here would not be the page loaded.
+/// A name in other letters is written in its `xn--` form.
+fn plain_name(authority: &str) -> bool {
+    authority.is_ascii() && !authority.contains('%')
+}
+
 /// Why [`allowed`] refuses an address, as the end of a sentence ("it must start with
 /// https://"); it quotes nothing of the address.
 pub fn why_refused(address: &str) -> &'static str {
-    let authority = address.split_once("://").map(|(_, rest)| rest.split(['/', '?', '#']).next().unwrap_or(""));
-    match authority {
+    match parts(address).map(|(_, authority, _)| authority) {
         Some(authority) if authority.contains('@') => "it may not hold a user name or password",
         Some(_) if address.chars().any(char::is_control) => "it may not hold a tab or a line break",
         Some("") => "it names no website after https://",
+        Some(authority) if !plain_name(authority) => {
+            "it must name the website in plain letters (a name in other letters in its xn-- form)"
+        }
         _ => "it must start with https://",
     }
 }
@@ -159,8 +174,7 @@ pub fn why_refused(address: &str) -> &'static str {
 /// 127.0.0.1, localhost or [::1]): a test's stand-in. Only such a page may then go on to this
 /// computer's other addresses (see [`may_go`]).
 pub fn on_this_computer(address: &str) -> bool {
-    let Some((scheme, rest)) = address.split_once("://") else { return false };
-    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let Some((scheme, authority, _)) = parts(address) else { return false };
     scheme.eq_ignore_ascii_case("http") && allowed(address) && loopback(authority)
 }
 
@@ -338,9 +352,41 @@ mod tests {
             ("example.com", "it must start with https://"),
             ("https://", "it names no website after https://"),
             ("https://example.com/\nmore", "it may not hold a tab or a line break"),
+            (r"https://\voxlive.app/listen/grace/screen/abc2345", "it names no website after https://"),
+            (
+                "https://ｖｏｘｌｉｖｅ．ａｐｐ/listen/grace/screen/abc2345",
+                "it must name the website in plain letters (a name in other letters in its xn-- form)",
+            ),
         ] {
             assert!(!allowed(address), "{address}");
             assert_eq!(why_refused(address), why, "{address}");
+        }
+    }
+
+    /// The website an address names is read one way wherever it is looked at, as a web view
+    /// reads it: `\` ends it, as `/` does, and a name a web view would read as another (in other
+    /// letters, or with `%xx`) is refused, so a page is never opened at a website other than
+    /// the one checked.
+    #[test]
+    fn an_address_names_the_website_a_web_view_loads_or_is_refused() {
+        for spelled in [
+            r"https://\voxlive.app/listen/grace/screen/abc2345",
+            r"https://\/voxlive.app/listen/grace/screen/abc2345",
+            r"https://\\voxlive.app/listen/grace/screen/abc2345",
+            "https://ｖｏｘｌｉｖｅ．ａｐｐ/listen/grace/screen/abc2345",
+            "https://ＶＯＸＬＩＶＥ.APP/listen/grace/screen/abc2345",
+            "https://voxlive。app/listen/grace/screen/abc2345",
+            "https://vox\u{AD}live.app/listen/grace/screen/abc2345",
+            "https://voxlive%2Eapp/listen/grace/screen/abc2345",
+            "https://voxlive%E3%80%82app/listen/grace/screen/abc2345",
+            "https://церковь.example/",
+        ] {
+            assert!(!allowed(spelled), "{spelled}");
+            assert!(!on_this_computer(spelled), "{spelled}");
+        }
+        assert_eq!(parts(r"https://voxlive.app\listen"), Some(("https", "voxlive.app", r"\listen")));
+        for good in ["https://xn--b1aqbc.example/", r"https://example.com\page", "https://example.com:8443/%41"] {
+            assert!(allowed(good), "{good}");
         }
     }
 

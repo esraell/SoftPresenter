@@ -4264,6 +4264,8 @@ mod tests {
             "https://voxlive.app/x(/../listen/grace/screen/abc2345",
             "https://voxlive.app/x`/../listen/grace/screen/abc2345",
             "https://voxlive.app/lis\tten/grace/screen/abc2345",
+            r"https://\voxlive.app/listen/grace/screen/abc2345",
+            "https://ｖｏｘｌｉｖｅ．ａｐｐ/listen/grace/screen/abc2345",
         ] {
             assert!(crate::voxlive_web_address(spelled), "{spelled}");
             let logged = shown(&["slide", "web", "River", "Song", "1", spelled]).join(" ");
