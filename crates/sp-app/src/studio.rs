@@ -585,9 +585,6 @@ pub fn round_key(ui: &egui::Ui, centre: egui::Pos2, side: f32, id: &str, fill: C
     response
 }
 
-/// The green tint of a playing audio track's card.
-pub const CARD_RUNNING: Color32 = Color32::from_rgb(0x25, 0x3a, 0x2c);
-
 /// A card whose thing is on screen (a message, a prop): the on-screen orange mixed 16% into a
 /// card's grey. Its button stays the grey of a choice that is on.
 pub const CARD_SHOWN: Color32 = Color32::from_rgb(0x46, 0x29, 0x22);

@@ -1303,12 +1303,13 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   that plays it on the Announcements layer (a media playlist chosen there played on the media
   layer, behind the slides; the layer goes off when a slide goes on screen), and its Start with
   the Audience Screens Off into that macro's first step, Audience Screens Off, and says so once.
-- **Audio**: audio playlists of tracks such as walk-in music, chosen at the tab's head (its ⋯
-  has Rename, New Audio Playlist… and Delete…; + makes one too, and a new one is shown with its
-  name, "New Audio Playlist", ready to type where the choice was). First the player: whether it plays and the
-  track's name, a line to drag through the track with the time gone and left, Previous (the
+- **Audio**: audio playlists for tracks such as walk-in music. The + in the tab's heading makes
+  a playlist and selects its name, "New Audio Playlist", ready to type over in the Playlist
+  row below the player. Choose a playlist there, or use its ⋯ to rename it in place or delete it.
+  The player shows whether it plays and the track's name, a fader to drag through the track
+  with the time gone and left, Previous (the
   start of the track first, then the one before), back 15 seconds, Play or Pause, forward 15
-  seconds and Next, the volume (up to 150%) with Mute and the level in numbers, then Play
+  seconds and Next, a volume fader (up to 150%) with Mute and the level in numbers, then Play
   through to the next track, Shuffle (a random order, each track once before any plays again),
   Loop, and a crossfade of up to ten seconds from one track into the next. Loop keeps walk-in
   music going until it is stopped: after the last track the first plays again (with Shuffle, a
@@ -1318,9 +1319,10 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   saved before Loop came takes it from Play through, which went round then. A track that can't
   be played is passed over, each tried once: if none after it can be played the audio stops, and
   the notice says so once however often it comes round. Next and the `sp audio next` command go
-  round to the first track after the last whatever Loop says. Then the tracks, with how many and
-  Add tracks…: a click plays one, a drag moves it to another place, and its ⋯ has Play, Move Up,
-  Move Down, Rename and Remove. Removing the track that is playing (or deleting its playlist)
+  round to the first track after the last whatever Loop says. The track rows are numbered, with
+  a green play mark in place of the number for the track playing. The loaded track shows its
+  length when known. A click plays a track, a drag moves it, and its ⋯ has Rename and Remove.
+  Add tracks… is below the rows. Removing the track that is playing (or deleting its playlist)
   lets it play to its end, its name still shown; then, with Play through on, the playlist goes
   on as it now stands, from the place it had (back to the first only with Loop, if it was the
   last; with Play through off nothing follows a track taken out). The Audio key (off a Mac, F5

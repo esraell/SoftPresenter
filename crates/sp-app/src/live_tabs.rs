@@ -24,9 +24,8 @@ use crate::messages::Message;
 use crate::quick_help::Hint;
 use crate::screens::Kind;
 use crate::studio::{
-    CARD, CARD_RUNNING, CARD_SHOWN, Flat, HOVER, RADIUS_CARD, READY, TEXT, TEXT_DIM, TEXT_FAINT, Thumb,
-    clicked_by_pointer, fixed, fixed_semibold, flat_button, flat_button_width, own_picture, paint_spaced, quiet_icon,
-    semibold, signature, spaced,
+    CARD, CARD_SHOWN, Flat, HOVER, TEXT, TEXT_DIM, TEXT_FAINT, Thumb, clicked_by_pointer, fixed, fixed_semibold,
+    flat_button, flat_button_width, own_picture, paint_spaced, quiet_icon, semibold, signature, spaced,
 };
 use crate::timers::{self, Timer};
 
@@ -106,6 +105,7 @@ pub fn live_tabs(ui: &mut egui::Ui, show: &sp_engine::Show, state: &mut HomeStat
     let places = tab_key_places(ui, ui.cursor().min, width, names);
     let foot = places.last().map_or(ui.cursor().min.y, |last| last.max.y) + 3.0;
     let (block, _) = ui.allocate_exact_size(vec2(width, foot - ui.cursor().min.y), Sense::hover());
+    let mut leave_audio = None;
     for (index, (name, place)) in names.iter().zip(&places).enumerate() {
         let chosen = state.live_tab == index;
         let id = egui::Id::unique(("live tab key", index));
@@ -125,7 +125,12 @@ pub fn live_tabs(ui: &mut egui::Ui, show: &sp_engine::Show, state: &mut HomeStat
         let response = response.hint(hint);
         response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Tab, true, chosen, *name));
         if response.clicked() {
-            state.live_tab = index;
+            if state.live_tab == 5 && audio_rename_active(ui) {
+                // Draw the field on the pass the tab key takes its focus so it can keep the name.
+                leave_audio = Some(index);
+            } else {
+                state.live_tab = index;
+            }
         }
     }
     // While the tab's things are numbered, the keys are outlined in amber.
@@ -160,6 +165,10 @@ pub fn live_tabs(ui: &mut egui::Ui, show: &sp_engine::Show, state: &mut HomeStat
         }
         ui.add_space(4.0);
     });
+    if let Some(tab) = leave_audio {
+        state.live_tab = tab;
+        ui.ctx().request_repaint();
+    }
 }
 
 /// Testing aid: whether `SOFTPRESENTER_LIVE_TAB=kit` asked for the kit's sample page.
@@ -191,11 +200,6 @@ fn heading(ui: &mut egui::Ui, title: &str, add: Option<&str>) -> (Rect, bool) {
         _ => false,
     };
     (shown.row, clicked)
-}
-
-/// Words said when a tab has nothing in it yet.
-fn empty_note(ui: &mut egui::Ui, words: &str) {
-    kit::note(ui, words);
 }
 
 /// A card: the plate every card is drawn on (or, until its tab is rebuilt on the kit, a tint
@@ -2250,10 +2254,8 @@ fn macro_steps(
         .or(asked)
 }
 
-/// A line to drag along, as the Audio tab's place in the track and its level are: a slim track,
-/// filled up to `fraction` in `fill`, with a round handle there. Returns where along it the
-/// pointer is while it is pressed or dragged (`None` otherwise), and the response, whose
-/// `drag_stopped` or `clicked` says when to act.
+/// A fader for the Audio tab's place in the track and its level. Returns the pointer's
+/// fraction while it is pressed or dragged, and its final fraction on release.
 fn drag_line(
     ui: &egui::Ui,
     rect: Rect,
@@ -2272,149 +2274,181 @@ fn drag_line(
     let shown = at.unwrap_or(fraction).clamp(0.0, 1.0);
     let painter = ui.painter();
     let fade = if enabled { 1.0 } else { 0.4 };
-    let track = Rect::from_center_size(rect.center(), vec2(rect.width(), 5.0));
-    painter.rect_filled(track, 2.5, crate::studio::BUTTON_HOVER.gamma_multiply(fade));
-    let filled = Rect::from_min_max(track.min, pos2(track.min.x + track.width() * shown, track.max.y));
-    painter.rect_filled(filled, 2.5, fill.gamma_multiply(fade));
-    let knob = pos2(track.min.x + track.width() * shown, track.center().y);
-    painter.circle_filled(knob + vec2(0.0, 1.0), 7.5, Color32::from_black_alpha(90));
-    painter.circle_filled(knob, 7.0, TEXT.gamma_multiply(fade));
+    let groove = Rect::from_center_size(rect.center(), vec2(rect.width(), 4.0));
+    painter.rect_filled(groove, 2.0, kit::SOCKET);
+    let x = groove.min.x + groove.width() * shown;
+    if shown > 0.0 {
+        painter.rect_filled(groove.with_max_x(x), 2.0, fill.gamma_multiply(fade));
+    }
+    let cap = Rect::from_center_size(pos2(x, groove.center().y), vec2(12.0, 18.0));
+    let look = kit::Key {
+        depth: 1.0,
+        travel: 0.0,
+        ..kit::Key::small().corner(3.0).coloured(kit::KEY_HI, Color32::BLACK).enabled(enabled)
+    };
+    kit::paint_key(ui, cap, id.with("cap"), &look, false, false);
     (at, response)
 }
 
-/// A round key of the audio player, `rect` wide (round, or a capsule when wider than tall):
-/// the button grey, lighter under the pointer, or the ink for the big play key.
-fn player_key(ui: &egui::Ui, rect: Rect, id: egui::Id, main: bool, enabled: bool) -> egui::Response {
-    let sense = if enabled { Sense::click() } else { Sense::hover() };
-    let response = ui.interact(rect, id, sense);
-    let hovered = enabled && response.hovered();
-    let fill = match (main, hovered) {
-        (true, true) => Color32::WHITE,
-        (true, false) => TEXT,
-        (false, true) => crate::studio::BUTTON_HOVER,
-        (false, false) => crate::studio::BUTTON,
-    };
-    ui.painter().rect_filled(rect, rect.height() / 2.0, if enabled { fill } else { fill.gamma_multiply(0.5) });
-    response
+/// A momentary transport mark. The kit's mark key follows the enabled state of its UI.
+fn transport_mark(
+    ui: &mut egui::Ui,
+    rect: Rect,
+    id: egui::Id,
+    icon: Icon,
+    glyph: f32,
+    enabled: bool,
+) -> egui::Response {
+    let mut layer = egui::UiBuilder::new().max_rect(rect);
+    if !enabled {
+        layer = layer.disabled();
+    }
+    kit::mark_key(&ui.new_child(layer), rect, id, icon, glyph, false)
 }
 
-/// Something asked of a track from its row.
 enum TrackAsk {
-    Play,
-    Up,
-    Down,
     Rename,
     Remove,
 }
 
 /// A track's menu, behind its ⋯ and a right-click on its row.
-fn track_menu(ui: &mut egui::Ui, first: bool, last: bool) -> Option<TrackAsk> {
-    let mut asked = None;
-    if ui.button(t("tools.audio.play", "Play")).clicked() {
-        asked = Some(TrackAsk::Play);
-    }
-    ui.separator();
-    let up = ui.add_enabled(!first, egui::Button::new(t("tools.audio.move_up", "Move Up")));
-    if up.reason(crate::studio::at_top()).clicked() {
-        asked = Some(TrackAsk::Up);
-    }
-    let down = ui.add_enabled(!last, egui::Button::new(t("tools.audio.move_down", "Move Down")));
-    if down.reason(crate::studio::at_bottom()).clicked() {
-        asked = Some(TrackAsk::Down);
-    }
-    if ui.button(t("tools.menu.rename", "Rename")).clicked() {
-        asked = Some(TrackAsk::Rename);
-    }
-    ui.separator();
-    if ui.button(t("tools.audio.remove", "Remove")).clicked() {
-        asked = Some(TrackAsk::Remove);
-    }
-    asked
+fn track_menu(ui: &mut egui::Ui) -> Option<TrackAsk> {
+    let rename = kit::menu_row(ui, None, None, t("tools.menu.rename", "Rename"))
+        .hint(t("dash.audio.track.rename.hint", "Rename this track in the playlist"))
+        .clicked();
+    kit::menu_line(ui);
+    let remove = kit::menu_row(ui, None, None, t("tools.audio.remove", "Remove"))
+        .hint(t("dash.audio.track.remove.hint", "Remove this track from the playlist"))
+        .clicked();
+    if rename { Some(TrackAsk::Rename) } else { remove.then_some(TrackAsk::Remove) }
 }
 
-/// The Audio tab's heading: the playlist shown, chosen from a drop-down, its ⋯ (Rename, New
-/// Audio Playlist…, Delete) and + for a new audio playlist. A new one is shown with its name
-/// ready to type where the drop-down was.
-fn audio_heading(ui: &mut egui::Ui, state: &mut HomeState) {
-    let (row, add) =
-        heading(ui, t("right.tab.audio", "Audio"), Some(t("tools.audio.new_playlist", "New Audio Playlist\u{2026}")));
-    let more = Rect::from_min_size(pos2(row.max.x - 28.0 - 8.0 - 28.0, row.min.y), vec2(28.0, 28.0));
-    let select = Rect::from_min_size(pos2(more.min.x - 8.0 - 140.0, row.center().y - 12.0), vec2(140.0, 24.0));
-    let renaming_id = egui::Id::unique("audio playlist renaming");
-    let new_playlist = |ui: &egui::Ui, state: &mut HomeState| {
-        let made = crate::audio::Playlist::new(state.audio.new_name());
-        ui.data_mut(|data| data.insert_temp(renaming_id, made.name.clone()));
-        state.audio.playlists.push(made);
-        state.audio.current = state.audio.playlists.len() - 1;
-        state.audio_changed = true;
-    };
-    if add {
-        new_playlist(ui, state);
+/// The id of the item being renamed, and whether its text still needs to be selected.
+type AudioRename = (sp_model::Uuid, bool);
+
+const AUDIO_PLAYLIST_RENAMING: &str = "audio playlist renaming";
+const AUDIO_TRACK_RENAMING: &str = "audio track renaming";
+
+fn audio_rename_active(ui: &egui::Ui) -> bool {
+    ui.data(|data| {
+        [AUDIO_PLAYLIST_RENAMING, AUDIO_TRACK_RENAMING]
+            .iter()
+            .any(|key| data.get_temp::<AudioRename>(egui::Id::unique(*key)).is_some())
+    })
+}
+
+fn audio_name_field(
+    ui: &mut egui::Ui,
+    rect: Rect,
+    renaming_id: egui::Id,
+    (id, starting): AudioRename,
+    current: &str,
+    hint: &str,
+) -> Option<String> {
+    let field = renaming_id.with(id);
+    if starting {
+        kit::select_all(ui, field, current);
+        ui.data_mut(|data| data.insert_temp(renaming_id, (id, false)));
     }
-    let renaming = ui.data(|data| data.get_temp::<String>(renaming_id));
-    let name = state.audio.shown().name.clone();
-    match renaming {
-        Some(mut typed) => {
-            // The menu stays drawn round the name, which is typed where it was shown.
-            small_select(ui, select, egui::Id::unique("audio playlist picker"), "").no_hint();
-            let start = pos2(select.min.x + 8.0, select.center().y);
-            let look = crate::studio::Lettering::plain(FontId::proportional(11.5), TEXT);
-            let field = crate::studio::rename_field_at(ui, &mut typed, &look, start, select.max.x - 22.0);
-            let (enter, escape) =
-                ui.input(|input| (input.key_pressed(egui::Key::Enter), input.key_pressed(egui::Key::Escape)));
-            if !field.has_focus() && !field.lost_focus() {
-                field.request_focus();
+    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+    let edited = kit::edit_field(&mut child, rect, field, current, "");
+    if starting {
+        edited.response.scroll_to_me(None);
+    }
+    if edited.response.lost_focus() {
+        ui.data_mut(|data| data.remove::<AudioRename>(renaming_id));
+    }
+    edited.response.hint(hint);
+    edited.kept
+}
+
+fn audio_heading(ui: &mut egui::Ui) -> bool {
+    let (_, add) =
+        heading(ui, t("right.tab.audio", "Audio"), Some(t("dash.audio.new_playlist.hint", "New audio playlist")));
+    kit::under_heading(ui);
+    add
+}
+
+enum AudioPlaylistAsk {
+    Show(usize),
+    Delete,
+}
+
+fn audio_playlist_row(ui: &mut egui::Ui, state: &mut HomeState) -> Option<AudioPlaylistAsk> {
+    let mut asked = None;
+    kit::fold_row(ui, t("dash.audio.playlist", "Playlist"), |ui, row| {
+        let more = Rect::from_center_size(pos2(row.max.x - 13.0, row.center().y), vec2(26.0, 26.0));
+        let select = row.with_max_x(more.min.x - 6.0);
+        let renaming_id = egui::Id::unique(AUDIO_PLAYLIST_RENAMING);
+        let playlist = state.audio.shown();
+        let id = playlist.id;
+        let renaming = ui.data(|data| data.get_temp::<AudioRename>(renaming_id));
+        if let Some(renaming) = renaming.filter(|(target, _)| *target == id) {
+            // Align the edit window's text with the choice's text.
+            let field = select.with_min_x(select.min.x + 1.0).with_max_y(select.max.y - 2.0);
+            if let Some(name) = audio_name_field(
+                ui,
+                field,
+                renaming_id,
+                renaming,
+                &playlist.name,
+                t("dash.audio.playlist.rename.hint", "Rename this audio playlist"),
+            ) {
+                state.audio.shown_mut().name = name;
+                state.audio_changed = true;
             }
-            if escape {
-                ui.data_mut(|data| data.remove::<String>(renaming_id));
-            } else if enter || field.lost_focus() {
-                if !typed.trim().is_empty() {
-                    state.audio.shown_mut().name = typed.trim().to_owned();
-                    state.audio_changed = true;
-                }
-                ui.data_mut(|data| data.remove::<String>(renaming_id));
-            } else {
-                ui.data_mut(|data| data.insert_temp(renaming_id, typed));
+        } else {
+            if renaming.is_some() {
+                ui.data_mut(|data| data.remove::<AudioRename>(renaming_id));
             }
-        }
-        None => {
-            let picker = small_select(ui, select, egui::Id::unique("audio playlist picker"), &name)
-                .hint(t("tools.audio.choose_playlist", "Choose an audio playlist"));
-            egui::Popup::menu(&picker).show(|ui| {
-                let names: Vec<String> = state.audio.playlists.iter().map(|playlist| playlist.name.clone()).collect();
-                for (at, other) in names.iter().enumerate() {
-                    if ui.add(egui::Button::selectable(at == state.audio.current, other.as_str())).clicked() {
-                        state.audio.current = at;
-                        state.audio_changed = true;
+            let hint = t("tools.audio.choose_playlist", "Choose an audio playlist");
+            let picker = kit::choice(
+                ui,
+                select,
+                egui::Id::unique("audio playlist picker"),
+                &playlist.name,
+                kit::ChoiceLook::Key,
+            )
+            .hint(hint);
+            kit::menu(&picker, |ui| {
+                for (at, other) in state.audio.playlists.iter().enumerate() {
+                    if kit::menu_row(ui, Some(other.id == id), None, &other.name).hint(hint).clicked() {
+                        asked = Some(AudioPlaylistAsk::Show(at));
                     }
                 }
             });
         }
-    }
-    let more = quiet_icon(ui, more, egui::Id::unique("audio playlist more"), Icon::More, 16.0, 0.6, Some(CARD))
-        .hint(t("tools.more", "More"));
-    let many = state.audio.playlists.len() > 1;
-    egui::Popup::menu(&more).show(|ui| {
-        if ui.button(t("tools.menu.rename", "Rename")).clicked() {
-            ui.data_mut(|data| data.insert_temp(renaming_id, name.clone()));
-        }
-        if ui.button(t("tools.audio.new_playlist", "New Audio Playlist\u{2026}")).clicked() {
-            new_playlist(ui, state);
-        }
-        ui.separator();
-        // At once, asking nothing: Undo puts it back (the files stay on this computer).
-        let delete = ui.add_enabled(many, egui::Button::new(t("tools.menu.delete", "Delete")));
-        if delete.reason(t("tools.audio.one_playlist", "There is always one audio playlist")).clicked() {
-            state.delete_audio_playlist(state.audio.current.min(state.audio.playlists.len() - 1));
-        }
+        let more = quiet_icon(ui, more, egui::Id::unique("audio playlist more"), Icon::More, 16.0, 0.6, None)
+            .hint(t("tools.more", "More"));
+        let many = state.audio.playlists.len() > 1;
+        kit::menu(&more, |ui| {
+            if kit::menu_row(ui, None, None, t("tools.menu.rename", "Rename"))
+                .hint(t("dash.audio.playlist.rename.hint", "Rename this audio playlist"))
+                .clicked()
+            {
+                let id = state.audio.shown().id;
+                ui.data_mut(|data| data.insert_temp(renaming_id, (id, true)));
+                ui.ctx().request_repaint();
+            }
+            kit::menu_line(ui);
+            let words = format!("{}…", t("tools.menu.delete", "Delete"));
+            let delete = ui
+                .add_enabled_ui(many, |ui| kit::menu_row(ui, None, None, &words))
+                .inner
+                .hint(t("dash.audio.playlist.delete.hint", "Delete this audio playlist. Undo puts it back."))
+                .reason(t("tools.audio.one_playlist", "There is always one audio playlist"));
+            if delete.clicked() {
+                asked = Some(AudioPlaylistAsk::Delete);
+            }
+        });
     });
+    asked
 }
 
 fn audio_tab(ui: &mut egui::Ui, state: &mut HomeState) {
     use crate::audio::clock;
     use crate::home::AudioRequest;
-    audio_heading(ui, state);
-    kit::under_heading(ui);
+    let new_playlist = audio_heading(ui);
     let playing = state.audio_playing;
     // The track the player shows: the one playing, or the one ready to play next (the first of
     // the playlist to begin with), kept by the window.
@@ -2436,275 +2470,182 @@ fn audio_tab(ui: &mut egui::Ui, state: &mut HomeState) {
 
     // The player: what plays and how far in, its keys, its level, and how tracks follow on.
     let mut request: Option<AudioRequest> = None;
-    egui::Frame::new()
-        .fill(CARD)
-        .corner_radius(RADIUS_CARD as u8)
-        .inner_margin(egui::Margin { left: 14, right: 14, top: 14, bottom: 12 })
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.spacing_mut().item_spacing.y = 12.0;
-            let width = ui.available_width();
-            // What plays.
-            let (now, _) = ui.allocate_exact_size(vec2(width, 39.0), Sense::hover());
-            let (said, said_ink) = match (playing.track, playing.paused, current) {
-                (Some(_), false, _) => (t("tools.audio.playing", "PLAYING"), READY),
-                (Some(_), true, _) => (t("tools.audio.paused", "PAUSED"), TEXT_FAINT),
-                (None, _, Some(_)) => (t("tools.audio.ready", "READY"), TEXT_FAINT),
-                (None, _, None) => (t("tools.audio.nothing", "NOTHING TO PLAY"), TEXT_FAINT),
-            };
-            paint_spaced(ui, now.min, Align2::LEFT_TOP, said, fixed_semibold(11.5), said_ink, 0.6);
-            let (title, ink) = match current.and_then(|id| state.audio.track(id)) {
-                Some(track) => (track.name.as_str(), TEXT),
-                None => (t("tools.audio.add_a_track", "Add a track to this playlist"), TEXT_DIM),
-            };
-            let title = fitted(ui, title, semibold(16.0), ink, width, 1);
-            ui.painter().galley(pos2(now.min.x, now.max.y - title.size().y), title, ink);
+    let background = ui.painter().add(egui::Shape::Noop);
+    let plate = egui::Frame::new().inner_margin(12.0).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.spacing_mut().item_spacing.y = 12.0;
+        let width = ui.available_width();
+        // What plays.
+        let (now, _) = ui.allocate_exact_size(vec2(width, 39.0), Sense::hover());
+        let (said, said_ink) = match (playing.track, playing.paused, current) {
+            (Some(_), false, _) => (t("tools.audio.playing", "PLAYING"), kit::OK),
+            (Some(_), true, _) => (t("tools.audio.paused", "PAUSED"), TEXT_FAINT),
+            (None, _, Some(_)) => (t("tools.audio.ready", "READY"), TEXT_FAINT),
+            (None, _, None) => (t("tools.audio.nothing", "NOTHING TO PLAY"), TEXT_FAINT),
+        };
+        paint_spaced(ui, now.min, Align2::LEFT_TOP, said, fixed_semibold(11.5), said_ink, 0.6);
+        let (title, ink) = match current.and_then(|id| state.audio.track(id)) {
+            Some(track) => (track.name.as_str(), TEXT),
+            None => (t("tools.audio.add_a_track", "Add a track to this playlist"), TEXT_DIM),
+        };
+        let title = fitted(ui, title, semibold(16.0), ink, width, 1);
+        ui.painter().galley(pos2(now.min.x, now.max.y - title.size().y), title, ink);
 
-            // How far in: the time gone, a line to drag, the time left.
-            let (seek, _) = ui.allocate_exact_size(vec2(width, 22.0), Sense::hover());
-            let length = playing.length.filter(|_| playing.track.is_some());
-            let fraction = length.map_or(0.0, |length| {
-                (playing.position.as_secs_f32() / length.as_secs_f32().max(0.001)).clamp(0.0, 1.0)
+        // How far in: the time gone, a line to drag, the time left.
+        let (seek, _) = ui.allocate_exact_size(vec2(width, 22.0), Sense::hover());
+        let length = playing.length.filter(|_| playing.track.is_some());
+        let fraction = length
+            .map_or(0.0, |length| (playing.position.as_secs_f32() / length.as_secs_f32().max(0.001)).clamp(0.0, 1.0));
+        let line = Rect::from_min_max(pos2(seek.min.x + 52.0, seek.min.y), pos2(seek.max.x - 52.0, seek.max.y));
+        let (dragged, response) =
+            drag_line(ui, line, egui::Id::unique("audio seek"), fraction, TEXT_DIM, length.is_some());
+        let shown = match (dragged, length) {
+            (Some(at), Some(length)) => length.mul_f32(at),
+            _ => playing.position,
+        };
+        if (response.drag_stopped() || response.clicked())
+            && let (Some(at), Some(length)) = (dragged, length)
+        {
+            let to = length.as_secs_f32() * at;
+            request = Some(AudioRequest::Skip(to - playing.position.as_secs_f32()));
+        }
+        response.hint(t("tools.audio.seek.hint", "Where in the track: drag to move through it"));
+        let gone = if length.is_some() { clock(shown) } else { "0:00".to_owned() };
+        let left =
+            length.map_or("0:00".to_owned(), |length| format!("\u{2212}{}", clock(length.saturating_sub(shown))));
+        let time = fixed(12.0);
+        ui.painter().text(seek.left_center(), Align2::LEFT_CENTER, gone, time.clone(), TEXT_DIM);
+        ui.painter().text(seek.right_center(), Align2::RIGHT_CENTER, left, time, TEXT_DIM);
+
+        // The keys: previous, back 15 seconds, play or pause, forward 15, next.
+        let (keys, _) = ui.allocate_exact_size(vec2(width, 40.0), Sense::hover());
+        let y = keys.center().y;
+        let mut x = keys.center().x - (4.0 * 40.0 + 50.0 + 4.0 * 8.0) / 2.0;
+        let mut next_rect = |wide: f32, tall: f32| {
+            let rect = Rect::from_min_size(pos2(x, y - tall / 2.0), vec2(wide, tall));
+            x += wide + 8.0;
+            rect
+        };
+        let (previous, back, play, forward, next) = (
+            next_rect(40.0, 32.0),
+            next_rect(40.0, 32.0),
+            next_rect(50.0, 36.0),
+            next_rect(40.0, 32.0),
+            next_rect(40.0, 32.0),
+        );
+        let loaded = playing.track.is_some();
+        let steps = list.len() > 1 || loaded;
+        if transport_mark(ui, previous, egui::Id::unique("audio previous"), Icon::ChevronLeft, 14.0, steps)
+            .hint(t("tools.audio.previous", "Previous track (the start of this one first)"))
+            .clicked()
+        {
+            if loaded && playing.position.as_secs_f32() > 3.0 {
+                request = Some(AudioRequest::Skip(-(playing.position.as_secs_f32() + 1.0)));
+            } else if let Some(at) = place.filter(|_| !list.is_empty()) {
+                let before = list[(at + list.len() - 1) % list.len()];
+                if loaded {
+                    request = Some(AudioRequest::Play(before));
+                }
+                ready_now = Some(before);
+            }
+        }
+        if kit::word_key(ui, back, egui::Id::unique("audio back"), "−15", false, loaded)
+            .hint(t("tools.audio.back", "Back 15 seconds"))
+            .clicked()
+        {
+            request = Some(AudioRequest::Skip(-15.0));
+        }
+        let can_play = loaded || current.is_some();
+        let pausing = loaded && !playing.paused;
+        let hint = if pausing { t("tools.audio.pause", "Pause") } else { t("tools.audio.play", "Play") };
+        let icon = if pausing { Icon::Pause } else { Icon::Play };
+        if transport_mark(ui, play, egui::Id::unique("audio play"), icon, 16.0, can_play).hint(hint).clicked() {
+            request = Some(match (loaded, current) {
+                (true, _) => AudioRequest::TogglePause,
+                (false, Some(id)) => AudioRequest::Play(id),
+                (false, None) => AudioRequest::TogglePause,
             });
-            let line = Rect::from_min_max(pos2(seek.min.x + 52.0, seek.min.y), pos2(seek.max.x - 52.0, seek.max.y));
-            let fill = if playing.track.is_some() && !playing.paused { READY } else { TEXT };
-            let (dragged, response) =
-                drag_line(ui, line, egui::Id::unique("audio seek"), fraction, fill, length.is_some());
-            let shown = match (dragged, length) {
-                (Some(at), Some(length)) => length.mul_f32(at),
-                _ => playing.position,
+        }
+        if kit::word_key(ui, forward, egui::Id::unique("audio forward"), "+15", false, loaded)
+            .hint(t("tools.audio.forward", "Forward 15 seconds"))
+            .clicked()
+        {
+            request = Some(AudioRequest::Skip(15.0));
+        }
+        let can_next = list.len() > 1;
+        if transport_mark(ui, next, egui::Id::unique("audio next"), Icon::ChevronRight, 14.0, can_next)
+            .hint(t("tools.audio.next", "Next track"))
+            .clicked()
+            && let Some(at) = place
+        {
+            let pick = |count: usize| (sp_model::Uuid::new_v4().as_u128() % count as u128) as usize;
+            let after = match current {
+                Some(id) if loaded => state.audio.next_by_hand(id, pick).map(|track| track.id),
+                _ => Some(list[(at + 1) % list.len()]),
             };
-            if (response.drag_stopped() || response.clicked())
-                && let (Some(at), Some(length)) = (dragged, length)
-            {
-                let to = length.as_secs_f32() * at;
-                request = Some(AudioRequest::Skip(to - playing.position.as_secs_f32()));
+            if let Some(after) = after {
+                if loaded {
+                    request = Some(AudioRequest::Play(after));
+                }
+                ready_now = Some(after);
             }
-            response.hint(t("tools.audio.seek.hint", "Where in the track: drag to move through it"));
-            let gone = if length.is_some() { clock(shown) } else { "0:00".to_owned() };
-            let left =
-                length.map_or("0:00".to_owned(), |length| format!("\u{2212}{}", clock(length.saturating_sub(shown))));
-            let time = fixed(12.0);
-            ui.painter().text(seek.left_center(), Align2::LEFT_CENTER, gone, time.clone(), TEXT_DIM);
-            ui.painter().text(seek.right_center(), Align2::RIGHT_CENTER, left, time, TEXT_DIM);
+        }
 
-            // The keys: previous, back 15 seconds, play or pause, forward 15, next.
-            let (keys, _) = ui.allocate_exact_size(vec2(width, 48.0), Sense::hover());
-            let y = keys.center().y;
-            let mut x = keys.center().x - 120.0;
-            let mut next_rect = |wide: f32, tall: f32| {
-                let rect = Rect::from_min_size(pos2(x, y - tall / 2.0), vec2(wide, tall));
-                x += wide + 10.0;
-                rect
-            };
-            let (previous, back, play, forward, next) = (
-                next_rect(36.0, 36.0),
-                next_rect(40.0, 36.0),
-                next_rect(48.0, 48.0),
-                next_rect(40.0, 36.0),
-                next_rect(36.0, 36.0),
-            );
-            let loaded = playing.track.is_some();
-            let steps = list.len() > 1 || loaded;
-            let glyph = |rect: Rect, icon: Icon, side: f32, ink: Color32| {
-                crate::icons::paint(ui.painter(), icon, Rect::from_center_size(rect.center(), vec2(side, side)), ink);
-            };
-            let ink = |enabled: bool| if enabled { TEXT } else { TEXT_FAINT };
-            if player_key(ui, previous, egui::Id::unique("audio previous"), false, steps)
-                .hint(t("tools.audio.previous", "Previous track (the start of this one first)"))
-                .clicked()
-            {
-                if loaded && playing.position.as_secs_f32() > 3.0 {
-                    request = Some(AudioRequest::Skip(-(playing.position.as_secs_f32() + 1.0)));
-                } else if let Some(at) = place.filter(|_| !list.is_empty()) {
-                    let before = list[(at + list.len() - 1) % list.len()];
-                    if loaded {
-                        request = Some(AudioRequest::Play(before));
-                    }
-                    ready_now = Some(before);
-                }
-            }
-            glyph(previous, Icon::ChevronLeft, 14.0, ink(steps));
-            let font = fixed_semibold(11.5);
-            if player_key(ui, back, egui::Id::unique("audio back"), false, loaded)
-                .hint(t("tools.audio.back", "Back 15 seconds"))
-                .clicked()
-            {
-                request = Some(AudioRequest::Skip(-15.0));
-            }
-            ui.painter().text(back.center(), Align2::CENTER_CENTER, "\u{2212}15", font.clone(), ink(loaded));
-            let can_play = loaded || current.is_some();
-            let pausing = loaded && !playing.paused;
-            let hint = if pausing { t("tools.audio.pause", "Pause") } else { t("tools.audio.play", "Play") };
-            if player_key(ui, play, egui::Id::unique("audio play"), true, can_play).hint(hint).clicked() {
-                request = Some(match (loaded, current) {
-                    (true, _) => AudioRequest::TogglePause,
-                    (false, Some(id)) => AudioRequest::Play(id),
-                    (false, None) => AudioRequest::TogglePause,
-                });
-            }
-            let (icon, nudge) = if pausing { (Icon::Pause, 0.0) } else { (Icon::Play, 1.5) };
-            glyph(play.translate(vec2(nudge, 0.0)), icon, 16.0, Color32::from_gray(17));
-            if player_key(ui, forward, egui::Id::unique("audio forward"), false, loaded)
-                .hint(t("tools.audio.forward", "Forward 15 seconds"))
-                .clicked()
-            {
-                request = Some(AudioRequest::Skip(15.0));
-            }
-            ui.painter().text(forward.center(), Align2::CENTER_CENTER, "+15", font, ink(loaded));
-            let can_next = list.len() > 1;
-            if player_key(ui, next, egui::Id::unique("audio next"), false, can_next)
-                .hint(t("tools.audio.next", "Next track"))
-                .clicked()
-                && let Some(at) = place
-            {
-                let pick = |count: usize| (sp_model::Uuid::new_v4().as_u128() % count as u128) as usize;
-                let after = match current {
-                    Some(id) if loaded => state.audio.next_by_hand(id, pick).map(|track| track.id),
-                    _ => Some(list[(at + 1) % list.len()]),
-                };
-                if let Some(after) = after {
-                    if loaded {
-                        request = Some(AudioRequest::Play(after));
-                    }
-                    ready_now = Some(after);
-                }
-            }
-            glyph(next, Icon::ChevronRight, 14.0, ink(can_next));
-
-            // The level: mute, a line to drag, and the level in numbers.
-            let (level_row, _) = ui.allocate_exact_size(vec2(width, 30.0), Sense::hover());
-            let mute = Rect::from_min_size(pos2(level_row.min.x, level_row.center().y - 14.0), vec2(28.0, 28.0));
-            let mute_response = ui.interact(mute, egui::Id::unique("audio mute"), Sense::click());
-            if mute_response.hovered() {
-                ui.painter().rect_filled(mute, crate::studio::RADIUS, crate::studio::BUTTON);
-            }
-            let (icon, ink, hint) = match muted_from {
-                Some(_) => (
-                    Icon::Muted,
-                    crate::studio::CARE,
-                    t("tools.audio.muted.hint", "Muted. Click to bring the sound back"),
-                ),
-                None => (Icon::Sound, TEXT_DIM, t("tools.audio.mute", "Mute")),
-            };
-            crate::icons::paint(ui.painter(), icon, Rect::from_center_size(mute.center(), vec2(15.0, 15.0)), ink);
-            if mute_response.hint(hint).clicked() {
-                match muted_from {
-                    Some(level) => {
-                        state.audio_volume = level;
-                        request = Some(AudioRequest::Volume(level));
-                        state.audio_muted_from = None;
-                    }
-                    None => {
-                        state.audio_muted_from = Some(state.audio_volume);
-                        state.audio_volume = 0.0;
-                        request = Some(AudioRequest::Volume(0.0));
-                    }
-                }
-            }
-            // The level goes up to half as loud again as the track itself.
-            const LOUDEST: f32 = 1.5;
-            let level = muted_from.unwrap_or(state.audio_volume);
-            let line = Rect::from_min_max(
-                pos2(level_row.min.x + 36.0, level_row.center().y - 11.0),
-                pos2(level_row.max.x - 52.0, level_row.center().y + 11.0),
-            );
-            let (moved, response) = drag_line(ui, line, egui::Id::unique("audio level"), level / LOUDEST, TEXT, true);
-            if let Some(at) = moved {
-                let level = (at * LOUDEST * 100.0).round() / 100.0;
-                if level != state.audio_volume || muted_from.is_some() {
-                    // Moving the level brings the sound back.
-                    state.audio_muted_from = None;
+        // The level: mute, a line to drag, and the level in numbers.
+        let (level_row, _) = ui.allocate_exact_size(vec2(width, 30.0), Sense::hover());
+        let mute = Rect::from_min_size(pos2(level_row.min.x, level_row.center().y - 14.0), vec2(28.0, 28.0));
+        let mute_id = egui::Id::unique("audio mute");
+        let mute_response = if muted_from.is_some() {
+            let (response, face) = kit::key(ui, mute, mute_id, &kit::Key::small().latched(true));
+            let mark = Rect::from_center_size(face.center(), vec2(15.0, 15.0));
+            crate::icons::paint(ui.painter(), Icon::Muted, mark, TEXT);
+            response.hint(t("tools.audio.muted.hint", "Muted. Click to bring the sound back"))
+        } else {
+            kit::mark_key(ui, mute, mute_id, Icon::Sound, 15.0, true).hint(t("tools.audio.mute", "Mute"))
+        };
+        if mute_response.clicked() {
+            match muted_from {
+                Some(level) => {
                     state.audio_volume = level;
                     request = Some(AudioRequest::Volume(level));
+                    state.audio_muted_from = None;
+                }
+                None => {
+                    state.audio_muted_from = Some(state.audio_volume);
+                    state.audio_volume = 0.0;
+                    request = Some(AudioRequest::Volume(0.0));
                 }
             }
-            response.hint(t("tools.audio.volume", "Volume"));
-            // Right of the level's line, clear of its handle at the loudest: a short form where the
-            // usual word is longer.
-            let words = match muted_from {
-                Some(_) => fitting(ui, tk("tools.audio.muted", "Muted"), &[], fixed(12.0), 0.0, 44.0, false),
-                None => format!("{:.0}%", state.audio_volume * 100.0),
-            };
-            ui.painter().text(level_row.right_center(), Align2::RIGHT_CENTER, words, fixed(12.0), TEXT_DIM);
+        }
+        // The level goes up to half as loud again as the track itself.
+        const LOUDEST: f32 = 1.5;
+        let level = muted_from.unwrap_or(state.audio_volume);
+        let line = Rect::from_min_max(
+            pos2(level_row.min.x + 36.0, level_row.center().y - 11.0),
+            pos2(level_row.max.x - 52.0, level_row.center().y + 11.0),
+        );
+        let (moved, response) = drag_line(ui, line, egui::Id::unique("audio level"), level / LOUDEST, TEXT, true);
+        if let Some(at) = moved {
+            let level = (at * LOUDEST * 100.0).round() / 100.0;
+            if level != state.audio_volume || muted_from.is_some() {
+                // Moving the level brings the sound back.
+                state.audio_muted_from = None;
+                state.audio_volume = level;
+                request = Some(AudioRequest::Volume(level));
+            }
+        }
+        response.hint(t("tools.audio.volume", "Volume"));
+        // Right of the level's line, clear of its handle at the loudest: a short form where the
+        // usual word is longer.
+        let words = match muted_from {
+            Some(_) => fitting(ui, tk("tools.audio.muted", "Muted"), &[], fixed(12.0), 0.0, 44.0, false),
+            None => format!("{:.0}%", state.audio_volume * 100.0),
+        };
+        ui.painter().text(level_row.right_center(), Align2::RIGHT_CENTER, words, fixed(12.0), TEXT_DIM);
 
-            // How tracks follow one another, under a line.
-            // Play through, Shuffle and Loop in a row, and the crossfade in the row under them.
-            let (options, _) = ui.allocate_exact_size(vec2(width, 35.0 + 30.0), Sense::hover());
-            ui.painter().hline(options.x_range(), options.min.y, egui::Stroke::new(1.0, crate::studio::LINE));
-            let y = options.min.y + 10.0 + 12.0;
-            let small = FontId::proportional(11.5);
-            let through_words = t("tools.audio.through", "Play through");
-            let through_wide = flat_button_width(ui, &[through_words], &small, 9.0);
-            let through = Rect::from_min_size(pos2(options.min.x, y - 12.0), vec2(through_wide, 24.0));
-            let look = if state.audio.through { Flat::On } else { Flat::Plain };
-            if flat_button(ui, through, egui::Id::unique("audio through"), through_words, small.clone(), look, true)
-                .hint(t("tools.audio.through.hint", "When a track ends, go on to the next"))
-                .clicked()
-            {
-                state.audio.through = !state.audio.through;
-                state.audio_changed = true;
-            }
-            let shuffle_words = t("tools.audio.shuffle", "Shuffle");
-            let shuffle_wide = flat_button_width(ui, &[shuffle_words], &small, 9.0);
-            let shuffle = Rect::from_min_size(pos2(through.max.x + 6.0, y - 12.0), vec2(shuffle_wide, 24.0));
-            let look = if state.audio.shuffle { Flat::On } else { Flat::Plain };
-            if flat_button(ui, shuffle, egui::Id::unique("audio shuffle"), shuffle_words, small.clone(), look, true)
-                .hint(t("tools.audio.shuffle.hint", "Play the tracks in a random order"))
-                .clicked()
-            {
-                state.audio.shuffle = !state.audio.shuffle;
-                state.audio_changed = true;
-            }
-            let loop_words = t("tools.audio.loop", "Loop");
-            let loop_wide = flat_button_width(ui, &[loop_words], &small, 9.0);
-            let looping = Rect::from_min_size(pos2(shuffle.max.x + 6.0, y - 12.0), vec2(loop_wide, 24.0));
-            let look = if state.audio.looping { Flat::On } else { Flat::Plain };
-            if flat_button(ui, looping, egui::Id::unique("audio loop"), loop_words, small, look, true)
-                .hint(t(
-                    "tools.audio.loop.hint",
-                    "Keep playing until stopped: after the last track, start again from the first (with Play through off, play this track again)",
-                ))
-                .clicked()
-            {
-                state.audio.looping = !state.audio.looping;
-                state.audio_changed = true;
-            }
-            let fade = state.audio.crossfade;
-            let fade_words = |seconds: f32| {
-                if seconds <= 0.0 {
-                    t("tools.audio.crossfade.off", "Off").to_owned()
-                } else {
-                    crate::i18n::seconds(f64::from(seconds))
-                }
-            };
-            let y = y + 30.0;
-            let select = Rect::from_min_size(pos2(options.max.x - 70.0, y - 12.0), vec2(70.0, 24.0));
-            paint_spaced(
-                ui,
-                pos2(options.min.x, y),
-                Align2::LEFT_CENTER,
-                t("tools.audio.crossfade", "CROSSFADE"),
-                fixed_semibold(11.5),
-                TEXT_FAINT,
-                0.6,
-            );
-            let picker = small_select(ui, select, egui::Id::unique("audio crossfade"), &fade_words(fade))
-                .hint(t("tools.audio.crossfade.hint", "How long one track fades into the next"));
-            egui::Popup::menu(&picker).show(|ui| {
-                let mut choices = vec![0.0, 1.0, 2.0, 3.0, 5.0, 8.0, 10.0];
-                if !choices.contains(&fade) {
-                    choices.push(fade);
-                    choices.sort_by(f32::total_cmp);
-                }
-                for seconds in choices {
-                    if ui.add(egui::Button::selectable(fade == seconds, fade_words(seconds))).clicked() {
-                        state.audio.crossfade = seconds;
-                        state.audio_changed = true;
-                    }
-                }
-            });
-        });
+        audio_modes(ui, state);
+    });
+    ui.painter().set(background, kit::plate_shape(plate.response.rect, 10.0, false));
     if playing.track.is_some() {
         ready_now = playing.track;
     }
@@ -2715,115 +2656,237 @@ fn audio_tab(ui: &mut egui::Ui, state: &mut HomeState) {
         None => data.remove::<sp_model::Uuid>(ready_id),
     });
 
-    // The tracks: how many, Add tracks, and a row each to play it, drag it to another place or
-    // open its menu.
-    let count = shown_tracks.len();
-    let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 24.0), Sense::hover());
-    let says = tn("tools.audio.tracks", count as u64, "{n} track", "{n} tracks", &[]);
-    paint_spaced(ui, row.left_center(), Align2::LEFT_CENTER, &says.to_uppercase(), fixed_semibold(11.5), TEXT_DIM, 0.6);
-    let small = FontId::proportional(11.5);
-    let add_words = t("tools.audio.add_tracks", "+ Add tracks…");
-    let add_wide = flat_button_width(ui, &[add_words], &small, 9.0);
-    let add = Rect::from_min_size(pos2(row.max.x - add_wide, row.min.y), vec2(add_wide, 24.0));
-    if flat_button(ui, add, egui::Id::unique("audio add tracks"), add_words, small, Flat::Plain, true)
-        .hint(t("tools.audio.add_tracks.hint", "Add music files from this computer to this playlist"))
-        .clicked()
+    let playlist_ask = audio_playlist_row(ui, state);
+    if let Some(asked) = audio_tracks(ui, state, ready_id) {
+        request = Some(asked);
+    }
+    let (add, _) = ui.allocate_exact_size(vec2(ui.available_width(), kit::FIELD + 2.0), Sense::hover());
+    if kit::word_key(
+        ui,
+        add.with_max_y(add.max.y - 2.0),
+        egui::Id::unique("audio add tracks"),
+        t("tools.audio.add_tracks", "Add tracks…"),
+        false,
+        true,
+    )
+    .hint(t("tools.audio.add_tracks.hint", "Add music files from this computer to this playlist"))
+    .clicked()
     {
         request = Some(AudioRequest::Add);
     }
-    if count == 0 {
-        empty_note(ui, t("tools.audio.no_tracks", "No tracks yet. Add music files from this computer."));
+    if let Some(request) = request {
+        state.audio_request = Some(request);
     }
-    let renaming_id = egui::Id::unique("audio track renaming");
-    let mut renaming = ui.data(|data| data.get_temp::<(sp_model::Uuid, String)>(renaming_id));
-    let mut renamed: Option<(sp_model::Uuid, String)> = None;
-    let mut asked: Option<(usize, TrackAsk)> = None;
-    let mut rows: Vec<Rect> = Vec::with_capacity(count);
-    let mut dragging: Option<usize> = None;
+
+    // Keep the old rows through the click so any name being edited can be kept on losing focus.
+    if new_playlist {
+        let made = crate::audio::Playlist::new(state.audio.new_name());
+        ui.data_mut(|data| data.insert_temp(egui::Id::unique(AUDIO_PLAYLIST_RENAMING), (made.id, true)));
+        state.audio.playlists.push(made);
+        state.audio.current = state.audio.playlists.len() - 1;
+        state.audio_changed = true;
+        ui.ctx().request_repaint();
+    } else if let Some(ask) = playlist_ask {
+        match ask {
+            AudioPlaylistAsk::Show(at) => {
+                state.audio.current = at;
+                state.audio_changed = true;
+            }
+            AudioPlaylistAsk::Delete => {
+                state.delete_audio_playlist(state.audio.current.min(state.audio.playlists.len() - 1));
+            }
+        }
+        ui.ctx().request_repaint();
+    }
+}
+
+/// How tracks follow one another: the three play modes and the crossfade.
+fn audio_modes(ui: &mut egui::Ui, state: &mut HomeState) {
     let width = ui.available_width();
-    for (at, track) in state.audio.shown().tracks.iter().enumerate() {
-        let (line, _) = ui.allocate_exact_size(vec2(width, 34.0), Sense::hover());
-        rows.push(line);
+    let (options, _) = ui.allocate_exact_size(vec2(width, kit::ROCKER + 2.0), Sense::hover());
+    let wide = (options.width() - 12.0) / 3.0;
+    for (at, (id, words, hint, on)) in [
+        (
+            "audio through",
+            t("tools.audio.through", "Play through"),
+            t("tools.audio.through.hint", "When a track ends, go on to the next"),
+            &mut state.audio.through,
+        ),
+        (
+            "audio shuffle",
+            t("tools.audio.shuffle", "Shuffle"),
+            t("tools.audio.shuffle.hint", "Play the tracks in a random order"),
+            &mut state.audio.shuffle,
+        ),
+        (
+            "audio loop",
+            t("tools.audio.loop", "Loop"),
+            t(
+                "tools.audio.loop.hint",
+                "Keep playing until stopped: after the last track, start again from the first (with Play through off, play this track again)",
+            ),
+            &mut state.audio.looping,
+        ),
+    ].into_iter().enumerate() {
+        let min = options.min + vec2(at as f32 * (wide + 6.0), 0.0);
+        let rect = Rect::from_min_size(min, vec2(wide, kit::ROCKER));
+        if kit::word_key(ui, rect, egui::Id::unique(id), words, *on, true).hint(hint).clicked() {
+            *on = !*on;
+            state.audio_changed = true;
+        }
+    }
+    let fade = state.audio.crossfade;
+    let fade_words = |seconds: f32| {
+        if seconds <= 0.0 {
+            t("tools.audio.crossfade.off", "Off").to_owned()
+        } else {
+            crate::i18n::seconds(f64::from(seconds))
+        }
+    };
+    let (row, _) = ui.allocate_exact_size(vec2(width, kit::FIELD), Sense::hover());
+    let select = row.with_min_x(row.max.x - 84.0);
+    paint_spaced(
+        ui,
+        row.left_center(),
+        Align2::LEFT_CENTER,
+        t("tools.audio.crossfade", "CROSSFADE"),
+        fixed_semibold(11.5),
+        TEXT_FAINT,
+        0.6,
+    );
+    let hint = t("tools.audio.crossfade.hint", "How long one track fades into the next");
+    let picker = kit::choice(ui, select, egui::Id::unique("audio crossfade"), &fade_words(fade), kit::ChoiceLook::Key)
+        .hint(hint);
+    kit::menu(&picker, |ui| {
+        let mut choices = vec![0.0, 1.0, 2.0, 3.0, 5.0, 8.0, 10.0];
+        if !choices.contains(&fade) {
+            choices.push(fade);
+            choices.sort_by(f32::total_cmp);
+        }
+        for seconds in choices {
+            if kit::menu_row(ui, Some(fade == seconds), None, &fade_words(seconds)).hint(hint).clicked() {
+                state.audio.crossfade = seconds;
+                state.audio_changed = true;
+            }
+        }
+    });
+}
+
+fn audio_tracks(ui: &mut egui::Ui, state: &mut HomeState, ready_id: egui::Id) -> Option<crate::home::AudioRequest> {
+    use crate::home::AudioRequest;
+
+    const TRACK_TALL: f32 = 34.0;
+    const TRACK_GAP: f32 = 4.0;
+    let tracks = &state.audio.shown().tracks;
+    let renaming_id = egui::Id::unique(AUDIO_TRACK_RENAMING);
+    let renaming = ui.data(|data| data.get_temp::<AudioRename>(renaming_id));
+    if renaming.is_some_and(|(target, _)| !tracks.iter().any(|track| track.id == target)) {
+        ui.data_mut(|data| data.remove::<AudioRename>(renaming_id));
+    }
+    if tracks.is_empty() {
+        kit::note(ui, t("tools.audio.no_tracks", "No tracks yet. Add music files from this computer."));
+        return None;
+    }
+    let mut renamed = None;
+    let mut asked = None;
+    let mut play = None;
+    let mut rows = Vec::with_capacity(tracks.len());
+    let mut dragging = None;
+    let width = ui.available_width();
+    let playing = state.audio_playing;
+    let spacing = ui.spacing().item_spacing.y;
+    ui.spacing_mut().item_spacing.y = TRACK_GAP;
+    for (at, track) in tracks.iter().enumerate() {
         let id = track.id;
-        let response = ui.interact(line, egui::Id::unique(("audio track", id)), Sense::click_and_drag());
+        let card = egui::Id::unique(("audio track", id));
+        let top_left = ui.next_widget_position();
+        let mut hit = None;
+        let shown = kit::Card::new(card).plain().tall(TRACK_TALL).show_with_underlay(
+            ui,
+            &mut hit,
+            |ui, _, hit| {
+                let line = Rect::from_min_size(top_left, vec2(width, TRACK_TALL));
+                *hit = Some(ui.interact(line, card, Sense::click_and_drag()));
+            },
+            |ui, row, _| {
+                let y = row.center().y;
+                let loaded = playing.track == Some(id);
+                if loaded && !playing.paused {
+                    let mark = Rect::from_center_size(pos2(row.min.x + 7.0, y), vec2(10.0, 10.0));
+                    crate::icons::paint(ui.painter(), Icon::Play, mark, kit::OK);
+                } else {
+                    let number = format!("{:02}", at + 1);
+                    ui.painter().text(row.left_center(), Align2::LEFT_CENTER, number, fixed(12.0), TEXT_FAINT);
+                }
+                let more = Rect::from_center_size(pos2(row.max.x - 13.0, y), vec2(26.0, 26.0));
+                let length_right = more.min.x - 6.0;
+                let mut length_wide: f32 = 38.0;
+                if loaded && let Some(length) = playing.length {
+                    let length = ui.painter().text(
+                        pos2(length_right, y),
+                        Align2::RIGHT_CENTER,
+                        crate::audio::clock(length),
+                        fixed(12.0),
+                        TEXT_FAINT,
+                    );
+                    length_wide = length_wide.max(length.width());
+                }
+                let name = Rect::from_min_max(
+                    pos2(row.min.x + 22.0 - 9.0, y - kit::FIELD / 2.0),
+                    pos2(length_right - length_wide + 3.0, y + kit::FIELD / 2.0),
+                );
+                let mut cut = false;
+                if let Some(renaming) = renaming.filter(|(target, _)| *target == id) {
+                    if let Some(name) = audio_name_field(
+                        ui,
+                        name,
+                        renaming_id,
+                        renaming,
+                        &track.name,
+                        t("dash.audio.track.rename.hint", "Rename this track in the playlist"),
+                    ) {
+                        renamed = Some((id, name));
+                    }
+                } else {
+                    let text = fitted(ui, &track.name, FontId::proportional(13.0), TEXT, name.width() - 18.0, 1);
+                    cut = text.elided;
+                    ui.painter().galley(pos2(name.min.x + 9.0, y - text.size().y / 2.0), text, TEXT);
+                }
+                let more =
+                    quiet_icon(ui, more, egui::Id::unique(("audio track more", id)), Icon::More, 16.0, 0.6, None)
+                        .hint(t("tools.more", "More"));
+                (cut, kit::menu(&more, track_menu).flatten())
+            },
+            |_, _| {},
+        );
+        shown.head.no_hint();
+        let (cut, menu) = shown.inner;
+        let response = hit.expect("the track underlay was drawn").full_name_and_hint(
+            t("tools.audio.track.hint", "Click to play this track; drag it to another place"),
+            cut.then_some(track.name.as_str()),
+        );
+        let line = response.rect;
+        rows.push(line);
         if response.dragged() || response.drag_stopped() {
             dragging = Some(at);
         }
-        let on = playing.track == Some(id);
-        let chosen = current == Some(id);
-        let fill = if on {
-            Some(CARD_RUNNING)
-        } else if chosen || response.hovered() {
-            Some(CARD)
-        } else {
-            None
-        };
-        if let Some(fill) = fill {
-            ui.painter().rect_filled(line, crate::studio::RADIUS, fill);
+        let numbered = numbered_at(ui, &state.numbers, line, at);
+        if response.clicked() || numbered {
+            play = Some(id);
         }
-        let y = line.center().y;
-        if on && !playing.paused {
-            let mark = Rect::from_center_size(pos2(line.min.x + 10.0 + 8.0, y), vec2(10.0, 10.0));
-            crate::icons::paint(ui.painter(), Icon::Play, mark, READY);
-        } else {
-            let number = format!("{:02}", at + 1);
-            ui.painter().text(pos2(line.min.x + 10.0, y), Align2::LEFT_CENTER, number, fixed(12.0), TEXT_FAINT);
+        if let Some(ask) = menu.or_else(|| kit::context_menu(&response, track_menu).flatten()) {
+            asked = Some((id, ask));
         }
-        let more = Rect::from_min_size(pos2(line.max.x - 28.0 - 3.0, y - 14.0), vec2(28.0, 28.0));
-        let name_left = line.min.x + 10.0 + 24.0 + 8.0;
-        let name_right = more.min.x - 8.0;
-        match renaming.as_mut().filter(|(renamed, _)| *renamed == id) {
-            Some((_, typed)) => {
-                let font = if chosen { semibold(13.0) } else { FontId::proportional(13.0) };
-                let look = crate::studio::Lettering::plain(font, TEXT);
-                let field = crate::studio::rename_field_at(ui, typed, &look, pos2(name_left, y), name_right);
-                if !field.has_focus() && !field.lost_focus() {
-                    field.request_focus();
-                }
-                let (enter, escape) =
-                    ui.input(|input| (input.key_pressed(egui::Key::Enter), input.key_pressed(egui::Key::Escape)));
-                if escape {
-                    renaming = None;
-                } else if enter || field.lost_focus() {
-                    if !typed.trim().is_empty() {
-                        renamed = Some((id, typed.trim().to_owned()));
-                    }
-                    renaming = None;
-                }
-            }
-            None => {
-                let font = if chosen { semibold(13.0) } else { FontId::proportional(13.0) };
-                let name = fitted(ui, &track.name, font, TEXT, name_right - name_left, 1);
-                ui.painter().galley(pos2(name_left, y - name.size().y / 2.0), name, TEXT);
-            }
-        }
-        let first = at == 0;
-        let last = at + 1 == count;
-        let more = quiet_icon(ui, more, egui::Id::unique(("audio track more", id)), Icon::More, 16.0, 0.55, None)
-            .hint(t("tools.more", "More"));
-        egui::Popup::menu(&more).show(|ui| {
-            if let Some(ask) = track_menu(ui, first, last) {
-                asked = Some((at, ask));
-            }
-        });
-        if response.clicked() || numbered_at(ui, &state.numbers, line, at) {
-            asked = Some((at, TrackAsk::Play));
-        }
-        response.hint(t("tools.audio.track.hint", "Click to play this track; drag it to another place")).context_menu(
-            |ui| {
-                if let Some(ask) = track_menu(ui, first, last) {
-                    asked = Some((at, ask));
-                }
-            },
-        );
     }
+    ui.spacing_mut().item_spacing.y = spacing;
+
     // A track being dragged: an ink line shows where it would go, by which half of a row the
     // pointer is over; letting go moves it there.
     if let (Some(from), Some(pointer)) = (dragging, ui.ctx().pointer_latest_pos()) {
         let gap = rows.iter().position(|row| pointer.y < row.center().y).unwrap_or(rows.len());
         let y = match rows.get(gap) {
-            Some(row) => row.min.y - GAP / 2.0,
-            None => rows.last().map_or(0.0, |row| row.max.y + GAP / 2.0),
+            Some(row) => row.min.y - TRACK_GAP / 2.0,
+            None => rows.last().map_or(0.0, |row| row.max.y + TRACK_GAP / 2.0),
         };
         if gap != from && gap != from + 1 {
             ui.painter().hline(rows[0].x_range(), y, egui::Stroke::new(2.0, TEXT));
@@ -2836,53 +2899,23 @@ fn audio_tab(ui: &mut egui::Ui, state: &mut HomeState) {
         }
     }
     if let Some((id, name)) = renamed
-        && let Some(track) = state.audio.playlists.iter_mut().flat_map(|p| p.tracks.iter_mut()).find(|t| t.id == id)
+        && let Some(track) = state.audio.shown_mut().tracks.iter_mut().find(|track| track.id == id)
     {
         track.name = name;
         state.audio_changed = true;
     }
-    ui.data_mut(|data| match renaming {
-        Some(renaming) => {
-            data.insert_temp(renaming_id, renaming);
+    match asked {
+        Some((id, TrackAsk::Rename)) => {
+            ui.data_mut(|data| data.insert_temp(renaming_id, (id, true)));
+            ui.ctx().request_repaint();
         }
-        None => data.remove::<(sp_model::Uuid, String)>(renaming_id),
-    });
-    if let Some((at, ask)) = asked {
-        let id = state.audio.shown().tracks[at].id;
-        match ask {
-            TrackAsk::Play => {
-                request = Some(AudioRequest::Play(id));
-                ui.data_mut(|data| data.insert_temp(ready_id, id));
-            }
-            TrackAsk::Up | TrackAsk::Down => {
-                let to = if matches!(ask, TrackAsk::Up) { at.saturating_sub(1) } else { (at + 1).min(count - 1) };
-                state.audio.shown_mut().tracks.swap(at, to);
-                state.audio_changed = true;
-            }
-            TrackAsk::Rename => {
-                let name = state.audio.shown().tracks[at].name.clone();
-                ui.data_mut(|data| data.insert_temp(renaming_id, (id, name)));
-            }
-            TrackAsk::Remove => request = Some(AudioRequest::Remove(id)),
-        }
+        Some((id, TrackAsk::Remove)) => return Some(AudioRequest::Remove(id)),
+        None => {}
     }
-    if let Some(request) = request {
-        state.audio_request = Some(request);
-    }
-}
-
-/// A small drop-down, as the design draws one: its words and a chevron on the card grey, lighter
-/// under the pointer. Open its choices with `egui::Popup::menu` on what it returns.
-fn small_select(ui: &egui::Ui, rect: Rect, id: egui::Id, words: &str) -> egui::Response {
-    let reach = ((crate::studio::LEAST_CLICK - rect.height()) / 2.0).max(0.0);
-    let response = ui.interact(rect.expand2(vec2(0.0, reach)), id, Sense::click());
-    let fill = if response.hovered() { crate::studio::BUTTON } else { CARD };
-    ui.painter().rect_filled(rect, crate::studio::RADIUS, fill);
-    let text = fitted(ui, words, FontId::proportional(11.5), TEXT, rect.width() - 30.0, 1);
-    ui.painter().galley(pos2(rect.min.x + 8.0, rect.center().y - text.size().y / 2.0), text, TEXT);
-    let mark = Rect::from_center_size(pos2(rect.max.x - 12.0, rect.center().y), vec2(10.0, 10.0));
-    crate::icons::paint(ui.painter(), Icon::ChevronDown, mark, TEXT_DIM);
-    response
+    play.map(|id| {
+        ui.data_mut(|data| data.insert_temp(ready_id, id));
+        AudioRequest::Play(id)
+    })
 }
 
 /// What the stage would show now, to draw a picture of each stage layout with: the slide on
@@ -3616,6 +3649,131 @@ mod tests {
     }
 
     #[test]
+    fn audio_transport_keys_share_a_centre_line_with_a_larger_play_key() {
+        let show = show();
+        let mut state = HomeState { live_tab: 5, ..HomeState::default() };
+        state.audio_playing.track = Some(tracks(&mut state, &["One", "Two"])[0]);
+        let ctx = egui::Context::default();
+        let (_, blocks) = drawn(&ctx, &show, &mut state, vec![], 0.0);
+        let faces = ["audio previous", "audio back", "audio play", "audio forward", "audio next"].map(|name| {
+            let key = ctx.read_response(egui::Id::unique(name)).expect("transport key").rect;
+            blocks
+                .iter()
+                .find_map(|(face, fill)| {
+                    (*fill == kit::KEY && face.min == key.min && face.width() == key.width()).then_some(*face)
+                })
+                .expect("the key's face")
+        });
+        assert_eq!(faces[2].size(), vec2(50.0, 36.0));
+        for (at, face) in faces.iter().enumerate() {
+            if at != 2 {
+                assert_eq!(face.size(), vec2(40.0, 32.0));
+            }
+            assert_eq!(face.center().y, faces[2].center().y);
+        }
+        assert!(faces.windows(2).all(|pair| pair[1].min.x - pair[0].max.x == 8.0));
+    }
+
+    #[test]
+    fn audio_heading_holds_the_add_key_and_the_playlist_row_follows_the_player() {
+        let show = show();
+        let mut state = HomeState { live_tab: 5, ..HomeState::default() };
+        state.audio.shown_mut().name = "Walk-in".to_owned();
+        let id = tracks(&mut state, &["Prelude"])[0];
+        let ctx = egui::Context::default();
+        let texts = frame(&ctx, &show, &mut state, vec![], 0.0);
+        let rect = |id| ctx.read_response(id).expect("drawn").rect;
+        let plus = rect(egui::Id::unique(("tab heading +", "Audio")));
+        let picker = rect(egui::Id::unique("audio playlist picker"));
+        let more = rect(egui::Id::unique("audio playlist more"));
+        let fade = rect(egui::Id::unique("audio crossfade"));
+        let track = rect(egui::Id::unique(("audio track", id)));
+        let add_tracks = rect(egui::Id::unique("audio add tracks"));
+        assert!(plus.y_range().contains(place_of(&texts, "AUDIO").y));
+        assert!(plus.max.y < fade.min.y);
+        assert!(fade.max.y < picker.min.y && fade.max.y < more.min.y);
+        assert!(picker.contains(place_of(&texts, "Walk-in")));
+        let caption = place_of(&texts, "PLAYLIST");
+        assert!(picker.y_range().contains(caption.y) && caption.x < picker.min.x);
+        assert!(picker.max.y < track.min.y && more.max.y < track.min.y);
+        assert!(track.max.y < add_tracks.min.y);
+        assert_eq!(track.x_range(), add_tracks.x_range());
+    }
+
+    #[test]
+    fn play_through_draws_a_held_face_only_while_on() {
+        let show = show();
+        let mut state = HomeState { live_tab: 5, ..HomeState::default() };
+        let ctx = egui::Context::default();
+        let id = egui::Id::unique("audio through");
+        for (step, (on, fill, offset)) in
+            [(false, kit::KEY, 0.0), (true, kit::SEL, 1.0), (false, kit::KEY, 0.0)].into_iter().enumerate()
+        {
+            let (_, blocks) = drawn(&ctx, &show, &mut state, vec![Event::PointerMoved(pos2(2.0, 2.0))], next(&ctx));
+            let key = ctx.read_response(id).expect("Play through").rect;
+            assert_eq!(state.audio.through, on);
+            assert!(blocks.iter().any(|(face, colour)| {
+                *colour == fill
+                    && face.x_range() == key.x_range()
+                    && face.min.y == key.min.y + offset
+                    && face.height() == 26.0
+            }));
+            if !on {
+                assert!(!blocks.iter().any(|(face, colour)| *colour == kit::SEL && face.contains(key.center())));
+            }
+            if step < 2 {
+                click(&ctx, &show, &mut state, id, egui::Vec2::ZERO);
+                assert!(state.audio_changed);
+                state.audio_changed = false;
+            }
+        }
+    }
+
+    #[test]
+    fn the_playing_audio_track_replaces_its_number_with_a_green_play_mark() {
+        let show = show();
+        let mut state = HomeState { live_tab: 5, ..HomeState::default() };
+        let ids = tracks(&mut state, &["One", "Two", "Three"]);
+        let ctx = egui::Context::default();
+        let idle = frame(&ctx, &show, &mut state, vec![], 0.0);
+        for number in ["01", "02", "03"] {
+            place_of(&idle, number);
+        }
+        state.audio_playing.track = Some(ids[1]);
+        let output = draw_output(&ctx, &show, &mut state, vec![], next(&ctx));
+        use crate::studio::tests::place_of as text_place;
+        assert!(text_place(&output, "01").is_some() && text_place(&output, "03").is_some());
+        assert!(text_place(&output, "02").is_none());
+        let row = ctx.read_response(egui::Id::unique(("audio track", ids[1]))).expect("playing row").rect;
+        assert!(output.shapes.iter().any(|shape| {
+            matches!(&shape.shape, egui::Shape::Path(mark)
+                if mark.fill == kit::OK && mark.points.len() == 3 && mark.points.iter().all(|point| row.contains(*point)))
+        }));
+        output.drop_without_applying_deltas();
+    }
+
+    #[test]
+    fn audio_menus_offer_rename_and_remove_for_tracks_and_rename_and_delete_for_playlists() {
+        let show = show();
+        let mut state = HomeState { live_tab: 5, ..HomeState::default() };
+        let id = tracks(&mut state, &["Prelude"])[0];
+        for (menu, action) in [
+            (egui::Id::unique(("audio track more", id)), "Remove"),
+            (egui::Id::unique("audio playlist more"), "Delete…"),
+        ] {
+            let ctx = egui::Context::default();
+            let before = frame(&ctx, &show, &mut state, vec![], 0.0);
+            click(&ctx, &show, &mut state, menu, egui::Vec2::ZERO);
+            let texts = frame(&ctx, &show, &mut state, vec![], next(&ctx));
+            let mut labels = texts.iter().map(|(text, _)| text.as_str());
+            for (label, _) in &before {
+                assert_eq!(labels.next(), Some(label.as_str()));
+            }
+            assert_eq!(labels.collect::<Vec<_>>(), ["Rename", action]);
+        }
+    }
+
+    #[test]
     fn dragging_the_level_sets_the_volume_where_it_is_let_go() {
         let show = show();
         let mut state = HomeState { live_tab: 5, audio_volume: 0.5, ..HomeState::default() };
@@ -3708,9 +3866,12 @@ mod tests {
         assert_eq!(state.audio.playlists.len(), before + 1);
         assert_eq!(state.audio.current, before, "the new one is shown");
         assert_eq!(state.audio.shown().name, "New Audio Playlist");
-        let typing = ctx.data(|data| data.get_temp::<String>(egui::Id::unique("audio playlist renaming")));
-        assert_eq!(typing.as_deref(), Some("New Audio Playlist"), "its name is ready to type");
         assert!(state.audio_changed);
+        let field = egui::Id::unique("audio playlist renaming").with(state.audio.shown().id);
+        assert!(ctx.memory(|memory| memory.has_focus(field)), "its name is ready to type");
+        frame(&ctx, &show, &mut state, vec![Event::Text("Walk-in music".to_owned())], next(&ctx));
+        frame(&ctx, &show, &mut state, vec![crate::studio::tests::key(egui::Key::Enter)], next(&ctx));
+        assert_eq!(state.audio.shown().name, "Walk-in music", "typing replaces the selected name");
     }
 
     #[test]
@@ -4803,14 +4964,14 @@ mod tests {
 
     #[test]
     fn a_card_or_track_renamed_in_place_keeps_its_name_where_and_as_it_was_and_its_height() {
-        use crate::studio::tests::{drawn, key, letters, same_letters, styled};
+        use crate::studio::tests::{click_frames, drawn, key, last_place_of, letters, same_letters, styled};
         let ctx = styled();
         let show = show();
         let mut state = HomeState::default();
         state.messages.push(Message::new("Notice for parents".to_owned()));
         state.props.push(crate::props::Prop::new("Logo".to_owned()));
         state.macros.push(crate::macros::Macro::new("Start the service".to_owned()));
-        let track = tracks(&mut state, &["Prelude"])[0];
+        let track = tracks(&mut state, &["Walk-in", "Prelude"])[1];
         let ids = [state.messages[0].id, state.props[0].id, state.macros[0].id, track];
         let places = [("message card", 1), ("prop card", 2), ("macro card", 3), ("audio track", 5)];
         let names = ["Notice for parents", "Logo", "Start the service", "Prelude"];
@@ -4824,7 +4985,6 @@ mod tests {
             let card = || ctx.read_response(card_id).expect("drawn").rect;
             let before = letters(drawn_tab(&mut state, vec![]), words);
             let was = card();
-            let renaming = (id, words.to_owned());
             match tab {
                 1 => {
                     state.message_selected = Some(id);
@@ -4839,12 +4999,22 @@ mod tests {
                     state.macro_name_focus = true;
                 }
                 _ => ctx.data_mut(|data| {
-                    data.insert_temp(egui::Id::unique("audio track renaming"), renaming);
+                    data.insert_temp(egui::Id::unique("audio track renaming"), (id, true));
                 }),
             }
             state.rename_started = true;
             drawn_tab(&mut state, vec![]).drop_without_applying_deltas();
-            same_letters(&before, &letters(drawn_tab(&mut state, vec![]), words), place);
+            let edited = letters(drawn_tab(&mut state, vec![]), words);
+            if tab == 5 {
+                assert_eq!(before.0, edited.0, "{place}: same lettering");
+                assert_eq!(before.1.len(), edited.1.len());
+                for ((old, was), (new, now)) in before.1.iter().zip(&edited.1) {
+                    assert_eq!(old, new);
+                    assert!(was.distance(*now) <= 1.0, "{place}: {old} moved from {was:?} to {now:?}");
+                }
+            } else {
+                same_letters(&before, &edited, place);
+            }
             assert_eq!(card(), was, "{place}: as tall, in the same place");
             if tab != 5 {
                 let field = match tab {
@@ -4864,15 +5034,43 @@ mod tests {
                 };
                 assert_eq!(saved, words, "Escape drops the draft");
             } else {
+                let field = egui::Id::unique("audio track renaming").with(id);
+                assert!(ctx.memory(|memory| memory.has_focus(field)));
+                state.audio_playing = crate::audio::Playing {
+                    track: Some(id),
+                    position: Duration::from_secs(45),
+                    length: Some(Duration::from_secs(187)),
+                    paused: false,
+                };
+                let output = drawn_tab(&mut state, vec![Event::Text("Another name".to_owned())]);
+                let length = last_place_of(&output, "3:07").expect("the track length stays visible while typing");
+                assert!(card().contains(length));
+                output.drop_without_applying_deltas();
                 drawn_tab(&mut state, vec![key(egui::Key::Escape)]).drop_without_applying_deltas();
-                assert!(state.prop_rename.is_none(), "{place}: Escape ends it");
+                assert!(!ctx.memory(|memory| memory.has_focus(field)), "{place}: Escape ends it");
+                assert_eq!(
+                    ctx.data(|data| data.get_temp::<AudioRename>(egui::Id::unique("audio track renaming"))),
+                    None
+                );
+                assert_eq!(state.audio.shown().tracks[1].name, words, "Escape drops the draft");
+                ctx.data_mut(|data| {
+                    data.insert_temp(egui::Id::unique(AUDIO_TRACK_RENAMING), (id, true));
+                });
+                drawn_tab(&mut state, vec![]).drop_without_applying_deltas();
+                drawn_tab(&mut state, vec![Event::Text("Another name".to_owned())]).drop_without_applying_deltas();
+                let timers = ctx.read_response(egui::Id::unique(("live tab key", 0_usize))).expect("Timers tab");
+                for events in click_frames(timers.rect.center(), egui::PointerButton::Primary) {
+                    drawn_tab(&mut state, events).drop_without_applying_deltas();
+                }
+                assert_eq!(state.live_tab, 0);
+                assert_eq!(state.audio.shown().tracks[1].name, "Another name", "leaving the field keeps the draft");
             }
         }
     }
 
     #[test]
     fn an_audio_playlist_renamed_keeps_its_menu_round_it_and_its_name_where_it_was() {
-        use crate::studio::tests::{drawn, key, letters, same_letters, styled};
+        use crate::studio::tests::{click_frames, drawn, key, last_place_of, letters, styled};
         let ctx = styled();
         let show = show();
         let mut state = HomeState { live_tab: 5, ..HomeState::default() };
@@ -4880,17 +5078,31 @@ mod tests {
         let drawn_tab = |state: &mut HomeState, events: Vec<Event>| {
             drawn(&ctx, events, |ui| live_tabs(ui, &show, state, &mut |_| None))
         };
-        let menu = || ctx.read_response(egui::Id::unique("audio playlist picker")).expect("drawn").rect;
-        let before = letters(drawn_tab(&mut state, vec![]), "Walk-in");
-        let was = menu();
+        let rect = |id| ctx.read_response(id).expect("drawn").rect;
+        let picker = egui::Id::unique("audio playlist picker");
         let renaming = egui::Id::unique("audio playlist renaming");
-        ctx.data_mut(|data| data.insert_temp(renaming, "Walk-in".to_owned()));
-        drawn_tab(&mut state, vec![]).drop_without_applying_deltas();
-        same_letters(&before, &letters(drawn_tab(&mut state, vec![]), "Walk-in"), "audio playlist");
-        assert_eq!(menu(), was, "the menu is still drawn round the name");
-        drawn_tab(&mut state, vec![Event::Text(" music".to_owned())]).drop_without_applying_deltas();
+        let field = renaming.with(state.audio.shown().id);
+        let more = egui::Id::unique("audio playlist more");
+        let before = letters(drawn_tab(&mut state, vec![]), "Walk-in");
+        let (was, menu) = (rect(picker), rect(more));
+        for events in click_frames(menu.center(), egui::PointerButton::Primary) {
+            drawn_tab(&mut state, events).drop_without_applying_deltas();
+        }
+        let output = drawn_tab(&mut state, vec![]);
+        let rename = last_place_of(&output, "Rename").expect("Rename in the playlist menu");
+        output.drop_without_applying_deltas();
+        for events in click_frames(rename, egui::PointerButton::Primary) {
+            drawn_tab(&mut state, events).drop_without_applying_deltas();
+        }
+        let typed = letters(drawn_tab(&mut state, vec![]), "Walk-in");
+        assert_eq!(rect(more), menu, "the menu stays beside the name");
+        assert!(was.contains_rect(rect(field)), "the field is where the choice was");
+        assert!(before.1[0].1.distance(typed.1[0].1) <= 2.0, "the text starts in the same place");
+        assert!(ctx.memory(|memory| memory.has_focus(field)));
+        drawn_tab(&mut state, vec![Event::Text("Walk-in music".to_owned())]).drop_without_applying_deltas();
         drawn_tab(&mut state, vec![key(egui::Key::Enter)]).drop_without_applying_deltas();
         assert_eq!(state.audio.shown().name, "Walk-in music", "Return keeps what was typed");
+        assert_eq!(ctx.data(|data| data.get_temp::<AudioRename>(renaming)), None);
     }
 
     /// The VoxLive tab: a click anywhere on a screen's card puts its captions on; a second click
