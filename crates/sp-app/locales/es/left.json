@@ -81,6 +81,7 @@
   "left.song.transition.usual.hint": "La transición elegida debajo de las diapositivas",
   "left.song.transition.use": "Usar esta para la presentación",
   "left.song.theme": "Tema",
+  "left.song.theme.blank.hint": "Usa los estilos de texto incorporados sobre un fondo negro.",
   "left.song.theme.main": "Tema principal",
   "left.song.theme.main.hint": "El tema que usan las presentaciones que no eligen uno propio",
   "left.song.edit_words": "Editar letra",

@@ -81,6 +81,7 @@
   "left.song.transition.usual.hint": "Переход, выбранный под слайдами",
   "left.song.transition.use": "Использовать для презентации",
   "left.song.theme": "Тема",
+  "left.song.theme.blank.hint": "Использует встроенные стили текста на чёрном фоне.",
   "left.song.theme.main": "Основная тема",
   "left.song.theme.main.hint": "Тема, которую используют презентации, если у них нет своей",
   "left.song.edit_words": "Изменить слова",

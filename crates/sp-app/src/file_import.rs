@@ -239,7 +239,8 @@ impl App {
         let (waker, ctx) = (self.waker.clone(), ctx.clone());
         let name = source.name();
         crate::applog::event("slides", &format!("making slides from {name}"));
-        if self.decks.start_as(key.clone(), source, move || {
+        // Drawn with the main theme, as anything imported is.
+        if self.decks.start_as(key.clone(), source, None, move || {
             if let Some(waker) = &waker {
                 let _ = waker.send_event(AppEvent::DeckDone);
             } else {

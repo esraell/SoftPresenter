@@ -6,6 +6,7 @@
 //! Escape or Cancel closes.
 
 use egui::{Align, Align2, FontId, Frame, Layout, Rect, Sense, Stroke, StrokeKind, vec2};
+use sp_model::Uuid;
 
 use super::{HomeState, NewSong};
 use crate::i18n::t;
@@ -13,6 +14,7 @@ use crate::icons::Icon;
 use crate::kept::ListKind;
 use crate::quick_help::Hint;
 use crate::studio::{CARD, Emphasis, HOVER, LINE, PANEL, TEXT, TEXT_DIM};
+use crate::theme_store::{BLANK_THEME_ID, blank_theme, blank_theme_name, template_name};
 
 /// What kind of files to choose from New Presentation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -55,11 +57,12 @@ impl NewStart {
 
 /// What the Files start asks of the slides made from the files chosen: the name typed, if one
 /// was (used when one presentation is made; several are each named after their file), and the
-/// playlist listed, which they go into after its open item, as a new presentation of words does.
+/// playlist listed, which they go into after its open item, and the theme chosen.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct NewFiles {
     pub name: Option<String>,
     pub playlist: Option<crate::PlaylistSpot>,
+    pub theme: Option<Uuid>,
 }
 
 /// The sheet's width inside its frame, the room between two cards, and the height of what is
@@ -72,23 +75,43 @@ const FIELD: f32 = 440.0;
 
 /// The templates a blank slide can be drawn with, in the theme chosen: its own, Blank first,
 /// without the one for Bible slides.
-fn templates_of(state: &HomeState, theme: Option<usize>) -> Vec<(sp_model::Uuid, String)> {
+fn templates_of(theme: Option<Uuid>, ids: &[Uuid], names: &[Vec<(Uuid, String)>], main: usize) -> Vec<(Uuid, String)> {
     let bible = sp_model::BUILTIN_TEMPLATES[2].0;
+    if theme == Some(BLANK_THEME_ID) {
+        return blank_theme()
+            .slide_templates()
+            .filter(|template| template.id != bible)
+            .map(|template| (template.id, template_name(template.id, &template.name).into_owned()))
+            .collect();
+    }
     theme
-        .and_then(|at| state.template_names.get(at))
-        .or_else(|| state.template_names.get(state.theme_for_songs))
+        .and_then(|id| ids.iter().position(|have| *have == id))
+        .and_then(|at| names.get(at))
+        .or_else(|| names.get(main))
         .into_iter()
         .flatten()
         .filter(|(id, _)| *id != bible)
-        .map(|(id, name)| (*id, crate::theme_store::template_name(*id, name).into_owned()))
+        .map(|(id, name)| (*id, template_name(*id, name).into_owned()))
         .collect()
+}
+
+fn main_theme_name() -> &'static str {
+    t("dialogs.new_song.main_theme", "Main Theme")
+}
+
+fn theme_choices<'a>(ids: &'a [Uuid], names: &'a [String]) -> impl Iterator<Item = (Option<Uuid>, &'a str)> {
+    let fixed: [(Option<Uuid>, &'a str); 2] = [(Some(BLANK_THEME_ID), blank_theme_name()), (None, main_theme_name())];
+    fixed.into_iter().chain(ids.iter().zip(names).map(|(&id, name)| (Some(id), name.as_str())))
 }
 
 /// The New Presentation sheet, while it is open.
 pub fn new_sheet(ui: &mut egui::Ui, state: &mut HomeState) {
-    let Some(theme) = state.new_song_sheet.as_ref().map(|sheet| sheet.theme) else { return };
+    if state.new_song_sheet.is_none() {
+        return;
+    }
     let theme_names = state.themes_shown();
-    let templates = templates_of(state, theme);
+    let choices: Vec<_> = theme_choices(&state.theme_ids, &theme_names).collect();
+    let templates = |theme| templates_of(theme, &state.theme_ids, &state.template_names, state.theme_for_songs);
     let Some(sheet) = state.new_song_sheet.as_mut() else { return };
     let mut decided = None;
     let mut files = None;
@@ -167,9 +190,12 @@ pub fn new_sheet(ui: &mut egui::Ui, state: &mut HomeState) {
             ui.allocate_ui_with_layout(vec2(WIDE, UNDER), Layout::top_down(Align::Min), |ui| {
                 ui.set_min_size(vec2(WIDE, UNDER));
                 match sheet.start {
-                    NewStart::Words => words_start(ui, sheet, &theme_names),
-                    NewStart::Blank => blank_start(ui, sheet, &theme_names, &templates),
-                    NewStart::Files => files = files_start(ui),
+                    NewStart::Words => words_start(ui, sheet, &choices),
+                    NewStart::Blank => blank_start(ui, sheet, &choices, templates),
+                    NewStart::Files => {
+                        rows(ui, "new files", |ui| theme_row(ui, sheet, &choices));
+                        files = files_start(ui);
+                    }
                 }
             });
             ui.horizontal(|ui| {
@@ -205,7 +231,7 @@ pub fn new_sheet(ui: &mut egui::Ui, state: &mut HomeState) {
             // takes the name typed, and goes into the playlist listed, as words do.
             let asked = state.new_song_sheet.take().unwrap_or_default();
             let name = Some(asked.file_name.trim().to_owned()).filter(|name| !name.is_empty());
-            state.new_files = Some(NewFiles { name, playlist: playlist_listed(state) });
+            state.new_files = Some(NewFiles { name, playlist: playlist_listed(state), theme: asked.theme });
             state.slides_choice = Some(choice);
             true
         }
@@ -246,26 +272,26 @@ fn row_name(ui: &mut egui::Ui, name: &str) {
     ui.label(egui::RichText::new(name).color(TEXT_DIM));
 }
 
-/// The row that chooses the theme, for words and for blank slides.
-fn theme_row(ui: &mut egui::Ui, sheet: &mut NewSong, theme_names: &[String]) {
+/// The row that chooses the theme for the new presentation.
+fn theme_row(ui: &mut egui::Ui, sheet: &mut NewSong, choices: &[(Option<Uuid>, &str)]) {
     row_name(ui, t("dialogs.new_song.theme", "Theme"));
-    let main_theme = t("dialogs.new_song.main_theme", "Main Theme");
-    let shown = sheet.theme.and_then(|at| theme_names.get(at)).map_or(main_theme, String::as_str);
+    let shown = choices.iter().find(|(id, _)| *id == sheet.theme).map(|(_, name)| *name).unwrap_or(main_theme_name());
+    let hint = t("quickhelp.new.theme", "The theme the new presentation is drawn with.");
     egui::ComboBox::from_id_salt("new theme")
         .selected_text(shown)
         .width(FIELD)
         .show_ui(ui, |ui| {
-            if ui.add(egui::Button::selectable(sheet.theme.is_none(), main_theme)).clicked() {
-                sheet.theme = None;
-            }
-            for (at, name) in theme_names.iter().enumerate() {
-                if ui.add(egui::Button::selectable(sheet.theme == Some(at), name.as_str())).clicked() {
-                    sheet.theme = Some(at);
+            for &(id, name) in choices {
+                if ui.add(egui::Button::selectable(sheet.theme == id, name)).hint(hint).clicked() {
+                    sheet.theme = id;
+                }
+                if id == Some(BLANK_THEME_ID) {
+                    ui.separator();
                 }
             }
         })
         .response
-        .hint(t("quickhelp.new.theme", "The theme the new presentation is drawn with."));
+        .hint(hint);
     ui.end_row();
 }
 
@@ -276,7 +302,7 @@ fn rows(ui: &mut egui::Ui, salt: &str, add: impl FnOnce(&mut egui::Ui)) {
 
 /// Starting with words: the words to paste in (the song text format), the theme, and, once
 /// there are words, the song's details.
-fn words_start(ui: &mut egui::Ui, sheet: &mut NewSong, theme_names: &[String]) {
+fn words_start(ui: &mut egui::Ui, sheet: &mut NewSong, choices: &[(Option<Uuid>, &str)]) {
     egui::ScrollArea::vertical().max_height(128.0).show(ui, |ui| {
         ui.add(egui::TextEdit::multiline(&mut sheet.words).desired_rows(7).desired_width(f32::INFINITY).hint_text(t(
             "dialogs.new_song.words.example",
@@ -297,7 +323,7 @@ fn words_start(ui: &mut egui::Ui, sheet: &mut NewSong, theme_names: &[String]) {
     );
     let has_words = !sheet.words.trim().is_empty();
     rows(ui, "new words", |ui| {
-        theme_row(ui, sheet, theme_names);
+        theme_row(ui, sheet, choices);
         // A song's details, only once there are words: nothing else has an author to credit.
         if has_words {
             row_name(ui, t("dialogs.new.author", "Author"));
@@ -316,11 +342,17 @@ fn words_start(ui: &mut egui::Ui, sheet: &mut NewSong, theme_names: &[String]) {
 
 /// Starting with blank slides: the theme, and the template of it the first slide is drawn with
 /// (each one shown, while they are few; a menu of them otherwise).
-fn blank_start(ui: &mut egui::Ui, sheet: &mut NewSong, theme_names: &[String], templates: &[(sp_model::Uuid, String)]) {
+fn blank_start(
+    ui: &mut egui::Ui,
+    sheet: &mut NewSong,
+    choices: &[(Option<Uuid>, &str)],
+    templates: impl Fn(Option<Uuid>) -> Vec<(Uuid, String)>,
+) {
     let hint = t("quickhelp.new.template", "The template the new presentation\u{2019}s first slide is drawn with.");
-    let chosen = sheet.template.and_then(|id| templates.iter().position(|(have, _)| *have == id)).unwrap_or(0);
     rows(ui, "new blank", |ui| {
-        theme_row(ui, sheet, theme_names);
+        theme_row(ui, sheet, choices);
+        let templates = templates(sheet.theme);
+        let chosen = sheet.template.and_then(|id| templates.iter().position(|(have, _)| *have == id)).unwrap_or(0);
         if templates.len() > 1 {
             row_name(ui, t("dialogs.new.template", "Template"));
             let names: Vec<&str> = templates.iter().map(|(_, name)| name.as_str()).collect();
@@ -450,11 +482,24 @@ mod tests {
     use super::*;
 
     #[test]
+    fn theme_menu_offers_blank_first_and_defaults_to_main() {
+        crate::i18n::with_language(crate::i18n::Language::English, || {
+            let custom = Uuid::new_v4();
+            let ids = [custom];
+            let names = ["Custom".to_owned()];
+            let choices: Vec<_> = theme_choices(&ids, &names).collect();
+            assert_eq!(choices, [(Some(BLANK_THEME_ID), "Blank"), (None, "Main Theme"), (Some(custom), "Custom")]);
+            assert_eq!(NewSong::default().theme, choices[1].0);
+        });
+    }
+
+    #[test]
     fn blank_start_lists_the_main_themes_templates() {
         let main = sp_model::Uuid::new_v4();
         let front = sp_model::Uuid::new_v4();
         let bible = sp_model::BUILTIN_TEMPLATES[2].0;
         let state = HomeState {
+            theme_ids: vec![front, main],
             theme_for_songs: 1,
             song_templates: vec![(front, "Front song".to_owned())],
             template_names: vec![
@@ -463,7 +508,8 @@ mod tests {
             ],
             ..HomeState::default()
         };
-        assert_eq!(templates_of(&state, None), [(main, "Main template".to_owned())]);
-        assert_eq!(templates_of(&state, Some(0)), [(front, "Front song".to_owned())]);
+        let templates = |theme| templates_of(theme, &state.theme_ids, &state.template_names, state.theme_for_songs);
+        assert_eq!(templates(None), [(main, "Main template".to_owned())]);
+        assert_eq!(templates(Some(front)), [(front, "Front song".to_owned())]);
     }
 }

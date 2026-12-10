@@ -110,6 +110,7 @@
   "left.song.new_playlist": "Новий список…",
   "left.song.no_slide_on": "У цій презентації немає жодного увімкненого слайда",
   "left.song.theme": "Тема",
+  "left.song.theme.blank.hint": "Використовує вбудовані стилі тексту на чорному тлі.",
   "left.song.theme.main": "Основна тема",
   "left.song.theme.main.hint": "Тема, яку беруть презентації, якщо не вибрали власну",
   "left.song.transition": "Перехід",

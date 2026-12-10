@@ -4838,6 +4838,16 @@ pub fn song_menu(
     // The theme this song is drawn with.
     let own = show.presentations().get(index).and_then(|song| song.theme);
     ui.menu_button(t("left.song.theme", "Theme"), |ui| {
+        let blank = Some(crate::theme_store::BLANK_THEME_ID);
+        if ui
+            .add(egui::Button::selectable(own == blank, crate::theme_store::blank_theme_name()))
+            .hint(t("left.song.theme.blank.hint", "Draw with the built-in text styles on plain black."))
+            .clicked()
+        {
+            state.song_theme_request = Some((index, blank));
+            ui.close();
+        }
+        ui.separator();
         if ui
             .add(egui::Button::selectable(own.is_none(), t("left.song.theme.main", "Main Theme")))
             .hint(t("left.song.theme.main.hint", "The theme presentations use unless they set their own"))
@@ -4847,10 +4857,9 @@ pub fn song_menu(
             ui.close();
         }
         ui.separator();
-        for (at, name) in state.themes_shown().iter().enumerate() {
-            let on = own.is_some() && state.theme_ids.get(at).copied() == own;
-            if ui.add(egui::Button::selectable(on, name.as_str())).clicked() {
-                state.song_theme_request = Some((index, Some(at)));
+        for (&id, name) in state.theme_ids.iter().zip(state.themes_shown()) {
+            if ui.add(egui::Button::selectable(own == Some(id), name)).clicked() {
+                state.song_theme_request = Some((index, Some(id)));
                 ui.close();
             }
         }

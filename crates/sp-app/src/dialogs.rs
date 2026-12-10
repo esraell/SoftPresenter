@@ -624,10 +624,10 @@ pub enum For {
         library: Option<Uuid>,
         job: Option<u64>,
     },
-    /// Pictures chosen from New Presentation.
-    ImportPictures,
-    /// Presentation files or PDFs chosen from New Presentation.
-    ImportPresentations,
+    /// Pictures chosen from New Presentation, with what it asked of them (name, playlist, theme).
+    ImportPictures(crate::home::NewFiles),
+    /// Presentation files or PDFs chosen from New Presentation, with what it asked of them.
+    ImportPresentations(crate::home::NewFiles),
     ImportFiles(crate::file_import::Destination),
     ImportFolder,
     /// The first-start setup's song chooser.
@@ -668,8 +668,8 @@ impl Purpose for For {
             For::ExportTo { .. } => "Export Songs (where?)",
             For::SongReport { .. } => "Save Song Report",
             For::PackSame { .. } => "Import Song Pack (songs here already?)",
-            For::ImportPictures => "Import Pictures as Slides",
-            For::ImportPresentations => "Import a Presentation",
+            For::ImportPictures(_) => "Import Pictures as Slides",
+            For::ImportPresentations(_) => "Import a Presentation",
             For::ImportFiles(_) => "Import Files",
             For::ImportFolder => "Import Folder",
             For::ImportSongs => "Import Songs",
@@ -762,15 +762,14 @@ impl crate::App {
                 let result = self.apply_pack(*opened, Some(same), library);
                 self.pack_finished(job, result, false);
             }
-            For::ImportPictures => {
+            For::ImportPictures(asked) => {
                 let pictures: Vec<PathBuf> = answer
                     .paths()
                     .into_iter()
                     .filter(|path| crate::media::is_media(path) && !crate::media::is_video(path))
                     .collect();
-                // Chosen from the New window, they take the name typed there and go into the
-                // playlist it listed.
-                let asked = self.new_files.take().unwrap_or_default();
+                // Chosen from the New window, they take the name typed and the theme chosen
+                // there, and go into the playlist it listed.
                 if !pictures.is_empty() {
                     let mut source = crate::deck::chosen_pictures(pictures);
                     if let (Some(name), crate::deck::Source::Pictures { title, .. }) = (asked.name, &mut source) {
@@ -778,19 +777,23 @@ impl crate::App {
                     }
                     self.start_deck_to(
                         source,
-                        &crate::SongsTo { playlist: asked.playlist, ..crate::SongsTo::default() },
+                        &crate::SongsTo {
+                            playlist: asked.playlist,
+                            deck_theme: asked.theme,
+                            ..crate::SongsTo::default()
+                        },
                     );
                 }
             }
-            For::ImportPresentations => {
+            For::ImportPresentations(asked) => {
                 let files = answer.paths();
                 // Chosen from the New window: one file takes the name typed there, several are
-                // each named after their file; all go into the playlist it listed.
-                let asked = self.new_files.take().unwrap_or_default();
+                // each named after their file; all take the playlist and theme chosen there.
                 if !files.is_empty() {
                     let to = crate::SongsTo {
                         playlist: asked.playlist,
                         deck_name: asked.name.filter(|_| files.len() == 1),
+                        deck_theme: asked.theme,
                         ..crate::SongsTo::default()
                     };
                     self.import_songs_to(&files, &to);

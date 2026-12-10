@@ -397,7 +397,7 @@ pub struct HomeState {
     pub song_transition_request: Option<(usize, Option<sp_model::Transition>)>,
     /// A theme chosen for a song from its menu: the song, and the theme by its place (`None`
     /// puts it back on the songs theme).
-    pub song_theme_request: Option<(usize, Option<usize>)>,
+    pub song_theme_request: Option<(usize, Option<sp_model::Uuid>)>,
     /// The id of each theme, in the order of `theme_names`.
     pub theme_ids: Vec<sp_model::Uuid>,
     /// How each theme draws the end of a song's mark, in the order of `theme_names`.
@@ -6347,12 +6347,12 @@ pub fn edited_slide_place(song: &sp_model::Presentation, id: sp_model::Uuid, ins
     song.slide_count().checked_sub(1).map(|last| (instead.min(last), false))
 }
 
-/// A new song as the New Song sheet describes it: its title, its theme by its place (`None`
+/// A new song as the New Song sheet describes it: its title, its theme by id (`None`
 /// for the theme songs use), and its words in the song text format, if any were given.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct NewSong {
     pub title: String,
-    pub theme: Option<usize>,
+    pub theme: Option<sp_model::Uuid>,
     pub words: String,
     /// How it starts: from the words, as blank slides, or from files.
     pub start: NewStart,

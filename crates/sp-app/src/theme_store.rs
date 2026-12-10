@@ -10,9 +10,36 @@
 use std::path::{Path, PathBuf};
 
 use std::borrow::Cow;
+use std::sync::{Arc, LazyLock};
 
 use crate::i18n::{t, tf, tk};
 use sp_model::{Theme, Uuid};
+
+/// Blank, a presentation's theme chosen in New Presentation or its Theme menu: it is drawn with
+/// the original built-in styles on plain black, whatever the main theme is, and even when the
+/// library's editable Built-in theme has been changed. No theme file has this id.
+pub const BLANK_THEME_ID: Uuid = Uuid::from_u128(0x4ca7_0294_49c6_49cf_8b3c_435b_6115_d711);
+
+/// The theme Blank draws with: the built-in theme as the app ships it, under Blank's id.
+pub fn blank_theme() -> &'static Arc<Theme> {
+    static BLANK: LazyLock<Arc<Theme>> =
+        LazyLock::new(|| Arc::new(Theme { id: BLANK_THEME_ID, name: "Blank".to_owned(), ..Theme::builtin() }));
+    &BLANK
+}
+
+/// What Blank is called in the window: the same word as the built-in theme's Blank template.
+pub fn blank_theme_name() -> &'static str {
+    t("themes.builtin.blank", "Blank")
+}
+
+/// An item's own theme, or the main theme when it has none or its theme is missing.
+pub fn presentation_theme<'a>(own: Option<Uuid>, main: &'a Arc<Theme>, themes: &'a [Arc<Theme>]) -> &'a Arc<Theme> {
+    match own {
+        Some(BLANK_THEME_ID) => blank_theme(),
+        Some(id) => themes.iter().find(|theme| theme.id == id).unwrap_or(main),
+        None => main,
+    }
+}
 
 /// The words the window shows for the built-in theme's templates, in the order of
 /// [`sp_model::BUILTIN_TEMPLATES`].

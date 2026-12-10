@@ -79,6 +79,7 @@
   "left.song.transition.usual.hint": "Der Übergang, der unter den Folien gewählt ist",
   "left.song.transition.use": "Für die Präsentation verwenden",
   "left.song.theme": "Design",
+  "left.song.theme.blank.hint": "Verwendet die eingebauten Textstile auf schwarzem Hintergrund.",
   "left.song.theme.main": "Hauptdesign",
   "left.song.theme.main.hint": "Das Design, das Präsentationen ohne eigenes Design verwenden",
   "left.song.edit_words": "Text bearbeiten",

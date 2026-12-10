@@ -1424,6 +1424,8 @@ pub struct SongsTo {
     pub text_mode: sp_model::SongTextMode,
     /// The name typed in New Presentation for a single file.
     pub deck_name: Option<String>,
+    /// The theme chosen in New Presentation for the slides made from files.
+    pub deck_theme: Option<Uuid>,
     /// Brought in by a download in the background (a free songbook): the window is left as it
     /// is, with no song chosen and nothing open closed.
     pub quiet: bool,
@@ -3548,8 +3550,6 @@ struct App {
     /// The name typed in the New window for the slides made from one file chosen there, by the
     /// file: the presentation takes it in place of the file's name.
     decks_named: HashMap<PathBuf, String>,
-    /// What New Presentation asked for, from when its file chooser opens until it is answered.
-    new_files: Option<home::NewFiles>,
     /// Active batches of presentations dropped together onto a playlist, so they land in drop order.
     deck_drops: file_drop::DeckDrops,
     /// The media items' pictures, by item: a small copy of each for the window, and the
@@ -8212,11 +8212,10 @@ impl App {
 
     /// Gives a song a theme of its own, or puts it back on the songs theme.
     fn handle_song_theme(&mut self) {
-        let Some((index, theme)) = self.running.as_mut().and_then(|r| r.home_state.song_theme_request.take()) else {
+        let Some((index, id)) = self.running.as_mut().and_then(|r| r.home_state.song_theme_request.take()) else {
             return;
         };
         let Some(song) = self.show.presentations().get(index).cloned() else { return };
-        let id = theme.and_then(|at| self.themes.get(at)).map(|theme| theme.id);
         if song.theme == id {
             return;
         }
@@ -9995,6 +9994,7 @@ impl App {
             // The song's own theme comes with it, as a theme of this computer's; a song using the
             // main theme takes on this computer's main theme.
             song.theme = match song.theme {
+                Some(theme_store::BLANK_THEME_ID) => song.theme,
                 Some(id) if themes_in.contains_key(&id) => themes_in.get(&id).copied(),
                 // A theme this computer has (the same id) is used as it is here, never changed or
                 // added again; one it doesn't have comes in, under its own id.
@@ -10353,7 +10353,11 @@ impl App {
         let (mut parsed, _) = sp_model::import_song_text(&asked.title, &asked.words, sp_model::SongTextMode::AsWritten);
         parsed.name_chorus_after(&home::chorus_after_name());
         let mut copyright = parsed.copyright.clone();
-        let theme = asked.theme.and_then(|at| themes.get(at));
+        let theme = match asked.theme {
+            Some(theme_store::BLANK_THEME_ID) => Some(theme_store::blank_theme().as_ref()),
+            Some(id) => themes.iter().find(|theme| theme.id == id),
+            None => None,
+        };
         let (groups, arrangements, arrangement) = if asked.start == home::NewStart::Blank {
             // Blank slides: one empty slide drawn with the template chosen (the first the theme
             // offers, Blank, with none chosen), in a group with no name, as slides made from a
@@ -11352,18 +11356,19 @@ impl App {
                 None => self.decks_named.remove(&key),
             };
         }
-        self.start_deck(source);
+        self.start_deck(source, to.deck_theme);
     }
 
     /// Starts making slides from a PDF or pictures, on a thread of its own; the presentation
     /// is added when it is done (see [`App::handle_decks`]).
-    fn start_deck(&mut self, source: deck::Source) {
+    fn start_deck(&mut self, source: deck::Source, theme: Option<Uuid>) {
         applog::event("slides", &format!("making slides from {}", source.name()));
         let Some(running) = self.running.as_ref() else {
             // No window to wake: make it now.
             let named = self.decks_named.remove(&source.key());
             match deck::make(&source) {
                 Ok(mut made) => {
+                    made.presentation.theme = theme;
                     if let Some(name) = named {
                         made.presentation.title = name;
                     }
@@ -11377,7 +11382,7 @@ impl App {
         // hidden or behind others, and the deck would wait for the next time it is drawn.
         let ctx = running.egui_ctx.clone();
         let waker = self.waker.clone();
-        self.decks.start(source, move || match &waker {
+        self.decks.start(source, theme, move || match &waker {
             Some(waker) => {
                 let _ = waker.send_event(AppEvent::DeckDone);
             }
@@ -11523,28 +11528,26 @@ impl App {
     /// Opens the file chooser requested by New Presentation.
     fn handle_slides_choice(&mut self) {
         let Some(running) = self.running.as_mut() else { return };
-        if running.home_state.slides_choice.is_some() {
-            self.new_files = running.home_state.new_files.take();
-        }
-        match self.running.as_mut().and_then(|r| r.home_state.slides_choice.take()) {
-            Some(home::SlidesChoice::Pictures) => self.choose_pictures_to_import(),
-            Some(home::SlidesChoice::Presentation) => self.choose_presentations_to_import(),
-            None => {}
+        let Some(choice) = running.home_state.slides_choice.take() else { return };
+        let asked = running.home_state.new_files.take().unwrap_or_default();
+        match choice {
+            home::SlidesChoice::Pictures => self.choose_pictures_to_import(asked),
+            home::SlidesChoice::Presentation => self.choose_presentations_to_import(asked),
         }
     }
 
     /// Asks for pictures to make slides of: the pictures chosen together become one presentation.
-    fn choose_pictures_to_import(&mut self) {
+    fn choose_pictures_to_import(&mut self, asked: home::NewFiles) {
         let window = dialogs::Files::new(
             dialogs::Choose::Files,
             crate::i18n::t("notices.dialog.import_pictures", "Import Pictures as Slides"),
         )
         .filter(crate::i18n::t("notices.dialog.filter.pictures", "Pictures"), &media::PICTURES);
-        self.ask(dialogs::For::ImportPictures, dialogs::Window::Files(window));
+        self.ask(dialogs::For::ImportPictures(asked), dialogs::Window::Files(window));
     }
 
     /// Asks for presentation files and PDFs for New Presentation.
-    fn choose_presentations_to_import(&mut self) {
+    fn choose_presentations_to_import(&mut self, asked: home::NewFiles) {
         let mut endings = deck::DECK_ENDINGS.to_vec();
         endings.push(deck::PDF_ENDING);
         let window = dialogs::Files::new(
@@ -11552,7 +11555,7 @@ impl App {
             crate::i18n::t("notices.dialog.import_presentation", "Import a Presentation"),
         )
         .filter(crate::i18n::t("notices.dialog.filter.presentations", "Presentations and PDFs"), &endings);
-        self.ask(dialogs::For::ImportPresentations, dialogs::Window::Files(window));
+        self.ask(dialogs::For::ImportPresentations(asked), dialogs::Window::Files(window));
     }
 
     /// Chooses song files for first-start setup.
@@ -11740,7 +11743,7 @@ impl App {
     }
 
     fn theme_for_song(&self, own: Option<Uuid>) -> &Arc<Theme> {
-        own.and_then(|id| self.theme_arcs.iter().find(|theme| theme.id == id)).unwrap_or(&self.theme)
+        theme_store::presentation_theme(own, &self.theme, &self.theme_arcs)
     }
 
     fn hold_theme_for_output(&mut self, index: usize) {
@@ -13262,7 +13265,7 @@ impl App {
                 // A song's slide among a playlist's: drawn as that song's own theme draws it.
                 ThumbOf::SongSlide(at, slide) => {
                     let own = show.presentations().get(at).and_then(|song| song.theme);
-                    let theme = own.and_then(|id| theme_arcs.iter().find(|theme| theme.id == id)).unwrap_or(main_theme);
+                    let theme = theme_store::presentation_theme(own, main_theme, theme_arcs);
                     thumbs.get(gpu, egui_renderer, slide, media_for(slide), theme)
                 }
                 ThumbOf::BibleSlide(slide) => thumbs.get(gpu, egui_renderer, slide, None, bible_theme),
@@ -13272,7 +13275,7 @@ impl App {
                     let theme = match at {
                         Some(at) => {
                             let own = show.presentations().get(at).and_then(|song| song.theme);
-                            own.and_then(|id| theme_arcs.iter().find(|theme| theme.id == id)).unwrap_or(main_theme)
+                            theme_store::presentation_theme(own, main_theme, theme_arcs)
                         }
                         None => bible_theme,
                     };
@@ -17381,7 +17384,6 @@ fn main() -> ExitCode {
         decks_to: HashMap::new(),
         file_imports: Vec::new(),
         decks_named: HashMap::new(),
-        new_files: None,
         deck_drops: file_drop::DeckDrops::default(),
         bin_pictures,
         bin_started: None,
@@ -20834,7 +20836,7 @@ mod tests {
         let mut chosen = theme.clone();
         chosen.id = Uuid::new_v4();
         chosen.templates[1].id = Uuid::new_v4();
-        asked.theme = Some(0);
+        asked.theme = Some(chosen.id);
         asked.template = Some(chosen.templates[1].id);
         let chosen_id = chosen.id;
         let song = App::make_presentation(&asked, &theme, &[chosen]);
@@ -20846,6 +20848,90 @@ mod tests {
         assert_eq!(words.role, Some(sp_model::Role::primary()));
         assert_eq!(words.as_text(), Some(""));
         assert!(!kept::is_song(&song));
+    }
+
+    #[test]
+    fn blank_theme_draws_without_the_main_themes_background_picture_or_boxes() {
+        let file = "blank-theme-test-background.png";
+        let picture = sp_render::Picture::from_rgba(2, 2, vec![255; 16]).expect("test background picture");
+        sp_render::show_picture(file, picture);
+        let mut main = Theme::builtin();
+        main.background = Some(sp_model::Rgba::rgb(80, 100, 120));
+        main.background_picture = Some(file.to_owned());
+        for template in &mut main.templates {
+            template.objects.push(sp_model::Object::shape(sp_model::Shape::Rectangle));
+            for style in &mut template.boxes {
+                style.fill = sp_model::Rgba::rgb(255, 100, 80);
+            }
+        }
+        let asked = home::NewSong {
+            title: "River".to_owned(),
+            words: "River flows".to_owned(),
+            theme: Some(theme_store::BLANK_THEME_ID),
+            ..Default::default()
+        };
+        let song = App::make_presentation(&asked, &main, &[]);
+        let slide = &song.groups[0].slides[0];
+        let main = Arc::new(main);
+        let saved_themes = [main.clone()];
+        let chosen = theme_store::presentation_theme(song.theme, &main, &saved_themes);
+        let layers = Layers { slide: Some(slide), ..Layers::default() };
+        let draw = |theme: &Theme| {
+            sp_render::build_layer_parts(&mut sp_render::Fonts::bundled_only(), &layers, theme, 320, 180)
+        };
+        let blank = draw(chosen.as_ref());
+        let builtin_theme = Theme::builtin();
+        let built_in = draw(&builtin_theme);
+        let themed = draw(main.as_ref());
+        sp_render::forget_picture(file);
+
+        assert!(sp_render::plain_black(chosen.background));
+        assert!(chosen.background_picture.is_none());
+        assert!(sp_render::layout_objects(slide, chosen).is_none());
+        assert!(sp_render::layout_objects(slide, &main).is_some());
+        let role = sp_model::Role::primary();
+        let style = sp_model::TextStyle::default();
+        let look = |theme: &Theme| theme.text_style_on(slide, Some(&role), &style).expect("the words have a style");
+        assert_eq!(look(chosen), look(&builtin_theme));
+        assert_ne!(look(chosen).fill, look(&main).fill);
+        assert_eq!(blank.under.encoding().n_paths, built_in.under.encoding().n_paths);
+        assert_eq!(blank.over.encoding().n_paths, built_in.over.encoding().n_paths);
+        assert!(themed.under.encoding().n_paths > blank.under.encoding().n_paths);
+        assert!(themed.over.encoding().n_paths > blank.over.encoding().n_paths);
+    }
+
+    #[test]
+    fn a_saved_blank_presentation_stays_plain_when_the_main_theme_changes() {
+        let main = Arc::new(Theme::builtin());
+        let asked = home::NewSong {
+            title: "River".to_owned(),
+            start: home::NewStart::Blank,
+            theme: Some(theme_store::BLANK_THEME_ID),
+            ..Default::default()
+        };
+        let song = App::make_presentation(&asked, &main, &[]);
+        let saved = sp_model::from_json(&sp_model::to_json(&song)).expect("the saved presentation opens");
+        assert_eq!(saved.theme, Some(theme_store::BLANK_THEME_ID));
+        let slide = &saved.groups[0].slides[0];
+        assert_eq!(slide.template, Some(sp_model::BUILTIN_TEMPLATES[3].0));
+
+        let mut changed = Theme::builtin();
+        changed.id = Uuid::new_v4();
+        changed.background = Some(sp_model::Rgba::WHITE);
+        let blank_template = changed.templates.iter_mut().find(|template| Some(template.id) == slide.template);
+        blank_template
+            .expect("the new main theme has a Blank template")
+            .objects
+            .push(sp_model::Object::shape(sp_model::Shape::Rectangle));
+        let changed = Arc::new(changed);
+        let saved_themes = [main.clone(), changed.clone()];
+        let before = theme_store::presentation_theme(saved.theme, &main, &saved_themes);
+        let after = theme_store::presentation_theme(saved.theme, &changed, &saved_themes);
+        assert!(Arc::ptr_eq(before, after));
+        assert!(sp_render::plain_black(after.background));
+        assert!(after.background_picture.is_none());
+        assert!(sp_render::layout_objects(slide, after).is_none());
+        assert!(sp_render::layout_objects(slide, &changed).is_some());
     }
 
     #[test]

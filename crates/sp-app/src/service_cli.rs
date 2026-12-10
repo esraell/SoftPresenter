@@ -699,15 +699,15 @@ impl crate::App {
 
     fn song_theme(&mut self, song: &str, theme: &str) -> Result<Reply, String> {
         let at = self.find_song(song)?;
-        let (index, said) = if theme.eq_ignore_ascii_case("main") || theme.eq_ignore_ascii_case("none") {
+        let (id, said) = if theme.eq_ignore_ascii_case("main") || theme.eq_ignore_ascii_case("none") {
             (None, "the main theme".to_owned())
         } else {
             let names: Vec<String> = self.themes.iter().map(|t| t.name.clone()).collect();
             let index = find("theme", &names, theme)?;
-            (Some(index), format!("the theme {}", names[index]))
+            (Some(self.themes[index].id), format!("the theme {}", names[index]))
         };
         let title = self.show.presentations()[at].title.clone();
-        self.with_state(|state| state.song_theme_request = Some((at, index)));
+        self.with_state(|state| state.song_theme_request = Some((at, id)));
         self.handle_song_theme();
         Ok(Reply::done(format!("{title} now uses {said}.")))
     }
@@ -726,10 +726,11 @@ impl crate::App {
         let at = self.find_song(song)?;
         let presentation = self.show.presentations()[at].clone();
         if settings.is_empty() {
-            let theme = presentation
-                .theme
-                .and_then(|id| self.themes.iter().find(|t| t.id == id))
-                .map_or_else(|| "the main theme".to_owned(), |t| t.name.clone());
+            let theme = match presentation.theme {
+                Some(crate::theme_store::BLANK_THEME_ID) => "Blank",
+                Some(id) => self.themes.iter().find(|t| t.id == id).map_or("the main theme", |t| t.name.as_str()),
+                None => "the main theme",
+            };
             let c = &presentation.copyright;
             let lines = [
                 presentation.title.clone(),

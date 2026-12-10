@@ -256,9 +256,12 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   PDF or a presentation file, and blank slides, are presentations too, kept and listed with the
   songs.
 - New Presentation (Command-N, or New presentation under the library's list) asks for a name
-  and how to start. **Words**: the theme, and words pasted in (a line in square brackets starts
-  a group, a blank line a new slide; a lyric file pasted in whole gives its sections and
-  details, as an import does; a song with a verse and a chorus sings the chorus after each
+  and how to start, and the theme, the main theme unless another is chosen, whichever way it
+  starts. **Blank**, first in the Theme menu (and in a presentation's Theme menu in the left
+  column), draws it on plain black with the built-in text styles, with no background, picture or
+  theme boxes, and it stays so when the main theme changes. **Words** can be pasted in (a line
+  in square brackets starts a group, a blank line a new slide; a lyric file pasted in whole
+  gives its sections and details, as an import does; a song with a verse and a chorus sings the chorus after each
   verse, see above); once there are words it also asks for the author and the CCLI song number.
   **Blank slides**: one empty slide drawn with a template of the theme, Blank first. **Files**:
   pictures (together one presentation), or a presentation file or a PDF, chosen in a file

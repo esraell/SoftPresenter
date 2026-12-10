@@ -712,15 +712,22 @@ impl Decks {
         self.busy.iter().any(|busy| busy.as_path() == path)
     }
 
-    /// Starts making a deck; `wake` is called when it is laid out and as each of its pictures is
-    /// made, to redraw the window. A deck already being made isn't started twice.
-    pub fn start(&mut self, source: Source, wake: impl Fn() + Send + Sync + 'static) {
+    /// Starts making a deck, drawn with `theme` (`None`: the main theme); `wake` is called when
+    /// it is laid out and as each of its pictures is made, to redraw the window. A deck already
+    /// being made isn't started twice.
+    pub fn start(&mut self, source: Source, theme: Option<Uuid>, wake: impl Fn() + Send + Sync + 'static) {
         let path = source.key();
-        self.start_as(path, source, wake);
+        self.start_as(path, source, theme, wake);
     }
 
     /// Starts a deck under its import batch's key, even if another import chose the same source.
-    pub fn start_as(&mut self, path: PathBuf, source: Source, wake: impl Fn() + Send + Sync + 'static) -> bool {
+    pub fn start_as(
+        &mut self,
+        path: PathBuf,
+        source: Source,
+        theme: Option<Uuid>,
+        wake: impl Fn() + Send + Sync + 'static,
+    ) -> bool {
         if self.busy.contains(&path) {
             return false;
         }
@@ -730,7 +737,8 @@ impl Decks {
             let path = path.clone();
             move || match lay_out(&source) {
                 Ok(laid) => {
-                    let (finished, pending) = laid.split();
+                    let (mut finished, pending) = laid.split();
+                    finished.presentation.theme = theme;
                     // Written down before the deck is handed over, so before it can be saved.
                     let job = jobs_folder().and_then(|folder| write_job(&folder, &path, &source.name(), &pending.0));
                     let _ = tx.send((path.clone(), Ok(finished)));

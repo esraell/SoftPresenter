@@ -91,13 +91,17 @@ impl Stamps {
     }
 
     /// A save of the file ended: written, leaving the file as `now` says (`Some`), or not
-    /// (`None`: the file is as it was). Only the last save handed over counts; until it ends,
-    /// the file is still being written.
+    /// (`None`: the file is as it was). Keep successful stamps even when a newer save is
+    /// pending, so that if the newer save fails, its retry uses what the earlier one wrote.
+    /// The file still counts as being written until the last save handed over ends.
     pub fn written(&mut self, path: &Path, seq: u64, now: Option<Option<Stamp>>) {
-        if self.writing.get(path) != Some(&seq) {
+        let Some(&last) = self.writing.get(path) else { return };
+        if seq > last {
             return;
         }
-        self.writing.remove(path);
+        if seq == last {
+            self.writing.remove(path);
+        }
         if let Some(now) = now {
             self.set(path, now);
         }
@@ -169,13 +173,19 @@ mod tests {
         });
         assert!(first.is_some_and(|first| first != read), "the file on disk is new");
         assert_eq!(stamps.check(&song), Now::Same, "the app's own save, not a change made outside");
-        // The first ending changes nothing while the second is on its way.
+        // The first ending still leaves the second on its way.
         stamps.written(&song, 1, first);
         assert!(stamps.is_writing(&song));
         assert_eq!(stamps.check(&song), Now::Same);
-        // The second, written, is how the app last saw the file.
+        // The second fails. Its retry can still write over the first one's file.
+        stamps.written(&song, 2, None);
+        assert!(!stamps.is_writing(&song));
+        assert_eq!(stamps.check(&song), Now::Same, "a failed second save still leaves the first save on disk");
+        assert_eq!(stamps.guard(&song), Guard::Unchanged(stamp(&song)), "the retry may write over the first save");
+        stamps.writing(&song, 3);
+        // The retry, written, is how the app last saw the file.
         std::fs::write(&song, "the app's second save, longer").unwrap();
-        stamps.written(&song, 2, Some(stamp(&song)));
+        stamps.written(&song, 3, Some(stamp(&song)));
         assert!(!stamps.is_writing(&song));
         assert_eq!(stamps.check(&song), Now::Same);
         assert_eq!(stamps.guard(&song), Guard::Unchanged(stamp(&song)));
@@ -183,8 +193,8 @@ mod tests {
         std::fs::write(&song, "changed by someone else").unwrap();
         assert_eq!(stamps.check(&song), Now::Changed);
         // A save that ended unwritten (kept from that change, or failed) leaves the last stamp.
-        stamps.writing(&song, 3);
-        stamps.written(&song, 3, None);
+        stamps.writing(&song, 4);
+        stamps.written(&song, 4, None);
         assert_eq!(stamps.check(&song), Now::Changed);
         let _ = std::fs::remove_dir_all(&dir);
     }
