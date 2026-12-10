@@ -1522,8 +1522,10 @@ pub fn toolbar(ui: &mut egui::Ui, show: &Show, state: &mut HomeState, commands: 
         // 140 points wide; it is as wide whether a timer runs or not, so nothing moves when one
         // starts.
         let room = clock.min.x - 14.0 - (switch.max.x + 14.0);
-        // The name is shown while the search has its least room beside it.
-        let name_fits = room + if name_shown { 0.0 } else { -name_room } >= FIND_LEAST;
+        // The name is shown while the search has its least room beside it, and again where
+        // the search has no room even without it.
+        let (with_name, without) = if name_shown { (room, room + name_room) } else { (room - name_room, room) };
+        let name_fits = with_name >= FIND_LEAST || without < FIND_LEAST;
         if name_fits != name_shown {
             ui.data_mut(|data| data.insert_temp(bar_name_id(), name_fits));
             ui.ctx().request_repaint();
@@ -11327,6 +11329,12 @@ pub mod tests {
                         assert!(name_shown(&ctx), "{language:?}: a wide window shows the name");
                     }
                 }
+                // Too narrow for the search even alone, the name is back in its place.
+                for time in [0.5, 0.6, 0.7] {
+                    toolbar_in(&ctx, &show, &mut state, time, 700.0);
+                }
+                assert!(state.find_rect.is_none(), "{language:?}");
+                assert!(name_shown(&ctx), "{language:?}");
                 // Wider again, the name comes back.
                 for time in [1.0, 1.1, 1.2] {
                     toolbar_in(&ctx, &show, &mut state, time, 1440.0);

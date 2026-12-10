@@ -1427,7 +1427,8 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   search shrinks, saying its short words ("Find") once the usual ones no longer fit, down to
   100 points; before it would have less than that, the name SoftPresenter beside the mark is
   left out and the mark stands alone (so the search still shows at 1100 points wide in every
-  language); only with less room than that is the search left out.
+  language); only with less room than that is the search left out, and the name is then back in its
+  place. German has no short words of its own yet, and says "Find" there.
 - **Quick Help:** the top bar's `?` switches it on and off (off on a new install, and remembered
   after that). On, everything that can be pointed at (every key, field, switch, tab, slide, list
   row and card) says what it does in one plain sentence under it; a switch or key in a row of
