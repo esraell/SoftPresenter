@@ -29,6 +29,9 @@ impl Use {
     }
 }
 
+/// How long a song's use is kept.
+const KEPT_FOR: Months = Months::new(24);
+
 #[derive(Default)]
 pub struct History {
     path: Option<PathBuf>,
@@ -47,6 +50,11 @@ impl History {
         })
     }
 
+    /// The uses kept, read at the start. A use is kept two years ([`KEPT_FOR`]), counted back from
+    /// the newest in the file or today, whichever is earlier: never from the computer's clock alone,
+    /// which may be set years wrong as it starts. Nor are uses dropped across a gap of more than two
+    /// years between them, which is a clock that jumped rather than two years of services. A line
+    /// that can't be read is kept as it is, and left out of reports.
     fn load(path: PathBuf, today: NaiveDate) -> io::Result<Self> {
         let mut history = Self { path: Some(path.clone()), ..Self::default() };
         let bytes = match fs::read(&path) {
@@ -54,18 +62,37 @@ impl History {
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(history),
             Err(error) => return Err(error),
         };
-        let cutoff = today.checked_sub_months(Months::new(24)).unwrap_or(NaiveDate::MIN);
+        // Each line, with its use when it can be read. The piece after the last newline is a line
+        // too when it holds something: a write cut short.
+        type Line<'a> = (&'a [u8], Option<(NaiveDate, Use)>);
+        let lines: Vec<Line> = bytes
+            .split(|byte| *byte == b'\n')
+            .filter(|line| !line.trim_ascii().is_empty())
+            .map(|line| {
+                let read = serde_json::from_slice::<Use>(line).ok();
+                (line, read.and_then(|row| Some((row.time()?.date_naive(), row))))
+            })
+            .collect();
+        let days = || lines.iter().filter_map(|(_, read)| read.as_ref().map(|(day, _)| *day));
+        let newest = days().max().map_or(today, |newest| newest.min(today));
+        let mut cutoff = newest.checked_sub_months(KEPT_FOR).unwrap_or(NaiveDate::MIN);
+        let (gone, still) = (days().filter(|day| *day < cutoff).max(), days().filter(|day| *day >= cutoff).min());
+        if let (Some(gone), Some(still)) = (gone, still)
+            && still.checked_sub_months(KEPT_FOR).is_some_and(|two_years_before| gone < two_years_before)
+        {
+            cutoff = NaiveDate::MIN;
+        }
         let mut kept = Vec::new();
-        for line in bytes.split(|byte| *byte == b'\n') {
-            if let Ok(row) = serde_json::from_slice::<Use>(line)
-                && let Some(time) = row.time()
-                && time.date_naive() >= cutoff
-            {
-                history.seen.insert((time.date_naive(), row.item, row.song.clone()));
+        for (line, read) in lines {
+            if let Some((day, row)) = read {
+                if day < cutoff {
+                    continue;
+                }
+                history.seen.insert((day, row.item, row.song.clone()));
                 history.uses.push(row);
-                kept.extend_from_slice(line);
-                kept.push(b'\n');
             }
+            kept.extend_from_slice(line);
+            kept.push(b'\n');
         }
         if kept != bytes {
             crate::whole_file::replace(&path, &path.with_extension("jsonl.tmp"), &kept)?;
@@ -429,5 +456,41 @@ mod tests {
         assert!(kept.contains("2024-12-08"), "{kept}");
         assert_eq!(kept.lines().count(), 3, "{kept}");
         assert_eq!(history.report(Range::default())[0].count, 3);
+    }
+
+    #[test]
+    fn song_use_history_keeps_every_use_with_the_clock_years_wrong_and_lines_it_cant_read() {
+        let dir = TestDir::new("song-uses-clock");
+        let path = dir.0.join("song-uses.jsonl");
+        let mut history = History::load(path.clone(), date("2026-12-08").unwrap()).unwrap();
+        for day in ["2025-01-12", "2026-06-07", "2026-12-06"] {
+            history.record(row(day, 1, "river", "River", "4321"), date(day).unwrap()).unwrap();
+        }
+        // A line no version of the app wrote whole, and one cut short at the end.
+        let mut file = OpenOptions::new().append(true).open(&path).unwrap();
+        file.write_all(b"{\"shown_at\": not json}\n{\"shown_at\":\"2026-12-0").unwrap();
+        drop(file);
+        let written = fs::read_to_string(&path).unwrap();
+        // The clock thirty years ahead as the app starts, a song shown then, and again started.
+        let ahead = date("2056-12-08").unwrap();
+        let mut history = History::load(path.clone(), ahead).unwrap();
+        assert_eq!(history.uses.len(), 3);
+        history.record(row("2056-12-08", 2, "river", "River", "4321"), ahead).unwrap();
+        let history = History::load(path.clone(), ahead).unwrap();
+        assert_eq!(history.uses.len(), 4, "every use is kept");
+        let kept = fs::read_to_string(&path).unwrap();
+        for line in written.lines() {
+            assert!(kept.contains(line), "{line:?} is kept: {kept}");
+        }
+        assert!(kept.contains("\"2026-12-0\n"), "the line cut short ends, so the next use isn't joined to it: {kept}");
+        // The clock put right: still nothing lost, and what can't be read isn't in a report.
+        let history = History::load(path.clone(), date("2026-12-10").unwrap()).unwrap();
+        assert_eq!(history.uses.len(), 4);
+        let range = Range::new(date("2025-01-01"), date("2026-12-31")).unwrap();
+        assert_eq!(history.report(range)[0].count, 3);
+        // A file with nothing wrong in it is left as it is.
+        let before = fs::read(&path).unwrap();
+        History::load(path.clone(), date("2026-12-10").unwrap()).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), before);
     }
 }
