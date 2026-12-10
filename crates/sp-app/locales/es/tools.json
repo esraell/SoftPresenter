@@ -227,7 +227,6 @@
   "tools.stage.edit_layouts.hint": "Organizar lo que muestran las pantallas del escenario",
   "tools.stage.switch_to": "Cambiar el escenario a {name}",
   "tools.stage.message.field": "Una nota para los que están en el escenario",
-  "tools.voxlive.off_screen": "Quitar de pantalla",
   "tools.voxlive.captions": "Subtítulos",
   "tools.voxlive.reference": "Pasaje bíblico",
   "tools.voxlive.off_screen.hint": "Quitar estos subtítulos de las pantallas",

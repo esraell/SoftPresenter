@@ -24,8 +24,8 @@ use crate::messages::Message;
 use crate::quick_help::Hint;
 use crate::screens::Kind;
 use crate::studio::{
-    CARD, CARD_SHOWN, Flat, HOVER, TEXT, TEXT_DIM, TEXT_FAINT, Thumb, clicked_by_pointer, fixed, fixed_semibold,
-    flat_button, flat_button_width, own_picture, paint_spaced, quiet_icon, semibold, signature, spaced,
+    TEXT, TEXT_DIM, TEXT_FAINT, Thumb, clicked_by_pointer, fixed, fixed_semibold, own_picture, paint_spaced,
+    quiet_icon, semibold, signature, spaced,
 };
 use crate::timers::{self, Timer};
 
@@ -179,8 +179,6 @@ fn kit_sample_asked() -> bool {
 
 /// The room between a tab's heading and its cards, and between one card and the next.
 const GAP: f32 = 7.0;
-/// The room inside a card, round what it holds.
-const CARD_MARGIN: egui::Margin = egui::Margin { left: 13, right: 10, top: 9, bottom: 9 };
 /// The room between the parts of a card.
 const CARD_GAP: f32 = 10.0;
 /// The face of a card's name.
@@ -202,59 +200,15 @@ fn heading(ui: &mut egui::Ui, title: &str, add: Option<&str>) -> (Rect, bool) {
     (shown.row, clicked)
 }
 
-/// A card: the plate every card is drawn on (or, until its tab is rebuilt on the kit, a tint
-/// of the card grey that says its thing is on screen or running), round corners, and room
-/// round what it holds. The plate is drawn behind what the card holds, once they are laid out,
-/// so `contents` may change it through the `fill` it is given: a card whose face takes a click
-/// is drawn lighter while the pointer rests on it.
-fn card<R>(ui: &mut egui::Ui, fill: Color32, contents: impl FnOnce(&mut egui::Ui, &mut Color32) -> R) -> R {
-    let behind = ui.painter().add(egui::Shape::Noop);
-    let mut prepared = egui::Frame::new().inner_margin(CARD_MARGIN).begin(ui);
-    let mut fill = fill;
-    let inside = &mut prepared.content_ui;
-    inside.set_width(inside.available_width());
-    let inner = contents(inside, &mut fill);
-    let rect = prepared.end(ui).rect;
-    let painter = ui.painter();
-    // Painted into the place kept for it, behind what the card holds.
-    let plate = if fill == CARD || fill == HOVER {
-        kit::plate_shape(rect, kit::CARD_CORNER, fill == HOVER)
-    } else {
-        egui::Shape::rect_filled(rect, kit::CARD_CORNER, fill)
-    };
-    painter.set(behind, plate);
-    inner
-}
-
 /// While the numbers show on the open tab (after modifier-1 to 7), the card's number at its
 /// top left corner; and whether it was just picked by its number, which does what the card's
-/// main key does. `row` is the card's first line; `place` counts from 0.
-fn numbered(ui: &egui::Ui, state: &HomeState, row: Rect, place: usize) -> bool {
-    let card = Rect::from_min_max(
-        row.min - vec2(f32::from(CARD_MARGIN.left), f32::from(CARD_MARGIN.top)),
-        row.max + vec2(f32::from(CARD_MARGIN.right), f32::from(CARD_MARGIN.bottom)),
-    );
-    numbered_at(ui, &state.numbers, card, place)
-}
-
-/// The same for a thing whose whole rectangle is known (a stage layout's tile, a track's row).
+/// main key does. `place` counts from 0.
 fn numbered_at(ui: &egui::Ui, numbers: &Option<crate::keys::Numbers>, rect: Rect, place: usize) -> bool {
     use crate::keys::{Numbers, NumbersOf};
     if place < 9 && Numbers::showing(numbers, NumbersOf::Tab) {
         crate::keys::number_badge(ui.painter(), rect, place + 1);
     }
     Numbers::picked(numbers, NumbersOf::Tab, place)
-}
-
-/// The part of a card behind its keys, which takes a right-click (for the card's menu), a
-/// double-click and the pointer for a tooltip. `row` is the card's first line; this reaches
-/// out over the card's margins.
-fn card_back(ui: &egui::Ui, row: Rect, id: egui::Id) -> egui::Response {
-    let reach = Rect::from_min_max(
-        row.min - vec2(f32::from(CARD_MARGIN.left), f32::from(CARD_MARGIN.top)),
-        row.max + vec2(f32::from(CARD_MARGIN.right), f32::from(CARD_MARGIN.bottom)),
-    );
-    ui.interact(reach, id, Sense::click())
 }
 
 /// A macro's or a timer's card is carried by `grip`, the part of it clear of its keys (its
@@ -3186,7 +3140,7 @@ fn stage_tab(ui: &mut egui::Ui, show: &sp_engine::Show, state: &mut HomeState, t
 
 /// The VoxLive tab: the church's VoxLive screens, a card each. A click on a card (or its Show)
 /// puts that screen's captions on the screens in place of what is there (a verse, a song); a
-/// click on it again leaves them there. Only Off Screen, the button of the card on screen, takes
+/// click on it again leaves them there. Only On screen, the key of the card on screen, takes
 /// them off; a click on a verse puts the verse on in their place. On the Bible page too, where
 /// this column stays.
 fn voxlive_tab(ui: &mut egui::Ui, show: &sp_engine::Show, state: &mut HomeState) {
@@ -3198,73 +3152,75 @@ fn voxlive_tab(ui: &mut egui::Ui, show: &sp_engine::Show, state: &mut HomeState)
     ui.painter().text(row.right_center(), Align2::RIGHT_CENTER, from, FontId::proportional(11.5), TEXT_FAINT);
     kit::under_heading(ui);
     let live = show.live().filter(|at| at.presentation == slot).map(|at| at.slide);
-    let button_font = FontId::proportional(12.5);
-    let (show_words, off_screen) = (t("tools.show", "Show"), t("tools.voxlive.off_screen", "Off Screen"));
-    let button_wide = flat_button_width(ui, &[show_words, off_screen], &button_font, 13.0);
-    let show_hint = || t("tools.voxlive.show.hint", "Put these captions on the screens, in place of what is there");
+    let (show_words, on_screen) = (t("tools.show", "Show"), t("dash.translation.on_screen", "On screen"));
+    let button_wide = kit::word_key_width(ui, &[show_words, on_screen]);
+    let show_hint = t("tools.voxlive.show.hint", "Put these captions on the screens, in place of what is there");
     for (index, (group, _)) in item.slides().enumerate() {
         let on = live == Some(index);
-        card(ui, if on { CARD_SHOWN } else { CARD }, |ui, _| {
-            let width = ui.available_width();
-            let text_wide = width - button_wide - CARD_GAP;
-            let name = fitted(ui, &group.name, name_font(), TEXT, text_wide, 2);
-            // Under the name, the screen's language and what it shows, as VoxLive says them
-            // (the screen found by its own id, which the slide's is made from).
-            let about = crate::voxlive::screen_of(&state.voxlive.screens, group).map(|screen| {
-                let shows = match screen.mode.as_str() {
-                    "captions" => t("tools.voxlive.captions", "Captions"),
-                    "reference" => t("tools.voxlive.reference", "Bible passage"),
-                    other => other,
+        let card =
+            kit::Card::new(egui::Id::unique(("voxlive card", index))).plain().pressed().lamp(on.then_some(kit::HOT));
+        let shown = card.show(
+            ui,
+            state,
+            |ui, row, state| {
+                let y = row.center().y;
+                let button =
+                    Rect::from_center_size(pos2(row.max.x - button_wide / 2.0, y), vec2(button_wide, kit::FIELD));
+                let text_wide = button.min.x - CARD_GAP - row.min.x;
+                let name = fitted(ui, &group.name, name_font(), TEXT, text_wide, 2);
+                // Under the name, the screen's language and what it shows, as VoxLive says them
+                // (the screen found by its own id, which the slide's is made from).
+                let about = crate::voxlive::screen_of(&state.voxlive.screens, group).map(|screen| {
+                    let shows = match screen.mode.as_str() {
+                        "captions" => t("tools.voxlive.captions", "Captions"),
+                        "reference" => t("tools.voxlive.reference", "Bible passage"),
+                        other => other,
+                    };
+                    [screen.language.to_uppercase(), shows.to_owned()]
+                        .into_iter()
+                        .filter(|part| !part.is_empty())
+                        .collect::<Vec<_>>()
+                        .join(" \u{b7} ")
+                });
+                let sub = about
+                    .filter(|about| !about.is_empty())
+                    .map(|about| fitted(ui, &about, FontId::proportional(12.0), TEXT_FAINT, text_wide, 1));
+                let block = name.size().y + sub.as_ref().map_or(0.0, |sub| sub.size().y);
+                let top = y - block / 2.0;
+                let name_tall = name.size().y;
+                ui.painter().galley(pos2(row.min.x, top), name, TEXT);
+                if let Some(sub) = sub {
+                    ui.painter().galley(pos2(row.min.x, top + name_tall), sub, TEXT_FAINT);
+                }
+                let id = egui::Id::unique(("voxlive show", index));
+                let (words, hint) = if on {
+                    (on_screen, t("tools.voxlive.off_screen.hint", "Take these captions off the screens"))
+                } else {
+                    (show_words, show_hint)
                 };
-                [screen.language.to_uppercase(), shows.to_owned()]
-                    .into_iter()
-                    .filter(|part| !part.is_empty())
-                    .collect::<Vec<_>>()
-                    .join(" \u{b7} ")
-            });
-            let sub = about
-                .filter(|about| !about.is_empty())
-                .map(|about| fitted(ui, &about, FontId::proportional(12.0), TEXT_FAINT, text_wide, 1));
-            let block = name.size().y + sub.as_ref().map_or(0.0, |sub| sub.size().y);
-            let (row, _) = ui.allocate_exact_size(vec2(width, block.max(30.0)), Sense::hover());
-            // The whole card puts the captions on; on screen already, they stay (it is no switch).
-            let back = card_back(ui, row, egui::Id::unique(("voxlive card", index))).hint(show_hint());
-            let y = row.center().y;
-            let top = y - block / 2.0;
-            let name_tall = name.size().y;
-            ui.painter().galley(pos2(row.min.x, top), name, TEXT);
-            if let Some(sub) = sub {
-                ui.painter().galley(pos2(row.min.x, top + name_tall), sub, TEXT_FAINT);
-            }
-            let button = Rect::from_min_size(pos2(row.max.x - button_wide, y - 15.0), vec2(button_wide, 30.0));
-            let id = egui::Id::unique(("voxlive show", index));
-            let picked = numbered(ui, state, row, index);
-            // Only the pointer's click puts the captions on or takes them off, never Return or
-            // Space on the card or its key while it has the keyboard (Tab gives it that): a key
-            // pressed for the show must not start the captions. Its number (modifier-7, then the
-            // number) still does.
-            if on {
-                let hint = t("tools.voxlive.off_screen.hint", "Take these captions off the screens");
-                let key = flat_button(ui, button, id, off_screen, button_font.clone(), Flat::On, true);
-                if clicked_by_pointer(&key.hint(hint)) {
-                    state.voxlive_off = true;
+                let key = kit::word_key(ui, button, id, words, on, true).hint(hint);
+                if clicked_by_pointer(&key) {
+                    if on {
+                        state.voxlive_off = true;
+                    } else {
+                        state.voxlive_go = Some((index, crate::voxlive::PutOnBy::Click));
+                    }
                 }
-            } else {
-                let show = flat_button(ui, button, id, show_words, button_font.clone(), Flat::Plain, true);
-                if clicked_by_pointer(&show.hint(show_hint())) {
-                    state.voxlive_go = Some((index, crate::voxlive::PutOnBy::Click));
-                }
+            },
+            |_, _| {},
+        );
+        // Return and Space are for the show. A pointer click or the card's number puts its
+        // captions on, and only the key takes them off.
+        let clicked = clicked_by_pointer(&shown.head);
+        let head = shown.head.hint(show_hint);
+        let picked = numbered_at(ui, &state.numbers, head.rect, index);
+        if !on {
+            if clicked {
+                state.voxlive_go = Some((index, crate::voxlive::PutOnBy::Click));
+            } else if picked {
+                state.voxlive_go = Some((index, crate::voxlive::PutOnBy::Number));
             }
-            // The card on screen already asks for nothing: putting the same captions on again
-            // would only go to their slide again.
-            if !on {
-                if clicked_by_pointer(&back) {
-                    state.voxlive_go = Some((index, crate::voxlive::PutOnBy::Click));
-                } else if picked {
-                    state.voxlive_go = Some((index, crate::voxlive::PutOnBy::Number));
-                }
-            }
-        });
+        }
     }
 }
 
@@ -5107,7 +5063,7 @@ mod tests {
 
     /// The VoxLive tab: a click anywhere on a screen's card puts its captions on; a second click
     /// on the card, with them on screen, leaves them there (it is no switch); the button of the
-    /// card on screen reads Off Screen, and only it takes them off. Nothing is written under the
+    /// card on screen reads On screen, and only it takes them off. Nothing is written under the
     /// cards.
     #[test]
     fn a_voxlive_card_puts_it_up_and_only_off_screen_takes_it_down() {
@@ -5150,18 +5106,66 @@ mod tests {
         assert_eq!(state.voxlive_go, None, "its number, with them on");
         // Its button now takes them off.
         assert!(!texts.iter().any(|(text, _)| text == "Show"), "no Show while on screen");
-        let off = place_of(&texts, "Off Screen");
+        let off = place_of(&texts, "On screen");
         let texts = point(&ctx, &show, &mut state, off, true);
-        assert!(state.voxlive_off, "Off Screen takes them off");
+        assert!(state.voxlive_off, "On screen takes them off");
         assert_eq!(state.voxlive_go, None, "and asks for nothing on");
         // Nothing written under the cards: the last words drawn are the card's.
         let card_bottom =
-            texts.iter().filter(|(text, _)| *text == label || text == "Off Screen" || text.ends_with("Captions"));
+            texts.iter().filter(|(text, _)| *text == label || text == "On screen" || text.ends_with("Captions"));
         let card_bottom = card_bottom.map(|(_, at)| at.max.y);
         let card_bottom = card_bottom.fold(f32::MIN, f32::max);
         let below: Vec<&String> =
             texts.iter().filter(|(_, at)| at.min.y > card_bottom + 12.0).map(|(text, _)| text).collect();
         assert!(below.is_empty(), "nothing under the cards: {below:?}");
+    }
+
+    #[test]
+    fn a_live_voxlive_card_has_a_plain_plate_lit_lamp_and_latched_key() {
+        use sp_engine::{Command, SlideRef};
+
+        let screen = crate::voxlive::Screen {
+            id: "abc2345".to_owned(),
+            name: "Spanish".to_owned(),
+            language: "es".to_owned(),
+            mode: "captions".to_owned(),
+            url: "https://voxlive.app/listen/grace/screen/abc2345".to_owned(),
+            ..Default::default()
+        };
+        let item = crate::voxlive::item(std::slice::from_ref(&screen));
+        let mut show = sp_engine::Show::new(vec![Arc::new(item)]);
+        let ctx = egui::Context::default();
+        let mut state = HomeState { voxlive_slot: Some(0), live_tab: 6, ..HomeState::default() };
+        state.voxlive.screens = vec![screen];
+        let card = egui::Id::unique(("voxlive card", 0usize));
+        let key_id = egui::Id::unique(("voxlive show", 0usize));
+        let lamp = card.with("card lamp");
+
+        let (texts, blocks) = drawn(&ctx, &show, &mut state, vec![], next(&ctx));
+        let key = ctx.read_response(key_id).expect("captions key").rect;
+        assert!(key.contains(place_of(&texts, "Show")));
+        assert!(
+            blocks
+                .iter()
+                .any(|(rect, fill)| { *fill == kit::KEY && rect.contains(key.center()) && rect.min.y == key.min.y })
+        );
+        let dark = kit::lit_amount(&ctx, lamp, false, kit::Pace::Lamp);
+        assert_eq!(dark, 0.0);
+
+        show.apply(Command::GoTo(SlideRef { presentation: 0, slide: 0 }));
+        frame(&ctx, &show, &mut state, vec![], next(&ctx));
+        let (texts, blocks) = drawn(&ctx, &show, &mut state, vec![], next(&ctx));
+        let plate = ctx.read_response(card.with("card")).expect("captions card").rect;
+        assert_eq!(ctx.read_response(key_id).expect("captions key").rect, key);
+        assert!(key.contains(place_of(&texts, "On screen")));
+        assert!(
+            blocks.iter().any(|(rect, fill)| {
+                *fill == kit::SEL && rect.contains(key.center()) && rect.min.y == key.min.y + 1.0
+            })
+        );
+        assert!(blocks.iter().any(|(rect, fill)| *fill == kit::plate_face(false) && *rect == plate));
+        assert_eq!(ctx.data(|data| data.get_temp::<Color32>(lamp.with("lamp colour"))), Some(kit::HOT));
+        assert!(kit::lit_amount(&ctx, lamp, true, kit::Pace::Lamp) > dark);
     }
 
     /// Only the pointer's click on a VoxLive card, or the card's number, puts its captions on:
@@ -5187,7 +5191,9 @@ mod tests {
         let key =
             |key| Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE };
         let texts = frame(&ctx, &show, &mut state, vec![], next(&ctx));
-        for focused in [egui::Id::unique(("voxlive show", 0usize)), egui::Id::unique(("voxlive card", 0usize))] {
+        for focused in
+            [egui::Id::unique(("voxlive show", 0usize)), egui::Id::unique(("voxlive card", 0usize)).with("card")]
+        {
             for pressed in [egui::Key::Enter, egui::Key::Space] {
                 ctx.memory_mut(|memory| memory.request_focus(focused));
                 frame(&ctx, &show, &mut state, vec![], next(&ctx));
@@ -5361,7 +5367,7 @@ mod tests {
         assert_eq!(state.screens[0].stage_layout, Some(layouts[1].id), "a click switches the stage layout");
     }
 
-    /// Off Screen, the key of the VoxLive card that is on screen, is the same as its Show: Return
+    /// On screen, the key of the VoxLive card that is on screen, is the same as its Show: Return
     /// or Space on it while it has the keyboard takes nothing off; the pointer's click does.
     #[test]
     fn voxlive_off_screen_takes_them_down_by_a_click_never_by_enter_on_its_focused_button() {
@@ -5383,13 +5389,13 @@ mod tests {
         state.voxlive.screens = vec![screen];
         let key = egui::Id::unique(("voxlive show", 0usize));
         let texts = frame(&ctx, &show, &mut state, vec![], next(&ctx));
-        assert!(texts.iter().any(|(text, _)| text == "Off Screen"), "the card on screen says Off Screen");
+        assert!(texts.iter().any(|(text, _)| text == "On screen"), "the card on screen says On screen");
         press_enter_and_space_on(&ctx, &show, &mut state, key, |state, pressed| {
-            assert!(!state.voxlive_off, "{pressed:?} on Off Screen takes nothing off");
+            assert!(!state.voxlive_off, "{pressed:?} on On screen takes nothing off");
             assert_eq!(state.voxlive_go, None, "and asks for nothing");
         });
         click(&ctx, &show, &mut state, key, egui::Vec2::ZERO);
-        assert!(state.voxlive_off, "a click on Off Screen takes them off");
+        assert!(state.voxlive_off, "a click on On screen takes them off");
     }
 
     #[test]

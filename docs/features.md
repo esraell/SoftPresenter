@@ -3539,21 +3539,22 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   the playlist in front, and `sp select VoxLive` shows it by itself (the window has no other way
   to show it by itself). Clicking one of its slides puts that screen's live captions on the
   screens in place of what was there (a verse, a song); clicking the verse brings it back. The
-  **Translation tab** (VoxLive's; its page is headed TRANSLATION, with "from VoxLive" at the
-  right, and Settings › Integrations still says VoxLive) beside Timers, Messages and the rest (in the right column, so on the Bible page
-  too) has the same screens as cards: a click on a card, or on its Show, puts that screen's
-  captions on, and a second click on the card leaves them on (it is no switch); only a click
-  does, or the card's number, never Return or Space on a card or Show that has the keyboard, and
-  the log says what put them on (`[voxlive] on screen: NAME, by a click`, `its number` or `sp`). The card on screen
-  has Off Screen instead of Show, the only key there that takes them off (the slide layer
-  cleared, as Clear does; a verse clicked puts the verse on in their place). Nothing is written
-  under the cards. A screen's live display, which can start a paid
+  **Translation tab** sits in the right column beside Timers and Messages, on the Bible page too.
+  Its heading says TRANSLATION with "from VoxLive" at the right, and Settings › Integrations
+  still says VoxLive. Each screen has a card with its name, language and kind.
+  Clicking the card or its Show key, or choosing the card's number,
+  puts its captions on. Clicking the card again leaves them on. Return and Space on a focused
+  card or key leave the captions as they are. The log says what put them on
+  (`[voxlive] on screen: NAME, by a click`, `its number` or `sp`). While a card's captions are
+  up, its orange lamp lights and its key stays down and reads On screen. Clicking that key takes
+  the captions off by clearing the slide layer, just as Clear does. Clicking a verse puts it on
+  in their place. Nothing is written under the cards. A screen's live display, which can start a paid
   translation, is opened only on the real screens, and only while a screen going out shows the
   captions (an audience screen whose VoxLive captions are on, or one a stage screen going out
   shows a picture of): with every screen's switch off, it isn't opened at all, and it opens at once
   when one is switched on while the captions are up. Thumbnails and the editor show its free test
-  pattern. It is closed, its window with it, as soon as the captions leave every screen (Off
-  Screen, a clear, another slide, or a screen's switch or the screen itself turned off), and
+  pattern. It is closed, its window with it, as soon as the captions leave every screen
+  (the On screen key, a clear, another slide, or a screen's switch or the screen itself turned off), and
   opened anew each time they go back on, so they start again with none of the earlier captions.
   Put on, the screens keep what they showed until its page has drawn, for at most the 10 seconds
   a video's first picture is waited for, so the transition goes to the captions themselves rather

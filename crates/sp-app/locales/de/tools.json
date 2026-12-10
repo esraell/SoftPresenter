@@ -226,7 +226,6 @@
   "tools.stage.edit_layouts.hint": "Festlegen, was die Bildschirme auf der Bühne zeigen",
   "tools.stage.switch_to": "Die Bühne auf das Layout „{name}“ umschalten",
   "tools.stage.message.field": "Eine Notiz für die Leute auf der Bühne",
-  "tools.voxlive.off_screen": "Ausblenden",
   "tools.voxlive.captions": "Untertitel",
   "tools.voxlive.reference": "Bibelstelle",
   "tools.voxlive.off_screen.hint": "Diese Untertitel von den Bildschirmen nehmen",

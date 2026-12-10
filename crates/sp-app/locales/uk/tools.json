@@ -227,7 +227,6 @@
   "tools.stage.edit_layouts.hint": "Розташувати те, що показують екрани для сцени",
   "tools.stage.switch_to": "Перемкнути сцену на {name}",
   "tools.stage.message.field": "Нотатка для тих, хто на сцені",
-  "tools.voxlive.off_screen": "Прибрати з екрана",
   "tools.voxlive.captions": "Субтитри",
   "tools.voxlive.reference": "Уривок Біблії",
   "tools.voxlive.off_screen.hint": "Прибрати ці субтитри з екранів",

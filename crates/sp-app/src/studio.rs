@@ -585,10 +585,6 @@ pub fn round_key(ui: &egui::Ui, centre: egui::Pos2, side: f32, id: &str, fill: C
     response
 }
 
-/// A card whose thing is on screen (a message, a prop): the on-screen orange mixed 16% into a
-/// card's grey. Its button stays the grey of a choice that is on.
-pub const CARD_SHOWN: Color32 = Color32::from_rgb(0x46, 0x29, 0x22);
-
 /// How a flat button is drawn: plain (the button grey), on (the lighter grey of a choice that
 /// is on, with a faint inner edge), the one main action of its place (the ink, with dark
 /// words), or amber, which marks what is new (the key that brings an update in): amber mixed

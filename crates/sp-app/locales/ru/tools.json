@@ -227,7 +227,6 @@
   "tools.stage.edit_layouts.hint": "Расположить то, что показывают экраны для сцены",
   "tools.stage.switch_to": "Переключить сцену на макет {name}",
   "tools.stage.message.field": "Заметка для тех, кто на сцене",
-  "tools.voxlive.off_screen": "Убрать с экрана",
   "tools.voxlive.captions": "Субтитры",
   "tools.voxlive.reference": "Отрывок из Библии",
   "tools.voxlive.off_screen.hint": "Убрать эти субтитры с экранов",
