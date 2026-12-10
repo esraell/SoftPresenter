@@ -63,6 +63,8 @@
   "notices.undo.changed": "{name} ha cambiado desde entonces, así que no se puede deshacer.",
   "notices.undo.samples_changed": "Los fondos de ejemplo han cambiado desde entonces, así que no se puede hacer.",
   "notices.undo.import_changed": "La lista o la biblioteca en la que se importó ha cambiado desde entonces, así que no se puede hacer.",
+  "notices.undo.import_in_playlist": "{title} está ahora en la lista {playlist}, así que la importación no se puede deshacer.",
+  "notices.undo.import_in_library": "{title} está ahora en la biblioteca {library}, así que la importación no se puede deshacer.",
   "notices.undo.kind_changed": "{name} ({kind}) ha cambiado desde entonces, así que no se puede deshacer.",
   "notices.undo.kind.playlist": "lista",
   "notices.undo.kind.library": "biblioteca",

@@ -5761,6 +5761,45 @@ fn undo_from_all_songs_removes_the_imported_files_across_a_restart() {
     copy.quit().assert_clean(&run);
 }
 
+#[test]
+fn undo_of_an_all_songs_import_is_refused_while_a_playlist_lists_its_song() {
+    let Some(run) = Run::new("undo_of_an_all_songs_import_is_refused_while_a_playlist_lists_its_song") else {
+        return;
+    };
+    let file = run.file("Listed import.txt");
+    std::fs::write(&file, "[Verse 1]\nWords kept for Sunday").expect("the song");
+    let copy = run.start(&[("SOFTPRESENTER_IMPORT_FILES", &file.to_string_lossy())]);
+    // A change before the import, for Undo to come to after it.
+    copy.ok(&["playlist", "new", "Earlier"]);
+    copy.ok(&["playlist", "delete", "Earlier"]);
+    copy.ok(&["library", "open", "all"]);
+    copy.ok(&["menu", "Import"]);
+    copy.wait_for("the song picked", Duration::from_secs(15), |status| status["selected_song"] == "Listed import");
+    copy.ok(&["playlist", "new", "Sunday"]);
+    copy.ok(&["playlist", "add", "Listed import", "to", "Sunday"]);
+    copy.refused(&["undo"], "Listed import is in the playlist Sunday now, so the import can't be undone.");
+    // Refused, the step is taken as any refused one is: Redo puts back nothing, writing no file
+    // over the one kept, and Undo is refused again.
+    copy.ok(&["redo"]);
+    copy.refused(&["undo"], "Listed import is in the playlist Sunday now");
+    // What came before the import can still be undone.
+    assert!(copy.ok(&["undo"]).text.contains("Earlier"));
+    assert!(copy.ok(&["playlists"]).text.contains("Earlier"));
+    let sunday = || copy.ok(&["playlist", "Sunday"]).data.to_string();
+    assert!(copy.ok(&["songs"]).text.contains("Listed import"));
+    assert!(sunday().contains("Listed import"), "{}", sunday());
+    let quitted = copy.quit();
+    quitted.assert_clean(&run);
+    assert!(!quitted.log.contains("did not save over"), "the Redo wrote over the song's file: {}", quitted.log);
+    // Its file was never deleted: the next start has the song, and Sunday finds it.
+    let copy = run.start(&[]);
+    assert!(copy.ok(&["songs"]).text.contains("Listed import"));
+    copy.ok(&["playlist", "open", "Sunday"]);
+    copy.ok(&["playlist", "go", "1", "1"]);
+    assert_eq!(copy.status()["live"]["song"], "Listed import", "{}", copy.status());
+    copy.quit().assert_clean(&run);
+}
+
 #[cfg(any(target_os = "macos", windows))]
 #[test]
 fn a_mixed_drop_imports_the_song_pdf_and_ordered_picture_slides_without_a_question() {

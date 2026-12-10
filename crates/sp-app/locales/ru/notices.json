@@ -63,6 +63,8 @@
   "notices.undo.changed": "{name}: с тех пор были изменения, поэтому это нельзя отменить.",
   "notices.undo.samples_changed": "Фоны-образцы с тех пор изменились, поэтому это невозможно.",
   "notices.undo.import_changed": "Список или библиотека, куда шёл импорт, с тех пор изменились, поэтому это невозможно.",
+  "notices.undo.import_in_playlist": "{title} теперь есть в списке {playlist}, поэтому импорт нельзя отменить.",
+  "notices.undo.import_in_library": "{title} теперь есть в библиотеке {library}, поэтому импорт нельзя отменить.",
   "notices.undo.kind_changed": "{kind} {name}: с тех пор были изменения, поэтому это нельзя отменить.",
   "notices.undo.kind.playlist": "Список",
   "notices.undo.kind.library": "Библиотека",

@@ -8112,6 +8112,13 @@ impl App {
     /// as `sp undo` says it, or why it couldn't be; `None` when the next step isn't a delete.
     fn undo_removed(&mut self, redo: bool) -> Option<Result<String, String>> {
         let removed = self.history.step_removed(redo)?;
+        // An import whose songs a playlist or library lists now can't be undone; the step is
+        // taken all the same, as any refused one is, so what came before it can still be undone.
+        if let removed::Removed::Import(added) = &removed
+            && let Some(why) = self.import_undo_refused(added, redo)
+        {
+            return Some(Err(why));
+        }
         let done = if removed.in_a_theme() {
             self.redo_theme_removed(&removed, !redo)
         } else if let removed::Removed::Import(added) = &removed {

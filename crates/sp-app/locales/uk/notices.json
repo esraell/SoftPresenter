@@ -63,6 +63,8 @@
   "notices.undo.changed": "{name} відтоді змінено, тож це не можна відмінити.",
   "notices.undo.samples_changed": "Зразки фонів відтоді змінено, тож це не можна зробити.",
   "notices.undo.import_changed": "Список або бібліотеку, куди йшов імпорт, відтоді змінено, тож це не можна зробити.",
+  "notices.undo.import_in_playlist": "{title} тепер є у списку {playlist}, тож імпорт не можна відмінити.",
+  "notices.undo.import_in_library": "{title} тепер є в бібліотеці {library}, тож імпорт не можна відмінити.",
   "notices.undo.kind_changed": "{name} ({kind}) відтоді змінено, тож це не можна відмінити.",
   "notices.undo.kind.playlist": "список",
   "notices.undo.kind.library": "бібліотека",

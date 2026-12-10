@@ -63,6 +63,8 @@
   "notices.undo.changed": "{name} wurde seitdem geändert, deshalb lässt sich das nicht widerrufen.",
   "notices.undo.samples_changed": "Die Beispielhintergründe wurden seitdem geändert, deshalb geht das nicht.",
   "notices.undo.import_changed": "Der Ablauf oder die Bibliothek, in die importiert wurde, wurde seitdem geändert, deshalb geht das nicht.",
+  "notices.undo.import_in_playlist": "{title} steht jetzt im Ablauf {playlist}, deshalb lässt sich der Import nicht widerrufen.",
+  "notices.undo.import_in_library": "{title} steht jetzt in der Bibliothek {library}, deshalb lässt sich der Import nicht widerrufen.",
   "notices.undo.kind_changed": "{name} ({kind}) wurde seitdem geändert, deshalb lässt sich das nicht widerrufen.",
   "notices.undo.kind.playlist": "Ablauf",
   "notices.undo.kind.library": "Bibliothek",

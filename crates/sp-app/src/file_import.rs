@@ -636,9 +636,43 @@ impl App {
         }
     }
 
+    /// Why Undo can't take back an import into All Songs, if it can't: the import's files go,
+    /// and a song in one now is in a playlist or library that would then list a song not there.
+    /// The playlist's or library's own imports only take their songs out of it, so are never
+    /// refused here; nor is a Redo. The step is taken all the same (`App::undo_removed`): a Redo
+    /// then puts back nothing, and Undo after it tries again.
+    pub(crate) fn import_undo_refused(&self, added: &Added, redo: bool) -> Option<String> {
+        let Added::AllSongs(songs) = added else { return None };
+        let state = &self.running.as_ref()?.home_state;
+        if redo {
+            return None;
+        }
+        songs.iter().find_map(|&at| {
+            let key = state.song_keys.get(at)?;
+            let title = self.show.presentations().get(at).map_or("", |song| song.title.as_str());
+            let lists = |item: &Item| matches!(item, Item::Song { key: have, .. } if have == key);
+            if let Some(playlist) = state.services.list.iter().find(|playlist| playlist.items.iter().any(lists)) {
+                return Some(crate::i18n::tf(
+                    "notices.undo.import_in_playlist",
+                    "{title} is in the playlist {playlist} now, so the import can't be undone.",
+                    &[("title", title), ("playlist", &playlist.name)],
+                ));
+            }
+            let library = state.libraries.iter().find(|library| library.has(key))?;
+            Some(crate::i18n::tf(
+                "notices.undo.import_in_library",
+                "{title} is in the library {library} now, so the import can't be undone.",
+                &[("title", title), ("library", &library.name)],
+            ))
+        })
+    }
+
     fn redo_all_songs_import(&mut self, songs: &[usize], redo: bool) -> bool {
         let Some(running) = self.running.as_mut() else { return false };
         let state = &mut running.home_state;
+        // What Undo took away: a Redo writes only these again. A song Undo was refused for kept
+        // its file, which a write expecting none would find changed and hold the song for.
+        let taken: Vec<usize> = songs.iter().copied().filter(|at| state.removed_songs.contains(at)).collect();
         if redo {
             state.removed_songs.retain(|at| !songs.contains(at));
         } else {
@@ -652,6 +686,9 @@ impl App {
                 continue;
             };
             if redo {
+                if !taken.contains(&at) {
+                    continue;
+                }
                 let mut save = crate::writer::Save::new(
                     file.clone(),
                     crate::writer::Kind::Song,
