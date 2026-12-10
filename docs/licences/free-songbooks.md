@@ -25,7 +25,7 @@ documentation names the site.
   offered: their links lead nowhere, and the site has them under no other name.
 - A file is installed only when it is byte for byte the one measured on 25 November 2026 (its
   size and SHA-256). If the site changes a file, the app refuses it and says so, and a church that
-  trusts a copy it has can bring it in with Import Songs › Song Files…. A new version of the app,
+  trusts a copy it has can bring it in with the Import files button (File › Import… on a Mac). A new version of the app,
   with the new file measured, offers the change.
 
 ## Whose songs they are
@@ -44,7 +44,7 @@ writers, they are kept as the song's details and shown in the copyright line as 
   body is read, nothing past the expected size is ever read (and never more than 16 MB), and the
   checksum is checked before anything is written. It is then read by the songbook import, read
   only, from a file in a folder of its own in the data folder, which is deleted once read.
-- Its songs come into the library as File › Import Songs brings a songbook's, each marked with the
+- Its songs come into the library as importing a songbook file brings them, each marked with the
   songbook it came from, so Remove can take back out the songs nobody changed and nothing else
   uses.
 

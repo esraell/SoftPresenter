@@ -758,7 +758,7 @@ the catalog, and the old one is marked gone.
 ## Free songbooks
 
 Songbooks shared free by churches (Russian, Ukrainian, Czech, Slovak, German and English), the
-same ones the window offers under Import Songs › Free Songbooks…. A songbook is downloaded from
+same ones the window offers under Free Songbooks… (the library chooser, or the File menu). A songbook is downloaded from
 the page that shares it only when it is installed, over HTTPS, and installed only when it is byte
 for byte the file this version expects (its size and SHA-256); its songs then come into the
 library as `song import` brings a songbook's: a library named after the songbook, each song

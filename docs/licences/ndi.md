@@ -51,7 +51,7 @@ ones. The app asks for the picture only, never audio, and shows it as it arrives
 - **Trademark notes.** "NDI" may be used only to say the product is compatible with NDI
   products, with a clear note that NDI® is a registered trademark of Vizrt NDI AB. Nothing may
   suggest NDI sponsors or endorses SoftPresenter. The SDK documentation also asks for a link
-  to <https://ndi.video/> wherever NDI is offered (the Screens window has one) and for the
+  to <https://ndi.video/> wherever NDI is offered (a screen's editor in Settings › Screens has one) and for the
   trademark line in the About box (not there yet; needed before a release).
 - **How SoftPresenter carries these terms.** They are in [`NOTICE.md`](../../NOTICE.md),
   limited to NDI's own components, and the additional permission in

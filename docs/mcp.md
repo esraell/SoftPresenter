@@ -193,7 +193,7 @@ screens now?") and goes ahead only on Yes.
 | `show_bible_passage` | A passage's first verse on the screens | both switches; asks |
 | `next_slide`, `previous_slide` | The next or previous slide on the screens, as the arrow keys do | both switches; asks |
 | `clear_screens` | Clears the slide, media, props, messages, audio, the announcements, or all of them | both switches; asks |
-| `show_message` | A message kept in SoftPresenter, or a few words given, over the slides (words given are kept as SoftPresenter's quick message, in place of the words it had, as the Messages tab's Words once… keeps them) | both switches; asks |
+| `show_message` | A message kept in SoftPresenter, or a few words given, over the slides (words given are kept as SoftPresenter's quick message, in place of the words it had, as the words typed at the top of the Messages tab are) | both switches; asks |
 
 Each tool answers in words and, where it has them, with the same facts as JSON
 (`structuredContent`), which some assistants are shown in place of the words. The facts say what

@@ -962,14 +962,26 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   behind the words goes to the screens as the decoder's own picture memory, with no copy through
   the processor (a video whose format can carry clear parts, and a video in a box on a slide or
   on the Announcements layer, are still copied).
-  In the preview block, a video on screen has one row of keys
-  under the slide's number and name: a round Play or Pause, Start Over, Forward 10 seconds, a
-  slim bar to click or drag through (the time a click goes to shows over it), the time left,
-  Loop and Sound (each a lighter grey while it is on); its name is the second line of the
-  readout. A video on the Announcements layer has the same keys there, acting on its own player
+  In the preview block, a video on screen has its row under the slide's number and name: Play
+  or Pause; a groove with a fader cap to click or drag through (the time a click goes to shows
+  over it), hatched before the video's start point and after its end point; the time left,
+  amber in the last 30 seconds and orange in the last 10 unless it loops; and SOUND, its lamp
+  lit while the sound plays. Its name is the second line of the readout. Under the row, the
+  VIDEO bar has a lamp, green while it plays, what happens at the end (Then stops, Then clears,
+  Loops or Then next; nothing while a media playlist runs it) and CONTROLS, which opens a box
+  under it and moves the layer keys down by its height: FILE; GONE and LENGTH, counted from the
+  start point to the end point; AT THE END (STOP, CLEAR, LOOP, or NEXT, which goes on as the
+  Next key does); JUMP (START, −10 S, −1 S, +1 S, +10 S, never past the points); VOLUME, the
+  video's own level, as in Settings › Sound; and STARTS AT and ENDS AT, each with START HERE or
+  END HERE, which make the place now where the video starts or ends every time it plays, and ×
+  to play the whole video again. The box stays open or folded for the next video. The end
+  action and the points are kept with the media item in `media.json`; a file written without
+  them plays the whole video, as before. A video on the Announcements layer has the same keys
+  there, acting on its own player
   (while the layer is over the slides it covers the media, so its keys come first; once a slide
-  has taken it off and only a lobby screen shows it, the media's video has them). The row is
-  always there, empty when nothing plays, so nothing under it moves. A tool
+  has taken it off and only a lobby screen shows it, the media's video has them). A live NDI
+  item on the media layer has the SOUND key at the row's end. The rows' room is
+  always there, empty when nothing plays, so nothing under them moves. A tool
   tab that goes on below what shows fades out at
   its foot. An item's
   right-click menu sets its Scaling (Scale to Fill, Scale to Fit, Stretch to Fill), whether a
@@ -988,7 +1000,8 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   length, "30 s · 1:12"; one video alone in a playlist still loops, and when another item is
   switched on its time starts then). A video's time is the time it plays: it starts at its
   first picture on the screens, so a video slow to open loses none of it; it stands still
-  while the video is paused; and Start Over starts it again. When its time is up before its
+  while the video is paused; and START under CONTROLS (or `sp video restart`) starts it
+  again. When its time is up before its
   end, on the media layer, its sound stops at once and its last picture stays until the next
   item is ready. Its menu says the time
   counts while the playlist plays. Show For works on every item picked out with the one

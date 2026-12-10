@@ -124,12 +124,12 @@ start with `_` (`"_note"`) are comments.
 | `setup` | the first-start setup's steps, in each system's wording |
 | `integrations` | Settings › Integrations: VoxLive, Canva Sync and their pages, states and messages |
 | `remote` | Settings › Phone remote and what Remote Control says in the window; what its server says to the phone's page (sign-in answers, refusals, errors, a playlist item's words) |
-| `screens` | the Screens window: the list, each screen's output, look, background, key and DeckLink rows, what each screen is doing (which `sp screens` gives in English); the NDI download on Linux |
+| `screens` | Settings › Screens and a screen's editor there: the list, each screen's output, look, background, key and DeckLink rows, what each screen is doing (which `sp screens` gives in English); the NDI download on Linux |
 | `inspector` | the inspector at the right of the Edit view: its tabs, sections, fields and menus |
 | `editor` | the Edit view's slide editing (`editor.rs`) and its stage layouts' parts (`stage_editor.rs`) |
-| `import` | the Import Slides sheets |
-| `tools` | the right column's tool tabs: Timers, Messages, Props, Macros, Stage, Audio and VoxLive; macros' steps and the stage layouts' items |
-| `settings` | the Settings window: its list of pages in four groups and what each row says, Screens, Slides, Groups, Language, Keys, Command line, Song files, About |
+| `import` | New Presentation's choice of files: pictures as slides, or a presentation |
+| `tools` | the right column's tool tabs: Timers, Messages, Props, Macros, Stage, Audio and Translation; macros' steps and the stage layouts' items |
+| `settings` | Settings, in the main window: its list of pages in four groups and what each row says, Screens, Slides, Groups, Language, Keys, Command line, Song files, About |
 | `edit` | the Edit view: its kinds, the slides and props lists, the object tools, Edit Words, why a key is greyed |
 | `themes` | the Themes view and the version sheet |
 | `bible` | the Bible view's bar, its Options and translations, and its history's dates |
@@ -199,7 +199,7 @@ means. The Ukrainian tables follow the same glossary, so the two read alike.
 - **Words chosen to fit** (no short form is read there): the top bar's Audience and Stage keys
   say Вкл and Выкл without the dot, so the find box keeps its room in a 1100-point window; the
   sort row is Порядок; Identify's other wording in Settings › Screens is Остановить and the colour
-  bars are Полосы, so the check strip fits the Settings window's least width; Dissolve is Плавно
+  bars are Полосы, so the check strip fits the width of Settings › Screens; Dissolve is Плавно
   in the list too (the media strip's chip); the stage layout is Слова и далее; the media strip's
   empty box and the inspector's note on the whole box are written short.
 
