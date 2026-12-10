@@ -1,5 +1,5 @@
 //! Loading songs from files: SoftPresenter's own, and songs imported from text, lyric, ChordPro,
-//! rich-text and Word files.
+//! rich-text, Word and OpenLyrics files.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -12,6 +12,7 @@ use sp_model::{
 
 mod reasons;
 pub use reasons::{Why, words as reason_words};
+pub mod openlyrics;
 
 /// The song shown when the program is started without any files.
 pub const SAMPLE_SONG: &str = include_str!("../../../samples/sample-song.txt");
@@ -138,7 +139,8 @@ pub const SONGBOOK_ZIP_ENDING: &str = "zip";
 /// A song file is a few kilobytes; anything far bigger is not one, and isn't read into memory.
 const LARGEST_SONG_FILE: u64 = 4 * 1024 * 1024;
 
-/// True for a file SoftPresenter can import as a song (besides its own song files).
+/// True for a file SoftPresenter can import as a song (besides its own song files). An OpenLyrics
+/// file is told by what it holds, not by its `.xml` ending alone (see [`openlyrics::is_openlyrics`]).
 pub fn is_importable(path: &Path) -> bool {
     TEXT_ENDINGS
         .iter()
@@ -147,6 +149,7 @@ pub fn is_importable(path: &Path) -> bool {
         .chain(&SONGBOOK_ENDINGS)
         .any(|ending| has_extension(path, ending))
         || is_songbook_zip(path)
+        || openlyrics::is_openlyrics(path)
 }
 
 /// True for a file of many songs: a SoftProjector database or songbook, or a zip holding some.
@@ -488,12 +491,13 @@ pub fn files_to_import(paths: &[PathBuf]) -> Vec<(PathBuf, Option<String>)> {
 pub const PRO_BUNDLE_ENDINGS: [&str; 2] = ["proBundle", BUNDLE_ENDING];
 
 /// Song chooser extensions: songs saved by SoftPresenter, song documents, ChordPro and
-/// lyric files, and songbooks.
+/// lyric files, OpenLyrics song files, and songbooks.
 pub fn song_file_endings() -> Vec<&'static str> {
     let mut endings = vec![SONG_EXTENSION, OLD_SONG_EXTENSION, PRO_ENDING];
     endings.extend(TEXT_ENDINGS.iter().filter(|ending| !matches!(**ending, "txt" | "text")));
     endings.extend(SONGBOOK_ENDINGS);
     endings.push(SONGBOOK_ZIP_ENDING);
+    endings.push(openlyrics::ENDING);
     endings
 }
 
@@ -526,10 +530,11 @@ pub fn filter_name(kind: &str, endings: &[&str]) -> String {
 }
 
 /// Reads a song from a file to import: text in any common encoding, a lyric file, ChordPro,
-/// rich text, a song document or bundle saved by ProPresenter 7 (a bundle's words only: the
-/// import brings its pictures and videos, see `bundle.rs`; a song document with its boxes but
-/// not what its slides show behind them: see [`import_document_with`]), or (on macOS) a Word or
-/// OpenDocument file. Keeps the text as written for callers that only open or reload a file.
+/// rich text, an OpenLyrics song file (see [`openlyrics`]), a song document or bundle saved by
+/// ProPresenter 7 (a bundle's words only: the import brings its pictures and videos, see
+/// `bundle.rs`; a song document with its boxes but not what its slides show behind them: see
+/// [`import_document_with`]), or (on macOS) a Word or OpenDocument file. Keeps the text as
+/// written for callers that only open or reload a file.
 pub fn import_file(path: &Path) -> Result<Presentation, String> {
     import_document_with(path, SongTextMode::AsWritten).map(|read| read.song).map_err(|refused| refused.said)
 }
@@ -614,18 +619,43 @@ pub fn import_document_with(path: &Path, mode: SongTextMode) -> Result<ImportedF
     import_other(path, mode).map_err(NotImported::from)
 }
 
+/// A file's name as a notice says it, or "The file" when it has none.
+fn file_name(path: &Path) -> String {
+    path.file_name()
+        .map_or_else(|| t("notices.import.the_file", "The file").to_owned(), |n| n.to_string_lossy().into_owned())
+}
+
+/// "{name} could not be read ({error})."
+fn unreadable(name: &str, error: &str) -> String {
+    tf("notices.import.unreadable", "{name} could not be read ({error}).", &[("name", name), ("error", error)])
+}
+
+/// "{name} is too large to be a song."
+fn too_large(name: &str) -> String {
+    tf("notices.import.too_large", "{name} is too large to be a song.", &[("name", name)])
+}
+
+/// The title a file's name gives its song when the file says none: its name without the ending,
+/// with underscores as spaces when it has no spaces of its own, else "Untitled".
+fn title_from_name(path: &Path) -> String {
+    let stem = path.file_stem().map_or_else(String::new, |s| s.to_string_lossy().into_owned());
+    if stem.trim().is_empty() {
+        t("left.untitled", "Untitled").to_owned()
+    } else if stem.contains('_') && !stem.contains(char::is_whitespace) {
+        stem.replace('_', " ")
+    } else {
+        stem
+    }
+}
+
 /// A song document (`.pro`): its song, its words as ever, with the pictures, videos and web
 /// pages its slides show (a document with no words is a presentation of those).
 fn import_pro(path: &Path) -> Result<ImportedFile, NotImported> {
-    let name = path
-        .file_name()
-        .map_or_else(|| t("notices.import.the_file", "The file").to_owned(), |n| n.to_string_lossy().into_owned());
-    let unreadable = |error: &str| {
-        tf("notices.import.unreadable", "{name} could not be read ({error}).", &[("name", &name), ("error", error)])
-    };
+    let name = file_name(path);
+    let unreadable = |error: &str| unreadable(&name, error);
     let size = std::fs::metadata(path).map_err(|e| unreadable(&e.to_string()))?.len();
     if size > LARGEST_PRO_FILE as u64 {
-        return Err(tf("notices.import.too_large", "{name} is too large to be a song.", &[("name", &name)]).into());
+        return Err(too_large(&name).into());
     }
     let stem = path.file_stem().map_or_else(String::new, |s| s.to_string_lossy().into_owned());
     let bytes = std::fs::read(path).map_err(|e| unreadable(&e.to_string()))?;
@@ -652,12 +682,8 @@ fn import_pro(path: &Path) -> Result<ImportedFile, NotImported> {
 
 /// Any other file to import (see [`import_file`]).
 fn import_other(path: &Path, mode: SongTextMode) -> Result<ImportedFile, String> {
-    let name = path
-        .file_name()
-        .map_or_else(|| t("notices.import.the_file", "The file").to_owned(), |n| n.to_string_lossy().into_owned());
-    let unreadable = |error: &str| {
-        tf("notices.import.unreadable", "{name} could not be read ({error}).", &[("name", &name), ("error", error)])
-    };
+    let name = file_name(path);
+    let unreadable = |error: &str| unreadable(&name, error);
     let size = std::fs::metadata(path).map_err(|e| unreadable(&e.to_string()))?.len();
     if is_songbook(path) {
         return Err(tf(
@@ -665,6 +691,11 @@ fn import_other(path: &Path, mode: SongTextMode) -> Result<ImportedFile, String>
             "{name} holds many songs: import it with the Import files button (File › Import… on a Mac) or by dropping it on the window.",
             &[("name", &name)],
         ));
+    }
+    // An OpenLyrics song file, told by its root element: any other XML asked for as a song says
+    // it can't be read, as a damaged one does.
+    if has_extension(path, openlyrics::ENDING) {
+        return openlyrics::import(path, mode);
     }
     // Only the kinds of file songs come in: a sound, a picture or anything else is not read as
     // words.
@@ -678,7 +709,7 @@ fn import_other(path: &Path, mode: SongTextMode) -> Result<ImportedFile, String>
         }
         return Err(tf(
             "notices.import.not_song_kind",
-            "{name} isn't a kind of file songs come in. Songs come from text, lyric and ChordPro files, rich text, Word and OpenDocument files, .pro and .proBundle files, .sps and .sqlite songbooks (zipped or not) and SoftPresenter songs; PDFs, presentation files (.pptx, .ppsx, .key, .odp, .ppt, .pps) and folders of pictures come in as slides.",
+            "{name} isn't a kind of file songs come in. Songs come from text, lyric and ChordPro files, OpenLyrics files (.xml), rich text, Word and OpenDocument files, .pro and .proBundle files, .sps and .sqlite songbooks (zipped or not) and SoftPresenter songs; PDFs, presentation files (.pptx, .ppsx, .key, .odp, .ppt, .pps) and folders of pictures come in as slides.",
             &[("name", &name)],
         ));
     }
@@ -686,17 +717,10 @@ fn import_other(path: &Path, mode: SongTextMode) -> Result<ImportedFile, String>
         return crate::bundle::read_words(path).map(ImportedFile::words);
     }
     if size > LARGEST_SONG_FILE {
-        return Err(tf("notices.import.too_large", "{name} is too large to be a song.", &[("name", &name)]));
+        return Err(too_large(&name));
     }
     // The file's name is the song's title.
-    let stem = path.file_stem().map_or_else(String::new, |s| s.to_string_lossy().into_owned());
-    let title = if stem.trim().is_empty() {
-        t("left.untitled", "Untitled").to_owned()
-    } else if stem.contains('_') && !stem.contains(char::is_whitespace) {
-        stem.replace('_', " ")
-    } else {
-        stem.clone()
-    };
+    let title = title_from_name(path);
     let read = || std::fs::read(path).map_err(|e| unreadable(&e.to_string()));
     let text = if has_extension(path, RICH_TEXT_ENDING) {
         rtf_to_text(&read()?)
@@ -731,6 +755,8 @@ fn import_other(path: &Path, mode: SongTextMode) -> Result<ImportedFile, String>
             other_keys.push(import_key(&as_imported(paired_song, path)));
         }
     }
+    // A reading an older version may have given the file, titled by its name as those did.
+    let stem = path.file_stem().map_or_else(String::new, |s| s.to_string_lossy().into_owned());
     let legacy = import_song_text(&stem, &text, SongTextMode::Legacy).0;
     other_keys.push(import_key(&as_imported(legacy, path)));
     Ok(ImportedFile { song, shown: None, as_written, other_keys })
@@ -1465,7 +1491,14 @@ mod tests {
 
     #[test]
     fn import_songs_kinds_of_file_take_every_ending_a_song_comes_in_once() {
-        let mut every = vec![SONG_EXTENSION, OLD_SONG_EXTENSION, RICH_TEXT_ENDING, PRO_ENDING, crate::pack::ENDING];
+        let mut every = vec![
+            SONG_EXTENSION,
+            OLD_SONG_EXTENSION,
+            RICH_TEXT_ENDING,
+            PRO_ENDING,
+            crate::pack::ENDING,
+            openlyrics::ENDING,
+        ];
         every.extend(TEXT_ENDINGS);
         every.extend(DOCUMENT_ENDINGS);
         every.extend(PRO_BUNDLE_ENDINGS);

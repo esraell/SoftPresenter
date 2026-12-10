@@ -5788,6 +5788,52 @@ fn wait_until(run: &Run, what: &str, within: Duration, mut ready: impl FnMut() -
     }
 }
 
+/// An OpenLyrics song comes in where you are, as any song file does: picked with the import key
+/// into the playlist listed, and dropped on the window.
+#[test]
+fn openlyrics_songs_come_in_where_you_are_from_the_import_key_and_a_drop() {
+    let Some(run) = Run::new("openlyrics_songs_come_in_where_you_are_from_the_import_key_and_a_drop") else { return };
+    let song = |title: &str, words: &str| {
+        format!(
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
+             <song xmlns=\"http://openlyrics.info/namespace/2009/song\" version=\"0.9\">\n\
+             <properties><titles><title>{title}</title></titles>\n\
+             <authors><author>John Newton</author></authors><verseOrder>v1 c v1</verseOrder></properties>\n\
+             <lyrics><verse name=\"v1\"><lines>{words}</lines></verse>\n\
+             <verse name=\"c\"><lines>A chorus written for this test</lines></verse></lyrics></song>\n"
+        )
+    };
+    let picked = run.file("Picked.xml");
+    std::fs::write(&picked, song("Amazing Grace", "Amazing grace how sweet the sound<br/>That saved a wretch like me"))
+        .expect("the picked song");
+    let dropped = run.file("Dropped.xml");
+    std::fs::write(&dropped, song("Dropped Hymn", "Words written for this test")).expect("the dropped song");
+    let titles = |copy: &Copy<'_>| -> Vec<String> {
+        copy.ok(&["playlist", "Sunday"])
+            .data
+            .as_array()
+            .map(|items| items.iter().filter_map(|item| item["title"].as_str().map(str::to_owned)).collect())
+            .unwrap_or_default()
+    };
+
+    let copy = run.start(&[("SOFTPRESENTER_IMPORT_FILES", &picked.to_string_lossy())]);
+    copy.ok(&["playlist", "new", "Sunday"]);
+    copy.ok(&["playlist", "header", "Opening", "in", "Sunday"]);
+    copy.ok(&["playlist", "open", "Sunday"]);
+    copy.ok(&["menu", "Import"]);
+    wait_until(&run, "the picked song in the playlist", Duration::from_secs(15), || titles(&copy).len() == 2);
+    assert!(titles(&copy).contains(&"Amazing Grace".to_owned()), "{:?}", titles(&copy));
+    let words = copy.ok(&["song", "text", "Amazing Grace"]).text;
+    assert!(words.contains("That saved a wretch like me"), "{words}");
+    assert_eq!(copy.status()["playlist"]["name"], "Sunday", "the left column stays on the playlist");
+    copy.quit().assert_clean(&run);
+
+    let copy = run.start(&[("SOFTPRESENTER_DROP", &dropped.to_string_lossy()), ("SOFTPRESENTER_DROP_AT", "none")]);
+    wait_until(&run, "the dropped song in the playlist", Duration::from_secs(25), || titles(&copy).len() == 3);
+    assert!(titles(&copy).contains(&"Dropped Hymn".to_owned()), "{:?}", titles(&copy));
+    copy.quit().assert_clean(&run);
+}
+
 /// A song pack imported with All Presentations listed comes in as a pack always has: its songs
 /// into the library and its playlist as a new playlist; the left column stays where it was.
 #[test]
@@ -6052,7 +6098,7 @@ fn a_playlist_reordered_keeps_its_order_after_a_restart() {
         std::fs::write(&file, song_text(&[("Verse 1", &format!("{title} one"))])).expect("a song");
         files.push(file.to_string_lossy().into_owned());
     }
-    let titles = |copy: &Copy| -> Vec<String> {
+    let titles = |copy: &Copy<'_>| -> Vec<String> {
         let items = copy.ok(&["playlist", "Sunday"]).data;
         items.as_array().into_iter().flatten().filter_map(|item| item["title"].as_str().map(str::to_owned)).collect()
     };
@@ -6140,7 +6186,7 @@ fn sp_search_lists_a_hymns_number_first() {
 #[test]
 fn a_song_made_from_the_command_line_goes_into_no_playlist() {
     let Some(run) = Run::new("a_song_made_from_the_command_line_goes_into_no_playlist") else { return };
-    let titles = |copy: &Copy| -> Vec<String> {
+    let titles = |copy: &Copy<'_>| -> Vec<String> {
         let items = copy.ok(&["playlist", "Sunday"]).data;
         items.as_array().into_iter().flatten().filter_map(|item| item["title"].as_str().map(str::to_owned)).collect()
     };
@@ -6268,7 +6314,7 @@ fn command_d_on_the_song_on_screen_in_a_playlist_leaves_next_going_on_in_it() {
     let Some(run) = Run::new("command_d_on_the_song_on_screen_in_a_playlist_leaves_next_going_on_in_it") else {
         return;
     };
-    let titles = |copy: &Copy| -> Vec<String> {
+    let titles = |copy: &Copy<'_>| -> Vec<String> {
         let items = copy.ok(&["playlist", "Sunday"]).data;
         items.as_array().into_iter().flatten().filter_map(|item| item["title"].as_str().map(str::to_owned)).collect()
     };

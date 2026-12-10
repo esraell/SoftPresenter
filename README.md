@@ -118,7 +118,7 @@ under Settings › About › What's new. In short:
    separates the main language from the translation. Songs you already have come in with the
    Import files button over the left column (File › Import… on a Mac) or by dropping their files
    on the window: text (see
-   [the format](#song-text-files)), ChordPro, rich text, Word, lyric-service files, and whole
+   [the format](#song-text-files)), ChordPro, OpenLyrics, rich text, Word, lyric-service files, and whole
    libraries from SoftProjector and other presentation software, keeping each song's groups
    and arrangements (and, from other presentation software, the pictures and videos behind its
    words). A song written in two languages (English with Russian or Ukrainian) comes in with each

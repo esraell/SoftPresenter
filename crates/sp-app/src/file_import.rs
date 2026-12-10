@@ -654,6 +654,28 @@ mod tests {
     }
 
     #[test]
+    fn an_openlyrics_file_is_a_song_by_what_it_holds_and_other_xml_is_looked_into() {
+        let dir = std::env::temp_dir().join(format!("sp-import-xml-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let song = dir.join("Grace.xml");
+        std::fs::write(
+            &song,
+            "<song xmlns=\"http://openlyrics.info/namespace/2009/song\" version=\"0.9\"><properties><titles>\
+             <title>Amazing Grace</title></titles></properties><lyrics><verse name=\"v1\"><lines>Amazing grace\
+             </lines></verse></lyrics></song>",
+        )
+        .unwrap();
+        let feed = dir.join("Feed.xml");
+        std::fs::write(&feed, "<rss version=\"2.0\"><channel><title>News</title></channel></rss>").unwrap();
+        // Read as songs, as any song file is: into the playlist or library you're in.
+        assert_eq!(Route::of(&song, file_drop::kind_of(&song)), Route::Songs);
+        // Any other XML is no song: looked into as a file of no known kind (a Bible, if it is one).
+        assert_eq!(Route::of(&feed, file_drop::kind_of(&feed)), Route::Other);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn thirty_songs_go_into_the_playlist_at_once_and_more_wait_for_add_as_a_drops_do() {
         let spot = |state: &HomeState| PlaylistSpot {
             index: 0,

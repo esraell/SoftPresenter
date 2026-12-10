@@ -193,7 +193,7 @@ feature, but no church on Windows can use the app without them.
 - **Playlist templates.** Save a service's shape and start next week from it. · S–M · Medium
 - **Arrangement and key chosen per playlist item.** The same song sung differently in two services. (started: one chosen arrangement per song) · S–M · Medium
 - **Planning Center Services.** A plan becomes a playlist, its items match songs in the library, and its sequences become arrangements. · L · Medium
-- **OpenLyrics and EasyWorship import.** OpenLyrics covers OpenLP, Quelea and FreeShow, and could be SoftPresenter's open export format too. · M each · Medium
+- **OpenLyrics and EasyWorship import.** OpenLyrics covers OpenLP, Quelea and FreeShow, and could be SoftPresenter's open export format too. (started: OpenLyrics song files import, with their sections, order, details and a second language) · M each · Medium
 - **OpenSong import.** (ChordPro is done) · S–M · Low
 - **Exporting a song as text or slide pictures.** (done: song packs carry songs, or a playlist, with their themes, pictures and videos) · S · Low
 - **Printing.** Lyrics, slides and playlists, with notes (lyric sheets for the band). · M · Low

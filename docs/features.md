@@ -289,7 +289,19 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   languages), the lyric files song services give (title, sections, and a footer whose song
   number, writers and copyright go into the song's details; a church's own licence number is
   never kept), ChordPro (sections from its directives, chords taken out), SoftPresenter's own
-  song text and song files, rich text, and on macOS Word and OpenDocument files. Text whose
+  song text and song files, rich text, and on macOS Word and OpenDocument files. It also reads
+  songs in the OpenLyrics format (`.xml` files whose root element is `song` in the OpenLyrics
+  namespace, which open-source church tools export; any other XML is no song: the Import files
+  button and a drop look into it as a file of no known kind, so a Bible in it is installed, and
+  `sp song import` says it can't be read): the
+  title (the one in no language, else the first), authors, copyright and CCLI number go into the
+  song's details, each verse's `name` (`v1`, `c`, `b`, `p`…) becomes the group the app names that
+  part in its language, each `lines` element is a slide with `<br/>` its line breaks, chord names
+  and comments left out (the words a chord holds kept), and `verseOrder` becomes the song's **As sung** arrangement. Verses
+  that come in two languages (the same name with another `lang`; a transliteration, marked
+  `translit`, counts as the second language too) come in as the main words and the translation
+  on the same slides, the first verse's language the main one, with **Import as written**
+  offering the file's own layout as above. Text whose
   parts start with the names SoftProjector gives them (Куплет, Припев, Приспів, Strophe, Sbor,
   Refrén, Слайд, Вставка, Вступление, Окончание, Закінчення…, in any case, with or without a
   colon, numbered "Припев 1.2" too) comes in with every part named and coloured as a

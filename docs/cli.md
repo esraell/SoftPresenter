@@ -647,7 +647,11 @@ Windows encodings for Russian, Ukrainian and Western languages), with section na
 "Verse 1" or "Chorus" on their own lines; song text; lyric files from song services (the
 footer's song number, writers and copyright become the song's details), and text with the
 names SoftProjector gives a song's parts ("Куплет 1", "Припев 1.2", "&Куплет", "Вставка"…);
-ChordPro (chords taken out); rich text; Word and OpenDocument files; SoftPresenter song files; ProPresenter 7 `.pro`
+ChordPro (chords taken out); rich text; Word and OpenDocument files; SoftPresenter song files; OpenLyrics
+song files (`.xml` whose root is `song` in the OpenLyrics namespace: title, authors, copyright and CCLI
+number, verses as groups named as the app names their `name` (`v1`, `c`, `b`…), `verseOrder` as the
+song's arrangement, and verses in two languages paired on the same slides unless `--as-written`;
+any other XML is refused as not a song file); ProPresenter 7 `.pro`
 documents and `.proBundle` bundles (every song in the bundle, in its order, and the pictures
 and videos their slides show, which go into the media bin, each once; the reply says how many
 pictures and videos came, names any a song shows that the bundle doesn't hold and everything

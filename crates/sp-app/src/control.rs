@@ -1252,7 +1252,7 @@ Presentations (songs among them), libraries and playlists
   song new TITLE --words TEXT  a new presentation, its words given as song text (one word, quoted)
   song new TITLE --blank       a new presentation of one blank slide
   song import FILE… | FOLDER…  import songs (text, lyric, ChordPro, rich text, Word, .pro,
-                               .proBundle); a folder becomes a library of its name
+                               .proBundle, OpenLyrics .xml); a folder becomes a library of its name
                                --as-written keeps the written layout without pairing languages
   songs report [--from DATE] [--to DATE] [--csv]
                                show song use totals for inclusive dates (YYYY-MM-DD)
