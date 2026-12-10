@@ -1,5 +1,9 @@
 //! The file chooser and file drops share an import batch. Decks and bundles are prepared off
 //! the window thread, then the batch is applied in file order and recorded as one undo step.
+//! Each batch is applied as soon as everything in it is ready, whatever earlier batches are
+//! still waiting for (slides from a presentation file can take minutes to make): a batch finds
+//! its place (the playlist, and the item it goes after) as it is applied, and Undo takes batches
+//! back in the order they were applied.
 //! A song pack is the exception: it comes in as it always has (`App::open_pack`), its songs
 //! into the library and its playlist as a new playlist, asking first about songs the library
 //! has already; nothing of it goes into the list in front.
@@ -193,6 +197,14 @@ impl Batch {
     }
 }
 
+/// The batches with everything in them ready, taken out in the order they were started; the
+/// others keep waiting.
+fn take_ready(batches: &mut Vec<Batch>) -> Vec<Batch> {
+    let (ready, waiting) = std::mem::take(batches).into_iter().partition(Batch::ready);
+    *batches = waiting;
+    ready
+}
+
 enum Landed {
     /// A song from a song file, a songbook or a bundle: into a playlist, more than
     /// [`file_drop::ASK_OVER`] of one import wait for the operator's word, as a drop's do.
@@ -332,8 +344,7 @@ impl App {
     }
 
     pub(crate) fn finish_file_imports(&mut self) {
-        while self.file_imports.first().is_some_and(Batch::ready) {
-            let batch = self.file_imports.remove(0);
+        for batch in take_ready(&mut self.file_imports) {
             self.apply_file_import(batch);
         }
     }
@@ -686,6 +697,42 @@ mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    #[test]
+    fn a_batch_ready_is_applied_whatever_an_earlier_one_waits_for() {
+        let batch = |entries: Vec<Entry>| Batch { destination: Destination::AllSongs, entries };
+        let songs = |name: &str| Entry::Songs(vec![PathBuf::from(name)]);
+        let waiting = |key: &str| Entry::Pending(PathBuf::from(key));
+        let names = |batches: &[Batch]| -> Vec<String> {
+            batches
+                .iter()
+                .map(|batch| match &batch.entries[..] {
+                    [Entry::Songs(paths), ..] => paths[0].display().to_string(),
+                    [Entry::Pending(key), ..] => format!("waiting {}", key.display()),
+                    _ => String::new(),
+                })
+                .collect()
+        };
+        // A presentation file being made into slides first, then a song, a bundle being opened,
+        // and another song.
+        let mut batches = vec![
+            batch(vec![waiting("slides"), songs("beside the slides")]),
+            batch(vec![songs("first")]),
+            batch(vec![waiting("bundle")]),
+            batch(vec![songs("second")]),
+        ];
+        assert_eq!(names(&take_ready(&mut batches)), ["first", "second"]);
+        assert_eq!(names(&batches), ["waiting slides", "waiting bundle"]);
+        assert!(take_ready(&mut batches).is_empty(), "nothing more is ready");
+        // The bundle opened: its batch comes in, the slides' still waits.
+        *batches[1].pending(Path::new("bundle")).unwrap() = Entry::Bundle(Box::new(Err("not a bundle".to_owned())));
+        assert_eq!(take_ready(&mut batches).len(), 1);
+        assert_eq!(names(&batches), ["waiting slides"]);
+        // The slides came to nothing: the song beside them comes in all the same.
+        *batches[0].pending(Path::new("slides")).unwrap() = Entry::Deck(Box::new(Err("failed".to_owned())));
+        assert_eq!(take_ready(&mut batches).len(), 1);
+        assert!(batches.is_empty());
     }
 
     #[test]
