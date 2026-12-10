@@ -104,6 +104,15 @@ pub enum Removed {
     /// back): the sample backgrounds that were added to the media bin, with their playlist.
     Samples(Box<crate::samples::Added>),
     Import(Box<crate::file_import::Added>),
+    /// Not a delete but a change, kept the same way so one Undo takes it back (and Redo makes it
+    /// again): a prop (by its id, and its name) given a picture from its tab's Picture choice,
+    /// with what it showed before and after.
+    PropDesign {
+        prop: Uuid,
+        name: String,
+        was: Box<sp_model::Slide>,
+        now: Box<sp_model::Slide>,
+    },
 }
 
 /// Puts `thing` back at `at` in `list` (at its end if the list has since grown shorter).
@@ -130,6 +139,7 @@ impl Removed {
             Removed::Timer { timer, .. } => ("timer", &timer.name),
             Removed::Message { message, .. } => ("message", &message.name),
             Removed::Prop { prop, .. } => ("prop", &prop.name),
+            Removed::PropDesign { name, .. } => ("prop", name),
             Removed::Macro { made, .. } => ("macro", &made.name),
             Removed::StageLayout { layout, .. } => ("stage layout", &layout.name),
             Removed::Template { template, .. } => ("template", &template.name),
@@ -175,6 +185,13 @@ impl Removed {
         };
         if matches!(self, Removed::Import(_)) {
             return if back { "Undid the import." } else { "Redid the import." }.to_owned();
+        }
+        if let Removed::PropDesign { name, .. } = self {
+            return if back {
+                format!("Put back what the prop {name} showed before its picture was chosen.")
+            } else {
+                format!("Gave the prop {name} the picture chosen again.")
+            };
         }
         if self.is_samples() {
             // An add: Undo (`back`) takes it away, and Redo puts it back.
@@ -312,6 +329,25 @@ impl Removed {
                     let at = state.props.iter().position(|have| have.id == prop.id);
                     at.and_then(|at| state.take_prop(at)).is_some()
                 }
+            }
+            Removed::PropDesign { prop, was, now, .. } => {
+                // Only while it shows what the step left: a later change isn't undone with it.
+                let (from, to) = if back { (now, was) } else { (was, now) };
+                let Some(at) = state.props.iter().position(|have| have.id == *prop) else { return false };
+                if state.props[at].slide != **from {
+                    return false;
+                }
+                state.props[at].slide = (**to).clone();
+                state.props_changed = true;
+                // Open in the editor, the editor shows it as it is now.
+                let open_there = state
+                    .editing
+                    .as_ref()
+                    .is_some_and(|draft| draft.at.presentation == crate::props::PROP_SLOT && draft.at.slide == at);
+                if open_there {
+                    state.editing = crate::studio::prop_draft(state, at);
+                }
+                true
             }
             Removed::Macro { at, made } => {
                 let done = if back {

@@ -1406,10 +1406,16 @@ fn props_tab(ui: &mut egui::Ui, show: &sp_engine::Show, state: &mut HomeState, t
                 asked = Some((index, PropAsk::Show(true)));
             }
         }
-        if let Some((changed, edit)) = shown.fold {
+        if let Some(PropFolded { changed, edit, design_was }) = shown.fold {
             state.props_changed |= changed;
             if edit {
                 asked = Some((index, PropAsk::Edit));
+            }
+            // A picture chosen is one step for Undo, as the prop's other changes are.
+            if let Some(was) = design_was {
+                let (name, now) = (prop.name.clone(), prop.slide.clone());
+                let (was, now) = (Box::new(was), Box::new(now));
+                state.removed.push(crate::removed::Removed::PropDesign { prop: id, name, was, now });
             }
         }
         if head.double_clicked() {
@@ -1489,15 +1495,22 @@ fn prop_head(
     if clicked_by_pointer(&toggle) { Some(PropAsk::Show(!showing)) } else { menu }
 }
 
-/// The fold keeps each setting as it is left. Returns whether a setting changed and whether
-/// the editor was asked for.
+/// What a prop's fold did: whether a setting changed, whether the editor was asked for, and
+/// what the prop showed before a picture was chosen for it (for Undo).
+struct PropFolded {
+    changed: bool,
+    edit: bool,
+    design_was: Option<sp_model::Slide>,
+}
+
+/// The fold keeps each setting as it is left.
 fn prop_settings(
     ui: &mut egui::Ui,
     prop: &mut crate::props::Prop,
     show: &sp_engine::Show,
     select_name: bool,
     notices: &mut crate::notices::Notices,
-) -> (bool, bool) {
+) -> PropFolded {
     let id = prop.id;
     let mut changed = false;
     kit::fold_row(ui, t("dialogs.new.name", "Name"), |ui, rect| {
@@ -1524,12 +1537,15 @@ fn prop_settings(
         .hint(t("dash.prop.open_editor.hint", "Change what this prop shows in the editor."))
         .clicked()
     });
+    let mut design_was = None;
     kit::fold_row(ui, t("dash.prop.picture", "Picture"), |ui, rect| {
-        match prop_picture_choice(ui, rect, prop, show.media(), crate::images::import) {
-            Ok(picked) => changed |= picked,
+        let media = show.media();
+        match prop_picture_choice(ui, rect, prop, media, crate::images::import, crate::pack::same_contents) {
+            Ok(was) => design_was = was,
             Err(problem) => notices.refuse(problem),
         }
     });
+    changed |= design_was.is_some();
 
     let on = prop.auto_clear.is_some();
     let about = if on {
@@ -1569,22 +1585,28 @@ fn prop_settings(
     if changed {
         ui.ctx().request_repaint();
     }
-    (changed, edit)
+    PropFolded { changed, edit, design_was }
 }
 
+/// The prop's Picture: a choice whose menu lists the media's pictures, the one it shows ticked.
+/// A picture chosen is imported (`import`) and becomes all the prop shows. Returns what the prop
+/// showed before, when a picture was chosen, for Undo. Which one to tick is worked out once each
+/// time the menu opens (`same` may read two files whole, `prop_picture_item`), not on every frame
+/// it is open.
 fn prop_picture_choice(
     ui: &mut egui::Ui,
     rect: Rect,
     prop: &mut crate::props::Prop,
     media: &[sp_model::MediaItem],
     import: impl FnOnce(&std::path::Path) -> Result<crate::images::Imported, String>,
-) -> Result<bool, String> {
+    same: impl Fn(&std::path::Path, &std::path::Path) -> bool,
+) -> Result<Option<sp_model::Slide>, String> {
     let words = prop_picture_name(prop).unwrap_or_else(|| t("dash.prop.made_in_editor", "Made in the editor"));
     let hint = t("dash.prop.picture.hint", "The picture this prop shows.");
-    let choice =
-        kit::choice(ui, rect, egui::Id::unique(("prop picture field", prop.id)), words, kit::ChoiceLook::Window)
-            .hint(hint);
-    let picked = kit::menu(&choice, |ui| {
+    let field = egui::Id::unique(("prop picture field", prop.id));
+    let choice = kit::choice(ui, rect, field, words, kit::ChoiceLook::Window).hint(hint);
+    let ticked = field.with("ticked");
+    let shown = kit::menu(&choice, |ui| {
         let mut pictures = media.iter().filter(|item| !crate::media::is_video(&item.path)).peekable();
         if pictures.peek().is_none() {
             let words = t("dash.prop.picture.none", "No pictures in the media yet");
@@ -1594,7 +1616,11 @@ fn prop_picture_choice(
             });
             return None;
         }
-        let selected = prop_picture_item(prop, pictures.clone());
+        let selected = ui.data(|data| data.get_temp::<Option<sp_model::Uuid>>(ticked)).unwrap_or_else(|| {
+            let found = prop_picture_item(prop, pictures.clone(), &same);
+            ui.data_mut(|data| data.insert_temp(ticked, found));
+            found
+        });
         let mut picked = None;
         for item in pictures {
             let label = crate::media::label(&item.name, media);
@@ -1603,17 +1629,23 @@ fn prop_picture_choice(
             }
         }
         picked
-    })
-    .flatten();
-    let Some(path) = picked else { return Ok(false) };
+    });
+    let picked = shown.flatten();
+    if shown.is_none() || picked.is_some() {
+        ui.data_mut(|data| data.remove::<Option<sp_model::Uuid>>(ticked));
+    }
+    let Some(path) = picked else { return Ok(None) };
     let imported = import(path)?;
-    prop.slide = sp_model::Slide::new(vec![imported.object()]);
-    Ok(true)
+    Ok(Some(std::mem::replace(&mut prop.slide, sp_model::Slide::new(vec![imported.object()]))))
 }
 
+/// The media item the prop's picture came from, among `pictures`: the same file, or (for a
+/// picture imported into a copy of its own) the item of its source's name, told from another
+/// of that name by its contents (`same`).
 fn prop_picture_item<'a>(
     prop: &crate::props::Prop,
     mut pictures: impl Iterator<Item = &'a sp_model::MediaItem> + Clone,
+    same: impl Fn(&std::path::Path, &std::path::Path) -> bool,
 ) -> Option<sp_model::Uuid> {
     let (file, _) = prop_picture_file(prop)?;
     let stored = crate::images::resolve(file);
@@ -1632,7 +1664,7 @@ fn prop_picture_item<'a>(
         [first, second]
             .into_iter()
             .chain(pictures.filter(matches_name))
-            .find(|item| crate::pack::same_contents(&stored, &item.path))
+            .find(|item| same(&stored, &item.path))
             .map(|item| item.id)
     } else {
         Some(first.id)
@@ -4659,6 +4691,8 @@ mod tests {
         let id = prop.id;
         let popup = egui::Id::unique(("prop picture field", id)).with("popup");
         let imported = std::cell::RefCell::new(None);
+        let made_in_editor = prop.slide.clone();
+        let replaced = std::cell::RefCell::new(None);
         let draw = |prop: &mut crate::props::Prop, events: Vec<Event>| {
             let raw = RawInput {
                 screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(340.0, 500.0))),
@@ -4669,7 +4703,7 @@ mod tests {
             ctx.run_ui(raw, |ui| {
                 kit::fold_row(ui, "Picture", |ui, rect| {
                     let before = prop.slide.id;
-                    let changed = prop_picture_choice(ui, rect, prop, show.media(), |path| {
+                    let import = |path: &std::path::Path| {
                         let file_name = crate::images::source_file_name(path);
                         *imported.borrow_mut() = file_name.clone();
                         Ok(crate::images::Imported {
@@ -4679,9 +4713,13 @@ mod tests {
                             width: 16,
                             height: 9,
                         })
-                    })
-                    .expect("the test import succeeds");
-                    assert_eq!(changed, prop.slide.id != before);
+                    };
+                    let was = prop_picture_choice(ui, rect, prop, show.media(), import, |_, _| false)
+                        .expect("the test import succeeds");
+                    assert_eq!(was.is_some(), prop.slide.id != before);
+                    if was.is_some() {
+                        *replaced.borrow_mut() = was;
+                    }
                 });
             })
         };
@@ -4715,10 +4753,106 @@ mod tests {
         assert_eq!(imported.borrow().as_deref(), Some("Welcome.jpg"));
         assert_eq!(prop_picture_name(&prop), Some("Welcome.jpg"));
         assert_eq!((prop.id, prop.name.as_str(), prop.auto_clear), (id, "Notice", Some(30)));
-        assert_eq!(
-            prop_picture_item(&prop, show.media().iter().filter(|item| !crate::media::is_video(&item.path))),
-            Some(show.media()[2].id),
-        );
+        assert_eq!(replaced.borrow().as_ref(), Some(&made_in_editor), "what it showed before, for Undo");
+        let pictures = || show.media().iter().filter(|item| !crate::media::is_video(&item.path));
+        assert_eq!(prop_picture_item(&prop, pictures(), |_, _| false), Some(show.media()[2].id));
+    }
+
+    #[test]
+    fn the_picture_ticked_is_worked_out_once_each_time_the_menu_opens() {
+        let ctx = egui::Context::default();
+        let mut show = show();
+        // Two pictures of one name, from two folders: telling them apart reads the files.
+        let folder = std::env::temp_dir();
+        for place in ["first", "second"] {
+            show.add_media(sp_model::MediaItem::new("Logo.png".into(), folder.join(place).join("Logo.png")));
+        }
+        let mut prop = crate::props::Prop::new("Logo".to_owned());
+        let picture = crate::images::Imported {
+            file: folder.join("kept").join("Logo.png").to_string_lossy().into_owned(),
+            name: "Logo".into(),
+            file_name: Some("Logo.png".into()),
+            width: 16,
+            height: 9,
+        };
+        prop.slide = sp_model::Slide::new(vec![picture.object()]);
+        let popup = egui::Id::unique(("prop picture field", prop.id)).with("popup");
+        let reads = std::cell::Cell::new(0);
+        let draw = |prop: &mut crate::props::Prop| {
+            let raw = RawInput {
+                screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(340.0, 500.0))),
+                time: Some(next(&ctx)),
+                ..Default::default()
+            };
+            ctx.run_ui(raw, |ui| {
+                kit::fold_row(ui, "Picture", |ui, rect| {
+                    let refused = |_: &std::path::Path| Err("no import in this test".to_owned());
+                    let same = |_: &std::path::Path, item: &std::path::Path| {
+                        reads.set(reads.get() + 1);
+                        item.starts_with(folder.join("second"))
+                    };
+                    let was = prop_picture_choice(ui, rect, prop, show.media(), refused, same);
+                    assert_eq!(was, Ok(None));
+                });
+            })
+            .drop_without_applying_deltas();
+        };
+        draw(&mut prop);
+        assert_eq!(reads.get(), 0, "nothing is read while the menu is closed");
+        egui::Popup::open_id(&ctx, popup);
+        for _ in 0..10 {
+            draw(&mut prop);
+        }
+        assert_eq!(reads.get(), 2, "read once for this opening, not on each of its frames");
+        let ticked = egui::Id::unique(("prop picture field", prop.id)).with("ticked");
+        let found = ctx.data(|data| data.get_temp::<Option<sp_model::Uuid>>(ticked));
+        assert_eq!(found, Some(Some(show.media()[1].id)), "the second folder's Logo.png is ticked");
+        egui::Popup::close_id(&ctx, popup);
+        draw(&mut prop);
+        draw(&mut prop);
+        assert_eq!(ctx.data(|data| data.get_temp::<Option<sp_model::Uuid>>(ticked)), None, "let go once closed");
+        egui::Popup::open_id(&ctx, popup);
+        for _ in 0..10 {
+            draw(&mut prop);
+        }
+        assert_eq!(reads.get(), 4, "and read again when it opens again");
+    }
+
+    #[test]
+    fn a_picture_chosen_for_a_prop_is_one_step_for_undo() {
+        use crate::removed::Removed;
+        let prop = crate::props::Prop::new("Logo".to_owned());
+        let id = prop.id;
+        let was = prop.slide.clone();
+        let picture = crate::images::Imported {
+            file: "saved.jpg".into(),
+            name: "Logo".into(),
+            file_name: Some("Logo.png".into()),
+            width: 16,
+            height: 9,
+        };
+        let now = sp_model::Slide::new(vec![picture.object()]);
+        let mut state = HomeState { props: vec![prop], ..HomeState::default() };
+        state.props[0].slide = now.clone();
+        let (name, boxed) = ("Logo".to_owned(), (Box::new(was.clone()), Box::new(now.clone())));
+        let step = Removed::PropDesign { prop: id, name, was: boxed.0, now: boxed.1 };
+        // Undo puts back what it showed, Redo the picture.
+        assert!(step.redo(&mut state, true));
+        assert_eq!(state.props[0].slide, was);
+        assert!(state.props_changed);
+        assert_eq!(step.said(true), "Put back what the prop Logo showed before its picture was chosen.");
+        assert!(step.redo(&mut state, false));
+        assert_eq!(state.props[0].slide, now);
+        assert_eq!(step.said(false), "Gave the prop Logo the picture chosen again.");
+        // Changed since (in the editor, say), it is left as it is.
+        let other = sp_model::Slide::new(Vec::new());
+        state.props[0].slide = other.clone();
+        assert!(!step.redo(&mut state, true));
+        assert_eq!(state.props[0].slide, other);
+        assert_eq!(step.changed_since(), "The prop Logo has changed since, so that can't be undone.");
+        // Gone, nothing is done.
+        state.props.clear();
+        assert!(!step.redo(&mut state, true));
     }
 
     #[test]
