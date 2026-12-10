@@ -547,7 +547,7 @@ impl crate::App {
         }?;
         player.set_looping(looping);
         player.set_playback_range(crate::video_range(item.video));
-        crate::set_video_volume(&mut player, item.video.volume, self.quiet());
+        crate::set_video_volume(&mut player, self.video_level(), self.quiet());
         player.play();
         crate::applog::event(
             "announcements",
@@ -780,7 +780,7 @@ impl crate::App {
                         .and_then(|r| r.home_state.announcement_media.as_ref())
                         .and_then(|shown| shown.video.as_ref())
                         .is_some_and(|live| live.muted);
-                    crate::set_video_volume(&mut player, item.video.volume, self.quiet() || muted);
+                    crate::set_video_volume(&mut player, self.video_level(), self.quiet() || muted);
                     player
                 })
             }
@@ -902,9 +902,9 @@ impl crate::App {
             Some(Shown { item, video, over_slides: on.on_slide_screens })
         });
         let sound = |shown: &Option<Shown>| {
-            shown.as_ref().and_then(|shown| {
-                shown.video.as_ref().map(|video| (shown.item, shown.over_slides, video.muted, video.settings.volume))
-            })
+            shown
+                .as_ref()
+                .and_then(|shown| shown.video.as_ref().map(|video| (shown.item, shown.over_slides, video.muted)))
         };
         if sound(&was) != sound(&now) {
             crate::redraw_video_sound(running);
@@ -940,7 +940,7 @@ impl crate::App {
             .filter(|shown| shown.item == id)
             .and_then(|shown| shown.video.as_mut());
         let (Some(player), Some(shown)) = (on.video.as_mut(), shown) else { return };
-        let settings = crate::ask_of_video(player, shown, request, quiet);
+        let settings = crate::ask_of_video(player, shown, request, (running.home_state.video_level, quiet));
         running.home_window.request_redraw();
         crate::redraw_video_sound(running);
         // Started over in a media playlist going round: the time it has of its own starts again.
@@ -955,6 +955,7 @@ impl crate::App {
 
     pub(crate) fn sync_announcement_video_settings(&mut self) {
         let quiet = self.quiet();
+        let level = self.video_level();
         let has_others = self.announcement_has_others();
         let Some(on) = self.announcing.as_mut() else { return };
         let Some(item) = on.item.and_then(|id| self.show.media().iter().find(|item| item.id == id)) else { return };
@@ -973,7 +974,7 @@ impl crate::App {
         };
         player.set_looping(loops);
         player.set_playback_range(crate::video_range(item.video));
-        crate::set_video_volume(player, item.video.volume, quiet || muted);
+        crate::set_video_volume(player, level, quiet || muted);
     }
 
     /// The video of a media bin item playing on the layer has a new file: it is opened now and

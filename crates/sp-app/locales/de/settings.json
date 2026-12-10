@@ -30,6 +30,8 @@
   "settings.song_files.reload": "Lieder neu laden",
   "settings.song_files.reload.hint": "Übernimmt Lieder und Designs, die außerhalb der App geändert wurden",
   "settings.song_files.again": "Neu einlesen",
+  "settings.sound.video": "Videoton",
+  "settings.sound.video_note": "Ein Video auf den Bildschirmen",
   "settings.screens.identify": "Identifizieren",
   "settings.screens.identify.stop": "Stopp",
   "settings.screens.identify.hint": "Jeder Bildschirm zeigt seinen Namen und seine Farbe. Der Saal und der Stream sehen es.",

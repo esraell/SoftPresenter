@@ -1714,8 +1714,10 @@ impl VideoEnd {
     }
 }
 
-/// The video's settings shared by all the places its media item can play.
-#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+/// The video's settings shared by all the places its media item can play. How loud it plays
+/// isn't one of them: that is one level for all video, kept with the app's settings. A level a
+/// list from before kept with a video (`volume`) is passed over.
+#[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct VideoSettings {
     /// Absent in older lists, which use the layer's original looping behaviour.
@@ -1725,20 +1727,6 @@ pub struct VideoSettings {
     pub starts_at: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ends_at: Option<f64>,
-    #[serde(skip_serializing_if = "VideoSettings::full_volume")]
-    pub volume: u8,
-}
-
-impl Default for VideoSettings {
-    fn default() -> Self {
-        Self { end_action: None, starts_at: None, ends_at: None, volume: 100 }
-    }
-}
-
-impl VideoSettings {
-    fn full_volume(volume: &u8) -> bool {
-        *volume == 100
-    }
 }
 
 /// A picture, video or live source that can be shown behind the words. Only what

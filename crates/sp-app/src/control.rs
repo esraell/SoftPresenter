@@ -2018,7 +2018,7 @@ impl crate::App {
         let media_seconds_left =
             token.then(|| self.media_countdown(now)?.reading(now).map(|(seconds, _)| seconds)).flatten();
         let state = self.running.as_ref().map(|r| &r.home_state);
-        let video = state.and_then(|s| s.video_live.as_ref()).map(crate::home::VideoLive::points_json);
+        let video = state.and_then(|s| Some(s.video_live.as_ref()?.points_json(s.video_level)));
         let message = state.and_then(|s| {
             let (live, _) = s.message_live.as_ref()?;
             s.messages.iter().find(|m| m.id == live.id).map(|m| m.name.clone())

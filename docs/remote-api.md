@@ -673,8 +673,8 @@ changes or an item leaves it.
 `advance_at` is the app's time in Unix milliseconds when the playing media playlist expects
 to advance. It is null while the current item has no countdown.
 
-The video reports its playable range in seconds as `starts_at` and `ends_at`, and its level
-(0–100) as `volume`. `end_action` is `stop`, `clear`, `loop` or `next`. It is null
+The video reports its playable range in seconds as `starts_at` and `ends_at`, and as `volume`
+the level (0–100) every video plays at (Settings › Sound, VOLUME under the preview). `end_action` is `stop`, `clear`, `loop` or `next`. It is null
 while a media playlist runs the video. `ends_at` can be null while the file opens.
 
 **`audio`** — `{"track", "track_id", "playing", "paused", "length_ms", "started_at",

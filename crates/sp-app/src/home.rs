@@ -742,6 +742,10 @@ pub struct HomeState {
     pub video_live: Option<VideoLive>,
     pub video_controls_open: bool,
     pub video_request: Option<VideoRequest>,
+    /// How loud every video plays, 0 to 100 ([`HomeState::set_video_level`]), and true once it
+    /// has been moved, until the app has given it to the videos playing.
+    pub video_level: u8,
+    pub video_level_moved: bool,
     pub audio_playing: crate::audio::Playing,
     pub audio_volume: f32,
     /// While muted, the level the sound comes back to: one place for the Audio tab's Mute and
@@ -2434,6 +2438,8 @@ impl Default for HomeState {
             audio_request: None,
             video_live: None,
             video_controls_open: false,
+            video_level: 100,
+            video_level_moved: false,
             video_request: None,
             audio_playing: crate::audio::Playing::default(),
             audio_volume: 1.0,
@@ -3348,6 +3354,7 @@ impl HomeState {
             keys_on_buttons: self.keys_on_buttons,
             quick_help: self.quick_help,
             media_rows: self.media_rows,
+            video_level: self.video_level,
             keys: self.keys.clone(),
             slide_click: self.slide_click_chosen.map_or_else(String::new, |click| click.code().to_owned()),
             screens_details: self.screens_details,
@@ -3356,6 +3363,16 @@ impl HomeState {
             interface_size: self.interface_size.code(),
             recent_fonts: self.recent_fonts.clone(),
             ..crate::service::Prefs::default()
+        }
+    }
+
+    /// Sets how loud every video plays (VOLUME under the preview, Settings › Sound): the app
+    /// gives it to the videos playing, and saves it with the settings.
+    pub fn set_video_level(&mut self, level: u8) {
+        let level = level.min(100);
+        if level != self.video_level {
+            self.video_level = level;
+            self.video_level_moved = true;
         }
     }
 
@@ -3398,6 +3415,7 @@ impl HomeState {
         self.quick_help = prefs.quick_help;
         // (A file from before the rows has none: a row and a half.)
         self.media_rows = prefs.media_rows.clamp(*crate::studio::MEDIA_ROWS.start(), *crate::studio::MEDIA_ROWS.end());
+        self.video_level = prefs.video_level.min(100);
         self.keys = prefs.keys.clone();
         self.slide_click_chosen = crate::key_table::SlideClick::from_code(&prefs.slide_click);
         self.screens_details = prefs.screens_details;
@@ -6508,13 +6526,15 @@ impl VideoLive {
         crate::video_range(self.settings).clamp(position, self.duration)
     }
 
-    pub fn points_json(&self) -> serde_json::Value {
+    /// Its end action, its points and `level`, how loud every video plays
+    /// ([`HomeState::video_level`]), for `sp` and the phone.
+    pub fn points_json(&self, level: u8) -> serde_json::Value {
         let (start, end) = self.bounds();
         serde_json::json!({
             "end_action": (!self.in_playlist).then_some(self.end_action.code()),
             "starts_at": start,
             "ends_at": end,
-            "volume": self.settings.volume.min(100),
+            "volume": level.min(100),
         })
     }
 }

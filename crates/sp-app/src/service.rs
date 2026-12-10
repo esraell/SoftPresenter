@@ -1093,6 +1093,9 @@ pub struct Prefs {
     /// file from before the rows has 0, which is read as 1).
     #[serde(default)]
     pub media_rows: u8,
+    /// How loud every video plays, 0 to 100: one level for all video, set in Settings › Sound or
+    /// with VOLUME under the preview. A file from before has none: 100.
+    pub video_level: u8,
     /// What each key that runs the show does (Settings › Keys): the style, and the keys changed
     /// from it. A file from before the table: SoftPresenter's style, nothing changed.
     #[serde(default)]
@@ -1187,6 +1190,7 @@ impl Default for Prefs {
             keys_on_buttons: false,
             quick_help: false,
             media_rows: 1,
+            video_level: 100,
             keys: crate::key_table::KeyTable::default(),
             slide_click: String::new(),
             screens_details: false,

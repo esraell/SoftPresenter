@@ -6453,7 +6453,7 @@ fn preview_block(
         let toggled = video_handle(ui, video, of.then(video.end_action), handle, open);
         if open {
             let panel = Rect::from_min_size(handle.left_bottom(), vec2(handle.width(), fold));
-            asked = video_controls(ui, video, panel).or(asked);
+            asked = video_controls(ui, video, state.video_level, panel).or(asked);
         }
         if toggled {
             state.video_controls_open = !state.video_controls_open;
@@ -6600,9 +6600,11 @@ enum RowVideo {
 
 impl RowVideo {
     fn ask(self, state: &mut HomeState, request: crate::home::VideoRequest) {
-        match self {
-            Self::Media => state.video_request = Some(request),
-            Self::Announcement => state.announcement_video_request = Some(request),
+        match (self, request) {
+            // One level for all video, whichever layer's video it was moved on.
+            (_, crate::home::VideoRequest::Volume(level)) => state.set_video_level(level),
+            (Self::Media, _) => state.video_request = Some(request),
+            (Self::Announcement, _) => state.announcement_video_request = Some(request),
         }
     }
 
@@ -6783,7 +6785,14 @@ fn video_fold_row<R>(ui: &mut egui::Ui, caption: &str, field: impl FnOnce(&mut e
     kit::fold_row_with_caption_size(ui, caption, kit::FIELD, 9.0, field)
 }
 
-fn video_controls(ui: &mut egui::Ui, video: &crate::home::VideoLive, panel: Rect) -> Option<crate::home::VideoRequest> {
+/// The box under the video's bar: its file, its time, what happens at its end, jumps, VOLUME
+/// (`level`, how loud every video plays) and its points.
+fn video_controls(
+    ui: &mut egui::Ui,
+    video: &crate::home::VideoLive,
+    level: u8,
+    panel: Rect,
+) -> Option<crate::home::VideoRequest> {
     use crate::home::VideoRequest;
     use sp_model::VideoEnd;
     let corner = egui::CornerRadius { nw: 0, ne: 0, sw: 8, se: 8 };
@@ -6842,8 +6851,9 @@ fn video_controls(ui: &mut egui::Ui, video: &crate::home::VideoLive, panel: Rect
             end.is_some(),
         )
     });
-    let volume =
-        video_fold_row(&mut ui, t("videocontrols.volume", "VOLUME"), |ui, field| video_volume(ui, Some(video), field));
+    let volume = video_fold_row(&mut ui, t("videocontrols.volume", "VOLUME"), |ui, field| {
+        video_volume(ui, level, video.muted, field).map(VideoRequest::Volume)
+    });
     let starts = video_fold_row(&mut ui, t("videocontrols.starts_at", "STARTS AT"), |ui, field| {
         video_point(
             ui,
@@ -6869,24 +6879,57 @@ fn video_controls(ui: &mut egui::Ui, video: &crate::home::VideoLive, panel: Rect
     end_action.or(jump).or(volume).or(starts).or(ends)
 }
 
-/// Settings and the preview adjust the same media item's sound.
+/// Settings › Sound's row for video sound, as the design's routing strip draws it, with what the
+/// app can do now: its lamp, lit while a video plays; its name and what it is; and the level for
+/// all video, the one VOLUME under the preview moves, in a line to drag and in numbers. (The
+/// design's Goes to, Channels, Mute and Test are for when sound can be sent elsewhere.)
 pub(crate) fn video_sound_settings(ui: &mut egui::Ui, state: &mut HomeState) {
-    let active = row_video(state);
-    let video = active.map(|(_, video)| video);
-    let asked = kit::fold_row(ui, t("videocontrols.volume", "VOLUME"), |ui, field| video_volume(ui, video, field));
-    if let (Some((layer, _)), Some(asked)) = (active, asked) {
-        layer.ask(state, asked);
+    // The design's strip: 14 above, 24 below, a line across its top; the source 150 wide, the
+    // level at most 130 and its numbers 40, with 10 between.
+    const SOURCE: f32 = 150.0;
+    const LEVEL: f32 = 130.0;
+    const NUMBERS: f32 = 40.0;
+    let playing = row_video(state).is_some_and(|(_, video)| video.playing);
+    let width = ui.available_width();
+    let (strip, _) = ui.allocate_exact_size(vec2(width, 14.0 + 36.0 + 24.0), Sense::hover());
+    ui.painter().hline(strip.x_range(), strip.min.y + 0.5, Stroke::new(1.0, LINE));
+    let middle = strip.min.y + 14.0 + 18.0;
+    let id = ui.scope_id().with("video sound");
+    kit::lamp(ui, pos2(strip.min.x + 4.0, middle), 8.0, id, playing.then_some(kit::OK), kit::Pace::Lamp);
+    let words_at = strip.min.x + 18.0;
+    let room = (SOURCE - 18.0).max(1.0);
+    let name = crate::home::settings::parts::one_line(
+        ui,
+        t("settings.sound.video", "Video sound"),
+        semibold(13.0),
+        TEXT,
+        room,
+    );
+    let note = crate::home::settings::parts::one_line(
+        ui,
+        t("settings.sound.video_note", "A video on the screens"),
+        egui::FontId::proportional(12.0),
+        TEXT_FAINT,
+        room,
+    );
+    let tall = name.size().y + 1.0 + note.size().y;
+    let top = middle - tall / 2.0;
+    ui.painter().galley(pos2(words_at, top), name.clone(), TEXT);
+    ui.painter().galley(pos2(words_at, top + name.size().y + 1.0), note, TEXT_FAINT);
+    let level_room = (width - SOURCE - 10.0 - NUMBERS - 10.0).clamp(1.0, LEVEL);
+    let field = Rect::from_min_max(
+        pos2(strip.max.x - NUMBERS - 10.0 - level_room, middle - 11.0),
+        pos2(strip.max.x, middle + 11.0),
+    );
+    if let Some(level) = video_volume(ui, state.video_level, false, field) {
+        state.set_video_level(level);
     }
 }
 
-fn video_volume(
-    ui: &egui::Ui,
-    video: Option<&crate::home::VideoLive>,
-    field: Rect,
-) -> Option<crate::home::VideoRequest> {
-    use crate::home::VideoRequest;
-    let volume = video.map_or(0, |video| video.settings.volume.min(100));
-    let dim = video.is_none_or(|video| video.muted);
+/// The level for all video (`level`, 0 to 100) as a line to drag, with its numbers at the right
+/// of `field`; faint while the video it is shown for is muted. The level it was moved to.
+fn video_volume(ui: &egui::Ui, level: u8, dim: bool, field: Rect) -> Option<u8> {
+    let volume = level.min(100);
     let bar = field.with_max_x(field.max.x - 48.0).shrink2(vec2(6.0, 5.0));
     let sense = if dim { Sense::hover() } else { Sense::click_and_drag() };
     let interact = ui.interact(bar, ui.scope_id().with("video volume"), sense);
@@ -6900,11 +6943,11 @@ fn video_volume(
     ui.painter().text(
         field.right_center(),
         Align2::RIGHT_CENTER,
-        video.map_or_else(|| "–".to_owned(), |_| format!("{now}%")),
+        format!("{now}%"),
         fixed(11.0),
         if dim { TEXT_FAINT } else { TEXT },
     );
-    (now != volume).then_some(VideoRequest::Volume(now))
+    (now != volume).then_some(now)
 }
 
 fn video_point(
@@ -10415,7 +10458,7 @@ pub mod tests {
             let output = ctx.run_ui(input, |ui| {
                 let panel = Rect::from_min_size(pos2(20.0, 50.0), vec2(316.0, VIDEO_FOLD_HEIGHT));
                 let transport = video_row(ui, video, row);
-                this = video_controls(ui, video, panel).or(transport);
+                this = video_controls(ui, video, 100, panel).or(transport);
             });
             output.drop_without_applying_deltas();
             asked.push(this);
@@ -10474,6 +10517,91 @@ pub mod tests {
         assert_eq!(click(275.0, 232.0), Some(VideoRequest::MarkStart));
         assert_eq!(click(275.0, 264.0), Some(VideoRequest::MarkEnd));
         assert_eq!(click(138.5, 35.0), Some(VideoRequest::Seek(50.0)));
+    }
+
+    /// VOLUME is one level for every video: moved on one video (on either layer), the next
+    /// video shows it and plays at it, and it is kept with the app's settings (a file from
+    /// before has none: 100).
+    #[test]
+    fn volume_is_one_level_that_the_next_video_keeps() {
+        use crate::home::VideoRequest;
+        let first = announced_video("Walk-in.mp4");
+        let at = pos2(140.0, 200.0);
+        let frames = [vec![Event::PointerMoved(at)], vec![press(at, true)], vec![press(at, false)], vec![]];
+        let Some(Some(VideoRequest::Volume(level))) = video_frames(&first, &frames).into_iter().find(Option::is_some)
+        else {
+            panic!("VOLUME wasn't moved")
+        };
+        assert!(level < 100, "{level}");
+        let mut state = HomeState { video_live: Some(first), ..HomeState::default() };
+        RowVideo::Media.ask(&mut state, VideoRequest::Volume(level));
+        assert_eq!((state.video_level, state.video_level_moved), (level, true));
+        assert!(state.video_request.is_none(), "nothing asked of that video alone");
+        // The next video, the box open: it shows the level.
+        state.video_live = Some(announced_video("Sermon clip.mp4"));
+        state.video_controls_open = true;
+        let show = Show::new(Vec::new());
+        let words = preview_frames(&show, &mut state, &[vec![], vec![], vec![], vec![], vec![]]);
+        assert!(words.contains(&format!("{level}%")), "{words:?}");
+        // Moved on the Announcements layer's video, it is the same level.
+        RowVideo::Announcement.ask(&mut state, VideoRequest::Volume(30));
+        assert_eq!(state.video_level, 30);
+        assert!(state.announcement_video_request.is_none());
+        assert_eq!(
+            state.video_live.as_ref().map(|video| video.points_json(state.video_level)["volume"].clone()),
+            Some(30.into())
+        );
+        // Kept with the settings.
+        let prefs: crate::service::Prefs =
+            serde_json::from_str(&serde_json::to_string(&state.prefs()).unwrap()).unwrap();
+        assert_eq!(prefs.video_level, 30);
+        let mut fresh = HomeState::default();
+        fresh.apply_prefs(&prefs);
+        assert_eq!(fresh.video_level, 30);
+        let before: crate::service::Prefs = serde_json::from_str("{}").unwrap();
+        fresh.apply_prefs(&before);
+        assert_eq!(fresh.video_level, 100, "a file from before");
+        fresh.apply_prefs(&crate::service::Prefs { video_level: 250, ..before });
+        assert_eq!(fresh.video_level, 100);
+    }
+
+    /// Settings › Sound's Video sound row: its lamp, its name and what it is, and the level for
+    /// all video, which moves with no video playing.
+    #[test]
+    fn settings_sound_sets_the_level_with_no_video_playing() {
+        let ctx = egui::Context::default();
+        let mut state = HomeState::default();
+        let mut drawn = Vec::new();
+        let at = pos2(470.0, 42.0);
+        let frames = [vec![], vec![Event::PointerMoved(at)], vec![press(at, true)], vec![press(at, false)], vec![]];
+        for (n, events) in frames.iter().enumerate() {
+            let input = RawInput {
+                screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(800.0, 200.0))),
+                time: Some(n as f64 * 0.1),
+                events: events.clone(),
+                ..RawInput::default()
+            };
+            let output = ctx.run_ui(input, |ui| {
+                let place = Rect::from_min_size(pos2(10.0, 10.0), vec2(600.0, 120.0));
+                let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(place));
+                video_sound_settings(&mut ui, &mut state);
+            });
+            if n == 0 {
+                fn words(shape: &egui::Shape, into: &mut Vec<String>) {
+                    match shape {
+                        egui::Shape::Text(text) => into.push(text.galley.text().to_owned()),
+                        egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| words(shape, into)),
+                        _ => {}
+                    }
+                }
+                output.shapes.iter().for_each(|clipped| words(&clipped.shape, &mut drawn));
+            }
+            output.drop_without_applying_deltas();
+        }
+        for word in ["Video sound", "A video on the screens", "100%"] {
+            assert!(drawn.iter().any(|w| w == word), "{word}: {drawn:?}");
+        }
+        assert!(state.video_level < 100 && state.video_level_moved, "{}", state.video_level);
     }
 
     #[test]
@@ -12320,7 +12448,7 @@ pub mod tests {
                 scope.set(Some(ui.scope_id()));
                 asked.extend(video_row(ui, &video, row));
                 let panel = Rect::from_min_size(pos2(20.0, 50.0), vec2(316.0, VIDEO_FOLD_HEIGHT));
-                asked.extend(video_controls(ui, &video, panel));
+                asked.extend(video_controls(ui, &video, 100, panel));
                 fold_scope.set(Some(ui.scope_id().with("video fold")));
             });
             output.drop_without_applying_deltas();

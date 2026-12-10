@@ -1030,12 +1030,26 @@ mod tests {
         let mut list = List::from_json(r#"{"entries":[{"path":"video.mp4","looping":false}]}"#).unwrap();
         assert!(!list.entries[0].looping);
         assert_eq!(list.entries[0].video, VideoSettings::default());
-        let points =
-            VideoSettings { end_action: Some(VideoEnd::Next), starts_at: Some(1.5), ends_at: Some(9.25), volume: 43 };
+        let points = VideoSettings { end_action: Some(VideoEnd::Next), starts_at: Some(1.5), ends_at: Some(9.25) };
         list.entries[0].video = points;
         let text = serde_json::to_string(&list).unwrap();
         assert!(text.contains(r#""end_action":"next""#));
         assert_eq!(List::from_json(&text).unwrap().entries[0].video, points);
+    }
+
+    /// A level kept with a video by a list from before there was one level for all video is
+    /// passed over: the list loads with the video's other settings, and is saved without it.
+    #[test]
+    fn a_level_kept_with_a_video_before_is_passed_over() {
+        use sp_model::{VideoEnd, VideoSettings};
+        let old =
+            r#"{"entries":[{"path":"video.mp4","looping":false,"end_action":"clear","starts_at":2.0,"volume":43}]}"#;
+        let list = List::from_json(old).unwrap();
+        assert_eq!(
+            list.entries[0].video,
+            VideoSettings { end_action: Some(VideoEnd::Clear), starts_at: Some(2.0), ends_at: None }
+        );
+        assert!(!serde_json::to_string(&list).unwrap().contains("volume"));
     }
 
     /// A playlist goes on from a video that ended at once, and from one that won't play (never

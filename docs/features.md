@@ -974,8 +974,12 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   Next key would do as the video ends and takes the video off: with a song's slide over the
   video, the song goes on to its next slide; with the video's own item of the playlist open, the
   key would only show the video again, so it is taken off and not played again), done once as
-  the video reaches its end, so one chosen after it has ended is for its next end; JUMP (START, −10 S, −1 S, +1 S, +10 S, never past the points); VOLUME, the
-  video's own level, as in Settings › Sound; and STARTS AT and ENDS AT, each with START HERE or
+  the video reaches its end, so one chosen after it has ended is for its next end; JUMP (START,
+  −10 S, −1 S, +1 S, +10 S, never past the points); VOLUME, one level for every video on the
+  media and Announcements layers, the same as Settings › Sound's Video sound row (its lamp lit
+  while a video plays, and the level, which can be set there with no video playing), and kept
+  with the app's settings, so the next video plays at it too (a level a media list from before
+  kept with one video is passed over); and STARTS AT and ENDS AT, each with START HERE or
   END HERE, which make the place now where the video starts or ends every time it plays, and ×
   to play the whole video again. The box stays open or folded for the next video. The end
   action and the points are kept with the media item in `media.json`; a file written without

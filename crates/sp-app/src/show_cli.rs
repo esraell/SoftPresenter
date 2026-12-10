@@ -241,7 +241,8 @@ impl crate::App {
         let (request, said) = match args.get(1).map(|w| w.to_lowercase()).as_deref() {
             Some("status") => {
                 let live = live.ok_or("No video is playing behind the words.")?;
-                let mut data = live.points_json();
+                let level = self.running.as_ref().map_or(100, |r| r.home_state.video_level);
+                let mut data = live.points_json(level);
                 data["position"] = serde_json::json!(live.position);
                 data["playing"] = serde_json::json!(live.playing);
                 let (start, end) = live.bounds();

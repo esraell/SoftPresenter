@@ -573,17 +573,19 @@ fn redraw_video_sound(running: &Running) {
     }
 }
 
+/// Gives a video player `volume` (0 to 100: how loud every video plays), or silence.
 fn set_video_volume(player: &mut sp_video::Player, volume: u8, silent: bool) {
     player.set_volume(if silent { 0.0 } else { f32::from(volume.min(100)) / 100.0 });
 }
 
 /// Does what the operator asked of a playing video (on the media layer or the Announcements
-/// layer), returning settings to save with its item when changed.
+/// layer), returning settings to save with its item when changed. `level` is how loud every
+/// video plays, for its sound coming back on.
 fn ask_of_video(
     player: &mut sp_video::Player,
     live: &mut home::VideoLive,
     request: home::VideoRequest,
-    quiet: bool,
+    (level, quiet): (u8, bool),
 ) -> Option<sp_model::VideoSettings> {
     use home::VideoRequest;
     let before = live.settings;
@@ -613,14 +615,16 @@ fn ask_of_video(
             live.settings.starts_at = None;
             live.settings.ends_at = None;
         }
-        VideoRequest::Volume(volume) => live.settings.volume = volume,
+        // One level for all video, which the window keeps (`HomeState::set_video_level`) and
+        // `handle_video_level` gives every video playing.
+        VideoRequest::Volume(_) => {}
         VideoRequest::Muted(on) => live.muted = on,
         VideoRequest::Seek(to) => player.seek(to),
         VideoRequest::Scrub(to) if !player.uses_ffmpeg() => player.seek(to),
         VideoRequest::Scrub(_) => {}
     }
-    if before.volume != live.settings.volume || matches!(request, VideoRequest::Muted(_)) {
-        set_video_volume(player, live.settings.volume, quiet || live.muted);
+    if matches!(request, VideoRequest::Muted(_)) {
+        set_video_volume(player, level, quiet || live.muted);
     }
     live.playing = player.playing();
     live.position = player.position();
@@ -4884,6 +4888,11 @@ impl App {
         used
     }
 
+    /// How loud every video plays, 0 to 100 (`HomeState::video_level`).
+    fn video_level(&self) -> u8 {
+        self.running.as_ref().map_or(100, |running| running.home_state.video_level)
+    }
+
     /// Whether the video on the media layer loops now (see [`video_loops`]).
     fn loops_now(&self, item: &MediaItem) -> bool {
         let others = self.media_cycle.as_ref().map(|cycle| self.playlist_has_others(cycle.playlist, cycle.shown));
@@ -4968,15 +4977,11 @@ impl App {
             if let Some(item) = live.as_ref() {
                 let loops = self.loops_now(item);
                 let end = self.media_end_action(item);
-                let quiet = self.quiet();
                 if let (Some((_, player)), Some(running)) = (self.video.as_mut(), self.running.as_mut())
                     && let Some(shown) = running.home_state.video_live.as_mut()
                 {
                     player.set_looping(loops);
                     player.set_playback_range(video_range(item.video));
-                    if shown.settings.volume != item.video.volume {
-                        set_video_volume(player, item.video.volume, quiet || shown.muted);
-                    }
                     shown.looping = loops;
                     shown.end_action = end;
                     shown.settings = item.video;
@@ -5014,7 +5019,7 @@ impl App {
                 applog::event("video", &format!("opening {} with {engine}", item.path.display()));
                 player.set_looping(loops);
                 player.set_playback_range(video_range(item.video));
-                set_video_volume(&mut player, item.video.volume, quiet);
+                set_video_volume(&mut player, running.home_state.video_level, quiet);
                 player.play();
                 running.home_state.video_live = Some(home::VideoLive {
                     name: item.name.clone(),
@@ -6041,7 +6046,7 @@ impl App {
                         fallback.set_looping(loops);
                         fallback.set_playback_range(video_range(item.video));
                         let muted = running.home_state.video_live.as_ref().is_some_and(|live| live.muted);
-                        set_video_volume(&mut fallback, item.video.volume, quiet || muted);
+                        set_video_volume(&mut fallback, running.home_state.video_level, quiet || muted);
                         fallback.play();
                         self.end_video_wait();
                         self.video_wait = (!fallback.ready())
@@ -6121,7 +6126,7 @@ impl App {
             return;
         };
         let id = *id;
-        let settings = ask_of_video(player, live, request, quiet);
+        let settings = ask_of_video(player, live, request, (running.home_state.video_level, quiet));
         running.home_window.request_redraw();
         redraw_video_sound(running);
         // Started over in a media playlist playing: the time it has of its own starts again.
@@ -6133,6 +6138,32 @@ impl App {
         if let Some(settings) = settings {
             self.keep_video_settings(id, settings);
         }
+        self.remote.stir();
+    }
+
+    /// Gives every video playing (on the media layer and the Announcements layer) the level for
+    /// all video once it has been moved (VOLUME under the preview, Settings › Sound). A muted
+    /// one stays silent; the level is saved with the settings (`hand_over_choices`).
+    fn handle_video_level(&mut self) {
+        let quiet = self.quiet();
+        let Some(running) = self.running.as_mut() else { return };
+        let state = &mut running.home_state;
+        if !std::mem::take(&mut state.video_level_moved) {
+            return;
+        }
+        if let Some((_, player)) = self.video.as_mut() {
+            let muted = state.video_live.as_ref().is_some_and(|live| live.muted);
+            set_video_volume(player, state.video_level, quiet || muted);
+        }
+        if let Some(on) = self.announcing.as_mut()
+            && let Some(player) = on.video.as_mut()
+        {
+            let shown = state.announcement_media.as_ref().filter(|shown| Some(shown.item) == on.item);
+            let muted = shown.and_then(|shown| shown.video.as_ref()).is_some_and(|live| live.muted);
+            set_video_volume(player, state.video_level, quiet || muted);
+        }
+        running.home_window.request_redraw();
+        redraw_video_sound(running);
         self.remote.stir();
     }
 
@@ -16188,6 +16219,7 @@ impl ApplicationHandler<AppEvent> for App {
                 self.handle_audio();
                 self.handle_video();
                 self.handle_announcement_video();
+                self.handle_video_level();
                 self.handle_slide_request();
                 self.handle_song_theme();
                 self.handle_song_loop();

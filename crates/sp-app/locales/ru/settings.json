@@ -30,6 +30,8 @@
   "settings.song_files.reload": "Перечитать песни",
   "settings.song_files.reload.hint": "Подхватывает песни и темы, изменённые вне приложения",
   "settings.song_files.again": "Прочитать заново",
+  "settings.sound.video": "Звук видео",
+  "settings.sound.video_note": "Видео на экранах",
   "settings.screens.identify": "Опознать",
   "settings.screens.identify.stop": "Остановить",
   "settings.screens.identify.hint": "Каждый экран показывает своё название и цвет. Это видят зал и трансляция.",
