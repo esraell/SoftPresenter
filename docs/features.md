@@ -3285,8 +3285,10 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   smaller, as the Format menu says).
 - **Settings in the main window** (Cmd+, or Ctrl+,), with its pages in four groups down the left
   and each page scrolling in the middle. The top bar, preview, layer keys, Clear All and tool
-  tabs stay available. Press the Settings key again, or Escape with no field or menu active,
-  to return to the previous view. Each section’s row ends in how
+  tabs stay available. The keys that run the show (Space, the arrows, Enter, the letters, the F
+  keys) do nothing while it is open, as when it was a window of its own: it covers the slides.
+  Press the Settings key again, or Escape with no field or menu active, to return to the
+  previous view. Each section’s row ends in how
   its page stands in the fixed-width face, with a green light when something is on: **The room**
   (Screens, "3 of 4 on"; AirPlay, On or Off), **On screen** (Slides, with the transition
   for all slides; Groups, each group's colour, name, key and how many slides use it; Language,

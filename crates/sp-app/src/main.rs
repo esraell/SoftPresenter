@@ -2152,11 +2152,12 @@ fn show_key_held_back(state: &home::HomeState, ctx: &egui::Context, key: &Presse
 
 /// What a key pressed in the home window does to the show, as the table in `state.keys` says
 /// (with the F keys read or not, as `show_key_action`), or `None` when the key is the window's:
-/// while a text box is typed in (but for an F row in the find box or Scripture Lookup,
-/// `typing_with_f_rows`), the key is held back (`show_key_held_back`), or it is Escape set to
-/// Nothing. Escape runs the show only when there is nothing else for it to close. The rules every
-/// window keeps (a question or the new-song sheet open, a key held down, the Edit view) are
-/// `show_key_command`'s.
+/// while Settings is open (Screens too, one of its pages), as when it was a window of its own,
+/// since it covers the slides; while a text box is typed in (but for an F row in the find box or
+/// Scripture Lookup, `typing_with_f_rows`), the key is held back (`show_key_held_back`), or it is
+/// Escape set to Nothing. Escape runs the show only when there is nothing else for it to close (it
+/// closes Settings). The rules every window keeps (a question or the new-song sheet open, a key
+/// held down, the Edit view) are `show_key_command`'s.
 fn home_key_command(
     state: &home::HomeState,
     ctx: &egui::Context,
@@ -2166,7 +2167,10 @@ fn home_key_command(
     f_keys: bool,
 ) -> Option<KeyPress> {
     let f_row_typed = f_row(key) && typing_with_f_rows(state, ctx);
-    if (ctx.text_edit_focused() && !f_row_typed) || show_key_held_back(state, ctx, key, f_keys) {
+    if state.preferences_open
+        || (ctx.text_edit_focused() && !f_row_typed)
+        || show_key_held_back(state, ctx, key, f_keys)
+    {
         return None;
     }
     let press = show_key_command(state, ctx, key, repeat, show, f_keys)?;
@@ -2282,18 +2286,15 @@ fn find_key_is_free(state: &home::HomeState, ctx: &egui::Context) -> bool {
 }
 
 /// Whether Enter is free to run the show (in the Service view and the Bible view alike): no
-/// control has the keyboard, the Edit view is not open, and no sheet, question, menu or Options
-/// is open over the window.
+/// control has the keyboard, neither Settings nor the Edit view is open, and no sheet, question,
+/// menu or Options is open over the window.
 fn enter_key_is_free(state: &home::HomeState, ctx: &egui::Context) -> bool {
     !ctx.text_edit_focused()
         && ctx.memory(|memory| memory.focused().is_none())
-        && (state.preferences_open || state.edit_kind().is_none())
+        && !state.preferences_open
+        && state.edit_kind().is_none()
         && !state.key_sheet
-        && !(if state.preferences_open {
-            state.settings_dialog_open() || home::removing_screen(ctx, state)
-        } else {
-            window_over_the_window(state)
-        })
+        && !window_over_the_window(state)
         && !popup_takes_show_keys(ctx)
         && state.new_song_sheet.is_none()
         && !state.alert_open()
@@ -19230,20 +19231,32 @@ mod tests {
     }
 
     #[test]
-    fn settings_clear_all_and_show_keys_keep_working() {
+    fn settings_keeps_clear_all_and_holds_the_show_keys_back() {
         let mut keyboard = listed_keyboard(|state| {
             state.screens = vec![screens::Screen::new("Room".to_owned(), screens::Output::Window)];
             state.configure_screens(Some(0));
         });
         assert_eq!(keyboard.live(), Some((0, 0)));
-        keyboard.press(Key::Named(NamedKey::ArrowRight));
-        assert_eq!(keyboard.live(), Some((0, 1)));
-        keyboard.press(Key::Named(NamedKey::ArrowLeft));
-        assert_eq!(keyboard.live(), Some((0, 0)));
+        // Settings covers the slides: the keys that run the show do nothing there, as when it was
+        // a window of its own.
         keyboard.f_keys = true;
-        keyboard.press(Key::Named(NamedKey::F1));
-        assert_eq!(keyboard.live(), None, "the show’s clear key works in Settings");
-        keyboard.show.apply(Command::GoTo(sp_engine::SlideRef { presentation: 0, slide: 0 }));
+        for key in [
+            Key::Named(NamedKey::Space),
+            Key::Named(NamedKey::Enter),
+            Key::Character("c".into()),
+            Key::Character("2".into()),
+            Key::Named(NamedKey::F1),
+        ] {
+            keyboard.press(key.clone());
+            keyboard.draw();
+            assert_eq!(keyboard.live(), Some((0, 0)), "{key:?} moves nothing while Settings is open");
+            assert!(keyboard.state.preferences_open, "{key:?}");
+        }
+        for key in [NamedKey::Space, NamedKey::ArrowRight, NamedKey::ArrowLeft, NamedKey::Enter, NamedKey::F1] {
+            let goes =
+                home_key_goes(&keyboard.state, &keyboard.ctx, &keyboard.show, &us(&Key::Named(key)), false, true);
+            assert_eq!(goes, KeyGoes::Window, "{key:?} is Settings' own");
+        }
 
         let name = egui::Id::unique(("screen name", keyboard.state.screens[0].id));
         let field = keyboard.ctx.read_response(name).expect("screen name is drawn").rect.center();
@@ -19265,6 +19278,11 @@ mod tests {
         keyboard.draw();
         assert!(!keyboard.state.preferences_open);
         assert_eq!(keyboard.state.services.chosen, Some(0), "the same song is open");
+        // Closed, the keys run the show again.
+        keyboard.show.apply(Command::GoTo(sp_engine::SlideRef { presentation: 0, slide: 0 }));
+        keyboard.pause();
+        keyboard.press(Key::Named(NamedKey::Space));
+        assert_eq!(keyboard.live(), Some((0, 1)), "Space goes on once Settings is closed");
     }
 
     #[test]
