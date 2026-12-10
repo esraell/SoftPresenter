@@ -482,8 +482,9 @@ fn timer_head(ui: &egui::Ui, row: Rect, card_id: egui::Id, timer: &Timer, now: I
     let [reset, start, more] = timer_keys(row);
     let y = row.center().y;
     let time_font = fixed(17.0);
-    let longest = if timer.allow_overrun { "-00:00:00" } else { "00:00:00" };
-    let wide = spaced(ui, longest, time_font.clone(), TEXT_DIM, 0.0).size().x + 20.0;
+    // Always room for the minus sign of a timer running over, so turning Runs over on or off
+    // never changes the window's size.
+    let wide = spaced(ui, "-00:00:00", time_font.clone(), TEXT_DIM, 0.0).size().x + 20.0;
     let right = reset.min.x - TIMER_GAP;
     let readout = Rect::from_min_size(pos2(right - wide, y - 15.0), vec2(wide, 30.0));
     let name = fitted(ui, &timer.name, name_font(), TEXT, readout.min.x - TIMER_GAP - row.min.x, 2);
