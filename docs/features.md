@@ -2977,12 +2977,15 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
 - **Songs' translation, per screen.** Each audience screen's look has a Translation tick in its
   Shows row, right after Slides ("Show songs' translation on this screen."). Unticked (a stream
   in one language while the room sees two, say), that screen draws a song's slide without its
-  translation and the translation's reference, however the song was made: a translation box
-  moved or resized on the slide goes too. They go before the screen's theme picks the slide's
-  template, so it picks its template for one language and the main words sit where that puts
-  them; a slide that names a template with a translation box gets the theme's choice on that
-  screen instead. Words with no role, a text box typed into on the slide, stay. A Bible slide is
-  drawn as ever (its languages follow the screen's theme), and so are announcements and props.
+  translation's box and the translation's reference, wherever they are: a translation box
+  moved or resized on the slide goes too. A song with both languages in one box shows both
+  there. They go before the screen's theme picks the slide's template, so it picks its
+  template for one language and the main words sit where that puts them; a slide that names a
+  template with a translation box gets the theme's choice on that screen instead. Words with no
+  role, a text box typed into on the slide, stay. A translation box's build on a click still
+  takes its click there, showing nothing, so every other build comes on the same click as on
+  the other screens, and the end of a song's mark too. A Bible slide is drawn as ever (its
+  languages follow the screen's theme), and so are announcements and props.
   The other screens, the Program preview of what the room sees, the slide thumbnails and the
   stage screens' layouts keep both languages; looking at that screen in the Program preview
   shows it as it draws it. It is ticked for every screen until unticked, screens saved before it

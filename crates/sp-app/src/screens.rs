@@ -300,10 +300,12 @@ pub struct Look {
     #[serde(skip_serializing_if = "is_on")]
     pub voxlive: bool,
     /// Whether it shows songs' translation. Off (a stream in one language, say), a song's slide
-    /// is drawn without its translation and the translation's reference, however the song was
-    /// made, and laid out by its theme as a slide in one language (`output::in_languages_shown`).
-    /// A Bible slide is drawn as ever. On unless switched off, so only "off" is written, and a
-    /// look saved before the switch shows the translation. Show Everything leaves it as it is.
+    /// is drawn without its translation's box and the translation's reference, wherever they
+    /// are (both languages in one box stay), and laid out by its theme as a slide in one language
+    /// (`output::in_languages_shown`), its builds on the clicks they come on everywhere
+    /// (`output::screen_slide`). A Bible slide is drawn as ever. On unless switched off, so only
+    /// "off" is written, and a look saved before the switch shows the translation. Show
+    /// Everything leaves it as it is.
     #[serde(skip_serializing_if = "is_on")]
     pub translation: bool,
     pub color: Rgba,

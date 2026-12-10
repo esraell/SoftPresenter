@@ -8478,7 +8478,7 @@ pub fn screens_ui(ui: &mut egui::Ui, state: &mut HomeState, output_on: bool) -> 
                     ui.checkbox(&mut look.slides, t("screens.look.slides", "Slides")).hint(layer);
                     ui.checkbox(&mut look.translation, t("screens.look.translation", "Translation")).hint(t(
                         "quickhelp.screens.translation",
-                        "Show songs\u{2019} translation on this screen. Off: this screen shows songs in their main language only, however each song was made.",
+                        "Show songs\u{2019} translation on this screen. Off: this screen leaves out the translation\u{2019}s box, wherever it is on the slide; a song with both languages in one box shows both.",
                     ));
                     ui.checkbox(&mut look.media, t("screens.look.media", "Media")).hint(layer);
                     ui.checkbox(&mut look.props, t("screens.look.props", "Props")).hint(layer);

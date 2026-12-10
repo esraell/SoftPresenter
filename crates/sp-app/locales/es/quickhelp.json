@@ -143,7 +143,7 @@
   "quickhelp.request.send": "Enviar la petición al proyecto SoftPresenter.",
   "quickhelp.screens.add": "Añadir una pantalla, empezando por elegir para qué sirve.",
   "quickhelp.screens.layer": "Mostrar u ocultar esta capa en esta pantalla.",
-  "quickhelp.screens.translation": "Mostrar la traducción de las canciones en esta pantalla. Sin marcar: esta pantalla muestra las canciones solo en su idioma principal, sin importar cómo se hizo cada una.",
+  "quickhelp.screens.translation": "Mostrar la traducción de las canciones en esta pantalla. Sin marcar: esta pantalla omite el cuadro de la traducción, esté donde esté en la diapositiva; una canción con los dos idiomas en un mismo cuadro muestra los dos.",
   "quickhelp.screens.name": "El nombre de esta pantalla, tal como lo muestran las listas e Identificar.",
   "quickhelp.screens.ndi_name": "El nombre con el que sale esta pantalla por NDI.",
   "quickhelp.screens.output": "Enviar esta pantalla a este monitor o salida, o apagarla.",
