@@ -18,8 +18,10 @@
 //! beside it for "Import as written" and `--as-written` ([`super::ImportedFile`]).
 //!
 //! The file is not trusted: a document type is refused (so no entity is expanded and nothing is
-//! fetched), its size is bounded as every song file's is, and so is the number of its nodes.
+//! fetched), its size is bounded as every song file's is, and so are the number of its nodes and
+//! of the names in its verse order.
 
+use std::collections::HashMap;
 use std::path::Path;
 
 use roxmltree::Node;
@@ -40,6 +42,9 @@ pub const NAMESPACE: &str = "http://openlyrics.info/namespace/2009/song";
 pub const ENDING: &str = "xml";
 /// The most nodes (elements and pieces of text) one file may have: many times any song's.
 const MOST_NODES: u32 = 100_000;
+/// The most names of the verse order read: many times any song's. Names past it are left out, so
+/// "As sung" plays the first this many parts.
+const MOST_IN_ORDER: usize = 1_000;
 
 /// The letters a verse's `name` may be, with a number after them (`v1`, `c2`), and the part of a
 /// song each names.
@@ -209,7 +214,7 @@ fn read(text: &str) -> Result<Song, Refused> {
             song.ccli_no = words_of(number).chars().filter(char::is_ascii_digit).collect();
         }
         for order in children(properties, "verseOrder") {
-            song.verse_order = words_of(order).split_whitespace().map(str::to_owned).collect();
+            song.verse_order = words_of(order).split_whitespace().take(MOST_IN_ORDER).map(str::to_owned).collect();
         }
     }
     for verse in children(root, "lyrics").flat_map(|lyrics| children(lyrics, "verse")) {
@@ -246,6 +251,22 @@ fn short_name(name: &str) -> Option<(&'static str, Option<u32>)> {
         _ => return None,
     };
     Some((kind, number))
+}
+
+/// What a verse's `name`, or a name in the verse order, stands for, as group naming has it: `c`
+/// and `c1` are the one Chorus (as `b` and `b1`, `p` and `p1`, `e` and `e1` are one part each),
+/// `C 2` is `c2`; any other name as written, without case.
+fn part_key(name: &str) -> String {
+    match short_name(name) {
+        Some((kind, number)) => {
+            let first_unnumbered = matches!(kind, "chorus" | "bridge" | "prechorus" | "ending");
+            match number.or(first_unnumbered.then_some(1)) {
+                Some(n) => format!("{kind} {n}"),
+                None => kind.to_owned(),
+            }
+        }
+        None => name.trim().to_ascii_lowercase(),
+    }
 }
 
 /// The name of the group a verse's `name` gives it, as the app names that part in its language:
@@ -412,15 +433,18 @@ fn present(song: &Song, title: &str, pair: bool) -> (Presentation, usize) {
         transition: None,
         catalog: None,
     };
-    // The verse order plays the verses it names, a name meaning the main language's verse first.
-    let named = |want: &str| {
-        let is = |at: usize| song.verses[at].name.eq_ignore_ascii_case(want);
-        groups
-            .iter()
-            .find(|(at, _)| in_main(&song.verses[*at]) && is(*at))
-            .or_else(|| groups.iter().find(|(at, _)| is(*at)))
-            .map(|(_, group)| group.id)
-    };
+    // The verse order plays the verses it names, a name meaning the main language's verse first:
+    // the verse of that name (without case), else the verse of the part it names, as the groups
+    // are named (`c1` finds the verse `c`, both being the Chorus).
+    let (mut by_name, mut by_part) = (HashMap::new(), HashMap::new());
+    for main in [true, false] {
+        for (at, group) in groups.iter().filter(|(at, _)| in_main(&song.verses[*at]) == main) {
+            let name = &song.verses[*at].name;
+            by_name.entry(name.to_ascii_lowercase()).or_insert(group.id);
+            by_part.entry(part_key(name)).or_insert(group.id);
+        }
+    }
+    let named = |want: &str| by_name.get(&want.to_ascii_lowercase()).or_else(|| by_part.get(&part_key(want))).copied();
     let order: Vec<Uuid> = song.verse_order.iter().filter_map(|want| named(want)).collect();
     if !order.is_empty() {
         let arrangement = Arrangement { id: Uuid::new_v4(), name: AS_SUNG.to_owned(), groups: order, auto: false };
@@ -764,6 +788,41 @@ mod tests {
             1,
             "the file's order is the song's: no chorus-after arrangement beside it"
         );
+        // A name in the order finds the verse of the part it names, as the groups are named: `c1`
+        // is the Chorus the verse `c` makes. A name that is a verse's own finds that verse first.
+        let lyrics = format!(
+            "{}{}{}{}{}",
+            verse("v1", "en", "One"),
+            verse("c", "en", "Sing"),
+            verse("v2", "en", "Two"),
+            verse("i1", "en", "Hum"),
+            verse("i2", "en", "Hum again")
+        );
+        let numbered = dir.write(
+            "Numbered.xml",
+            &xml(&format!(
+                "<properties><verseOrder>i2 v1 c1 v2 C1 i1</verseOrder></properties><lyrics>{lyrics}</lyrics>"
+            )),
+        );
+        let read = imported(&numbered).unwrap();
+        assert_eq!(sung(&read.song), ["Intro", "Verse 1", "Chorus", "Verse 2", "Chorus", "Intro"]);
+        let order = &read.song.active_arrangement().unwrap().groups;
+        let words = |id: &Uuid| {
+            let group = read.song.groups.iter().find(|group| group.id == *id).unwrap();
+            group.slides[0].text_for(&Role::primary()).unwrap_or_default().to_owned()
+        };
+        assert_eq!((words(&order[0]), words(&order[5])), ("Hum again".to_owned(), "Hum".to_owned()));
+        // An order far longer than any song's: the first thousand names are sung, the rest left out.
+        let lyrics = format!("{}{}", verse("v1", "en", "One"), verse("c", "en", "Sing"));
+        let long = dir.write(
+            "Long.xml",
+            &xml(&format!(
+                "<properties><verseOrder>{}</verseOrder></properties><lyrics>{lyrics}</lyrics>",
+                "v1 c ".repeat(5_000)
+            )),
+        );
+        let read = imported(&long).unwrap();
+        assert_eq!(read.song.active_arrangement().unwrap().groups.len(), MOST_IN_ORDER);
         // Without an order: as a text import, the chorus is sung after each verse where that
         // changes the written order, named in the app's language.
         let written = dir.write(
