@@ -2255,7 +2255,7 @@ fn find_box(ui: &mut egui::Ui, state: &mut HomeState, find: Rect) {
     let font = FontId::proportional(13.0);
     let mut says = within(ui, find_words.0, find_words.1, font.clone(), 0.0, inner.width(), false);
     if spaced(ui, &says, font, TEXT, 0.0).size().x > inner.width() {
-        says = t("dash.find.short", "Find").to_owned();
+        says = t("dash.find_word", "Find").to_owned();
     }
     let field = egui::TextEdit::singleline(text)
         .id(id)

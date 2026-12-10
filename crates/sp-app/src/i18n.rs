@@ -1104,6 +1104,7 @@ mod tests {
         "quickhelp",
         "song_report",
         "videocontrols",
+        "dash",
     ];
 
     // Russian is translated in full too: every area Spanish has finished, Russian has, so a

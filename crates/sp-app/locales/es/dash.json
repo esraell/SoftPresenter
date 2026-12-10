@@ -6,6 +6,7 @@
   "dash.audio.playlist.rename.hint": "Renombrar esta lista de audio",
   "dash.audio.track.remove.hint": "Quitar esta pista de la lista",
   "dash.audio.track.rename.hint": "Renombrar esta pista en la lista",
+  "dash.find_word": "Buscar",
   "dash.macro.add_step": "Añadir un paso",
   "dash.macro.card.hint": "Abrir o cerrar los ajustes de esta macro. Arrastrada a una diapositiva, se ejecuta cuando esa diapositiva sale en pantalla.",
   "dash.macro.colour.choose": "Dar a esta macro el color {colour}.",

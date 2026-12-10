@@ -6,6 +6,7 @@
   "dash.audio.playlist.rename.hint": "Переименовать этот аудиосписок",
   "dash.audio.track.remove.hint": "Убрать этот трек из списка",
   "dash.audio.track.rename.hint": "Переименовать этот трек в списке",
+  "dash.find_word": "Найти",
   "dash.macro.add_step": "Добавить шаг",
   "dash.macro.card.hint": "Открыть или закрыть настройки этого макроса. Если перетащить макрос на слайд, он сработает, когда этот слайд выйдет на экран.",
   "dash.macro.colour.choose": "Задать этому макросу цвет: {colour}.",

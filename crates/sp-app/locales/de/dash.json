@@ -6,6 +6,7 @@
   "dash.audio.playlist.rename.hint": "Diese Audioliste umbenennen",
   "dash.audio.track.remove.hint": "Diesen Track aus der Liste entfernen",
   "dash.audio.track.rename.hint": "Diesen Track in der Liste umbenennen",
+  "dash.find_word": "Suchen",
   "dash.macro.add_step": "Schritt hinzufügen",
   "dash.macro.card.hint": "Die Einstellungen dieses Makros öffnen oder schließen. Auf eine Folie gezogen, läuft es, wenn diese Folie auf die Bildschirme kommt.",
   "dash.macro.colour.choose": "Diesem Makro die Farbe {colour} geben.",
