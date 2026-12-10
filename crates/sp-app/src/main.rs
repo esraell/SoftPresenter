@@ -549,6 +549,19 @@ fn seek_audio(player: &mut audio::Player, state: &HomeState, to: Duration) {
     player.seek(track, to);
 }
 
+/// Whether a video loops: in a media playlist (`others`: whether it has other items to go on
+/// to) the playlist decides, as before there were end actions: it loops as it is set only as
+/// the playlist's one item; anywhere else its end action does.
+fn video_loops(item: &MediaItem, others: Option<bool>) -> bool {
+    match others {
+        Some(others) => item.looping && !others,
+        None => {
+            item.video.end_action.unwrap_or_else(|| sp_model::VideoEnd::from_looping(item.looping))
+                == sp_model::VideoEnd::Loop
+        }
+    }
+}
+
 fn video_range(settings: sp_model::VideoSettings) -> sp_video::PlaybackRange {
     sp_video::PlaybackRange { starts_at: settings.starts_at, ends_at: settings.ends_at }
 }
@@ -4871,14 +4884,10 @@ impl App {
         used
     }
 
-    /// The media playlist governs how its videos end. An older item keeps its loop preference
-    /// when it is the only item in the playlist, as it did before video controls were added.
+    /// Whether the video on the media layer loops now (see [`video_loops`]).
     fn loops_now(&self, item: &MediaItem) -> bool {
-        if let Some(cycle) = self.media_cycle.as_ref() {
-            !self.playlist_has_others(cycle.playlist, cycle.shown) && (item.video.end_action.is_some() || item.looping)
-        } else {
-            self.media_end_action(item) == sp_model::VideoEnd::Loop
-        }
+        let others = self.media_cycle.as_ref().map(|cycle| self.playlist_has_others(cycle.playlist, cycle.shown));
+        video_loops(item, others)
     }
 
     fn media_end_action(&self, item: &MediaItem) -> sp_model::VideoEnd {
@@ -4905,7 +4914,8 @@ impl App {
             (VideoEnd::Clear, _) => self.apply(vec![Command::Clear(layer)]),
             (VideoEnd::Next, sp_engine::Layer::Media) => {
                 self.step_keys(true);
-                let still_on = self.show.live_media().and_then(|at| self.show.media().get(at)).is_some_and(|m| m.id == id);
+                let still_on =
+                    self.show.live_media().and_then(|at| self.show.media().get(at)).is_some_and(|m| m.id == id);
                 if still_on {
                     self.apply(vec![Command::Clear(layer)]);
                 }
@@ -17253,6 +17263,35 @@ fn main() -> ExitCode {
 
 #[cfg(test)]
 mod tests {
+    /// In a media playlist the playlist decides whether a video loops, as before there were end
+    /// actions: it loops as it is set only as the playlist's one item, whatever end action is
+    /// kept with it; outside one, its end action decides (an older item's loop setting stands
+    /// for one).
+    #[test]
+    fn in_a_media_playlist_the_playlist_decides_whether_a_video_loops() {
+        use sp_model::VideoEnd;
+        let item = |looping: bool, end: Option<VideoEnd>| {
+            let mut item = sp_model::MediaItem::new("Walk-in.mp4".into(), "/media/Walk-in.mp4".into());
+            item.looping = looping;
+            item.video.end_action = end;
+            item
+        };
+        // Set to stop (as STOP, CLEAR and NEXT set it), the only item: it stops, as before.
+        for end in [VideoEnd::Stop, VideoEnd::Clear, VideoEnd::Next] {
+            assert!(!super::video_loops(&item(false, Some(end)), Some(false)), "{end:?}");
+        }
+        assert!(super::video_loops(&item(true, Some(VideoEnd::Loop)), Some(false)));
+        assert!(super::video_loops(&item(true, None), Some(false)), "an older item set to loop");
+        assert!(!super::video_loops(&item(false, None), Some(false)));
+        // With others to go on to, none loops.
+        assert!(!super::video_loops(&item(true, Some(VideoEnd::Loop)), Some(true)));
+        // Outside a media playlist, its end action decides.
+        assert!(super::video_loops(&item(true, Some(VideoEnd::Loop)), None));
+        assert!(!super::video_loops(&item(false, Some(VideoEnd::Next)), None));
+        assert!(super::video_loops(&item(true, None), None));
+        assert!(!super::video_loops(&item(false, None), None));
+    }
+
     /// The VoxLive item made from a fake VoxLive screen (its address is never opened here).
     fn fake_voxlive_item() -> sp_model::Presentation {
         super::voxlive::item(&[super::voxlive::Screen {

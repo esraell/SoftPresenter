@@ -258,7 +258,7 @@ impl crate::App {
                     Some("next") => VideoEnd::Next,
                     _ => return Err(usage.to_owned()),
                 };
-                (VideoRequest::EndAction(end), format!("At the end: {}.", end.code()))
+                (VideoRequest::EndAction(end), String::new())
             }
             Some(point @ ("starts-at" | "ends-at")) => {
                 let live = live.ok_or("No video is playing behind the words.")?;
@@ -320,10 +320,7 @@ impl crate::App {
             }
             Some("loop") => {
                 let on = on_off(args.get(2))?;
-                (
-                    VideoRequest::EndAction(sp_model::VideoEnd::from_looping(on)),
-                    format!("The video {}.", if on { "loops" } else { "stops at its end" }),
-                )
+                (VideoRequest::EndAction(sp_model::VideoEnd::from_looping(on)), String::new())
             }
             Some("mute") => {
                 let on = on_off(args.get(2))?;
@@ -333,7 +330,33 @@ impl crate::App {
         };
         self.with_state(|state| state.video_request = Some(request));
         self.handle_video();
+        // An end action (`end`, `loop`) is kept with the item: the reply says what will happen.
+        let said = if let VideoRequest::EndAction(end) = request { self.video_end_said(end) } else { said };
         Ok(Reply::done(said))
+    }
+
+    /// What `sp` says the video on the media layer will do at its end, once an end action has
+    /// been chosen: what will happen. A media playlist decides while it plays the video (it
+    /// loops only as the playlist's one item, as it is set); the choice is kept with the item
+    /// for when it plays by itself.
+    fn video_end_said(&self, end: sp_model::VideoEnd) -> String {
+        use sp_model::VideoEnd;
+        let looping =
+            self.running.as_ref().and_then(|r| r.home_state.video_live.as_ref()).is_some_and(|live| live.looping);
+        // As `loops_now` asks it: whether a media playlist plays the video, with others to go on to.
+        let others = self.media_cycle.as_ref().map(|cycle| self.playlist_has_others(cycle.playlist, cycle.shown));
+        let kept = format!("At the end: {}, kept for when the video plays by itself.", end.code());
+        match others {
+            Some(true) => format!("{kept} In the media playlist it plays to its end, then the playlist goes on."),
+            Some(false) if looping => format!("{kept} In the media playlist, as its only item, it loops."),
+            Some(false) => format!("{kept} In the media playlist, as its only item, it stops at its end."),
+            None => match end {
+                VideoEnd::Stop => "At the end: stop. The video stays on its last picture.".to_owned(),
+                VideoEnd::Clear => "At the end: clear. The video is taken off.".to_owned(),
+                VideoEnd::Loop => "At the end: loop. The video starts again.".to_owned(),
+                VideoEnd::Next => "At the end: next. Next goes on, and the video is taken off.".to_owned(),
+            },
+        }
     }
 
     /// `media next|previous`: the next or previous picture or video in the media bin behind the

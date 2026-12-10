@@ -2069,7 +2069,8 @@ fn saved_video_points_bound_playback_and_apply_the_end_action() {
     }
     copy.ok(&["video", "starts-at", "4"]);
     copy.ok(&["video", "ends-at", "6"]);
-    copy.ok(&["video", "end", "stop"]);
+    let said = copy.ok(&["video", "end", "stop"]).text;
+    assert_eq!(said, "At the end: stop. The video stays on its last picture.");
     copy.quit().assert_clean(&run);
 
     let copy = run.start(&[]);
@@ -2102,7 +2103,13 @@ fn saved_video_points_bound_playback_and_apply_the_end_action() {
 
     // NEXT does what the Next key would do as the video ends: with a song on slide 3 over the
     // video, the song goes on to slide 4 (not back to its first), and the video is taken off.
-    copy.ok(&["song", "new", "Over", "--words", "[Verse 1]\nOne\n\n[Verse 2]\nTwo\n\n[Verse 3]\nThree\n\n[Verse 4]\nFour"]);
+    copy.ok(&[
+        "song",
+        "new",
+        "Over",
+        "--words",
+        "[Verse 1]\nOne\n\n[Verse 2]\nTwo\n\n[Verse 3]\nThree\n\n[Verse 4]\nFour",
+    ]);
     copy.ok(&["playlist", "media", "Trim"]);
     copy.ok(&["playlist", "add", "Over"]);
     copy.ok(&["playlist", "header", "Pictures"]);
@@ -2130,6 +2137,22 @@ fn saved_video_points_bound_playback_and_apply_the_end_action() {
     std::thread::sleep(Duration::from_secs(6));
     copy.assert_live("Over", 2);
     assert!(!copy.status()["announcements"].is_null(), "it stays on the layer{}", run.context());
+    copy.ok(&["announce", "stop"]);
+    // In a media playlist the playlist decides, and `sp` says what will happen: with another item
+    // to go on to, nothing loops.
+    copy.ok(&["media-playlist", "new", "Two"]);
+    copy.ok(&["media-playlist", "add", "Trim", "After", "to", "Two"]);
+    copy.ok(&["media-playlist", "play", "Two"]);
+    copy.wait_for("the playlist's video", Duration::from_secs(30), |status| status["media"] == "Trim.mkv");
+    let said = copy.ok(&["video", "loop", "on"]).text;
+    assert!(said.ends_with("In the media playlist it plays to its end, then the playlist goes on."), "{said}");
+    assert!(said.starts_with("At the end: loop, kept for when the video plays by itself."), "{said}");
+    // As its only item, it loops only when it is set to: a NEXT kept with it stops it at its end.
+    copy.ok(&["media-playlist", "remove", "After", "from", "Two"]);
+    let said = copy.ok(&["video", "end", "next"]).text;
+    assert!(said.ends_with("In the media playlist, as its only item, it stops at its end."), "{said}");
+    let said = copy.ok(&["video", "loop", "on"]).text;
+    assert!(said.ends_with("In the media playlist, as its only item, it loops."), "{said}");
     copy.quit().assert_clean(&run);
 }
 
