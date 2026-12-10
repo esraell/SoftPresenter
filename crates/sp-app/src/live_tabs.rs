@@ -1,7 +1,7 @@
 //! The tool tabs under Clear All in the right column: Timers, Messages, Props, Macros, Stage,
 //! Audio and VoxLive.
 //!
-//! Each tab is a heading in small capitals and a list of cards. A card whose thing is on screen
+//! The tabs use small-capital headings and lists of cards. A card whose thing is on screen
 //! is marked in orange and a running timer lights a green lamp. The keys keep their grey and
 //! their width whatever they say, so nothing moves. What a card can do beyond its buttons is in
 //! its ⋯ menu, which a right-click on the card opens too. A timer's card itself takes a click,
@@ -24,7 +24,7 @@ use crate::messages::Message;
 use crate::quick_help::Hint;
 use crate::screens::Kind;
 use crate::studio::{
-    CARD, CARD_RUNNING, CARD_SHOWN, Flat, HOVER, PANEL, RADIUS_CARD, READY, TEXT, TEXT_DIM, TEXT_FAINT, Thumb,
+    CARD, CARD_RUNNING, CARD_SHOWN, Flat, HOVER, RADIUS_CARD, READY, TEXT, TEXT_DIM, TEXT_FAINT, Thumb,
     clicked_by_pointer, fixed, fixed_semibold, flat_button, flat_button_width, own_picture, paint_spaced, quiet_icon,
     semibold, signature, spaced,
 };
@@ -733,396 +733,424 @@ fn timer_pad(ui: &mut egui::Ui, id: egui::Id, form: &crate::clock::TimeForm, tim
     picked
 }
 
-/// Something asked of a message from its card.
+/// Something asked of a saved message from its card.
 enum MessageAsk {
     Show(bool),
-    Edit,
-    Rename,
+    Fold { show_edits: bool },
     Duplicate,
-    Cut,
-    Copy,
-    Paste,
     Delete,
 }
 
 /// A message's menu, behind its ⋯ and a right-click on its card.
-fn message_menu(ui: &mut egui::Ui, open: bool, has_clip: bool) -> Option<MessageAsk> {
-    let mut asked = None;
-    if ui.add(egui::Button::selectable(open, t("tools.menu.edit", "Edit…"))).clicked() {
-        asked = Some(MessageAsk::Edit);
-    }
-    if ui.button(t("tools.menu.rename", "Rename")).clicked() {
-        asked = Some(MessageAsk::Rename);
-    }
-    if ui.button(t("tools.menu.duplicate", "Duplicate")).clicked() {
-        asked = Some(MessageAsk::Duplicate);
-    }
-    ui.separator();
-    if ui.button(t("tools.menu.cut", "Cut")).clicked() {
-        asked = Some(MessageAsk::Cut);
-    }
-    if ui.button(t("tools.menu.copy", "Copy")).clicked() {
-        asked = Some(MessageAsk::Copy);
-    }
-    let paste = ui.add_enabled(has_clip, egui::Button::new(t("tools.menu.paste", "Paste")));
-    if paste.reason(t("tools.message.paste_first", "Copy or cut a message first")).clicked() {
-        asked = Some(MessageAsk::Paste);
-    }
-    ui.separator();
-    if ui.button(t("tools.menu.delete", "Delete")).clicked() {
-        asked = Some(MessageAsk::Delete);
-    }
-    asked
+fn message_menu(ui: &mut egui::Ui) -> Option<MessageAsk> {
+    let duplicate = kit::menu_row(ui, None, None, t("tools.menu.duplicate", "Duplicate"))
+        .hint(t("dash.message.duplicate.hint", "Make a copy of this saved message."))
+        .clicked();
+    kit::menu_line(ui);
+    let delete = kit::menu_row(ui, None, None, t("tools.menu.delete", "Delete"))
+        .hint(t("dash.message.delete.hint", "Delete this saved message. Undo puts it back."))
+        .clicked();
+    if delete { Some(MessageAsk::Delete) } else { duplicate.then_some(MessageAsk::Duplicate) }
 }
 
-/// What a message's card says under its name: its words on one line, when it leaves by itself,
-/// and its look.
+/// What a message's card says under its name: its words on one line and its look.
 fn message_summary(message: &Message) -> String {
     let words = message.text.split_whitespace().collect::<Vec<_>>().join(" ");
-    let mut parts = vec![if words.is_empty() { t("tools.message.no_words", "No words yet").to_owned() } else { words }];
-    if let Some(seconds) = message.dismiss_after {
-        parts.push(tf(
-            "tools.message.summary.leaves",
-            "leaves after {seconds} s",
-            &[("seconds", &seconds.to_string())],
-        ));
-    }
-    parts.push(message.look.name().to_owned());
-    parts.join(" \u{b7} ")
+    let words = if words.is_empty() { t("tools.message.no_words", "No words yet") } else { &words };
+    format!("{words} · {}", message.look.name())
 }
 
-/// "Words once…" in the Messages heading, left of its +: a small box to type words in and show
-/// them over the slides at once. They are kept as a message ("Quick message", as `sp message
-/// show --text` keeps them), to show again.
-fn words_once(ui: &mut egui::Ui, row: Rect, state: &mut HomeState) {
-    let font = FontId::proportional(11.5);
-    let words_once = t("tools.message.words_once", "Words once…");
-    let wide = flat_button_width(ui, &[words_once], &font, 9.0);
-    let rect = Rect::from_min_size(pos2(row.max.x - 28.0 - 8.0 - wide, row.center().y - 12.0), vec2(wide, 24.0));
-    let button = flat_button(ui, rect, egui::Id::unique("words once"), words_once, font, Flat::Plain, true)
-        .hint(t("tools.message.words_once.hint", "Type some words and show them over the slides at once"));
-    let draft = egui::Id::unique("words once draft");
-    egui::Popup::from_toggle_button_response(&button)
-        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-        .show(|ui| {
-            ui.set_width(250.0);
-            let mut words = ui.data_mut(|data| data.get_temp::<String>(draft)).unwrap_or_default();
-            let field = ui
-                .add(
-                    egui::TextEdit::multiline(&mut words)
-                        .background_color(CARD)
-                        .desired_rows(2)
-                        .desired_width(f32::INFINITY)
-                        .hint_text(t("tools.message.words_once.field", "Words to show over the slides")),
-                )
-                .hint(t("quickhelp.tools.message.once", "Type words to show once, without keeping them as a message."));
-            if !field.has_focus() && words.is_empty() {
-                field.request_focus();
-            }
-            ui.data_mut(|data| data.insert_temp(draft, words.clone()));
-            ui.label(
-                egui::RichText::new(tf(
-                    "tools.message.quick.kept",
-                    "Kept as the message {name}, to show again or change.",
-                    &[("name", &crate::messages::quick_name(&state.messages))],
-                ))
-                .size(11.0)
-                .color(TEXT_FAINT),
+/// The plate for a message typed during the service. The two destinations keep separate drafts.
+fn typed_message(ui: &mut egui::Ui, state: &mut HomeState) {
+    let has_stage = state.screens.iter().any(|screen| screen.kind == Kind::Stage);
+    state.message_to_stage &= has_stage;
+    let tall = 24.0 + 14.0 + 2.0 * (kit::FIELD + 8.0) + if has_stage { kit::ROCKER + 8.0 } else { 0.0 };
+    let (plate, _) = ui.allocate_exact_size(vec2(ui.available_width(), tall), Sense::hover());
+    ui.painter().add(kit::plate_shape(plate, kit::CARD_CORNER, false));
+    let inside = plate.shrink(12.0);
+    let id = egui::Id::unique("typed message");
+    let quick_live = state.message_live.as_ref().is_some_and(|(message, _)| message.quick);
+    let stage = state.message_to_stage;
+    let up = if stage { state.stage_message_live } else { quick_live };
+
+    let caption = inside.min.y + 7.0;
+    kit::lamp(ui, pos2(inside.min.x + 3.0, caption), 6.0, id.with("lamp"), up.then_some(kit::HOT), kit::Pace::Lamp);
+    paint_spaced(
+        ui,
+        pos2(inside.min.x + 14.0, caption),
+        Align2::LEFT_CENTER,
+        &t("dash.message.plate", "Message").to_uppercase(),
+        fixed_semibold(10.5),
+        TEXT_DIM,
+        0.6,
+    );
+    if up {
+        let words =
+            if stage { t("dash.message.on_stage", "On stage") } else { t("dash.message.on_screen", "On screen") };
+        paint_spaced(
+            ui,
+            pos2(inside.max.x, caption),
+            Align2::RIGHT_CENTER,
+            &words.to_uppercase(),
+            fixed_semibold(10.5),
+            kit::HOT,
+            0.6,
+        );
+    }
+
+    let mut top = inside.min.y + 14.0 + 8.0;
+    if has_stage {
+        let wide = (inside.width() - 8.0) / 2.0;
+        for (to_stage, words, hint, lit) in [
+            (
+                false,
+                t("dash.message.to.screens", "Screens"),
+                t("dash.message.to.screens.hint", "Type a message for the audience screens."),
+                state.message_live.is_some(),
+            ),
+            (
+                true,
+                t("dash.message.to.stage", "Stage"),
+                t("dash.message.to.stage.hint", "Type a message for the stage screens."),
+                state.stage_message_live,
+            ),
+        ] {
+            let left = if to_stage { inside.max.x - wide } else { inside.min.x };
+            let target = id.with(("destination", to_stage));
+            let rect = Rect::from_min_size(pos2(left, top), vec2(wide, kit::ROCKER));
+            let chosen = stage == to_stage;
+            let (key, face) = kit::key(ui, rect, target, &kit::Key::small().latched(chosen));
+            let ink = if chosen || key.hovered() { TEXT } else { TEXT_DIM };
+            paint_spaced(
+                ui,
+                face.center(),
+                Align2::CENTER_CENTER,
+                &words.to_uppercase(),
+                fixed_semibold(10.5),
+                ink,
+                0.5,
             );
-            let (place, _) = ui.allocate_exact_size(vec2(ui.available_width(), 28.0), Sense::hover());
-            let show = Rect::from_min_size(pos2(place.max.x - 64.0, place.min.y), vec2(64.0, 28.0));
-            let can = !words.trim().is_empty();
-            let id = egui::Id::unique("words once show");
-            // Only the pointer's click shows them: never Return or Space on Show while it has the
-            // keyboard.
-            let pressed =
-                flat_button(ui, show, id, t("tools.show", "Show"), FontId::proportional(12.5), Flat::Main, can)
-                    .hint(t("quickhelp.tools.message.once.show", "Show these words over the slides now."));
-            if clicked_by_pointer(&pressed) {
-                let at = crate::messages::quick_message(&mut state.messages);
-                state.messages[at].text = words.trim().to_owned();
-                state.messages_changed = true;
-                state.message_live = Some((state.messages[at].clone(), Instant::now()));
-                ui.data_mut(|data| data.remove::<String>(draft));
-                ui.close();
+            kit::lamp(
+                ui,
+                pos2(face.min.x + 10.0, face.center().y),
+                6.0,
+                target.with("lamp"),
+                lit.then_some(kit::HOT),
+                kit::Pace::Lamp,
+            );
+            let key = key.hint(hint);
+            key.widget_info(|| egui::WidgetInfo::selected(egui::Role::Tab, true, chosen, words));
+            if key.clicked() {
+                state.message_to_stage = to_stage;
+                ui.ctx().request_repaint();
             }
-        });
+        }
+        top += kit::ROCKER + 8.0;
+    }
+
+    let (draft, current, faint, hint) = if stage {
+        (
+            &mut state.stage_message_draft,
+            state.stage_message.as_str(),
+            t("tools.stage.message.field", "A note for the people on stage"),
+            t("quickhelp.tools.stage.message", "Words for the stage screens only, such as a note to the band."),
+        )
+    } else {
+        (
+            &mut state.message_draft,
+            state.messages.iter().find(|message| message.quick).map_or("", |message| message.text.as_str()),
+            t("dash.message.type", "Type a message for the screens"),
+            t("dash.message.type.hint", "Words to show in a band over the slides."),
+        )
+    };
+    let mut words = draft.as_deref().unwrap_or(current).to_owned();
+    let rect = Rect::from_min_size(pos2(inside.min.x, top), vec2(inside.width(), kit::FIELD));
+    let mut field_ui = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+    let field = kit::text_field(&mut field_ui, rect, id.with(("field", stage)), &mut words, faint).hint(hint);
+    let entered = field.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
+    if field.changed() {
+        *draft = Some(words.clone());
+    }
+
+    let (show, change, take_off) =
+        (t("tools.show", "Show"), t("dash.message.change", "Change it"), t("dash.message.take_off", "Take off"));
+    let show_wide = kit::word_key_width(ui, &[show, change]);
+    let off_wide = kit::word_key_width(ui, &[take_off]);
+    let y = rect.max.y + 8.0;
+    let off_rect = Rect::from_min_size(pos2(inside.max.x - off_wide, y), vec2(off_wide, kit::FIELD));
+    let show_rect = Rect::from_min_size(pos2(off_rect.min.x - 8.0 - show_wide, y), vec2(show_wide, kit::FIELD));
+    let can_show = !words.trim().is_empty();
+    let send = kit::word_key(ui, show_rect, id.with("show"), if up { change } else { show }, false, can_show)
+        .hint(t("dash.message.show.hint", "Show the typed words at the chosen destination."));
+    let off = kit::word_key(ui, off_rect, id.with("take off"), take_off, false, up)
+        .hint(t("dash.message.take_off.hint", "Take the typed message off the chosen destination."));
+    if can_show && (clicked_by_pointer(&send) || entered) {
+        *draft = None;
+        let words = words.trim().to_owned();
+        if stage {
+            state.stage_message = words;
+            state.stage_message_live = true;
+        } else {
+            let at = crate::messages::quick_message(&mut state.messages);
+            let message = &mut state.messages[at];
+            message.text = words;
+            message.look = crate::messages::Look::BottomBand;
+            message.dismiss_after = None;
+            state.message_live = Some((message.clone(), Instant::now()));
+            state.messages_changed = true;
+        }
+        ui.ctx().request_repaint();
+    }
+    if clicked_by_pointer(&off) {
+        if stage {
+            state.stage_message_live = false;
+        } else if quick_live {
+            state.message_live = None;
+        }
+        ui.ctx().request_repaint();
+    }
 }
 
 fn messages_tab(ui: &mut egui::Ui, state: &mut HomeState) {
-    let (row, add) = heading(ui, t("right.tab.messages", "Messages"), Some(t("tools.message.new", "New message")));
-    words_once(ui, row, state);
-    kit::under_heading(ui);
-    if add {
-        let taken = |name: &str| state.messages.iter().any(|message| message.name == name);
-        let base = t("tools.message.default_name", "New Message");
-        let name = (1..).map(|n| format!("{base} {n}")).find(|name| !taken(name)).unwrap_or_default();
-        let message = Message::new(name);
-        state.message_selected = Some(message.id);
-        state.messages.push(message);
-        state.messages_changed = true;
-    }
-    if state.messages.is_empty() {
-        empty_note(
+    kit::no_heading(ui);
+    typed_message(ui, state);
+    let (_, add) = heading(ui, t("dash.message.saved", "Saved"), Some(t("tools.message.new", "New message")));
+    if state.messages.iter().all(|message| message.quick) && !add {
+        kit::note(
             ui,
             t("tools.message.none", "No messages. A message shows over the slides, such as a notice for parents."),
         );
-        return;
     }
+
     let live = state.message_live.as_ref().map(|(message, _)| message.id);
-    let has_clip = state.message_clip.is_some();
-    let mut asked: Option<(usize, MessageAsk)> = None;
-    let mut renamed: Option<Option<(sp_model::Uuid, String)>> = None;
-    let mut rename_started = std::mem::take(&mut state.rename_started);
-    let timer_names: Vec<String> = state.timers.iter().map(|timer| timer.name.clone()).collect();
-    let button_font = FontId::proportional(12.5);
-    let button_wide = flat_button_width(ui, &[t("tools.show", "Show"), t("tools.hide", "Hide")], &button_font, 13.0);
-    for index in 0..state.messages.len() {
-        let id = state.messages[index].id;
+    let mut asked = None;
+    let focus_name = std::mem::take(&mut state.message_name_focus);
+    for (place, (index, message)) in
+        state.messages.iter_mut().enumerate().filter(|(_, message)| !message.quick).enumerate()
+    {
+        let id = message.id;
         let showing = live == Some(id);
         let open = state.message_selected == Some(id);
-        card(ui, if showing { CARD_SHOWN } else { CARD }, |ui, _| {
-            let message = &state.messages[index];
-            let width = ui.available_width();
-            let text_wide = width - CARD_KEY - button_wide - 2.0 * CARD_GAP;
-            let name = fitted(ui, &message.name, name_font(), TEXT, text_wide, 2);
-            let sub = fitted(ui, &message_summary(message), FontId::proportional(12.0), TEXT_FAINT, text_wide, 1);
-            let block = name.size().y + sub.size().y;
-            let (row, _) = ui.allocate_exact_size(vec2(width, block.max(CARD_KEY)), Sense::hover());
-            let back = card_back(ui, row, egui::Id::unique(("message card", id)));
-            // Its number, as its button: Hide while it is on screen, even edited or renamed since.
-            if numbered(ui, state, row, index) {
-                asked = Some((index, MessageAsk::Show(!showing)));
-            }
-            let top = row.center().y - block / 2.0;
-            let (name_tall, first_line) = (name.size().y, name.rows.first().map_or(15.0, |row| row.height()));
-            match state.message_rename.as_mut().filter(|(renaming, _)| *renaming == id) {
-                Some((_, typed)) => {
-                    let start = pos2(row.min.x, top + first_line / 2.0);
-                    let right = row.min.x + text_wide;
-                    let look = crate::studio::Lettering::plain(name_font(), TEXT);
-                    let field = crate::studio::rename_field_at(ui, typed, &look, start, right);
-                    if std::mem::take(&mut rename_started) {
-                        field.request_focus();
-                    }
-                    let (enter, escape) =
-                        ui.input(|input| (input.key_pressed(egui::Key::Enter), input.key_pressed(egui::Key::Escape)));
-                    if escape {
-                        renamed = Some(None);
-                    } else if enter || field.lost_focus() {
-                        renamed = Some(Some((id, typed.clone())));
-                    }
-                }
-                None => {
-                    ui.painter().galley(pos2(row.min.x, top), name, TEXT);
-                }
-            }
-            ui.painter().galley(pos2(row.min.x, top + name_tall), sub, TEXT_FAINT);
-            let y = row.center().y;
-            let more = Rect::from_min_size(pos2(row.max.x - CARD_KEY, y - CARD_KEY / 2.0), vec2(CARD_KEY, CARD_KEY));
-            let button =
-                Rect::from_min_size(pos2(more.min.x - CARD_GAP - button_wide, y - 15.0), vec2(button_wide, 30.0));
-            // On screen, as it was shown or as it is now, the button takes it off: a click on
-            // the card sends what was changed in it.
-            let (words, look, hint) = if showing {
-                (
-                    t("tools.hide", "Hide"),
-                    Flat::On,
-                    crate::keys::action_hint(
-                        &state.keys,
-                        t("tools.message.hide.hint", "Take this message off the screens"),
-                        crate::key_table::KeyAction::ClearMessages,
-                    ),
-                )
-            } else {
-                (
-                    t("tools.show", "Show"),
-                    Flat::Plain,
-                    t("tools.message.show.hint", "Show this message over the slides on the audience screens")
-                        .to_owned(),
-                )
-            };
-            let toggle = egui::Id::unique(("message show", id));
-            // Only the pointer's click shows or hides it (or its number): never Return or Space on
-            // the key while it has the keyboard, as a VoxLive card's Show.
-            if clicked_by_pointer(&flat_button(ui, button, toggle, words, button_font.clone(), look, true).hint(hint)) {
-                asked = Some((index, MessageAsk::Show(!showing)));
-            }
-            let more = more_key(ui, more, egui::Id::unique(("message more", id)));
-            egui::Popup::menu(&more).show(|ui| {
-                if let Some(ask) = message_menu(ui, open, has_clip) {
-                    asked = Some((index, ask));
-                }
-            });
-            if back.double_clicked() {
-                asked = Some((index, MessageAsk::Edit));
-            } else if showing && clicked_by_pointer(&back) {
-                asked = Some((index, MessageAsk::Show(true)));
-            }
-            back.context_menu(|ui| {
-                if let Some(ask) = message_menu(ui, open, has_clip) {
-                    asked = Some((index, ask));
-                }
-            });
-            if open {
-                state.messages_changed |= message_settings(ui, &mut state.messages[index], &timer_names);
-                ui.add_space(6.0);
-                let done = Rect::from_min_size(ui.cursor().min, vec2(64.0, 24.0));
-                ui.allocate_rect(done, Sense::hover());
-                let font = FontId::proportional(11.5);
-                if flat_button(
-                    ui,
-                    done,
-                    egui::Id::unique(("message done", id)),
-                    t("tools.done", "Done"),
-                    font,
-                    Flat::Plain,
-                    true,
-                )
-                .hint(t("quickhelp.tools.done", "Fold this card\u{2019}s settings away."))
-                .clicked()
-                {
-                    state.message_selected = None;
-                }
-            }
-        });
+        let shown =
+            kit::Card::new(egui::Id::unique(("message card", id))).open(open).lamp(showing.then_some(kit::HOT)).show(
+                ui,
+                message,
+                |ui, row, message| message_head(ui, row, message, showing, &state.keys),
+                |ui, message| message_settings(ui, message, &state.timers, focus_name),
+            );
+        let toggled = shown.toggled();
+        let head = shown.head.hint(t("dash.message.card.hint", "Open or close this saved message's settings."));
+        if numbered_at(ui, &state.numbers, head.rect, place) {
+            asked = Some((index, MessageAsk::Show(!showing)));
+        }
+        if let Some(action) = shown.inner {
+            asked = Some((index, action));
+        }
+        if toggled {
+            asked = Some((index, MessageAsk::Fold { show_edits: showing && clicked_by_pointer(&head) }));
+        }
+        if let Some(action) = kit::context_menu(&head, message_menu).flatten() {
+            asked = Some((index, action));
+        }
+        state.messages_changed |= shown.fold.unwrap_or(false);
     }
-    state.rename_started = rename_started;
-    match renamed {
-        Some(Some((id, name))) => {
-            if let Some(message) = state.messages.iter_mut().find(|message| message.id == id)
-                && !name.trim().is_empty()
-            {
-                message.name = name.trim().to_owned();
+
+    if let Some((index, action)) = asked {
+        let id = state.messages[index].id;
+        match action {
+            MessageAsk::Show(show) => {
+                crate::do_state_action(state, &sp_model::ShowAction::Message { id, show }, Instant::now());
+            }
+            MessageAsk::Fold { show_edits } => {
+                state.message_selected = (state.message_selected != Some(id)).then_some(id);
+                if show_edits {
+                    crate::do_state_action(state, &sp_model::ShowAction::Message { id, show: true }, Instant::now());
+                }
+            }
+            MessageAsk::Duplicate => {
+                let copy = state.messages[index].duplicate();
+                state.messages.insert(index + 1, copy);
                 state.messages_changed = true;
             }
-            state.message_rename = None;
-        }
-        Some(None) => state.message_rename = None,
-        None => {}
-    }
-    let Some((index, ask)) = asked else { return };
-    match ask {
-        MessageAsk::Show(show) => {
-            let id = state.messages[index].id;
-            crate::do_state_action(state, &sp_model::ShowAction::Message { id, show }, Instant::now());
-        }
-        MessageAsk::Edit => {
-            let id = state.messages[index].id;
-            state.message_selected = if state.message_selected == Some(id) { None } else { Some(id) };
-        }
-        MessageAsk::Rename => {
-            state.message_rename = Some((state.messages[index].id, state.messages[index].name.clone()));
-            state.rename_started = true;
-        }
-        MessageAsk::Duplicate => {
-            let copy = state.messages[index].duplicate();
-            state.messages.insert(index + 1, copy);
-            state.messages_changed = true;
-        }
-        MessageAsk::Copy => state.message_clip = Some(state.messages[index].clone()),
-        // Cut and Delete take it out at once: Undo puts it back.
-        MessageAsk::Cut => state.message_clip = state.delete_message(index),
-        MessageAsk::Paste => {
-            if let Some(clip) = &state.message_clip {
-                // A pasted message is a new one: it gets an id of its own, so it can be pasted again,
-                // and is never the one words shown once are kept as.
-                let pasted = Message { id: sp_model::Uuid::new_v4(), quick: false, ..clip.clone() };
-                state.messages.insert(index + 1, pasted);
-                state.messages_changed = true;
+            MessageAsk::Delete => {
+                state.delete_message(index);
             }
         }
-        MessageAsk::Delete => {
-            state.delete_message(index);
-        }
+        ui.ctx().request_repaint();
+    }
+
+    if add {
+        let name = kit::fresh_name(
+            state.messages.iter().map(|message| message.name.as_str()),
+            t("tools.message.default_name", "New Message"),
+        );
+        let message = Message::new(name);
+        state.message_selected = Some(message.id);
+        state.message_name_focus = true;
+        state.messages.push(message);
+        state.messages_changed = true;
+        ui.ctx().request_repaint();
     }
 }
 
-/// A message's settings, under its card while they are open: its name, its words, the fill-in
-/// tokens, its look and when it leaves. Returns true when one changed.
-fn message_settings(ui: &mut egui::Ui, message: &mut Message, timer_names: &[String]) -> bool {
-    ui.add_space(8.0);
-    let mut changed = false;
-    changed |= ui
-        .add(egui::TextEdit::singleline(&mut message.name).background_color(PANEL).desired_width(f32::INFINITY))
-        .hint(t("quickhelp.tools.message.name", "This message\u{2019}s name in the list."))
-        .changed();
-    changed |= ui
-        .add(
-            egui::TextEdit::multiline(&mut message.text)
-                .background_color(PANEL)
-                .desired_rows(3)
-                .desired_width(f32::INFINITY)
-                .hint_text(t("tools.message.words_hint", "Words to show")),
+fn message_head(
+    ui: &mut egui::Ui,
+    row: Rect,
+    message: &Message,
+    showing: bool,
+    keys: &crate::key_table::KeyTable,
+) -> Option<MessageAsk> {
+    let id = message.id;
+    let (show, hide) = (t("tools.show", "Show"), t("tools.hide", "Hide"));
+    let wide = kit::word_key_width(ui, &[show, hide]);
+    let y = row.center().y;
+    let more = Rect::from_center_size(pos2(row.max.x - 13.0, y), vec2(26.0, 26.0));
+    let button = Rect::from_center_size(pos2(more.min.x - 8.0 - wide / 2.0, y), vec2(wide, kit::FIELD));
+    let text_wide = button.min.x - 8.0 - row.min.x;
+    let name = fitted(ui, &message.name, name_font(), TEXT, text_wide, 1);
+    let sub = fitted(ui, &message_summary(message), FontId::proportional(12.0), TEXT_FAINT, text_wide, 1);
+    let top = y - (name.size().y + sub.size().y) / 2.0;
+    let below_name = top + name.size().y;
+    ui.painter().galley(pos2(row.min.x, top), name, TEXT);
+    ui.painter().galley(pos2(row.min.x, below_name), sub, TEXT_FAINT);
+
+    let hint = if showing {
+        crate::keys::action_hint(
+            keys,
+            t("tools.message.hide.hint", "Take this message off the screens"),
+            crate::key_table::KeyAction::ClearMessages,
         )
-        .hint(t("quickhelp.tools.message.words", "The words this message shows on the screens."))
-        .changed();
-    ui.horizontal(|ui| {
-        let add_token = t("tools.message.add_token", "Add Token…");
-        egui::ComboBox::from_id_salt(("add token", message.id))
-            .selected_text(add_token)
-            .width(130.0)
-            .show_ui(ui, |ui| {
-                if ui.button(t("tools.message.token.clock", "System Clock")).clicked() {
-                    message.text.push_str(crate::messages::CLOCK_TOKEN);
-                    changed = true;
-                }
-                for name in timer_names {
-                    if ui.button(tf("tools.message.token.timer", "Timer: {name}", &[("name", name)])).clicked() {
-                        message.text.push_str(&crate::messages::timer_token(name));
-                        changed = true;
-                    }
-                }
-            })
-            .response
-            .hint(t(
-                "quickhelp.tools.message.token",
-                "Put the clock or a timer in the words, kept up to date as it shows.",
-            ));
-        // Wide enough for the longest look in the language set, beside the arrow.
-        let names: Vec<&str> = crate::messages::Look::ALL.iter().map(|look| look.name()).collect();
-        let font = egui::TextStyle::Button.resolve(ui.style());
-        let wide = (crate::studio::widest(ui, &names, &font) + 40.0).max(150.0);
-        egui::ComboBox::from_id_salt(("message look", message.id))
-            .selected_text(message.look.name())
-            .width(wide)
-            .show_ui(ui, |ui| {
-                for look in crate::messages::Look::ALL {
-                    if ui.add(egui::Button::selectable(message.look == look, look.name())).clicked() {
-                        message.look = look;
-                        changed = true;
-                    }
-                }
-            })
-            .response
-            .hint(t("quickhelp.tools.message.look", "How the message looks on the screens."));
-    });
-    let leaves = |choice: Option<u32>| match choice {
-        None => t("tools.message.stays", "Stays until taken off").to_owned(),
-        Some(seconds) => {
-            tf("tools.message.leaves_after", "Leaves after {seconds} seconds", &[("seconds", &seconds.to_string())])
-        }
+    } else {
+        t("tools.message.show.hint", "Show this message over the slides on the audience screens").to_owned()
     };
-    let choices = [None, Some(5), Some(10), Some(15), Some(20), Some(30), Some(45), Some(60)];
-    let labels: Vec<String> = choices.iter().map(|choice| leaves(*choice)).collect();
-    // Wide enough for the longest choice in the language set, beside the arrow.
-    let font = egui::TextStyle::Button.resolve(ui.style());
-    let wide =
-        (crate::studio::widest(ui, &labels.iter().map(String::as_str).collect::<Vec<_>>(), &font) + 40.0).max(180.0);
-    let shown = leaves(message.dismiss_after);
-    egui::ComboBox::from_id_salt(("dismiss", message.id))
-        .selected_text(shown)
-        .width(wide)
-        .show_ui(ui, |ui| {
-            for (choice, label) in choices.into_iter().zip(labels) {
-                if ui.add(egui::Button::selectable(message.dismiss_after == choice, label)).clicked() {
-                    message.dismiss_after = choice;
+    let toggle = kit::word_key(
+        ui,
+        button,
+        egui::Id::unique(("message show", id)),
+        if showing { hide } else { show },
+        showing,
+        true,
+    )
+    .hint(hint);
+    let more = more_key(ui, more, egui::Id::unique(("message more", id)));
+    let menu = kit::menu(&more, message_menu).flatten();
+    if clicked_by_pointer(&toggle) { Some(MessageAsk::Show(!showing)) } else { menu }
+}
+
+/// The settings kept under a saved message's card. Returns true if any setting changed.
+fn message_settings(ui: &mut egui::Ui, message: &mut Message, timers: &[Timer], select_name: bool) -> bool {
+    let id = message.id;
+    let mut changed = false;
+    kit::fold_row(ui, t("dialogs.new.name", "Name"), |ui, rect| {
+        let field = egui::Id::unique(("message name", id));
+        if select_name {
+            kit::select_all(ui, field, &message.name);
+        }
+        let edited = kit::edit_field(ui, rect, field, &message.name, "");
+        edited.response.hint(t("quickhelp.tools.message.name", "This message\u{2019}s name in the list."));
+        if let Some(name) = edited.kept {
+            message.name = name;
+            changed = true;
+        }
+    });
+    let words_caption = t("dialogs.new.words", "Words");
+    kit::fold_row_tall(ui, words_caption, 56.0, |ui, rect| {
+        let edited = kit::EditField::new(egui::Id::unique(("message words", id)), &message.text)
+            .multiline()
+            .takes_empty()
+            .faint(t("tools.message.words_hint", "Words to show"))
+            .show(ui, rect);
+        edited.response.hint(t("quickhelp.tools.message.words", "The words this message shows on the screens."));
+        if let Some(words) = edited.kept {
+            message.text = words;
+            changed = true;
+        }
+    });
+    kit::fold_row(ui, "", |ui, rect| {
+        let words = t("tools.message.add_token", "Add Token…");
+        let width = (kit::word_key_width(ui, &[words]) + 12.0).min(rect.width());
+        let token_hint =
+            t("quickhelp.tools.message.token", "Put the clock or a timer in the words, kept up to date as it shows.");
+        let choice = kit::choice(
+            ui,
+            rect.with_max_x(rect.min.x + width),
+            egui::Id::unique(("message token", id)),
+            words,
+            kit::ChoiceLook::Key,
+        )
+        .hint(token_hint);
+        kit::menu(&choice, |ui| {
+            if kit::menu_row(ui, None, None, t("tools.message.token.clock", "System Clock")).hint(token_hint).clicked()
+            {
+                message.text.push_str(crate::messages::CLOCK_TOKEN);
+                changed = true;
+            }
+            for timer in timers {
+                let name = &timer.name;
+                let words = tf("tools.message.token.timer", "Timer: {name}", &[("name", name)]);
+                if kit::menu_row(ui, None, None, &words).hint(token_hint).clicked() {
+                    message.text.push_str(&crate::messages::timer_token(name));
                     changed = true;
                 }
             }
-        })
-        .response
-        .hint(t("quickhelp.tools.message.leaves", "Whether the message stays until taken off, or leaves by itself."));
+        });
+    });
+    kit::fold_row(ui, t("dash.message.look", "Look"), |ui, rect| {
+        let hint = t("quickhelp.tools.message.look", "How the message looks on the screens.");
+        let choice =
+            kit::choice(ui, rect, egui::Id::unique(("message look", id)), message.look.name(), kit::ChoiceLook::Window)
+                .hint(hint);
+        kit::menu(&choice, |ui| {
+            for look in crate::messages::Look::ALL {
+                if kit::menu_row(ui, Some(message.look == look), None, look.name()).hint(hint).clicked()
+                    && message.look != look
+                {
+                    message.look = look;
+                    changed = true;
+                }
+            }
+        });
+    });
+    let on = message.dismiss_after.is_some();
+    let about = if on {
+        t("dash.message.leaves.on", "After these seconds")
+    } else {
+        t("dash.message.leaves.off", "Stays until you hide it")
+    };
+    let (keys, chosen, field) = kit::fold_switch_with_field(
+        ui,
+        egui::Id::unique(("message leaves", id)),
+        t("dash.message.leaves", "Leaves by itself"),
+        about,
+        on,
+        on.then_some(54.0),
+    );
+    for key in keys {
+        key.hint(t(
+            "quickhelp.tools.message.leaves",
+            "Whether the message stays until taken off, or leaves by itself.",
+        ));
+    }
+    if let (Some(seconds), Some(rect)) = (message.dismiss_after, field) {
+        let edited = kit::EditField::new(egui::Id::unique(("message seconds", id)), &seconds.to_string())
+            .fixed_width()
+            .show(ui, rect);
+        edited.response.hint(t("dash.message.seconds.hint", "How many seconds the message stays on screen."));
+        if let Some(kept) = edited.kept
+            && let Ok(seconds) = kept.parse::<u32>()
+            && seconds > 0
+        {
+            message.dismiss_after = Some(seconds);
+            changed = true;
+        }
+    }
+    if let Some(on) = chosen {
+        message.dismiss_after = on.then_some(15);
+        changed = true;
+    }
+    if changed {
+        ui.ctx().request_repaint();
+    }
     changed
 }
 
@@ -2896,7 +2924,7 @@ impl<'a> StagePictures<'a> {
 /// gives. The tab fits its column without scrolling: only the rows of pictures that fit whole
 /// are shown, and where none does (the smallest window) the line says what a stage screen
 /// shows instead of pointing at pictures. Nothing here switches anything: there is no stage
-/// screen to switch, and nobody to send a stage message to.
+/// screen to switch.
 fn no_stage_screen(ui: &mut egui::Ui, show: &sp_engine::Show, state: &mut HomeState, thumb: &mut Thumb) {
     // The tab is drawn in a scroll area as tall as the column's room (`live_tabs`), whose foot
     // has the room the tab ends with (the gap after its last row, and 4 points).
@@ -3118,60 +3146,6 @@ fn stage_tab(ui: &mut egui::Ui, show: &sp_engine::Show, state: &mut HomeState, t
             state.screens[at].stage_layout = Some(layout);
         }
         state.screens_changed = true;
-    }
-
-    // The note for the people on stage: typed here, sent with Show on stage (or Change it while
-    // one shows), taken off with Clear. What is typed waits until it is sent.
-    ui.add_space(6.0);
-    let live = state.stage_message_live;
-    let title = if live {
-        t("tools.stage.message.showing", "Stage message \u{b7} showing")
-    } else {
-        t("tools.stage.message", "Stage message")
-    };
-    heading(ui, title, None);
-    let draft_id = egui::Id::unique("stage message draft");
-    let mut words = ui.data(|data| data.get_temp::<String>(draft_id)).unwrap_or_else(|| state.stage_message.clone());
-    let field = ui
-        .add(
-            egui::TextEdit::singleline(&mut words)
-                .desired_width(f32::INFINITY)
-                .min_size(vec2(0.0, 32.0))
-                .margin(egui::Margin::symmetric(10, 8))
-                .background_color(CARD)
-                .hint_text(t("tools.stage.message.field", "A note for the people on stage")),
-        )
-        .hint(t("quickhelp.tools.stage.message", "Words for the stage screens only, such as a note to the band."));
-    if field.changed() {
-        ui.data_mut(|data| data.insert_temp(draft_id, words.clone()));
-    }
-    let changed = words != state.stage_message;
-    let can_send = !words.trim().is_empty() && (!live || changed);
-    let entered = field.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
-    let (place, _) = ui.allocate_exact_size(vec2(ui.available_width(), 30.0), Sense::hover());
-    let font = FontId::proportional(12.5);
-    let (show_on_stage, change_it) =
-        (t("tools.stage.message.show", "Show on stage"), t("tools.stage.message.change", "Change it"));
-    let send_wide = flat_button_width(ui, &[show_on_stage, change_it], &font, 13.0);
-    let send = Rect::from_min_size(place.min, vec2(send_wide, 30.0));
-    let (send_words, send_look) = if live { (change_it, Flat::Plain) } else { (show_on_stage, Flat::Main) };
-    let send_response =
-        flat_button(ui, send, egui::Id::unique("stage message show"), send_words, font.clone(), send_look, can_send)
-            .hint(t("tools.stage.message.show.hint", "Show these words at the top of the stage screens (Return)"));
-    // By the pointer's click, or Return in the field (`entered`): never Return or Space on the
-    // key itself while it has the keyboard.
-    if (clicked_by_pointer(&send_response) || entered) && can_send {
-        state.stage_message = words.trim().to_owned();
-        state.stage_message_live = true;
-        ui.data_mut(|data| data.remove::<String>(draft_id));
-    }
-    let clear_words = t("tools.stage.message.clear", "Clear");
-    let clear_wide = flat_button_width(ui, &[clear_words], &font, 13.0);
-    let clear = Rect::from_min_size(pos2(send.max.x + 6.0, place.min.y), vec2(clear_wide, 30.0));
-    let pressed = flat_button(ui, clear, egui::Id::unique("stage message clear"), clear_words, font, Flat::Plain, live)
-        .hint(t("tools.stage.message.clear.hint", "Take the message off the stage screens"));
-    if clicked_by_pointer(&pressed) {
-        state.stage_message_live = false;
     }
 }
 
@@ -4131,7 +4105,7 @@ mod tests {
         state.props.push(prop);
 
         let message_key = egui::Id::unique(("message show", message_id));
-        let message_card = egui::Id::unique(("message card", message_id));
+        let message_card = egui::Id::unique(("message card", message_id)).with("card");
         let prop_key = egui::Id::unique(("prop show", prop_id));
         let prop_card = egui::Id::unique(("prop card", prop_id));
         click(&ctx, &show, &mut state, message_key, egui::Vec2::ZERO);
@@ -4189,7 +4163,11 @@ mod tests {
             for (round, words_too) in [false, true].into_iter().enumerate() {
                 for by_number in [false, true] {
                     let texts = frame(&ctx, &show, &mut state, vec![], next(&ctx));
-                    assert!(texts.iter().any(|(text, _)| text == "Show"), "Show while it is off screen");
+                    let button = ctx.read_response(key).expect("drawn").rect;
+                    let label = |texts: &[(String, Rect)], word: &str| {
+                        texts.iter().filter(|(text, rect)| text == word && button.contains(rect.center())).count()
+                    };
+                    assert_eq!(label(&texts, "Show"), 1, "Show while it is off screen");
                     click(&ctx, &show, &mut state, key, egui::Vec2::ZERO);
                     assert!(on_screen(&state, tab), "Show puts it on screen");
                     // Renamed, and with words_too its words changed as well.
@@ -4210,8 +4188,11 @@ mod tests {
                         }
                     }
                     let texts = frame(&ctx, &show, &mut state, vec![], next(&ctx));
-                    let said = |word: &str| texts.iter().filter(|(text, _)| text == word).count();
-                    assert_eq!((said("Hide"), said("Show")), (1, 0), "tab {tab}, words changed {words_too}");
+                    assert_eq!(
+                        (label(&texts, "Hide"), label(&texts, "Show")),
+                        (1, 0),
+                        "tab {tab}, words changed {words_too}"
+                    );
                     if by_number {
                         let since = ctx.input(|input| input.time);
                         state.numbers = Some(Numbers { of: NumbersOf::Tab, since, picked: Some(0) });
@@ -4353,11 +4334,11 @@ mod tests {
             assert!(state.screens_changed && state.settings_open && state.screens_to_front);
             assert_eq!(state.screen_selected, 1);
             assert_eq!(state.screens[0], room, "the audience screen is as it was");
-            // With a stage screen the tab is as it always was: its layouts switch, and it has
-            // the stage message.
+            // With a stage screen the layouts can be switched.
             let (pictures, texts) = frame_with_pictures(&ctx, &show, &mut state);
             assert_eq!(pictures, layouts.len());
-            assert!(has(&texts, "STAGE SCREEN 1 \u{b7} LAYOUT") && has(&texts, "STAGE MESSAGE"));
+            assert!(has(&texts, "STAGE SCREEN 1 \u{b7} LAYOUT"));
+            assert!(!has(&texts, "STAGE MESSAGE"), "the message field lives in Messages");
             assert!(!has(&texts, "Add a Stage Screen\u{2026}"));
             click(&ctx, &show, &mut state, egui::Id::unique(("stage layout tile", layouts[1].id)), vec2(0.0, 0.0));
             assert_eq!(state.screens[1].stage_layout, Some(layouts[1].id));
@@ -4501,12 +4482,17 @@ mod tests {
             let drawn_tab = |state: &mut HomeState, events: Vec<Event>| {
                 drawn(&ctx, events, |ui| live_tabs(ui, &show, state, &mut |_| None))
             };
-            let card = || ctx.read_response(egui::Id::unique((place, id))).expect("drawn").rect;
+            let card_id = egui::Id::unique((place, id));
+            let card_id = if tab == 1 { card_id.with("card") } else { card_id };
+            let card = || ctx.read_response(card_id).expect("drawn").rect;
             let before = letters(drawn_tab(&mut state, vec![]), words);
             let was = card();
             let renaming = (id, words.to_owned());
             match tab {
-                1 => state.message_rename = Some(renaming),
+                1 => {
+                    state.message_selected = Some(id);
+                    state.message_name_focus = true;
+                }
                 2 => state.prop_rename = Some(renaming),
                 3 => state.macro_rename = Some(renaming),
                 _ => ctx.data_mut(|data| {
@@ -4517,9 +4503,17 @@ mod tests {
             drawn_tab(&mut state, vec![]).drop_without_applying_deltas();
             same_letters(&before, &letters(drawn_tab(&mut state, vec![]), words), place);
             assert_eq!(card(), was, "{place}: as tall, in the same place");
-            drawn_tab(&mut state, vec![key(egui::Key::Escape)]).drop_without_applying_deltas();
-            let left = state.message_rename.is_none() && state.prop_rename.is_none() && state.macro_rename.is_none();
-            assert!(left, "{place}: Escape ends it");
+            if tab == 1 {
+                let name = egui::Id::unique(("message name", id));
+                assert!(ctx.memory(|memory| memory.has_focus(name)));
+                drawn_tab(&mut state, vec![Event::Text("Another name".to_owned())]).drop_without_applying_deltas();
+                drawn_tab(&mut state, vec![key(egui::Key::Escape)]).drop_without_applying_deltas();
+                assert!(!ctx.memory(|memory| memory.has_focus(name)), "{place}: Escape ends it");
+                assert_eq!(state.messages[0].name, words, "Escape drops the draft");
+            } else {
+                drawn_tab(&mut state, vec![key(egui::Key::Escape)]).drop_without_applying_deltas();
+                assert!(state.prop_rename.is_none() && state.macro_rename.is_none(), "{place}: Escape ends it");
+            }
         }
     }
 
@@ -4780,52 +4774,21 @@ mod tests {
         assert_eq!(state.timer_open, Some(timer_id));
     }
 
-    /// A stage layout's tile, and the stage message's Show on stage and Clear, are pressed by the
-    /// pointer's click alone (or by the tile's number): Return or Space on them while they have the
-    /// keyboard changes nothing on the stage screens. Return in the message's own field still
-    /// shows the words, as it did.
     #[test]
-    fn a_stage_layout_and_the_stage_message_keys_by_a_click_never_by_return_or_space_when_focused() {
+    fn a_stage_layout_switches_by_a_click_never_by_return_or_space_when_focused() {
         use crate::screens::{Output, Screen};
         let show = show();
-        let key =
-            |key| Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE };
         let layouts = crate::stage::builtin_layouts();
         let ctx = egui::Context::default();
         let mut state = HomeState { live_tab: 4, ..HomeState::default() };
         state.screens = vec![Screen::stage("Band".to_owned(), Output::Window)];
 
-        // The tile: Return or Space switch nothing; a click switches the stage to the layout.
         let tile = egui::Id::unique(("stage layout tile", layouts[1].id));
         press_enter_and_space_on(&ctx, &show, &mut state, tile, |state, pressed| {
             assert_eq!(state.screens[0].stage_layout, None, "{pressed:?} on a stage layout changes nothing");
         });
         click(&ctx, &show, &mut state, tile, egui::Vec2::ZERO);
         assert_eq!(state.screens[0].stage_layout, Some(layouts[1].id), "a click switches the stage layout");
-
-        // The message's field, clicked as a person would, takes the words; Return in it shows them.
-        let texts = frame(&ctx, &show, &mut state, vec![], next(&ctx));
-        point(&ctx, &show, &mut state, place_of(&texts, "A note for the people on stage"), true);
-        frame(&ctx, &show, &mut state, vec![Event::Text("Check mics".to_owned())], next(&ctx));
-        assert!(ctx.text_edit_focused(), "the field has the keyboard");
-        frame(&ctx, &show, &mut state, vec![key(egui::Key::Enter)], next(&ctx));
-        assert!(state.stage_message_live, "Return in the field shows the words on stage");
-        assert_eq!(state.stage_message, "Check mics");
-
-        // Clear takes them off by a click alone.
-        let clear = egui::Id::unique("stage message clear");
-        press_enter_and_space_on(&ctx, &show, &mut state, clear, |state, pressed| {
-            assert!(state.stage_message_live, "{pressed:?} on Clear takes nothing off");
-        });
-        click(&ctx, &show, &mut state, clear, egui::Vec2::ZERO);
-        assert!(!state.stage_message_live, "a click clears the stage message");
-        // Show on stage puts them back by a click alone.
-        let show_on_stage = egui::Id::unique("stage message show");
-        press_enter_and_space_on(&ctx, &show, &mut state, show_on_stage, |state, pressed| {
-            assert!(!state.stage_message_live, "{pressed:?} on Show on stage puts nothing on");
-        });
-        click(&ctx, &show, &mut state, show_on_stage, egui::Vec2::ZERO);
-        assert!(state.stage_message_live, "a click shows the stage message again");
     }
 
     /// Off Screen, the key of the VoxLive card that is on screen, is the same as its Show: Return
@@ -4859,28 +4822,196 @@ mod tests {
         assert!(state.voxlive_off, "a click on Off Screen takes them off");
     }
 
-    /// The Show of Words once…, which shows words typed there over the slides at once, is the
-    /// same: Return or Space on it while it has the keyboard shows nothing; the pointer's click
-    /// does.
     #[test]
-    fn words_once_show_by_a_click_never_by_enter_on_its_focused_button() {
+    fn typed_screen_words_show_by_click_or_return_in_the_field() {
+        use crate::studio::tests::key;
         let show = show();
         let ctx = egui::Context::default();
         let mut state = HomeState { live_tab: 1, ..HomeState::default() };
+        let quick = crate::messages::quick_message(&mut state.messages);
+        state.messages[quick].look = crate::messages::Look::Centre;
+        state.messages[quick].dismiss_after = Some(10);
+        let id = egui::Id::unique("typed message");
+        let field = id.with(("field", false));
+        let send = id.with("show");
+        let off = id.with("take off");
         let texts = frame(&ctx, &show, &mut state, vec![], next(&ctx));
-        // The box opens, its field has the keyboard, and words are typed in it.
-        point(&ctx, &show, &mut state, place_of(&texts, "Words once\u{2026}"), true);
+        place_of(&texts, "Type a message for the screens");
+        let off_rect = ctx.read_response(off).expect("Take off is drawn").rect;
+        assert!(place_of(&texts, "SAVED").y > off_rect.max.y);
+        assert!(ctx.read_response(id.with(("destination", false))).is_none());
+        assert!(ctx.read_response(id.with(("destination", true))).is_none());
+        let quick_card = egui::Id::unique(("message card", state.messages[quick].id)).with("card");
+        assert!(ctx.read_response(quick_card).is_none(), "the typed message has no saved card");
+
+        click(&ctx, &show, &mut state, field, egui::Vec2::ZERO);
         frame(&ctx, &show, &mut state, vec![Event::Text("Welcome".to_owned())], next(&ctx));
-        assert!(ctx.text_edit_focused(), "the box's field has the keyboard");
-        let key = egui::Id::unique("words once show");
-        press_enter_and_space_on(&ctx, &show, &mut state, key, |state, pressed| {
+        assert!(ctx.text_edit_focused());
+        press_enter_and_space_on(&ctx, &show, &mut state, send, |state, pressed| {
             assert_eq!(state.message_live, None, "{pressed:?} on Show shows nothing");
         });
+        click(&ctx, &show, &mut state, send, egui::Vec2::ZERO);
+        let (live, _) = state.message_live.as_ref().expect("a click shows the typed words");
+        assert_eq!(live.text, "Welcome");
+        assert_eq!(live.look, crate::messages::Look::BottomBand);
+        assert_eq!(live.dismiss_after, None);
+        assert!(state.messages_changed);
+        assert_eq!(crate::messages::quick_message(&mut state.messages), quick);
+        let texts = frame(&ctx, &show, &mut state, vec![], next(&ctx));
+        place_of(&texts, "Change it");
+        place_of(&texts, "ON SCREEN");
+        assert!(ctx.read_response(quick_card).is_none());
+
+        press_enter_and_space_on(&ctx, &show, &mut state, off, |state, pressed| {
+            assert!(state.message_live.is_some(), "{pressed:?} on Take off takes nothing off");
+        });
+        click(&ctx, &show, &mut state, off, egui::Vec2::ZERO);
+        assert!(state.message_live.is_none());
+        click(&ctx, &show, &mut state, field, egui::Vec2::ZERO);
+        frame(&ctx, &show, &mut state, vec![key(egui::Key::Enter)], next(&ctx));
+        assert_eq!(state.message_live.as_ref().map(|(live, _)| live.text.as_str()), Some("Welcome"));
+
+        let saved = Message::new("Phones".to_owned());
+        let saved_id = saved.id;
+        state.messages.push(saved);
+        state.numbers = Some(crate::keys::Numbers {
+            of: crate::keys::NumbersOf::Tab,
+            since: ctx.input(|input| input.time),
+            picked: Some(0),
+        });
+        frame(&ctx, &show, &mut state, vec![], next(&ctx));
+        assert_eq!(state.message_live.as_ref().map(|(live, _)| live.id), Some(saved_id), "the first saved card is 1");
+    }
+
+    #[test]
+    fn typed_stage_words_have_their_own_draft_and_live_keys() {
+        use crate::screens::{Output, Screen};
+        use crate::studio::tests::key;
+        let (ctx, show) = (egui::Context::default(), show());
+        let mut state = HomeState {
+            live_tab: 1,
+            screens: vec![Screen::stage("Band".to_owned(), Output::Window)],
+            message_draft: Some("Audience notice".to_owned()),
+            ..HomeState::default()
+        };
+        let id = egui::Id::unique("typed message");
+        let send = id.with("show");
+        let off = id.with("take off");
+        click(&ctx, &show, &mut state, send, egui::Vec2::ZERO);
+        let on_screens = state.message_live.clone();
+        assert!(on_screens.is_some());
+        click(&ctx, &show, &mut state, id.with(("destination", true)), egui::Vec2::ZERO);
+        assert!(state.message_to_stage);
+        let texts = frame(&ctx, &show, &mut state, vec![], next(&ctx));
+        place_of(&texts, "A note for the people on stage");
+        let field = id.with(("field", true));
+        click(&ctx, &show, &mut state, field, egui::Vec2::ZERO);
+        frame(&ctx, &show, &mut state, vec![Event::Text("Check mics".to_owned())], next(&ctx));
+        assert!(ctx.text_edit_focused());
+        frame(&ctx, &show, &mut state, vec![key(egui::Key::Enter)], next(&ctx));
+        assert!(state.stage_message_live, "Return in the field shows the words on stage");
+        assert_eq!(state.stage_message, "Check mics");
+        assert_eq!(state.message_live, on_screens);
+        let texts = frame(&ctx, &show, &mut state, vec![], next(&ctx));
+        place_of(&texts, "ON STAGE");
+        press_enter_and_space_on(&ctx, &show, &mut state, off, |state, pressed| {
+            assert!(state.stage_message_live, "{pressed:?} on Take off takes nothing off");
+        });
+        click(&ctx, &show, &mut state, off, egui::Vec2::ZERO);
+        assert!(!state.stage_message_live, "a click takes the message off stage");
+        press_enter_and_space_on(&ctx, &show, &mut state, send, |state, pressed| {
+            assert!(!state.stage_message_live, "{pressed:?} on Show puts nothing on stage");
+        });
+        click(&ctx, &show, &mut state, send, egui::Vec2::ZERO);
+        assert!(state.stage_message_live, "a click shows the stage message again");
+        assert_eq!(state.message_live, on_screens);
+    }
+
+    #[test]
+    fn saved_messages_use_the_plain_plate_and_a_latched_hide_key() {
+        let (ctx, show) = (egui::Context::default(), show());
+        let message = Message::new("Phones".to_owned());
+        let id = message.id;
+        let mut state = HomeState { live_tab: 1, messages: vec![message], ..HomeState::default() };
+        let key = egui::Id::unique(("message show", id));
+        let card = egui::Id::unique(("message card", id)).with("card");
         click(&ctx, &show, &mut state, key, egui::Vec2::ZERO);
-        assert_eq!(
-            state.message_live.as_ref().map(|(live, _)| live.text.as_str()),
-            Some("Welcome"),
-            "a click shows them"
+        let pointer = pos2(2.0, 2.0);
+        let (texts, blocks) = drawn(&ctx, &show, &mut state, vec![Event::PointerMoved(pointer)], next(&ctx));
+        let card = ctx.read_response(card).expect("saved card").rect;
+        let key = ctx.read_response(key).expect("saved key").rect;
+        assert!(key.contains(place_of(&texts, "Hide")));
+        assert!(
+            blocks.iter().any(|(rect, fill)| {
+                *fill == kit::SEL && rect.contains(key.center()) && rect.min.y == key.min.y + 1.0
+            }),
+            "Hide has the grey face held one point down"
         );
+        assert!(
+            blocks.iter().any(|(rect, fill)| { *fill == kit::plate_face(false) && *rect == card }),
+            "the card keeps the plain plate"
+        );
+    }
+
+    #[test]
+    fn saved_message_settings_keep_words_and_switch_leaves_by_itself() {
+        use crate::studio::tests::key;
+        let (ctx, show) = (egui::Context::default(), show());
+        let message = Message::new("Phones".to_owned());
+        let id = message.id;
+        let mut state =
+            HomeState { live_tab: 1, message_selected: Some(id), messages: vec![message], ..HomeState::default() };
+        for _ in 0..4 {
+            frame(&ctx, &show, &mut state, vec![], next(&ctx));
+        }
+        let words = egui::Id::unique(("message words", id));
+        click(&ctx, &show, &mut state, words, egui::Vec2::ZERO);
+        frame(&ctx, &show, &mut state, vec![Event::Paste("First line\nSecond line".to_owned())], next(&ctx));
+        assert!(state.messages[0].text.is_empty(), "the draft waits in the field");
+        frame(&ctx, &show, &mut state, vec![key(egui::Key::Enter)], next(&ctx));
+        assert_eq!(state.messages[0].text, "First line\nSecond line");
+        let leaves = egui::Id::unique(("message leaves", id));
+        click(&ctx, &show, &mut state, leaves.with("on"), egui::Vec2::ZERO);
+        assert_eq!(state.messages[0].dismiss_after, Some(15));
+        click(&ctx, &show, &mut state, leaves.with("off"), egui::Vec2::ZERO);
+        assert_eq!(state.messages[0].dismiss_after, None);
+    }
+
+    #[test]
+    fn a_saved_messages_menu_has_only_duplicate_and_delete() {
+        let (ctx, show) = (egui::Context::default(), show());
+        let message = Message::new("Phones".to_owned());
+        let more = egui::Id::unique(("message more", message.id));
+        let mut state = HomeState { live_tab: 1, messages: vec![message], ..HomeState::default() };
+        let before = frame(&ctx, &show, &mut state, vec![], next(&ctx));
+        click(&ctx, &show, &mut state, more, egui::Vec2::ZERO);
+        let texts = frame(&ctx, &show, &mut state, vec![], next(&ctx));
+        // The menu is painted after the page. Compare labels because empty galleys may have
+        // NaN bounds, which egui refuses to compare.
+        let mut labels = texts.iter().map(|(text, _)| text.as_str());
+        for (label, _) in &before {
+            assert_eq!(labels.next(), Some(label.as_str()));
+        }
+        assert_eq!(labels.collect::<Vec<_>>(), ["Duplicate", "Delete"]);
+    }
+
+    #[test]
+    fn adding_saved_messages_gives_each_a_name_and_selects_it_in_the_fold() {
+        use crate::studio::tests::key;
+        let (ctx, show) = (egui::Context::default(), show());
+        let mut state = HomeState { live_tab: 1, ..HomeState::default() };
+        let add = egui::Id::unique(("tab heading +", "Saved"));
+        click(&ctx, &show, &mut state, add, egui::Vec2::ZERO);
+        click(&ctx, &show, &mut state, add, egui::Vec2::ZERO);
+        let names: Vec<_> = state.messages.iter().map(|message| message.name.as_str()).collect();
+        assert_eq!(names, ["New Message", "New Message 2"]);
+        let second = state.messages[1].id;
+        assert!(state.messages.iter().all(|message| message.text.is_empty()));
+        assert_eq!(state.message_selected, Some(second));
+        let name = egui::Id::unique(("message name", second));
+        assert!(ctx.memory(|memory| memory.has_focus(name)));
+        frame(&ctx, &show, &mut state, vec![Event::Text("Parking".to_owned())], next(&ctx));
+        frame(&ctx, &show, &mut state, vec![key(egui::Key::Enter)], next(&ctx));
+        assert_eq!(state.messages[1].name, "Parking");
     }
 }

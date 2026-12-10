@@ -13457,7 +13457,7 @@ impl App {
                     "voxlive" => 6,
                     _ => 0,
                 };
-                if let Some(first) = state.messages.first() {
+                if let Some(first) = state.messages.iter().find(|message| !message.quick) {
                     state.message_selected = Some(first.id);
                     state.message_live = Some((first.clone(), Instant::now()));
                 }
@@ -13877,7 +13877,9 @@ impl App {
                         }
                     }
                     "message" => {
-                        state.message_rename = first(state.messages.iter().map(|m| (m.id, m.name.clone())).collect())
+                        state.message_selected =
+                            state.messages.iter().find(|message| !message.quick).map(|message| message.id);
+                        state.message_name_focus = state.message_selected.is_some();
                     }
                     "prop" => state.prop_rename = first(state.props.iter().map(|p| (p.id, p.name.clone())).collect()),
                     "macro" => {

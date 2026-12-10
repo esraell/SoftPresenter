@@ -22,9 +22,8 @@ pub struct Message {
     /// Where and how the message is drawn.
     #[serde(default)]
     pub look: Look,
-    /// The message words shown once are kept as (Words once… in the Messages tab, `sp message
-    /// show --text`), found by this and not by its name, which is given in the language set when
-    /// it is made and is the church's to change. A copy of it is an ordinary message.
+    /// The message kept by the Messages tab's typing field and by `sp message show --text`.
+    /// This mark finds it even if its name is changed. A copy of it is an ordinary message.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub quick: bool,
 }
@@ -55,11 +54,6 @@ impl Message {
 /// The name a new message for words shown once is given, in the language set.
 fn quick_message_name() -> &'static str {
     crate::i18n::tg("tools.message.quick.name", "Quick message")
-}
-
-/// The name of the message words shown once are kept as: its own, or the one it will be given.
-pub fn quick_name(messages: &[Message]) -> String {
-    messages.iter().find(|message| message.quick).map_or_else(|| quick_message_name().to_owned(), |m| m.name.clone())
 }
 
 /// The place of the message words shown once are kept as, made (named in the language set) when
@@ -260,9 +254,8 @@ mod tests {
         // Renamed, it is still the one, in any language; and its name is the one shown.
         messages[1].name = "Announcements".to_owned();
         assert_eq!(with_language(Language::English, || quick_message(&mut messages)), 1);
-        assert_eq!(quick_name(&messages), "Announcements");
-        // A copy of it is an ordinary message, and so is one pasted (made with the struct's
-        // own fields, as Paste does).
+        assert_eq!(messages[1].name, "Announcements");
+        // A copy of it is an ordinary message.
         let copy = messages[1].duplicate();
         assert!(!copy.quick);
         // Saved and read again, it keeps the mark.
@@ -277,7 +270,9 @@ mod tests {
             vec![Message::new("Quick message".to_owned()), Message { quick: true, ..Message::new("Mine".to_owned()) }];
         adopt_quick_message(&mut marked);
         assert!(!marked[0].quick);
-        assert_eq!(with_language(Language::English, || quick_name(&[])), "Quick message");
+        let mut empty = Vec::new();
+        let at = with_language(Language::English, || quick_message(&mut empty));
+        assert_eq!(empty[at].name, "Quick message");
     }
 
     #[test]

@@ -1224,16 +1224,17 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   step by an hour or to the next or previous five-minute mark. Stop holds the time left on
   the card and the screens. Reset holds the time left as of now, and Start updates it to the
   time left until the target.
-- **Messages** shown over the slides, with the time or a timer in them (the time on a 12-hour
-  or a 24-hour clock as the computer is set, as a clock on Automatic shows it), an optional time to
-  leave by themselves, and a look of their own such as a band, a box in the middle or a lower
-  third. Each is a card with its name, its words on one line, Show or Hide (the card is tinted
-  orange while it shows), and ⋯ with Edit…, Rename, Duplicate, Cut, Copy, Paste and Delete.
-  Editing a message on screen leaves the words there as they were until you click its card;
-  its button reads Hide while it is on screen, edited or renamed or not, and takes it off, as
-  its number does.
-  Words once… in the tab's heading shows words typed there at once, kept as the message Quick
-  message (as `sp message show --text` does).
+- **Messages**: type words at the top of the tab and press Show or Return. The screens show
+  them in a band over the slides until Take off. With a stage screen set up, choose Stage to
+  send a note to the people on stage. Each place keeps its own words and both can show at once.
+  Change it sends an edit while the message is up. The words typed for the screens are kept as
+  Quick message, the same message used by `sp message show --text`.
+  Under Saved, + makes a message and selects its name. Each card shows its name, a line of
+  its words and its look, with an orange lamp while it is on screen. Click its card to fold out
+  the name, words, look and Leaves by itself. The words can include the clock or a timer. Switch
+  Leaves by itself on to start at 15 seconds, or type another number. Click a live message's
+  card to put its edits on screen. Hide or the card's number takes it off. Its ⋯ menu has
+  Duplicate and Delete. Undo puts a deleted message back.
 - **Props**: things that stay over the slides until taken off, made in the editor, with an
   optional time to clear themselves. A timer shown in a prop disappears with the prop and keeps
   counting. Each prop is a card with a small picture of it, its name, Show
@@ -1319,16 +1320,14 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   now (drawn by the screens' renderer, again when the slide, the stage message or the clock's
   minute changes; a timer shows the time it starts from, never its name), the one in use outlined with a
   tick, and one click switches the screens chosen to it. A note says so when those screens are
-  off. Under them the **Stage Message** for the people on stage: what is typed waits until Show
-  on stage (or Return) sends it, Change it sends a change while one shows, and Clear takes it
-  off. With no stage screen set up the tab is not empty: its heading has Add a Stage
+  off. With no stage screen set up, the tab's heading has Add a Stage
   Screen… at its right (where the other tabs have their +), which adds a stage screen that goes
   nowhere yet and opens it in the Screens window to choose where it goes; under it one line
   says there is no stage screen yet, and the layouts are shown as the same picture of what a
   stage screen would show now. Only the rows of pictures that fit the column whole are shown,
   so the tab never scrolls and no row is cut off; where none fits (the smallest window), the
   line says what a stage screen shows instead. Those tiles are pictures only (nothing to
-  switch), and the stage message and Edit layouts… come with the first stage screen
+  switch), and Edit layouts… comes with the first stage screen
   (`live_tabs::no_stage_screen`).
 - A slide can carry the same actions as a macro, done when it goes on screen (its menu's
   Actions › Add Action offers them in the same groups as a macro's + Add a step).

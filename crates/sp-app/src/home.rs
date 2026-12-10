@@ -787,9 +787,12 @@ pub struct HomeState {
     /// The one screen the Program preview looks at (the small arrow in its head), drawn as that
     /// screen draws it; `None` for what the room (or the stage) sees.
     pub preview_screen: Option<sp_model::Uuid>,
-    /// A message cut or copied, to paste; and one being renamed in its row, with its name so far.
-    pub message_clip: Option<crate::messages::Message>,
-    pub message_rename: Option<(sp_model::Uuid, String)>,
+    /// The typed message's destination and the unsent words for each place.
+    pub message_to_stage: bool,
+    pub message_draft: Option<String>,
+    pub stage_message_draft: Option<String>,
+    /// The open saved message's name should take the keyboard with its text selected.
+    pub message_name_focus: bool,
     /// The message showing over the slides, and since when.
     pub message_live: Option<(crate::messages::Message, std::time::Instant)>,
     /// The note for the people on stage, and whether it is showing on the stage screens.
@@ -2454,8 +2457,10 @@ impl Default for HomeState {
             preview_stage: false,
             preview_painted: true,
             preview_screen: None,
-            message_clip: None,
-            message_rename: None,
+            message_to_stage: false,
+            message_draft: None,
+            stage_message_draft: None,
+            message_name_focus: false,
             message_live: None,
             stage_message: String::new(),
             stage_message_live: false,

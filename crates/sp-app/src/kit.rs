@@ -847,8 +847,6 @@ pub fn menu_line(ui: &mut egui::Ui) {
 /// A field to type in, whose text the caller keeps while it is typed (a message to show, a
 /// search): a window `rect`, with egui's own text box in it. `faint` is said while it is empty.
 /// For a setting that is kept on leaving the field, use [`edit_field`], which keeps the draft.
-// The Messages tab's typed message is the first to need this; it is not rebuilt on the kit yet.
-#[cfg_attr(not(test), allow(dead_code))]
 pub fn text_field(ui: &mut egui::Ui, rect: Rect, id: egui::Id, text: &mut String, faint: &str) -> egui::Response {
     field_in_window(ui, rect, id, text, faint, FontId::proportional(13.0))
 }
@@ -910,12 +908,13 @@ pub struct EditField<'a> {
     faint: &'a str,
     takes_empty: bool,
     fixed_width: bool,
+    multiline: bool,
 }
 
 impl<'a> EditField<'a> {
     /// The field `id` (made from its item's id), showing `current`.
     pub fn new(id: egui::Id, current: &'a str) -> EditField<'a> {
-        EditField { id, current, faint: "", takes_empty: false, fixed_width: false }
+        EditField { id, current, faint: "", takes_empty: false, fixed_width: false, multiline: false }
     }
 
     /// What it says, faintly, while it is empty.
@@ -936,21 +935,69 @@ impl<'a> EditField<'a> {
         EditField { fixed_width: true, ..self }
     }
 
+    /// Allows several lines, with Shift-Return for a new line and Return to keep the draft.
+    #[must_use]
+    pub fn multiline(self) -> EditField<'a> {
+        EditField { multiline: true, ..self }
+    }
+
     /// Draws it in the window `rect`.
     pub fn show(self, ui: &mut egui::Ui, rect: Rect) -> Edited {
-        let EditField { id, current, faint, takes_empty, fixed_width } = self;
+        let EditField { id, current, faint, takes_empty, fixed_width, multiline } = self;
         let draft_id = id.with("draft");
         let mut text = ui.data(|data| data.get_temp::<String>(draft_id)).unwrap_or_else(|| current.to_owned());
         let font = if fixed_width { crate::studio::fixed(13.0) } else { FontId::proportional(13.0) };
-        let response = field_in_window(ui, rect, id, &mut text, faint, font);
+        let entered =
+            multiline
+                && ui.memory(|memory| memory.has_focus(id))
+                && ui.input(|input| {
+                    input.events.iter().any(|event| matches!(
+                    event,
+                    egui::Event::Key { key: egui::Key::Enter, modifiers, pressed: true, .. } if modifiers.is_none()
+                ))
+                });
+        let response = if multiline {
+            window(ui.painter(), rect, 6.0);
+            let inner = rect.shrink2(vec2(9.0, 4.0));
+            let mut child = ui.new_child(egui::UiBuilder::new().max_rect(inner));
+            child.set_clip_rect(ui.clip_rect().intersect(inner));
+            let response = egui::ScrollArea::vertical()
+                .id_salt(id)
+                .max_height(inner.height())
+                .auto_shrink([false, false])
+                .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+                .show(&mut child, |ui| {
+                    ui.add(
+                        egui::TextEdit::multiline(&mut text)
+                            .id(id)
+                            .hint_text(egui::RichText::new(faint).color(TEXT_FAINT).font(font.clone()))
+                            .font(font)
+                            .frame(egui::Frame::new())
+                            .margin(egui::Margin::ZERO)
+                            .desired_rows(2)
+                            .desired_width(ui.available_width())
+                            .return_key(egui::KeyboardShortcut::new(egui::Modifiers::SHIFT, egui::Key::Enter)),
+                    )
+                })
+                .inner;
+            if entered {
+                response.surrender_focus();
+            } else if response.has_focus() {
+                ui.painter().rect_stroke(rect, 6.0, Stroke::new(1.0, SEL), StrokeKind::Inside);
+            }
+            response
+        } else {
+            field_in_window(ui, rect, id, &mut text, faint, font)
+        };
         let mut kept = None;
-        if response.lost_focus() {
+        if entered || response.lost_focus() {
             let dropped = ui.input(|input| input.key_pressed(egui::Key::Escape));
             let typed = text.trim();
             if !dropped && typed != current.trim() && (takes_empty || !typed.is_empty()) {
                 kept = Some(typed.to_owned());
             }
             ui.data_mut(|data| data.remove::<String>(draft_id));
+            ui.ctx().request_repaint();
         } else if response.has_focus() {
             ui.data_mut(|data| data.insert_temp(draft_id, text));
         } else if ui.data(|data| data.get_temp::<String>(draft_id)).is_some() {
@@ -1169,7 +1216,17 @@ fn whole_on_hover(ui: &egui::Ui, cell: Rect, id: egui::Id, whole: Option<&str>) 
 /// tall, which `field` draws in the rectangle it is given (a [`text_field`], a [`choice`], a
 /// key). Every change is kept on leaving the field or pressing Return: a fold has no Done key.
 pub fn fold_row<R>(ui: &mut egui::Ui, caption: &str, field: impl FnOnce(&mut egui::Ui, Rect) -> R) -> R {
-    let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), FIELD), Sense::hover());
+    fold_row_tall(ui, caption, FIELD, field)
+}
+
+/// A fold row with extra height for a field that holds several lines.
+pub fn fold_row_tall<R>(
+    ui: &mut egui::Ui,
+    caption: &str,
+    tall: f32,
+    field: impl FnOnce(&mut egui::Ui, Rect) -> R,
+) -> R {
+    let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), tall), Sense::hover());
     let font = fixed_semibold(10.5);
     let words = crate::studio::spaced_within(ui, &caption.to_uppercase(), font, TEXT_DIM, 0.6, CAPTION);
     let cell = Rect::from_min_size(row.min, vec2(CAPTION, row.height()));
@@ -1189,9 +1246,25 @@ pub fn fold_switch(
     about: &str,
     on: bool,
 ) -> ([egui::Response; 2], Option<bool>) {
+    let (keys, chosen, _) = fold_switch_with_field(ui, id, name, about, on, None);
+    (keys, chosen)
+}
+
+/// A fold switch with room for an optional field just to the left of the keys.
+pub fn fold_switch_with_field(
+    ui: &mut egui::Ui,
+    id: egui::Id,
+    name: &str,
+    about: &str,
+    on: bool,
+    field_width: Option<f32>,
+) -> ([egui::Response; 2], Option<bool>, Option<Rect>) {
     let pair = off_on_width(ui);
     let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 32.0), Sense::hover());
-    let room = row.width() - pair - 8.0;
+    let field = field_width.map(|width| {
+        Rect::from_min_size(pos2(row.max.x - pair - 8.0 - width, row.center().y - ROCKER / 2.0), vec2(width, ROCKER))
+    });
+    let room = row.width() - pair - 8.0 - field_width.map_or(0.0, |width| width + 8.0);
     let name_line = crate::studio::spaced_within(ui, name, crate::studio::semibold(12.5), TEXT, 0.0, room);
     let about_line = crate::studio::spaced_within(ui, about, FontId::proportional(11.0), TEXT_FAINT, 0.0, room);
     let (name_tall, block) = (name_line.size().y, name_line.size().y + about_line.size().y);
@@ -1202,7 +1275,8 @@ pub fn fold_switch(
     whole_on_hover(ui, cell, id.with("words"), whole.as_deref());
     ui.painter().galley(pos2(row.min.x, top), name_line, TEXT);
     ui.painter().galley(pos2(row.min.x, top + name_tall), about_line, TEXT_FAINT);
-    off_on(ui, pos2(row.max.x - pair, row.center().y - ROCKER / 2.0), id, on)
+    let (keys, chosen) = off_on(ui, pos2(row.max.x - pair, row.center().y - ROCKER / 2.0), id, on);
+    (keys, chosen, field)
 }
 
 // ───────────────────────────── pages ─────────────────────────────

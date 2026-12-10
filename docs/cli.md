@@ -332,7 +332,7 @@ each time with the token the last reply gave.
 | `clear [LAYER]` | Clears `slide`, `media`, `props`, `messages`, `audio`, `announcements`, or `all` (the default), which takes the message on the stage screens off too |
 | `audience on\|off`, `stage on\|off` | The audience or stage screens (off hides their windows at once; NDI sends black, or all clear for a see-through screen) |
 | `identify on\|off` | Identify Screens |
-| `stage message TEXT`, `stage message clear` | Words for the stage screens only (`\n` starts a new line) |
+| `stage message TEXT`, `stage message clear` | Words for the stage screens only, also shown from Messages › Stage (`\n` starts a new line) |
 | `stage layout SCREEN LAYOUT` | Which stage layout a stage screen shows |
 | `stage objects LAYOUT` | A stage layout's objects, back first as they are drawn: each one's number, name, what it shows (an item such as the clock, words of its own, a shape, a picture, or a screen's picture) and where it is |
 | `stage picture LAYOUT main\|SCREEN\|off` | A picture of what an audience screen shows, live, on a stage layout: the layout's screen picture shows `main` (the first audience screen, whichever that is) or the audience screen named, kept by its id so renaming it changes nothing; a layout with none gets one at the top right. `off` takes the layout's screen pictures away. A stage screen is never shown |
@@ -418,7 +418,7 @@ starts); open it with `playlist go` to run through the playlist.
 | Command | Does |
 |---|---|
 | `message show NAME`, `message hide` | Shows a message over the slides, or takes it off |
-| `message show --text WORDS` | Shows words at once, kept as one message for words shown once ("Quick message" when it is made with the window in English; found by a mark, so it keeps a new name) |
+| `message show --text WORDS` | Shows words at once, using the same message as the typing field at the top of the Messages tab ("Quick message" when first made with the window in English). It keeps its name if renamed and is kept outside the tab’s Saved list. |
 | `message new NAME [WORDS]`, `message set NAME text=… leaves=SECONDS\|never name=…`, `message delete NAME` | Makes and changes messages (a message deleted goes at once; `sp undo` puts it back) |
 | `prop show NAME`, `prop hide NAME` | A prop (a logo, a lower third) over the show |
 | `prop new NAME [PICTURE]`, `prop delete NAME` | A prop showing a picture, or its name in words (deleted at once; `sp undo` puts it back) |
