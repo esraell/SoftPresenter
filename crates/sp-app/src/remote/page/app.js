@@ -1929,6 +1929,9 @@ function paintMediaCountdown() {
   readout.textContent = mmss(seconds);
   mediaCountdownTimer = setTimeout(paintMediaCountdown, left - (seconds - 1) * 1000);
 }
+// The video's end action and points under its row, as the design shows them: what happens at the end, never while a media
+// playlist runs the video (the handle's "Then stops", nothing in a playlist), and where it starts and ends only when a point is
+// set (the groove's hatching). Its words are in the page's tables (CLEAR there is the end action's, not the head's).
 const VIDEO_POINT_WORDS = { atEnd: 'AT THE END', starts: 'STARTS AT', ends: 'ENDS AT',
   actions: { stop: 'STOP', clear: 'CLEAR', loop: 'LOOP', next: 'NEXT' } };
 function renderRight() {
@@ -1943,7 +1946,8 @@ function renderRight() {
   put('pgHead', html`<div class="pg-h"><i class="dot"></i>${seg(['Audience', 'Stage'], state.monitor, 'monitor')}${DOC.screens.length > 2 ? html`<button class="iconbtn lv-monpick ${monScreen() ? 'lit' : ''}" data-a="menu:monPick" title="Look at one screen" aria-label="Look at one screen"><span class="sc-chev">${I.chev}</span></button>` : ''}<span class="state">${on ? 'ON SCREEN' : 'CLEAR'}</span></div>`);
   renderMonitor();
   const from = v.startsAt ?? 0, until = v.endsAt ?? vm?.length;
-  const points = vm && v.startsAt != null;
+  const points = vk === 'video' && vm ? [v.endAction && VIDEO_POINT_WORDS.actions[v.endAction] ? [VIDEO_POINT_WORDS.atEnd, VIDEO_POINT_WORDS.actions[v.endAction]] : null,
+    ...(v.trimmed ? [[VIDEO_POINT_WORDS.starts, mmss(from)], [VIDEO_POINT_WORDS.ends, v.endsAt == null ? '–' : mmss(v.endsAt)]] : [])].filter(Boolean) : [];
   put('pgFoot', html`<div class="readout" ${s ? { 'data-a': 'goLiveSlide', title: 'Go to the slide on screen', role: 'button', tabindex: '0' } : {}}><span class="big">${s ? two(s.n) : '--'}<small>/${s ? two(s.total) : '--'}</small></span>
       <span class="txtline"><span class="l1">${s ? html`<b>${s.group || ''}</b> · ${s.title}` : state.ann && annName() ? html`<b>Announcements</b> · ${annName()}` : 'Nothing on screen'}</span><span class="l2">${[s && s.hidden ? 'Words hidden' : '', monScreen() ? 'Looking at ' + monScreen().name : '', s && buildSteps(s.slide).length ? `build ${state.build}/${buildSteps(s.slide).length}` : ''].filter(Boolean).join(' · ')}${state.advanceLeft ? html`${monScreen() || (s && buildSteps(s.slide).length) ? ' · ' : ''}next in <span id="lvAdv">${state.advanceLeft}</span>s` : ''}</span><span class="l3" id="lvNext">${(nx => nx ? `Next: ${nx}` : '')(nextWhat())}</span></span></div>
     <div class="pg-ctx">${vm ? html`<div class="lv-vid"><button class="vk big" data-a="${vk}:play" title="${v.playing ? 'Pause' : 'Play'}" aria-label="${v.playing ? 'Pause' : 'Play'}">${v.playing ? I.pause : I.play}</button><button class="vk" data-a="${vk}:restart" title="Start over">${I.prev}</button><button class="vk" data-a="${vk}:fwd" title="Forward 10 seconds">${I.fwd}</button>
@@ -1954,9 +1958,7 @@ function renderRight() {
       : state.test !== 'off' ? html`<div class="lv-line"><span>Test pattern: <b>${({ bars: 'Colour bars', grid: 'Grid', white: 'White' })[state.test]}</b></span><button class="vk wide" data-a="test:off">Off</button></div>`
       : state.identify ? html`<div class="lv-line"><span>Identifying the screens: <b>the room sees it</b></span><button class="vk wide" data-a="identify" title="Take each screen’s name and colour off it">Stop</button></div>` : ''}
       ${countdown && !videoCountdown ? html`<div class="lv-line" hidden><span>${m.name}</span><span class="tm" id="mediaCountdown"></span></div>` : ''}</div>
-    ${points ? html`<div class="video-points">${v.endAction ? html`<span>${VIDEO_POINT_WORDS.atEnd} <b>${VIDEO_POINT_WORDS.actions[v.endAction]}</b></span>` : ''}
-      <span>${VIDEO_POINT_WORDS.starts} <b>${mmss(from)}</b></span>
-      <span>${VIDEO_POINT_WORDS.ends} <b>${v.endsAt == null ? '–' : mmss(v.endsAt)}</b></span></div>` : ''}`);      // Identify can be stopped from anywhere
+    ${points.length ? html`<div class="video-points">${points.map(([words, value]) => html`<span>${words} <b>${value}</b></span>`)}</div>` : ''}`);      // Identify can be stopped from anywhere
   paintMediaCountdown();
 
   // in the order the screens stack them, from the back (the app, 58a7d95); audio is heard, not seen, so it comes last
@@ -5229,7 +5231,21 @@ const REMOTE_WORDS = {
    "Choose a song…": "Lied wählen…",
    "Choosing from the menu bar is done at the computer, not from the remote page.": "Punkte in der Menüleiste wählst du am Computer, nicht über die Fernsteuerung.",
    "Choosing the stage layouts": "Die Auswahl der Bühnenlayouts",
-   "CLEAR": "LEER",
+   "CLEAR": {
+    "in": [
+     [
+      ".video-points",
+      "AUSBLENDEN"
+     ]
+    ],
+    "else": "LEER"
+   },
+   "AT THE END": "AM ENDE",
+   "STARTS AT": "BEGINNT BEI",
+   "ENDS AT": "ENDET BEI",
+   "STOP": "STOPP",
+   "LOOP": "SCHLEIFE",
+   "NEXT": "WEITER",
    "Clear All": "Alles ausblenden",
    "Clear everything": "Alles ausblenden",
    "Clear it": "Ausblenden",
@@ -5668,7 +5684,21 @@ const REMOTE_WORDS = {
    "Choose a song…": "Elegir una canción…",
    "Choosing from the menu bar is done at the computer, not from the remote page.": "Elegir en la barra de menús se hace en el ordenador, no desde la página remota.",
    "Choosing the stage layouts": "Elegir los diseños del escenario",
-   "CLEAR": "DESPEJADA",
+   "CLEAR": {
+    "in": [
+     [
+      ".video-points",
+      "QUITAR"
+     ]
+    ],
+    "else": "DESPEJADA"
+   },
+   "AT THE END": "AL FINAL",
+   "STARTS AT": "EMPIEZA EN",
+   "ENDS AT": "TERMINA EN",
+   "STOP": "PARAR",
+   "LOOP": "EN BUCLE",
+   "NEXT": "SIGUIENTE",
    "Clear All": "Borrar todo",
    "Clear everything": "Borrar todo",
    "Clear it": "Quitarlo",
@@ -6107,7 +6137,21 @@ const REMOTE_WORDS = {
    "Choose a song…": "Выбрать песню…",
    "Choosing from the menu bar is done at the computer, not from the remote page.": "Выбор в строке меню делается за компьютером, а не со страницы пульта.",
    "Choosing the stage layouts": "Выбор макетов сцены",
-   "CLEAR": "ПУСТО",
+   "CLEAR": {
+    "in": [
+     [
+      ".video-points",
+      "УБРАТЬ"
+     ]
+    ],
+    "else": "ПУСТО"
+   },
+   "AT THE END": "В КОНЦЕ",
+   "STARTS AT": "НАЧАЛО",
+   "ENDS AT": "КОНЕЦ",
+   "STOP": "СТОП",
+   "LOOP": "ПО КРУГУ",
+   "NEXT": "ДАЛЕЕ",
    "Clear All": "Очистить всё",
    "Clear everything": "Очистить всё",
    "Clear it": "Убрать",
@@ -6546,7 +6590,21 @@ const REMOTE_WORDS = {
    "Choose a song…": "Вибрати пісню…",
    "Choosing from the menu bar is done at the computer, not from the remote page.": "Вибирати в смузі меню можна за компʼютером, не зі сторінки пульта.",
    "Choosing the stage layouts": "Вибір макетів сцени",
-   "CLEAR": "ЧИСТО",
+   "CLEAR": {
+    "in": [
+     [
+      ".video-points",
+      "ПРИБРАТИ"
+     ]
+    ],
+    "else": "ЧИСТО"
+   },
+   "AT THE END": "НАПРИКІНЦІ",
+   "STARTS AT": "ПОЧАТОК",
+   "ENDS AT": "КІНЕЦЬ",
+   "STOP": "СТОП",
+   "LOOP": "ПО КОЛУ",
+   "NEXT": "ДАЛІ",
    "Clear All": "Очистити все",
    "Clear everything": "Очистити все",
    "Clear it": "Прибрати",
@@ -7257,14 +7315,17 @@ function remoteTimes() {
   }
   const v = (REMOTE.parts.media || {}).video;
   if (v) {
-    const startsAt = v.starts_at ?? 0, endsAt = v.ends_at ?? (v.duration_ms == null ? null : v.duration_ms / 1000);
+    const length = v.duration_ms == null ? null : v.duration_ms / 1000;
+    const startsAt = v.starts_at ?? 0, endsAt = v.ends_at ?? length;
+    // A point set: the start after the video's beginning, or the end before its length (both are always sent, as bounds)
+    const trimmed = startsAt > 0.001 || (endsAt != null && length != null && endsAt < length - 0.001);
     let pos = (v.started_at ? now - v.started_at : v.position_ms || 0) / 1000;
     if (v.loop && endsAt > startsAt && pos >= endsAt) pos = startsAt + (pos - startsAt) % (endsAt - startsAt);
     Object.assign(state.video, { playing: !!v.playing, pos: Math.min(endsAt ?? Infinity, Math.max(startsAt, pos)),
-      loop: !!v.loop, mute: !!v.mute, startsAt, endsAt, endAction: v.end_action });
+      loop: !!v.loop, mute: !!v.mute, startsAt, endsAt, trimmed, endAction: v.end_action });
     DOC.settings.sound.video.level = v.volume ?? 100;
   } else {
-    Object.assign(state.video, { startsAt: null, endsAt: null, endAction: null });
+    Object.assign(state.video, { startsAt: null, endsAt: null, trimmed: false, endAction: null });
   }
   const au = REMOTE.parts.audio || {};
   state.audio.pos = Math.floor((au.started_at ? now - au.started_at : au.position_ms || 0) / 1000);

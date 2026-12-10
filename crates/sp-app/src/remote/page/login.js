@@ -64,7 +64,21 @@ const REMOTE_WORDS = {
    "Choose a song…": "Lied wählen…",
    "Choosing from the menu bar is done at the computer, not from the remote page.": "Punkte in der Menüleiste wählst du am Computer, nicht über die Fernsteuerung.",
    "Choosing the stage layouts": "Die Auswahl der Bühnenlayouts",
-   "CLEAR": "LEER",
+   "CLEAR": {
+    "in": [
+     [
+      ".video-points",
+      "AUSBLENDEN"
+     ]
+    ],
+    "else": "LEER"
+   },
+   "AT THE END": "AM ENDE",
+   "STARTS AT": "BEGINNT BEI",
+   "ENDS AT": "ENDET BEI",
+   "STOP": "STOPP",
+   "LOOP": "SCHLEIFE",
+   "NEXT": "WEITER",
    "Clear All": "Alles ausblenden",
    "Clear everything": "Alles ausblenden",
    "Clear it": "Ausblenden",
@@ -503,7 +517,21 @@ const REMOTE_WORDS = {
    "Choose a song…": "Elegir una canción…",
    "Choosing from the menu bar is done at the computer, not from the remote page.": "Elegir en la barra de menús se hace en el ordenador, no desde la página remota.",
    "Choosing the stage layouts": "Elegir los diseños del escenario",
-   "CLEAR": "DESPEJADA",
+   "CLEAR": {
+    "in": [
+     [
+      ".video-points",
+      "QUITAR"
+     ]
+    ],
+    "else": "DESPEJADA"
+   },
+   "AT THE END": "AL FINAL",
+   "STARTS AT": "EMPIEZA EN",
+   "ENDS AT": "TERMINA EN",
+   "STOP": "PARAR",
+   "LOOP": "EN BUCLE",
+   "NEXT": "SIGUIENTE",
    "Clear All": "Borrar todo",
    "Clear everything": "Borrar todo",
    "Clear it": "Quitarlo",
@@ -942,7 +970,21 @@ const REMOTE_WORDS = {
    "Choose a song…": "Выбрать песню…",
    "Choosing from the menu bar is done at the computer, not from the remote page.": "Выбор в строке меню делается за компьютером, а не со страницы пульта.",
    "Choosing the stage layouts": "Выбор макетов сцены",
-   "CLEAR": "ПУСТО",
+   "CLEAR": {
+    "in": [
+     [
+      ".video-points",
+      "УБРАТЬ"
+     ]
+    ],
+    "else": "ПУСТО"
+   },
+   "AT THE END": "В КОНЦЕ",
+   "STARTS AT": "НАЧАЛО",
+   "ENDS AT": "КОНЕЦ",
+   "STOP": "СТОП",
+   "LOOP": "ПО КРУГУ",
+   "NEXT": "ДАЛЕЕ",
    "Clear All": "Очистить всё",
    "Clear everything": "Очистить всё",
    "Clear it": "Убрать",
@@ -1381,7 +1423,21 @@ const REMOTE_WORDS = {
    "Choose a song…": "Вибрати пісню…",
    "Choosing from the menu bar is done at the computer, not from the remote page.": "Вибирати в смузі меню можна за компʼютером, не зі сторінки пульта.",
    "Choosing the stage layouts": "Вибір макетів сцени",
-   "CLEAR": "ЧИСТО",
+   "CLEAR": {
+    "in": [
+     [
+      ".video-points",
+      "ПРИБРАТИ"
+     ]
+    ],
+    "else": "ЧИСТО"
+   },
+   "AT THE END": "НАПРИКІНЦІ",
+   "STARTS AT": "ПОЧАТОК",
+   "ENDS AT": "КІНЕЦЬ",
+   "STOP": "СТОП",
+   "LOOP": "ПО КОЛУ",
+   "NEXT": "ДАЛІ",
    "Clear All": "Очистити все",
    "Clear everything": "Очистити все",
    "Clear it": "Прибрати",
