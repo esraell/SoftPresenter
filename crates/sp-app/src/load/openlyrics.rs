@@ -18,8 +18,9 @@
 //! beside it for "Import as written" and `--as-written` ([`super::ImportedFile`]).
 //!
 //! The file is not trusted: a document type is refused (so no entity is expanded and nothing is
-//! fetched), its size is bounded as every song file's is, and so are the number of its nodes and
-//! of the names in its verse order.
+//! fetched), its size is bounded as every song file's is, and so are the number of its nodes, of
+//! its namespace declarations and of the names in its verse order. Whether a file is a song at
+//! all is told from its first part only, as files held over the window are asked it.
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -42,6 +43,13 @@ pub const NAMESPACE: &str = "http://openlyrics.info/namespace/2009/song";
 pub const ENDING: &str = "xml";
 /// The most nodes (elements and pieces of text) one file may have: many times any song's.
 const MOST_NODES: u32 = 100_000;
+/// How much of a file is read to tell whether it is an OpenLyrics song: its root element's start
+/// tag ends within it in any song's file.
+const FIRST_READ: usize = 16 * 1024;
+/// The most namespace declarations (`xmlns`) a file may have: a song's has one or two. The XML
+/// reader copies the namespaces in scope for each element that declares one, so a file of many
+/// thousands of them takes minutes to read, whatever its number of nodes.
+const MOST_NAMESPACES: usize = 64;
 /// The most names of the verse order read: many times any song's. Names past it are left out, so
 /// "As sung" plays the first this many parts.
 const MOST_IN_ORDER: usize = 1_000;
@@ -62,17 +70,70 @@ const KINDS: [(&str, &str); 8] = [
 /// True for an OpenLyrics song file: a `.xml` file, no larger than any song file, whose root
 /// element is `song` in the OpenLyrics namespace. Any other XML (a Bible, a songbook saved as
 /// XML, a web feed…) is not one, and no song comes from it.
+///
+/// Told from the file's first part alone ([`FIRST_READ`]), never the whole of it: files held over
+/// the window are asked this on the window's thread as the pointer moves. A file that begins as a
+/// song and is damaged further on is taken for one, and its import says it can't be read.
 pub fn is_openlyrics(path: &Path) -> bool {
     has_extension(path, ENDING)
         && std::fs::metadata(path).is_ok_and(|meta| meta.is_file() && meta.len() <= LARGEST_SONG_FILE)
-        && std::fs::read(path).is_ok_and(|bytes| is_song(&bytes))
+        && first_part(path).is_some_and(|head| begins_as_song(&head))
 }
 
-/// Whether a file's bytes are an OpenLyrics song: well-formed XML with no document type, whose
-/// root element is `song` in the OpenLyrics namespace.
-fn is_song(bytes: &[u8]) -> bool {
-    let text = sp_model::decode_text(bytes);
-    parse(&text).is_ok_and(|document| document.root_element().has_tag_name((NAMESPACE, "song")))
+/// The first part of a file, up to [`FIRST_READ`] bytes.
+fn first_part(path: &Path) -> Option<Vec<u8>> {
+    use std::io::Read;
+    let mut head = Vec::new();
+    std::fs::File::open(path).ok()?.take(FIRST_READ as u64).read_to_end(&mut head).ok()?;
+    Some(head)
+}
+
+/// Whether the first part of a file begins an OpenLyrics song: what comes before the root element
+/// (the XML declaration, comments, processing instructions) and the root element's start tag,
+/// read as a document of their own with the root closed there, have `song` in the OpenLyrics
+/// namespace as the root. A document type, or anything else, before the root is no song's.
+fn begins_as_song(head: &[u8]) -> bool {
+    // A first part of UTF-8 may end part way through a letter: read without it, it is the UTF-8
+    // it is, not taken for an older encoding.
+    let head = match std::str::from_utf8(head) {
+        Err(cut) if cut.error_len().is_none() => &head[..cut.valid_up_to()],
+        _ => head,
+    };
+    let text = sp_model::decode_text(head);
+    let Some(end) = root_tag_end(&text) else { return false };
+    let tag = &text[..end];
+    let closed = if tag.ends_with('/') { format!("{tag}>") } else { format!("{tag}/>") };
+    parse(&closed).is_ok_and(|document| document.root_element().has_tag_name((NAMESPACE, "song")))
+}
+
+/// Where the root element's start tag ends in `text` (the place of its `>`), past the XML
+/// declaration, comments, processing instructions and white space before it. `None` when anything
+/// else comes first (a document type, words) or the tag doesn't end in `text`.
+fn root_tag_end(text: &str) -> Option<usize> {
+    let mut at = 0;
+    loop {
+        let rest = &text[at..];
+        let start = rest.trim_start_matches([' ', '\t', '\r', '\n']);
+        at += rest.len() - start.len();
+        if start.starts_with("<?") {
+            at += start.find("?>")? + 2;
+        } else if start.starts_with("<!--") {
+            at += start.find("-->")? + 3;
+        } else if start.starts_with('<') && !start.starts_with("<!") {
+            let mut quote = None;
+            for (place, letter) in start.char_indices() {
+                match (quote, letter) {
+                    (None, '"' | '\'') => quote = Some(letter),
+                    (Some(open), _) if letter == open => quote = None,
+                    (None, '>') => return Some(at + place),
+                    _ => {}
+                }
+            }
+            return None;
+        } else {
+            return None;
+        }
+    }
 }
 
 /// Why a file isn't an OpenLyrics song.
@@ -85,8 +146,13 @@ enum Refused {
     TooLarge,
 }
 
-/// The file parsed: no document type allowed, and no more nodes than [`MOST_NODES`].
+/// The file parsed: no document type allowed, no more namespace declarations than
+/// [`MOST_NAMESPACES`] (counted first, as the reader's time grows with their square), and no more
+/// nodes than [`MOST_NODES`].
 fn parse(text: &str) -> Result<roxmltree::Document<'_>, Refused> {
+    if text.matches("xmlns").count() > MOST_NAMESPACES {
+        return Err(Refused::NotASong);
+    }
     let options =
         roxmltree::ParsingOptions { allow_dtd: false, nodes_limit: MOST_NODES, ..roxmltree::ParsingOptions::default() };
     match roxmltree::Document::parse_with_options(text, options) {
@@ -1077,7 +1143,8 @@ mod tests {
         ] {
             let file = dir.write(name, &text);
             assert_eq!(refused(&file), format!("{name} {not_a_song}"), "{name}");
-            assert!(!is_openlyrics(&file), "{name}");
+            // Told from its first part: one that begins as a song is taken for one.
+            assert_eq!(is_openlyrics(&file), name == "Unclosed.xml", "{name}");
         }
         // Asked for as a song by the import's own way in too, as File › Import Songs and
         // `sp song import` do.
@@ -1091,6 +1158,48 @@ mod tests {
         );
         assert_eq!(refused(&no_words), "NoWords.xml has no words in it.");
         assert!(is_openlyrics(&no_words), "it is an OpenLyrics song file, with nothing in it");
+    }
+
+    #[test]
+    fn a_song_is_told_from_its_first_part_and_a_flood_of_namespaces_is_refused_unread() {
+        let dir = TempDir::new("first-part");
+        let not_a_song = "could not be read (the file is damaged or isn't an OpenLyrics song file).";
+        // Words past the first part, in Cyrillic, the part ending inside a letter: a song.
+        let long = |lead: &str| {
+            xml(&format!("<lyrics>{}</lyrics>", verse("v1", "ru", &format!("{lead}{}", "Благодать ".repeat(2_000)))))
+        };
+        let text = [long(""), long("a")].into_iter().find(|text| !text.is_char_boundary(FIRST_READ)).unwrap();
+        let song = dir.write("Long.xml", &text);
+        assert!(is_openlyrics(&song));
+        assert!(imported(&song).is_ok());
+        // Damaged past its first part: a song by what it begins as, and its import says so.
+        let damaged = dir.write("Damaged.xml", &xml(&format!("<lyrics>{}</lyrics>", "<<".repeat(10_000))));
+        assert!(is_openlyrics(&damaged));
+        assert_eq!(refused(&damaged), format!("Damaged.xml {not_a_song}"));
+        // Thousands of namespaces in scope, and an element declaring one more for each: the XML
+        // reader would copy them all for each. Refused before it reads a thing.
+        let declared = |count: usize| -> String { (0..count).map(|n| format!(" xmlns:a{n}=\"urn:a{n}\"")).collect() };
+        let copied = "<x xmlns:b=\"urn:b\"/>".repeat(1_000);
+        let flood = xml(&format!("<lyrics{}>{copied}</lyrics>", declared(1_000)));
+        assert_eq!(parse(&flood).err(), Some(Refused::NotASong));
+        let flood = dir.write("Flood.xml", &flood);
+        assert!(is_openlyrics(&flood), "it begins as a song");
+        assert_eq!(refused(&flood), format!("Flood.xml {not_a_song}"));
+        // Too many on the root itself, or a root that doesn't end in the first part: no song.
+        let root = |attributes: &str| xml("<lyrics/>").replacen("<song ", &format!("<song{attributes} "), 1);
+        let crowded = dir.write("Crowded.xml", &root(&declared(MOST_NAMESPACES)));
+        assert!(!is_openlyrics(&crowded));
+        let endless: String = (0..2_000).map(|n| format!(" a{n}=\"{n}\"")).collect();
+        let endless = dir.write("Endless.xml", &root(&endless));
+        assert!(!is_openlyrics(&endless));
+        // A root that closes itself, after a comment, with `>` in a comment and in quotes.
+        let quoted = dir.write(
+            "Quoted.xml",
+            &format!(
+                "<?xml version=\"1.0\"?>\n<!-- made > by hand -->\n<song xmlns=\"{NAMESPACE}\" createdIn=\"a > b\"/>"
+            ),
+        );
+        assert!(is_openlyrics(&quoted));
     }
 
     #[test]
