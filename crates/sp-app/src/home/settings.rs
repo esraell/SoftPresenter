@@ -514,9 +514,16 @@ fn pane_contents(ui: &mut egui::Ui, state: &mut HomeState, show: &Show, pane: Pa
     match pane {
         Pane::Screens => screens_page::page(ui, state, show),
         Pane::PhoneScreens => crate::mirror::pane(ui, &mut state.mirror),
-        Pane::Sound => card(ui, t("videocontrols.video_sound", "Video sound"), "", None, |ui| {
-            crate::studio::video_sound_settings(ui, state);
-        }),
+        // The design's Routing card, with its Video sound row (`studio::video_sound_settings`).
+        Pane::Sound => card(
+            ui,
+            t("settings.sound.routing", "Routing"),
+            t("settings.sound.routing.about", "Where each kind of sound goes"),
+            None,
+            |ui| {
+                crate::studio::video_sound_settings(ui, state);
+            },
+        ),
         Pane::Slides => slides_page(ui, state, show),
         Pane::Groups => groups_page(ui, state, show),
         Pane::Language => language_page(ui),

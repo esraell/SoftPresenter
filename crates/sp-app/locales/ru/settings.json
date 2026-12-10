@@ -30,6 +30,8 @@
   "settings.song_files.reload": "Перечитать песни",
   "settings.song_files.reload.hint": "Подхватывает песни и темы, изменённые вне приложения",
   "settings.song_files.again": "Прочитать заново",
+  "settings.sound.routing": "Маршрутизация",
+  "settings.sound.routing.about": "Куда идёт каждый вид звука",
   "settings.sound.video": "Звук видео",
   "settings.sound.video_note": "Видео на экранах",
   "settings.sound.video_level.hint": "Громкость всех видео: один уровень для всех",

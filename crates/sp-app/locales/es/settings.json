@@ -30,6 +30,8 @@
   "settings.song_files.reload": "Recargar canciones",
   "settings.song_files.reload.hint": "Trae canciones y temas cambiados fuera de la aplicación",
   "settings.song_files.again": "Leerlos de nuevo",
+  "settings.sound.routing": "Enrutamiento",
+  "settings.sound.routing.about": "Adónde va cada tipo de sonido",
   "settings.sound.video": "Sonido del vídeo",
   "settings.sound.video_note": "Un vídeo en las pantallas",
   "settings.sound.video_level.hint": "El volumen de todos los vídeos: un solo nivel para todos",
