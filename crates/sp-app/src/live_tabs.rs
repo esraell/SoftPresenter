@@ -833,6 +833,10 @@ fn typed_message(ui: &mut egui::Ui, state: &mut HomeState) {
     let quick_live = state.message_live.as_ref().is_some_and(|(message, _)| message.quick);
     let stage = state.message_to_stage;
     let up = if stage { state.stage_message_live } else { quick_live };
+    // Take off takes off whatever message is up where the typed one goes, as that destination's
+    // lamp says: on the screens a saved message too, which the typed one would have replaced.
+    let on_screens = state.message_live.is_some();
+    let can_take_off = if stage { state.stage_message_live } else { on_screens };
 
     let caption = inside.min.y + 7.0;
     kit::lamp(ui, pos2(inside.min.x + 3.0, caption), 6.0, id.with("lamp"), up.then_some(kit::HOT), kit::Pace::Lamp);
@@ -867,7 +871,7 @@ fn typed_message(ui: &mut egui::Ui, state: &mut HomeState) {
                 false,
                 t("dash.message.to.screens", "Screens"),
                 t("dash.message.to.screens.hint", "Type a message for the audience screens."),
-                state.message_live.is_some(),
+                on_screens,
             ),
             (
                 true,
@@ -938,8 +942,8 @@ fn typed_message(ui: &mut egui::Ui, state: &mut HomeState) {
     let can_show = !words.trim().is_empty();
     let send = kit::word_key(ui, show_rect, id.with("show"), if up { change } else { show }, false, can_show)
         .hint(t("dash.message.show.hint", "Show the typed words at the chosen destination."));
-    let off = kit::word_key(ui, off_rect, id.with("take off"), take_off, false, up)
-        .hint(t("dash.message.take_off.hint", "Take the typed message off the chosen destination."));
+    let off = kit::word_key(ui, off_rect, id.with("take off"), take_off, false, can_take_off)
+        .hint(t("dash.message.take_off.hint", "Take the message that is up off the chosen destination."));
     if can_show && (clicked_by_pointer(&send) || entered) {
         *draft = None;
         let words = words.trim().to_owned();
@@ -957,10 +961,10 @@ fn typed_message(ui: &mut egui::Ui, state: &mut HomeState) {
         }
         ui.ctx().request_repaint();
     }
-    if clicked_by_pointer(&off) {
+    if can_take_off && clicked_by_pointer(&off) {
         if stage {
             state.stage_message_live = false;
-        } else if quick_live {
+        } else {
             state.message_live = None;
         }
         ui.ctx().request_repaint();
@@ -981,9 +985,9 @@ fn messages_tab(ui: &mut egui::Ui, state: &mut HomeState) {
     let live = state.message_live.as_ref().map(|(message, _)| message.id);
     let mut asked = None;
     let focus_name = std::mem::take(&mut state.message_name_focus);
-    for (place, (index, message)) in
-        state.messages.iter_mut().enumerate().filter(|(_, message)| !message.quick).enumerate()
-    {
+    // A card's number is the message's place among them all, the quick message's too, as `sp
+    // message show N` counts them: the quick message's own number shows on no card.
+    for (index, message) in state.messages.iter_mut().enumerate().filter(|(_, message)| !message.quick) {
         let id = message.id;
         let showing = live == Some(id);
         let open = state.message_selected == Some(id);
@@ -1001,7 +1005,7 @@ fn messages_tab(ui: &mut egui::Ui, state: &mut HomeState) {
         );
         let toggled = shown.toggled();
         let head = shown.head.hint(t("dash.message.card.hint", "Open or close this saved message's settings."));
-        if numbered_at(ui, &state.numbers, head.rect, place) {
+        if numbered_at(ui, &state.numbers, head.rect, index) {
             asked = Some((index, MessageAsk::Show(!showing)));
         }
         if let Some(action) = shown.inner {
@@ -5924,16 +5928,18 @@ mod tests {
         frame(&ctx, &show, &mut state, vec![key(egui::Key::Enter)], next(&ctx));
         assert_eq!(state.message_live.as_ref().map(|(live, _)| live.text.as_str()), Some("Welcome"));
 
+        // Numbered as `sp message show N` counts: the quick message, made first, is 1 (on no
+        // card), so the first saved card is 2.
         let saved = Message::new("Phones".to_owned());
         let saved_id = saved.id;
         state.messages.push(saved);
         state.numbers = Some(crate::keys::Numbers {
             of: crate::keys::NumbersOf::Tab,
             since: ctx.input(|input| input.time),
-            picked: Some(0),
+            picked: Some(1),
         });
         frame(&ctx, &show, &mut state, vec![], next(&ctx));
-        assert_eq!(state.message_live.as_ref().map(|(live, _)| live.id), Some(saved_id), "the first saved card is 1");
+        assert_eq!(state.message_live.as_ref().map(|(live, _)| live.id), Some(saved_id), "the first saved card is 2");
     }
 
     #[test]
@@ -6007,6 +6013,98 @@ mod tests {
         click(&ctx, &show, &mut state, send, egui::Vec2::ZERO);
         assert!(state.stage_message_live, "a click shows the stage message again");
         assert_eq!(state.message_live, on_screens);
+    }
+
+    #[test]
+    fn take_off_takes_off_whatever_message_the_screens_lamp_shows() {
+        let (ctx, show) = (egui::Context::default(), show());
+        let saved = Message::new("Parking".to_owned());
+        let mut state = HomeState {
+            live_tab: 1,
+            screens: vec![crate::screens::Screen::stage("Band".to_owned(), crate::screens::Output::Window)],
+            message_live: Some((saved.clone(), Instant::now())),
+            messages: vec![saved],
+            ..HomeState::default()
+        };
+        let id = egui::Id::unique("typed message");
+        let off = id.with("take off");
+        // On the stage, which has nothing up, Take off has nothing to take off.
+        state.message_to_stage = true;
+        // Two passes, so the key read is the one drawn after the change.
+        let settled = |state: &mut HomeState| {
+            for _ in 0..2 {
+                frame(&ctx, &show, state, vec![], next(&ctx));
+            }
+        };
+        settled(&mut state);
+        let takes_clicks = |ctx: &egui::Context| ctx.read_response(off).expect("Take off").sense.senses_click();
+        assert!(!takes_clicks(&ctx), "nothing is up on stage");
+        click(&ctx, &show, &mut state, off, egui::Vec2::ZERO);
+        assert!(state.message_live.is_some(), "the screens' message stays");
+        // On the screens, whose lamp is lit for the saved message, it takes that message off.
+        state.message_to_stage = false;
+        settled(&mut state);
+        assert!(takes_clicks(&ctx), "a saved message is up");
+        click(&ctx, &show, &mut state, off, egui::Vec2::ZERO);
+        assert!(state.message_live.is_none(), "the saved message went off");
+        settled(&mut state);
+        assert!(!takes_clicks(&ctx), "and nothing is up now");
+        // The typed one is taken off as before.
+        state.message_draft = Some("Lights".to_owned());
+        click(&ctx, &show, &mut state, id.with("show"), egui::Vec2::ZERO);
+        assert!(state.message_live.as_ref().is_some_and(|(live, _)| live.quick));
+        click(&ctx, &show, &mut state, off, egui::Vec2::ZERO);
+        assert!(state.message_live.is_none());
+    }
+
+    #[test]
+    fn a_saved_messages_number_is_the_one_sp_message_show_takes() {
+        let (ctx, show) = (egui::Context::default(), show());
+        // The quick message was made after the first saved one, so it is second.
+        let mut messages = vec![Message::new("Parking".to_owned())];
+        crate::messages::quick_message(&mut messages);
+        messages.push(Message::new("Phones".to_owned()));
+        messages.push(Message::new("Offering".to_owned()));
+        let names: Vec<String> = messages.iter().map(|message| message.name.clone()).collect();
+        let mut state = HomeState { live_tab: 1, messages, ..HomeState::default() };
+        state.numbers = Some(crate::keys::Numbers {
+            of: crate::keys::NumbersOf::Tab,
+            since: ctx.input(|input| input.time),
+            picked: None,
+        });
+        let output = draw_output(&ctx, &show, &mut state, vec![], next(&ctx));
+        // The tag on each card, read from where it is drawn.
+        let tags: Vec<(usize, Rect)> = output
+            .shapes
+            .iter()
+            .filter_map(|clipped| match &clipped.shape {
+                egui::Shape::Text(text) => {
+                    text.galley.text().parse::<usize>().ok().map(|number| (number, text.visual_bounding_rect()))
+                }
+                _ => None,
+            })
+            .collect();
+        output.drop_without_applying_deltas();
+        let mut numbered = 0;
+        for (at, message) in state.messages.iter().enumerate().filter(|(_, message)| !message.quick) {
+            let card =
+                ctx.read_response(egui::Id::unique(("message card", message.id)).with("card")).expect("its card").rect;
+            let (number, _) = *tags.iter().find(|(_, tag)| card.contains_rect(*tag)).expect("a tag on the card");
+            assert_eq!(number, at + 1, "{}", message.name);
+            let typed = number.to_string();
+            assert_eq!(crate::control::find("message", &names, &typed), Ok(at), "`sp message show {number}`");
+            numbered += 1;
+        }
+        assert_eq!(numbered, 3);
+        assert!(!tags.iter().any(|(number, _)| *number == 2), "the quick message has no card, so no 2");
+        // Picking 3 shows the card tagged 3.
+        state.numbers = Some(crate::keys::Numbers {
+            of: crate::keys::NumbersOf::Tab,
+            since: ctx.input(|input| input.time),
+            picked: Some(2),
+        });
+        frame(&ctx, &show, &mut state, vec![], next(&ctx));
+        assert_eq!(state.message_live.as_ref().map(|(live, _)| live.name.as_str()), Some("Phones"));
     }
 
     #[test]

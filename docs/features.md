@@ -1480,7 +1480,8 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   computers) open a tool tab
   (Timers, Messages, Props, Macros, Stage, Audio, VoxLive) and number what is in it, and then
   **1 to 9** start that timer, show that message or prop, run that macro, switch the stage to
-  that layout or play that track; **Shift-Command-M** numbers the pictures and videos in the
+  that layout or play that track (a message's number is the one `sp message show N` takes, so
+  the quick message, which has no card, keeps its number and no card shows it); **Shift-Command-M** numbers the pictures and videos in the
   media strip, and 1 to 9 shows one. The numbers stay four seconds after the last one is used,
   or until Escape, which then only puts them away. **Shift-Command-1 and -2** switch the
   audience and the stage screens on and off. **Show Keys on Buttons** (in the Help menu on a
