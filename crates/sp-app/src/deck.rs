@@ -688,6 +688,35 @@ fn save_png(path: &Path, frame: &sp_video::Frame) -> Result<(), String> {
 /// What one deck being made came to.
 pub type Made = (PathBuf, Result<Finished, String>);
 
+/// Hands a deck being made over to the window once, as it is laid out or comes to nothing; a
+/// thread that ends without handing it over (a fault in the making panics part way) hands over
+/// that failure, naming the file, as it goes. An import waits for every deck in it, so a deck
+/// never handed over would hold that import, and say nothing, until the app was quit.
+struct HandOver {
+    tx: Sender<Made>,
+    path: PathBuf,
+    name: String,
+    wake: Arc<dyn Fn() + Send + Sync>,
+    handed: bool,
+}
+
+impl HandOver {
+    fn send(&mut self, made: Result<Finished, String>) {
+        self.handed = true;
+        let _ = self.tx.send((self.path.clone(), made));
+        (self.wake)();
+    }
+}
+
+impl Drop for HandOver {
+    fn drop(&mut self) {
+        if !self.handed {
+            let failed = crate::file_import::went_wrong(&self.name);
+            self.send(Err(failed));
+        }
+    }
+}
+
 /// Decks being made on threads of their own: each is laid out and handed over at once, and its
 /// pictures then fill in, a slide at a time, as they are drawn.
 pub struct Decks {
@@ -735,25 +764,28 @@ impl Decks {
         let (tx, fills) = (self.tx.clone(), Mutex::new(self.fills_tx.clone()));
         let work = {
             let path = path.clone();
-            move || match lay_out(&source) {
-                Ok(laid) => {
-                    let (mut finished, pending) = laid.split();
-                    finished.presentation.theme = theme;
-                    // Written down before the deck is handed over, so before it can be saved.
-                    let job = jobs_folder().and_then(|folder| write_job(&folder, &path, &source.name(), &pending.0));
-                    let _ = tx.send((path.clone(), Ok(finished)));
-                    wake();
-                    fill(pending, path.clone(), &source.name(), &|made| {
-                        if let Ok(fills) = fills.lock() {
-                            let _ = fills.send(made);
-                        }
-                        wake();
-                    });
-                    forget_job(job);
-                }
-                Err(problem) => {
-                    let _ = tx.send((path, Err(problem)));
-                    wake();
+            move || {
+                let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(wake);
+                let mut hand_over =
+                    HandOver { tx, path: path.clone(), name: source.name(), wake: wake.clone(), handed: false };
+                crate::file_import::pretend_import_panic(&source.name());
+                match lay_out(&source) {
+                    Ok(laid) => {
+                        let (mut finished, pending) = laid.split();
+                        finished.presentation.theme = theme;
+                        // Written down before the deck is handed over, so before it can be saved.
+                        let job =
+                            jobs_folder().and_then(|folder| write_job(&folder, &path, &source.name(), &pending.0));
+                        hand_over.send(Ok(finished));
+                        fill(pending, path.clone(), &source.name(), &|made| {
+                            if let Ok(fills) = fills.lock() {
+                                let _ = fills.send(made);
+                            }
+                            wake();
+                        });
+                        forget_job(job);
+                    }
+                    Err(problem) => hand_over.send(Err(problem)),
                 }
             }
         };

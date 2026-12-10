@@ -5972,6 +5972,49 @@ fn pictures_dropped_with_no_pointer_go_into_the_media_bin() {
 /// A file whose ending says nothing the import knows is looked into, as a dropped one is: a
 /// Bible in it is installed, rather than the file being refused as no kind of song.
 #[test]
+fn a_file_whose_reading_panics_is_said_and_the_rest_of_its_import_and_the_next_arrive() {
+    let Some(run) = Run::new("a_file_whose_reading_panics_is_said_and_the_rest_of_its_import_and_the_next_arrive")
+    else {
+        return;
+    };
+    let deck = run.file("Broken slides.pdf");
+    write_import_pdf(&deck);
+    let song = run.file("Arriving song.txt");
+    std::fs::write(&song, "[Verse 1]\nWords of the first import").expect("the song");
+    let paths = std::env::join_paths([deck, song.clone()]).unwrap();
+    let copy = run.start(&[
+        ("SOFTPRESENTER_IMPORT_FILES", paths.to_str().unwrap()),
+        ("SOFTPRESENTER_IMPORT_PANIC", "Broken slides.pdf"),
+    ]);
+    copy.ok(&["library", "open", "all"]);
+    let arrived =
+        || copy.ok(&["songs"]).data.as_array().unwrap().iter().filter(|song| song["title"] == "Arriving song").count();
+    let failed = || copy.ok(&["notices"]).text.matches("Something went wrong while reading Broken slides.pdf").count();
+    // The song waits for the deck in its own import, which never comes: it comes in all the same,
+    // with the deck's failure said, naming the file.
+    copy.ok(&["menu", "Import"]);
+    wait_until(&run, "the song beside the failed deck", Duration::from_secs(15), || arrived() == 1);
+    assert_eq!(failed(), 1, "{}", copy.ok(&["notices"]).text);
+    // Nor is the next import held: changed, so it is a song of its own, not one already here.
+    std::fs::write(&song, "[Verse 1]\nWords of the second import").expect("the song changed");
+    copy.ok(&["menu", "Import"]);
+    wait_until(&run, "the next import", Duration::from_secs(15), || arrived() == 2);
+    let quitted = copy.quit();
+    assert!(quitted.status.success(), "the copy exited with {}{}", quitted.status, run.context());
+    // The two panics are the testing aid's, and nothing else went wrong.
+    assert_eq!(quitted.log.matches("[crash]").count(), 2, "{}", quitted.log);
+    assert_eq!(
+        quitted.log.matches("Testing aid: reading Broken slides.pdf to import panics here").count(),
+        2,
+        "{}",
+        quitted.log
+    );
+    for bad in ["Graphics error", "still unwritten"] {
+        assert!(!quitted.log.contains(bad), "the copy's log says {bad:?}{}", run.context());
+    }
+}
+
+#[test]
 fn an_imported_file_of_no_known_kind_is_looked_into_for_a_bible() {
     let Some(run) = Run::new("an_imported_file_of_no_known_kind_is_looked_into_for_a_bible") else { return };
     let book = run.file("Genesis.bk");

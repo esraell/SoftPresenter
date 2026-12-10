@@ -124,6 +124,60 @@ impl Route {
     }
 }
 
+/// Hands a bundle opened for an import over to the window once; a thread that ends without
+/// handing it over (a fault in the opening panics part way) hands over that failure, naming the
+/// file, as it goes, so the import waiting for it isn't held until the app is quit.
+struct BundleHandOver {
+    tx: std::sync::mpsc::Sender<PackJob>,
+    key: PathBuf,
+    waker: Option<winit::event_loop::EventLoopProxy<AppEvent>>,
+    /// Where the bundle is opened; it goes when the bundle came to nothing.
+    staging: PathBuf,
+    name: String,
+    handed: bool,
+}
+
+impl BundleHandOver {
+    fn send(&mut self, result: Result<OpenedBundle, String>) {
+        self.handed = true;
+        if result.is_err() {
+            let _ = std::fs::remove_dir_all(&self.staging);
+        }
+        let _ = self.tx.send(PackJob::Import { key: self.key.clone(), result: Box::new(result) });
+        if let Some(waker) = &self.waker {
+            let _ = waker.send_event(AppEvent::PackDone);
+        }
+    }
+}
+
+impl Drop for BundleHandOver {
+    fn drop(&mut self) {
+        if !self.handed {
+            let failed = went_wrong(&self.name);
+            self.send(Err(failed));
+        }
+    }
+}
+
+/// Testing aid: SOFTPRESENTER_IMPORT_PANIC=NAME makes the thread making slides from, or opening,
+/// a file of that name panic before it starts, as a fault nobody has found yet would. Without the
+/// switch (and in any copy that isn't a test copy) there is nothing to do.
+pub(crate) fn pretend_import_panic(name: &str) {
+    if crate::testing_aids::var("SOFTPRESENTER_IMPORT_PANIC").is_some_and(|panics| panics == name) {
+        panic!("Testing aid: reading {name} to import panics here, as SOFTPRESENTER_IMPORT_PANIC asks");
+    }
+}
+
+/// What a notice says when reading a file to import went wrong inside the app (a fault that
+/// panicked): the file, and that nothing came of it.
+pub(crate) fn went_wrong(name: &str) -> String {
+    crate::i18n::tf(
+        "notices.import.went_wrong",
+        "Something went wrong while reading {name}, so it was not imported.",
+        &[("name", name)],
+    )
+}
+
 pub(crate) struct Batch {
     destination: Destination,
     entries: Vec<Entry>,
@@ -263,16 +317,13 @@ impl App {
         let (tx, waker, answer) = (self.pack_tx.clone(), self.waker.clone(), key.clone());
         let started = std::thread::Builder::new().name("opening song bundle".to_owned()).spawn(move || {
             let staging = dir.join(format!(".opening-pack-{}", Uuid::new_v4()));
-            let result = bundle::open(&path, &staging)
+            let name = path.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+            let mut hand_over = BundleHandOver { tx, key: answer, waker, staging, name, handed: false };
+            pretend_import_panic(&hand_over.name);
+            let result = bundle::open(&path, &hand_over.staging)
                 .map(|opened| OpenedBundle { opened, path })
                 .map_err(|refused| refused.said);
-            if result.is_err() {
-                let _ = std::fs::remove_dir_all(staging);
-            }
-            let _ = tx.send(PackJob::Import { key: answer, result: Box::new(result) });
-            if let Some(waker) = waker {
-                let _ = waker.send_event(AppEvent::PackDone);
-            }
+            hand_over.send(result);
         });
         match started {
             Ok(_) => Entry::Pending(key),
