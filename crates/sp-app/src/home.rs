@@ -3423,6 +3423,75 @@ impl TitleFilter {
     }
 }
 
+/// The number of a song in a numbered hymnal, as its title starts with it: digits followed by
+/// ".", ")", "-", ":" or a space, or the whole title ("105. The first Noel", "105 The first
+/// Noel", "105"), without zeros in front. Only the title is read: a CCLI number is never a
+/// song's number.
+pub fn song_number(title: &str) -> Option<&str> {
+    let title = title.trim_start();
+    let end = title.find(|c: char| !c.is_ascii_digit()).unwrap_or(title.len());
+    let (digits, rest) = title.split_at(end);
+    let ended = rest.chars().next().is_none_or(|c| c.is_whitespace() || matches!(c, '.' | ')' | '-' | ':'));
+    (!digits.is_empty() && ended).then(|| without_zeros_in_front(digits))
+}
+
+/// Digits without the zeros in front of them ("007" is "7"); "0" for zeros alone.
+fn without_zeros_in_front(digits: &str) -> &str {
+    let bare = digits.trim_start_matches('0');
+    if bare.is_empty() { &digits[digits.len() - 1..] } else { bare }
+}
+
+/// A song number typed to find a song by: only digits, with a "." or ")" after them allowed
+/// ("105", "105."). Every place songs are searched (the find box, the library's filter, the
+/// song picker of Fill from the Library, `sp search` and so the assistants' `search_songs`)
+/// lists first the songs whose number is the one typed, then those whose number begins with
+/// it, in number order (typed "10": 10, then 100, 101 … 109, then 1000 …), each number's song
+/// in the library in front before the same number's in other libraries; then the other
+/// matches, as for any words.
+pub struct NumberTyped {
+    digits: String,
+}
+
+/// Where a song found by its number goes: by its number's length and then its digits (which is
+/// number order), then the library in front's first.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct NumberPlace {
+    length: usize,
+    digits: String,
+    elsewhere: bool,
+}
+
+impl NumberTyped {
+    /// What was typed, when it is a number.
+    pub fn new(typed: &str) -> Option<NumberTyped> {
+        let typed = typed.trim();
+        let digits = typed.strip_suffix(['.', ')']).unwrap_or(typed);
+        let number = !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit());
+        number.then(|| NumberTyped { digits: without_zeros_in_front(digits).to_owned() })
+    }
+
+    /// Where a song of this title goes, when its number is the one typed or begins with it;
+    /// `in_front` says whether it is in the library in front.
+    pub fn place(&self, title: &str, in_front: bool) -> Option<NumberPlace> {
+        let number = song_number(title)?;
+        number.starts_with(&self.digits).then(|| NumberPlace {
+            length: number.len(),
+            digits: number.to_owned(),
+            elsewhere: !in_front,
+        })
+    }
+
+    /// Songs found, put in order: those this number finds first, by their places, then the
+    /// others in the order they were in. `place` gives a song's place (from [`Self::place`]);
+    /// it is worked out once for each song.
+    pub fn order<T>(found: &mut [T], place: impl Fn(&T) -> Option<NumberPlace>) {
+        found.sort_by_cached_key(|song| {
+            let place = place(song);
+            (place.is_none(), place)
+        });
+    }
+}
+
 /// True when this frame has a press of `key` with Command (and Shift, exactly when `shift`).
 /// It is judged by the key press itself, not by the keys held now, so a shortcut chosen from
 /// the menu bar, which arrives with no key held, counts as well.
@@ -6766,8 +6835,14 @@ fn reflow_editor(ui: &mut egui::Ui, title: &str, state: &mut HomeState) {
 /// lyrics do, with the line that matched. Songs not listed in the library are left out. Titles
 /// and words are compared folded (`catalog::fold_for_search`: case, ё and е, accents and
 /// punctuation make no difference); what folds to nothing (only punctuation) is looked for as
-/// it was typed.
-fn search_songs(songs: &[Arc<sp_model::Presentation>], listed: impl Fn(usize) -> bool, query: &str) -> SongMatches {
+/// it was typed. A number typed lists first the songs it finds by their number
+/// ([`NumberTyped`]; `in_front` says which songs are in the library in front), each once.
+fn search_songs(
+    songs: &[Arc<sp_model::Presentation>],
+    listed: impl Fn(usize) -> bool,
+    in_front: impl Fn(usize) -> bool,
+    query: &str,
+) -> SongMatches {
     let typed = query.trim().to_lowercase();
     if typed.is_empty() {
         return Vec::new();
@@ -6780,12 +6855,19 @@ fn search_songs(songs: &[Arc<sp_model::Presentation>], listed: impl Fn(usize) ->
             crate::catalog::fold_for_search(text).contains(&folded)
         }
     };
+    let number = NumberTyped::new(&typed);
+    let mut by_number = Vec::new();
     let mut by_title = Vec::new();
     let mut by_words = Vec::new();
     for (index, song) in songs.iter().enumerate() {
         #[cfg(test)]
         SONGS_EXAMINED.with(|examined| examined.set(examined.get() + 1));
         if !listed(index) {
+            continue;
+        }
+        // Found by its number: the song once, at its first slide.
+        if let Some(place) = number.as_ref().and_then(|number| number.place(&song.title, in_front(index))) {
+            by_number.push((place, index));
             continue;
         }
         // A title found: the song once, at its first slide.
@@ -6802,8 +6884,12 @@ fn search_songs(songs: &[Arc<sp_model::Presentation>], listed: impl Fn(usize) ->
             }
         }
     }
-    by_title.extend(by_words);
-    by_title
+    // By their places; songs with the same place in the order the songs are in.
+    by_number.sort();
+    let mut found: SongMatches = by_number.into_iter().map(|(_, index)| (index, 0, None)).collect();
+    found.extend(by_title);
+    found.extend(by_words);
+    found
 }
 
 #[cfg(test)]
@@ -6827,21 +6913,41 @@ pub struct FindResults {
 struct SearchLibrary {
     songs: Vec<Arc<sp_model::Presentation>>,
     excluded: std::collections::HashSet<usize>,
+    /// The songs in the library in front, by their places: of songs found by the same number,
+    /// its come first.
+    front: std::collections::HashSet<usize>,
 }
 
-/// The library's part of the find box, with a snapshot shared by searches in the same epoch.
+/// The songs as the find box's searches see them, taken once for the songs' epoch and the
+/// library in front.
+struct Snapshot {
+    epoch: u64,
+    /// The library in front when it was taken: its id and its songs, so another library put in
+    /// front, or a song put in or taken out of it, is noticed.
+    front: Option<(sp_model::Uuid, Vec<String>)>,
+    /// Which snapshot this is (never the same twice): the searches asked of it carry it.
+    number: u64,
+    library: Arc<SearchLibrary>,
+}
+
+/// The library's part of the find box, with a snapshot shared by searches in the same epoch
+/// with the same library in front.
 pub struct SongFinder {
+    /// Searches by the snapshot they look in, and the words.
     asker: crate::find::Asker<(u64, String), SongMatches>,
-    library: Option<(u64, Arc<SearchLibrary>)>,
+    library: Option<Snapshot>,
+    /// How many snapshots have been taken.
+    snapshots: u64,
 }
 
 impl Default for SongFinder {
     fn default() -> Self {
-        Self { asker: crate::find::Asker::new("find library songs"), library: None }
+        Self { asker: crate::find::Asker::new("find library songs"), library: None, snapshots: 0 }
     }
 }
 
 impl SongFinder {
+    #[allow(clippy::too_many_arguments)]
     fn rows(
         &mut self,
         typed: &str,
@@ -6849,28 +6955,46 @@ impl SongFinder {
         show: &Show,
         hidden: [usize; 5],
         removed: &[usize],
+        front: Option<&crate::libraries::Library>,
+        keys: &[String],
         wake: &egui::Context,
     ) -> Result<Option<&[SongMatch]>, crate::find::SearchFailed> {
         if typed.is_empty() {
             self.asker.clear();
             return Ok(Some(&[]));
         }
-        let library = &mut self.library;
-        let current = |asked: &(u64, String)| asked.0 == epoch && asked.1 == typed;
+        let same_front = |taken: &Option<(sp_model::Uuid, Vec<String>)>| match (taken, front) {
+            (None, None) => true,
+            (Some((id, songs)), Some(front)) => *id == front.id && *songs == front.songs,
+            _ => false,
+        };
+        if self.library.as_ref().is_none_or(|taken| taken.epoch != epoch || !same_front(&taken.front)) {
+            let excluded = hidden.into_iter().chain(removed.iter().copied()).collect();
+            let in_front = front.map_or_else(Default::default, |front| {
+                let songs: std::collections::HashSet<&str> = front.songs.iter().map(String::as_str).collect();
+                keys.iter().enumerate().filter(|(_, key)| songs.contains(key.as_str())).map(|(at, _)| at).collect()
+            });
+            let songs = show.presentations().to_vec();
+            self.snapshots += 1;
+            self.library = Some(Snapshot {
+                epoch,
+                front: front.map(|front| (front.id, front.songs.clone())),
+                number: self.snapshots,
+                library: Arc::new(SearchLibrary { songs, excluded, front: in_front }),
+            });
+        }
+        let Snapshot { number, library, .. } = self.library.as_ref().expect("the library snapshot was made");
+        let current = |asked: &(u64, String)| asked.0 == *number && asked.1 == typed;
         let ask = || {
-            if library.as_ref().is_none_or(|(made_in, _)| *made_in != epoch) {
-                let excluded = hidden.into_iter().chain(removed.iter().copied()).collect();
-                *library = Some((epoch, Arc::new(SearchLibrary { songs: show.presentations().to_vec(), excluded })));
-            }
-            let (_, library) = library.as_ref().expect("the library snapshot was made");
             let library = Arc::clone(library);
             let query = typed.to_owned();
             let work = move || {
-                let mut found = search_songs(&library.songs, |index| !library.excluded.contains(&index), &query);
+                let listed = |index| !library.excluded.contains(&index);
+                let mut found = search_songs(&library.songs, listed, |index| library.front.contains(&index), &query);
                 found.truncate(SONGS_LISTED);
                 found
             };
-            ((epoch, typed.to_owned()), Box::new(work) as crate::find::Work<SongMatches>)
+            ((*number, typed.to_owned()), Box::new(work) as crate::find::Work<SongMatches>)
         };
         self.asker.answer(current, ask, wake).map(|rows| rows.map(|rows| rows.as_slice()))
     }
@@ -7175,7 +7299,8 @@ fn library_search(
     let epoch = state.lists.songs.epoch();
     let typed = query.trim();
     let removed = &state.removed_songs;
-    let songs = state.song_finder.rows(typed, epoch, show, hidden, removed, ui.ctx());
+    let front = state.library_shown.and_then(|id| state.libraries.iter().find(|library| library.id == id));
+    let songs = state.song_finder.rows(typed, epoch, show, hidden, removed, front, &state.song_keys, ui.ctx());
     let songs_waiting = matches!(songs, Ok(None));
     let songs_failed = songs.is_err();
     let current_songs = matches!(songs, Ok(Some(_)));
@@ -19446,7 +19571,7 @@ mod tests {
         state.song_keys = vec!["one".to_owned(), "two".to_owned()];
         frame_commands(&ctx, &show, &mut state, vec![], 0.0);
         // The song is found by a line of its words, and the Bibles in use give verses.
-        let songs = search_songs(show.presentations(), |_| true, "shepherd");
+        let songs = search_songs(show.presentations(), |_| true, |_| false, "shepherd");
         assert_eq!(songs, vec![(0, 0, Some("The shepherd leads me on".to_owned()))]);
         let in_use: Vec<String> =
             state.bible.rows.iter().filter_map(|row| Some(state.bible.shelf.bibles[row.bible?].id.clone())).collect();
@@ -22796,12 +22921,12 @@ mod tests {
             std::sync::Arc::new(sp_model::parse_song_text("Harbour Lights", "When the night is long\n")),
             std::sync::Arc::new(sp_model::parse_song_text("Steady Ground", "You are the light on the farther side\n")),
         ]);
-        let found = search_songs(show.presentations(), |_| true, "light");
+        let found = search_songs(show.presentations(), |_| true, |_| false, "light");
         assert_eq!(found.iter().map(|(index, _, _)| *index).collect::<Vec<_>>(), [0, 1]);
         assert_eq!(found[1].2.as_deref(), Some("You are the light on the farther side"));
-        assert!(search_songs(show.presentations(), |_| true, "  ").is_empty());
+        assert!(search_songs(show.presentations(), |_| true, |_| false, "  ").is_empty());
         assert!(
-            search_songs(show.presentations(), |index| index != 0, "harbour").is_empty(),
+            search_songs(show.presentations(), |index| index != 0, |_| false, "harbour").is_empty(),
             "a song not listed is left out"
         );
         // Typed without ё or accents (as most keyboards and phones type), titles and words are
@@ -22811,12 +22936,15 @@ mod tests {
             std::sync::Arc::new(sp_model::parse_song_text("Ёлка", "Всё, что ещё будет\n")),
         ]);
         let titles = |typed: &str| {
-            search_songs(show.presentations(), |_| true, typed).iter().map(|(at, _, _)| *at).collect::<Vec<_>>()
+            search_songs(show.presentations(), |_| true, |_| false, typed)
+                .iter()
+                .map(|(at, _, _)| *at)
+                .collect::<Vec<_>>()
         };
         assert_eq!(titles("jesus"), [0]);
         assert_eq!(titles("елка"), [1]);
         assert_eq!(titles("cancion de la manana"), [0]);
-        let found = search_songs(show.presentations(), |_| true, "еще будет");
+        let found = search_songs(show.presentations(), |_| true, |_| false, "еще будет");
         assert_eq!(
             found.iter().map(|(at, _, line)| (*at, line.as_deref())).collect::<Vec<_>>(),
             [(1, Some("Всё, что ещё будет"))]
@@ -22826,11 +22954,168 @@ mod tests {
             "Lanterns",
             "[Verse 1]\nA lamp in the window\n\n[Chorus]\nThe lamp is lit\n\n[Verse 2]\nNothing here\n",
         ))]);
-        let found = search_songs(show.presentations(), |_| true, "lamp");
+        let found = search_songs(show.presentations(), |_| true, |_| false, "lamp");
         assert_eq!(
             found,
             vec![(0, 0, Some("A lamp in the window".to_owned())), (0, 1, Some("The lamp is lit".to_owned()))]
         );
+    }
+
+    #[test]
+    fn a_songs_number_is_the_one_its_title_starts_with() {
+        for (title, number) in [
+            ("105. The first Noel the angel did say", Some("105")),
+            ("105 The first Noel", Some("105")),
+            ("105) The first Noel", Some("105")),
+            ("105-The first Noel", Some("105")),
+            ("105: The first Noel", Some("105")),
+            ("  1. All people that on earth do dwell", Some("1")),
+            ("105", Some("105")),
+            ("1984 Song", Some("1984")),
+            ("007. A hymn", Some("7")),
+            ("00 Nothing", Some("0")),
+            ("123456789012345678901234567890 Long", Some("123456789012345678901234567890")),
+            ("105a Hymn", None),
+            ("Hymn 105", None),
+            ("The first Noel", None),
+            ("", None),
+        ] {
+            assert_eq!(song_number(title), number, "{title}");
+        }
+        for (typed, number) in [("105", true), ("105.", true), (" 105) ", true), ("0", true), ("007.", true)] {
+            assert_eq!(NumberTyped::new(typed).is_some(), number, "{typed}");
+        }
+        for typed in ["", ".", "105..", "10 5", "a105", "105a", "-105", "1.5", "١٠٥"] {
+            assert!(NumberTyped::new(typed).is_none(), "{typed}");
+        }
+        // Zeros typed alone find the songs numbered 0, not every song.
+        for typed in ["0", "00"] {
+            let number = NumberTyped::new(typed).unwrap();
+            assert!(number.place("0 Zero", false).is_some() && number.place("00 Zero", false).is_some());
+            for title in ["105 Hymn", "10 Hymn", "1 Hymn", "Hymn"] {
+                assert!(number.place(title, false).is_none(), "{typed} {title}");
+            }
+        }
+        // Zeros in front make no difference either way.
+        let seven = NumberTyped::new("007.").unwrap();
+        assert!(seven.place("7 Hymn", false).is_some() && seven.place("070 Hymn", false).is_some());
+    }
+
+    /// A number typed lists the song of that number first, then those whose numbers begin with
+    /// it in number order, then the titles and the words that hold it, as for any words; each
+    /// song once.
+    #[test]
+    fn a_number_typed_finds_that_song_first_then_the_numbers_that_begin_with_it() {
+        let show = Show::new(
+            [
+                ("Morning Hymn", "Psalm 105 sings of the morning\n"),
+                ("1059 Evening", "The evening\n"),
+                ("105 Holy, holy, holy", "Holy, holy, holy\n\nPsalm 105 again\n"),
+                ("1105 Grace", "Grace\n"),
+                ("1050. Rock of Ages", "Rock of ages\n"),
+                ("Amazing Grace", "How sweet the sound\n"),
+                ("1051) Abide with Me", "Abide with me\n"),
+            ]
+            .map(|(title, words)| Arc::new(parse_song_text(title, words)))
+            .to_vec(),
+        );
+        let found = |typed: &str| {
+            search_songs(show.presentations(), |_| true, |_| false, typed)
+                .into_iter()
+                .map(|(at, slide, line)| (show.presentations()[at].title.clone(), slide, line))
+                .collect::<Vec<_>>()
+        };
+        let titles = |typed: &str| found(typed).into_iter().map(|(title, _, _)| title).collect::<Vec<_>>();
+        let expected = ["105 Holy, holy, holy", "1050. Rock of Ages", "1051) Abide with Me", "1059 Evening"];
+        for typed in ["105", "105.", "105)", " 105 "] {
+            let found = found(typed);
+            assert_eq!(found.iter().map(|(title, _, _)| title.as_str()).take(4).collect::<Vec<_>>(), expected);
+            // Song 105 is listed once, at its first slide, though its words hold 105 too.
+            assert_eq!((found[0].1, found[0].2.as_deref()), (0, None));
+            assert_eq!(
+                found[4..].iter().map(|(title, _, line)| (title.as_str(), line.as_deref())).collect::<Vec<_>>(),
+                [("1105 Grace", None), ("Morning Hymn", Some("Psalm 105 sings of the morning"))],
+                "{typed}"
+            );
+        }
+        // Words with no number are found as before, a numbered song by the words of its title.
+        assert_eq!(titles("holy"), ["105 Holy, holy, holy"]);
+        assert_eq!(titles("morning"), ["Morning Hymn"]);
+        assert_eq!(titles("grace"), ["1105 Grace", "Amazing Grace"]);
+        assert_eq!(titles("105 holy"), ["105 Holy, holy, holy"]);
+        // "10" lists 10, then 100 to 109 in order, then 1000 and on, before the words that hold it.
+        let show = Show::new(
+            [
+                ("1000 Thousand", "One\n"),
+                ("109 Nine", "Nine\n"),
+                ("Ten Words", "Verse 10 of the psalm\n"),
+                ("10 Ten", "Ten\n"),
+                ("Psalm 10", "Why standest thou afar off\n"),
+                ("101 One", "One\n"),
+                ("100 Hundred", "Hundred\n"),
+                ("1 One", "One\n"),
+                ("2010 Year", "Year\n"),
+            ]
+            .map(|(title, words)| Arc::new(parse_song_text(title, words)))
+            .to_vec(),
+        );
+        let titles = |typed: &str| {
+            search_songs(show.presentations(), |_| true, |_| false, typed)
+                .into_iter()
+                .map(|(at, _, _)| show.presentations()[at].title.as_str())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            titles("10"),
+            ["10 Ten", "100 Hundred", "101 One", "109 Nine", "1000 Thousand", "Psalm 10", "2010 Year", "Ten Words"]
+        );
+    }
+
+    /// A CCLI number is the song's number in another catalogue, never its number in a hymnal.
+    #[test]
+    fn a_ccli_number_is_never_taken_for_a_songs_number() {
+        let mut licensed = parse_song_text("Amazing Grace", "How sweet the sound\n");
+        licensed.copyright.ccli_song = "105".to_owned();
+        let show = Show::new(vec![Arc::new(licensed), Arc::new(parse_song_text("105 The first Noel", "Noel\n"))]);
+        assert_eq!(search_songs(show.presentations(), |_| true, |_| false, "105"), [(1, 0, None)]);
+    }
+
+    /// Two hymnals with a song 105: both are listed, the one in the library in front first, in
+    /// the find box (whose searches know which library is in front) and its other searches.
+    #[test]
+    fn two_libraries_with_the_same_number_list_both_the_one_in_front_first() {
+        let show = Show::new(
+            ["105 Holy, holy, holy", "1050 Rock of Ages", "105 The first Noel"]
+                .map(|title| Arc::new(parse_song_text(title, "Words\n")))
+                .to_vec(),
+        );
+        let keys = ["holy", "rock", "noel"].map(str::to_owned);
+        let red = crate::libraries::Library {
+            id: sp_model::Uuid::new_v4(),
+            name: "Red Hymnal".to_owned(),
+            songs: vec!["holy".to_owned(), "rock".to_owned()],
+        };
+        let blue = crate::libraries::Library {
+            id: sp_model::Uuid::new_v4(),
+            name: "Blue Hymnal".to_owned(),
+            songs: vec!["noel".to_owned()],
+        };
+        let ctx = egui::Context::default();
+        let hidden = [usize::MAX; 5];
+        let mut finder = SongFinder::default();
+        let mut rows = |front: Option<&crate::libraries::Library>| {
+            let rows = finder.rows("105", 1, &show, hidden, &[], front, &keys, &ctx).unwrap().unwrap();
+            rows.iter().map(|(at, _, _)| *at).collect::<Vec<_>>()
+        };
+        assert_eq!(rows(Some(&blue)), [2, 0, 1]);
+        // Another library put in front: the same words are searched again.
+        assert_eq!(rows(Some(&red)), [0, 2, 1]);
+        assert_eq!(rows(None), [0, 2, 1]);
+        // A song put into the library in front is noticed.
+        let mut blue = blue;
+        blue.songs.push("holy".to_owned());
+        blue.songs.retain(|key| key != "noel");
+        assert_eq!(rows(Some(&blue)), [0, 2, 1]);
     }
 
     #[test]
@@ -22850,7 +23135,7 @@ mod tests {
         let ctx = egui::Context::default();
         let mut finder = SongFinder::default();
         let hidden = [4, usize::MAX, usize::MAX, usize::MAX, usize::MAX];
-        let mut rows = |query| finder.rows(query, 1, &show, hidden, &[5], &ctx).unwrap().unwrap().to_vec();
+        let mut rows = |query| finder.rows(query, 1, &show, hidden, &[5], None, &[], &ctx).unwrap().unwrap().to_vec();
         assert_eq!(
             rows("LIGHT"),
             [(1, 0, None), (0, 0, Some("First light at dawn".to_owned())), (0, 1, Some("Light at dusk".to_owned()))]
@@ -22860,7 +23145,7 @@ mod tests {
         assert_eq!(rows("елка"), [(3, 0, None)]);
         assert_eq!(rows("еще будет"), [(3, 0, Some("Всё, что ещё будет".to_owned()))]);
         assert_eq!(rows("!"), [(2, 0, Some("Canción de la mañana!".to_owned()))]);
-        assert_eq!(finder.rows("LIGHT", 2, &show, hidden, &[1, 5], &ctx).unwrap().unwrap()[0].0, 0);
+        assert_eq!(finder.rows("LIGHT", 2, &show, hidden, &[1, 5], None, &[], &ctx).unwrap().unwrap()[0].0, 0);
     }
 
     #[test]
@@ -22875,15 +23160,15 @@ mod tests {
         let mut finder = SongFinder::default();
         finder.asker.use_worker();
         SONGS_EXAMINED.with(|examined| examined.set(0));
-        assert!(search_songs(show.presentations(), |_| true, "q").is_empty());
+        assert!(search_songs(show.presentations(), |_| true, |_| false, "q").is_empty());
         assert_eq!(SONGS_EXAMINED.with(|examined| examined.replace(0)), 10_000);
         let mut snapshot = None;
         for typed in ["q", "qx", "qxz", "qxzx", "qxzxz"] {
-            if let Some(rows) = finder.rows(typed, 1, &show, hidden, &[], &ctx).unwrap() {
+            if let Some(rows) = finder.rows(typed, 1, &show, hidden, &[], None, &[], &ctx).unwrap() {
                 assert!(rows.is_empty());
             }
             assert_eq!(SONGS_EXAMINED.with(std::cell::Cell::get), 0, "a scan ran on the window thread for {typed}");
-            let (_, library) = finder.library.as_ref().expect("a snapshot was made");
+            let library = &finder.library.as_ref().expect("a snapshot was made").library;
             let current = Arc::downgrade(library);
             if let Some(first) = &snapshot {
                 assert!(std::sync::Weak::ptr_eq(first, &current), "the snapshot was rebuilt for {typed}");
@@ -22894,7 +23179,7 @@ mod tests {
 
         let deadline = Instant::now() + Duration::from_secs(10);
         loop {
-            if let Some(rows) = finder.rows("qxzxz", 1, &show, hidden, &[], &ctx).unwrap() {
+            if let Some(rows) = finder.rows("qxzxz", 1, &show, hidden, &[], None, &[], &ctx).unwrap() {
                 assert!(rows.is_empty());
                 break;
             }
@@ -23046,7 +23331,7 @@ mod tests {
         let show = Show::new(vec![Arc::new(parse_song_text("Alpha", "Words\n"))]);
         let mut state = HomeState { library_search: Some(("a".to_owned(), 0)), ..HomeState::default() };
         frame_commands(&ctx, &show, &mut state, vec![], 0.0);
-        let (_, library) = state.song_finder.library.as_ref().expect("a snapshot was made");
+        let library = &state.song_finder.library.as_ref().expect("a snapshot was made").library;
         let snapshot = Arc::downgrade(library);
         end_search(&ctx, &mut state);
         assert!(snapshot.upgrade().is_none());

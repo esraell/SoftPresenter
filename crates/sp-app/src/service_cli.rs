@@ -1202,11 +1202,21 @@ impl crate::App {
                 crate::catalog::fold_for_search(text).contains(&folded)
             }
         };
-        let mut lines = Vec::new();
-        let mut data = Vec::new();
+        // A number typed finds the songs of that number first, as the find box does: of the
+        // same number, the library in front's first.
+        let by_number = crate::home::NumberTyped::new(&wanted);
+        let state = self.running.as_ref().map(|running| &running.home_state);
+        let front: std::collections::HashSet<&str> = state
+            .and_then(|state| state.library_shown.and_then(|id| state.libraries.iter().find(|have| have.id == id)))
+            .map(|library| library.songs.iter().map(String::as_str).collect())
+            .unwrap_or_default();
+        let in_front =
+            |at: usize| state.and_then(|state| state.song_keys.get(at)).is_some_and(|key| front.contains(key.as_str()));
+        let mut found = Vec::new();
         for (number, (at, title)) in self.listed_songs().into_iter().enumerate() {
             let Some(song) = self.show.presentations().get(at) else { continue };
-            let in_title = holds(&title);
+            let its_number = by_number.as_ref().is_some_and(|typed| typed.place(&title, false).is_some());
+            let in_title = its_number || holds(&title);
             let slides: Vec<usize> = song
                 .slides()
                 .enumerate()
@@ -1221,6 +1231,15 @@ impl crate::App {
             if !in_title && slides.is_empty() {
                 continue;
             }
+            found.push((at, title, number + 1, song.id, in_title, slides));
+        }
+        if let Some(typed) = &by_number {
+            crate::home::NumberTyped::order(&mut found, |(at, title, ..)| typed.place(title, in_front(*at)));
+        }
+        let mut lines = Vec::new();
+        let mut data = Vec::new();
+        // Each song keeps its number in `sp songs`, whatever its place here.
+        for (_, title, number, id, in_title, slides) in found {
             let where_ = match slides.as_slice() {
                 [] => "the title".to_owned(),
                 [one] => format!("slide {one}"),
@@ -1228,7 +1247,7 @@ impl crate::App {
             };
             lines.push(format!("{} ({where_})", title));
             data.push(serde_json::json!({
-                "song": title, "number": number + 1, "id": song.id, "title": in_title, "slides": slides,
+                "song": title, "number": number, "id": id, "title": in_title, "slides": slides,
             }));
         }
         if lines.is_empty() {

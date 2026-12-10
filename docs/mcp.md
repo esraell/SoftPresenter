@@ -174,7 +174,7 @@ screens now?") and goes ahead only on Yes.
 | Tool | Does | Needs |
 |---|---|---|
 | `get_status` | What is on the screens (song, slide, words, media, message), the next slide, each screen and what it is doing, and the playlist in front | the first switch |
-| `search_songs` | Songs whose title or words hold the words given, with each song's id; with no words, the library's songs (the first 50, or as many as asked, up to 200) | the first switch |
+| `search_songs` | Songs whose title or words hold the words given, with each song's id (a hymn's number finds that song first, then the songs whose numbers begin with it); with no words, the library's songs (the first 50, or as many as asked, up to 200) | the first switch |
 | `read_song` | A song's words as song text (groups, slides, translation under `--`), with its details | the first switch |
 | `look_up_bible` | A passage's verses in the translations the Bible page uses, leaving the page as it is | the first switch |
 | `search_bible` | Verses holding the words given, leaving the Bible page as it is | the first switch |

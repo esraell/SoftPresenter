@@ -90,7 +90,7 @@ pub const TOOLS: &[Tool] = &[
     Tool {
         name: "search_songs",
         title: "Find songs",
-        description: "Songs in the library, and its other presentations (slides made from pictures or a file), whose title or words hold the words given (in any case), each with its id and the slides the words are on. With no words, everything in the library in order. Name songs by these ids in the other tools.",
+        description: "Songs in the library, and its other presentations (slides made from pictures or a file), whose title or words hold the words given (in any case), each with its id and the slides the words are on. A hymn's number (\"105\") lists the song of that number first, then those whose numbers begin with it. With no words, everything in the library in order. Name songs by these ids in the other tools.",
         need: Need::Reads,
         screens: false,
         idempotent: true,

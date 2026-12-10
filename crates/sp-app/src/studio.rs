@@ -3863,13 +3863,17 @@ fn song_list(show: &Show, state: &HomeState, library: Option<&crate::libraries::
     let mut total = 0;
     let mut shown = Vec::new();
     let filter = crate::home::TitleFilter::new(&state.filter);
+    let number = crate::home::NumberTyped::new(&state.filter);
+    let found = |title: &str| {
+        filter.matches(title) || number.as_ref().is_some_and(|number| number.place(title, false).is_some())
+    };
     let mut songs = 0;
     for (index, song) in show.presentations().iter().enumerate() {
         if listed(index) && in_library.as_ref().is_none_or(|places| places.contains_key(&index)) {
             total += 1;
             let is_song = crate::kept::is_song(song);
             songs += usize::from(is_song);
-            if state.list_kind.lists(is_song) && filter.matches(&song.title) {
+            if state.list_kind.lists(is_song) && found(&song.title) {
                 shown.push(index);
             }
         }
@@ -3887,6 +3891,14 @@ fn song_list(show: &Show, state: &HomeState, library: Option<&crate::libraries::
                 shown.insert(after, *copy);
             }
         }
+    }
+    // A number typed in the filter lists the songs it finds by their number first (the list
+    // is of one library, or of all with none in front).
+    if let Some(number) = &number {
+        let titles = show.presentations();
+        crate::home::NumberTyped::order(&mut shown, |at| {
+            titles.get(*at).and_then(|song| number.place(&song.title, false))
+        });
     }
     crate::kept::SongList { total, shown, songs }
 }
@@ -4913,15 +4925,32 @@ pub fn song_picker(ui: &mut egui::Ui, show: &Show, state: &HomeState) -> Option<
     let hidden = state.hidden_slots();
     let mut picked = None;
     let filter = crate::home::TitleFilter::new(&wanted);
+    // A number typed finds the songs of that number first, as every song search does.
+    let number = crate::home::NumberTyped::new(&wanted);
+    let titles = show.presentations();
+    let candidates = (0..titles.len())
+        .filter(|index| {
+            !hidden.contains(index) && !state.removed_songs.contains(index) && state.song_keys.get(*index).is_some()
+        })
+        .filter(|index| {
+            let title = &titles[*index].title;
+            wanted.is_empty()
+                || filter.matches(title)
+                || number.as_ref().is_some_and(|number| number.place(title, false).is_some())
+        });
+    // At most 40 are listed: without a number, the first 40 found are enough.
+    let found: Vec<usize> = match &number {
+        Some(number) => {
+            let mut found: Vec<usize> = candidates.collect();
+            crate::home::NumberTyped::order(&mut found, |index| number.place(&titles[*index].title, false));
+            found
+        }
+        None => candidates.take(40).collect(),
+    };
     egui::ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
         let mut shown = 0;
-        for (index, song) in show.presentations().iter().enumerate() {
-            if hidden.contains(&index) || state.removed_songs.contains(&index) || state.song_keys.get(index).is_none() {
-                continue;
-            }
-            if !wanted.is_empty() && !filter.matches(&song.title) {
-                continue;
-            }
+        for index in found {
+            let song = &titles[index];
             // A song the playlist in front has already says so, at its right.
             let mut button = egui::Button::new(song.title.as_str()).frame(false);
             let key = state.song_keys.get(index).cloned().unwrap_or_default();
@@ -9148,6 +9177,28 @@ pub mod tests {
         let mut credited = pictures;
         credited.copyright.author = "Someone".to_owned();
         assert!(crate::kept::is_song(&credited));
+    }
+
+    #[test]
+    fn a_number_in_the_filter_lists_that_song_first_then_the_numbers_that_begin_with_it() {
+        let titles = ["1059 Evening", "Psalm 105", "1105 Grace", "105. The first Noel", "1050 Rock of Ages", "Amen"];
+        let show =
+            Show::new(titles.iter().map(|title| Arc::new(sp_model::parse_song_text(title, "Words\n"))).collect());
+        let listed = |state: &HomeState| -> Vec<&str> {
+            song_list(&show, state, None).shown.iter().map(|at| titles[*at]).collect()
+        };
+        let mut state = HomeState { filter: "105".to_owned(), ..HomeState::default() };
+        let numbers_first = ["105. The first Noel", "1050 Rock of Ages", "1059 Evening", "Psalm 105", "1105 Grace"];
+        assert_eq!(listed(&state), numbers_first);
+        state.filter = "105.".to_owned();
+        assert_eq!(listed(&state), numbers_first);
+        // In any order chosen, the numbers come first; the other matches keep that order.
+        state.song_order = crate::kept::SongOrder::AZ;
+        assert_eq!(listed(&state)[..3], numbers_first[..3]);
+        assert_eq!(listed(&state)[3..], ["1105 Grace", "Psalm 105"]);
+        // Words are filtered as before.
+        state.filter = "noel".to_owned();
+        assert_eq!(listed(&state), ["105. The first Noel"]);
     }
 
     #[test]

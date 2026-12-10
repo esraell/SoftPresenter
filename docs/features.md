@@ -647,7 +647,14 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   after Е, І and Ї after И, Ñ after N, a letter with an accent with the same letter without),
   **New presentation** and a filter. The filter, the find box and `sp search` compare words folded:
   case, ё and е, accents and punctuation make no difference (jesus finds Jesús, еще finds ещё),
-  while й, ї, є, і and ґ stay letters of their own. A
+  while й, ї, є, і and ґ stay letters of their own. **A number typed finds that hymn first**
+  (only digits, with a "." or ")" after them allowed): a song's number is the one its title
+  starts with ("105. The first Noel", "105 The first Noel": digits, then ".", ")", "-", ":" or a
+  space; never its CCLI number). The filter, the find box, a placeholder's Fill from the
+  Library and `sp search` list the songs of that number first, then the songs whose number
+  begins with it in number order (typed 10: 10, then 100 to 109, then 1000…), then the other
+  matches as for any words; of two songs with the same number (two hymnals), the one in the
+  library shown comes first. A
   song's ⋯, or a right-click, opens its menu. While songs from the list are dragged the chooser
   shows above it, so they can be dropped on a playlist or a library (a result dragged from the
   find box goes only into the list shown, with no chooser); a new song made while a library
@@ -1347,7 +1354,7 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   right column (the same in the Service and Bible views; in the Edit view the inspector alone).
   Along the top: the views (Service, Bible, Edit), a
   find box (press `/`, or Command-F: it finds songs by title and then each slide whose words
-  have what is typed, tagged with its group ("Song · Chorus"), a slide picked being brought into view and
+  have what is typed, a hymn's number typed finding that song first (see the library above), tagged with its group ("Song · Chorus"), a slide picked being brought into view and
   ringed in ink for a moment, a Bible passage when a reference is typed (named and quoted in the language it was
   typed in), songs of the song catalog's songbooks after the library's in a development build
   (see the song catalog), and verses that hold the words, from the Bibles in use written in the words'

@@ -6045,6 +6045,56 @@ fn a_playlist_reordered_keeps_its_order_after_a_restart() {
     copy.quit().assert_clean(&run);
 }
 
+/// `sp search` with a hymn's number lists that song first, then the songs whose numbers begin
+/// with it in number order, then the other matches; of two songs with the same number, the one
+/// in the library shown first. Each keeps its number in `sp songs`.
+#[test]
+fn sp_search_lists_a_hymns_number_first() {
+    let Some(run) = Run::new("sp_search_lists_a_hymns_number_first") else { return };
+    let copy = run.start(&[]);
+    for (title, words) in [
+        ("Morning Hymn", "[Verse 1]\nPsalm 105 sings of the morning"),
+        ("1059 Evening", "[Verse 1]\nThe evening"),
+        ("105 Holy Holy Holy", "[Verse 1]\nHoly holy holy"),
+        ("1105 Grace", "[Verse 1]\nGrace"),
+        ("1050. Rock of Ages", "[Verse 1]\nRock of ages"),
+        ("105. The First Noel", "[Verse 1]\nThe first Noel"),
+    ] {
+        copy.ok(&["song", "new", title, "--words", words]);
+    }
+    copy.ok(&["library", "new", "Red Hymnal"]);
+    copy.ok(&["library", "new", "Blue Hymnal"]);
+    copy.ok(&["library", "add", "105 Holy Holy Holy", "to", "Red Hymnal"]);
+    copy.ok(&["library", "add", "105. The First Noel", "to", "Blue Hymnal"]);
+    let songs = copy.ok(&["songs"]).data;
+    let found = |typed: &str| -> Vec<String> {
+        let found = copy.ok(&["search", typed]).data;
+        let found = found.as_array().expect("a list").clone();
+        found
+            .iter()
+            .map(|song| {
+                let title = song["song"].as_str().expect("a title").to_owned();
+                let number = song["number"].as_u64().expect("its number") as usize;
+                assert_eq!(songs[number - 1]["title"], title, "the song's number in sp songs");
+                title
+            })
+            .collect()
+    };
+    copy.ok(&["library", "open", "Blue Hymnal"]);
+    let blue = found("105");
+    assert_eq!(blue[..4], ["105. The First Noel", "105 Holy Holy Holy", "1050. Rock of Ages", "1059 Evening"]);
+    // Then the other matches, each once: a title holding 105, and words holding it.
+    let others = &blue[4..];
+    assert!(others.iter().any(|title| title == "1105 Grace"), "{blue:?}");
+    assert!(others.iter().any(|title| title == "Morning Hymn"), "{blue:?}");
+    assert!(!others.iter().any(|title| blue[..4].contains(title)), "{blue:?}");
+    copy.ok(&["library", "open", "Red Hymnal"]);
+    assert_eq!(found("105.")[..2], ["105 Holy Holy Holy", "105. The First Noel"]);
+    // Words are searched as before.
+    assert_eq!(found("noel"), ["105. The First Noel"]);
+    copy.quit().assert_clean(&run);
+}
+
 /// `sp song new` makes the song in the library only, even with a playlist listed in the left
 /// column: only the window's New Presentation sheet puts a new one into the playlist listed too.
 #[test]
