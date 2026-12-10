@@ -1274,11 +1274,13 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   the message, the audio or the announcements alone), show or hide messages and props, start,
   stop or reset timers, switch the audience screens, go to songs, show a picture from the
   media bin, play a media playlist, a picture, a video or a song on the Announcements layer, and
-  fetch a fresh video from Canva. Each is a card with its colour as a dot, its name, how many
-  steps, a Run key (the only thing that runs it), a chevron that opens its steps, and ⋯ with
-  Edit Steps…, Colour, Run When SoftPresenter Opens, Rename, Duplicate and Delete. Opened, each
-  step is its number, a button with its words and a faint chevron, and × to remove it; then
-  **+ Add a step**. + Add a step opens every step in groups, under the heading ADD A STEP:
+  fetch a fresh video from Canva. Each card shows a lamp in the macro's own colour, its name,
+  how many steps it has and a Run key. Click Run or use the card's number to run it from this tab.
+  Clicking the card folds out the name field, the key for choosing a colour by name and the
+  numbered steps. The + above the list makes a macro and selects its name for typing. Return
+  or leaving the name field saves the name, and Escape drops the edit. Each step has a field
+  with its words and a chevron, and × to remove it. **Add a step** opens every step in groups
+  under the heading ADD A STEP:
   Clear, Messages, Props, Timers, Audience Screens, Go to a Song, Show a Picture or Video,
   Announcements (a media playlist, a picture or video, or a song), and Sync from Canva on its
   own; a slide's Add Action is the same menu. A click on a step (or a right-click) opens the
@@ -1288,11 +1290,11 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   the step by which half the pointer is over; a press that barely moves is a click, and Escape
   stops the drag. A step whose song, message, prop, timer, picture or media playlist has gone
   says so in amber, as "Play on the Announcements Layer: (a song no longer in the library)", and
-  a click on it offers the others; a step's words wrap to a second line before they are cut
-  short. Macros save as they change; changes to a macro's steps have no undo, but a macro deleted
-  is put back by Undo.
-- **Start-up is a macro**: a macro with Run When SoftPresenter Opens switched on (a switch at
-  the top of the opened macro, and in its menu) runs when the app opens, such as one that plays
+  a click on it offers the others. Pointing to a step whose words are cut short shows the
+  whole wording. The ⋯ and right-click menus offer Run When SoftPresenter Opens, Duplicate
+  and Delete. Macros save as they change, and Undo puts a deleted macro back.
+- **Start-up is a macro**: the card says when Run When SoftPresenter Opens is on. That macro
+  runs when the app opens, such as one that plays
   the announcement loop before the service. Its step Audience Screens Off takes effect before
   any screen draws, so the audience screens never flash on. Settings no longer has start-up
   choices of its own: the first start of this version turns what an earlier version's

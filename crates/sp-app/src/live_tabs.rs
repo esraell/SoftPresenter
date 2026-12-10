@@ -1823,8 +1823,8 @@ fn step_groups(
     chosen
 }
 
-/// A macro's menu of steps under a heading: "Add a step" from + Add a step, "Change this step
-/// to" from a step, with `current` that step. Returns the step chosen.
+/// A macro step's menu under the heading "Change this step to", with `current` that step.
+/// Returns the step chosen.
 fn step_menu(
     ui: &mut egui::Ui,
     show: &sp_engine::Show,
@@ -1844,8 +1844,6 @@ pub fn add_action_menu(ui: &mut egui::Ui, show: &sp_engine::Show, state: &HomeSt
 /// Something asked of a macro from its card.
 enum MacroAsk {
     Run,
-    Steps,
-    Rename,
     Color(sp_model::Rgba),
     Startup,
     Add(sp_model::ShowAction),
@@ -1859,34 +1857,30 @@ enum MacroAsk {
 }
 
 /// A macro's menu, behind its ⋯ and a right-click on its card.
-fn macro_menu(ui: &mut egui::Ui, made: &crate::macros::Macro, open: bool) -> Option<MacroAsk> {
-    let mut asked = None;
-    if ui.add(egui::Button::selectable(open, t("tools.macro.edit_steps", "Edit Steps…"))).clicked() {
-        asked = Some(MacroAsk::Steps);
+fn macro_menu(ui: &mut egui::Ui, made: &crate::macros::Macro) -> Option<MacroAsk> {
+    let startup = kit::menu_row(
+        ui,
+        Some(made.on_startup),
+        None,
+        t("tools.macro.run_at_start.menu", "Run When SoftPresenter Opens"),
+    )
+    .hint(t("tools.macro.run_at_start.hint", "Run this macro's steps as SoftPresenter opens"))
+    .clicked();
+    kit::menu_line(ui);
+    let duplicate = kit::menu_row(ui, None, None, t("tools.menu.duplicate", "Duplicate"))
+        .hint(t("dash.macro.duplicate.hint", "Make a copy of this macro."))
+        .clicked();
+    kit::menu_line(ui);
+    let delete = kit::menu_row(ui, None, None, t("tools.menu.delete", "Delete"))
+        .hint(t("dash.macro.delete.hint", "Delete this macro. Undo puts it back."))
+        .clicked();
+    if startup {
+        Some(MacroAsk::Startup)
+    } else if duplicate {
+        Some(MacroAsk::Duplicate)
+    } else {
+        delete.then_some(MacroAsk::Delete)
     }
-    ui.menu_button(t("tools.macro.colour", "Colour"), |ui| {
-        for ((key, english), color) in crate::macros::COLORS {
-            if ui.add(egui::Button::selectable(made.color == color, t(key, english))).clicked() {
-                asked = Some(MacroAsk::Color(color));
-                ui.close();
-            }
-        }
-    });
-    let startup = t("tools.macro.run_at_start.menu", "Run When SoftPresenter Opens");
-    if ui.add(egui::Button::selectable(made.on_startup, startup)).clicked() {
-        asked = Some(MacroAsk::Startup);
-    }
-    if ui.button(t("tools.menu.rename", "Rename")).clicked() {
-        asked = Some(MacroAsk::Rename);
-    }
-    if ui.button(t("tools.menu.duplicate", "Duplicate")).clicked() {
-        asked = Some(MacroAsk::Duplicate);
-    }
-    ui.separator();
-    if ui.button(t("tools.menu.delete", "Delete")).clicked() {
-        asked = Some(MacroAsk::Delete);
-    }
-    asked
 }
 
 /// Testing aid: SOFTPRESENTER_MACRO_STEPS opens the first macro's steps (`open`), and with them
@@ -1947,35 +1941,17 @@ pub fn steps_aid_events(ctx: &egui::Context) -> Vec<egui::Event> {
     crate::home::pointer_drag(step - SETTLE, from.center(), to, false).unwrap_or_default()
 }
 
-/// The room inside a macro's card, round its first line.
-const MACRO_MARGIN: egui::Margin = egui::Margin { left: 12, right: 4, top: 6, bottom: 6 };
-
 fn macros_tab(ui: &mut egui::Ui, show: &sp_engine::Show, state: &mut HomeState) {
-    use crate::macros::Macro;
-    // The macro whose steps are open under it, kept by the window.
-    let open_id = egui::Id::unique("macro steps open");
-    let mut open_macro = ui.data(|data| data.get_temp::<sp_model::Uuid>(open_id));
     // Testing aid: SOFTPRESENTER_MACRO_STEPS opens the first macro's steps, once.
     static AID_OPENED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     if steps_aid().is_some() && !state.macros.is_empty() && !AID_OPENED.swap(true, std::sync::atomic::Ordering::Relaxed)
     {
-        open_macro = state.macros.first().map(|made| made.id);
+        state.macro_open = state.macros.first().map(|made| made.id);
     }
     let (_, add) = heading(ui, t("right.tab.macros", "Macros"), Some(t("tools.macro.new", "New macro")));
     kit::under_heading(ui);
-    if add {
-        let taken = |name: &str| state.macros.iter().any(|m| m.name == name);
-        let base = t("tools.macro.default_name", "Macro");
-        let name = (1..).map(|n| format!("{base} {n}")).find(|name| !taken(name)).unwrap_or_default();
-        let made = Macro::new(name.clone());
-        state.macro_rename = Some((made.id, name));
-        state.rename_started = true;
-        open_macro = Some(made.id);
-        state.macros.push(made);
-        state.macros_changed = true;
-    }
-    if state.macros.is_empty() {
-        empty_note(
+    if state.macros.is_empty() && !add {
+        kit::note(
             ui,
             t(
                 "tools.macro.none",
@@ -1984,299 +1960,80 @@ fn macros_tab(ui: &mut egui::Ui, show: &sp_engine::Show, state: &mut HomeState) 
         );
         return;
     }
-    let mut asked: Option<(usize, MacroAsk)> = None;
-    let mut renamed: Option<Option<(sp_model::Uuid, String)>> = None;
-    let mut rename_started = std::mem::take(&mut state.rename_started);
-    let run_font = semibold(12.5);
+
+    ui.spacing_mut().item_spacing.y = kit::CARD_APART;
+    let mut asked = None;
+    let mut next_open = state.macro_open;
+    let select_name = std::mem::take(&mut state.macro_name_focus);
     let run_word = t("tools.macro.run", "Run");
-    let run_wide =
-        12.0 + 10.0 + 6.0 + ui.painter().layout_no_wrap(run_word.to_owned(), run_font.clone(), TEXT).size().x + 12.0;
+    let run_width = kit::word_key_width(ui, &[run_word]);
     for index in 0..state.macros.len() {
         let made = &state.macros[index];
         let id = made.id;
-        let open = open_macro == Some(id);
-        let steps: Vec<(String, bool)> = made.actions.iter().map(|action| step_words(show, state, action)).collect();
-        egui::Frame::new().fill(CARD).corner_radius(RADIUS_CARD as u8).inner_margin(MACRO_MARGIN).show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            let made = &state.macros[index];
-            let width = ui.available_width();
-            let (row, _) = ui.allocate_exact_size(vec2(width, 34.7), Sense::hover());
-            if numbered(ui, state, row, index) {
-                asked = Some((index, MacroAsk::Run));
-            }
-            let reach = Rect::from_min_max(
-                row.min - vec2(f32::from(MACRO_MARGIN.left), f32::from(MACRO_MARGIN.top)),
-                row.max + vec2(f32::from(MACRO_MARGIN.right), f32::from(MACRO_MARGIN.bottom)),
-            );
-            let y = row.center().y;
-            // From the right: ⋯, the chevron that opens the steps, and Run.
-            let more = Rect::from_min_size(pos2(row.max.x - 28.0, y - 14.0), vec2(28.0, 28.0));
-            let chevron = Rect::from_min_size(pos2(more.min.x - 2.0 - 28.0, y - 14.0), vec2(28.0, 28.0));
-            let run = Rect::from_min_size(pos2(chevron.min.x - 6.0 - run_wide, y - 15.0), vec2(run_wide, 30.0));
-            let text_wide = run.min.x - 8.0 - row.min.x;
-            // Dragged by its name, it is carried to a slide, which then runs the macro as it goes
-            // on screen. Not while it is being renamed: a drag in its name selects letters there.
-            if state.macro_rename.as_ref().is_none_or(|(renaming, _)| *renaming != id) {
-                let grip = Rect::from_min_max(reach.min, pos2(run.min.x - 8.0, reach.max.y));
-                carry_card(ui, grip, egui::Id::unique(("macro carried", id)), crate::home::CardDrag::Macro(id), &made.name);
-            }
-            let back = ui.interact(reach, egui::Id::unique(("macro card", id)), Sense::click());
-            let back = back.hint(t(
-                "quickhelp.tools.macro.card",
-                "A macro: steps run one after another, from Run or a key. Dragged onto a slide, it runs when that slide goes on screen.",
-            ));
-            // The name with the macro's colour as a dot before it, and under it how many steps.
-            let colour = crate::home::color32(made.color);
-            let name_left = row.min.x + 9.0 + 7.0;
-            let name = fitted(ui, &made.name, name_font(), TEXT, text_wide - 16.0, 1);
-            let count = made.actions.len();
-            let steps_said = tn("tools.macro.steps", count as u64, "{n} step", "{n} steps", &[]);
-            let said = if made.on_startup {
-                tf("tools.macro.steps.at_start", "{steps} \u{b7} when SoftPresenter opens", &[("steps", &steps_said)])
-            } else {
-                steps_said
-            };
-            let sub = fitted(ui, &said, FontId::proportional(12.0), TEXT_FAINT, text_wide, 1);
-            let name_y = row.min.y + 17.5 / 2.0;
-            ui.painter().circle_filled(pos2(row.min.x + 4.5, name_y), 4.5, colour);
-            match state.macro_rename.as_mut().filter(|(renaming, _)| *renaming == id) {
-                Some((_, typed)) => {
-                    let start = pos2(name_left, name_y);
-                    let look = crate::studio::Lettering::plain(name_font(), TEXT);
-                    let field = crate::studio::rename_field_at(ui, typed, &look, start, row.min.x + text_wide);
-                    if std::mem::take(&mut rename_started) {
-                        field.request_focus();
-                    }
-                    let (enter, escape) =
-                        ui.input(|input| (input.key_pressed(egui::Key::Enter), input.key_pressed(egui::Key::Escape)));
-                    if escape {
-                        renamed = Some(None);
-                    } else if enter || field.lost_focus() {
-                        renamed = Some(Some((id, typed.clone())));
-                    }
-                }
-                None => {
-                    ui.painter().galley(pos2(name_left, name_y - name.size().y / 2.0), name, TEXT);
-                }
-            }
-            ui.painter().galley(pos2(row.min.x, row.min.y + 18.5), sub, TEXT_FAINT);
-            // Run: the only thing that runs the macro, and only by the pointer's click (or its
-            // number): never Return or Space on it while it has the keyboard.
-            let run_response = ui.interact(run, egui::Id::unique(("macro run", id)), Sense::click());
-            crate::studio::paint_flat(ui.painter(), run, 9.0, Flat::Plain, run_response.hovered());
-            let word = ui.painter().layout_no_wrap(run_word.to_owned(), run_font.clone(), TEXT);
-            let icon = Rect::from_center_size(pos2(run.min.x + 12.0 + 5.0, y), vec2(10.0, 10.0));
-            crate::icons::paint(ui.painter(), Icon::Play, icon, TEXT);
-            ui.painter().galley(pos2(icon.max.x + 6.0, y - word.size().y / 2.0), word, TEXT);
-            if clicked_by_pointer(&run_response.hint(t("tools.macro.run.hint", "Run this macro now"))) {
-                asked = Some((index, MacroAsk::Run));
-            }
-            let glyph = if open { Icon::ChevronUp } else { Icon::ChevronDown };
-            let hint = if open { t("tools.macro.hide_steps", "Hide its steps") } else { t("tools.macro.show_steps", "Its steps") };
-            if quiet_icon(ui, chevron, egui::Id::unique(("macro steps", id)), glyph, 13.0, 0.78, None)
-                .hint(hint)
-                .clicked()
-            {
-                asked = Some((index, MacroAsk::Steps));
-            }
-            let more = quiet_icon(ui, more, egui::Id::unique(("macro more", id)), Icon::More, 16.0, 0.6, None)
-                .hint(t("tools.more", "More"));
-            egui::Popup::menu(&more).show(|ui| {
-                if let Some(ask) = macro_menu(ui, made, open) {
-                    asked = Some((index, ask));
-                }
-            });
-            let summary = if steps.is_empty() {
-                t("tools.macro.no_steps", "No steps yet").to_owned()
-            } else {
-                steps.iter().map(|(words, _)| words.as_str()).collect::<Vec<_>>().join("\n")
-            };
-            back.status(summary).context_menu(|ui| {
-                if let Some(ask) = macro_menu(ui, made, open) {
-                    asked = Some((index, ask));
-                }
-            });
-            if !open {
-                return;
-            }
-            // Whether it runs as SoftPresenter opens, in plain view (also in its menu).
-            ui.add_space(6.0);
-            let width_here = ui.available_width();
-            ui.allocate_ui_with_layout(
-                vec2(width_here, 22.0),
-                egui::Layout::right_to_left(egui::Align::Center),
-                |ui| {
-                    let hint = t("tools.macro.run_at_start.hint", "Run this macro's steps as SoftPresenter opens");
-                    if crate::home::switch(ui, made.on_startup, hint) {
-                        asked = Some((index, MacroAsk::Startup));
-                    }
-                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                        ui.label(
-                            egui::RichText::new(t("tools.macro.run_at_start", "Run when SoftPresenter opens"))
-                                .font(FontId::proportional(12.5))
-                                .color(TEXT),
-                        );
-                    });
-                },
-            );
-            ui.label(
-                egui::RichText::new(t(
-                    "tools.macro.audience_off_note",
-                    "Audience Screens Off here takes effect before any screen draws, so the audience screens never flash on.",
-                ))
-                .font(FontId::proportional(11.5))
-                .color(TEXT_FAINT),
-            );
-            // Its steps, in the order they are done. Each is a button (its words and a faint chevron)
-            // that changes what it does, in place; its row is dragged to another place; × removes
-            // it. Words naming something gone are amber, and wrap to a second line before they
-            // are cut short.
-            ui.add_space(6.0);
-            ui.spacing_mut().item_spacing.y = 2.0;
-            let inner = width - 4.0;
-            if steps.is_empty() {
-                empty_note(ui, t("tools.macro.no_steps", "No steps yet"));
-            }
-            let mut rows: Vec<Rect> = Vec::with_capacity(steps.len());
-            let (mut dragging, mut dropped) = (None, None);
-            let font = FontId::proportional(12.5);
-            // From the left: the number, the button (6 points of room round its words and the
-            // chevron), and ×.
-            let (number_wide, remove_wide, pad, mark) = (16.0, 26.0, 6.0, 9.0);
-            let button_wide = inner - number_wide - remove_wide - 6.0;
-            for (at, (words, gone)) in steps.iter().enumerate() {
-                let ink = if *gone { crate::studio::CARE } else { TEXT };
-                let text = fitted(ui, words, font.clone(), ink, button_wide - 3.0 * pad - mark, 2);
-                let (line, _) = ui.allocate_exact_size(vec2(inner, (text.size().y + 6.0).max(26.0)), Sense::hover());
-                rows.push(line);
-                let cy = line.center().y;
-                let button =
-                    Rect::from_min_size(pos2(line.min.x + number_wide, line.min.y), vec2(button_wide, line.height()));
-                // The whole row takes the press, ahead of ×, which is laid over it.
-                let response = ui.interact(line, egui::Id::unique(("macro step", id, at)), Sense::click_and_drag());
-                // Testing aid: SOFTPRESENTER_MACRO_STEPS=menu=N opens step N's menu, once.
-                static AID_MENU: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-                if index == 0
-                    && matches!(steps_aid(), Some(StepsAid::Menu(step)) if step == at + 1)
-                    && !AID_MENU.swap(true, std::sync::atomic::Ordering::Relaxed)
-                {
-                    egui::Popup::open_id(ui.ctx(), egui::Popup::default_response_id(&response));
-                }
-                let menu_open = egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&response));
-                if response.hovered() || menu_open {
-                    ui.painter().rect_filled(button, 6.0, crate::studio::BUTTON);
-                }
-                let number = format!("{}", at + 1);
-                ui.painter().text(pos2(line.min.x, cy), Align2::LEFT_CENTER, number, fixed(12.0), TEXT_FAINT);
-                ui.painter().galley(pos2(button.min.x + pad, cy - text.size().y / 2.0), text, ink);
-                let chevron = Rect::from_center_size(pos2(button.max.x - pad - mark / 2.0, cy), vec2(mark, mark));
-                crate::icons::paint(ui.painter(), Icon::ChevronDown, chevron, TEXT_FAINT);
-                if response.dragged() {
-                    dragging = Some(at);
-                }
-                if crate::studio::drag_let_go(&response) {
-                    dropped = Some(at);
-                }
-                // A step whose thing has gone says why, always (it is drawn in amber).
-                let response = if *gone {
-                    response.greyed(t("tools.macro.step_gone.hint", "What this step names has gone: click to choose another"))
-                } else {
-                    response.hint(t("tools.macro.step.hint", "Click to change this step; drag it to another place"))
-                };
-                // A click (or a right-click) opens every step in groups, its own marked; the one
-                // chosen takes its place.
-                let change = |ui: &mut egui::Ui, asked: &mut Option<(usize, MacroAsk)>| {
-                    let current = &made.actions[at];
-                    let heading = t("tools.macro.change_step", "Change this step to");
-                    if let Some(step) = step_menu(ui, show, state, heading, Some(current)) {
-                        if step != *current {
-                            *asked = Some((index, MacroAsk::Change(at, step)));
-                        }
-                        ui.close();
-                    }
-                };
-                let opened = response.clicked() || response.secondary_clicked();
-                egui::Popup::menu(&response)
-                    .open_memory(opened.then_some(egui::SetOpenCommand::Toggle))
-                    .show(|ui| change(ui, &mut asked));
-                let remove = Rect::from_min_size(pos2(line.max.x - remove_wide, cy - 13.0), vec2(remove_wide, 26.0));
-                if quiet_icon(
+        let open = state.macro_open == Some(id);
+        let card_id = egui::Id::unique(("macro card", id));
+        let steps: Vec<_> = made.actions.iter().map(|action| step_words(show, state, action)).collect();
+        let shown = kit::Card::new(card_id).open(open).lamp(Some(crate::home::color32(made.color))).show_with_underlay(
+            ui,
+            &mut (),
+            |ui, row, ()| {
+                let (run, _) = macro_keys(row, run_width);
+                carry_card(
                     ui,
-                    remove,
-                    egui::Id::unique(("macro step remove", id, at)),
-                    Icon::Close,
-                    11.0,
-                    0.6,
-                    Some(crate::studio::BUTTON),
-                )
-                .hint(t("tools.macro.remove_step", "Remove this step"))
-                .clicked()
-                {
-                    asked = Some((index, MacroAsk::Remove(at)));
-                }
-            }
-            if index == 0 && steps_aid().is_some() {
-                ui.data_mut(|data| data.insert_temp(steps_aid_rows(), rows.clone()));
-            }
-            // A step being dragged goes faint, its words follow the pointer, and an ink line shows
-            // where it will go, by which half of a step the pointer is over; letting go moves it
-            // there, and Escape leaves it where it was (as the playlist's items do).
-            if let Some(y) = ui.input(|input| input.pointer.interact_pos()).map(|at| at.y) {
-                let slot = crate::studio::drop_slot(&rows, y);
-                if let Some(from) = dragging {
-                    crate::studio::paint_rows_moving(ui.painter(), &rows, |at| at == from, slot, CARD);
-                    crate::studio::paint_carried(ui.ctx(), &steps[from].0);
-                }
-                if let Some(from) = dropped {
-                    let to = if slot > from { slot - 1 } else { slot };
-                    if to != from {
-                        asked = Some((index, MacroAsk::Move(from, to)));
-                    }
-                }
-            }
-            // + Add a step: a small button opening every step, in their groups.
-            ui.add_space(6.0);
-            let small = FontId::proportional(11.5);
-            let words = t("tools.macro.add_step", "+ Add a step");
-            let (place, _) = ui.allocate_exact_size(vec2(inner, 24.0), Sense::hover());
-            let button = Rect::from_min_size(place.min, vec2(flat_button_width(ui, &[words], &small, 9.0), 24.0));
-            let adding =
-                flat_button(ui, button, egui::Id::unique(("macro add step", id)), words, small, Flat::Plain, true)
-                    .hint(t("tools.macro.add_step.hint", "Add a step at the end"));
-            egui::Popup::menu(&adding).show(|ui| {
-                if let Some(action) = step_menu(ui, show, state, t("tools.macro.add_step.heading", "Add a step"), None) {
-                    asked = Some((index, MacroAsk::Add(action)));
-                    ui.close();
-                }
-            });
-            ui.add_space(3.0);
-        });
-    }
-    state.rename_started = rename_started;
-    match renamed {
-        Some(Some((id, name))) => {
-            if let Some(made) = state.macros.iter_mut().find(|m| m.id == id)
-                && !name.trim().is_empty()
-            {
-                made.name = name.trim().to_owned();
+                    row.with_max_x(run.min.x - 8.0),
+                    egui::Id::unique(("macro carried", id)),
+                    crate::home::CardDrag::Macro(id),
+                    &made.name,
+                );
+            },
+            |ui, row, ()| macro_head(ui, row, made, run_word, run_width),
+            |ui, ()| {
+                let (name, colour) = macro_name_and_colour(ui, made, select_name);
+                let steps = macro_steps(ui, show, state, made, &steps, index == 0);
+                (name, steps.or(colour))
+            },
+        );
+        if shown.toggled() {
+            next_open = (!open).then_some(id);
+            ui.ctx().request_repaint();
+        }
+        let summary = if steps.is_empty() {
+            t("tools.macro.no_steps", "No steps yet").to_owned()
+        } else {
+            steps.iter().map(|(words, _)| words.as_str()).collect::<Vec<_>>().join("\n")
+        };
+        let head = shown
+            .head
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .hint(t(
+                "dash.macro.card.hint",
+                "Open or close this macro's settings. Dragged onto a slide, it runs when that slide goes on screen.",
+            ))
+            .status(summary);
+        if numbered_at(ui, &state.numbers, head.rect, index) {
+            asked = Some((index, MacroAsk::Run));
+        }
+        if let Some(action) = shown.inner {
+            asked = Some((index, action));
+        }
+        if let Some(action) = kit::context_menu(&head, |ui| macro_menu(ui, made)).flatten() {
+            asked = Some((index, action));
+        }
+        if let Some((name, action)) = shown.fold {
+            if let Some(name) = name {
+                state.macros[index].name = name;
                 state.macros_changed = true;
             }
-            state.macro_rename = None;
+            if let Some(action) = action {
+                asked = Some((index, action));
+            }
         }
-        Some(None) => state.macro_rename = None,
-        None => {}
     }
+    state.macro_open = next_open;
     if let Some((index, ask)) = asked {
-        let id = state.macros[index].id;
-        // Running a macro or opening its steps changes nothing to save.
-        state.macros_changed |= !matches!(ask, MacroAsk::Run | MacroAsk::Steps);
+        state.macros_changed |= !matches!(ask, MacroAsk::Run);
         match ask {
             MacroAsk::Run => state.actions_to_run.extend(state.macros[index].actions.iter().cloned()),
-            MacroAsk::Steps => open_macro = if open_macro == Some(id) { None } else { Some(id) },
-            MacroAsk::Rename => {
-                state.macro_rename = Some((id, state.macros[index].name.clone()));
-                state.rename_started = true;
-            }
             MacroAsk::Color(color) => state.macros[index].color = color,
             MacroAsk::Startup => state.macros[index].on_startup = !state.macros[index].on_startup,
             MacroAsk::Add(action) => state.macros[index].actions.push(action),
@@ -2298,13 +2055,199 @@ fn macros_tab(ui: &mut egui::Ui, show: &sp_engine::Show, state: &mut HomeState) 
                 state.delete_macro(index);
             }
         }
+        ui.ctx().request_repaint();
     }
-    ui.data_mut(|data| match open_macro {
-        Some(id) => {
-            data.insert_temp(open_id, id);
+    if add {
+        let base = t("tools.macro.default_name", "Macro");
+        let name = kit::fresh_name(state.macros.iter().map(|made| made.name.as_str()), base);
+        let made = crate::macros::Macro::new(name);
+        state.macro_open = Some(made.id);
+        state.macro_name_focus = true;
+        state.macros.push(made);
+        state.macros_changed = true;
+        ui.ctx().request_repaint();
+    }
+}
+
+fn macro_keys(row: Rect, run_width: f32) -> (Rect, Rect) {
+    let more = Rect::from_center_size(pos2(row.max.x - 13.0, row.center().y), vec2(26.0, 26.0));
+    let run =
+        Rect::from_center_size(pos2(more.min.x - 6.0 - run_width / 2.0, row.center().y), vec2(run_width, kit::FIELD));
+    (run, more)
+}
+
+fn macro_head(
+    ui: &mut egui::Ui,
+    row: Rect,
+    made: &crate::macros::Macro,
+    run_word: &str,
+    run_width: f32,
+) -> Option<MacroAsk> {
+    let (run, more) = macro_keys(row, run_width);
+    let text_width = run.min.x - 8.0 - row.min.x;
+    let name = fitted(ui, &made.name, name_font(), TEXT, text_width, 1);
+    let steps = tn("tools.macro.steps", made.actions.len() as u64, "{n} step", "{n} steps", &[]);
+    let said = if made.on_startup {
+        tf("tools.macro.steps.at_start", "{steps} \u{b7} when SoftPresenter opens", &[("steps", &steps)])
+    } else {
+        steps
+    };
+    let sub = fitted(ui, &said, FontId::proportional(12.0), TEXT_FAINT, text_width, 1);
+    let top = row.center().y - (name.size().y + sub.size().y) / 2.0;
+    let below_name = top + name.size().y;
+    ui.painter().galley(pos2(row.min.x, top), name, TEXT);
+    ui.painter().galley(pos2(row.min.x, below_name), sub, TEXT_FAINT);
+
+    let id = made.id;
+    let run = kit::word_key(ui, run, egui::Id::unique(("macro run", id)), run_word, false, true)
+        .hint(t("tools.macro.run.hint", "Run this macro now"));
+    let more = more_key(ui, more, egui::Id::unique(("macro more", id)));
+    let menu = kit::menu(&more, |ui| macro_menu(ui, made)).flatten();
+    if clicked_by_pointer(&run) { Some(MacroAsk::Run) } else { menu }
+}
+
+fn macro_name_and_colour(
+    ui: &mut egui::Ui,
+    made: &crate::macros::Macro,
+    select_name: bool,
+) -> (Option<String>, Option<MacroAsk>) {
+    let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), kit::FIELD), Sense::hover());
+    let name_id = egui::Id::unique(("macro name", made.id));
+    if select_name {
+        kit::select_all(ui, name_id, &made.name);
+    }
+    let name = kit::edit_field(ui, row.with_max_x(row.max.x - 34.0), name_id, &made.name, "");
+    name.response.hint(t("dash.macro.name.hint", "This macro's name in the list."));
+
+    let key = Rect::from_min_max(pos2(row.max.x - kit::FIELD, row.min.y), row.max);
+    let (colour, face) = kit::key(ui, key, egui::Id::unique(("macro colour", made.id)), &kit::Key::small());
+    let colour = colour.hint(t("dash.macro.colour.hint", "This macro's colour"));
+    ui.painter().circle_filled(face.center(), 6.0, crate::home::color32(made.color));
+    let chosen = kit::menu(&colour, |ui| {
+        let mut chosen = None;
+        for ((key, english), colour) in crate::macros::COLORS {
+            let in_use = made.color == colour;
+            let words = t(key, english);
+            if kit::menu_row(ui, Some(in_use), Some(crate::home::color32(colour)), words)
+                .hint(tf("dash.macro.colour.choose", "Give this macro the colour {colour}.", &[("colour", words)]))
+                .clicked()
+                && !in_use
+            {
+                chosen = Some(MacroAsk::Color(colour));
+            }
         }
-        None => data.remove::<sp_model::Uuid>(open_id),
-    });
+        chosen
+    })
+    .flatten();
+    (name.kept, chosen)
+}
+
+fn macro_steps(
+    ui: &mut egui::Ui,
+    show: &sp_engine::Show,
+    state: &HomeState,
+    made: &crate::macros::Macro,
+    steps: &[(String, bool)],
+    first: bool,
+) -> Option<MacroAsk> {
+    let id = made.id;
+    let mut asked = None;
+    let mut rows = Vec::with_capacity(steps.len());
+    let (mut dragging, mut dropped) = (None, None);
+    for (at, (words, gone)) in steps.iter().enumerate() {
+        let (line, _) = ui.allocate_exact_size(vec2(ui.available_width(), kit::FIELD), Sense::hover());
+        rows.push(line);
+        let remove = Rect::from_center_size(pos2(line.max.x - 13.0, line.center().y), vec2(26.0, 26.0));
+        let field = Rect::from_min_max(pos2(line.min.x + 18.0, line.min.y), pos2(remove.min.x - 6.0, line.max.y));
+        let ink = if *gone { crate::studio::CARE } else { TEXT };
+        let response = kit::choice(
+            ui,
+            field,
+            egui::Id::unique(("macro step", id, at)),
+            words,
+            kit::ChoiceLook::DraggableWindow { reach: line, ink },
+        );
+        ui.painter().text(
+            pos2(line.min.x, line.center().y),
+            Align2::LEFT_CENTER,
+            crate::i18n::count(at as u64 + 1),
+            fixed(12.0),
+            TEXT_FAINT,
+        );
+        if response.dragged() {
+            dragging = Some(at);
+        }
+        if crate::studio::drag_let_go(&response) {
+            dropped = Some(at);
+        }
+        let response = if *gone {
+            response.greyed(t("tools.macro.step_gone.hint", "What this step names has gone: click to choose another"))
+        } else {
+            response.hint(t("tools.macro.step.hint", "Click to change this step; drag it to another place"))
+        };
+        // Testing aid: SOFTPRESENTER_MACRO_STEPS=menu=N opens step N's menu once it is visible.
+        static AID_MENU: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        if first
+            && matches!(steps_aid(), Some(StepsAid::Menu(step)) if step == at + 1)
+            && ui.clip_rect().contains(field.center())
+            && !AID_MENU.swap(true, std::sync::atomic::Ordering::Relaxed)
+        {
+            egui::Popup::open_id(ui.ctx(), egui::Popup::default_response_id(&response));
+        }
+        let current = &made.actions[at];
+        let opened = response.clicked() || response.secondary_clicked();
+        egui::Popup::menu(&response)
+            .open_memory(opened.then_some(egui::SetOpenCommand::Toggle))
+            .anchor(field)
+            .frame(kit::menu_frame())
+            .show(|ui| {
+                let heading = t("tools.macro.change_step", "Change this step to");
+                if let Some(step) = step_menu(ui, show, state, heading, Some(current)) {
+                    if step != *current {
+                        asked = Some(MacroAsk::Change(at, step));
+                    }
+                    ui.close();
+                }
+            });
+        if quiet_icon(ui, remove, egui::Id::unique(("macro step remove", id, at)), Icon::Close, 11.0, 0.6, None)
+            .hint(t("tools.macro.remove_step", "Remove this step"))
+            .clicked()
+        {
+            asked = Some(MacroAsk::Remove(at));
+        }
+    }
+    if first && steps_aid().is_some() {
+        ui.data_mut(|data| data.insert_temp(steps_aid_rows(), rows.clone()));
+    }
+    if let Some(y) = ui.input(|input| input.pointer.interact_pos()).map(|at| at.y) {
+        let slot = crate::studio::drop_slot(&rows, y);
+        if let Some(from) = dragging {
+            crate::studio::paint_rows_moving(ui.painter(), &rows, |at| at == from, slot, kit::PLATE[1]);
+            crate::studio::paint_carried(ui.ctx(), &steps[from].0);
+        }
+        if let Some(from) = dropped {
+            let to = if slot > from { slot - 1 } else { slot };
+            if to != from {
+                asked = Some(MacroAsk::Move(from, to));
+            }
+        }
+    }
+    let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), kit::FIELD), Sense::hover());
+    let words = t("dash.macro.add_step", "Add a step");
+    let add = kit::word_key(ui, row, egui::Id::unique(("macro add step", id)), words, false, true)
+        .hint(t("tools.macro.add_step.hint", "Add a step at the end"));
+    egui::Popup::menu(&add)
+        .frame(kit::menu_frame())
+        .show(|ui| {
+            menu_heading(ui, t("tools.macro.add_step.heading", "Add a step"));
+            let step = add_action_menu(ui, show, state);
+            if step.is_some() {
+                ui.close();
+            }
+            step.map(MacroAsk::Add)
+        })
+        .and_then(|popup| popup.inner)
+        .or(asked)
 }
 
 /// A line to drag along, as the Audio tab's place in the track and its level are: a slim track,
@@ -3610,9 +3553,16 @@ mod tests {
         made.actions = steps;
         let id = made.id;
         state.macros.push(made);
-        let ctx = egui::Context::default();
-        ctx.data_mut(|data| data.insert_temp(egui::Id::unique("macro steps open"), id));
-        (ctx, state, id)
+        state.macro_open = Some(id);
+        (egui::Context::default(), state, id)
+    }
+
+    /// Draws the new fold until its fields are in view.
+    fn settled_macro_fold(ctx: &egui::Context, show: &sp_engine::Show, state: &mut HomeState) -> Vec<(String, Rect)> {
+        for _ in 0..3 {
+            frame(ctx, show, state, vec![], next(ctx));
+        }
+        frame(ctx, show, state, vec![], next(ctx))
     }
 
     /// Clicks the middle of what was drawn under `id` (or a point `nudge` from it), as the
@@ -3772,11 +3722,102 @@ mod tests {
         let id = made.id;
         state.macros.push(made);
         let ctx = egui::Context::default();
-        // The card's name, at its left.
-        click(&ctx, &show, &mut state, egui::Id::unique(("macro card", id)), vec2(-100.0, 0.0));
-        assert!(state.actions_to_run.is_empty(), "the name alone does nothing");
-        click(&ctx, &show, &mut state, egui::Id::unique(("macro run", id)), vec2(0.0, 0.0));
+        frame(&ctx, &show, &mut state, vec![], 0.0);
+        let texts = frame(&ctx, &show, &mut state, vec![], next(&ctx));
+        point(&ctx, &show, &mut state, place_of(&texts, "Opening"), true);
+        assert_eq!(state.macro_open, Some(id), "the name opens the steps");
+        assert!(state.actions_to_run.is_empty());
+        click(&ctx, &show, &mut state, egui::Id::unique(("macro run", id)), egui::Vec2::ZERO);
         assert_eq!(state.actions_to_run.len(), 1);
+        assert_eq!(state.macro_open, Some(id), "Run leaves the steps open");
+    }
+
+    #[test]
+    fn only_one_macro_card_folds_out_at_a_time() {
+        let show = show();
+        let (ctx, mut state, first) = opened(Vec::new());
+        let second = crate::macros::Macro::new("Closing".to_owned());
+        let closing = egui::Id::unique(("macro card", second.id)).with("card");
+        let second_id = second.id;
+        state.macros.push(second);
+        // Give the first fold time to grow before aiming at the card below it.
+        settled_macro_fold(&ctx, &show, &mut state);
+        assert_eq!(state.macro_open, Some(first));
+        click(&ctx, &show, &mut state, closing, egui::Vec2::ZERO);
+        assert_eq!(state.macro_open, Some(second_id));
+        click(&ctx, &show, &mut state, closing, egui::Vec2::ZERO);
+        assert_eq!(state.macro_open, None);
+        assert!(!state.macros_changed);
+    }
+
+    #[test]
+    fn a_macros_colour_menu_names_every_colour_and_changes_its_lamp() {
+        let show = show();
+        let (ctx, mut state, id) = opened(Vec::new());
+        let key = egui::Id::unique(("macro colour", id));
+        let lamp = egui::Id::unique(("macro card", id)).with("card lamp");
+        settled_macro_fold(&ctx, &show, &mut state);
+        let colour = || ctx.data(|data| data.get_temp::<Color32>(lamp.with("lamp colour")));
+        assert_eq!(colour(), Some(crate::home::color32(state.macros[0].color)));
+        assert_eq!(kit::lit_amount(&ctx, lamp, true, kit::Pace::Lamp), 1.0);
+        click(&ctx, &show, &mut state, key, egui::Vec2::ZERO);
+        let texts = frame(&ctx, &show, &mut state, vec![], next(&ctx));
+        let names = crate::macros::COLORS.map(|((_, english), _)| english);
+        let centres = names.map(|words| place_of(&texts, words));
+        assert!(centres.windows(2).all(|pair| pair[0].y < pair[1].y));
+        let chosen = 3;
+        point(&ctx, &show, &mut state, centres[chosen], true);
+        let wanted = crate::macros::COLORS[chosen].1;
+        assert_eq!(state.macros[0].color, wanted);
+        assert_eq!(colour(), Some(crate::home::color32(wanted)));
+        assert!(state.macros_changed);
+    }
+
+    #[test]
+    fn a_macros_three_menu_rows_include_startup_and_the_card_reads_it() {
+        use sp_model::ClearWhat::{All, Media, Slide};
+        let show = show();
+        let (ctx, mut state, id) = opened(clearing(&[All, Media, Slide]));
+        state.macro_open = None;
+        let more = egui::Id::unique(("macro more", id));
+        let card = egui::Id::unique(("macro card", id)).with("card");
+        let texts = frame(&ctx, &show, &mut state, vec![], next(&ctx));
+        place_of(&texts, "3 steps");
+        click(&ctx, &show, &mut state, more, egui::Vec2::ZERO);
+        let texts = frame(&ctx, &show, &mut state, vec![], next(&ctx));
+        let head = ctx.read_response(card).expect("drawn").rect;
+        let rows: Vec<_> =
+            texts.iter().filter(|(_, rect)| rect.center().y > head.max.y).map(|(words, _)| words.as_str()).collect();
+        let startup = "Run When SoftPresenter Opens";
+        assert_eq!(rows, [startup, "Duplicate", "Delete"]);
+        let texts = point(&ctx, &show, &mut state, place_of(&texts, startup), true);
+        assert!(state.macros[0].on_startup);
+        assert!(state.macros_changed);
+        assert!(state.actions_to_run.is_empty());
+        let subtitle = place_of(&texts, "3 steps · when SoftPresenter opens");
+        assert!(head.contains(subtitle));
+        assert!(subtitle.y > place_of(&texts, "Opening").y);
+    }
+
+    #[test]
+    fn adding_macros_names_them_opens_the_fold_and_selects_the_name() {
+        let (ctx, show, mut state) =
+            (egui::Context::default(), show(), HomeState { live_tab: 3, ..HomeState::default() });
+        let add = egui::Id::unique(("tab heading +", "Macros"));
+        for (index, expected) in ["Macro", "Macro 2"].into_iter().enumerate() {
+            click(&ctx, &show, &mut state, add, egui::Vec2::ZERO);
+            assert_eq!(state.macros.len(), index + 1);
+            let made = &state.macros[index];
+            assert_eq!(made.name, expected);
+            assert_eq!(state.macro_open, Some(made.id));
+            let name = egui::Id::unique(("macro name", made.id));
+            assert!(ctx.memory(|memory| memory.has_focus(name)));
+        }
+        frame(&ctx, &show, &mut state, vec![Event::Text("Prayer".to_owned())], next(&ctx));
+        assert_eq!(state.macros[1].name, "Macro 2", "typing changes the draft");
+        let enter = crate::studio::tests::key(egui::Key::Enter);
+        frame(&ctx, &show, &mut state, vec![enter], next(&ctx));
+        assert_eq!(state.macros[1].name, "Prayer");
     }
 
     #[test]
@@ -3882,6 +3923,7 @@ mod tests {
         let show = show();
         let (ctx, mut state, id) = opened(vec![ShowAction::Clear { what: ClearWhat::All }]);
         let logo = state.props[0].id;
+        settled_macro_fold(&ctx, &show, &mut state);
         click(&ctx, &show, &mut state, egui::Id::unique(("macro add step", id)), vec2(0.0, 0.0));
         let texts = frame(&ctx, &show, &mut state, vec![], next(&ctx));
         place_of(&texts, "ADD A STEP");
@@ -3912,6 +3954,7 @@ mod tests {
         use sp_model::ClearWhat;
         let show = show();
         let (ctx, mut state, id) = opened(vec![ShowAction::Clear { what: ClearWhat::All }]);
+        settled_macro_fold(&ctx, &show, &mut state);
         click(&ctx, &show, &mut state, egui::Id::unique(("macro add step", id)), vec2(0.0, 0.0));
         let texts = frame(&ctx, &show, &mut state, vec![], next(&ctx));
         let texts = point(&ctx, &show, &mut state, place_of(&texts, "Clear"), false);
@@ -3995,7 +4038,7 @@ mod tests {
         use sp_model::ClearWhat::{All, Media, Props, Slide};
         let show = show();
         let (ctx, mut state, id) = opened(clearing(&[All, Slide, Media, Props]));
-        frame(&ctx, &show, &mut state, vec![], 0.0);
+        settled_macro_fold(&ctx, &show, &mut state);
         let rows = step_rows(&ctx, id, 4);
         // The first step, over the lower half of the third: its words follow the pointer, and it
         // goes after the third.
@@ -4019,7 +4062,7 @@ mod tests {
         use sp_model::ClearWhat::{All, Media, Slide};
         let show = show();
         let (ctx, mut state, id) = opened(clearing(&[All, Slide, Media]));
-        frame(&ctx, &show, &mut state, vec![], 0.0);
+        settled_macro_fold(&ctx, &show, &mut state);
         let rows = step_rows(&ctx, id, 3);
         let to = rows[2].center() + vec2(0.0, rows[2].height() / 4.0);
         hold(&ctx, &show, &mut state, rows[0].center(), to);
@@ -4034,7 +4077,7 @@ mod tests {
         use sp_model::ClearWhat::{All, Slide};
         let show = show();
         let (ctx, mut state, id) = opened(clearing(&[All, Slide]));
-        frame(&ctx, &show, &mut state, vec![], 0.0);
+        settled_macro_fold(&ctx, &show, &mut state);
         let rows = step_rows(&ctx, id, 2);
         // Pressed on the first, moved 3 points towards the second, let go.
         let at = rows[0].center();
@@ -4054,6 +4097,7 @@ mod tests {
         let off = ShowAction::Audience { on: false };
         state.macros[0].actions =
             vec![ShowAction::Clear { what: All }, ShowAction::Prop { id: logo, show: true }, off.clone()];
+        settled_macro_fold(&ctx, &show, &mut state);
         click(&ctx, &show, &mut state, egui::Id::unique(("macro step", id, 1)), vec2(0.0, 0.0));
         let texts = frame(&ctx, &show, &mut state, vec![], next(&ctx));
         place_of(&texts, "CHANGE THIS STEP TO");
@@ -4069,7 +4113,7 @@ mod tests {
         let show = show();
         let gone = ShowAction::Announce { what: sp_model::Announced::Song { key: "nowhere".to_owned() } };
         let (ctx, mut state, _) = opened(vec![gone]);
-        let texts = frame(&ctx, &show, &mut state, vec![], 0.0);
+        let texts = settled_macro_fold(&ctx, &show, &mut state);
         place_of(&texts, "Play on the Announcements Layer: (a presentation no longer in the library)");
     }
 
@@ -4083,7 +4127,7 @@ mod tests {
         ];
         let (ctx, mut state, id) = opened(steps);
         state.versions = vec![offering.clone()];
-        let texts = frame(&ctx, &show, &mut state, vec![], 0.0);
+        let texts = settled_macro_fold(&ctx, &show, &mut state);
         place_of(&texts, "Use the Offering version until switched back");
         place_of(&texts, "Use (a version that has been removed)");
         // Its menu offers the version's steps under Theme Version; one chosen takes its place.
@@ -4099,7 +4143,7 @@ mod tests {
         use sp_model::ClearWhat::{All, Slide};
         let show = show();
         let (ctx, mut state, id) = opened(clearing(&[All, Slide]));
-        frame(&ctx, &show, &mut state, vec![], 0.0);
+        settled_macro_fold(&ctx, &show, &mut state);
         let at = step_rows(&ctx, id, 2)[1].center();
         let button = |pressed| Event::PointerButton {
             pos: at,
@@ -4127,7 +4171,7 @@ mod tests {
         ];
         let (ctx, mut state, _) = opened(steps);
         state.song_keys = vec!["one-file".to_owned()];
-        let texts = frame(&ctx, &show, &mut state, vec![], 0.0);
+        let texts = settled_macro_fold(&ctx, &show, &mut state);
         place_of(&texts, "Go to Presentation: One");
         place_of(&texts, "Play on the Announcements Layer: (a presentation no longer in the library)");
         place_of(&texts, "Play on the Announcements Layer: One");
@@ -4776,7 +4820,7 @@ mod tests {
                 drawn(&ctx, events, |ui| live_tabs(ui, &show, state, &mut |_| None))
             };
             let card_id = egui::Id::unique((place, id));
-            let card_id = if matches!(tab, 1 | 2) { card_id.with("card") } else { card_id };
+            let card_id = if tab == 5 { card_id } else { card_id.with("card") };
             let card = || ctx.read_response(card_id).expect("drawn").rect;
             let before = letters(drawn_tab(&mut state, vec![]), words);
             let was = card();
@@ -4790,7 +4834,10 @@ mod tests {
                     state.prop_open = Some(id);
                     state.prop_name_focus = true;
                 }
-                3 => state.macro_rename = Some(renaming),
+                3 => {
+                    state.macro_open = Some(id);
+                    state.macro_name_focus = true;
+                }
                 _ => ctx.data_mut(|data| {
                     data.insert_temp(egui::Id::unique("audio track renaming"), renaming);
                 }),
@@ -4799,18 +4846,26 @@ mod tests {
             drawn_tab(&mut state, vec![]).drop_without_applying_deltas();
             same_letters(&before, &letters(drawn_tab(&mut state, vec![]), words), place);
             assert_eq!(card(), was, "{place}: as tall, in the same place");
-            if matches!(tab, 1 | 2) {
-                let field = if tab == 1 { "message name" } else { "prop name" };
+            if tab != 5 {
+                let field = match tab {
+                    1 => "message name",
+                    2 => "prop name",
+                    _ => "macro name",
+                };
                 let name = egui::Id::unique((field, id));
                 assert!(ctx.memory(|memory| memory.has_focus(name)));
                 drawn_tab(&mut state, vec![Event::Text("Another name".to_owned())]).drop_without_applying_deltas();
                 drawn_tab(&mut state, vec![key(egui::Key::Escape)]).drop_without_applying_deltas();
                 assert!(!ctx.memory(|memory| memory.has_focus(name)), "{place}: Escape ends it");
-                let saved = if tab == 1 { &state.messages[0].name } else { &state.props[0].name };
+                let saved = match tab {
+                    1 => &state.messages[0].name,
+                    2 => &state.props[0].name,
+                    _ => &state.macros[0].name,
+                };
                 assert_eq!(saved, words, "Escape drops the draft");
             } else {
                 drawn_tab(&mut state, vec![key(egui::Key::Escape)]).drop_without_applying_deltas();
-                assert!(state.prop_rename.is_none() && state.macro_rename.is_none(), "{place}: Escape ends it");
+                assert!(state.prop_rename.is_none(), "{place}: Escape ends it");
             }
         }
     }
@@ -5030,6 +5085,7 @@ mod tests {
         let timer = Timer::new("Countdown".to_owned());
         let timer_id = timer.id;
         state.timers.push(timer);
+        state.macro_open = None;
         let button = |at, pressed| Event::PointerButton {
             pos: at,
             button: egui::PointerButton::Primary,
@@ -5045,12 +5101,15 @@ mod tests {
             // On the card's name, clear of its keys.
             let rect = ctx.read_response(card).expect("the card's grip").rect;
             let from = pos2(rect.min.x + 30.0, rect.min.y + 16.0);
-            // A click there carries nothing (and, on the timer's card, still opens its settings:
-            // see the end).
+            // A click there carries nothing and opens the card's settings.
             frame(&ctx, &show, &mut state, vec![Event::PointerMoved(from)], next(&ctx));
             frame(&ctx, &show, &mut state, vec![button(from, true)], next(&ctx));
             assert!(!egui::DragAndDrop::has_any_payload(&ctx), "a press alone carries nothing");
             frame(&ctx, &show, &mut state, vec![button(from, false)], next(&ctx));
+            if tab == 3 {
+                assert_eq!(state.macro_open, Some(made));
+            }
+            state.macro_open = None;
             state.timer_open = None;
             frame(&ctx, &show, &mut state, vec![Event::PointerMoved(from)], next(&ctx));
             frame(&ctx, &show, &mut state, vec![button(from, true)], next(&ctx));
@@ -5065,6 +5124,7 @@ mod tests {
             frame(&ctx, &show, &mut state, vec![], next(&ctx));
             assert!(!egui::DragAndDrop::has_payload_of_type::<CardDrag>(&ctx), "let go, nothing is carried");
             assert!(state.actions_to_run.is_empty(), "carrying a macro doesn't run it");
+            assert!(state.macro_open.is_none(), "carrying a macro leaves its fold closed");
             assert!(!state.timers[0].running() && state.timer_open.is_none(), "nor start or open a timer");
         }
         // A click on the timer's card still opens its settings.

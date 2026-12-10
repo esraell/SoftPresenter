@@ -201,7 +201,6 @@
   "quickhelp.themes.row": "Editar este tema. Haz clic derecho para abrir su menú.",
   "quickhelp.themes.version_name": "El nombre de la versión, como Ofrenda.",
   "quickhelp.timelychurch.connect": "Conectar con el TimelyChurch de tu iglesia con este código.",
-  "quickhelp.tools.macro.card": "Una macro: pasos que se ejecutan uno tras otro, con Ejecutar o con una tecla. Arrastrada a una diapositiva, se ejecuta cuando esa diapositiva sale en pantalla.",
   "quickhelp.tools.message.leaves": "Si el mensaje se queda hasta que se quite o se va solo.",
   "quickhelp.tools.message.look": "Cómo se ve el mensaje en las pantallas.",
   "quickhelp.tools.message.name": "El nombre de este mensaje en la lista.",

@@ -725,8 +725,10 @@ pub struct HomeState {
     /// The macros, and true when they have changed and are to be saved.
     pub macros: Vec<crate::macros::Macro>,
     pub macros_changed: bool,
-    /// A macro being renamed, and its name as typed so far.
-    pub macro_rename: Option<(sp_model::Uuid, String)>,
+    /// The macro whose settings are folded out in the Macros tab.
+    pub macro_open: Option<sp_model::Uuid>,
+    /// Give the open macro's name field the keyboard on the next drawing.
+    pub macro_name_focus: bool,
     /// Actions to carry out, from a macro that was clicked. The app does them.
     pub actions_to_run: Vec<sp_model::ShowAction>,
     /// How far along a chain of slides' actions the waiting actions are: 0 for a macro or a
@@ -2437,7 +2439,8 @@ impl Default for HomeState {
             audio_volume: 1.0,
             audio_muted_from: None,
             macros_changed: false,
-            macro_rename: None,
+            macro_open: None,
+            macro_name_focus: false,
             actions_to_run: Vec::new(),
             actions_depth: 0,
             props_live: Vec::new(),

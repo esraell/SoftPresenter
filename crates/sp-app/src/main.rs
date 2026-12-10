@@ -14122,7 +14122,9 @@ impl App {
                     }
                     "prop" => state.prop_rename = first(state.props.iter().map(|p| (p.id, p.name.clone())).collect()),
                     "macro" => {
-                        state.macro_rename = first(state.macros.iter().map(|m| (m.id, m.name.clone())).collect())
+                        state.rename_started = false;
+                        state.macro_open = state.macros.first().map(|made| made.id);
+                        state.macro_name_focus = state.macro_open.is_some();
                     }
                     _ => eprintln!("SOFTPRESENTER_RENAME: nothing called \"{what}\" to rename"),
                 }

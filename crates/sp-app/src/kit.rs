@@ -739,10 +739,12 @@ pub fn off_on(ui: &egui::Ui, min: egui::Pos2, id: egui::Id, on: bool) -> ([egui:
 // ───────────────────────────── choices and menus ─────────────────────────────
 
 /// How a [`choice`] is drawn.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum ChoiceLook {
     /// In a fold: a window, as a field is.
     Window,
+    /// A window in a row that can be dragged by its number or its field.
+    DraggableWindow { reach: Rect, ink: Color32 },
     /// On a page (which playlist, which stage screen): a small key.
     Key,
 }
@@ -753,8 +755,12 @@ pub enum ChoiceLook {
 /// and then the whole of them shows on hover (the caller's own hint is added to that).
 pub fn choice(ui: &egui::Ui, rect: Rect, id: egui::Id, words: &str, look: ChoiceLook) -> egui::Response {
     let (response, face) = match look {
-        ChoiceLook::Window => {
-            let response = ui.interact(rect, id, Sense::click());
+        ChoiceLook::Window | ChoiceLook::DraggableWindow { .. } => {
+            let (reach, sense) = match look {
+                ChoiceLook::DraggableWindow { reach, .. } => (reach, Sense::click_and_drag()),
+                _ => (rect, Sense::click()),
+            };
+            let response = ui.interact(reach, id, sense);
             window(ui.painter(), rect, 6.0);
             if response.has_focus() {
                 ui.painter().rect_stroke(rect, 6.0, Stroke::new(1.0, SEL), StrokeKind::Inside);
@@ -766,10 +772,14 @@ pub fn choice(ui: &egui::Ui, rect: Rect, id: egui::Id, words: &str, look: Choice
     let chevron = Rect::from_center_size(pos2(face.max.x - 15.0, face.center().y), vec2(11.0, 11.0));
     icons::paint(ui.painter(), Icon::ChevronDown, chevron, if response.hovered() { TEXT } else { TEXT_DIM });
     let room = chevron.min.x - 6.0 - (face.min.x + 10.0);
-    let line = crate::studio::spaced_within(ui, words, FontId::proportional(12.5), TEXT, 0.0, room);
+    let ink = match look {
+        ChoiceLook::DraggableWindow { ink, .. } => ink,
+        _ => TEXT,
+    };
+    let line = crate::studio::spaced_within(ui, words, FontId::proportional(12.5), ink, 0.0, room);
     let at = pos2(face.min.x + 10.0, face.center().y - line.size().y / 2.0);
     let cut = line.elided;
-    ui.painter().galley(at, line, TEXT);
+    ui.painter().galley(at, line, ink);
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, words));
     // Cut short, the whole of it shows on hover, with Quick Help on or off.
     if cut { crate::quick_help::Hint::full_name(response, words.to_owned()) } else { response }
