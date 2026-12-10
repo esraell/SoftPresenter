@@ -6450,7 +6450,7 @@ fn preview_block(
         let handle = Rect::from_min_size(pos2(row.min.x, row.max.y + VIDEO_GAP), vec2(row.width(), VIDEO_HANDLE));
         let open = fold > 0.0;
         let mut asked = video_row(ui, video, row);
-        let toggled = video_handle(ui, video, handle, open);
+        let toggled = video_handle(ui, video, of.then(video.end_action), handle, open);
         if open {
             let panel = Rect::from_min_size(handle.left_bottom(), vec2(handle.width(), fold));
             asked = video_controls(ui, video, panel).or(asked);
@@ -6605,6 +6605,15 @@ impl RowVideo {
             Self::Announcement => state.announcement_video_request = Some(request),
         }
     }
+
+    /// What a video on this layer does at its end, set to `chosen`: on the Announcements layer
+    /// NEXT stops, as STOP does, so the show behind the layer isn't moved by it.
+    fn then(self, chosen: sp_model::VideoEnd) -> sp_model::VideoEnd {
+        match (self, chosen) {
+            (Self::Announcement, sp_model::VideoEnd::Next) => sp_model::VideoEnd::Stop,
+            _ => chosen,
+        }
+    }
 }
 
 /// The video whose keys the preview block's row has: the announcement's while the layer shows
@@ -6698,7 +6707,15 @@ fn video_row(ui: &mut egui::Ui, video: &crate::home::VideoLive, row: Rect) -> Op
     on_bar.or(asked)
 }
 
-fn video_handle(ui: &egui::Ui, video: &crate::home::VideoLive, row: Rect, open: bool) -> bool {
+/// The bar under the video's row: its lamp, VIDEO, what happens at its end (`then`), and the
+/// key that opens or folds the box.
+fn video_handle(
+    ui: &egui::Ui,
+    video: &crate::home::VideoLive,
+    then: sp_model::VideoEnd,
+    row: Rect,
+    open: bool,
+) -> bool {
     use sp_model::VideoEnd;
     let id = egui::Id::unique("video controls");
     let response = ui.interact(row, id, Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
@@ -6715,7 +6732,7 @@ fn video_handle(ui: &egui::Ui, video: &crate::home::VideoLive, row: Rect, open: 
         TEXT,
     );
     if !video.in_playlist {
-        let words = match video.end_action {
+        let words = match then {
             VideoEnd::Stop => t("videocontrols.then_stops", "Then stops"),
             VideoEnd::Clear => t("videocontrols.then_clears", "Then clears"),
             VideoEnd::Loop => t("videocontrols.loops", "Loops"),
@@ -10581,6 +10598,28 @@ pub mod tests {
         assert!(!words.iter().any(|w| w == "Clear"), "the Announce key clears it, not a key of its own: {words:?}");
         assert_eq!(state.announcement_video_request, Some(VideoRequest::TogglePause), "asked of its own player");
         assert_eq!(state.video_request, None, "not of the media layer's");
+    }
+
+    /// NEXT on the Announcements layer stops, as STOP does (the show behind the layer isn't
+    /// moved by it), and its bar says so; on the media layer it says Then next.
+    #[test]
+    fn an_announcement_video_set_to_next_says_it_stops() {
+        use crate::announcements::{Announce, Shown};
+        let mut show = Show::new(Vec::new());
+        show.add_media(sp_model::MediaItem::new("Notices.mp4".into(), "/media/Notices.mp4".into()));
+        let item = show.media()[0].id;
+        let next = crate::home::VideoLive { end_action: sp_model::VideoEnd::Next, ..announced_video("Notices.mp4") };
+        let mut state = HomeState {
+            announcement_live: Some((Announce::Media(item), "Notices.mp4".to_owned())),
+            announcement_media: Some(Shown { item, video: Some(next.clone()), over_slides: true }),
+            ..HomeState::default()
+        };
+        let words = preview_frames(&show, &mut state, &[vec![]]);
+        assert!(words.iter().any(|w| w == "Then stops"), "{words:?}");
+        assert!(!words.iter().any(|w| w == "Then next"), "{words:?}");
+        let mut state = HomeState { video_live: Some(next), ..HomeState::default() };
+        let words = preview_frames(&show, &mut state, &[vec![]]);
+        assert!(words.iter().any(|w| w == "Then next"), "{words:?}");
     }
 
     #[test]

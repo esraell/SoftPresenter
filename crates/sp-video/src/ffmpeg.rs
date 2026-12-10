@@ -1014,11 +1014,15 @@ impl Direct {
                 *start = Some(to.max(0.0));
                 *seeks += 1;
             }
-            // Looping is part of how FFmpeg is started, so a change starts it again where it is.
+            // Looping is part of how FFmpeg is started, so a change starts it again where it is;
+            // one that has played to its end stays on its last picture (it is for the next end:
+            // Play starts it again from its beginning, as it is set then).
             Ask::Looping(looping) => {
                 if self.looping != looping {
                     self.looping = looping;
-                    start.get_or_insert_with(|| self.position());
+                    if !self.ended() {
+                        start.get_or_insert_with(|| self.position());
+                    }
                 }
             }
             Ask::Range(range) => {
@@ -1051,7 +1055,8 @@ impl Direct {
     /// How far in it is, in seconds.
     fn position(&self) -> f64 {
         let Some(run) = &self.run else { return 0.0 };
-        within(run.from + run.clock.elapsed().unwrap_or(0.0), self.info.duration, self.looping)
+        let round = self.looping && !run.ended.load(Ordering::Relaxed);
+        within(run.from + run.clock.elapsed().unwrap_or(0.0), self.info.duration, round)
     }
 
     fn ended(&self) -> bool {
@@ -1455,7 +1460,11 @@ impl Player {
             match &told.run {
                 // On its way to a time it was asked to go to.
                 _ if told.seeks < self.seeks => within(self.sought, duration, false),
-                Some(run) => within(run.from + run.clock.elapsed().unwrap_or(0.0), duration, self.looping),
+                // One that played to its end is there, though it is set to loop since.
+                Some(run) => {
+                    let round = self.looping && !run.ended.load(Ordering::Relaxed);
+                    within(run.from + run.clock.elapsed().unwrap_or(0.0), duration, round)
+                }
                 None => 0.0,
             }
         })
@@ -1716,6 +1725,39 @@ mod tests {
         let letting_go = Instant::now();
         drop(player);
         assert!(letting_go.elapsed() < Duration::from_millis(50), "{:?}", letting_go.elapsed());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A video that has played to its end stays on its last picture when it is set to loop after
+    /// (what happens at the end is chosen for the next end): FFmpeg isn't started again and the
+    /// place stays at the end. Play then starts it again from its beginning, going round.
+    #[test]
+    fn a_loop_chosen_after_the_end_waits_for_play() {
+        let Some((dir, path)) = grey_video("loop-after-end", 1) else { return };
+        let mut player =
+            Player::open_with(&path, false, Arc::default(), None, Duration::ZERO).expect("the video opens");
+        player.set_volume(0.0);
+        player.play();
+        let began = Instant::now();
+        while !player.ended() && began.elapsed() < Duration::from_secs(20) {
+            std::thread::sleep(player.tick().min(Duration::from_millis(20)));
+        }
+        assert!(player.ended(), "it played to its end");
+        let starts = player.told(|told| told.starts);
+        player.set_looping(true);
+        let set = Instant::now();
+        while set.elapsed() < Duration::from_millis(800) {
+            std::thread::sleep(player.tick().min(Duration::from_millis(20)));
+        }
+        assert!(player.ended() && !player.playing(), "it stays at its end");
+        assert_eq!(player.told(|told| told.starts), starts, "FFmpeg wasn't started again");
+        assert!((player.position() - 1.0).abs() < 0.1, "still at its end: {}", player.position());
+        player.play();
+        let again = Instant::now();
+        while again.elapsed() < Duration::from_millis(1500) {
+            std::thread::sleep(player.tick().min(Duration::from_millis(20)));
+        }
+        assert!(player.playing() && !player.ended(), "Play starts it again, and it goes round now");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

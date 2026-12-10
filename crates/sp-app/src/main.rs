@@ -4894,37 +4894,24 @@ impl App {
         }
     }
 
-    /// Follow an end action after the common player reaches the end of the playable range.
+    /// Does what the video `id` on `layer` was set to do at its end, now that it has played to
+    /// it. CLEAR takes it off. NEXT, on the media layer, does what the Next key would do at this
+    /// moment, then takes the video off if that left it on: with the video's own item of the
+    /// playlist open, the key would only show that video again, so it isn't played again. On the
+    /// Announcements layer NEXT stops, as STOP does: the show behind it isn't moved.
     fn video_finished(&mut self, layer: sp_engine::Layer, end: sp_model::VideoEnd, id: Uuid) {
         use sp_model::VideoEnd;
-        if !matches!(end, VideoEnd::Clear | VideoEnd::Next) {
-            return;
-        }
-        let next = (end == VideoEnd::Next).then(|| self.next_after_video(id)).flatten();
-        self.apply(vec![Command::Clear(layer)]);
-        if end == VideoEnd::Next {
-            match next {
-                Some(Some(item)) => self.start_item_as(item, false, true),
-                Some(None) => {}
-                None => {
-                    self.step_keys(true);
+        match (end, layer) {
+            (VideoEnd::Clear, _) => self.apply(vec![Command::Clear(layer)]),
+            (VideoEnd::Next, sp_engine::Layer::Media) => {
+                self.step_keys(true);
+                let still_on = self.show.live_media().and_then(|at| self.show.media().get(at)).is_some_and(|m| m.id == id);
+                if still_on {
+                    self.apply(vec![Command::Clear(layer)]);
                 }
             }
+            _ => {}
         }
-    }
-
-    /// For a video in the service playlist, Next starts the next playable item after it.
-    fn next_after_video(&self, id: Uuid) -> Option<Option<usize>> {
-        let state = &self.running.as_ref()?.home_state;
-        let (stops, _) = self.playlist_stops();
-        let holds = |item: &service::Item| matches!(item, service::Item::Media { id: media, .. } if *media == id);
-        let items = &state.services.front().items;
-        let here = state
-            .services
-            .chosen
-            .filter(|at| items.get(*at).is_some_and(holds))
-            .or_else(|| items.iter().position(holds))?;
-        Some(stops.iter().enumerate().skip(here + 1).find(|(_, stop)| stop.startable()).map(|(at, _)| at))
     }
 
     /// How the media on screen fills the screen.
@@ -6085,9 +6072,11 @@ impl App {
             }
             return None;
         }
+        // What happens at the end is done once, as it comes: one chosen after is for the next.
+        let ended_now = player.take_ended();
         if let Some(live) = running.home_state.video_live.as_mut() {
             if !in_playlist
-                && player.ended()
+                && ended_now
                 && matches!(live.end_action, sp_model::VideoEnd::Clear | sp_model::VideoEnd::Next)
             {
                 let end = live.end_action;

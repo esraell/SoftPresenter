@@ -2089,18 +2089,47 @@ fn saved_video_points_bound_playback_and_apply_the_end_action() {
         assert!(began.elapsed() < Duration::from_secs(30), "video did not stop{}", run.context());
         std::thread::sleep(Duration::from_millis(50));
     }
+    // Chosen while it stands at its end, CLEAR is for the next end: it stays on screen now.
     copy.ok(&["video", "end", "clear"]);
-    let began = Instant::now();
-    while !copy.status()["media"].is_null() {
-        assert!(began.elapsed() < Duration::from_secs(30), "video stayed on{}", run.context());
-        std::thread::sleep(Duration::from_millis(50));
-    }
+    std::thread::sleep(Duration::from_millis(1500));
+    let still = copy.ok(&["video", "status"]).data;
+    assert!(!copy.status()["media"].is_null(), "CLEAR chosen after the end took it off{}", run.context());
+    assert_eq!(still["playing"], false, "still at its end: {still}");
+    assert_eq!(still["position"], 6.0, "still at its end: {still}");
+    // Played again, it is taken off at its end.
+    copy.ok(&["video", "restart"]);
+    copy.wait_for("the video taken off at its end", Duration::from_secs(30), |status| status["media"].is_null());
+
+    // NEXT does what the Next key would do as the video ends: with a song on slide 3 over the
+    // video, the song goes on to slide 4 (not back to its first), and the video is taken off.
+    copy.ok(&["song", "new", "Over", "--words", "[Verse 1]\nOne\n\n[Verse 2]\nTwo\n\n[Verse 3]\nThree\n\n[Verse 4]\nFour"]);
     copy.ok(&["playlist", "media", "Trim"]);
+    copy.ok(&["playlist", "add", "Over"]);
     copy.ok(&["playlist", "header", "Pictures"]);
     copy.ok(&["playlist", "media", "After"]);
     copy.ok(&["playlist", "go", "Trim", "1"]);
+    copy.ok(&["video", "pause"]);
     copy.ok(&["video", "end", "next"]);
-    copy.wait_for("next playable item", Duration::from_secs(30), |status| status["media"] == "After.png");
+    copy.ok(&["playlist", "go", "Over", "3"]);
+    copy.assert_live("Over", 3);
+    copy.ok(&["video", "play"]);
+    copy.wait_for("the video taken off at its end", Duration::from_secs(30), |status| status["media"].is_null());
+    copy.assert_live("Over", 4);
+    // With the video's own item open, the Next key would only show the same video again: NEXT
+    // takes it off, and it isn't played again.
+    copy.ok(&["clear", "slide"]);
+    copy.ok(&["playlist", "go", "Trim", "1"]);
+    copy.wait_for("the video taken off at its end", Duration::from_secs(30), |status| status["media"].is_null());
+    std::thread::sleep(Duration::from_millis(2500));
+    let after = copy.status();
+    assert!(after["media"].is_null() && after["live"].is_null(), "nothing came on after it: {after}{}", run.context());
+    // On the Announcements layer NEXT stops there, as STOP does: the show behind the layer
+    // isn't moved, and the video stays on its last picture (it plays from 4 to 6 seconds).
+    copy.ok(&["playlist", "go", "Over", "2"]);
+    copy.ok(&["announce", "media", "Trim"]);
+    std::thread::sleep(Duration::from_secs(6));
+    copy.assert_live("Over", 2);
+    assert!(!copy.status()["announcements"].is_null(), "it stays on the layer{}", run.context());
     copy.quit().assert_clean(&run);
 }
 

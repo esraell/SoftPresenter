@@ -712,15 +712,16 @@ impl crate::App {
         let what = on.what;
         let player = on.video.as_mut()?;
         let wait = player.tick();
-        if player.ended()
+        // What happens at the end is done once, as it comes: one chosen after is for the next.
+        // Here only CLEAR does anything: NEXT stops, as STOP does, so the show behind the layer
+        // isn't moved by it (see `then`).
+        if player.take_ended()
             && let Announce::Media(id) = what
             && let Some(item) = self.show.media().iter().find(|item| item.id == id)
+            && announcement_end_action(item) == VideoEnd::Clear
         {
-            let end = announcement_end_action(item);
-            if matches!(end, VideoEnd::Clear | VideoEnd::Next) {
-                self.video_finished(sp_engine::Layer::Announcements, end, id);
-                return self.announcing.is_some().then(Instant::now);
-            }
+            self.video_finished(sp_engine::Layer::Announcements, VideoEnd::Clear, id);
+            return self.announcing.is_some().then(Instant::now);
         }
         if let Some(note) = player.take_note() {
             crate::applog::event("announcements", &note);

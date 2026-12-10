@@ -813,6 +813,8 @@ pub struct Player {
     volume: f32,
     range: PlaybackRange,
     ended_at_point: bool,
+    /// The end it is at was said by [`Player::take_ended`].
+    end_taken: bool,
     /// How far in it was when last looked at, to see a looping video go round between two looks.
     last_position: f64,
     /// A file that took over since this was last asked, or why one lined up couldn't.
@@ -871,6 +873,7 @@ impl Player {
             volume: 1.0,
             range: PlaybackRange::default(),
             ended_at_point: false,
+            end_taken: false,
             last_position: 0.0,
             handed_over: None,
             pace,
@@ -1034,6 +1037,17 @@ impl Player {
     /// to take over).
     pub fn ended(&self) -> bool {
         self.next.is_none() && (self.ended_at_point || self.engine.ended())
+    }
+
+    /// True the first time it is asked after the video has played to its end ([`Player::ended`]),
+    /// and not again until it has played to an end once more: what happens at the end is done
+    /// once, at the end. Chosen while the video already stands at its end, it waits for the
+    /// next one.
+    pub fn take_ended(&mut self) -> bool {
+        let ended = self.ended();
+        let fresh = ended && !self.end_taken;
+        self.end_taken = ended;
+        fresh
     }
 
     /// Why the video can't play, once the player has tried and failed.
