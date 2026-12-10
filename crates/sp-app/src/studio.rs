@@ -5944,8 +5944,9 @@ fn playlist_items(ui: &mut egui::Ui, show: &Show, state: &mut HomeState, command
 /// The least room kept for what is under Clear All (the tool tabs and the open one's
 /// contents). In a window too short for it the preview's picture gives up height, down to
 /// [`LEAST_PICTURE`], so the keys under it move up; this depends only on the window's height,
-/// never on what is on screen.
-const LEAST_BODY: f32 = 212.0;
+/// never on what is on screen. Two rows of tab keys, their spacing and the gap before the page
+/// take 77 points, leaving 101 for the page.
+const LEAST_BODY: f32 = 178.0;
 /// The least height of the preview's picture in a short window (it is 180 in a tall one).
 const LEAST_PICTURE: f32 = 112.0;
 /// The height the line under the preview's readout takes (see [`next_line`]), always, so nothing
@@ -6224,7 +6225,7 @@ fn preview_block(
     // With more than two screens, a small arrow key opens a menu to look at one of them; it
     // stays down while one is looked at.
     if state.screens.len() > 2 {
-        let arrow = Rect::from_min_size(pos2(switch.max.x + 6.0, head - 12.0), vec2(26.0, 22.0));
+        let arrow = Rect::from_min_size(pos2(switch.max.x + 6.0, head - 13.0), vec2(26.0, 24.0));
         let looking = state.preview_screen.is_some();
         let look = kit::Key::small().corner(7.0).latched(looking);
         let (response, face) = kit::key(ui, arrow, ui.scope_id().with("look at one screen"), &look);
@@ -11509,16 +11510,59 @@ pub mod tests {
         let places = |size: egui::Vec2| {
             let ctx = egui::Context::default();
             crate::studio::apply_style(&ctx);
-            let mut state = HomeState::default();
-            right_column_in(&ctx, &show, &mut state, Vec::new(), 0.0, size);
-            right_column_in(&ctx, &show, &mut state, Vec::new(), 0.1, size);
+            let mut state = HomeState {
+                timers: (1..=12).map(|at| crate::timers::Timer::new(format!("Timer {at}"))).collect(),
+                ..HomeState::default()
+            };
+            let mut preview_height = None;
+            let mut page_height = None;
+            for step in 0..3 {
+                let raw = RawInput {
+                    screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), size)),
+                    time: Some(f64::from(step) * 0.1),
+                    ..Default::default()
+                };
+                let output = ctx.run_ui(raw, |ui| {
+                    let mut commands = Vec::new();
+                    toolbar(ui, &show, &mut state, &mut commands);
+                    let preview = crate::home::Preview { amount: 1.0, ..Default::default() };
+                    right_column(ui, &show, &mut state, preview, &mut commands, |ui, state| {
+                        crate::live_tabs::live_tabs(ui, &show, state, &mut |_| None);
+                    });
+                });
+                for clipped in &output.shapes {
+                    match &clipped.shape {
+                        egui::Shape::Rect(plate)
+                            if plate.fill == Color32::BLACK
+                                && plate.corner_radius == CornerRadius::same(13)
+                                && plate.rect.min.x > size.x / 2.0 =>
+                        {
+                            preview_height = Some(plate.rect.height());
+                        }
+                        egui::Shape::Mesh(mesh) if mesh.vertices.len() == 4 => {
+                            let bounds = mesh.calc_bounds();
+                            // The fade at the foot of a page with more cards below is clipped to its viewport.
+                            if bounds.min.x > size.x / 2.0
+                                && bounds.width() > 300.0
+                                && bounds.height() == 26.0
+                                && bounds.max.y == clipped.clip_rect.max.y
+                            {
+                                page_height = Some(clipped.clip_rect.height());
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                output.drop_without_applying_deltas();
+            }
             let place = |id: egui::Id| ctx.read_response(id).unwrap_or_else(|| panic!("{id:?} is drawn")).rect;
             let layers: Vec<Rect> = (0..6usize).map(|at| place(egui::Id::unique(("layer key", at)))).collect();
             let tabs: Vec<Rect> = (0..6usize).map(|at| place(egui::Id::unique(("live tab key", at)))).collect();
-            (layers, place(egui::Id::unique("clear all")), tabs)
+            (layers, place(egui::Id::unique("clear all")), tabs, preview_height, page_height)
         };
-        let (layers, clear, tabs) = places(vec2(1100.0, 700.0));
-        let (usual_layers, usual_clear, usual_tabs) = places(vec2(1280.0, 800.0));
+        let (layers, clear, tabs, _, page) = places(vec2(1100.0, 700.0));
+        let (usual_layers, usual_clear, usual_tabs, _, _) = places(vec2(1280.0, 800.0));
+        let (_, _, _, tall_preview, _) = places(vec2(1440.0, 900.0));
         // Nothing is removed: six layer keys in two rows of three, Clear All, the tab keys.
         for keys in [&layers, &usual_layers] {
             assert!(keys[..3].iter().all(|key| key.min.y == keys[0].min.y), "{keys:?}");
@@ -11535,7 +11579,28 @@ pub mod tests {
         assert!(foot < 700.0);
         // The tab keys are the size they always are, and the open tab keeps room under them.
         assert!((tabs[0].size() - usual_tabs[0].size()).length() < 0.01);
-        assert!(700.0 - foot >= 150.0, "room for the open tab: {}", 700.0 - foot);
+        let page = page.expect("the scroll area's bottom fade");
+        assert!((page - 101.0).abs() <= 1.0, "room for the open tab: {page}");
+        assert_eq!(tall_preview, Some(316.0 + NEXT_LINE));
+    }
+
+    #[test]
+    fn preview_arrow_is_26_by_24_with_three_screens() {
+        use crate::screens::{Output, Screen};
+        let ctx = egui::Context::default();
+        let show = Show::new(Vec::new());
+        let mut state = HomeState {
+            screens: ["Room", "Lobby", "Stream"].map(|name| Screen::new(name.to_owned(), Output::Window)).into(),
+            ..HomeState::default()
+        };
+        let block = Rect::from_min_size(pos2(10.0, 10.0), vec2(320.0, 316.0 + NEXT_LINE));
+        let output = ctx.run_ui(RawInput::default(), |ui| {
+            preview_block(ui, &show, &mut state, crate::home::Preview::default(), block, false, kit::Pace::Lamp);
+            let arrow = ctx.read_response(ui.scope_id().with("look at one screen")).expect("preview arrow");
+            assert_eq!(arrow.rect.size() - vec2(0.0, kit::Key::small().depth), vec2(26.0, 24.0));
+            assert_eq!(arrow.rect.min.y, block.min.y + 24.0 - 13.0);
+        });
+        output.drop_without_applying_deltas();
     }
 
     #[test]

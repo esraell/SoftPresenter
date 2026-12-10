@@ -98,15 +98,16 @@ pub enum Look {
 }
 
 impl Look {
-    pub const ALL: [Look; 5] = [Look::BottomBand, Look::TopBand, Look::Centre, Look::LowerThird, Look::Caption];
+    #[cfg(test)]
+    const ALL: [Look; 5] = [Look::BottomBand, Look::TopBand, Look::Centre, Look::LowerThird, Look::Caption];
 
     pub fn name(self) -> &'static str {
         match self {
-            Look::BottomBand => t("tools.message.look.bottom", "Band at the Bottom"),
+            Look::BottomBand => t("dash.message.look.band", "Band"),
             Look::TopBand => t("tools.message.look.top", "Band at the Top"),
-            Look::Centre => t("tools.message.look.centre", "Box in the Middle"),
-            Look::LowerThird => t("tools.message.look.lower_third", "Lower Third"),
-            Look::Caption => t("tools.message.look.caption", "Caption, No Band"),
+            Look::Centre => t("dash.message.look.box", "Box"),
+            Look::LowerThird => t("dash.message.look.lower_third", "Lower third"),
+            Look::Caption => t("dash.message.look.caption", "Caption"),
         }
     }
 }

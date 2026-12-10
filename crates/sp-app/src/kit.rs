@@ -608,11 +608,7 @@ pub fn paint_key(ui: &egui::Ui, rect: Rect, id: egui::Id, look: &Key, down: bool
 pub fn word_key(ui: &egui::Ui, rect: Rect, id: egui::Id, words: &str, on: bool, enabled: bool) -> egui::Response {
     let look = Key::small().latched(on).enabled(enabled);
     let (response, face) = key(ui, rect, id, &look);
-    let ink = match (enabled, on || response.hovered()) {
-        (false, _) => TEXT_FAINT,
-        (true, true) => TEXT,
-        (true, false) => TEXT_DIM,
-    };
+    let ink = if enabled { TEXT } else { TEXT_FAINT };
     ui.painter().text(face.center(), Align2::CENTER_CENTER, words, FontId::proportional(12.5), ink);
     response
 }
@@ -714,8 +710,8 @@ fn off_on_cells(ui: &egui::Ui) -> (f32, f32) {
 pub fn off_on(ui: &egui::Ui, min: egui::Pos2, id: egui::Id, on: bool) -> ([egui::Response; 2], Option<bool>) {
     let (off_wide, on_wide) = off_on_cells(ui);
     let (off_words, on_words) = off_on_words();
-    let off_rect = Rect::from_min_size(min, vec2(off_wide, ROCKER - 2.0));
-    let on_rect = Rect::from_min_size(pos2(off_rect.max.x + 3.0, min.y), vec2(on_wide, ROCKER - 2.0));
+    let off_rect = Rect::from_min_size(min, vec2(off_wide, ROCKER));
+    let on_rect = Rect::from_min_size(pos2(off_rect.max.x + 3.0, min.y), vec2(on_wide, ROCKER));
     let font = fixed_semibold(10.0);
     let ink = |chosen: bool, response: &egui::Response| if chosen || response.hovered() { TEXT } else { TEXT_DIM };
     let (off_key, face) = key(ui, off_rect, id.with("off"), &Key::small().corner(6.0).latched(!on));
@@ -810,9 +806,11 @@ fn menu_body<R>(ui: &mut egui::Ui, contents: impl FnOnce(&mut egui::Ui) -> R) ->
     ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
     ui.set_min_width(150.0);
     // The highlight on the plate's top edge.
-    let top = ui.max_rect().expand2(vec2(5.0, 5.0));
-    ui.painter().add(top_light(top, round(10.0), 0.07));
-    contents(ui)
+    let slot = ui.painter().add(Shape::Noop);
+    let inner = contents(ui);
+    let top = ui.min_rect().expand2(vec2(5.0, 5.0));
+    ui.painter().set(slot, top_light(top, round(10.0), 0.07));
+    inner
 }
 
 /// One row of a [`menu`]: 28 tall, lighter under the pointer. `ticked` is `Some` in a menu of
@@ -822,7 +820,8 @@ pub fn menu_row(ui: &mut egui::Ui, ticked: Option<bool>, swatch: Option<Color32>
     let font = FontId::proportional(13.0);
     let galley = ui.painter().layout_no_wrap(words.to_owned(), font, TEXT);
     let before = if ticked.is_some() { 26.0 } else { 10.0 } + if swatch.is_some() { 21.0 } else { 0.0 };
-    let wide = (before + galley.size().x + 14.0).max(ui.available_width());
+    let wide = before + galley.size().x + 14.0;
+    let wide = if ui.is_sizing_pass() { wide } else { wide.max(ui.available_width()) };
     let (rect, response) = ui.allocate_exact_size(vec2(wide, 28.0), Sense::click());
     let painter = ui.painter();
     if response.hovered() || response.has_focus() {
@@ -838,7 +837,9 @@ pub fn menu_row(ui: &mut egui::Ui, ticked: Option<bool>, swatch: Option<Color32>
         painter.circle_filled(centre, 6.0, colour);
     }
     painter.galley(pos2(rect.min.x + before, rect.center().y - galley.size().y / 2.0), galley, TEXT);
-    response.widget_info(|| egui::WidgetInfo::selected(egui::Role::MenuItemRadio, true, ticked == Some(true), words));
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(egui::Role::MenuItemRadio, response.enabled(), ticked == Some(true), words)
+    });
     if response.clicked() {
         ui.close();
     }
@@ -847,7 +848,8 @@ pub fn menu_row(ui: &mut egui::Ui, ticked: Option<bool>, swatch: Option<Color32>
 
 /// A line parting two groups of a [`menu`]'s rows.
 pub fn menu_line(ui: &mut egui::Ui) {
-    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 9.0), Sense::hover());
+    let wide = if ui.is_sizing_pass() { 0.0 } else { ui.available_width() };
+    let (rect, _) = ui.allocate_exact_size(vec2(wide, 9.0), Sense::hover());
     ui.painter().hline(rect.x_range(), rect.center().y - 0.5, Stroke::new(1.0, Color32::from_black_alpha(128)));
     ui.painter().hline(rect.x_range(), rect.center().y + 0.5, Stroke::new(1.0, light(0.05)));
 }
@@ -858,7 +860,7 @@ pub fn menu_line(ui: &mut egui::Ui) {
 /// search): a window `rect`, with egui's own text box in it. `faint` is said while it is empty.
 /// For a setting that is kept on leaving the field, use [`edit_field`], which keeps the draft.
 pub fn text_field(ui: &mut egui::Ui, rect: Rect, id: egui::Id, text: &mut String, faint: &str) -> egui::Response {
-    field_in_window(ui, rect, id, text, faint, FontId::proportional(13.0))
+    field_in_window(ui, rect, id, text, faint, FontId::proportional(13.0), Align2::LEFT_CENTER)
 }
 
 fn field_in_window(
@@ -868,6 +870,7 @@ fn field_in_window(
     text: &mut String,
     faint: &str,
     font: FontId,
+    align: Align2,
 ) -> egui::Response {
     window(ui.painter(), rect, 6.0);
     let inner = Rect::from_min_max(pos2(rect.min.x + 9.0, rect.min.y + 1.0), pos2(rect.max.x - 9.0, rect.max.y - 1.0));
@@ -877,7 +880,7 @@ fn field_in_window(
         .font(font)
         .background_color(Color32::TRANSPARENT)
         .frame(egui::Frame::new())
-        .align(Align2::LEFT_CENTER)
+        .align(align)
         .desired_width(inner.width());
     let response = ui.put(inner, field);
     if response.has_focus() {
@@ -918,13 +921,13 @@ pub struct EditField<'a> {
     faint: &'a str,
     takes_empty: bool,
     fixed_width: bool,
-    multiline: bool,
+    centred: bool,
 }
 
 impl<'a> EditField<'a> {
     /// The field `id` (made from its item's id), showing `current`.
     pub fn new(id: egui::Id, current: &'a str) -> EditField<'a> {
-        EditField { id, current, faint: "", takes_empty: false, fixed_width: false, multiline: false }
+        EditField { id, current, faint: "", takes_empty: false, fixed_width: false, centred: false }
     }
 
     /// What it says, faintly, while it is empty.
@@ -945,62 +948,22 @@ impl<'a> EditField<'a> {
         EditField { fixed_width: true, ..self }
     }
 
-    /// Allows several lines, with Shift-Return for a new line and Return to keep the draft.
+    /// Centres the text in the field.
     #[must_use]
-    pub fn multiline(self) -> EditField<'a> {
-        EditField { multiline: true, ..self }
+    pub fn centred(self) -> EditField<'a> {
+        EditField { centred: true, ..self }
     }
 
     /// Draws it in the window `rect`.
     pub fn show(self, ui: &mut egui::Ui, rect: Rect) -> Edited {
-        let EditField { id, current, faint, takes_empty, fixed_width, multiline } = self;
+        let EditField { id, current, faint, takes_empty, fixed_width, centred } = self;
         let draft_id = id.with("draft");
         let mut text = ui.data(|data| data.get_temp::<String>(draft_id)).unwrap_or_else(|| current.to_owned());
         let font = if fixed_width { crate::studio::fixed(13.0) } else { FontId::proportional(13.0) };
-        let entered =
-            multiline
-                && ui.memory(|memory| memory.has_focus(id))
-                && ui.input(|input| {
-                    input.events.iter().any(|event| matches!(
-                    event,
-                    egui::Event::Key { key: egui::Key::Enter, modifiers, pressed: true, .. } if modifiers.is_none()
-                ))
-                });
-        let response = if multiline {
-            window(ui.painter(), rect, 6.0);
-            let inner = rect.shrink2(vec2(9.0, 4.0));
-            let mut child = ui.new_child(egui::UiBuilder::new().max_rect(inner));
-            child.set_clip_rect(ui.clip_rect().intersect(inner));
-            let response = egui::ScrollArea::vertical()
-                .id_salt(id)
-                .max_height(inner.height())
-                .auto_shrink([false, false])
-                .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
-                .show(&mut child, |ui| {
-                    ui.add(
-                        egui::TextEdit::multiline(&mut text)
-                            .id(id)
-                            .hint_text(egui::RichText::new(faint).color(TEXT_FAINT).font(font.clone()))
-                            .font(font)
-                            .frame(egui::Frame::new())
-                            .margin(egui::Margin::ZERO)
-                            .desired_rows(2)
-                            .desired_width(ui.available_width())
-                            .return_key(egui::KeyboardShortcut::new(egui::Modifiers::SHIFT, egui::Key::Enter)),
-                    )
-                })
-                .inner;
-            if entered {
-                response.surrender_focus();
-            } else if response.has_focus() {
-                ui.painter().rect_stroke(rect, 6.0, Stroke::new(1.0, SEL), StrokeKind::Inside);
-            }
-            response
-        } else {
-            field_in_window(ui, rect, id, &mut text, faint, font)
-        };
+        let align = if centred { Align2::CENTER_CENTER } else { Align2::LEFT_CENTER };
+        let response = field_in_window(ui, rect, id, &mut text, faint, font, align);
         let mut kept = None;
-        if entered || response.lost_focus() {
+        if response.lost_focus() {
             let dropped = ui.input(|input| input.key_pressed(egui::Key::Escape));
             let typed = text.trim();
             if !dropped && typed != current.trim() && (takes_empty || !typed.is_empty()) {
@@ -1062,6 +1025,15 @@ impl<R, F> CardShown<R, F> {
 }
 
 impl Card {
+    const HEAD_LEFT: f32 = 11.0;
+    const HEAD_RIGHT: f32 = 8.0;
+    const LAMP_ROOM: f32 = 6.0 + 8.0;
+
+    /// The width given to the card header after its insets and lamp.
+    pub fn head_width(&self, width: f32) -> f32 {
+        width - Self::HEAD_LEFT - Self::HEAD_RIGHT - if self.lamp.is_some() { Self::LAMP_ROOM } else { 0.0 }
+    }
+
     /// A card for the thing `id` stands for (its item's id, so its lamp and fold stay its own
     /// when the list changes).
     pub fn new(id: egui::Id) -> Card {
@@ -1081,10 +1053,7 @@ impl Card {
         Card { lamp: Some(lit), ..self }
     }
 
-    /// A card taller than the usual (a name on three lines), or slimmer (a track, 34).
-    // No page is built on the kit yet (the tabs are rebuilt on it one by one); the Audio tab's
-    // tracks are the first to need this.
-    #[cfg_attr(not(test), allow(dead_code))]
+    /// A card taller than the usual (a saved message with two lines under its name), or slimmer (a track).
     #[must_use]
     pub fn tall(self, tall: f32) -> Card {
         Card { tall, ..self }
@@ -1142,11 +1111,13 @@ impl Card {
         let width = ui.available_width();
         let slot = ui.painter().add(Shape::Noop);
         let (top, _) = ui.allocate_exact_size(vec2(width, tall), Sense::hover());
-        let mut row =
-            Rect::from_min_max(pos2(top.min.x + 11.0, top.min.y + 7.0), pos2(top.max.x - 8.0, top.max.y - 7.0));
+        let mut row = Rect::from_min_max(
+            pos2(top.min.x + Self::HEAD_LEFT, top.min.y + 7.0),
+            pos2(top.max.x - Self::HEAD_RIGHT, top.max.y - 7.0),
+        );
         if let Some(lit) = card_lamp {
             lamp(ui, pos2(row.min.x + 3.0, top.center().y), 6.0, id.with("card lamp"), lit, Pace::Lamp);
-            row.min.x += 6.0 + 8.0;
+            row.min.x += Self::LAMP_ROOM;
         }
         underlay(ui, row, cx);
         // The card takes clicks over its underlay, and its keys, made after it, over the card.
@@ -1226,17 +1197,7 @@ fn whole_on_hover(ui: &egui::Ui, cell: Rect, id: egui::Id, whole: Option<&str>) 
 /// tall, which `field` draws in the rectangle it is given (a [`text_field`], a [`choice`], a
 /// key). Every change is kept on leaving the field or pressing Return: a fold has no Done key.
 pub fn fold_row<R>(ui: &mut egui::Ui, caption: &str, field: impl FnOnce(&mut egui::Ui, Rect) -> R) -> R {
-    fold_row_tall(ui, caption, FIELD, field)
-}
-
-/// A fold row with extra height for a field that holds several lines.
-pub fn fold_row_tall<R>(
-    ui: &mut egui::Ui,
-    caption: &str,
-    tall: f32,
-    field: impl FnOnce(&mut egui::Ui, Rect) -> R,
-) -> R {
-    let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), tall), Sense::hover());
+    let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), FIELD), Sense::hover());
     let font = fixed_semibold(10.5);
     let words = crate::studio::spaced_within(ui, &caption.to_uppercase(), font, TEXT_DIM, 0.6, CAPTION);
     let cell = Rect::from_min_size(row.min, vec2(CAPTION, row.height()));
@@ -1270,7 +1231,7 @@ pub fn fold_switch_with_field(
     field_width: Option<f32>,
 ) -> ([egui::Response; 2], Option<bool>, Option<Rect>) {
     let pair = off_on_width(ui);
-    let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 32.0), Sense::hover());
+    let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), Sense::hover());
     let field = field_width.map(|width| {
         Rect::from_min_size(pos2(row.max.x - pair - 8.0 - width, row.center().y - ROCKER / 2.0), vec2(width, ROCKER))
     });
@@ -1866,6 +1827,62 @@ mod tests {
             ..Default::default()
         };
         ctx.run_ui(input, |ui| contents(ui)).drop_without_applying_deltas();
+    }
+
+    #[test]
+    fn counts_menu_fits_its_longest_row() {
+        let ctx = egui::Context::default();
+        let id = egui::Id::unique("counts menu opener");
+        let field = Rect::from_min_size(pos2(25.0, 30.0), vec2(140.0, FIELD));
+        let rows = ["Down from a length", "Down to a time of day", "Up"];
+        let mut widest = 0.0_f32;
+        let popup = id.with("popup");
+        for step in 0..4 {
+            frame(&ctx, f64::from(step) * 0.1, Vec::new(), &mut |ui| {
+                let opener = ui.interact(field, id, Sense::click());
+                if step == 0 {
+                    egui::Popup::open_id(&ctx, egui::Popup::default_response_id(&opener));
+                }
+                menu(&opener, |ui| {
+                    for words in rows {
+                        widest = widest.max(
+                            ui.painter().layout_no_wrap(words.to_owned(), FontId::proportional(13.0), TEXT).size().x,
+                        );
+                        menu_row(ui, Some(false), None, words);
+                    }
+                });
+            });
+        }
+        let plate = ctx.memory(|memory| memory.area_rect(popup)).expect("menu plate");
+        assert!((150.0..=widest + 60.0).contains(&plate.width()), "{plate:?}, longest text {widest}");
+        assert!((plate.min.x - field.min.x).abs() <= 1.0 && plate.min.y >= field.max.y);
+    }
+
+    #[test]
+    fn word_keys_paint_enabled_words_light_and_disabled_words_faint() {
+        let ctx = egui::Context::default();
+        let output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            for (index, (words, enabled)) in [("Enabled", true), ("Disabled", false)].into_iter().enumerate() {
+                let rect = Rect::from_min_size(pos2(10.0, 30.0 + index as f32 * 40.0), vec2(80.0, FIELD));
+                let response = word_key(ui, rect, egui::Id::unique(words), words, false, enabled);
+                assert!(!response.hovered());
+            }
+        });
+        for (words, ink) in [("Enabled", TEXT), ("Disabled", TEXT_FAINT)] {
+            assert!(output.shapes.iter().any(|clipped| {
+                matches!(&clipped.shape, Shape::Text(text) if text.galley.text() == words && text.fallback_color == ink)
+            }), "{words} is drawn in {ink:?}");
+        }
+        output.drop_without_applying_deltas();
+    }
+
+    #[test]
+    fn both_off_on_keys_are_rocker_height() {
+        let ctx = egui::Context::default();
+        frame(&ctx, 0.0, Vec::new(), &mut |ui| {
+            let (keys, _) = off_on(ui, pos2(10.0, 30.0), egui::Id::unique("rocker height"), true);
+            assert_eq!(keys.map(|key| key.rect.height() - Key::small().depth), [ROCKER, ROCKER]);
+        });
     }
 
     #[test]
