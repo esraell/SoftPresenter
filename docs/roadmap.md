@@ -84,7 +84,7 @@ feature, but no church on Windows can use the app without them.
 - **What follows a video, and timing per item.** What comes after a video (the next, a random, the first or a chosen item), how it ends (stop, hold the last frame, black, clear, fade), looping for a count or a time, and whether clicking it again starts it over. (started: Loop on or off per item, and a media playlist's Play, which goes round it, each picture for the playlist's time or its own, each video to its end or for a time of its own, past the items switched off in it) · S–M · Medium
 - **In and out points, duration and start delay.** · M · Medium
 - **Media kept with the library.** Every imported file copied into the app's folder, found again when moved, and unused copies cleaned up. (started: pictures put on slides are copied to the Images folder, and copies nothing uses go to the Trash once a day; media bin items and videos stay where they are) · M · Medium
-- **Live video inputs.** Cameras, capture cards, NDI sources and AirPlay as a layer, from the media bin, a slide action or a box on a slide. (started: an NDI source in a box on a slide, picture only) · L · Medium
+- **Live video inputs.** Cameras, capture cards, NDI sources and AirPlay as a layer, from the media bin, a slide action or a box on a slide. (started: NDI pictures in media items and slide boxes) · L · Medium
 - **AirPlay: what is left.** An iPhone, iPad or Mac shows its screen in a box on a slide
   today (picture only, one device at a time, on a Mac; unofficial). Still to come: the device's
   sound through the app's mixer; Windows and Linux; a code on the screen instead of a question,

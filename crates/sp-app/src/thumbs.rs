@@ -37,6 +37,8 @@ struct Thumb {
     /// shown until it has been drawn again at the new one.
     size: (u32, u32),
     overflow: bool,
+    /// The picture drawn for a media tile, which can change while its id stays the same.
+    media: Option<Picture>,
     /// The frame this thumbnail was last shown in.
     last_used: u64,
     /// The addresses of the web page boxes it shows (its slide's and its layout's), so it can be
@@ -237,9 +239,11 @@ impl Thumbs {
                 time: 0.0,
                 backdrop: None,
                 mask: [0.0; 4],
+                ndi_media: None,
                 announcement: None,
             },
             theme,
+            false,
         )
     }
 
@@ -267,9 +271,11 @@ impl Thumbs {
                 time: 0.0,
                 backdrop: None,
                 mask: [0.0; 4],
+                ndi_media: None,
                 announcement: None,
             },
             theme,
+            false,
         )
     }
 
@@ -283,7 +289,8 @@ impl Thumbs {
         Some((thumb.id, thumb.overflow))
     }
 
-    /// The thumbnail for a picture in the media bin. `None` means it will be ready on a later
+    /// The thumbnail for a picture in the media bin, or for an NDI item the newest picture of its
+    /// source (`live`: it changes under the same id). `None` means it will be ready on a later
     /// frame.
     pub fn get_media(
         &mut self,
@@ -291,6 +298,7 @@ impl Thumbs {
         egui_renderer: &mut egui_wgpu::Renderer,
         id: Uuid,
         picture: &Picture,
+        live: bool,
         theme: &Theme,
     ) -> Option<egui::TextureId> {
         self.get_layers(
@@ -305,9 +313,11 @@ impl Thumbs {
                 time: 0.0,
                 backdrop: None,
                 mask: [0.0; 4],
+                ndi_media: None,
                 announcement: None,
             },
             theme,
+            live,
         )
         .map(|(id, _)| id)
     }
@@ -343,6 +353,9 @@ impl Thumbs {
         }
     }
 
+    /// The thumbnail of `layers` kept under `key`, drawn when it isn't kept or is out of date.
+    /// `live` says it is an NDI tile's, whose picture changes under the same key.
+    #[allow(clippy::too_many_arguments)]
     fn get_layers(
         &mut self,
         gpu: &Gpu,
@@ -350,18 +363,26 @@ impl Thumbs {
         (key, of): (Uuid, Uuid),
         layers: &Layers,
         theme: &Theme,
+        live: bool,
     ) -> Option<(egui::TextureId, bool)> {
         let may_draw = may_begin_another(self.drawn_this_frame, self.spent_this_frame);
+        let media = layers.media.filter(|_| live && layers.slide.is_none());
         if let Some(thumb) = self.cache.get_mut(&key) {
             let retry = thumb.failed.is_some_and(|at| at.elapsed() >= RETRY_AFTER);
-            let stale = thumb.size != self.thumb_size;
-            if !retry && (!stale || !may_draw) {
-                thumb.last_used = self.frame;
-                self.stale_shown |= stale;
-                return Some((thumb.id, thumb.overflow));
-            }
-            if let Some(thumb) = self.cache.remove(&key) {
-                egui_renderer.free_texture(&thumb.id);
+            let new_picture = media.is_some_and(|picture| thumb.media.as_ref().is_none_or(|old| !old.same_as(picture)));
+            let resized = thumb.size != self.thumb_size;
+            match kept_thumb(live, (resized, new_picture), (thumb.failed.is_some(), retry), may_draw) {
+                Kept::Shown { stale } => {
+                    thumb.last_used = self.frame;
+                    self.stale_shown |= stale;
+                    return Some((thumb.id, thumb.overflow));
+                }
+                Kept::DrawnOver => {}
+                Kept::DrawnAgain => {
+                    if let Some(thumb) = self.cache.remove(&key) {
+                        egui_renderer.free_texture(&thumb.id);
+                    }
+                }
             }
         }
         if !may_draw {
@@ -393,13 +414,34 @@ impl Thumbs {
                 }
             }
         }
+        // An NDI tile that couldn't be drawn keeps its last picture.
+        if drawn.is_err()
+            && media.is_some()
+            && let Some(thumb) = self.cache.get_mut(&key)
+        {
+            thumb.failed = Some(Instant::now());
+            thumb.last_used = self.frame;
+            return Some((thumb.id, thumb.overflow));
+        }
         let failed = drawn.is_err().then(std::time::Instant::now);
         let overflow = built.overflow && failed.is_none();
         let id = egui_renderer.register_native_texture(&gpu.device, &view, wgpu::FilterMode::Linear);
         let pages = web_pages(layers.slide, theme);
-        let thumb =
-            Thumb { id, of, size: (w, h), overflow, last_used: self.frame, pages, timer, failed, _texture: texture };
-        self.cache.insert(key, thumb);
+        let thumb = Thumb {
+            id,
+            of,
+            size: (w, h),
+            overflow,
+            last_used: self.frame,
+            pages,
+            timer,
+            failed,
+            media: media.cloned(),
+            _texture: texture,
+        };
+        if let Some(old) = self.cache.insert(key, thumb) {
+            egui_renderer.free_texture(&old.id);
+        }
         let ages: Vec<(Uuid, u64)> = self.cache.iter().map(|(id, thumb)| (*id, thumb.last_used)).collect();
         for old in to_evict(&ages, self.max_cached, self.frame) {
             if let Some(thumb) = self.cache.remove(&old) {
@@ -467,6 +509,7 @@ impl Thumbs {
             time: 0.0,
             backdrop: None,
             mask: [0.0; 4],
+            ndi_media: None,
             announcement: None,
         };
         // Only the editor's picture goes over a backdrop: the screens and the small pictures
@@ -575,6 +618,39 @@ pub fn web_pages(slide: Option<&Slide>, theme: &Theme) -> Vec<String> {
         .collect()
 }
 
+/// What becomes of a kept thumbnail this frame (see `kept_thumb`).
+#[derive(Debug, PartialEq, Eq)]
+enum Kept {
+    /// Shown as it is; `stale` asks for the window to be drawn again soon, to draw it anew.
+    Shown { stale: bool },
+    /// Drawn anew now, and shown as it is until the new one takes its place.
+    DrawnOver,
+    /// Let go, and drawn anew now if there is time this frame.
+    DrawnAgain,
+}
+
+/// What becomes of a kept thumbnail: the thumbnails' size changed, or an NDI tile's picture
+/// (`resized`, `new_picture`); it couldn't be drawn, and may be tried again (`failed`,
+/// `retry`); there is time to draw
+/// another this frame (`may_draw`). An NDI tile (`live`) is drawn over its last picture, kept
+/// meanwhile so it never blinks, and one that couldn't be drawn waits for its retry whatever
+/// changed: its picture changes a few times a second. Any other is drawn again at once at a new
+/// size, failed or not.
+fn kept_thumb(live: bool, (resized, new_picture): (bool, bool), (failed, retry): (bool, bool), may_draw: bool) -> Kept {
+    if live {
+        let stale = resized || new_picture;
+        if !may_draw || (!retry && (!stale || failed)) {
+            Kept::Shown { stale: stale && !failed }
+        } else {
+            Kept::DrawnOver
+        }
+    } else if !retry && (!resized || !may_draw) {
+        Kept::Shown { stale: resized }
+    } else {
+        Kept::DrawnAgain
+    }
+}
+
 /// Whether another new thumbnail may be drawn in this frame, `drawn` having been drawn in it
 /// already, in `spent`: the first always, then up to [`PER_FRAME`] while they have taken less
 /// than [`FRAME_BUDGET`].
@@ -596,6 +672,30 @@ fn to_evict(ages: &[(Uuid, u64)], max: usize, current_frame: u64) -> Vec<Uuid> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_an_ndi_tile_that_could_not_be_drawn_waits_for_its_retry_at_a_new_size() {
+        let (fresh, failed, retry) = ((false, false), (true, false), (true, true));
+        let (resized, new_picture, same) = ((true, false), (false, true), (false, false));
+        // A slide's or a picture's thumbnail that couldn't be drawn is drawn again at once at a
+        // new size, as it always was; an NDI tile's waits for its retry, showing what it has.
+        assert_eq!(kept_thumb(false, resized, failed, true), Kept::DrawnAgain);
+        assert_eq!(kept_thumb(true, resized, failed, true), Kept::Shown { stale: false });
+        assert_eq!(kept_thumb(true, new_picture, failed, true), Kept::Shown { stale: false });
+        assert_eq!(kept_thumb(true, new_picture, retry, true), Kept::DrawnOver, "once it may be tried again");
+        // An NDI tile's new picture is drawn over the one it shows; with no time left this
+        // frame it shows that one, and the window is drawn again soon.
+        assert_eq!(kept_thumb(true, new_picture, fresh, true), Kept::DrawnOver);
+        assert_eq!(kept_thumb(true, new_picture, fresh, false), Kept::Shown { stale: true });
+        assert_eq!(kept_thumb(true, same, fresh, true), Kept::Shown { stale: false });
+        // The others as before: kept while nothing changed, stale with no time to draw it
+        // anew, let go and drawn again at a new size or a retry.
+        assert_eq!(kept_thumb(false, same, fresh, true), Kept::Shown { stale: false });
+        assert_eq!(kept_thumb(false, resized, fresh, false), Kept::Shown { stale: true });
+        assert_eq!(kept_thumb(false, resized, fresh, true), Kept::DrawnAgain);
+        assert_eq!(kept_thumb(false, same, retry, true), Kept::DrawnAgain);
+        assert_eq!(kept_thumb(false, same, retry, false), Kept::DrawnAgain, "no time: let go, drawn next frame");
+    }
 
     fn ages(used: &[u64]) -> Vec<(Uuid, u64)> {
         used.iter().map(|u| (Uuid::new_v4(), *u)).collect()

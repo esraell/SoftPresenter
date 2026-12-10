@@ -45,7 +45,12 @@ static LOADER: OnceLock<Loader> = OnceLock::new();
 static SMALL_LOADER: OnceLock<SmallLoader> = OnceLock::new();
 static KEPT: OnceLock<Mutex<Kept>> = OnceLock::new();
 /// Files for the loader thread to read, and what to do once one is read.
-static QUEUE: OnceLock<Mutex<Sender<String>>> = OnceLock::new();
+static QUEUE: OnceLock<Mutex<Sender<PictureWork>>> = OnceLock::new();
+
+enum PictureWork {
+    Read(String),
+    ShrinkNdi(String, u64),
+}
 type Loaded = Box<dyn Fn() + Send + Sync>;
 static ON_LOADED: Mutex<Option<Loaded>> = Mutex::new(None);
 
@@ -144,11 +149,20 @@ fn queue_read(kept: &mut Kept, file: &str) {
     if !kept.reading.insert(file.to_owned()) {
         return;
     }
+    if !queue_picture_work(PictureWork::Read(file.to_owned())) {
+        kept.reading.remove(file);
+    }
+}
+
+fn queue_picture_work(work: PictureWork) -> bool {
     let queue = QUEUE.get_or_init(|| {
-        let (tx, rx) = channel::<String>();
+        let (tx, rx) = channel();
         let started = std::thread::Builder::new().name("pictures".to_owned()).spawn(move || {
-            for file in rx {
-                read_into_kept(&file);
+            for work in rx {
+                match work {
+                    PictureWork::Read(file) => read_into_kept(&file),
+                    PictureWork::ShrinkNdi(source, revision) => shrink_stopped_ndi(&source, revision),
+                }
             }
         });
         if let Err(e) = started {
@@ -156,9 +170,7 @@ fn queue_read(kept: &mut Kept, file: &str) {
         }
         Mutex::new(tx)
     });
-    if queue.lock().map(|tx| tx.send(file.to_owned())).is_err() {
-        kept.reading.remove(file);
-    }
+    queue.lock().is_ok_and(|tx| tx.send(work).is_ok())
 }
 
 /// On the loader thread: reads a file, keeps its picture and small copy, and says it is there.
@@ -481,6 +493,8 @@ pub const NDI_FADE: Duration = Duration::from_millis(500);
 /// What is known of one NDI source's pictures (see [`show_ndi`]).
 #[derive(Clone, Copy)]
 struct NdiTiming {
+    revision: u64,
+    has_picture: bool,
     /// When its newest picture arrived.
     last: Instant,
     /// After a gap long enough for the picture to have begun fading out: when the new picture
@@ -529,9 +543,12 @@ pub fn show_ndi(source: &str, picture: Picture) {
             (now.saturating_duration_since(was.last) > NDI_HOLD).then_some((now, visible))
         });
         let receiving = all.get(source).is_none_or(|was| was.receiving);
-        all.insert(source.to_owned(), NdiTiming { last: now, back, receiving, missing: false });
+        let revision = next_ndi_revision();
+        all.insert(
+            source.to_owned(),
+            NdiTiming { revision, has_picture: true, last: now, back, receiving, missing: false },
+        );
     }
-    NDI_CHANGES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
 }
 
 /// Says whether the app is receiving a source now, and whether it knows the source isn't there.
@@ -539,40 +556,78 @@ pub fn show_ndi(source: &str, picture: Picture) {
 /// nothing is called missing.
 pub fn set_ndi_receiving(source: &str, receiving: bool, missing: bool) {
     let mut starts = false;
+    let mut stopped = None;
     if let Ok(mut all) = NDI.lock() {
         let all = all.get_or_insert_with(HashMap::new);
         let now = Instant::now();
-        let timing =
-            all.entry(source.to_owned()).or_insert(NdiTiming { last: now, back: None, receiving: false, missing });
-        let changed = timing.receiving != receiving || timing.missing != missing;
-        if receiving && !timing.receiving {
-            // Starting afresh: what was kept from the last time is not what the source is
-            // sending now, so it isn't shown while the first picture is awaited.
-            starts = true;
+        let timing = all.entry(source.to_owned()).or_insert(NdiTiming {
+            revision: 0,
+            has_picture: false,
+            last: now,
+            back: None,
+            receiving: false,
+            missing: false,
+        });
+        starts = receiving && !timing.receiving;
+        let stops = timing.receiving && !receiving;
+        if starts {
             timing.last = now;
             timing.back = None;
+            timing.has_picture = false;
+        }
+        if timing.receiving != receiving || timing.missing != missing {
+            timing.revision = next_ndi_revision();
         }
         timing.receiving = receiving;
         timing.missing = missing;
-        if changed {
-            NDI_CHANGES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        }
+        stopped = stops.then_some(timing.revision);
     }
     if starts {
+        // A thumbnail from a previous connection is no longer a live picture. The app calls
+        // this before enabling the new receiver.
         forget_picture(&ndi_key(source));
     }
-    if !receiving {
-        let key = ndi_key(source);
-        if let Some(kept) = KEPT.get()
-            && let Ok(mut kept) = timed_lock(kept)
-            && let Some(Some(picture)) = kept.pictures.get(&key).map(|(picture, _)| picture.clone())
-            && picture.width().max(picture.height()) > SMALL_SIDE
-        {
-            let small = picture.shrunk(SMALL_SIDE);
-            kept.insert(&key, Some(small));
-            kept.live.insert(key);
-        }
+    if let Some(revision) = stopped {
+        queue_picture_work(PictureWork::ShrinkNdi(source.to_owned(), revision));
     }
+}
+
+/// Shrinks a stopped source's still away from the receiver and drawing threads.
+fn shrink_stopped_ndi(source: &str, revision: u64) {
+    let still_stopped = || {
+        NDI.lock().is_ok_and(|all| {
+            all.as_ref().and_then(|all| all.get(source)).is_some_and(|timing| timing.revision == revision)
+        })
+    };
+    if !still_stopped() {
+        return;
+    }
+    let key = ndi_key(source);
+    let Some(picture) = shown(&key).filter(|picture| picture.width().max(picture.height()) > SMALL_SIDE) else {
+        return;
+    };
+    let small = picture.shrunk(SMALL_SIDE);
+    // A restart forgets the old picture before the receiver can publish its first one.
+    if still_stopped()
+        && let Some(kept) = KEPT.get()
+        && let Ok(mut kept) = timed_lock(kept)
+        && kept
+            .pictures
+            .get(&key)
+            .and_then(|(picture, _)| picture.as_ref())
+            .is_some_and(|current| current.same_as(&picture))
+    {
+        kept.insert(&key, Some(small));
+    }
+}
+
+fn next_ndi_revision() -> u64 {
+    NDI_CHANGES.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1
+}
+
+/// Whether a source being received has given a picture recently enough to show.
+pub fn ndi_ready(source: &str) -> bool {
+    ndi_quiet(source).is_some_and(|quiet| quiet < NDI_HOLD) && shown(&ndi_key(source)).is_some()
 }
 
 /// Forgets what is kept of a source's pictures.
@@ -580,8 +635,9 @@ pub fn forget_ndi(source: &str) {
     forget_picture(&ndi_key(source));
     if let Ok(mut all) = NDI.lock()
         && let Some(all) = all.as_mut()
+        && all.remove(source).is_some()
     {
-        all.remove(source);
+        next_ndi_revision();
     }
 }
 
@@ -619,26 +675,31 @@ pub fn ndi_quiet(source: &str) -> Option<Duration> {
     timing.receiving.then(|| Instant::now().saturating_duration_since(timing.last))
 }
 
-/// A number that changes whenever an NDI picture arrives or a source starts or stops being
-/// received: the screens draw again when it has moved.
+/// A number that changes whenever any NDI picture arrives or a source starts or stops being
+/// received. The editor uses it to check for new pictures.
 pub fn ndi_changes() -> u64 {
     NDI_CHANGES.load(std::sync::atomic::Ordering::Relaxed)
 }
 
-/// How visible each of these sources' pictures is now, in the order given: the screens draw
-/// again when one has moved on from what they last drew (during a fade, which no picture
-/// announces).
-pub fn ndi_visibility(sources: &[String]) -> Vec<f32> {
+/// Each source's picture revision and visibility, in order. Unrelated sources leave these
+/// values alone. Visibility also changes during a fade, without a new picture.
+pub fn ndi_activity<'a>(sources: impl IntoIterator<Item = &'a String>) -> Vec<(u64, f32)> {
     let now = Instant::now();
     let all = NDI.lock().ok();
     sources
-        .iter()
+        .into_iter()
         .map(|source| {
-            all.as_ref()
-                .and_then(|all| all.as_ref().and_then(|all| all.get(source)))
-                .map_or(0.0, |timing| ndi_visible(timing.last, timing.back, now))
+            all.as_ref().and_then(|all| all.as_ref().and_then(|all| all.get(source))).map_or((0, 0.0), |timing| {
+                let visible = if timing.has_picture { ndi_visible(timing.last, timing.back, now) } else { 0.0 };
+                (timing.revision, visible)
+            })
         })
         .collect()
+}
+
+/// How visible each source's picture is, in the order given.
+pub fn ndi_visibility<'a>(sources: impl IntoIterator<Item = &'a String>) -> Vec<f32> {
+    ndi_activity(sources).into_iter().map(|(_, visible)| visible).collect()
 }
 
 // ---- A phone's, tablet's or computer's screen shown to this computer -------------------------
@@ -705,7 +766,7 @@ mod mirror_tests {
         assert!(ndi_changes() > before, "the screens are told to draw again");
         let shown = ndi_shown(MIRROR_SOURCE);
         assert!(shown.picture.is_some() && shown.visible == 1.0 && !shown.stopped);
-        assert_eq!(ndi_visibility(&[MIRROR_SOURCE.to_owned()]), [1.0]);
+        assert_eq!(ndi_visibility([MIRROR_SOURCE.to_owned()].iter()), [1.0]);
         assert!(mirror_quiet().is_some_and(|quiet| quiet < Duration::from_secs(1)));
         // No NDI source of any name shows it.
         assert!(ndi_shown("mirror").picture.is_none() && ndi_shown("").picture.is_none());

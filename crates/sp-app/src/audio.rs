@@ -3,6 +3,7 @@
 //! kept in `audio.json`; the files stay where they are.
 
 mod deck;
+pub(crate) mod live;
 mod resample;
 mod ring;
 mod stream;

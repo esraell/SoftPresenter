@@ -431,6 +431,7 @@
   "notices.timelychurch.playlist_offered": "{name} cambió en TimelyChurch; se conserva tu lista, que cambiaste.",
   "notices.timelychurch.removed": "{name} se quitó en TimelyChurch; su lista se queda.",
   "notices.ndi.stopped": "La fuente NDI {source} dejó de enviar. Sus diapositivas se muestran sin ella hasta que vuelva.",
+  "notices.ndi.no_picture": "La fuente NDI {source} no ha enviado ninguna imagen en dos segundos, así que las pantallas han seguido sin ella. Aparecerá en cuanto llegue una imagen.",
   "notices.ask.allow": "Permitir",
   "notices.ask.dont_allow": "No permitir",
   "notices.ask.add": "Añadir",

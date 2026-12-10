@@ -1,15 +1,10 @@
-//! NDI sources in slides: finding them on the network, and receiving the ones a slide on screen
-//! or being edited wants.
-//!
-//! Receiving starts when a slide with an NDI box goes on screen (the audience screens, the
-//! layout behind it, a stage layout) or is opened in the editor, and stops when it has left
-//! both: a slide that is merely in a list of slides receives nothing, and shows the small copy of
-//! the last picture its source sent, if the app has seen one. Each source is received once, on
-//! a thread of its own, however many boxes show it; the thread puts each new picture where every
-//! drawing thread finds it (`sp_render::show_ndi`) and nothing is queued, so a picture is never
-//! older than the one being drawn. Looking for sources runs only while a source is being chosen
-//! (an NDI box selected in the editor) or being received, and stops a little after.
+//! Discovers NDI sources and shares one receiver per source across slide boxes, the Media
+//! layer and visible media tiles. Each receiver publishes the newest frame for the screens and
+//! hands thumbnail samples to a worker.
 
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{SyncSender, sync_channel};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use sp_model::{ObjectKind, ndi_short_name};
@@ -21,39 +16,214 @@ use crate::i18n::{t, tf, tn};
 const GRACE: Duration = Duration::from_secs(3);
 /// How long the finder goes on looking after nothing needs it.
 const FINDER_LINGER: Duration = Duration::from_secs(10);
+const FIRST_PICTURE_LIMIT: Duration = Duration::from_secs(2);
+pub const THUMBNAIL_EVERY: Duration = Duration::from_millis(250);
+/// How often the window looks at the finder while only the media strip or a Source menu could
+/// want a source, and nothing is received.
+const IDLE_LOOK: Duration = Duration::from_secs(1);
+
+#[derive(Default)]
+struct Thumbnail {
+    wanted: AtomicBool,
+    newest: Mutex<Option<sp_render::Picture>>,
+}
+
+type ThumbnailJob = (Arc<Thumbnail>, sp_render::Picture);
 
 /// What the inspector shows of NDI.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct NdiView {
     /// The sources found, as NDI names them, without this app's own outputs.
     pub sources: Vec<String>,
-    /// The finder could not run (NDI is not installed, or too old).
-    pub unavailable: bool,
+    /// No NDI runtime was found on this computer.
+    not_installed: bool,
+    /// Why the finder could not run with the installed runtime.
+    pub finder_failure: Option<String>,
+    /// Discovery has had time to find sources after starting or looking again.
+    pub looked: bool,
     /// The sources that are wanted and not sending.
     pub stopped: Vec<String>,
     /// Asked for by the Look again button; the app takes it.
     pub look_again: bool,
 }
 
+impl NdiView {
+    pub fn unavailable(&self) -> bool {
+        self.not_installed || self.finder_failure.is_some()
+    }
+
+    pub fn media_reason(&self, item: &sp_model::MediaItem) -> Option<&'static str> {
+        item.ndi.as_ref()?;
+        match item.ndi_source() {
+            _ if self.not_installed => Some(t("media.ndi.not_installed", "NDI isn’t installed on this computer")),
+            _ if self.finder_failure.is_some() => {
+                Some(t("media.ndi.unavailable", "NDI can’t be used on this computer"))
+            }
+            None => Some(t("media.ndi.choose", "Choose an NDI source")),
+            Some(source) if self.looked && !self.sources.iter().any(|name| name == source) => {
+                Some(t("media.ndi.missing", "Not found on the network"))
+            }
+            Some(_) => None,
+        }
+    }
+
+    pub fn media_tile_status(&self, item: &sp_model::MediaItem) -> Option<&'static str> {
+        self.media_reason(item).or_else(|| {
+            let source = item.ndi_source()?;
+            if self.is_stopped(source) {
+                return Some(t("media.ndi.not_sending", "Not sending"));
+            }
+            (!self.looked && !self.sources.iter().any(|name| name == source))
+                .then(|| t("media.ndi.looking", "Looking…"))
+        })
+    }
+
+    pub fn is_stopped(&self, source: &str) -> bool {
+        self.stopped.iter().any(|name| name == source)
+    }
+}
+
+/// Keeps the previous Media layer until a newly chosen source has a picture or time is up.
+#[derive(Default)]
+pub struct MediaWait(Option<(String, crate::video_wait::FirstPicture)>);
+
+impl MediaWait {
+    pub fn select(&mut self, source: Option<&str>, now: Instant, notices: &mut crate::notices::Notices) {
+        if self.0.as_ref().map(|(name, _)| name.as_str()) != source {
+            if let Some((_, wait)) = self.0.take()
+                && let Some(text) = wait.notice
+            {
+                notices.withdraw(&text);
+            }
+            self.0 =
+                source.map(|name| (name.to_owned(), crate::video_wait::FirstPicture::new(now, FIRST_PICTURE_LIMIT)));
+        }
+    }
+
+    pub fn keeps(&self) -> bool {
+        self.0.as_ref().is_some_and(|(_, wait)| wait.keeps())
+    }
+
+    pub fn check(
+        &mut self,
+        now: Instant,
+        ready: impl FnOnce(&str) -> bool,
+        notices: &mut crate::notices::Notices,
+    ) -> bool {
+        use crate::video_wait::Change;
+
+        let Some((source, wait)) = self.0.as_mut() else { return false };
+        if !wait.keeps() && !wait.overdue() {
+            return false;
+        }
+        match wait.look(ready(source), now) {
+            Change::Nothing => return false,
+            Change::GaveUp => {
+                let text = tf(
+                    "notices.ndi.no_picture",
+                    "NDI {source} hasn’t sent a picture within two seconds, so the screens went on without it. It will show as soon as a picture arrives.",
+                    &[("source", &crate::i18n::quoted(ndi_short_name(source)))],
+                );
+                notices.trouble(text.clone());
+                wait.notice = Some(text);
+            }
+            Change::CameLate => {
+                if let Some(text) = wait.notice.take() {
+                    notices.withdraw(&text);
+                }
+            }
+            Change::Came => {}
+        }
+        true
+    }
+
+    pub fn due(&self, now: Instant) -> Option<Instant> {
+        // After the deadline, the usual receiver ticks check for a late picture.
+        self.0.as_ref().filter(|(_, wait)| wait.keeps()).and_then(|(_, wait)| wait.due(now))
+    }
+}
+
+/// The receiver only tries the lock, so a mute or source change never stalls capture.
+type AudioSlot = Arc<Mutex<Option<crate::audio::live::Writer>>>;
+
+/// One connection, which can be replaced without losing the source's picture or status.
+struct Connection {
+    incoming: sp_ndi::Incoming,
+    active: Arc<Mutex<bool>>,
+    audio: Option<AudioSlot>,
+}
+
+impl Drop for Connection {
+    fn drop(&mut self) {
+        if let Ok(mut active) = self.active.lock() {
+            *active = false;
+        }
+    }
+}
+
+/// How a source is received: the light stream or the full one, and with its sound or not.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Way {
+    light: bool,
+    sound: bool,
+}
+
+impl Way {
+    /// The Media layer's source live, held while the next one's first picture comes, or next
+    /// in a playing media playlist comes with its sound, so it goes live without being
+    /// connected again (its picture would freeze meanwhile, and its sound start late). Only the
+    /// one live and unmuted is heard (`Inputs::sync_sound`). The rest (a tile, a box on a slide)
+    /// get the picture alone; a tile, and boxes that all ask for it, the light stream.
+    fn of(source: &str, light: bool, (live, held, next): MediaSources<'_>) -> Way {
+        let media = [live, held, next].contains(&Some(source));
+        Way { light, sound: media && !light }
+    }
+}
+
+/// The Media layer's NDI sources: live, held while the next one's first picture comes, and next
+/// in a playing media playlist.
+type MediaSources<'a> = (Option<&'a str>, Option<&'a str>, Option<&'a str>);
+
 /// One source being received.
 struct Receiving {
     source: String,
     light: bool,
-    incoming: sp_ndi::Incoming,
+    connection: Option<Connection>,
+    thumbnail: Arc<Thumbnail>,
     since: Instant,
     /// A picture has come since it started.
     had_picture: bool,
+    /// A picture has come over the full stream as it is connected now: the screens can show it
+    /// (not a tile's light picture, kept from before it was connected again at full quality).
+    full_picture: bool,
     /// The operator has been told it stopped, and it hasn't come back.
     told: bool,
 }
 
-/// What the app does with NDI sources in slides.
+impl Receiving {
+    /// How it is connected now, if it is.
+    fn way(&self) -> Option<Way> {
+        let connection = self.connection.as_ref()?;
+        Some(Way { light: self.light, sound: connection.audio.is_some() })
+    }
+
+    fn stopped_now(&mut self, shown: bool) -> bool {
+        let tell = shown && self.had_picture && !self.told;
+        self.told |= tell;
+        tell
+    }
+}
+
+/// The app’s shared NDI finder and receivers.
 #[derive(Default)]
 pub struct Inputs {
     finder: Option<sp_ndi::Finder>,
     finder_since: Option<Instant>,
     finder_wanted_until: Option<Instant>,
     receiving: Vec<Receiving>,
+    thumbnails: Option<SyncSender<ThumbnailJob>>,
+    sound: crate::audio::live::Live,
+    sounding: Option<(sp_model::Uuid, AudioSlot)>,
 }
 
 /// What a look at the sources found, then at what is wanted, brought.
@@ -63,10 +233,10 @@ pub struct Report {
     pub stopped_now: Vec<String>,
     /// Sources whose first picture has just come.
     pub first: Vec<String>,
-    /// Sources no slide wants any more, which are no longer received.
+    /// Sources no longer wanted or received.
     pub dropped: Vec<String>,
-    /// Whether anything is being received.
-    pub busy: bool,
+    /// When to look again for discovered sources, or let the finder rest.
+    pub discover_at: Option<Instant>,
 }
 
 /// An NDI source as the menu says it: `Camera 1 · STREAM-PC`.
@@ -77,6 +247,14 @@ pub fn menu_name(source: &str) -> String {
     }
 }
 
+/// Keep the chosen source in the list while it is away.
+pub fn source_choices<'a>(view: &'a NdiView, chosen: Option<&'a str>) -> impl Iterator<Item = &'a str> {
+    chosen
+        .filter(|source| !view.sources.iter().any(|name| name.as_str() == *source))
+        .into_iter()
+        .chain(view.sources.iter().map(String::as_str))
+}
+
 /// The sources of the objects that are NDI boxes and shown, each once, with whether every box that
 /// shows it wants the lighter stream.
 pub fn wanted_in(objects: &[sp_model::Object], into: &mut Vec<(String, bool)>) {
@@ -85,11 +263,33 @@ pub fn wanted_in(objects: &[sp_model::Object], into: &mut Vec<(String, bool)>) {
         if source.is_empty() {
             continue;
         }
-        let light = *quality == sp_model::NdiQuality::Light;
-        match into.iter_mut().find(|(have, _)| have == source) {
-            Some(found) => found.1 &= light,
-            None => into.push((source.clone(), light)),
-        }
+        want(source, *quality == sp_model::NdiQuality::Light, into);
+    }
+}
+
+fn want(source: &str, light: bool, into: &mut Vec<(String, bool)>) {
+    match into.iter_mut().find(|(have, _)| have == source) {
+        Some(found) => found.1 &= light,
+        None => into.push((source.to_owned(), light)),
+    }
+}
+
+/// Sound follows the item actually on the Media layer, including during a first-picture wait.
+pub fn audible_media<'a>(
+    show: &sp_engine::Show,
+    on_screen: Option<sp_model::Uuid>,
+    source: Option<&'a str>,
+) -> Option<(sp_model::Uuid, &'a str)> {
+    let id = on_screen.filter(|_| show.output_enabled())?;
+    let item = show.media().iter().find(|item| item.id == id)?;
+    let settings = item.ndi.as_ref()?;
+    (!settings.muted).then_some((id, source?))
+}
+
+/// Media on the screens, or coming next in a playlist, takes the full stream.
+pub fn want_media(source: Option<&str>, into: &mut Vec<(String, bool)>) {
+    if let Some(source) = source {
+        want(source, false, into);
     }
 }
 
@@ -166,77 +366,268 @@ pub fn stopped_notice(source: &str) -> String {
     )
 }
 
+impl Report {
+    pub fn notices_for<'a>(&'a self, shown: &'a [(String, bool)]) -> impl Iterator<Item = &'a str> {
+        self.stopped_now.iter().filter(|source| shown.iter().any(|(name, _)| name == *source)).map(String::as_str)
+    }
+}
+
+/// What a source connected again (`was_light`, now `light`) keeps of its picture: whether the
+/// screens may show it at once, being a full picture (`full_picture`; only its sound was asked for
+/// or let go), and whether it is let go. A tile's light picture is let go when the source goes
+/// full, so the screens never show it frozen, even past the wait for the first full picture;
+/// unless a box shows it (`in_a_box`), which would blink.
+fn reconnected(full_picture: bool, was_light: bool, light: bool, in_a_box: bool) -> (bool, bool) {
+    (full_picture && !was_light && !light, was_light && !light && !in_a_box)
+}
+
+/// When the window looks at the finder again, while it runs and works (`looking`): often while a
+/// source is received (live, held, next, in a box, or in a tile shown), so a picture or a source
+/// coming is seen soon; once a second while one is only wanted (the media strip open with an NDI
+/// item in it, a Source menu); and once more when the finder may rest.
+fn next_look(
+    looking: bool,
+    (receiving, wanted): (bool, bool),
+    until: Option<Instant>,
+    now: Instant,
+) -> Option<Instant> {
+    if !looking {
+        None
+    } else if receiving {
+        Some(now + THUMBNAIL_EVERY)
+    } else if wanted {
+        Some(now + IDLE_LOOK)
+    } else {
+        until
+    }
+}
+
+fn thumbnail_worker() -> SyncSender<ThumbnailJob> {
+    // A busy worker can skip samples. The receiver always returns immediately.
+    let (send, receive) = sync_channel::<ThumbnailJob>(4);
+    let _ = std::thread::Builder::new().name("ndi-thumbnails".to_owned()).spawn(move || {
+        for (thumbnail, picture) in receive {
+            let picture = picture.shrunk(320);
+            if let Ok(mut newest) = thumbnail.newest.lock() {
+                *newest = Some(picture);
+            }
+        }
+    });
+    send
+}
+
+fn connect(source: &str, way: Way, thumbnail: &Arc<Thumbnail>, worker: SyncSender<ThumbnailJob>) -> Connection {
+    let active = Arc::new(Mutex::new(true));
+    let enabled = Arc::clone(&active);
+    let thumbnail = Arc::clone(thumbnail);
+    let name = source.to_owned();
+    let mut sampled: Option<Instant> = None;
+    let on_video = move |video: &sp_ndi::Video<'_>| {
+        let Some(picture) = sp_render::Picture::from_rows(
+            video.width,
+            video.height,
+            video.rows,
+            video.bytes_per_row,
+            sp_render::PixelOrder::Rgba,
+            !video.alpha,
+        ) else {
+            return;
+        };
+        // A callback already in flight from a replaced receiver cannot publish over its successor.
+        if let Ok(enabled) = enabled.lock()
+            && *enabled
+        {
+            let now = Instant::now();
+            if thumbnail.wanted.load(Ordering::Relaxed)
+                && sampled.is_none_or(|at| now.duration_since(at) >= THUMBNAIL_EVERY)
+            {
+                sampled = Some(now);
+                let _ = worker.try_send((Arc::clone(&thumbnail), picture.clone()));
+            }
+            sp_render::show_ndi(&name, picture);
+        }
+    };
+    connection(way, active, |audio| match audio {
+        Some(slot) => {
+            let slot = slot.clone();
+            sp_ndi::Incoming::start_with_audio(source, on_video, move |frame| {
+                if let Ok(mut slot) = slot.try_lock()
+                    && let Some(writer) = slot.as_mut()
+                {
+                    writer.frame(frame);
+                }
+            })
+        }
+        None => sp_ndi::Incoming::start(source, way.light, on_video),
+    })
+}
+
+/// A connection received `way`, started by `start`: only one received with its sound has a slot
+/// for the speakers' writer (`Inputs::sync_sound`), given to `start` to write through, so
+/// nothing a tile or a box receives can be heard.
+fn connection(
+    way: Way,
+    active: Arc<Mutex<bool>>,
+    start: impl FnOnce(Option<&AudioSlot>) -> sp_ndi::Incoming,
+) -> Connection {
+    let audio: Option<AudioSlot> = way.sound.then(|| Arc::new(Mutex::new(None)));
+    let incoming = start(audio.as_ref());
+    Connection { incoming, active, audio }
+}
+
 impl Inputs {
+    pub fn sync_sound(&mut self, live: Option<(sp_model::Uuid, &str)>) {
+        self.sound.reap();
+        let target = live.and_then(|(id, name)| {
+            let connection = self.receiving.iter().find(|have| have.source == name)?.connection.as_ref()?;
+            Some((id, connection.audio.as_ref()?.clone()))
+        });
+        if matches!((&self.sounding, &target), (None, None))
+            || matches!((&self.sounding, &target), (Some((old, slot)), Some((new, next)))
+                if old == new && Arc::ptr_eq(slot, next))
+        {
+            return;
+        }
+        if let Some((_, old)) = self.sounding.take()
+            && let Ok(mut slot) = old.lock()
+        {
+            *slot = None;
+        }
+        if let Some((_, slot)) = &target {
+            match self.sound.start() {
+                Ok(writer) => {
+                    if let Ok(mut slot) = slot.lock() {
+                        *slot = Some(writer);
+                    }
+                }
+                Err(problem) => crate::applog::event("ndi", &format!("could not play NDI sound: {problem}")),
+            }
+        } else {
+            self.sound.stop();
+        }
+        self.sounding = target;
+    }
+
     /// Looks at the finder and at what is wanted: starts and stops receivers and the finder, and
-    /// says what the inspector shows. `wanted` is each source to receive, `choosing` whether a
-    /// source is being chosen (so the finder is wanted though nothing is received).
+    /// says what the inspector shows. `shown` is each source in a box (on the screens or in the
+    /// editor), `media` the Media layer's, and `choosing` keeps the finder running while a source
+    /// is being picked.
     pub fn sync(
         &mut self,
-        wanted: &[(String, bool)],
+        shown: &[(String, bool)],
+        media: MediaSources<'_>,
         choosing: bool,
+        installed: bool,
+        previews: &[String],
         own: &[String],
-        now: Instant,
     ) -> (NdiView, Report) {
         let mut report = Report::default();
-        // The finder: wanted while choosing or receiving, and for a while after.
-        if choosing || !wanted.is_empty() {
+        // Testing aid: SOFTPRESENTER_NDI_FOUND supplies discovered names in a test copy
+        // without opening a finder or receivers.
+        if let Some(names) = crate::testing_aids::var("SOFTPRESENTER_NDI_FOUND") {
+            let found: Vec<String> = names.split('|').map(str::to_owned).collect();
+            return (NdiView { sources: offered(&found, own), looked: true, ..NdiView::default() }, report);
+        }
+        let now = Instant::now();
+        let boxes = shown;
+        // In use: in a box, or the Media layer's source live or held.
+        let mut shown = boxes.to_vec();
+        want_media(media.0, &mut shown);
+        want_media(media.1, &mut shown);
+        let mut wanted = shown.clone();
+        want_media(media.2, &mut wanted);
+        // Discover while needed. During the linger the finder can keep its results, but
+        // the window need only wake once to stop it.
+        let discovering = choosing || !wanted.is_empty() || !previews.is_empty();
+        if discovering {
             self.finder_wanted_until = Some(now + FINDER_LINGER);
         }
-        let finder_wanted = self.finder_wanted_until.is_some_and(|until| until > now);
-        if finder_wanted && self.finder.is_none() && sp_ndi::installed() {
+        let finder_wanted = installed && self.finder_wanted_until.is_some_and(|until| until > now);
+        if finder_wanted && self.finder.is_none() {
             self.finder = Some(sp_ndi::Finder::start());
-            self.finder_since = Some(now);
-        } else if !finder_wanted && self.finder.is_some() {
+        } else if !finder_wanted {
             self.finder = None;
             self.finder_since = None;
         }
+        let state = self.finder.as_ref().map(sp_ndi::Finder::state);
+        if matches!(state, Some(sp_ndi::FinderState::Looking)) {
+            self.finder_since.get_or_insert(now);
+        }
         let found = self.finder.as_ref().map(sp_ndi::Finder::sources).unwrap_or_default();
+        let sources = offered(&found, own);
         let looked = self.finder_since.is_some_and(|since| now.duration_since(since) >= GRACE);
-        let unavailable = self.finder.as_ref().is_some_and(|f| matches!(f.state(), sp_ndi::FinderState::Failed(_)));
+        let finder_failure = match state {
+            Some(sp_ndi::FinderState::Failed(reason)) => Some(reason),
+            _ => None,
+        };
+        for source in previews {
+            if sources.contains(source) || (!looked && self.receiving.iter().any(|have| have.source == *source)) {
+                want(source, true, &mut wanted);
+            }
+        }
+        if !installed {
+            wanted.clear();
+        }
+        report.discover_at = next_look(
+            finder_wanted && finder_failure.is_none(),
+            (!wanted.is_empty(), discovering),
+            self.finder_wanted_until,
+            now,
+        );
 
-        // Receivers: one for each source wanted, none for the rest.
-        self.receiving.retain(|have| {
-            let keep = wanted.iter().any(|(source, light)| *source == have.source && *light == have.light);
+        self.receiving.retain_mut(|have| {
+            let keep = wanted.iter().any(|(source, _)| *source == have.source);
             if !keep {
+                drop(have.connection.take());
                 sp_render::set_ndi_receiving(&have.source, false, false);
                 report.dropped.push(have.source.clone());
             }
             keep
         });
         for (source, light) in wanted {
-            if self.receiving.iter().any(|have| have.source == *source) {
+            let preview = previews.contains(&source);
+            let way = Way::of(&source, light, media);
+            if let Some(have) = self.receiving.iter_mut().find(|have| have.source == source) {
+                have.thumbnail.wanted.store(preview, Ordering::Relaxed);
+                if have.way() != Some(way) {
+                    let in_a_box = boxes.iter().any(|(name, _)| *name == source);
+                    let (still_full, let_go) = reconnected(have.full_picture, have.light, light, in_a_box);
+                    if let_go {
+                        sp_render::forget_ndi(&source);
+                    }
+                    drop(have.connection.take());
+                    have.connection = Some(connect(
+                        &source,
+                        way,
+                        &have.thumbnail,
+                        self.thumbnails.get_or_insert_with(thumbnail_worker).clone(),
+                    ));
+                    have.full_picture = still_full;
+                    have.light = light;
+                    have.since = now;
+                }
                 continue;
             }
-            let name = source.clone();
-            let incoming = sp_ndi::Incoming::start(source, *light, move |video| {
-                // The newest picture, copied once into a picture every drawing thread shares;
-                // NDI's own copy is freed as this returns.
-                let order = sp_render::PixelOrder::Rgba;
-                if let Some(picture) = sp_render::Picture::from_rows(
-                    video.width,
-                    video.height,
-                    video.rows,
-                    video.bytes_per_row,
-                    order,
-                    !video.alpha,
-                ) {
-                    sp_render::show_ndi(&name, picture);
-                }
-            });
+            let thumbnail = Arc::new(Thumbnail::default());
+            thumbnail.wanted.store(preview, Ordering::Relaxed);
+            sp_render::set_ndi_receiving(&source, true, false);
+            let connection =
+                connect(&source, way, &thumbnail, self.thumbnails.get_or_insert_with(thumbnail_worker).clone());
             self.receiving.push(Receiving {
-                source: source.clone(),
-                light: *light,
-                incoming,
+                source,
+                light,
+                connection: Some(connection),
+                thumbnail,
                 since: now,
                 had_picture: false,
+                full_picture: false,
                 told: false,
             });
-            sp_render::set_ndi_receiving(source, true, false);
         }
 
         let mut stopped = Vec::new();
         for receiving in &mut self.receiving {
-            let state = receiving.incoming.state();
+            let state = receiving.connection.as_ref().expect("connected source").incoming.state();
             let sending = state == sp_ndi::IncomingState::Receiving;
             let in_grace = now.duration_since(receiving.since) < GRACE;
             // Not in the list of sources found (once the finder has had its time) counts the
@@ -249,29 +640,40 @@ impl Inputs {
                 receiving.had_picture = true;
                 report.first.push(receiving.source.clone());
             }
+            receiving.full_picture |= sending && !receiving.light;
             let quiet = sp_render::ndi_quiet(&receiving.source).is_some_and(|quiet| quiet >= sp_render::NDI_HOLD);
             let is_stopped = missing || (!in_grace && quiet);
             if is_stopped {
                 stopped.push(receiving.source.clone());
-                if receiving.had_picture && !receiving.told {
-                    receiving.told = true;
+                let is_shown = shown.iter().any(|(name, _)| *name == receiving.source);
+                if receiving.stopped_now(is_shown) {
                     report.stopped_now.push(receiving.source.clone());
                 }
             } else if sending && !quiet {
                 receiving.told = false;
             }
         }
-        report.busy = !self.receiving.is_empty();
-        let view = NdiView { sources: offered(&found, own), unavailable, stopped, look_again: false };
+        let view = NdiView { sources, not_installed: !installed, finder_failure, looked, stopped, look_again: false };
         (view, report)
+    }
+
+    /// Whether the screens can show the source now: a picture has come over its full stream as
+    /// it is connected now, and it is still sending. A tile clicked is connected again at full
+    /// quality, and its light picture, kept meanwhile, would show frozen until then; so the
+    /// screens keep what they showed (`MediaWait`) until the full picture comes.
+    pub fn ready_for_screens(&self, source: &str) -> bool {
+        self.receiving.iter().any(|have| have.source == source && have.full_picture) && sp_render::ndi_ready(source)
+    }
+
+    pub fn thumbnail(&self, source: &str) -> Option<sp_render::Picture> {
+        let receiving = self.receiving.iter().find(|have| have.source == source)?;
+        receiving.thumbnail.newest.lock().ok()?.clone()
     }
 
     /// Starts looking afresh, as the Look again button asks.
     pub fn look_again(&mut self) {
-        if let Some(finder) = &self.finder {
-            finder.look_again();
-            self.finder_since = Some(Instant::now());
-        }
+        self.finder = None;
+        self.finder_since = None;
     }
 
     /// True while anything is being received.
@@ -288,6 +690,164 @@ impl Inputs {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_unmuted_item_on_the_media_layer_can_sound() {
+        use sp_engine::Command;
+
+        let mut show = sp_engine::Show::new(Vec::new());
+        let id = sp_model::Uuid::new_v4();
+        let source = "PC (Lectern)";
+        let index = show.add_media(sp_model::MediaItem::ndi(
+            id,
+            "Lectern".into(),
+            sp_model::NdiMedia { source: Some(source.into()), ..Default::default() },
+        ));
+        assert_eq!(audible_media(&show, None, Some(source)), None, "tile or preview only");
+        show.apply(Command::ShowMedia(index));
+        assert_eq!(audible_media(&show, None, Some(source)), None, "waiting for the first picture");
+        assert_eq!(audible_media(&show, Some(id), Some(source)), Some((id, source)));
+        assert!(show.set_media_ndi_muted(id, true));
+        assert_eq!(audible_media(&show, Some(id), Some(source)), None);
+        assert!(show.set_media_ndi_muted(id, false));
+        assert_eq!(audible_media(&show, Some(id), Some(source)), Some((id, source)));
+        show.apply(Command::SetOutputEnabled(false));
+        assert_eq!(audible_media(&show, Some(id), Some(source)), None);
+
+        // The receivers. A tile's alone gets the light stream without sound: it has no slot for
+        // the speakers (`connect`), so nothing it receives can be heard, whatever the item says.
+        let none = (None, None, None);
+        assert_eq!(Way::of(source, true, none), Way { light: true, sound: false });
+        // The same source on the Media layer (live, held, or next in a playlist) takes the full
+        // stream with its sound, even while its tile is shown (`want` makes it full).
+        let mut wanted = Vec::new();
+        want(source, true, &mut wanted);
+        want_media(Some(source), &mut wanted);
+        assert_eq!(wanted, [(source.to_owned(), false)]);
+        for media in [(Some(source), None, None), (None, Some(source), None), (None, None, Some(source))] {
+            assert_eq!(Way::of(source, false, media), Way { light: false, sound: true }, "{media:?}");
+        }
+        // Only that one: a box on a slide showing another source gets the picture alone.
+        assert_eq!(Way::of("PC (Wide)", false, (Some(source), None, None)), Way { light: false, sound: false });
+    }
+
+    /// A tile's receiver has no way to the speakers: asked to sound (as the live, unmuted item
+    /// would be), it gives nothing. Clicked, its source is connected again with its sound, and
+    /// that is heard; muted, the speakers' writer is taken back.
+    #[test]
+    fn a_tiles_receiver_is_never_heard() {
+        let (source, id) = ("PC (Lectern)", sp_model::Uuid::new_v4());
+        let (sound, _deck) = crate::audio::live::Live::without_a_card(48_000);
+        let mut inputs = Inputs { sound, ..Inputs::default() };
+        let receiving = |way: Way| Receiving {
+            source: source.into(),
+            light: way.light,
+            // As `connect` makes it, with a receiver that starts nothing.
+            connection: Some(connection(way, Arc::default(), |_| sp_ndi::Incoming::idle())),
+            thumbnail: Arc::default(),
+            since: Instant::now(),
+            had_picture: true,
+            full_picture: !way.light,
+            told: false,
+        };
+        let slot = |inputs: &Inputs| inputs.receiving[0].connection.as_ref().and_then(|c| c.audio.clone());
+        inputs.receiving.push(receiving(Way::of(source, true, (None, None, None))));
+        assert!(slot(&inputs).is_none(), "the tile's receiver has no slot for the sound");
+        inputs.sync_sound(Some((id, source)));
+        assert!(inputs.sounding.is_none(), "nothing sounds from it");
+
+        inputs.receiving[0] = receiving(Way::of(source, false, (Some(source), None, None)));
+        inputs.sync_sound(Some((id, source)));
+        let slot = slot(&inputs).expect("the Media layer's receiver has a slot");
+        assert!(matches!(&inputs.sounding, Some((sounding, _)) if *sounding == id));
+        assert!(slot.lock().unwrap().is_some(), "and the speakers' writer is in it");
+
+        inputs.sync_sound(None);
+        assert!(inputs.sounding.is_none() && slot.lock().unwrap().is_none(), "muted: taken back");
+    }
+
+    /// The source a playing media playlist goes on to next is received as the live one is, so it
+    /// goes live without being connected again: no frozen picture, no late sound.
+    #[test]
+    fn going_live_from_next_in_a_playlist_connects_nothing_again() {
+        let (next, after) = ("PC (Next)", "PC (After)");
+        let ahead = Way::of(next, false, (Some("PC (Now)"), None, Some(next)));
+        let live = Way::of(next, false, (Some(next), None, Some(after)));
+        let held = Way::of(next, false, (Some(after), Some(next), None));
+        assert_eq!(ahead, live, "next, then live");
+        assert_eq!(live, held, "live, then held while the one after it comes");
+    }
+
+    /// A tile clicked goes on the screens at full quality: its light picture, kept while it is
+    /// connected again, isn't shown frozen. The screens keep what they showed until the full
+    /// stream's first picture; a source received full already goes on at once.
+    #[test]
+    fn a_tile_going_live_keeps_the_screens_as_they_were_until_its_full_picture() {
+        let source = "Tile going live";
+        let start = Instant::now();
+        let mut inputs = Inputs::default();
+        inputs.receiving.push(Receiving {
+            source: source.into(),
+            light: true,
+            connection: None,
+            thumbnail: Arc::default(),
+            since: start,
+            had_picture: true,
+            full_picture: false,
+            told: false,
+        });
+        sp_render::set_ndi_receiving(source, true, false);
+        sp_render::show_ndi(source, sp_render::Picture::from_rgba(1, 1, vec![9, 9, 9, 255]).unwrap());
+        assert!(sp_render::ndi_ready(source), "the tile's light picture is there");
+        let mut wait = MediaWait::default();
+        let mut notices = crate::notices::Notices::default();
+        wait.select(Some(source), start, &mut notices);
+        assert!(!wait.check(start, |source| inputs.ready_for_screens(source), &mut notices));
+        assert!(wait.keeps(), "the light picture doesn't end the wait");
+        // Connected again at full quality (`sync`), with no picture yet: still waiting.
+        inputs.receiving[0].light = false;
+        let later = start + Duration::from_millis(300);
+        assert!(!wait.check(later, |source| inputs.ready_for_screens(source), &mut notices));
+        assert!(wait.keeps());
+        // Its first full picture comes.
+        inputs.receiving[0].full_picture = true;
+        sp_render::show_ndi(source, sp_render::Picture::from_rgba(1, 1, vec![200, 0, 0, 255]).unwrap());
+        assert!(wait.check(later, |source| inputs.ready_for_screens(source), &mut notices));
+        assert!(!wait.keeps());
+        // Once received full, going on screen again waits for nothing.
+        wait.select(None, later, &mut notices);
+        wait.select(Some(source), later, &mut notices);
+        assert!(wait.check(later, |source| inputs.ready_for_screens(source), &mut notices));
+        assert!(!wait.keeps());
+        sp_render::forget_ndi(source);
+    }
+
+    #[test]
+    fn a_source_connected_again_keeps_only_a_full_picture_and_lets_a_tiles_light_one_go() {
+        // (full picture, was light, light, in a box) → (still full, let go)
+        // A tile clicked: its light picture goes, and the screens wait for the full one.
+        assert_eq!(reconnected(false, true, false, false), (false, true));
+        // Unless a box shows it, kept there until the full one takes its place.
+        assert_eq!(reconnected(false, true, false, true), (false, false));
+        // Full, then full with its sound (going on the Media layer): the full picture stays.
+        assert_eq!(reconnected(true, false, false, false), (true, false));
+        // Full, then light (only the tile wants it now): not a full picture any more.
+        assert_eq!(reconnected(true, false, true, false), (false, false));
+        // A full stream that hadn't sent yet has nothing to keep.
+        assert_eq!(reconnected(false, false, false, false), (false, false));
+    }
+
+    /// The window looks at the finder four times a second only while a source is received; with
+    /// the media strip open on an NDI item and nothing received, once a second.
+    #[test]
+    fn the_finder_is_looked_at_often_only_while_a_source_is_received() {
+        let now = Instant::now();
+        let until = Some(now + FINDER_LINGER);
+        assert_eq!(next_look(true, (true, true), until, now), Some(now + THUMBNAIL_EVERY));
+        assert_eq!(next_look(true, (false, true), until, now), Some(now + Duration::from_secs(1)));
+        assert_eq!(next_look(true, (false, false), until, now), until, "once more, to let it rest");
+        assert_eq!(next_look(false, (true, true), until, now), None, "a finder that can't run");
+    }
 
     fn ndi_object(source: &str, quality: sp_model::NdiQuality) -> sp_model::Object {
         let mut object = sp_model::Object::ndi(source.to_owned());
@@ -314,6 +874,135 @@ mod tests {
         let mut again = Vec::new();
         wanted_in(&[hidden], &mut again);
         assert!(again.is_empty());
+    }
+
+    #[test]
+    fn a_stopped_live_media_source_is_reported_but_a_tile_or_ahead_source_is_quiet() {
+        let mut shown = Vec::new();
+        wanted_in(&[ndi_object("Shared", sp_model::NdiQuality::Light)], &mut shown);
+        want_media(Some("Shared"), &mut shown);
+        want_media(Some("Media"), &mut shown);
+        assert_eq!(shown, [("Shared".to_owned(), false), ("Media".to_owned(), false)]);
+        let report = Report {
+            stopped_now: ["Shared", "Media", "Tile", "Next"].map(str::to_owned).to_vec(),
+            ..Report::default()
+        };
+        assert_eq!(report.notices_for(&shown).collect::<Vec<_>>(), ["Shared", "Media"]);
+    }
+
+    #[test]
+    fn a_source_that_stopped_as_a_tile_is_reported_once_when_shown() {
+        let mut receiving = Receiving {
+            source: "PC (Lectern)".into(),
+            light: true,
+            connection: None,
+            thumbnail: Arc::default(),
+            since: Instant::now(),
+            had_picture: true,
+            full_picture: false,
+            told: false,
+        };
+        assert!(!receiving.stopped_now(false), "the tile alone raises no notice");
+        assert!(!receiving.told, "the tile did not spend the live notice");
+        assert!(receiving.stopped_now(true), "taking it live raises the notice");
+        assert!(!receiving.stopped_now(true), "it is said once");
+    }
+
+    #[test]
+    fn cold_ndi_media_holds_the_layer_until_its_picture_or_two_seconds() {
+        let start = Instant::now();
+        let mut wait = MediaWait::default();
+        let mut notices = crate::notices::Notices::default();
+        let source = "Cold media input";
+        sp_render::set_ndi_receiving(source, true, false);
+        wait.select(Some(source), start, &mut notices);
+        assert!(!wait.check(start, sp_render::ndi_ready, &mut notices));
+        assert!(wait.keeps());
+        let later = start + Duration::from_secs(1);
+        // A slide change sends another frame for the same media without restarting its wait.
+        wait.select(Some(source), later, &mut notices);
+        assert_eq!(wait.due(later), Some(start + Duration::from_secs(2)));
+        sp_render::show_ndi(source, sp_render::Picture::from_rgba(1, 1, vec![255, 0, 0, 255]).unwrap());
+        assert!(wait.check(later, sp_render::ndi_ready, &mut notices));
+        assert!(!wait.keeps());
+
+        wait.select(Some("No signal"), later, &mut notices);
+        assert!(wait.keeps());
+        assert!(!wait.check(later + Duration::from_millis(1999), |_| false, &mut notices));
+        assert!(wait.check(later + Duration::from_secs(2), |_| false, &mut notices));
+        assert!(!wait.keeps());
+        wait.select(None, later, &mut notices);
+        assert!(!wait.keeps());
+        sp_render::forget_ndi(source);
+    }
+
+    #[test]
+    fn ndi_media_without_a_first_picture_raises_a_notice_at_the_limit() {
+        crate::i18n::with_language(crate::i18n::Language::English, || {
+            let mut wait = MediaWait::default();
+            let mut notices = crate::notices::Notices::default();
+            let now = Instant::now();
+            let limit = now + Duration::from_secs(2);
+            wait.select(Some("PC (Lectern)"), now, &mut notices);
+            assert!(!wait.check(now, |_| false, &mut notices));
+            assert_eq!(notices.entries().count(), 0);
+            assert!(wait.check(limit, |_| false, &mut notices));
+            assert!(!wait.keeps());
+            let late = limit + Duration::from_secs(1);
+            assert!(!wait.check(late, |_| false, &mut notices));
+            let entries: Vec<_> = notices.entries().collect();
+            assert_eq!(entries.len(), 1);
+            assert_eq!(entries[0].kind, crate::notices::Kind::Trouble);
+            assert_eq!(
+                entries[0].text,
+                "NDI “Lectern” hasn’t sent a picture within two seconds, so the screens went on without it. It will show as soon as a picture arrives."
+            );
+            assert!(wait.check(late, |_| true, &mut notices));
+            assert_eq!(notices.entries().count(), 0);
+        });
+    }
+
+    #[test]
+    fn a_stopped_tile_displays_its_status_in_place_of_its_picture() {
+        crate::i18n::with_language(crate::i18n::Language::English, || {
+            let item = sp_model::MediaItem::ndi(
+                sp_model::Uuid::new_v4(),
+                "Lectern".into(),
+                sp_model::NdiMedia { source: Some("PC (Lectern)".into()), ..Default::default() },
+            );
+            let mut view = NdiView { sources: vec!["PC (Lectern)".into()], looked: true, ..NdiView::default() };
+            assert_eq!(view.media_tile_status(&item), None);
+            view.stopped.push("PC (Lectern)".into());
+            assert_eq!(view.media_tile_status(&item), Some("Not sending"));
+            assert_eq!(view.media_reason(&item), None, "the stopped source can still be taken live");
+        });
+    }
+
+    #[test]
+    fn discovery_grace_allows_a_source_to_go_live() {
+        crate::i18n::with_language(crate::i18n::Language::English, || {
+            let item = sp_model::MediaItem::ndi(
+                sp_model::Uuid::new_v4(),
+                "Lectern".into(),
+                sp_model::NdiMedia { source: Some("PC (Lectern)".into()), ..Default::default() },
+            );
+            let mut view = NdiView::default();
+            assert_eq!(view.media_tile_status(&item), Some("Looking…"));
+            assert_eq!(view.media_reason(&item), None);
+            view.looked = true;
+            assert_eq!(view.media_reason(&item), Some("Not found on the network"));
+            view.sources.push("PC (Lectern)".into());
+            assert_eq!(view.media_tile_status(&item), None);
+            view.sources.clear();
+            view.looked = false;
+            assert_eq!(view.media_tile_status(&item), Some("Looking…"));
+            assert_eq!(view.media_reason(&item), None);
+            view.not_installed = true;
+            assert_eq!(view.media_tile_status(&item), Some("NDI isn’t installed on this computer"));
+            view.not_installed = false;
+            view.finder_failure = Some("The NDI runtime is too old to receive from other sources.".into());
+            assert_eq!(view.media_tile_status(&item), Some("NDI can’t be used on this computer"));
+        });
     }
 
     #[test]

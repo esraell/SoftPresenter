@@ -431,6 +431,7 @@
   "notices.timelychurch.playlist_offered": "{name}: изменено в TimelyChurch; ваш список, который вы изменили, сохранён.",
   "notices.timelychurch.removed": "{name}: удалено в TimelyChurch; его список остаётся.",
   "notices.ndi.stopped": "Источник NDI {source} перестал передавать. Его слайды показываются без него, пока он не вернётся.",
+  "notices.ndi.no_picture": "Источник NDI {source} не передал изображение за две секунды, и экраны продолжили без него. Он появится, как только поступит изображение.",
   "notices.ask.allow": "Разрешить",
   "notices.ask.dont_allow": "Не разрешать",
   "notices.ask.add": "Добавить",

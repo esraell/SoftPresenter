@@ -1961,7 +1961,7 @@ fn ndi_source(
     let column = caption_column(ui, &[&captions[..], also].concat());
     let room = control_room(column);
     let stopped = !source.is_empty() && view.stopped.contains(source);
-    let runtime = installed && !view.unavailable;
+    let runtime = installed && !view.unavailable();
     row(ui, column, captions[0], |ui| {
         let shown = if source.is_empty() {
             t("inspector.ndi.choose", "Choose a source\u{2026}").to_owned()
@@ -1984,13 +1984,9 @@ fn ndi_source(
             room - again_wide - BETWEEN,
             egui::ComboBox::from_id_salt(("ndi source", object)).selected_text(shown),
             |ui| {
-                // The one chosen stays in the list while it is away.
-                if !source.is_empty() && !view.sources.contains(source) {
-                    let name = crate::ndi_in::menu_name(source);
-                    ui.selectable_value(source, source.clone(), name);
-                }
-                for found in &view.sources {
-                    ui.selectable_value(source, found.clone(), crate::ndi_in::menu_name(found));
+                let selected = source.clone();
+                for found in crate::ndi_in::source_choices(view, (!selected.is_empty()).then_some(selected.as_str())) {
+                    ui.selectable_value(source, found.to_owned(), crate::ndi_in::menu_name(found));
                 }
                 if view.sources.is_empty() {
                     let none = t("inspector.ndi.none_found", "None found yet");

@@ -383,11 +383,11 @@ pub fn show(ui: &mut egui::Ui, state: &mut HomeState, editor: Editor, bar: &Bar,
                 if key.clicked() {
                     state.picture_request = true;
                 }
-                if !media.is_empty() {
+                if media.iter().any(|item| item.ndi.is_none()) {
                     key.context_menu(|ui| {
                         ui.label(t("editor.add.from_media_bin", "From the Media Bin"));
                         egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
-                            for item in media {
+                            for item in media.iter().filter(|item| item.ndi.is_none()) {
                                 if ui.button(item.name.as_str()).clicked() {
                                     state.bin_picture_request = Some(item.id);
                                     ui.close();

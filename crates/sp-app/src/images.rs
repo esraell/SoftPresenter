@@ -89,7 +89,7 @@ pub fn dropped_media_slides<'a>(
     let mut slides = Vec::new();
     let mut problems = Vec::new();
     for item in items {
-        if crate::media::is_video(&item.path) {
+        if item.ndi.is_some() || crate::media::is_video(&item.path) {
             slides.push(crate::home::linked_media_slide(item));
             continue;
         }

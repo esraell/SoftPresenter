@@ -242,6 +242,44 @@ fn say_video_pace(player: &mut sp_video::Player, stopping: bool) {
     }
 }
 
+/// A video or an NDI input can hold the previous Media layer while its first picture comes.
+fn media_can_hold_video(live_video: bool, live_ndi: Option<&str>) -> bool {
+    live_video || live_ndi.is_some()
+}
+
+/// The video going off the Media layer (`outgoing`) plays on as `leaving` while the screens wait
+/// for the next item's first picture, when that is a video or an NDI source (`may_hold`) and
+/// this one reached the screens itself (`ready`). One kept from before goes when nothing may hold.
+fn hand_over_video<V>(leaving: &mut Option<V>, outgoing: Option<V>, may_hold: bool, ready: impl FnOnce(&V) -> bool) {
+    if let Some(video) = outgoing.filter(|video| may_hold && ready(video)) {
+        *leaving = Some(video);
+    }
+    if !may_hold {
+        *leaving = None;
+    }
+}
+
+/// What the screens are told the Media layer holds: its video's pictures, and the rest (`M`: the
+/// picture, how it fills the screen, the NDI source). While they keep what they showed for a new
+/// item's first picture (`waits`), what they were last told (`shown`), with the video that played
+/// there (`leaving`) going on; otherwise what is on the layer `now`, which `shown` then keeps.
+/// Gives back the video that played on once it is no longer shown, to be let go only after the
+/// screens have been told what follows it.
+fn media_for_screens<V, F, M: Clone>(
+    waits: bool,
+    now: (Option<F>, M),
+    shown: &mut M,
+    leaving: &mut Option<V>,
+    frames: impl Fn(&V) -> F,
+) -> ((Option<F>, M), Option<V>) {
+    if waits {
+        ((leaving.as_ref().map(frames), shown.clone()), None)
+    } else {
+        shown.clone_from(&now.1);
+        (now, leaving.take())
+    }
+}
+
 /// Waits, a second at most, until the video players let go have ended their FFmpeg, as the
 /// app quits; the log says if some hadn't.
 fn wait_for_videos_let_go() {
@@ -3573,6 +3611,9 @@ struct App {
     /// The picture behind the words the screens were last told to show, and how it fills them:
     /// what they keep while a video's first picture is still to come.
     media_on_screens: (Option<sp_render::Picture>, sp_model::ImageFit),
+    ndi_media_on_screens: Option<String>,
+    ndi_media_on_screens_item: Option<Uuid>,
+    ndi_media_wait: ndi_in::MediaWait,
     /// The frame the screens were last sent: what they keep, as to the slide, while a page that
     /// has just gone on them is still to draw (`Frame::held_for_page`).
     frame_sent: Option<Frame>,
@@ -3601,6 +3642,7 @@ struct App {
     web_traced: Option<Instant>,
     /// The NDI sources slides on screen or being edited show: finding and receiving them.
     ndi: ndi_in::Inputs,
+    ndi_media_thumbnails: std::collections::HashMap<Uuid, sp_render::Picture>,
     /// `sp_render::ndi_changes` as the editor's picture was last drawn for it, and when.
     ndi_seen: u64,
     ndi_drawn: Option<Instant>,
@@ -4346,18 +4388,18 @@ impl App {
         self.read_ahead_in_cycle();
     }
 
-    /// Has the full-size picture of what a playing media playlist shows next read ahead, so it
-    /// goes on screen sharp.
-    fn read_ahead_in_cycle(&mut self) {
-        let Some(cycle) = self.media_cycle.as_ref() else { return };
+    /// The next item in a playing media playlist, in the same order as the next advance.
+    fn next_in_media_cycle(&self) -> Option<&MediaItem> {
+        let cycle = self.media_cycle.as_ref().filter(|cycle| self.show.live_media() == Some(cycle.shown))?;
         let (items, all) = (self.playlist_media(cycle.playlist), self.playlist_media_all(cycle.playlist));
-        let round = media::Round { items: &items, all: &all, at: cycle.at, shown: cycle.shown };
-        if !round.others() {
-            return;
-        }
-        let next = items[round.next()];
-        if let Some(item) = self.show.media().get(next) {
-            self.bin_pictures.read_ahead(item.id, &item.path);
+        media::Round { items: &items, all: &all, at: cycle.at, shown: cycle.shown }.next_item(self.show.media())
+    }
+
+    /// Reads the next file ahead. For NDI, sync_ndi keeps the next source receiving.
+    fn read_ahead_in_cycle(&mut self) {
+        if let Some(item) = self.next_in_media_cycle().filter(|item| item.ndi.is_none()) {
+            let (id, path) = (item.id, item.path.clone());
+            self.bin_pictures.read_ahead(id, &path);
         }
     }
 
@@ -4378,11 +4420,15 @@ impl App {
         let Some(playlist) = running.home_state.media_playlists.iter().find(|p| p.id == id) else { return Vec::new() };
         // Items missing or that can't be read are gone past, as if not in it; so are those
         // switched off in this playlist.
-        let unavailable = &running.home_state.media_unavailable;
+        let state = &running.home_state;
         let on: Vec<std::path::PathBuf> = playlist.files_on().cloned().collect();
         media::playlist_places(&on, self.show.media())
             .into_iter()
-            .filter(|at| self.show.media().get(*at).is_none_or(|item| !unavailable.contains_key(&item.id)))
+            .filter(|at| {
+                self.show.media().get(*at).is_none_or(|item| {
+                    !state.media_unavailable.contains_key(&item.id) && state.ndi.media_reason(item).is_none()
+                })
+            })
             .collect()
     }
 
@@ -4391,10 +4437,10 @@ impl App {
     fn playlist_media_all(&self, id: Uuid) -> Vec<usize> {
         let Some(running) = self.running.as_ref() else { return Vec::new() };
         let Some(playlist) = running.home_state.media_playlists.iter().find(|p| p.id == id) else { return Vec::new() };
-        let unavailable = &running.home_state.media_unavailable;
+        let state = &running.home_state;
         media::playlist_places(&playlist.files, self.show.media())
             .into_iter()
-            .filter(|at| self.show.media().get(*at).is_none_or(|item| !unavailable.contains_key(&item.id)))
+            .filter(|at| self.show.media().get(*at).is_none_or(|item| !state.media_unavailable.contains_key(&item.id)))
             .collect()
     }
 
@@ -4431,19 +4477,21 @@ impl App {
     /// an item not in the bin, and the operator is told why in a cue.
     fn without_unavailable_media(&mut self, commands: Vec<Command>) -> Vec<Command> {
         let Some(running) = self.running.as_mut() else { return commands };
-        let unavailable = &running.home_state.media_unavailable;
-        if unavailable.is_empty() {
-            return commands;
-        }
+        let state = &running.home_state;
         let mut refused = None;
         let kept = commands
             .into_iter()
             .filter(|command| {
                 let Command::ShowMedia(at) = command else { return true };
                 let Some(item) = self.show.media().get(*at) else { return true };
-                match unavailable.get(&item.id) {
+                let reason = state
+                    .media_unavailable
+                    .get(&item.id)
+                    .map(|why| why.refusal(&item.name))
+                    .or_else(|| state.ndi.media_reason(item).map(str::to_owned));
+                match reason {
                     Some(why) => {
-                        refused = Some(why.refusal(&item.name));
+                        refused = Some(why);
                         false
                     }
                     None => true,
@@ -4820,7 +4868,8 @@ impl App {
                 (id, folder, files)
             })
             .collect();
-        let bin: Vec<(Uuid, std::path::PathBuf)> = self.show.media().iter().map(|i| (i.id, i.path.clone())).collect();
+        let bin: Vec<(Uuid, std::path::PathBuf)> =
+            self.show.media().iter().filter(|i| i.ndi.is_none()).map(|i| (i.id, i.path.clone())).collect();
         let in_use = self.media_in_use();
         let playlists = &running.home_state.media_playlists;
         let changes = self.folder_notes.look(&listings, &bin, playlists, &self.followed_items, &in_use);
@@ -4996,19 +5045,16 @@ impl App {
             }
             return;
         }
-        if let Some((_, mut player)) = self.video.take() {
+        let may_hold = media_can_hold_video(live.is_some(), self.live_ndi_media());
+        let outgoing = self.video.take().map(|(_, mut player)| {
             say_video_pace(&mut player, true);
             applog::event("video", "stopped");
-            // Another video takes its place: it plays on, on the screens, until that one's first
-            // picture has come (one that never reached the screens itself is let go).
-            if live.is_some() && player.ready() {
-                self.video_leaving = Some(player);
-            }
-        }
+            player
+        });
+        // The outgoing video plays on while the screens wait for the next item's first
+        // picture, if this video reached the screens itself.
+        hand_over_video(&mut self.video_leaving, outgoing, may_hold, sp_video::Player::ready);
         self.end_video_wait();
-        if live.is_none() {
-            self.video_leaving = None;
-        }
         let Some(running) = self.running.as_mut() else { return };
         running.home_state.video_live = None;
         let Some(item) = live else { return };
@@ -5405,17 +5451,55 @@ impl App {
         wanted
     }
 
-    /// Starts receiving the NDI sources the slide on screen or being edited shows, and stops
-    /// receiving the rest; keeps what the inspector shows of NDI, and tells the operator when a
-    /// source stops. Nothing is received (and nothing looked for) while no such slide is shown.
-    fn sync_ndi(&mut self) -> ndi_in::Report {
-        let mut wanted = self.live_ndi_wanted();
-        let Some(running) = self.running.as_mut() else { return ndi_in::Report::default() };
-        let mut choosing = false;
-        if let Some(draft) = running.home_state.editing.as_ref() {
-            ndi_in::wanted_in(&draft.slide.objects, &mut wanted);
-            choosing = draft.selected_object().is_some_and(|o| matches!(o.kind, sp_model::ObjectKind::Ndi { .. }));
+    fn live_ndi_media(&self) -> Option<&str> {
+        self.live_ndi_item().and_then(MediaItem::ndi_source)
+    }
+
+    fn live_ndi_item(&self) -> Option<&MediaItem> {
+        self.show.live_media().and_then(|index| self.show.media().get(index)).filter(|item| item.ndi.is_some())
+    }
+
+    fn sync_ndi_sound(&mut self) {
+        let live =
+            ndi_in::audible_media(&self.show, self.ndi_media_on_screens_item, self.ndi_media_on_screens.as_deref());
+        self.ndi.sync_sound(live.filter(|_| self.options.capture_home.is_none()));
+    }
+
+    fn mute_ndi_media(&mut self, id: Uuid, muted: bool) {
+        if self.show.set_media_ndi_muted(id, muted) {
+            self.sync_ndi_sound();
+            self.save_media_list();
+            self.remote.stir();
+            if let Some(running) = self.running.as_ref() {
+                running.home_window.request_redraw();
+            }
         }
+    }
+
+    fn keeps_media(&self) -> bool {
+        self.ndi_media_wait.keeps() || self.video_wait.as_ref().is_some_and(video_wait::FirstPicture::keeps)
+    }
+
+    /// Keeps one receiver for each source on screen, in the editor, coming next, or in a visible
+    /// media tile. Updates discovery for the inspector and media bin.
+    fn sync_ndi(&mut self) -> ndi_in::Report {
+        let mut shown = self.live_ndi_wanted();
+        let live = self.live_ndi_media().map(str::to_owned);
+        let held = self.ndi_media_on_screens.as_deref().filter(|_| self.keeps_media());
+        let next = self.next_in_media_cycle().and_then(MediaItem::ndi_source).map(str::to_owned);
+        let Some(running) = self.running.as_mut() else { return ndi_in::Report::default() };
+        let mut choosing = running.home_state.ndi_media_discovery;
+        if let Some(draft) = running.home_state.editing.as_ref() {
+            ndi_in::wanted_in(&draft.slide.objects, &mut shown);
+            choosing |= draft.selected_object().is_some_and(|o| matches!(o.kind, sp_model::ObjectKind::Ndi { .. }));
+        }
+        let previews: Vec<String> = self
+            .show
+            .media()
+            .iter()
+            .filter(|item| running.home_state.ndi_media_tiles.contains(&item.id))
+            .filter_map(|item| item.ndi_source().map(str::to_owned))
+            .collect();
         if std::mem::take(&mut running.home_state.ndi.look_again) {
             self.ndi.look_again();
         }
@@ -5430,14 +5514,26 @@ impl App {
             .collect();
         // Testing aid: SOFTPRESENTER_NDI also sends under a name, which is no source to show.
         own.extend(testing_aids::var("SOFTPRESENTER_NDI"));
-        let (view, report) = self.ndi.sync(&wanted, choosing, &own, Instant::now());
+        let (view, report) = self.ndi.sync(
+            &shown,
+            (live.as_deref(), held, next.as_deref()),
+            choosing,
+            running.home_state.ndi_available,
+            &previews,
+            &own,
+        );
+        if view.finder_failure != running.home_state.ndi.finder_failure
+            && let Some(reason) = &view.finder_failure
+        {
+            applog::event("ndi", reason);
+        }
+        if (choosing || !previews.is_empty()) && view != running.home_state.ndi {
+            running.home_window.request_redraw();
+        }
         running.home_state.ndi = view;
-        for source in &report.stopped_now {
+        for source in report.notices_for(&shown) {
             applog::event("ndi", &format!("{} stopped sending", sp_model::ndi_short_name(source)));
             running.home_state.notices.trouble(ndi_in::stopped_notice(source));
-        }
-        if !report.stopped_now.is_empty() {
-            // The notice shows at once, on a wake nothing else asked a drawing on.
             running.home_window.request_redraw();
         }
         for source in &report.first {
@@ -5454,7 +5550,14 @@ impl App {
     /// editor shows (at most thirty times a second), and when to look again.
     fn tick_ndi(&mut self) -> (Vec<String>, Vec<String>, Option<Instant>) {
         let report = self.sync_ndi();
+        self.sync_ndi_sound();
         let now = Instant::now();
+        let ndi = &self.ndi;
+        if let Some(running) = self.running.as_mut()
+            && self.ndi_media_wait.check(now, |source| ndi.ready_for_screens(source), &mut running.home_state.notices)
+        {
+            self.refresh_output();
+        }
         let changes = sp_render::ndi_changes();
         let editing = self.running.as_ref().is_some_and(|running| {
             running.home_state.editing.as_ref().is_some_and(|draft| {
@@ -5475,11 +5578,36 @@ impl App {
                 fresh = self.ndi.receiving_sources();
             }
         }
-        let at = match (self.ndi.receiving_any(), editing) {
-            (false, _) => None,
-            (true, true) => Some(now + Duration::from_millis(33)),
-            (true, false) => Some(now + Duration::from_millis(200)),
+        if let Some(running) = self.running.as_mut() {
+            self.ndi_media_thumbnails.retain(|id, _| running.home_state.ndi_media_tiles.contains(id));
+            for item in self.show.media().iter().filter(|item| item.ndi.is_some()) {
+                let view = &running.home_state.ndi;
+                if item.ndi_source().is_some_and(|source| view.is_stopped(source)) {
+                    self.ndi_media_thumbnails.remove(&item.id);
+                    continue;
+                }
+                let picture = item
+                    .ndi_source()
+                    .filter(|_| {
+                        running.home_state.ndi_media_tiles.contains(&item.id) && view.media_reason(item).is_none()
+                    })
+                    .and_then(|source| self.ndi.thumbnail(source));
+                if let Some(new) = picture
+                    && self.ndi_media_thumbnails.get(&item.id).is_none_or(|old| !old.same_as(&new))
+                {
+                    self.ndi_media_thumbnails.insert(item.id, new);
+                    running.home_window.request_redraw();
+                }
+            }
+        }
+        let receiving_at = if self.ndi_media_wait.keeps() || (editing && self.ndi.receiving_any()) {
+            Some(now + Duration::from_millis(33))
+        } else if self.ndi.receiving_any() {
+            Some(now + ndi_in::THUMBNAIL_EVERY)
+        } else {
+            None
         };
+        let at = [receiving_at, report.discover_at, self.ndi_media_wait.due(now)].into_iter().flatten().min();
         (report.first, fresh, at)
     }
 
@@ -6758,7 +6886,17 @@ impl App {
             .map(|(file, player)| (file.clone(), player.frames()))
             .chain(self.web_pages.iter().filter(|web| web.live).map(|web| (web.key.clone(), web.page.frames())))
             .collect();
+        let ndi_media = self.live_ndi_media().map(str::to_owned);
+        let now = Instant::now();
+        if let Some(running) = self.running.as_mut() {
+            self.ndi_media_wait.select(ndi_media.as_deref(), now, &mut running.home_state.notices);
+        }
         self.sync_ndi();
+        if let Some(running) = self.running.as_mut() {
+            let ndi = &self.ndi;
+            self.ndi_media_wait.check(now, |source| ndi.ready_for_screens(source), &mut running.home_state.notices);
+        }
+        let waits = self.keeps_media();
         let mut ndi: Vec<String> = self.live_ndi_wanted().into_iter().map(|(source, _)| source).collect();
         // A phone's screen in a box is watched as an NDI source is, under its own name.
         if self.live_mirror_wanted() {
@@ -6778,30 +6916,35 @@ impl App {
         let next = self.show.upcoming_slide().cloned().map(Arc::new);
         // The screens get the item's full-size picture; until it is read, its small copy.
         let live_item = self.show.live_media().and_then(|index| self.show.media().get(index));
-        let media = self.bin_pictures.for_screens(live_item.map(|item| (item.id, item.path.as_path())));
-        // A video whose first picture is still to come (FFmpeg is being started, which on a
-        // busy computer can take seconds) isn't shown yet: the screens keep the picture, or the
-        // video still playing, that they had, and are told of the new one when its first
-        // picture is there (`tick_video`), so they go from the one to the other with nothing
-        // between. Not for ever: once `video_wait::LIMIT` has passed they go on without it
-        // (its still, if it has one), and its pictures follow as they come.
-        let waits = self.video_wait.as_ref().is_some_and(video_wait::FirstPicture::keeps);
+        let media = self
+            .bin_pictures
+            .for_screens(live_item.filter(|item| item.ndi.is_none()).map(|item| (item.id, item.path.as_path())));
+        // Keep the previous Media layer until the video or NDI source gives its first
+        // picture, or its wait expires. Slide and overlay changes still go through.
         // The video that played on meanwhile is let go only once the screens have been told
         // what follows it.
-        let mut let_go = None;
-        let (video, media, media_fit) = if waits {
-            let leaving = self.video_leaving.as_ref().map(sp_video::Player::frames);
-            (leaving, self.media_on_screens.0.clone(), self.media_on_screens.1)
-        } else {
-            let_go = self.video_leaving.take();
-            self.media_on_screens = (media.clone(), media_fit);
-            (video, media, media_fit)
-        };
+        let ndi_item = live_item.filter(|item| item.ndi.is_some()).map(|item| item.id);
+        let mut shown = (
+            self.media_on_screens.0.clone(),
+            self.media_on_screens.1,
+            self.ndi_media_on_screens.clone(),
+            self.ndi_media_on_screens_item,
+        );
+        let ((video, (media, media_fit, ndi_media, _)), let_go) = media_for_screens(
+            waits,
+            (video, (media, media_fit, ndi_media, ndi_item)),
+            &mut shown,
+            &mut self.video_leaving,
+            sp_video::Player::frames,
+        );
+        (self.media_on_screens.0, self.media_on_screens.1, self.ndi_media_on_screens, self.ndi_media_on_screens_item) =
+            shown;
         let next_media = next.as_deref().and_then(home::media_of);
         // The audience comes first: tell the output before drawing anything for the operator.
         if let Some(output) = running.output.as_ref() {
             let frame = Frame {
-                media: media.clone(),
+                media,
+                ndi_media,
                 video,
                 media_fit,
                 slide_video,
@@ -6832,11 +6975,13 @@ impl App {
         drop(let_go);
         self.refresh_preview(true);
         // The picture or video the slide Next would show is read ahead, so it goes on sharp.
-        if let Some(item) = next_media.and_then(|id| self.show.media().iter().find(|item| item.id == id))
+        if let Some(item) =
+            next_media.and_then(|id| self.show.media().iter().find(|item| item.id == id && item.ndi.is_none()))
             && self.running.as_ref().is_none_or(|running| !running.home_state.media_unavailable.contains_key(&item.id))
         {
             self.bin_pictures.read_ahead(item.id, &item.path);
         }
+        self.sync_ndi_sound();
     }
 
     /// The song on screen's title and its slide's group, for the stage screens.
@@ -6921,6 +7066,7 @@ impl App {
             time: 0.0,
             backdrop: None,
             mask: [0.0; 4],
+            ndi_media: self.ndi_media_on_screens.as_deref().filter(|_| self.show.output_enabled()),
             announcement: announcement.as_ref().map(|shown| (&*shown.slide, &*shown.theme)),
         };
         running.stage_preview_at = Instant::now();
@@ -6946,6 +7092,7 @@ impl App {
                 time: 0.0,
                 backdrop: None,
                 mask: [0.0; 4],
+                ndi_media: None,
                 announcement: None,
             };
             // A picture of an audience screen in the layout shows what the audience preview
@@ -7710,6 +7857,7 @@ impl App {
         let Some(id) = self.show.media().get(index).map(|item| item.id) else { return false };
         let changed = self.show.remove_media(index).media;
         self.bin_pictures.forget(id);
+        self.ndi_media_thumbnails.remove(&id);
         self.followed_items.remove(&id);
         if let Some(cycle) = self.media_cycle.as_mut()
             && let Some(at) = media::place_after_removal(cycle.shown, index)
@@ -7773,21 +7921,8 @@ impl App {
 
     /// The media bin's file and what goes in it now, for the library's writer.
     fn media_list_save(&self) -> Result<writer::Save, String> {
-        let entries = self
-            .show
-            .media()
-            .iter()
-            .map(|item| media::Entry {
-                id: item.id,
-                path: item.path.clone(),
-                fit: item.fit,
-                looping: item.looping,
-                followed: self.followed_items.contains(&item.id),
-                sample: item.sample.clone(),
-            })
-            .collect();
         let playlists = self.running.as_ref().map(|r| r.home_state.media_playlists.clone()).unwrap_or_default();
-        media::list_to_save(&media::List { entries, playlists })
+        media::list_to_save(&media::List::from_bin(self.show.media(), playlists, &self.followed_items))
     }
 
     /// Keeps a song as it is now, so the change about to be made to it can be undone.
@@ -8237,6 +8372,46 @@ impl App {
                 // What is chosen goes into the media playlist shown now, as a drop on it would.
                 let playlist = self.running.as_ref().and_then(|running| running.home_state.media_playlist_shown);
                 self.ask(dialogs::For::AddMedia { playlist }, dialogs::Window::Files(window));
+            }
+            MediaRequest::AddNdi => {
+                let item = media::NdiEntry {
+                    id: Uuid::new_v4(),
+                    position: self.show.media().len(),
+                    settings: sp_model::NdiMedia::default(),
+                    fit: sp_model::ImageFit::Fill,
+                }
+                .item();
+                if let Some(running) = self.running.as_mut() {
+                    let state = &mut running.home_state;
+                    let shown = state.media_playlist_shown;
+                    if let Some(playlist) =
+                        state.media_playlists.iter_mut().find(|p| Some(p.id) == shown && p.arranged_by_hand())
+                    {
+                        playlist.toggle(&item.path);
+                    } else {
+                        state.media_playlist_shown = None;
+                    }
+                    running.home_window.request_redraw();
+                }
+                self.show.add_media(item);
+                self.save_media_list();
+                self.remote_bin_changed();
+            }
+            MediaRequest::NdiMute(id, muted) => self.mute_ndi_media(id, muted),
+            MediaRequest::NdiSource(id, source) => {
+                let Some(at) = self.show.media().iter().position(|item| item.id == id) else { return };
+                let name = sp_model::ndi_short_name(&source).to_owned();
+                let changed = self.show.set_media_ndi_source(at, source, name);
+                self.ndi_media_thumbnails.remove(&id);
+                self.save_media_list();
+                self.remote_bin_changed();
+                if changed.media {
+                    self.refresh_output();
+                }
+                if let Some(running) = self.running.as_mut() {
+                    running.thumbs.forget(id, &mut running.egui_renderer);
+                    running.home_window.request_redraw();
+                }
             }
             MediaRequest::Locate(id) => {
                 // The system's own window, for the one file this item's file is now.
@@ -9379,7 +9554,7 @@ impl App {
             self.show
                 .media()
                 .iter()
-                .find(|item| item.id == id)
+                .find(|item| item.id == id && item.ndi.is_none())
                 .map(|item| (item.name.clone(), item.path.clone(), item.fit, item.looping))
         };
         // A media playlist's name and the bin items in it, in its order.
@@ -9388,7 +9563,13 @@ impl App {
                 let members = playlist
                     .files
                     .iter()
-                    .filter_map(|file| self.show.media().iter().find(|item| &item.path == file).map(|item| item.id))
+                    .filter_map(|file| {
+                        self.show
+                            .media()
+                            .iter()
+                            .find(|item| &item.path == file && item.ndi.is_none())
+                            .map(|item| item.id)
+                    })
                     .collect();
                 (playlist.name.clone(), members)
             })
@@ -13049,6 +13230,7 @@ impl App {
             _ => home::Preview { now: running.preview, before: running.preview_before, amount, undrawn },
         };
         let (show, pictures) = (&self.show, &self.bin_pictures);
+        let ndi_media_thumbnails = &self.ndi_media_thumbnails;
         let (theme_arcs, main_theme) = (&self.theme_arcs, &self.theme);
         let (songs_theme, bible_theme): (&Theme, &Theme) = (&front_theme, &self.theme_for_bible);
         running.home_state.song_templates = template_names(songs_theme);
@@ -13123,12 +13305,15 @@ impl App {
                 }
                 ThumbOf::Media(index) => {
                     let item = show.media().get(index)?;
-                    match pictures.small(item.id) {
+                    match ndi_media_thumbnails.get(&item.id).or_else(|| pictures.small(item.id)) {
                         Some(picture) => thumbs
-                            .get_media(gpu, egui_renderer, item.id, picture, songs_theme)
+                            .get_media(gpu, egui_renderer, item.id, picture, item.ndi.is_some(), songs_theme)
                             .map(|texture| (texture, false)),
                         // Still being read: a plain dark tile until it is there (the window is
                         // woken then), rather than asking to be drawn again and again.
+                        None if item.ndi.is_some() => thumbs
+                            .kept(item.id)
+                            .or_else(|| thumbs.waiting(gpu, egui_renderer).map(|texture| (texture, false))),
                         None => thumbs.waiting(gpu, egui_renderer).map(|texture| (texture, false)),
                     }
                 }
@@ -14968,7 +15153,19 @@ impl App {
                 self.followed_items.insert(entry.id);
             }
         }
-        self.bin_started = Some((Instant::now(), self.show.media().len()));
+        let loaded_files = self.show.media().len();
+        let mut order: Vec<usize> = (0..loaded_files).collect();
+        let mut ndi = saved.ndi;
+        ndi.sort_by_key(|entry| entry.position);
+        for entry in ndi {
+            if self.show.media().iter().any(|item| item.id == entry.id) {
+                continue;
+            }
+            let position = entry.position.min(order.len());
+            order.insert(position, self.show.add_media(entry.item()));
+        }
+        self.show.reorder_media(&order);
+        self.bin_started = Some((Instant::now(), loaded_files));
     }
 
     /// Hands over changed Bible choices, preferences and playlists and returns the next time to
@@ -17201,6 +17398,9 @@ fn main() -> ExitCode {
         video: None,
         video_leaving: None,
         media_on_screens: (None, sp_model::ImageFit::Fill),
+        ndi_media_on_screens: None,
+        ndi_media_on_screens_item: None,
+        ndi_media_wait: ndi_in::MediaWait::default(),
         frame_sent: None,
         song_history,
         live_song_report: None,
@@ -17214,6 +17414,7 @@ fn main() -> ExitCode {
         web_refused: Vec::new(),
         web_traced: None,
         ndi: ndi_in::Inputs::default(),
+        ndi_media_thumbnails: std::collections::HashMap::new(),
         ndi_seen: 0,
         ndi_drawn: None,
         voxlive,
@@ -20544,6 +20745,57 @@ mod tests {
         assert!(stage.texts().iter().any(|(_, words)| words == "One"), "{:?}", stage.texts());
         assert!(!stage.words_hidden, "the stage screens show the words");
         assert!(audience(&show).expect("on screen").words_hidden, "the room doesn't");
+    }
+
+    /// A video on screen when an NDI item takes its place plays on, as the screens are told it,
+    /// until the source's first picture comes (or the wait's limit), and only then is let go: the
+    /// screens go from the moving video to the source in one change.
+    #[test]
+    fn a_video_is_kept_when_ndi_media_takes_its_place() {
+        assert!(media_can_hold_video(false, Some("PC (Lectern)")));
+        assert!(media_can_hold_video(true, None));
+        assert!(!media_can_hold_video(false, None));
+
+        // A player, by its video's name, which is what the screens are given of it.
+        #[derive(Debug, PartialEq)]
+        struct Player(&'static str);
+        let frames = |player: &Player| player.0;
+        let ms = Duration::from_millis;
+        let mut notices = notices::Notices::default();
+        let mut wait = ndi_in::MediaWait::default();
+        let mut leaving = None;
+        // Besides the video: the NDI source the screens show (a picture would go here too).
+        let mut shown: Option<String> = None;
+        for (source, video, picture_at) in [("PC (Lectern)", "Waves", Some(1500)), ("PC (Away)", "Rain", None)] {
+            let told = media_for_screens(false, (Some(video), None), &mut shown, &mut leaving, frames);
+            assert_eq!(told, ((Some(video), None), None), "{video} plays");
+            let start = Instant::now();
+            // The NDI item goes on: the video playing, which reached the screens, plays on.
+            hand_over_video(&mut leaving, Some(Player(video)), media_can_hold_video(false, Some(source)), |_| true);
+            wait.select(Some(source), start, &mut notices);
+            let now = (None, Some(source.to_owned()));
+            let ended = picture_at.unwrap_or(2000);
+            for after in [0, 500, ended - 1] {
+                let ready = |_: &str| false;
+                wait.check(start + ms(after), ready, &mut notices);
+                let (told, let_go) = media_for_screens(wait.keeps(), now.clone(), &mut shown, &mut leaving, frames);
+                assert_eq!(told, (Some(video), None), "{source} at {after} ms: the video still plays");
+                assert!(let_go.is_none() && leaving.is_some(), "{source} at {after} ms");
+            }
+            // Its first picture comes (or the wait's limit): the screens are told the source,
+            // and the video goes.
+            assert!(wait.check(start + ms(ended), |_| picture_at.is_some(), &mut notices));
+            let (told, let_go) = media_for_screens(wait.keeps(), now.clone(), &mut shown, &mut leaving, frames);
+            assert_eq!(told, (None, Some(source.to_owned())), "{source}");
+            assert_eq!(let_go, Some(Player(video)), "{source}");
+            assert!(leaving.is_none());
+            wait.select(None, start + ms(ended), &mut notices);
+        }
+        // A video that never reached the screens isn't played on, nor one followed by a picture.
+        hand_over_video(&mut leaving, Some(Player("Not started")), true, |_| false);
+        assert!(leaving.is_none());
+        hand_over_video(&mut leaving, Some(Player("Clouds")), media_can_hold_video(false, None), |_| true);
+        assert!(leaving.is_none());
     }
 
     #[test]

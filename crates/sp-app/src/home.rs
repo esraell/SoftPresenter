@@ -429,6 +429,10 @@ pub struct HomeState {
     /// The media bin's items that can't be shown now (missing, or can't be read), by id: their
     /// tiles say so, with Locate…. Worked out at each start, never saved.
     pub media_unavailable: std::collections::HashMap<sp_model::Uuid, crate::media::Unavailable>,
+    /// NDI items whose tiles can be seen in the strip.
+    pub ndi_media_tiles: Vec<sp_model::Uuid>,
+    /// The open media strip has NDI items, or an NDI source menu is open.
+    pub ndi_media_discovery: bool,
     pub media_anchor: Option<usize>,
     /// The items of the playlist in front picked out (several with Command or Shift).
     pub item_picks: ItemPicks,
@@ -2328,6 +2332,8 @@ impl Default for HomeState {
             media_lengths: std::collections::HashMap::new(),
             unreadable_songs: Vec::new(),
             media_unavailable: std::collections::HashMap::new(),
+            ndi_media_tiles: Vec::new(),
+            ndi_media_discovery: false,
             media_anchor: None,
             item_picks: ItemPicks::default(),
             removed: Vec::new(),
@@ -3542,6 +3548,8 @@ pub fn home_ui(
         egui::DragAndDrop::clear_payload(ui.ctx());
     }
     crate::quick_help::set_on(ui.ctx(), state.quick_help);
+    state.ndi_media_tiles.clear();
+    state.ndi_media_discovery = false;
     let commands = home_view(ui, show, state, theme, thumb, preview, canvas);
     // Pictures or videos carried from the media strip and let go where nothing takes them
     // (whatever takes them takes them off the pointer): said in the log, with where, so that a
@@ -6410,6 +6418,9 @@ pub enum AudioRequest {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum MediaRequest {
     Choose,
+    AddNdi,
+    NdiSource(sp_model::Uuid, String),
+    NdiMute(sp_model::Uuid, bool),
     /// Locate…: choose where this item's file is now (by its id): one missing or that can't be
     /// read.
     Locate(sp_model::Uuid),
@@ -6519,9 +6530,13 @@ pub fn slide_with_media(slide: &Slide, media: Option<sp_model::Uuid>) -> Slide {
 /// the item plays as the bin has it, looping or not and fitted as it is set to there (Add to
 /// Song as Slide, and a video dragged from the bin into a song).
 pub fn linked_media_slide(item: &sp_model::MediaItem) -> Slide {
-    let name = std::path::Path::new(&item.name)
-        .file_stem()
-        .map_or_else(|| item.name.clone(), |stem| stem.to_string_lossy().into_owned());
+    let name = if item.ndi.is_some() {
+        item.name.clone()
+    } else {
+        std::path::Path::new(&item.name)
+            .file_stem()
+            .map_or_else(|| item.name.clone(), |stem| stem.to_string_lossy().into_owned())
+    };
     Slide { label: Some(name), ..slide_with_media(&Slide::new(Vec::new()), Some(item.id)) }
 }
 
@@ -15969,6 +15984,39 @@ mod tests {
         let mut state = HomeState { sweep: Some(Sweep { list: Picking::Songs, ..sweep }), ..HomeState::default() };
         state.media_removed(0);
         assert!(state.sweep.is_some());
+    }
+
+    #[test]
+    fn a_missing_ndi_tile_says_why_and_a_found_tile_goes_on_the_media_layer() {
+        crate::i18n::with_language(crate::i18n::Language::English, || {
+            let mut show = show(3);
+            let id = sp_model::Uuid::new_v4();
+            let source = "PC (Lectern)";
+            show.add_media(sp_model::MediaItem::ndi(
+                id,
+                "Lectern".into(),
+                sp_model::NdiMedia { source: Some(source.into()), muted: false },
+            ));
+            let ctx = egui::Context::default();
+            let mut state = HomeState::default();
+            // An empty discovery list only means the source is missing after the grace period.
+            state.ndi.looked = true;
+            let output = ctx.run_ui(input(None), |ui| {
+                home_ui(ui, &show, &mut state, &Theme::builtin(), &mut |_| None, Preview::default(), None);
+            });
+            let reason = crate::studio::tests::place_of(&output, "Not found on the network");
+            output.drop_without_applying_deltas();
+            assert!(state.media_tiles[0].contains(reason.expect("reason")));
+            let tile = egui::Id::unique(("media tile", id));
+            assert!(!click_id(&ctx, &mut show, &mut state, tile, 1.0).contains(&Command::ShowMedia(0)));
+            assert!(show.live_media().is_none());
+
+            state.ndi.sources.push(source.into());
+            assert!(click_id(&ctx, &mut show, &mut state, tile, 2.0).contains(&Command::ShowMedia(0)));
+            assert_eq!(show.live_media(), Some(0));
+            show.apply(Command::Clear(sp_engine::Layer::Media));
+            assert!(show.live_media().is_none());
+        });
     }
 
     /// A media tile whose file is missing, or can't be read, says so in place of its picture, in

@@ -279,6 +279,11 @@ impl Round<'_> {
         if self.items.contains(&self.shown) { usual() } else { after_off().unwrap_or_else(usual) }
     }
 
+    /// The bin place of the next item, if the playlist can advance.
+    pub fn next_item<'a>(&self, bin: &'a [sp_model::MediaItem]) -> Option<&'a sp_model::MediaItem> {
+        self.others().then(|| bin.get(self.items[self.next()])).flatten()
+    }
+
     /// Whether the item shown, a video that won't play, counts toward a whole round of the
     /// playlist that wouldn't play: only while it is on in the playlist. One switched off (or
     /// taken out) while it is up is no longer in the round, so the playlist goes on to those
@@ -598,16 +603,65 @@ impl FolderNotes {
     }
 }
 
+/// An NDI item has a position in the bin and no file to open.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct NdiEntry {
+    pub id: Uuid,
+    #[serde(default)]
+    pub position: usize,
+    #[serde(flatten)]
+    pub settings: sp_model::NdiMedia,
+    #[serde(default = "filled")]
+    pub fit: sp_model::ImageFit,
+}
+
+impl NdiEntry {
+    pub fn item(self) -> sp_model::MediaItem {
+        let name = self.settings.source.as_deref().filter(|name| !name.is_empty()).map_or_else(
+            || t("media.ndi.item", "NDI Source").to_owned(),
+            |source| sp_model::ndi_short_name(source).to_owned(),
+        );
+        sp_model::MediaItem { fit: self.fit, ..sp_model::MediaItem::ndi(self.id, name, self.settings) }
+    }
+}
+
 /// What `media.json` keeps: the files in the media bin with how each is shown, and the
 /// media playlists.
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct List {
     pub entries: Vec<Entry>,
+    /// Older builds read the file entries and ignore this field.
+    #[serde(default, deserialize_with = "read_ndi_entries", skip_serializing_if = "Vec::is_empty")]
+    pub ndi: Vec<NdiEntry>,
     #[serde(default)]
     pub playlists: Vec<Playlist>,
 }
 
+fn read_ndi_entries<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Vec<NdiEntry>, D::Error> {
+    let entries = <Vec<serde_json::Value> as serde::Deserialize>::deserialize(deserializer)?;
+    Ok(entries.into_iter().filter_map(|entry| serde_json::from_value(entry).ok()).collect())
+}
+
 impl List {
+    pub fn from_bin(bin: &[sp_model::MediaItem], playlists: Vec<Playlist>, followed: &HashSet<Uuid>) -> Self {
+        let mut list = Self { playlists, ..Self::default() };
+        for (position, item) in bin.iter().enumerate() {
+            if let Some(settings) = &item.ndi {
+                list.ndi.push(NdiEntry { id: item.id, position, fit: item.fit, settings: settings.clone() });
+            } else {
+                list.entries.push(Entry {
+                    id: item.id,
+                    path: item.path.clone(),
+                    fit: item.fit,
+                    looping: item.looping,
+                    followed: followed.contains(&item.id),
+                    sample: item.sample.clone(),
+                });
+            }
+        }
+        list
+    }
+
     /// Reads the file's words. A file from before media settings is a plain list of files. The
     /// error, for the log, says why it isn't a media list.
     pub fn from_json(text: &str) -> Result<List, String> {
@@ -623,7 +677,7 @@ impl List {
                     sample: None,
                 })
                 .collect();
-            return Ok(List { entries, playlists: Vec::new() });
+            return Ok(List { entries, ..List::default() });
         }
         serde_json::from_str(text).map_err(|e| e.to_string())
     }
@@ -1130,7 +1184,7 @@ mod tests {
         assert_eq!(playlist.own.len(), 1, "only the picture's is left: {:?}", playlist.own);
         // Written and read back; a build from before reads the file and knows no time for it.
         playlist.set_own_seconds(video, Some(30));
-        let list = List { entries: Vec::new(), playlists: vec![playlist.clone()] };
+        let list = List { playlists: vec![playlist.clone()], ..List::default() };
         let text = serde_json::to_string(&list).unwrap();
         assert!(text.contains(r#""video_seconds":30"#), "{text}");
         assert_eq!(List::from_json(&text), Ok(list));
@@ -1299,12 +1353,12 @@ mod tests {
     fn a_build_from_before_reads_a_playlist_with_items_off_and_times_and_the_new_one_reads_its() {
         let mut playlist = three();
         // Left as it was, a playlist is written exactly as before: none of the new words.
-        let plain = serde_json::to_string(&List { entries: Vec::new(), playlists: vec![playlist.clone()] }).unwrap();
+        let plain = serde_json::to_string(&List { playlists: vec![playlist.clone()], ..List::default() }).unwrap();
         assert!(!plain.contains("seconds") && !plain.contains("own") && !plain.contains("off"), "{plain}");
         playlist.seconds = Some(5);
         playlist.set_off(Path::new("/m/b.png"), true);
         playlist.set_own_seconds(Path::new("/m/c.png"), Some(3));
-        let list = List { entries: Vec::new(), playlists: vec![playlist.clone()] };
+        let list = List { playlists: vec![playlist.clone()], ..List::default() };
         let text = serde_json::to_string(&list).unwrap();
         assert!(text.contains(r#""seconds":5"#) && text.contains(r#""off":true"#), "{text}");
         // This build reads back all of it.
@@ -1438,6 +1492,91 @@ mod tests {
     }
 
     #[test]
+    fn a_media_playlist_wants_its_next_ndi_source_ahead_at_full_quality() {
+        let source = "PC (Lectern)";
+        let bin = [
+            sp_model::MediaItem::new("Welcome".into(), "Welcome.png".into()),
+            sp_model::MediaItem::new("Off".into(), "Off.png".into()),
+            sp_model::MediaItem::ndi(
+                Uuid::new_v4(),
+                "Lectern".into(),
+                sp_model::NdiMedia { source: Some(source.into()), ..Default::default() },
+            ),
+        ];
+        let mut wanted = Vec::new();
+        let round = Round { items: &[0, 2], all: &[0, 1, 2], at: 0, shown: 0 };
+        crate::ndi_in::want_media(round.next_item(&bin).and_then(sp_model::MediaItem::ndi_source), &mut wanted);
+        assert_eq!(wanted, [(source.to_owned(), false)]);
+        assert!(Round { items: &[0], ..round }.next_item(&bin).is_none());
+    }
+
+    #[test]
+    fn a_bad_ndi_entry_leaves_the_rest_of_the_media_list_readable() {
+        let id = Uuid::new_v4();
+        let last = Uuid::new_v4();
+        let file = Uuid::new_v4();
+        let playlist = Playlist::new("Loop".to_owned());
+        let json = serde_json::json!({
+            "entries": [{"id": file, "path": "Sky.png"}],
+            "ndi": [
+                {"id": id, "source": "PC (Lectern)"},
+                {"id": "bad", "position": 1, "source": "PC (Bad)"},
+                {"id": last, "position": 2, "source": "PC (Wide)"}
+            ],
+            "playlists": [playlist]
+        });
+        let list = List::from_json(&json.to_string()).unwrap();
+        assert_eq!(list.entries[0].id, file);
+        assert_eq!(list.playlists, [playlist]);
+        assert_eq!(list.ndi.iter().map(|entry| (entry.id, entry.position)).collect::<Vec<_>>(), [(id, 0), (last, 2)]);
+    }
+
+    #[test]
+    fn ndi_media_sound_defaults_on_and_a_saved_mute_survives_a_reload() {
+        let id = Uuid::new_v4();
+        let text = serde_json::json!({"entries": [], "ndi": [{"id": id, "source": "PC (Lectern)"}]}).to_string();
+        let mut old = List::from_json(&text).unwrap();
+        assert!(!sp_model::NdiMedia::default().muted);
+        assert!(!old.ndi[0].settings.muted);
+        old.ndi[0].settings.muted = true;
+        let saved = List::from_json(&serde_json::to_string(&old).unwrap()).unwrap();
+        assert!(saved.ndi[0].settings.muted);
+    }
+
+    #[test]
+    fn two_ndi_media_items_round_trip_and_an_older_reader_skips_them() {
+        #[derive(serde::Deserialize)]
+        struct OlderList {
+            entries: Vec<Entry>,
+            playlists: Vec<Playlist>,
+        }
+
+        let mut show = sp_engine::Show::new(Vec::new());
+        let mut pictures = Playlist::new("Loop".into());
+        for (source, short) in [("PC (Lectern)", "Lectern"), ("PC (Wide)", "Wide")] {
+            let id = Uuid::new_v4();
+            let at = show.add_media(sp_model::MediaItem::ndi(id, "NDI Source".into(), sp_model::NdiMedia::default()));
+            show.set_media_ndi_source(at, source.into(), short.into());
+            pictures.toggle(&show.media()[at].path);
+        }
+        show.add_media(sp_model::MediaItem::new("Sky.png".into(), "Sky.png".into()));
+        let list = List::from_bin(show.media(), vec![pictures], &HashSet::new());
+        let text = serde_json::to_string(&list).unwrap();
+        let loaded = List::from_json(&text).unwrap();
+        assert_eq!(loaded, list);
+        let items: Vec<_> = loaded.ndi.into_iter().map(NdiEntry::item).collect();
+        assert_eq!(items.as_slice(), &show.media()[..2]);
+        assert!(items.iter().all(|item| item.ndi.as_ref().is_some_and(|ndi| !ndi.muted)));
+        assert_eq!(playlist_places(&loaded.playlists[0].files, &items), [0, 1]);
+
+        let old: OlderList = serde_json::from_str(&text).unwrap();
+        assert_eq!(old.entries, list.entries);
+        assert_eq!(old.playlists, list.playlists);
+        let files = [sp_model::MediaItem::new("Sky.png".into(), old.entries[0].path.clone())];
+        assert!(playlist_places(&old.playlists[0].files, &files).is_empty());
+    }
+
+    #[test]
     fn an_old_media_list_still_loads_and_a_new_one_keeps_settings_and_playlists() {
         let old = List::from_json(r#"["/a/sky.png", "/a/loop.mp4"]"#).unwrap();
         assert_eq!(old.entries.len(), 2);
@@ -1446,6 +1585,7 @@ mod tests {
         backgrounds.toggle(Path::new("/a/sky.png"));
         assert_eq!(new_playlist_name(std::slice::from_ref(&backgrounds)), "New Media Playlist 2");
         let list = List {
+            ndi: Vec::new(),
             entries: vec![
                 Entry {
                     id: sp_model::Uuid::new_v4(),
@@ -1493,7 +1633,11 @@ mod tests {
             sample: Some("Olive.jpg".to_owned()),
         };
         let other = Entry { sample: None, path: "/media/Sky.png".into(), ..sample.clone() };
-        let list = List { entries: vec![sample, other], playlists: vec![theirs, Playlist::new("Loop".to_owned())] };
+        let list = List {
+            entries: vec![sample, other],
+            playlists: vec![theirs, Playlist::new("Loop".to_owned())],
+            ..List::default()
+        };
         let text = serde_json::to_string(&list).unwrap();
         assert_eq!(text.matches("\"sample\"").count(), 2, "only a sample item and their playlist say so");
         let back = List::from_json(&text).unwrap();

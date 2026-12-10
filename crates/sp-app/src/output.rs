@@ -36,6 +36,7 @@ pub struct Frame {
     /// The picture behind the words, if any. For a video, a still from it, shown until its
     /// first picture comes.
     pub media: Option<Picture>,
+    pub ndi_media: Option<String>,
     /// The video playing behind the words, where its pictures are taken from.
     pub video: Option<sp_video::Frames>,
     /// How the media fills the screen.
@@ -46,7 +47,7 @@ pub struct Frame {
     pub slide_video: Vec<(String, sp_video::Frames)>,
     /// The NDI sources the slide on screen, its layout and the stage layouts show: their
     /// receivers put each new picture where every drawing thread finds it, so the screens only
-    /// look for news (`sp_render::ndi_changes`).
+    /// look for news (`sp_render::ndi_activity`).
     pub ndi: Vec<String>,
     pub slide: Option<Arc<Slide>>,
     pub theme: Arc<Theme>,
@@ -91,6 +92,7 @@ impl Frame {
     fn emptied(&self) -> Frame {
         Frame {
             media: None,
+            ndi_media: None,
             video: None,
             slide_video: Vec::new(),
             ndi: Vec::new(),
@@ -112,6 +114,7 @@ impl Frame {
     pub fn held_for_page(self, held: &Frame) -> Frame {
         Frame {
             media: self.media,
+            ndi_media: self.ndi_media,
             video: self.video,
             media_fit: self.media_fit,
             enabled: self.enabled,
@@ -124,7 +127,7 @@ impl Frame {
 
     /// True while a video plays, as the media or in a box on the slide.
     fn plays_video(&self) -> bool {
-        self.video.is_some() || !self.slide_video.is_empty() || !self.ndi.is_empty()
+        self.video.is_some() || self.ndi_media.is_some() || !self.slide_video.is_empty() || !self.ndi.is_empty()
     }
 }
 
@@ -164,11 +167,12 @@ fn going_on(was: &Frame, now: &Frame) -> GoingOn {
     let mark_looks_new =
         was.end_mark.is_some() && now.end_mark.is_some() && only_end_look_differs(&was.theme, &now.theme);
     let words = !new_slide && (was.words_hidden != now.words_hidden || was.end_mark != now.end_mark || mark_looks_new);
-    let new_media = match (&was.media, &now.media) {
-        (Some(was), Some(now)) => !was.same(now),
-        (None, None) => false,
-        _ => true,
-    };
+    let new_media = was.ndi_media != now.ndi_media
+        || match (&was.media, &now.media) {
+            (Some(was), Some(now)) => !was.same(now),
+            (None, None) => false,
+            _ => true,
+        };
     // The one place the way on is chosen: what has a transition of its own goes on by it, and
     // everything else by the one set for everything.
     let look = if words {
@@ -1422,7 +1426,8 @@ fn same_slide(one: &Frame, other: &Frame) -> bool {
     one.slide.is_some() && one.slide.as_deref() == other.slide.as_deref() && one.version == other.version
 }
 
-/// Whether two frames show the same media (picture and video); never true of no media.
+/// Whether two frames show the same media (picture, video and NDI source); never true of no
+/// media.
 fn same_media(one: &Frame, other: &Frame) -> bool {
     let picture = match (&one.media, &other.media) {
         (Some(one), Some(other)) => one.same(other),
@@ -1434,7 +1439,10 @@ fn same_media(one: &Frame, other: &Frame) -> bool {
         (None, None) => true,
         _ => false,
     };
-    (one.media.is_some() || one.video.is_some()) && picture && video
+    (one.media.is_some() || one.video.is_some() || one.ndi_media.is_some())
+        && picture
+        && video
+        && one.ndi_media == other.ndi_media
 }
 
 impl TakenOff {
@@ -1442,7 +1450,7 @@ impl TakenOff {
     fn of(frame: &Frame, announcement: Option<&Announcement>, overlay: &Overlay) -> TakenOff {
         TakenOff {
             slide: frame.slide.is_some().then(|| frame.clone()),
-            media: (frame.media.is_some() || frame.video.is_some()).then(|| frame.clone()),
+            media: (frame.media.is_some() || frame.video.is_some() || frame.ndi_media.is_some()).then(|| frame.clone()),
             announcement: announcement.map(|announcement| announcement.slide.id),
             props: overlay.props.iter().map(|prop| prop.id).collect(),
             message: overlay.message.clone(),
@@ -1492,6 +1500,7 @@ impl TakenOff {
         if let Some(taken) = &self.media {
             if same_media(taken, frame) {
                 frame.media = None;
+                frame.ndi_media = None;
                 frame.video = None;
                 left = true;
             } else {
@@ -1543,10 +1552,11 @@ impl TakenOff {
 /// The stage message, the timers and a test pattern stay through a take-off, so they don't
 /// count here either: a fault of theirs would otherwise be taken off for ever and never held.
 fn nothing_on(frame: &Frame, announcement: Option<&Announcement>, overlay: &Overlay) -> bool {
-    let Frame { slide, media, video, slide_video, ndi, voxlive, .. } = frame;
+    let Frame { slide, media, ndi_media, video, slide_video, ndi, voxlive, .. } = frame;
     let Overlay { message, props, copyright, stage_message: _, test_pattern: _, timers: _, clock_12: _ } = overlay;
     slide.is_none()
         && media.is_none()
+        && ndi_media.is_none()
         && video.is_none()
         && slide_video.is_empty()
         && ndi.is_empty()
@@ -2439,9 +2449,10 @@ struct Output {
     video_moved_at: Instant,
     /// When a video (or a box's video or NDI picture) last gave a new picture.
     video_came_at: Option<Instant>,
-    /// `sp_render::ndi_changes` as last drawn, and how visible each NDI source then was.
-    ndi_seen: u64,
-    ndi_visible_seen: Vec<f32>,
+    ndi_pictures: NdiPictures,
+    /// Restrict a drawing from a picture poll to the inputs that changed.
+    drawing_picture_changes: bool,
+    video_changed: bool,
     /// The live preview's whole picture, and a fade under way in it: from, to.
     preview_shown: Option<vello::Scene>,
     preview_fade: Option<Fade>,
@@ -2476,6 +2487,18 @@ struct ScreenMotion<'a> {
     props: &'a [Slide],
     targets: &'a [Target],
     ndi_fades: &'a [NdiFade],
+    /// For a drawing made because new pictures came (`draw_video`), what gave them: only a
+    /// screen that shows one of those moves. None counts everything that plays.
+    changed: Option<Changed<'a>>,
+}
+
+/// What gave new pictures since the screens were last drawn (see `Output::take_video_picture`).
+#[derive(Clone, Copy)]
+struct Changed<'a> {
+    /// A video (behind the words, in a box or on the Announcements layer) or a web page box.
+    video: bool,
+    /// The NDI sources, in boxes or behind the words, whose pictures changed.
+    ndi: &'a NdiPictures,
 }
 
 impl ScreenMotion<'_> {
@@ -2494,11 +2517,18 @@ impl ScreenMotion<'_> {
         if self.dark.contains(&id) {
             return false;
         }
+        // In a drawing made because new pictures came, only what gave one counts: a video's
+        // picture doesn't draw a screen that shows only an NDI source again, nor the other way.
+        let video = self.changed.is_none_or(|changed| changed.video);
+        let ndi_boxes = match self.changed {
+            None => !self.frame.ndi.is_empty(),
+            Some(changed) => self.frame.ndi.iter().any(|source| changed.ndi.changed(source)),
+        };
         if let Some((_, layout)) = self.stage.iter().find(|(have, _)| *have == id) {
             // A stage layout's own videos are among the slide's (see `sync_slide_video`).
             return self.stage_on
-                && (boxes_play(self.frame.slide_video.iter().map(|(name, _)| name.as_str()), pages)
-                    || !self.frame.ndi.is_empty()
+                && ((video && boxes_play(self.frame.slide_video.iter().map(|(name, _)| name.as_str()), pages))
+                    || ndi_boxes
                     || layout.templates.first().is_some_and(|t| {
                         crate::stage::sources(t).iter().any(|screen| self.shows_playing(*screen, pages))
                     }));
@@ -2509,7 +2539,7 @@ impl ScreenMotion<'_> {
             return false;
         }
         // A screen being identified is drawn whole.
-        if self.identify.iter().any(|(have, ..)| *have == id) {
+        if video && self.identify.iter().any(|(have, ..)| *have == id) {
             return true;
         }
         // A web page box drawn now: its page is among the live pictures (see `App::refresh_output`).
@@ -2530,13 +2560,13 @@ impl ScreenMotion<'_> {
                     })
                 })
         };
-        let live_pages = pages && self.frame.slide_video.iter().any(|(name, _)| sp_render::is_web_key(name));
+        let live_pages = video && pages && self.frame.slide_video.iter().any(|(name, _)| sp_render::is_web_key(name));
         // The boxes are on the slide (or its layout): a screen that doesn't show it now (its
         // layer left out, or VoxLive's captions while it leaves them out) doesn't change with
         // them, so a live display's pictures aren't drawn again for it.
         let in_slide = slide_shown(&look, self.frame)
-            && (!self.frame.ndi.is_empty()
-                || boxes_play(self.frame.slide_video.iter().map(|(name, _)| name.as_str()), false)
+            && (ndi_boxes
+                || (video && boxes_play(self.frame.slide_video.iter().map(|(name, _)| name.as_str()), false))
                 || (live_pages
                     && self.frame.slide.as_ref().is_some_and(|slide| {
                         let theme = screen_theme(self.themes, id, &self.frame.theme);
@@ -2553,11 +2583,15 @@ impl ScreenMotion<'_> {
         let in_props =
             overlay_pages && look.props && self.props.iter().any(|prop| slide_has_page(prop, None, look.voxlive));
         let announced = self.announcement.filter(|shown| shown.shows_on(&look)).is_some_and(|shown| {
-            shown.video.is_some()
+            (video && shown.video.is_some())
                 || (overlay_pages && slide_has_page(&shown.slide, shown.theme.template_for(&shown.slide), look.voxlive))
         });
+        // An NDI source behind the words, on a screen that shows the media (`ScreenLayers`).
+        let ndi_media = self.frame.ndi_media.as_ref().is_some_and(|source| {
+            look.media && look.see_through.is_none() && self.changed.is_none_or(|changed| changed.ndi.changed(source))
+        });
         let playing = Playing {
-            behind: self.frame.video.is_some() || self.has_video_picture,
+            behind: ndi_media || (video && (self.frame.video.is_some() || self.has_video_picture)),
             in_boxes: in_slide || in_props,
             announced,
         };
@@ -2859,6 +2893,7 @@ impl Output {
             fonts: Fonts::new(),
             frame: Frame {
                 media: None,
+                ndi_media: None,
                 video: None,
                 media_fit: sp_model::ImageFit::Fill,
                 slide_video: Vec::new(),
@@ -2964,8 +2999,9 @@ impl Output {
             preview_wake_at: None,
             video_moved_at: Instant::now(),
             video_came_at: None,
-            ndi_seen: 0,
-            ndi_visible_seen: Vec::new(),
+            ndi_pictures: NdiPictures::default(),
+            drawing_picture_changes: false,
+            video_changed: false,
             preview_shown: None,
             preview_fade: None,
             preview_screen: None,
@@ -3460,6 +3496,73 @@ fn serve(output: &mut Output, rx: &Receiver<OutputMsg>) {
         // so is one that was passed over, now that its next picture has come.
         if close_changed || window_came {
             output.show_windows_again();
+        }
+    }
+}
+
+#[derive(Default)]
+struct NdiPictures {
+    seen: Vec<(u64, f32)>,
+    moved: Vec<String>,
+}
+
+impl NdiPictures {
+    fn poll(&mut self, frame: &Frame) -> bool {
+        self.moved.clear();
+        if frame.ndi.is_empty() && frame.ndi_media.is_none() {
+            self.seen.clear();
+            return false;
+        }
+        let sources = frame.ndi.iter().chain(frame.ndi_media.iter());
+        let seen = sp_render::ndi_activity(sources.clone());
+        for (index, source) in sources.enumerate() {
+            if self.seen.get(index) != seen.get(index) {
+                self.moved.push(source.clone());
+            }
+        }
+        self.seen = seen;
+        !self.moved.is_empty()
+    }
+
+    fn changed(&self, source: &str) -> bool {
+        self.moved.iter().any(|name| name == source)
+    }
+}
+
+/// The look and state used to assemble a screen's drawing layers.
+#[derive(Default)]
+struct ScreenLayers {
+    look: crate::screens::Look,
+    see_through: bool,
+    dark: bool,
+    stage: bool,
+    test_pattern: bool,
+}
+
+impl ScreenLayers {
+    fn ndi_media<'a>(&self, frame: &'a Frame) -> Option<&'a str> {
+        frame.ndi_media.as_deref().filter(|_| {
+            frame.enabled && self.look.media && !self.see_through && !self.dark && !self.stage && !self.test_pattern
+        })
+    }
+
+    fn layers<'a>(&self, frame: &'a Frame, content: &'a Content, time: f32) -> Layers<'a> {
+        let (media, slide, overlay, _, announcement) = content;
+        let backdrop = if self.see_through {
+            Some(CLEAR)
+        } else {
+            (self.look.color != sp_model::Rgba::BLACK).then_some(self.look.color)
+        };
+        Layers {
+            media_fit: frame.media_fit,
+            media: media.as_ref(),
+            slide: slide.as_deref(),
+            overlay: overlay.as_deref(),
+            time,
+            backdrop,
+            mask: self.look.mask,
+            ndi_media: self.ndi_media(frame),
+            announcement: announcement.as_ref().map(|shown| (&*shown.slide, &*shown.theme)),
         }
     }
 }
@@ -4046,6 +4149,28 @@ impl Output {
             props: &self.overlay.props,
             targets: &self.targets,
             ndi_fades: &self.ndi_fades,
+            changed: None,
+        }
+    }
+
+    /// As [`Output::screen_motion`], for the drawing under way: one made because new pictures
+    /// came (`draw_video`) counts only what gave them, so a screen showing none of those keeps
+    /// the picture it has.
+    fn drawing_motion(&self) -> ScreenMotion<'_> {
+        let changed =
+            self.drawing_picture_changes.then_some(Changed { video: self.video_changed, ndi: &self.ndi_pictures });
+        ScreenMotion { changed, ..self.screen_motion() }
+    }
+
+    /// How a screen lays out its layers: its look, and what leaves the NDI media out.
+    fn screen_layers(&self, id: Uuid) -> ScreenLayers {
+        let stage = self.is_stage(id);
+        ScreenLayers {
+            look: if stage { crate::screens::Look::default() } else { self.look_of(id) },
+            see_through: self.see_through(id).is_some(),
+            dark: self.dark.contains(&id),
+            stage,
+            test_pattern: self.overlay.test_pattern.is_some(),
         }
     }
 
@@ -4159,8 +4284,8 @@ impl Output {
     /// has `build` make of it what it needs: the whole picture, or only a part of it.
     fn show_with<R>(&mut self, id: Uuid, frame: &Frame, build: impl FnOnce(&mut Fonts, &Layers, &Theme) -> R) -> R {
         let content = self.content_for(id, frame);
-        let see_through = self.see_through(id).is_some();
-        let (media, slide, overlay, theme, announcement) = if see_through {
+        let screen = self.screen_layers(id);
+        let content = if screen.see_through {
             let mut kept = std::mem::take(&mut self.plain_themes);
             let content = see_through_content(content, |theme| plain_theme(&mut kept, theme));
             self.plain_themes = kept;
@@ -4170,24 +4295,12 @@ impl Output {
         };
         // Scrolling text moves on from when the slide was fully on screen.
         let time = Instant::now().checked_duration_since(self.slide_on).map_or(0.0, |since| since.as_secs_f32());
-        // A stage screen keeps the plain look.
-        let look = if self.is_stage(id) { crate::screens::Look::default() } else { self.look_of(id) };
-        let backdrop =
-            if see_through { Some(CLEAR) } else { (look.color != sp_model::Rgba::BLACK).then_some(look.color) };
-        let layers = Layers {
-            media_fit: frame.media_fit,
-            media: media.as_ref(),
-            slide: slide.as_deref(),
-            overlay: overlay.as_deref(),
-            time,
-            backdrop,
-            mask: look.mask,
-            announcement: announcement.as_ref().map(|shown| (&*shown.slide, &*shown.theme)),
-        };
+        let layers = screen.layers(frame, &content, time);
+        let theme = &content.3;
         // A stage screen's screen pictures show those screens' own pictures of this moment.
         let pictures = self.screen_pictures(id, frame);
         let fonts = &mut self.fonts;
-        sp_render::with_screen_pictures(pictures, || build(fonts, &layers, &theme))
+        sp_render::with_screen_pictures(pictures, || build(fonts, &layers, theme))
     }
 
     /// Whether the slide on a screen can be drawn once into a texture and laid over the video
@@ -4202,6 +4315,7 @@ impl Output {
             && self.video_picture.is_some()
             && frame.slide_video.is_empty()
             && frame.ndi.is_empty()
+            && frame.ndi_media.is_none()
             && self.announcement.as_ref().is_none_or(|shown| shown.video.is_none())
             && self.overlay.test_pattern.is_none()
             && self.identify.is_empty()
@@ -4327,7 +4441,7 @@ impl Output {
         // one it had is out of date. (Said for every such picture; the source acts on it once.)
         let mut forget = ndi_out_of_date(&seen, changed);
         if which != Which::All {
-            forget.retain(|id| which.takes(self.screen_motion().ndi_moves(*id), self.is_stage(*id)));
+            forget.retain(|id| which.takes(self.drawing_motion().ndi_moves(*id), self.is_stage(*id)));
         }
         // A picture still on its way back from the GPU does not go to a source nobody is
         // watching any more, which would throw it away. It was newer than the one the source
@@ -4390,7 +4504,7 @@ impl Output {
                 break;
             }
             // Its picture is the one its sources are sending.
-            if !which.takes(self.screen_motion().ndi_moves(group.of), self.is_stage(group.of)) {
+            if !which.takes(self.drawing_motion().ndi_moves(group.of), self.is_stage(group.of)) {
                 continue;
             }
             // A fade that is only beginning (the windows are still to be drawn, and its clock
@@ -4823,7 +4937,9 @@ impl Output {
             && !self.building()
             && !self.scrolling()
             && !self.identify_breathing();
+        self.drawing_picture_changes = true;
         self.draw_with(false, video_drawing(steady, time_moves, self.audience_ticks()), steady);
+        self.drawing_picture_changes = false;
     }
 
     /// Draws the screens: all of them, or just those `which` takes.
@@ -5046,7 +5162,8 @@ impl Output {
                 (target.shown, target.fade) = (None, None);
                 continue;
             }
-            if !which.takes(self.screen_motion().shows_video(id), self.is_stage(id)) && self.targets[index].up_to_date()
+            if !which.takes(self.drawing_motion().shows_video(id), self.is_stage(id))
+                && self.targets[index].up_to_date()
             {
                 continue;
             }
@@ -5085,7 +5202,7 @@ impl Output {
         }
         self.windows_behind = None;
         // The preview follows, fading if the screens do.
-        if which == Which::All || self.screen_motion().shows_video(self.preview_screen.unwrap_or(Uuid::nil())) {
+        if which == Which::All || self.drawing_motion().shows_video(self.preview_screen.unwrap_or(Uuid::nil())) {
             self.draw_live_preview(&frame, new_picture, steady_video);
         }
         if fading || ndi_fading {
@@ -5261,7 +5378,8 @@ impl Output {
         let after = crate::testing_aids::capture_var("SOFTPRESENTER_CAPTURE_OUTPUT_AFTER").and_then(|s| s.parse().ok());
         let started = *STARTED.get_or_init(Instant::now);
         // Taken once something is on screen.
-        let showing = frame.slide.is_some() || frame.media.is_some() || self.announcement.is_some();
+        let showing =
+            frame.slide.is_some() || frame.media.is_some() || frame.ndi_media.is_some() || self.announcement.is_some();
         if started.elapsed().as_secs_f32() < after.unwrap_or(3.0)
             || !showing
             || CAPTURE_DONE.swap(true, std::sync::atomic::Ordering::Relaxed)
@@ -5405,20 +5523,6 @@ impl Output {
                 new = true;
             }
         }
-        // An NDI source's receiver has already put its newest picture where the drawing threads
-        // find it; all that is left is to see whether a new one has come, or a fade has moved
-        // on (a source that stopped holds its picture two seconds, then fades out over half a
-        // second, which no picture announces).
-        if !self.frame.ndi.is_empty() {
-            let changes = sp_render::ndi_changes();
-            let visible = sp_render::ndi_visibility(&self.frame.ndi);
-            if changes != self.ndi_seen || visible != self.ndi_visible_seen {
-                self.ndi_seen = changes;
-                self.ndi_visible_seen = visible;
-                self.video_pictures += 1;
-                new = true;
-            }
-        }
         // A video on the Announcements layer, the same way: its box shows its newest picture.
         if let Some((name, frames)) = self.announcement.as_ref().and_then(|shown| shown.video.as_ref())
             && let Some(picture) = copied_from(frames, &mut self.held)
@@ -5426,6 +5530,13 @@ impl Output {
             let showing = Instant::now();
             sp_render::show_picture(name, picture);
             self.held.since(Part::VideoCopy, For::Nothing, showing);
+            self.video_pictures += 1;
+            new = true;
+        }
+        self.video_changed = new;
+        // Receivers publish to the renderer directly. Only a source named in this frame
+        // can have changed it, including the steps of a fade when the sender goes quiet.
+        if self.ndi_pictures.poll(&self.frame) {
             self.video_pictures += 1;
             new = true;
         }
@@ -6507,6 +6618,7 @@ mod tests {
     fn frame_of(show: &sp_engine::Show, transition: sp_model::Transition) -> Frame {
         Frame {
             media: None,
+            ndi_media: None,
             video: None,
             media_fit: sp_model::ImageFit::Fill,
             slide_video: Vec::new(),
@@ -6525,6 +6637,55 @@ mod tests {
             end_mark: None,
             voxlive: false,
         }
+    }
+
+    #[test]
+    fn preview_tiles_do_not_mark_outputs_for_redraw() {
+        let show = sp_engine::Show::new(Vec::new());
+        let mut frame = frame_of(&show, sp_model::Transition::default());
+        let mut pictures = NdiPictures::default();
+        let red = Picture::from_rgba(1, 1, vec![255, 0, 0, 255]).unwrap();
+        let tiles = ["Tile 1 redraw test", "Tile 2 redraw test"];
+        for source in tiles {
+            sp_render::show_ndi(source, red.clone());
+            assert!(!pictures.poll(&frame));
+        }
+        let live = "Live redraw test";
+        frame.ndi_media = Some(live.to_owned());
+        sp_render::show_ndi(live, red.clone());
+        assert!(pictures.poll(&frame));
+        for source in tiles {
+            sp_render::show_ndi(source, red.clone());
+            assert!(!pictures.poll(&frame), "a tile does not redraw even an output with another source live");
+            sp_render::forget_ndi(source);
+        }
+        sp_render::show_ndi(live, red);
+        assert!(pictures.poll(&frame));
+        assert!(pictures.changed(live));
+        sp_render::forget_ndi(live);
+    }
+
+    #[test]
+    fn output_layers_only_include_ndi_media_on_eligible_screens() {
+        use crate::screens::Look;
+
+        let show = sp_engine::Show::new(Vec::new());
+        let mut frame = frame_of(&show, sp_model::Transition::default());
+        frame.ndi_media = Some("T".into());
+        let content = (None, None, None, frame.theme.clone(), None);
+        let audience = ScreenLayers::default();
+        assert_eq!(audience.layers(&frame, &content, 0.0).ndi_media, Some("T"));
+        for screen in [
+            ScreenLayers { look: Look { media: false, ..Look::default() }, ..ScreenLayers::default() },
+            ScreenLayers { dark: true, ..ScreenLayers::default() },
+            ScreenLayers { stage: true, ..ScreenLayers::default() },
+            ScreenLayers { test_pattern: true, ..ScreenLayers::default() },
+            ScreenLayers { see_through: true, ..ScreenLayers::default() },
+        ] {
+            assert_eq!(screen.layers(&frame, &content, 0.0).ndi_media, None);
+        }
+        frame.enabled = false;
+        assert_eq!(audience.layers(&frame, &content, 0.0).ndi_media, None);
     }
 
     fn no_values() -> crate::links::Values<'static> {
@@ -6878,6 +7039,25 @@ mod tests {
         // A screen that leaves the slide layer out shows neither, whatever its switch.
         let lobby = Look { slides: false, ..Look::default() };
         assert!(!slide_shown(&lobby, &verse) && !slide_shown(&lobby, &captions));
+    }
+
+    #[test]
+    fn choosing_switching_and_clearing_ndi_media_uses_the_media_transition() {
+        let show = sp_engine::Show::new(Vec::new());
+        let clear = Frame {
+            media_transition: sp_model::Transition::of(sp_model::TransitionKind::Push),
+            ..frame_of(&show, sp_model::Transition::default())
+        };
+        let first = Frame { ndi_media: Some("PC (Lectern)".into()), ..clear.clone() };
+        let second = Frame { ndi_media: Some("PC (Wide)".into()), ..first.clone() };
+        assert!(first.plays_video());
+        for (from, to) in [(&clear, &first), (&first, &second), (&second, &clear)] {
+            let change = going_on(from, to);
+            assert!(change.new_media);
+            assert!(!change.new_slide);
+            assert_eq!(change.look, clear.media_transition);
+        }
+        assert_eq!(second.clone().held_for_page(&first).ndi_media, second.ndi_media);
     }
 
     /// Whatever goes on screen with no transition of its own goes on by the one set (here a
@@ -7927,6 +8107,25 @@ mod tests {
         assert!(taken.layers(&with(Some(next.id))).is_empty() && taken.layers(&with(None)).is_empty());
     }
 
+    /// An NDI source on the Media layer is taken off as a picture is: the screens start over
+    /// without it, and the window clears the layer while it still holds that source.
+    #[test]
+    fn an_ndi_source_on_the_media_layer_is_taken_off_as_a_picture_is() {
+        use sp_engine::Layer;
+        let bad = slide_saying("Bad");
+        let camera = |name: &str| Frame { ndi_media: Some(name.to_owned()), ..frame_with(&bad) };
+        let on = camera("PC (Camera)");
+        assert!(on.emptied().ndi_media.is_none(), "the screens start over without it");
+        let taken = TakenOff::of(&on, None, &Overlay::default());
+        let sent = |frame: Frame| LastSent { frame: Some(frame), announcement: None, overlay: Overlay::default() };
+        assert_eq!(taken.layers(&sent(on.clone())), [Layer::Slides, Layer::Media]);
+        // Another source put on meanwhile stays.
+        assert_eq!(taken.layers(&sent(camera("PC (Wide)"))), [Layer::Slides]);
+        // The slide alone was on: the Media layer isn't touched.
+        let words = TakenOff::of(&Frame { ndi_media: None, ..on.clone() }, None, &Overlay::default());
+        assert_eq!(words.layers(&sent(on)), [Layer::Slides]);
+    }
+
     #[test]
     fn what_was_taken_off_is_left_off_when_sent_again_until_something_else_takes_its_place() {
         let (bad, next) = (slide_saying("Bad"), slide_saying("Next"));
@@ -8437,6 +8636,7 @@ mod tests {
             props: &[],
             targets: &[],
             ndi_fades: &[],
+            changed: None,
         };
         assert!(motion.ndi_moves(id), "draw when captions change");
         assert!(!motion.shows_steady_video(id), "captions may wait between changes");
@@ -8493,6 +8693,7 @@ mod tests {
             props: &props,
             targets: &[],
             ndi_fades: &[],
+            changed: None,
         };
         assert!(!motion.shows_video(id), "the only live page is on a prop this screen leaves out");
         assert!(ScreenMotion { looks: &[], ..motion }.shows_video(id), "a screen showing props follows its page");
@@ -8510,6 +8711,47 @@ mod tests {
         let motion = ScreenMotion { themes: &themes, ..motion };
         assert!(motion.shows_video(id), "the same page in this screen's slide layout redraws it");
         assert!(!motion.shows_steady_video(id));
+    }
+
+    /// The NDI source on the Media layer draws a screen showing the media behind the words when
+    /// its picture changes; one that leaves the media out, a dark one, or a drawing made only for
+    /// another source's or a video's new picture leaves it as it is.
+    #[test]
+    fn an_ndi_media_picture_draws_only_the_screens_showing_the_media() {
+        use crate::screens::Look;
+        let (id, camera) = (Uuid::new_v4(), "PC (Camera)");
+        let show = sp_engine::Show::new(Vec::new());
+        let mut frame = frame_of(&show, sp_model::Transition::default());
+        frame.ndi_media = Some(camera.to_owned());
+        let motion = ScreenMotion {
+            frame: &frame,
+            dark: &[],
+            stage: &[],
+            stage_on: true,
+            test_pattern: false,
+            identify: &[],
+            looks: &[],
+            themes: &[],
+            has_video_picture: false,
+            announcement: None,
+            props: &[],
+            targets: &[],
+            ndi_fades: &[],
+            changed: None,
+        };
+        assert!(motion.ndi_moves(id), "the source plays behind the words");
+        let new_picture = NdiPictures { seen: Vec::new(), moved: vec![camera.to_owned()] };
+        let another = NdiPictures { seen: Vec::new(), moved: vec!["PC (Wide)".to_owned()] };
+        let none = NdiPictures::default();
+        let drawn_for = |video, ndi| ScreenMotion { changed: Some(Changed { video, ndi }), ..motion };
+        assert!(drawn_for(false, &new_picture).ndi_moves(id), "its new picture");
+        assert!(!drawn_for(false, &another).ndi_moves(id), "another source's");
+        assert!(!drawn_for(true, &none).ndi_moves(id), "a video's");
+        let no_media = [(id, Look { media: false, ..Look::default() })];
+        assert!(!ScreenMotion { looks: &no_media, ..drawn_for(false, &new_picture) }.ndi_moves(id));
+        assert!(!ScreenMotion { dark: &[id], ..drawn_for(false, &new_picture) }.ndi_moves(id));
+        let nothing = Frame { ndi_media: None, ..frame.clone() };
+        assert!(!ScreenMotion { frame: &nothing, ..motion }.ndi_moves(id), "nothing playing");
     }
 
     #[test]

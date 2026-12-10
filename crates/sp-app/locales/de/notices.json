@@ -431,6 +431,7 @@
   "notices.timelychurch.playlist_offered": "{name}: in TimelyChurch geändert; dein geänderter Ablauf bleibt.",
   "notices.timelychurch.removed": "{name}: in TimelyChurch entfernt; der Ablauf bleibt.",
   "notices.ndi.stopped": "Die NDI-Quelle {source} sendet nicht mehr. Folien damit werden ohne sie gezeigt, bis sie zurück ist.",
+  "notices.ndi.no_picture": "Die NDI-Quelle {source} hat innerhalb von zwei Sekunden kein Bild gesendet. Deshalb machen die Bildschirme ohne sie weiter. Sie erscheint, sobald ein Bild ankommt.",
   "notices.ask.allow": "Erlauben",
   "notices.ask.dont_allow": "Nicht erlauben",
   "notices.ask.add": "Hinzufügen",

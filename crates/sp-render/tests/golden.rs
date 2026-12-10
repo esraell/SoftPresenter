@@ -72,6 +72,29 @@ fn slide(primary: &str, translation: Option<&str>) -> Slide {
     Slide::new(boxes)
 }
 
+#[test]
+fn ndi_media_draws_behind_the_slide_words() {
+    let (w, h) = (320, 180);
+    let (device, queue) = gpu();
+    let mut painter = Painter::new(device).expect("painter");
+    let texture = target_texture(device, w, h);
+    let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+    let words = slide("Live words", None);
+    let theme = Theme::builtin();
+    let mut fonts = Fonts::bundled_only();
+    // Match the target's aspect ratio so the default Fit covers the corner sample.
+    let red = sp_render::Picture::from_rgba(32, 18, [255, 0, 0, 255].repeat(32 * 18)).unwrap();
+    sp_render::show_ndi("T", red);
+    let layers = sp_render::Layers { ndi_media: Some("T"), slide: Some(&words), ..Default::default() };
+    let built = sp_render::build_layers(&mut fonts, &layers, &theme, w, h);
+    sp_render::forget_ndi("T");
+    painter.paint(device, queue, &built.scene, &view, w, h).expect("paint");
+    let pixels = read_pixels(device, queue, &texture).expect("read back");
+    let corner = &pixels[((w + 1) * 4) as usize..((w + 2) * 4) as usize];
+    assert!(corner[0] > 240 && corner[1] < 10 && corner[2] < 10, "{corner:?}");
+    assert!(pixels.as_chunks::<4>().0.iter().filter(|p| p[0] > 220 && p[1] > 220 && p[2] > 220).count() > 10);
+}
+
 fn golden_path(name: &str) -> PathBuf {
     // Testing aid: SOFTPRESENTER_TEST_ROOT=<a copy of the repository> finds the pictures there,
     // for test programs built on one computer and run on another (Windows from the Mac).
@@ -463,6 +486,7 @@ fn render_layers(media: Option<&sp_render::Picture>, slide: Option<&Slide>, w: u
         time: 0.0,
         backdrop: None,
         mask: [0.0; 4],
+        ndi_media: None,
         announcement: None,
     };
     let built = sp_render::build_layers(&mut Fonts::bundled_only(), &layers, &Theme::builtin(), w, h);
@@ -817,6 +841,7 @@ fn scrolling_text_starts_in_its_box_and_moves_with_time() {
             time,
             backdrop: None,
             mask: [0.0; 4],
+            ndi_media: None,
             announcement: None,
         };
         let built = sp_render::build_layers(&mut Fonts::bundled_only(), &layers, &Theme::builtin(), 640, 360);
@@ -853,6 +878,7 @@ fn a_themes_picture_is_behind_its_slides_until_media_shows() {
             time: 0.0,
             backdrop: None,
             mask: [0.0; 4],
+            ndi_media: None,
             announcement: None,
         };
         let built = sp_render::build_layers(&mut Fonts::bundled_only(), &layers, &theme, 160, 90);
@@ -951,6 +977,7 @@ fn a_screens_colour_fills_the_empty_room_and_its_covered_edges() {
         time: 0.0,
         backdrop: Some(teal),
         mask: [480.0, 0.0, 0.0, 0.0],
+        ndi_media: None,
         announcement: None,
     };
     let built = sp_render::build_layers(&mut Fonts::bundled_only(), &layers, &Theme::builtin(), 160, 120);
@@ -1132,6 +1159,7 @@ fn media_scene(media: &sp_render::Picture, w: u32, h: u32) -> sp_render::vello::
         time: 0.0,
         backdrop: None,
         mask: [0.0; 4],
+        ndi_media: None,
         announcement: None,
     };
     sp_render::build_layers(&mut Fonts::bundled_only(), &layers, &Theme::builtin(), w, h).scene
@@ -2449,6 +2477,7 @@ fn layers_of<'a>(media: &'a sp_render::Picture, slide: &'a Slide) -> sp_render::
         time: 0.0,
         backdrop: None,
         mask: [0.0; 4],
+        ndi_media: None,
         announcement: None,
     }
 }

@@ -133,6 +133,9 @@ fn of_media(
     playlists: &[crate::media::Playlist],
     canva: &Path,
 ) -> Option<(Announce, Option<Uuid>)> {
+    if item.ndi.is_some() {
+        return None;
+    }
     let holds = |id: Uuid| playlists.iter().any(|playlist| playlist.id == id && playlist.has(&item.path));
     chosen(last, macros, playlists, canva)
         .find(|what| match what {
@@ -249,6 +252,17 @@ impl crate::App {
         }
     }
 
+    pub(crate) fn announcement_playlist_media(&self, id: Uuid, all: bool) -> Vec<usize> {
+        let mut items = if all { self.playlist_media_all(id) } else { self.playlist_media(id) };
+        items.retain(|&at| self.show.media()[at].ndi.is_none());
+        items
+    }
+
+    fn announcement_playlist_has_others(&self, id: Uuid, shown: usize) -> bool {
+        let (items, all) = (self.announcement_playlist_media(id, false), self.announcement_playlist_media(id, true));
+        crate::media::Round { items: &items, all: &all, at: 0, shown }.others()
+    }
+
     /// Plays on the layer what a click on a picture, video or media playlist that belongs to the
     /// announcements asked for (a media playlist from the item clicked, when one was), unless the
     /// layer shows it already.
@@ -259,7 +273,8 @@ impl crate::App {
         }
         let start_at = match (what, from) {
             (Announce::MediaPlaylist(id), Some(item)) => {
-                let (items, all) = (self.playlist_media(id), self.playlist_media_all(id));
+                let (items, all) =
+                    (self.announcement_playlist_media(id, false), self.announcement_playlist_media(id, true));
                 let index = self.show.media().iter().position(|have| have.id == item);
                 // One switched off in the playlist is shown when it is clicked, as any of its
                 // items is; the playlist then goes on past it.
@@ -308,7 +323,7 @@ impl crate::App {
                     t("tools.announce.media_gone", "That picture or video isn't in the media bin any more.").to_owned(),
                 ),
             },
-            Announce::MediaPlaylist(id) => match self.playlist_media(id).first() {
+            Announce::MediaPlaylist(id) => match self.announcement_playlist_media(id, false).first() {
                 Some(first) => {
                     self.show_media_announcement(what, 0, *first);
                     None
@@ -368,14 +383,14 @@ impl crate::App {
     /// layer, for `what` (the item itself, or a media playlist at its place `at`). A video
     /// plays, looping unless a media playlist of several items goes on after it.
     pub(crate) fn show_media_announcement(&mut self, what: Announce, at: usize, index: usize) {
-        let Some(item) = self.show.media().get(index).cloned() else {
+        let Some(item) = self.show.media().get(index).filter(|item| item.ndi.is_none()).cloned() else {
             self.announcing = None;
             return;
         };
         let name = shown_name(&item.path);
         let slide = Arc::new(media_slide(&name, &item.name, item.fit));
         let many = match what {
-            Announce::MediaPlaylist(id) => self.playlist_has_others(id, index),
+            Announce::MediaPlaylist(id) => self.announcement_playlist_has_others(id, index),
             Announce::Song(_) | Announce::Media(_) => false,
         };
         let mut video = None;
@@ -553,7 +568,7 @@ impl crate::App {
     fn read_ahead_on_layer(&mut self) {
         let Some(Announce::MediaPlaylist(id)) = self.announcing.as_ref().map(|on| on.what) else { return };
         let Some((at, shown)) = self.announcing.as_ref().map(|on| (on.at, on.item)) else { return };
-        let (items, all) = (self.playlist_media(id), self.playlist_media_all(id));
+        let (items, all) = (self.announcement_playlist_media(id, false), self.announcement_playlist_media(id, true));
         if items.is_empty() {
             return;
         }
@@ -609,7 +624,8 @@ impl crate::App {
                 self.tick_announcement_video()
             }
             Announce::MediaPlaylist(id) => {
-                let (items, all) = (self.playlist_media(id), self.playlist_media_all(id));
+                let (items, all) =
+                    (self.announcement_playlist_media(id, false), self.announcement_playlist_media(id, true));
                 let index = item.and_then(|item| self.show.media().iter().position(|have| have.id == item));
                 // One switched off in the playlist while it is on screen is still in it: it has
                 // its time, then the playlist goes on past it.
@@ -908,8 +924,8 @@ impl crate::App {
             return false;
         };
         match item.and_then(|item| self.show.media().iter().position(|have| have.id == item)) {
-            Some(shown) => self.playlist_has_others(id, shown),
-            None => self.playlist_media(id).len() > 1,
+            Some(shown) => self.announcement_playlist_has_others(id, shown),
+            None => self.announcement_playlist_media(id, false).len() > 1,
         }
     }
 
@@ -920,7 +936,11 @@ impl crate::App {
         let Some(on) = self.announcing.as_ref() else { return Vec::new() };
         let mut items: Vec<Uuid> = on.item.into_iter().collect();
         if let Announce::MediaPlaylist(id) = on.what {
-            items.extend(self.playlist_media(id).into_iter().filter_map(|at| self.show.media().get(at).map(|i| i.id)));
+            items.extend(
+                self.announcement_playlist_media(id, false)
+                    .into_iter()
+                    .filter_map(|at| self.show.media().get(at).map(|i| i.id)),
+            );
         }
         items
     }

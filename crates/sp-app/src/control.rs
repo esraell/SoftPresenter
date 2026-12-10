@@ -2008,7 +2008,9 @@ impl crate::App {
             slide.texts().into_iter().map(|(_, text)| text.replace('\n', " / ")).collect::<Vec<_>>().join(" / ")
         });
         let next = live.and(self.show.upcoming()).map(|at| at.slide + 1);
-        let media = self.show.live_media().and_then(|at| self.show.media().get(at)).map(|item| item.name.clone());
+        let live_media = self.show.live_media().and_then(|at| self.show.media().get(at));
+        let media = live_media.map(|item| item.name.clone());
+        let ndi_source = live_media.and_then(sp_model::MediaItem::ndi_source);
         let now = std::time::Instant::now();
         let media_seconds_left =
             token.then(|| self.media_countdown(now)?.reading(now).map(|(seconds, _)| seconds)).flatten();
@@ -2147,6 +2149,7 @@ impl crate::App {
             }),
             "next_slide": next,
             "media": media,
+            "media_ndi_source": ndi_source,
             "message": message,
             "props": props,
             "audience_on": self.show.output_enabled(),
@@ -3236,6 +3239,9 @@ impl crate::App {
                 if let Some(why) = self.running.as_ref().and_then(|r| r.home_state.media_unavailable.get(&item.id)) {
                     return Err(why.refusal(&item.name));
                 }
+                if let Some(why) = self.running.as_ref().and_then(|r| r.home_state.ndi.media_reason(item)) {
+                    return Err(why.to_owned());
+                }
                 self.apply(vec![Command::ShowMedia(at)]);
                 Ok(Reply::done(format!("Showing {}.", self.show.media()[at].name)))
             }
@@ -3528,7 +3534,7 @@ impl crate::App {
                     .unwrap_or_default();
                 let names: Vec<String> = lists.iter().map(|(_, name)| name.clone()).collect();
                 let at = find("media playlist", &names, &rest(args, 2))?;
-                if self.playlist_media(lists[at].0).is_empty() {
+                if self.announcement_playlist_media(lists[at].0, false).is_empty() {
                     return Err(format!("The media playlist {} has nothing in it to play.", names[at]));
                 }
                 (Announce::MediaPlaylist(lists[at].0), format!("the media playlist {}", names[at]))

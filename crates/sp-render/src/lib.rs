@@ -24,7 +24,8 @@ pub use gpu::{
 pub use picture::{Picture, PixelOrder};
 pub use pictures::{MIRROR_SOURCE, forget_mirror, keep_mirror, mirror_quiet, set_mirror_receiving, show_mirror};
 pub use pictures::{
-    NDI_FADE, NDI_HOLD, forget_ndi, ndi_changes, ndi_quiet, ndi_visibility, set_ndi_receiving, show_ndi,
+    NDI_FADE, NDI_HOLD, forget_ndi, ndi_activity, ndi_changes, ndi_quiet, ndi_ready, ndi_visibility, set_ndi_receiving,
+    show_ndi,
 };
 pub use pictures::{
     draw_kept_only, forget_picture, is_web_key, lock_waits, read_ahead, set_picture_loader, set_small_picture_loader,

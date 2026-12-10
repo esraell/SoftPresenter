@@ -5,7 +5,7 @@
 
 use std::sync::Arc;
 
-use sp_model::{MediaItem, Presentation, Slide};
+use sp_model::{MediaItem, Presentation, Slide, Uuid};
 
 #[cfg(test)]
 mod tests;
@@ -302,6 +302,30 @@ impl Show {
         item.fit = fit;
         item.looping = looping;
         Changes { media: self.live_media == Some(index), ..Changes::default() }
+    }
+
+    /// Chooses a live item's source, leaving its playlist reference and settings intact.
+    pub fn set_media_ndi_source(&mut self, index: usize, source: String, name: String) -> Changes {
+        let Some(item) = self.media.get_mut(index) else { return Changes::default() };
+        let Some(ndi) = item.ndi.as_mut() else { return Changes::default() };
+        if ndi.source.as_ref() == Some(&source) {
+            return Changes::default();
+        }
+        ndi.source = Some(source);
+        item.name = name;
+        Changes { media: self.live_media == Some(index), ..Changes::default() }
+    }
+
+    /// Saves the sound setting of one NDI media item. Returns whether it changed.
+    pub fn set_media_ndi_muted(&mut self, id: Uuid, muted: bool) -> bool {
+        let Some(ndi) = self.media.iter_mut().find(|item| item.id == id).and_then(|item| item.ndi.as_mut()) else {
+            return false;
+        };
+        if ndi.muted == muted {
+            return false;
+        }
+        ndi.muted = muted;
+        true
     }
 
     /// Gives a media item a new file (a new version of it, put in its place), keeping its id and

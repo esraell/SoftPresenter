@@ -200,8 +200,11 @@ const COLOR_RGBX_RGBA: c_int = 2;
 /// `NDIlib_recv_bandwidth_video_only_highest` and `_lowest`: the picture only, full or lighter.
 const BANDWIDTH_FULL: c_int = 101;
 const BANDWIDTH_LIGHT: c_int = 1;
+/// `NDIlib_recv_bandwidth_highest`: full picture and sound.
+const BANDWIDTH_AV: c_int = 100;
 /// `NDIlib_frame_type_video` and `NDIlib_frame_type_error`.
 const FRAME_VIDEO: c_int = 1;
+const FRAME_AUDIO: c_int = 2;
 const FRAME_ERROR: c_int = 4;
 
 type FindCreateFn = unsafe extern "C" fn(*const FindCreate) -> *mut c_void;
@@ -210,8 +213,9 @@ type FindWait = unsafe extern "C" fn(*mut c_void, u32) -> bool;
 type FindCurrent = unsafe extern "C" fn(*mut c_void, *mut u32) -> *const SourceT;
 type RecvCreateFn = unsafe extern "C" fn(*const RecvCreate) -> *mut c_void;
 type RecvDestroy = unsafe extern "C" fn(*mut c_void);
-type RecvCapture = unsafe extern "C" fn(*mut c_void, *mut VideoFrame, *mut c_void, *mut c_void, u32) -> c_int;
+type RecvCapture = unsafe extern "C" fn(*mut c_void, *mut VideoFrame, *mut AudioFrame, *mut c_void, u32) -> c_int;
 type RecvFreeVideo = unsafe extern "C" fn(*mut c_void, *const VideoFrame);
+type RecvFreeAudio = unsafe extern "C" fn(*mut c_void, *const AudioFrame);
 type RecvConnections = unsafe extern "C" fn(*mut c_void) -> c_int;
 
 /// The functions that find and receive sources. A runtime without them can still send.
@@ -225,6 +229,7 @@ struct Receiving {
     recv_capture: RecvCapture,
     recv_free_video: RecvFreeVideo,
     recv_connections: RecvConnections,
+    recv_free_audio: Option<RecvFreeAudio>,
 }
 
 type Initialize = unsafe extern "C" fn() -> bool;
@@ -511,6 +516,7 @@ fn open_at(path: &Path) -> Result<Runtime, String> {
                 recv_destroy: *library.get::<RecvDestroy>(b"NDIlib_recv_destroy\0").ok()?,
                 recv_capture: *library.get::<RecvCapture>(b"NDIlib_recv_capture_v2\0").ok()?,
                 recv_free_video: *library.get::<RecvFreeVideo>(b"NDIlib_recv_free_video_v2\0").ok()?,
+                recv_free_audio: library.get::<RecvFreeAudio>(b"NDIlib_recv_free_audio_v2\0").ok().map(|f| *f),
                 recv_connections: *library.get::<RecvConnections>(b"NDIlib_recv_get_no_connections\0").ok()?,
             })
         })()
@@ -747,6 +753,28 @@ impl Drop for Finder {
     }
 }
 
+impl AudioFrame {
+    fn view(&self) -> Option<AudioRef<'_>> {
+        let rate = u32::try_from(self.sample_rate).ok()?;
+        let channels = usize::try_from(self.no_channels).ok()?;
+        let frames = usize::try_from(self.no_samples).ok()?;
+        let bytes = usize::try_from(self.channel_stride_in_bytes).ok()?;
+        let stride = bytes / size_of::<f32>();
+        if rate == 0
+            || channels == 0
+            || frames == 0
+            || stride < frames
+            || !bytes.is_multiple_of(size_of::<f32>())
+            || self.data.is_null()
+            || !self.data.is_aligned()
+        {
+            return None;
+        }
+        let len = stride.checked_mul(channels - 1)?.checked_add(frames)?;
+        (len <= isize::MAX as usize / size_of::<f32>()).then_some(AudioRef { rate, frame: self, stride, frames })
+    }
+}
+
 /// One picture received, valid only inside the call that is handed it.
 pub struct VideoRef<'a> {
     pub width: u32,
@@ -757,29 +785,58 @@ pub struct VideoRef<'a> {
     pub alpha: bool,
 }
 
+/// Planar samples borrowed from the runtime for the duration of an audio callback.
+pub struct AudioRef<'a> {
+    pub rate: u32,
+    frame: &'a AudioFrame,
+    stride: usize,
+    frames: usize,
+}
+
+impl AudioRef<'_> {
+    pub fn channels(&self) -> impl Iterator<Item = &[f32]> {
+        (0..self.frame.no_channels as usize).map(move |channel| {
+            // SAFETY: capture validated the layout, and NDI keeps these samples alive
+            // until the callback returns. Skip the padding, which may be uninitialized.
+            unsafe { std::slice::from_raw_parts(self.frame.data.add(channel * self.stride), self.frames) }
+        })
+    }
+}
+
+pub(crate) type OnAudio = dyn FnMut(&AudioRef<'_>) + Send;
+
 /// What a wait for the next thing from a source brought.
 pub enum Captured {
     Video,
+    Audio,
     Nothing,
     Error,
 }
 
-/// Receives one source's pictures. Dropping it lets go of the connection.
+/// Receives one source's pictures and optional sound. Dropping it lets go of the connection.
 pub struct Receiver {
     runtime: &'static Runtime,
     instance: *mut c_void,
     _name: CString,
+    audio: bool,
 }
 
 impl Receiver {
-    /// Connects to a source by its name, for the picture only: the full stream, or `light`.
-    pub fn new(runtime: &'static Runtime, source: &str, light: bool) -> Result<Receiver, String> {
+    /// Connects by name. A light stream always receives pictures only.
+    pub fn new(runtime: &'static Runtime, source: &str, light: bool, audio: bool) -> Result<Receiver, String> {
         let receiving = runtime.receiving()?;
         let name = CString::new(source).map_err(|_| "An NDI name can't contain a zero byte.".to_owned())?;
+        let audio = audio && !light && receiving.recv_free_audio.is_some();
         let settings = RecvCreate {
             source: SourceT { name: name.as_ptr(), url: std::ptr::null() },
             color_format: COLOR_RGBX_RGBA,
-            bandwidth: if light { BANDWIDTH_LIGHT } else { BANDWIDTH_FULL },
+            bandwidth: if audio {
+                BANDWIDTH_AV
+            } else if light {
+                BANDWIDTH_LIGHT
+            } else {
+                BANDWIDTH_FULL
+            },
             allow_video_fields: false,
             name: std::ptr::null(),
         };
@@ -790,11 +847,11 @@ impl Receiver {
         if instance.is_null() {
             return Err("NDI could not connect to the source.".to_owned());
         }
-        Ok(Receiver { runtime, instance, _name: name })
+        Ok(Receiver { runtime, instance, _name: name, audio })
     }
 
-    /// Waits up to `ms` for the next picture, and lends it to `with`.
-    pub fn capture(&self, ms: u32, with: impl FnOnce(&VideoRef<'_>)) -> Captured {
+    /// Waits up to `ms` for the next picture or audio frame, and lends it to its callback.
+    pub fn capture(&self, ms: u32, with: impl FnOnce(&VideoRef<'_>), sound: Option<&mut OnAudio>) -> Captured {
         let Ok(receiving) = self.runtime.receiving() else { return Captured::Error };
         let mut frame = VideoFrame {
             xres: 0,
@@ -810,11 +867,20 @@ impl Receiver {
             metadata: std::ptr::null(),
             timestamp: 0,
         };
-        // SAFETY: the instance is a live receiver; `frame` is a valid NDIlib_video_frame_v2_t
-        // for NDI to fill; audio and metadata are not asked for (null).
-        let kind = unsafe {
-            (receiving.recv_capture)(self.instance, &mut frame, std::ptr::null_mut(), std::ptr::null_mut(), ms)
+        let mut audio = AudioFrame {
+            sample_rate: 0,
+            no_channels: 0,
+            no_samples: 0,
+            timecode: 0,
+            data: std::ptr::null_mut(),
+            channel_stride_in_bytes: 0,
+            metadata: std::ptr::null(),
+            timestamp: 0,
         };
+        let audio_ptr: *mut AudioFrame = if self.audio && sound.is_some() { &mut audio } else { std::ptr::null_mut() };
+        // SAFETY: the receiver is live, the output pointers have room for the requested
+        // structs, and a null pointer asks NDI to skip that kind of frame.
+        let kind = unsafe { (receiving.recv_capture)(self.instance, &mut frame, audio_ptr, std::ptr::null_mut(), ms) };
         match kind {
             FRAME_VIDEO => {
                 if let (Ok(width), Ok(height), Ok(stride)) =
@@ -843,6 +909,18 @@ impl Receiver {
                 unsafe { (receiving.recv_free_video)(self.instance, &frame) };
                 Captured::Video
             }
+            FRAME_AUDIO if !audio_ptr.is_null() => {
+                if let Some(sound) = sound
+                    && let Some(view) = audio.view()
+                {
+                    sound(&view);
+                }
+                if let Some(free) = receiving.recv_free_audio {
+                    // SAFETY: this frame came from this receiver and is released once.
+                    unsafe { free(self.instance, &audio) };
+                }
+                Captured::Audio
+            }
             FRAME_ERROR => Captured::Error,
             _ => Captured::Nothing,
         }
@@ -867,6 +945,27 @@ impl Drop for Receiver {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn ndi_audio_planes_follow_the_sdk_stride() {
+        let mut samples = [0.25, 0.5, f32::NAN, -0.5, -0.25];
+        let mut frame = super::AudioFrame {
+            sample_rate: 44_100,
+            no_channels: 2,
+            no_samples: 2,
+            timecode: 0,
+            data: samples.as_mut_ptr(),
+            channel_stride_in_bytes: 12,
+            metadata: std::ptr::null(),
+            timestamp: 0,
+        };
+        let view = frame.view().unwrap();
+        assert_eq!(view.rate, 44_100);
+        let channels: Vec<_> = view.channels().collect();
+        assert_eq!(channels.as_slice(), &[&[0.25, 0.5][..], &[-0.5, -0.25][..]]);
+        frame.channel_stride_in_bytes = 4;
+        assert!(frame.view().is_none());
+    }
 
     #[test]
     fn the_runtime_inside_ndis_own_apps_is_found_and_other_apps_are_left_alone() {

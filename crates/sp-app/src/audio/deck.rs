@@ -299,6 +299,10 @@ impl Deck {
             let (got, over) = {
                 let Some(current) = self.current.as_mut() else { break };
                 let stream = &current.stream;
+                // Live sound that ran dry is silent until it has its start level again.
+                if !stream.primed() {
+                    break;
+                }
                 if filled == 0 {
                     self.controls.lowest.fetch_min(stream.ring.len() as u64, Ordering::Relaxed);
                 }
@@ -340,6 +344,9 @@ impl Deck {
             }
             // Its decoding fell behind: the rest of the block is silent.
             self.controls.underruns.fetch_add(1, Ordering::Relaxed);
+            if let Some(current) = &self.current {
+                current.stream.ran_dry();
+            }
             break;
         }
         // Tracks fading out.

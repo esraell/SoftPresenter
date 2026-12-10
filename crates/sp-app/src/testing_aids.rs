@@ -28,6 +28,7 @@ use std::sync::OnceLock;
 pub const TEST_COPY_ONLY: &[&str] = &[
     // The screens and the graphics, made to fail.
     "SOFTPRESENTER_GPU_TOO_SLOW",
+    "SOFTPRESENTER_NDI_FOUND",
     "SOFTPRESENTER_NDI_LOSE",
     "SOFTPRESENTER_NDI_NEVER_BACK",
     "SOFTPRESENTER_NDI_SAMPLE",

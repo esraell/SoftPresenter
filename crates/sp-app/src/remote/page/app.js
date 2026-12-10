@@ -1945,6 +1945,7 @@ function renderRight() {
     <div class="pg-ctx">${vm ? html`<div class="lv-vid"><button class="vk big" data-a="${vk}:play" title="${v.playing ? 'Pause' : 'Play'}" aria-label="${v.playing ? 'Pause' : 'Play'}">${v.playing ? I.pause : I.play}</button><button class="vk" data-a="${vk}:restart" title="Start over">${I.prev}</button><button class="vk" data-a="${vk}:fwd" title="Forward 10 seconds">${I.fwd}</button>
         <span class="tm" id="vGone" hidden>${mmss(v.pos)}</span><input type="range" id="vSeek" data-i="vseek" min="0" max="${vm.length}" value="${v.pos}" aria-label="Place in the video"><span class="tm" id="vLeft" ${{ hidden: !!videoCountdown }}>-${mmss(vm.length - v.pos)}</span>${videoCountdown ? html`<span class="tm" id="mediaCountdown" hidden></span>` : ''}
         <button class="vk ${v.loop ? 'act' : ''}" data-a="${vk}:loop" title="Loop">${I.loop}</button><button class="vk ${v.mute ? '' : 'act'}" data-a="${vk}:mute" title="Sound">${v.mute ? I.mute : I.sound}</button>${mp ? html`<button class="vk wide" data-a="clear:media" title="Stop the media playlist ${mp.name}">Stop</button>` : ''}</div>`
+      : typeof state.ndiMuted === 'boolean' ? html`<div class="lv-vid"><button class="vk ${state.ndiMuted ? '' : 'act'}" data-a="video:mute" title="Sound" aria-label="${state.ndiMuted ? 'Unmute' : 'Mute'}">${state.ndiMuted ? I.mute : I.sound}</button>${mp ? html`<button class="vk wide" data-a="clear:media">Stop</button>` : ''}</div>`
       : mp ? html`<div class="lv-line"><span>Playing <b>${mp.name}</b> · ${state.mediaPl.n + 1} of ${mp.items.length}</span><button class="vk wide" data-a="clear:media">Stop</button></div>`
       : state.test !== 'off' ? html`<div class="lv-line"><span>Test pattern: <b>${({ bars: 'Colour bars', grid: 'Grid', white: 'White' })[state.test]}</b></span><button class="vk wide" data-a="test:off">Off</button></div>`
       : state.identify ? html`<div class="lv-line"><span>Identifying the screens: <b>the room sees it</b></span><button class="vk wide" data-a="identify" title="Take each screen’s name and colour off it">Stop</button></div>` : ''}
@@ -7222,6 +7223,7 @@ function remoteLive() {
   }
   const media = REMOTE.parts.media || {};
   state.mediaOn = media.showing ? media.showing.id : null;
+  state.ndiMuted = media.ndi_muted;
   state.message = L.message ? ((DOC.messages.find(m => m.name === L.message) || {}).id || null) : null;
   state.propsOn = (L.props || []).map(n => (DOC.props.find(p => p.name === n) || {}).id).filter(Boolean);
   remoteAudio();
@@ -7373,6 +7375,7 @@ remoteWrapA('message', (orig, [id]) => { const m = byId(DOC.messages, id); if (m
 remoteWrapA('prop', (orig, [id]) => { const p = byId(DOC.props, id); if (p) remoteSend(['prop', state.propsOn.includes(id) ? 'hide' : 'show', p.name]); });
 remoteWrapA('macro', (orig, [id]) => { const m = byId(DOC.macros, id); if (m) remoteSend(['macro', 'run', m.name]); });
 remoteWrapA('video', (orig, [what]) => { const v = state.video;
+  if (what === 'mute' && typeof state.ndiMuted === 'boolean') return remoteSend(['video', 'mute', state.ndiMuted ? 'off' : 'on']);
   remoteSend(what === 'play' ? ['video', v.playing ? 'pause' : 'play'] : what === 'restart' ? ['video', 'restart'] : what === 'fwd' ? ['video', 'seek', v.pos + 10] : what === 'loop' || what === 'mute' ? ['video', what, v[what] ? 'off' : 'on'] : ['video', what]); });
 remoteWrapA('stageMsg', () => refuse('Stage messages come to the remote page with the next step. Use the computer for now.'));
 // What makes or changes things opens nothing here: it says at once where it is done (a form filled in vain helps nobody).

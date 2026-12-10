@@ -1000,6 +1000,28 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   nothing is moved or taken out of it there. The menu beside MEDIA shows All Media or one
   media playlist, and makes (New Media Playlist…, shown at once with its name ready to type),
   renames and deletes them. ("Playlist" alone is the running order.)
+- **NDI sources in the media bin.** Choose Add NDI Source from the menu beside MEDIA or
+  from +, or beside the empty bin’s file picker. Pick a network source under Source in the
+  item’s ⋯ menu. Each item keeps its own source and shows a light-stream thumbnail while its
+  tile is visible. Click the item to put its full-quality picture behind the words with the
+  media transition. The Media layer keeps what it was showing (a video plays on) until the
+  first full-quality picture comes, for up to two seconds; the tile's light picture is never
+  shown on the screens. A playing media playlist receives its next NDI source ahead, picture and
+  sound, so it goes on without connecting again, and uses Each Picture or the item's Show For
+  time. Clear Media takes the source off. A tile says “Looking…” while discovery gets started
+  and can go on screen then. After discovery has had time, a source that is away is marked “Not
+  found on the network”. If the runtime is missing, the tile says NDI isn't installed. When a
+  live source stops sending, its last picture holds for two seconds and fades, and the operator
+  gets a notice. While only the media strip needs the sources found, the window looks for them
+  once a second; four times a second while one is received.
+- **An NDI item's sound.** The live item's sound plays by default and fades when the item
+  leaves the screen. It starts once 35 ms of it has come, and starts again so after it runs
+  dry, so a packet up to that late makes no gap; it keeps at most 200 ms waiting (more only for
+  a sender whose packets are long, which are never cut), dropping the oldest, so it stays close
+  to the picture. Use the Sound button under Program, or Mute or Unmute in the item's ⋯ menu;
+  a test pattern's line shows beside the Sound button while both are on. Each item remembers
+  its setting. The phone remote's Sound button and `sp video mute on|off` also control the
+  live item's sound. Thumbnails, boxes on slides and sources lined up in a playlist are silent.
 - A picture or video is named by its file's name **without the ending** ("Evening Hills", not
   "Evening Hills.jpg"; the VIDEO badge and the row's mark say what kind it is): on its tile in
   the strip, in its row in a playlist and in the heading over it. Two files in the bin with the

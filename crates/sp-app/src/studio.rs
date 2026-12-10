@@ -6400,21 +6400,35 @@ fn preview_block(
                 RowVideo::Announcement => state.announcement_video_request = Some(asked),
             }
         }
-    } else if let Some(pattern) = state.test_pattern {
-        let name = match pattern {
-            crate::props::TestPattern::ColorBars => t("right.playing.bars", "Colour bars"),
-            crate::props::TestPattern::Grid => t("right.playing.grid", "Grid"),
-            crate::props::TestPattern::White => t("right.playing.white", "White"),
-        };
-        if playing_line(
-            ui,
-            row,
-            t("right.playing.pattern", "Test pattern:"),
-            name,
-            t("right.playing.off", "Off"),
-            t("right.playing.pattern_off", "Take the test pattern off the audience screens"),
-        ) {
-            state.test_pattern = None;
+    } else {
+        // An NDI item on the Media layer has its Sound key at the row's end, and a test pattern
+        // its line in the rest of the row: both at once while both are on.
+        let mut rest = row;
+        if let Some(item) = show.live_media().and_then(|at| show.media().get(at))
+            && let Some(ndi) = item.ndi.as_ref()
+        {
+            let sound_at = pos2(row.max.x - 13.0, row.center().y);
+            if media_sound_key(ui, sound_at, ndi.muted, Color32::from_rgb(0x1e, 0x1e, 0x1e)) {
+                state.media_request = Some(crate::home::MediaRequest::NdiMute(item.id, !ndi.muted));
+            }
+            rest.max.x = sound_at.x - 13.0 - 8.0;
+        }
+        if let Some(pattern) = state.test_pattern {
+            let name = match pattern {
+                crate::props::TestPattern::ColorBars => t("right.playing.bars", "Colour bars"),
+                crate::props::TestPattern::Grid => t("right.playing.grid", "Grid"),
+                crate::props::TestPattern::White => t("right.playing.white", "White"),
+            };
+            if playing_line(
+                ui,
+                rest,
+                t("right.playing.pattern", "Test pattern:"),
+                name,
+                t("right.playing.off", "Off"),
+                t("right.playing.pattern_off", "Take the test pattern off the audience screens"),
+            ) {
+                state.test_pattern = None;
+            }
         }
     }
 }
@@ -6522,6 +6536,19 @@ fn row_video(state: &HomeState) -> Option<(RowVideo, crate::home::VideoLive)> {
     }
 }
 
+/// The Sound key shared by videos and live NDI media.
+fn media_sound_key(ui: &mut egui::Ui, sound_at: egui::Pos2, muted: bool, dark: Color32) -> bool {
+    let (sound, sound_hint) = if muted {
+        (Icon::Muted, t("right.video.muted", "Muted. Click to play its sound"))
+    } else {
+        (Icon::Sound, t("right.video.sound", "Its sound plays. Click to mute"))
+    };
+    let response = round_key(ui, sound_at, 26.0, "video sound", dark, !muted);
+    let ink = if muted { TEXT_FAINT } else { TEXT };
+    icons::paint(ui.painter(), sound, Rect::from_center_size(sound_at, egui::Vec2::splat(14.0)), ink);
+    clicked_by_pointer(&response.hint(sound_hint))
+}
+
 /// The keys of a video on screen, in the preview block's one row: Play or Pause, Start Over,
 /// Forward ten seconds, a slim bar to click or drag through, the time left, Loop and Sound.
 /// Returns what was asked of the video.
@@ -6568,15 +6595,7 @@ fn video_row(ui: &mut egui::Ui, video: &crate::home::VideoLive, row: Rect) -> Op
     }
     // Sound and Loop, from the right: each the lighter grey while it is on.
     let sound_at = pos2(row.max.x - 13.0, y);
-    let (sound, sound_hint) = if video.muted {
-        (Icon::Muted, t("right.video.muted", "Muted. Click to play its sound"))
-    } else {
-        (Icon::Sound, t("right.video.sound", "Its sound plays. Click to mute"))
-    };
-    let response = round_key(ui, sound_at, 26.0, "video sound", dark, !video.muted);
-    let ink = if video.muted { TEXT_FAINT } else { TEXT };
-    icons::paint(ui.painter(), sound, Rect::from_center_size(sound_at, egui::Vec2::splat(14.0)), ink);
-    if clicked_by_pointer(&response.hint(sound_hint)) {
+    if media_sound_key(ui, sound_at, video.muted, dark) {
         asked = Some(VideoRequest::Muted(!video.muted));
     }
     let loop_at = pos2(row.max.x - 43.0, y);
@@ -7078,6 +7097,10 @@ pub fn show_media_item(show: &Show, state: &mut HomeState, index: usize, command
         state.notices.refuse(why.refusal(&item.name));
         return;
     }
+    if let Some(why) = state.ndi.media_reason(item) {
+        state.notices.refuse(why);
+        return;
+    }
     match crate::announcements::for_media(state, item) {
         Some(click) => state.announcement_click = Some(click),
         None => commands.push(Command::ShowMedia(index)),
@@ -7107,6 +7130,7 @@ pub fn media_strip(
     // opened by itself while a file is being dropped.
     let folded = state.media_hidden && !crate::file_drop::media_coming(state);
     let empty = show.media().is_empty();
+    state.ndi_media_discovery |= !folded && show.media().iter().any(|item| item.ndi.is_some());
     // As many rows as were chosen, but never more than leave the slides their room in this
     // window: a choice the window can't afford is shown as what fits, and comes back in a taller
     // window.
@@ -7177,9 +7201,16 @@ pub fn media_strip(
         // strip away, and how one picture or video gives way to the next.
         let place = Rect::from_center_size(pos2(head.max.x - 15.0, middle), egui::Vec2::splat(30.0));
         let add = icon_button(ui, place, ui.scope_id().with("add media"), Icon::Plus, 1.0, false);
-        if add.hint(t("media.add", "Add pictures or videos")).clicked() {
-            state.media_request = Some(crate::home::MediaRequest::Choose);
-        }
+        let add = add.hint(t("media.add_menu.hint", "Add pictures, videos or an NDI source to the media bin."));
+        egui::Popup::menu(&add).show(|ui| {
+            if ui.button(t("notices.dialog.add_media", "Add Pictures and Videos"))
+                .hint(t("media.add", "Add pictures or videos")).clicked()
+            {
+                state.media_request = Some(crate::home::MediaRequest::Choose);
+                ui.close();
+            }
+            add_ndi_source(ui, state);
+        });
         let place = place.translate(vec2(-32.0, 0.0));
         let fold = icon_button(ui, place, ui.scope_id().with("fold media"), Icon::ChevronDown, 0.6, false);
         if fold.hint(t("media.fold", "Hide the media strip")).clicked() {
@@ -7338,7 +7369,12 @@ pub fn media_strip(
                             // in place of its picture, in amber so a file gone before a service
                             // stands out, and Locate… to find its file.
                             let unavailable = state.media_unavailable.get(&item.id).copied();
-                            match (unavailable, thumb(ThumbOf::Media(index))) {
+                            let ndi_status = state.ndi.media_tile_status(item);
+                            if item.ndi.is_some() {
+                                state.ndi_media_tiles.push(item.id);
+                            }
+                            let texture = if unavailable.is_none() && ndi_status.is_none() { thumb(ThumbOf::Media(index)) } else { None };
+                            match (unavailable, texture) {
                                 (Some(why), _) => {
                                     ui.painter().text(
                                         pos2(image.center().x, image.min.y + 22.0),
@@ -7366,7 +7402,25 @@ pub fn media_strip(
                                         .corner_radius(RADIUS)
                                         .paint_at(ui, image);
                                 }
-                                (None, None) => ui.ctx().request_repaint(),
+                                (None, None) if item.ndi.is_none() => ui.ctx().request_repaint(),
+                                (None, None) => {}
+                            }
+                            if let Some(why) = ndi_status {
+                                ui.painter().rect_filled(image, RADIUS, PANEL);
+                                let text = ui.painter().layout(
+                                    why.to_owned(), fixed(11.0), TEXT_DIM, image.width() - 12.0,
+                                );
+                                ui.painter().galley(
+                                    pos2(image.center().x - text.size().x / 2.0, image.center().y - text.size().y / 2.0),
+                                    text,
+                                    TEXT_DIM,
+                                );
+                            }
+                            if item.ndi.is_some() {
+                                let at = pos2(image.min.x + 6.0, image.min.y + 7.0);
+                                let chip = Rect::from_min_size(at, vec2(29.0, 16.0));
+                                ui.painter().rect_filled(chip, 4.0, Color32::from_black_alpha(178));
+                                ui.painter().text(chip.center(), Align2::CENTER_CENTER, t("media.ndi.mark", "NDI"), fixed(10.0), TEXT);
                             }
                             // A video says how long it is in its corner (and before that, in a
                             // media playlist's own view, the time it has of its own there); a
@@ -7443,15 +7497,19 @@ pub fn media_strip(
                                 egui::Popup::open_id(ui.ctx(), egui::Popup::default_response_id(&more));
                             }
                             egui::Popup::menu(&more).show(|ui| media_item_menu(ui, show, state, index, item));
-                            let hint = t(
-                                "quickhelp.media.tile",
-                                "Show this picture or video on the media layer, behind the words.",
-                            );
+                            let hint = if item.ndi.is_some() {
+                                t("media.ndi.tile.hint", "Show this NDI source behind the words.")
+                            } else {
+                                t("quickhelp.media.tile", "Show this picture or video on the media layer, behind the words.")
+                            };
                             let response = response.full_name_and_hint(hint, cut.then_some(item.name.as_str()));
                             // Why it can't be shown, always, on one that can't.
-                            let response = match unavailable {
-                                Some(why) => response.greyed(why.refusal(&item.name)),
-                                None => response,
+                            let response = if let Some(why) = unavailable {
+                                response.greyed(why.refusal(&item.name))
+                            } else if let Some(why) = state.ndi.media_reason(item) {
+                                response.greyed(why)
+                            } else {
+                                response
                             };
                             response.context_menu(|ui| {
                                 media_item_menu(ui, show, state, index, item);
@@ -7937,17 +7995,19 @@ fn media_add_tile(ui: &egui::Ui, state: &mut HomeState, place: Rect, hint: &'sta
     painter.text(middle + vec2(0.0, 14.0), Align2::CENTER_CENTER, label, semibold(13.0), ink);
 }
 
-/// The empty media bin: a big place to click for the file picker (or to drop files on), and, while
-/// the sample backgrounds are not in it, a smaller one beside it that adds them.
+/// The empty media bin: a big place to click for the file picker (or to drop files on), and beside
+/// it a key that adds an NDI source and, while the sample backgrounds are not in it, one that adds
+/// them.
 fn empty_media_place(ui: &mut egui::Ui, show: &Show, state: &mut HomeState, add_hint: &'static str) {
     let room = ui.available_size() - vec2(0.0, 2.0);
     let (whole, _) = ui.allocate_exact_size(room, Sense::hover());
     let samples = crate::samples::offered(show.media());
     let words = t("media.samples", "Or use the sample backgrounds");
     let (apart, pad) = (10.0, 22.0);
-    let words_width =
-        if samples { ui.painter().layout_no_wrap(words.to_owned(), semibold(13.0), TEXT).size().x } else { 0.0 };
-    let beside = if samples { words_width + 2.0 * pad + apart } else { 0.0 };
+    let ndi_words = ndi_add_words();
+    let word_width = |label: &str| ui.painter().layout_no_wrap(label.to_owned(), semibold(13.0), TEXT).size().x;
+    let samples_width = if samples { word_width(words) } else { 0.0 };
+    let beside = word_width(ndi_words).max(samples_width) + 2.0 * pad + apart;
     let place = Rect::from_min_max(whole.min, pos2((whole.max.x - beside).max(whole.min.x), whole.max.y));
     let response = ui.interact(place, ui.scope_id().with("add media place"), Sense::click());
     let (painter, ink) =
@@ -7987,10 +8047,24 @@ fn empty_media_place(ui: &mut egui::Ui, show: &Show, state: &mut HomeState, add_
     let title_height = title.size().y;
     painter.galley(pos2(text_left, top), title, ink);
     painter.galley(pos2(text_left, top + title_height + 3.0), hint, TEXT_FAINT);
+    let side = Rect::from_min_max(pos2(place.max.x + apart, whole.min.y), whole.max);
+    let (button, ndi_button) = if samples {
+        (
+            Rect::from_min_max(side.min, pos2(side.max.x, side.center().y - 3.0)),
+            Rect::from_min_max(pos2(side.min.x, side.center().y + 3.0), side.max),
+        )
+    } else {
+        (Rect::NOTHING, side)
+    };
+    if labelled_button(ui, ndi_button, ui.scope_id().with("add ndi source"), ndi_words, None, false)
+        .hint(ndi_add_hint())
+        .clicked()
+    {
+        state.media_request = Some(crate::home::MediaRequest::AddNdi);
+    }
     if !samples {
         return;
     }
-    let button = Rect::from_min_max(pos2(place.max.x + apart, whole.min.y), whole.max);
     let response = ui.interact(button, samples_button_id(), Sense::click());
     let hot = response.hovered();
     let painter = ui.painter();
@@ -8031,6 +8105,21 @@ fn media_playlist_picker(ui: &egui::Ui, show: &Show, state: &mut HomeState, left
     place
 }
 
+fn ndi_add_words() -> &'static str {
+    t("media.ndi.add", "Add NDI Source")
+}
+
+fn ndi_add_hint() -> &'static str {
+    t("media.ndi.add.hint", "Add an item for a live NDI source from the network.")
+}
+
+pub(crate) fn add_ndi_source(ui: &mut egui::Ui, state: &mut HomeState) {
+    if ui.button(ndi_add_words()).hint(ndi_add_hint()).clicked() {
+        state.media_request = Some(crate::home::MediaRequest::AddNdi);
+        ui.close();
+    }
+}
+
 /// What the menu beside MEDIA offers.
 fn media_playlist_menu(show: &Show, state: &mut HomeState, picker: &egui::Response) {
     egui::Popup::from_toggle_button_response(picker)
@@ -8057,6 +8146,7 @@ fn media_playlist_menu(show: &Show, state: &mut HomeState, picker: &egui::Respon
                 }
             }
             ui.separator();
+            add_ndi_source(ui, state);
             // A new one is shown, with its name ready to type in the Name field under.
             let name_field = egui::Id::unique("media playlist name");
             let ask_name = egui::Id::unique("media playlist name asked");
@@ -8316,11 +8406,55 @@ fn media_playlist_play_key(
     rect
 }
 
+pub(crate) fn ndi_item_controls(
+    ui: &mut egui::Ui,
+    state: &mut HomeState,
+    item: &sp_model::MediaItem,
+    settings: &sp_model::NdiMedia,
+) {
+    ui.menu_button(t("inspector.row.source", "Source"), |ui| ndi_source_choices(ui, state, item))
+        .response
+        .hint(t("media.ndi.source.hint", "Choose which NDI source this item shows."));
+    if ndi_sound_control(ui, settings) {
+        state.media_request = Some(crate::home::MediaRequest::NdiMute(item.id, !settings.muted));
+        ui.close();
+    }
+}
+
+pub(crate) fn ndi_sound_control(ui: &mut egui::Ui, settings: &sp_model::NdiMedia) -> bool {
+    let sound = if settings.muted { t("media.ndi.unmute", "Unmute") } else { t("media.ndi.mute", "Mute") };
+    let hint = if settings.muted {
+        t("right.video.muted", "Muted. Click to play its sound")
+    } else {
+        t("right.video.sound", "Its sound plays. Click to mute")
+    };
+    ui.button(sound).hint(hint).clicked()
+}
+
+pub(crate) fn ndi_source_choices(ui: &mut egui::Ui, state: &mut HomeState, item: &sp_model::MediaItem) {
+    state.ndi_media_discovery = true;
+    let chosen = item.ndi_source();
+    let hint = t("media.ndi.source.pick.hint", "Use this source for this media item.");
+    for source in crate::ndi_in::source_choices(&state.ndi, chosen) {
+        let label = crate::ndi_in::menu_name(source);
+        if ui.add(egui::Button::selectable(chosen == Some(source), label)).hint(hint).clicked() {
+            state.media_request = Some(crate::home::MediaRequest::NdiSource(item.id, source.to_owned()));
+            ui.close();
+        }
+    }
+    if state.ndi.sources.is_empty() {
+        ui.label(t("inspector.ndi.none_found", "None found yet"));
+    }
+}
+
 /// A media item's right-click menu: how it fills the screen, whether a video loops, the media
 /// playlists it is in, and last Delete… (from the media bin, after asking); in a media
 /// playlist's own view, Remove from that playlist instead, at once.
 fn media_item_menu(ui: &mut egui::Ui, show: &Show, state: &mut HomeState, index: usize, item: &sp_model::MediaItem) {
     use crate::home::MediaRequest;
+    if let Some(settings) = item.ndi.as_ref() {
+        ndi_item_controls(ui, state, item, settings);
+    }
     // One missing, or that can't be read: Locate… first.
     if state.media_unavailable.contains_key(&item.id)
         && ui
@@ -8390,12 +8524,14 @@ fn media_item_menu(ui: &mut egui::Ui, show: &Show, state: &mut HomeState, index:
         state.services.add(crate::service::Item::Media { id: item.id, name: item.name.clone() });
         ui.close();
     }
-    let hint = if crate::media::is_video(&item.path) {
-        t("media.announce_video.hint", "Over the slides, looping, until it is cleared")
-    } else {
-        t("media.announce_picture.hint", "Over the slides until it is cleared")
-    };
-    announce_button(ui, state, crate::announcements::Announce::Media(item.id), hint, None);
+    if item.ndi.is_none() {
+        let hint = if crate::media::is_video(&item.path) {
+            t("media.announce_video.hint", "Over the slides, looping, until it is cleared")
+        } else {
+            t("media.announce_picture.hint", "Over the slides until it is cleared")
+        };
+        announce_button(ui, state, crate::announcements::Announce::Media(item.id), hint, None);
+    }
     ui.menu_button(t("media.playlists", "Media Playlists"), |ui| {
         if state.media_playlists.is_empty() {
             ui.label(
@@ -8406,7 +8542,7 @@ fn media_item_menu(ui: &mut egui::Ui, show: &Show, state: &mut HomeState, index:
                 .color(TEXT_DIM),
             );
         }
-        for playlist in &mut state.media_playlists {
+        for playlist in state.media_playlists.iter_mut().filter(|p| item.ndi.is_none() || p.arranged_by_hand()) {
             if ui.add(egui::Button::selectable(playlist.has(&item.path), playlist.name.as_str())).clicked() {
                 playlist.toggle(&item.path);
                 state.media_playlists_changed = true;
@@ -11726,5 +11862,53 @@ pub mod tests {
             |state, asked| state.identify && asked.is_empty(),
             |state, _| !state.identify,
         );
+    }
+
+    /// With an NDI item on the Media layer, the row under the preview has its Sound key, and the
+    /// test pattern's line beside it while that is on: each works, and neither covers the other.
+    #[test]
+    fn the_test_pattern_line_shows_beside_an_ndi_items_sound_key() {
+        use crate::props::TestPattern;
+        let mut show = Show::new(vec![Arc::new(sp_model::parse_song_text("Song", "One\n\nTwo\n"))]);
+        let ndi = sp_model::NdiMedia { source: Some("PC (Camera)".into()), muted: false };
+        let item = sp_model::MediaItem::ndi(sp_model::Uuid::new_v4(), "Camera".into(), ndi);
+        let id = item.id;
+        let at = show.add_media(item);
+        show.apply(Command::ShowMedia(at));
+        let ctx = egui::Context::default();
+        let mut state = HomeState { test_pattern: Some(TestPattern::Grid), ..HomeState::default() };
+        let column =
+            |state: &mut HomeState, events: Vec<Event>, time: f64| right_column_frame(&ctx, &show, state, events, time);
+        let line = egui::Id::unique(("playing line", t("right.playing.pattern", "Test pattern:")));
+        column(&mut state, vec![], 0.1);
+        let off = ctx.read_response(line).expect("the test pattern's line is drawn").rect;
+        // The Sound key, 26 points round, is the row's last 26 points, 8 after the line's key.
+        let sound = Rect::from_center_size(pos2(off.max.x + 8.0 + 13.0, off.center().y), vec2(26.0, 26.0));
+        assert!(!off.intersects(sound.shrink(0.5)), "{off:?} covers {sound:?}");
+        let click = |at: egui::Pos2| {
+            let press = |pressed| Event::PointerButton {
+                pos: at,
+                button: PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            };
+            [vec![Event::PointerMoved(at)], vec![press(true)], vec![press(false)], vec![]]
+        };
+        let mut time = 0.2;
+        for events in click(sound.center()) {
+            time += 0.1;
+            column(&mut state, events, time);
+        }
+        assert!(
+            matches!(state.media_request, Some(crate::home::MediaRequest::NdiMute(muted, true)) if muted == id),
+            "the Sound key mutes the item: {:?}",
+            state.media_request
+        );
+        assert!(state.test_pattern.is_some(), "and leaves the test pattern on");
+        for events in click(off.center()) {
+            time += 0.1;
+            column(&mut state, events, time);
+        }
+        assert!(state.test_pattern.is_none(), "Off takes the test pattern off");
     }
 }

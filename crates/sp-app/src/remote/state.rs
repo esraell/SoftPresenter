@@ -316,6 +316,7 @@ impl crate::App {
             time: 0.0,
             backdrop: None,
             mask: [0.0; 4],
+            ndi_media: None,
             announcement: None,
         };
         let texture = running.thumbs.draw_alone(&running.gpu, &layers, &theme)?;
@@ -547,6 +548,7 @@ impl crate::App {
         json!({
             "showing": showing.map(|(id, name)| json!({"id": id, "name": name})),
             "video": video,
+            "ndi_muted": self.live_ndi_item().and_then(|item| item.ndi.as_ref()).map(|ndi| ndi.muted),
             "media_playlist": media_playlist,
             "announcements": announcements,
         })
@@ -1106,9 +1108,16 @@ mod tests {
             "a show command that changes the output no longer refreshes it"
         );
         stirs("fn tick_video(", "Pages show a video's time");
-        // The NDI notice shows at once.
+        // Each stopped source that warrants a notice asks for a redraw when the notice is added.
         let ndi = body_of(main, "fn sync_ndi(");
-        assert!(ndi.contains("report.stopped_now.is_empty()") && ndi.contains("request_redraw()"), "NDI notice");
+        assert!(
+            ndi.contains("for source in report.notices_for(&shown) {")
+                && ndi.contains(concat!(
+                    "running.home_state.notices.trouble(ndi_in::stopped_notice(source));\n",
+                    "            running.home_window.request_redraw();",
+                )),
+            "NDI notice"
+        );
         // And what doesn't wait for the windows' drawing, which comes before the loop's own
         // pass: a command's change (from `sp` or a page, and from an AI assistant).
         let command = body_of(main, "fn run_control(");

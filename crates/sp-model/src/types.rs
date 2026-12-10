@@ -1680,13 +1680,23 @@ impl Presentation {
     }
 }
 
-/// A picture or video that can be shown behind the words, and how it is shown. Only what
+/// The saved settings of a live NDI item in the media bin.
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct NdiMedia {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
+    #[serde(default)]
+    pub muted: bool,
+}
+
+/// A picture, video or live source that can be shown behind the words. Only what
 /// identifies it is kept here; the pixels are loaded by the app.
 #[derive(Clone, Debug, PartialEq)]
 pub struct MediaItem {
     pub id: Uuid,
-    /// The file's name, shown under its thumbnail.
+    /// The name shown under its thumbnail.
     pub name: String,
+    /// A file path, or a stable playlist reference for a live source.
     pub path: std::path::PathBuf,
     /// How it fills the screen: cropped to fill it (the usual), fitted inside it, or stretched.
     pub fit: ImageFit,
@@ -1695,12 +1705,22 @@ pub struct MediaItem {
     /// Which of the sample backgrounds the app comes with this is, by the file name it came as
     /// ("Olive.jpg"); `None` for any other file. It stays when the file is renamed.
     pub sample: Option<String>,
+    pub ndi: Option<NdiMedia>,
 }
 
 impl MediaItem {
+    /// A live source has its own reference even when several items show the same source.
+    pub fn ndi(id: Uuid, name: String, settings: NdiMedia) -> MediaItem {
+        MediaItem { id, ndi: Some(settings), ..Self::new(name, std::path::PathBuf::from(format!(".ndi/{id}"))) }
+    }
+
+    pub fn ndi_source(&self) -> Option<&str> {
+        self.ndi.as_ref()?.source.as_deref().filter(|name| !name.is_empty())
+    }
+
     /// A file in the media bin, filling the screen and, for a video, looping.
     pub fn new(name: String, path: std::path::PathBuf) -> MediaItem {
-        MediaItem { id: Uuid::new_v4(), name, path, fit: ImageFit::Fill, looping: true, sample: None }
+        MediaItem { id: Uuid::new_v4(), name, path, fit: ImageFit::Fill, looping: true, sample: None, ndi: None }
     }
 }
 

@@ -36,6 +36,7 @@ pub fn fit_rect(target_w: u32, target_h: u32) -> (f64, f64, f64, f64) {
 pub struct Layers<'a> {
     /// A picture behind the words, placed on the slide as `media_fit` says.
     pub media: Option<&'a Picture>,
+    pub ndi_media: Option<&'a str>,
     pub media_fit: ImageFit,
     pub slide: Option<&'a Slide>,
     /// Words over everything else, such as a message. Its objects carry their own places and
@@ -61,6 +62,7 @@ pub fn build_scene(fonts: &mut Fonts, slide: Option<&Slide>, theme: &Theme, targ
         &Layers {
             media_fit: sp_model::ImageFit::Fill,
             media: None,
+            ndi_media: None,
             slide,
             overlay: None,
             time: 0.0,
@@ -195,6 +197,13 @@ fn paint_theme_and_media(
     if let (Some(background), Some(_), true) = (theme.background, themed_slide, colour) {
         let slide_area = Rect::new(0.0, 0.0, f64::from(SLIDE_WIDTH), f64::from(SLIDE_HEIGHT));
         scene.fill(Fill::NonZero, to_target, color(background), None, &slide_area);
+    }
+
+    if let Some(source) = layers.ndi_media {
+        let rect = sp_model::WHOLE_SLIDE;
+        let outline = Rect::new(0.0, 0.0, f64::from(rect.w), f64::from(rect.h)).to_path(0.1);
+        paint_ndi_picture(scene, to_target, crate::pictures::ndi_shown(source), layers.media_fit, rect, &outline);
+        return;
     }
 
     // The media, or while none is showing, the theme's own picture behind its slides.
@@ -1321,15 +1330,7 @@ fn draw_ndi(
     let operator = PLACEHOLDERS.with(std::cell::Cell::get);
     let shown = crate::pictures::ndi_shown(source);
     if !operator {
-        if let Some(picture) = shown.picture.filter(|_| shown.visible > 0.0) {
-            if shown.visible < 1.0 {
-                scene.push_layer(Fill::NonZero, Mix::Normal, shown.visible, placed, outline);
-                paint_picture(scene, placed, &picture, fit, rect, outline);
-                scene.pop_layer();
-            } else {
-                paint_picture(scene, placed, &picture, fit, rect, outline);
-            }
-        }
+        paint_ndi_picture(scene, placed, shown, fit, rect, outline);
         return;
     }
     let name = sp_model::ndi_short_name(source);
@@ -1359,6 +1360,25 @@ fn draw_ndi(
         }
     }
     draw_ndi_tag(scene, fonts, placed, &tag, stopped, template, rect, outline);
+}
+
+fn paint_ndi_picture(
+    scene: &mut Scene,
+    placed: Affine,
+    shown: crate::pictures::NdiShown,
+    fit: ImageFit,
+    rect: SlideRect,
+    outline: &BezPath,
+) {
+    if let Some(picture) = shown.picture.filter(|_| shown.visible > 0.0) {
+        if shown.visible < 1.0 {
+            scene.push_layer(Fill::NonZero, Mix::Normal, shown.visible, placed, outline);
+            paint_picture(scene, placed, &picture, fit, rect, outline);
+            scene.pop_layer();
+        } else {
+            paint_picture(scene, placed, &picture, fit, rect, outline);
+        }
+    }
 }
 
 /// An AirPlay box: on the screens, the mirrored screen's newest picture (held and
@@ -2441,6 +2461,7 @@ mod tests {
             time: 0.0,
             backdrop: None,
             mask: [0.0; 4],
+            ndi_media: None,
             announcement: None,
         };
         let on_screen = build_layers(&mut fonts, &layers, &theme, 1920, 1080);

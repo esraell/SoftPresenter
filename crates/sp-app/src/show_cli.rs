@@ -227,6 +227,13 @@ impl crate::App {
     /// `video play|pause|restart|seek SECONDS|loop on|off|mute on|off`: the video behind the words.
     pub(crate) fn ctl_video(&mut self, args: &[String]) -> Result<Reply, String> {
         let usage = "video play | pause | restart | seek SECONDS | loop on|off | mute on|off";
+        if args.get(1).is_some_and(|word| word.eq_ignore_ascii_case("mute"))
+            && let Some(id) = self.live_ndi_item().map(|item| item.id)
+        {
+            let muted = on_off(args.get(2))?;
+            self.mute_ndi_media(id, muted);
+            return Ok(Reply::done(format!("The NDI item's sound is {}.", if muted { "off" } else { "on" })));
+        }
         let playing = self.video.as_ref().map(|(_, player)| player.playing());
         let Some(playing) = playing else { return Err("No video is playing behind the words.".to_owned()) };
         let (request, said) = match args.get(1).map(|w| w.to_lowercase()).as_deref() {

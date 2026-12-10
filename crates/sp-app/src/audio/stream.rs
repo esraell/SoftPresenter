@@ -29,6 +29,17 @@ const REST: Duration = Duration::from_millis(50);
 /// Frames decoded at a time.
 const PIECE: usize = 4096;
 
+/// Live sound (an NDI source's) begins once this much is waiting, and again after it ran dry: a
+/// packet a few milliseconds late then plays on time, with no gap, at every start and unmute.
+pub const LIVE_START: Duration = Duration::from_millis(35);
+
+/// The most live sound is kept waiting, unless the sender's packets need more (see
+/// `live::Writer`): the oldest goes first, so the sound stays this close to the picture.
+pub const LIVE_KEEP: Duration = Duration::from_millis(200);
+
+/// The room a live stream's ring has: a second, which no sender's packets come near.
+const LIVE_ROOM: Duration = Duration::from_secs(1);
+
 /// How the track is being decoded.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Way {
@@ -83,12 +94,33 @@ pub struct Shared {
     pub ended: AtomicBool,
     /// Set by the sound card's thread once it holds this track no longer.
     pub released: AtomicBool,
+    /// The frames a live stream has waiting before it begins, and again after it ran dry; none
+    /// for a file's, which begins with its first.
+    pub start_level: usize,
+    /// A live stream ran dry before its end, and waits for its start level again (asked and
+    /// set by the sound card's thread alone).
+    dry: AtomicBool,
 }
 
 impl Shared {
     pub fn new(from: Duration, rate: u32) -> Shared {
+        Self::with_ring(from, rate, Ring::new(AHEAD))
+    }
+
+    /// A live stream (an NDI source's sound), written as it comes: it begins once `LIVE_START`
+    /// is waiting, and keeps `LIVE_KEEP` waiting at most until its writer says its packets need
+    /// more. The deck takes another block of about 5 ms, and the resampler holds a fraction of a
+    /// millisecond at the usual rates.
+    pub fn live(rate: u32) -> Self {
+        let frames = |time: Duration| (time.as_secs_f64() * f64::from(rate)).round() as usize;
+        let ring = Ring::live(frames(LIVE_ROOM));
+        ring.set_cap(frames(LIVE_KEEP));
+        Shared { start_level: frames(LIVE_START), ..Self::with_ring(Duration::ZERO, rate, ring) }
+    }
+
+    fn with_ring(from: Duration, rate: u32, ring: Ring) -> Self {
         Shared {
-            ring: Ring::new(AHEAD),
+            ring,
             from,
             rate,
             stop: AtomicBool::new(false),
@@ -104,6 +136,8 @@ impl Shared {
             began: AtomicBool::new(false),
             ended: AtomicBool::new(false),
             released: AtomicBool::new(false),
+            start_level: 0,
+            dry: AtomicBool::new(false),
         }
     }
 
@@ -123,9 +157,31 @@ impl Shared {
         self.state.load(Ordering::Acquire) == FAILED
     }
 
-    /// Ready to begin: frames are waiting (or it is all decoded, or has failed).
+    /// Ready to begin: frames are waiting, as many as a live stream begins with (or it is all
+    /// decoded, or has failed).
     pub fn ready(&self) -> bool {
-        self.ring.len() > 0 || matches!(self.state.load(Ordering::Acquire), DECODED | FAILED)
+        self.ring.len() >= self.start_level.max(1) || matches!(self.state.load(Ordering::Acquire), DECODED | FAILED)
+    }
+
+    /// Whether the sound card's thread may take frames of it now: a live stream that ran dry
+    /// waits, silent, until it is ready again, so the packets after a late one have the same
+    /// room to be late in.
+    pub fn primed(&self) -> bool {
+        if !self.dry.load(Ordering::Relaxed) {
+            return true;
+        }
+        let ready = self.ready();
+        if ready {
+            self.dry.store(false, Ordering::Relaxed);
+        }
+        ready
+    }
+
+    /// Said by the sound card's thread when a stream it plays had too few frames for a block.
+    pub fn ran_dry(&self) {
+        if self.start_level > 0 {
+            self.dry.store(true, Ordering::Relaxed);
+        }
     }
 
     pub fn way(&self) -> Option<Way> {
@@ -195,15 +251,15 @@ impl Shared {
         }
         self.state.store(FAILED, Ordering::Release);
     }
+
+    /// Everything still to play is in the ring.
+    pub fn mark_decoded(&self) {
+        self.state.store(DECODED, Ordering::Release);
+    }
 }
 
 #[cfg(test)]
 impl Shared {
-    /// For tests: everything is in the ring.
-    pub fn mark_decoded(&self) {
-        self.state.store(DECODED, Ordering::Release);
-    }
-
     /// For tests: more is still to come.
     pub fn mark_decoding(&self) {
         self.state.store(DECODING, Ordering::Release);

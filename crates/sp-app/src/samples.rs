@@ -139,6 +139,7 @@ fn add_unless(
             // A video goes round and round behind the words; a picture has nothing to loop.
             looping: true,
             sample: Some(name.to_owned()),
+            ndi: None,
         });
     }
     let found = playlists.iter().position(|playlist| playlist.sample);

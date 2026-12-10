@@ -16,6 +16,18 @@ pub struct Ring {
     /// place in the ring. Only the reader moves the first, only the writer the second.
     read: AtomicUsize,
     written: AtomicUsize,
+    /// For a live stream: the most it keeps waiting, and the oldest sample still safe to read.
+    live: Option<Live>,
+}
+
+/// A live ring's ends: the writer drops the oldest samples rather than wait for room.
+#[derive(Debug)]
+struct Live {
+    /// The most samples kept waiting, never more than the ring has room for; only the writer
+    /// changes it (`Ring::set_cap`).
+    cap: AtomicUsize,
+    /// The oldest sample still safe to read.
+    floor: AtomicUsize,
 }
 
 impl Ring {
@@ -26,7 +38,34 @@ impl Ring {
             words: (0..words).map(|_| AtomicU32::new(0)).collect(),
             read: AtomicUsize::new(0),
             written: AtomicUsize::new(0),
+            live: None,
         }
+    }
+
+    /// A ring for live sound with room for at least `frames` stereo frames. It keeps as many
+    /// waiting as it has room for, or as `set_cap` says, discarding the oldest on overflow.
+    pub fn live(frames: usize) -> Self {
+        let ring = Self::new(frames.max(1));
+        let cap = AtomicUsize::new(ring.words.len());
+        Self { live: Some(Live { cap, floor: AtomicUsize::new(0) }), ..ring }
+    }
+
+    /// The frames the ring has room for.
+    #[cfg(test)]
+    pub fn room(&self) -> usize {
+        self.words.len() / 2
+    }
+
+    /// The writer of a live ring keeps no more than `frames` waiting from its next frames on
+    /// (never more than the ring has room for).
+    pub fn set_cap(&self, frames: usize) {
+        if let Some(live) = &self.live {
+            live.cap.store((2 * frames).clamp(2, self.words.len()), Ordering::Relaxed);
+        }
+    }
+
+    fn oldest(read: usize, floor: usize) -> usize {
+        if floor.wrapping_sub(read) as isize > 0 { floor } else { read }
     }
 
     fn word(&self, at: usize) -> &AtomicU32 {
@@ -35,7 +74,10 @@ impl Ring {
 
     /// Frames waiting to be read.
     pub fn len(&self) -> usize {
-        self.written.load(Ordering::Acquire).wrapping_sub(self.read.load(Ordering::Acquire)) / 2
+        let read = self.read.load(Ordering::Acquire);
+        let written = self.written.load(Ordering::Acquire);
+        let waiting = written.wrapping_sub(read);
+        self.live.as_ref().map_or(waiting, |live| waiting.min(live.cap.load(Ordering::Relaxed))) / 2
     }
 
     /// The writer puts in as many of `frames` as there is room for, and says how many.
@@ -52,16 +94,47 @@ impl Ring {
         count
     }
 
+    /// Live writer. Publish the discard point before rewriting any slot. The reader
+    /// checks it again after copying, so it can skip an overwritten block without waiting.
+    pub fn put_latest(&self, frames: &[Frame]) {
+        let Some(Live { cap, floor }) = &self.live else { return };
+        let cap = cap.load(Ordering::Relaxed);
+        let written = self.written.load(Ordering::Relaxed);
+        let frames = &frames[frames.len().saturating_sub(cap / 2)..];
+        let end = written.wrapping_add(2 * frames.len());
+        let read = self.read.load(Ordering::SeqCst);
+        let oldest = if end.wrapping_sub(read) > cap { end.wrapping_sub(cap) } else { read };
+        floor.store(oldest, Ordering::SeqCst);
+        for (at, frame) in frames.iter().enumerate() {
+            self.word(written.wrapping_add(2 * at)).store(frame[0].to_bits(), Ordering::SeqCst);
+            self.word(written.wrapping_add(2 * at + 1)).store(frame[1].to_bits(), Ordering::SeqCst);
+        }
+        self.written.store(end, Ordering::Release);
+    }
+
     /// The reader takes up to `out.len()` frames into `out`, and says how many. Never waits.
     pub fn take(&self, out: &mut [Frame]) -> usize {
         let read = self.read.load(Ordering::Relaxed);
-        let waiting = self.written.load(Ordering::Acquire).wrapping_sub(read) / 2;
+        let written = self.written.load(Ordering::Acquire);
+        let (read, order) = self.live.as_ref().map_or((read, Ordering::Relaxed), |live| {
+            (Self::oldest(read, live.floor.load(Ordering::SeqCst)), Ordering::SeqCst)
+        });
+        // The writer may be filling a new batch beyond this snapshot.
+        let waiting = (written.wrapping_sub(read) as isize).max(0) as usize / 2;
         let count = out.len().min(waiting);
+        if count == 0 {
+            return 0;
+        }
         for (at, frame) in out[..count].iter_mut().enumerate() {
             *frame = [
-                f32::from_bits(self.word(read.wrapping_add(2 * at)).load(Ordering::Relaxed)),
-                f32::from_bits(self.word(read.wrapping_add(2 * at + 1)).load(Ordering::Relaxed)),
+                f32::from_bits(self.word(read.wrapping_add(2 * at)).load(order)),
+                f32::from_bits(self.word(read.wrapping_add(2 * at + 1)).load(order)),
             ];
+        }
+        if let Some(live) = &self.live
+            && Self::oldest(read, live.floor.load(Ordering::SeqCst)) != read
+        {
+            return 0;
         }
         self.read.store(read.wrapping_add(2 * count), Ordering::Release);
         count
@@ -71,6 +144,23 @@ impl Ring {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn live_ring_drops_the_oldest_frames_on_overflow() {
+        let ring = Ring::live(4);
+        assert_eq!(ring.room(), 4);
+        ring.set_cap(3);
+        ring.put_latest(&[[1.0, -1.0], [2.0, -2.0]]);
+        ring.put_latest(&[[3.0, -3.0], [4.0, -4.0]]);
+        let mut out = [[0.0; 2]; 4];
+        assert_eq!(ring.len(), 3);
+        assert_eq!(ring.take(&mut out), 3);
+        assert_eq!(out[..3], [[2.0, -2.0], [3.0, -3.0], [4.0, -4.0]]);
+        ring.put_latest(&[[5.0, -5.0], [6.0, -6.0], [7.0, -7.0], [8.0, -8.0]]);
+        assert_eq!(ring.take(&mut out), 3);
+        assert_eq!(out[..3], [[6.0, -6.0], [7.0, -7.0], [8.0, -8.0]]);
+        assert_eq!(ring.take(&mut out), 0);
+    }
 
     #[test]
     fn frames_come_out_as_they_went_in_round_and_round_and_never_more_than_there_is_room_for() {

@@ -380,6 +380,10 @@ starts); open it with `playlist go` to run through the playlist.
 
 ## Media and video
 
+An NDI item in the media bin can be shown and cleared like other media. While it is on the
+Media layer, `sp status --json` includes its full network name in `media_ndi_source`. Media
+playlists use the picture time for NDI items, including any time set for the individual item.
+
 | Command | Does |
 |---|---|
 | `media add FILE…` | Adds pictures or videos to the media bin, as dropping them on the window does |
@@ -388,7 +392,7 @@ starts); open it with `playlist go` to run through the playlist.
 | `media set ITEM scaling=fit\|fill\|stretch loop=on\|off` | How an item fills the screen, and whether a video loops |
 | `media move ITEM earlier\|later` (or `left\|right`), `media move ITEM to N` | Moves an item one place in the bin's order, which All Media shows and `sp media` lists, or to a place by its number, as dragging its tile does. What is on screen stays on screen. The order is kept |
 | `media delete ITEM --yes` | Takes an item out of the bin (the file stays where it is) |
-| `video play\|pause\|restart`, `video seek SECONDS`, `video loop on\|off`, `video mute on\|off` | The video behind the words |
+| `video play\|pause\|restart`, `video seek SECONDS`, `video loop on\|off`, `video mute on\|off` | The video behind the words. Mute also controls the live NDI media item and saves its mute setting. |
 | `media-playlist play NAME`, `media-playlist stop` | Plays a media playlist item after item |
 | `media-playlist new NAME`, `media-playlist add ITEM… to NAME`, `media-playlist remove ITEM… from NAME`, `media-playlist delete NAME --yes` | Makes and fills media playlists |
 | `media-playlist items NAME` | What is in a media playlist, in the order it plays: each item with whether it is off and how long it is shown: a picture for its time, a video to its end or, with a time of its own, for that time if its end doesn't come first (JSON: `playlist`, `seconds`, and `items` with `name`, `id`, `kind`, `off`, `seconds`, `own_seconds`; a video's `seconds` is its own time, and null when it plays to its end) |

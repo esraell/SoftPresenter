@@ -14,7 +14,7 @@ use std::time::Duration;
 use crate::runtime;
 
 /// One received picture, lent for the length of the call it is handed to.
-pub use runtime::VideoRef as Video;
+pub use runtime::{AudioRef as Audio, VideoRef as Video};
 
 /// What a [`Finder`] is doing.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -140,7 +140,25 @@ impl Incoming {
     /// `light` the sender's lighter one. `on_video` is called on the receiver's thread with each
     /// picture as it arrives, and should only copy what it needs and return; pictures that arrive
     /// while it works are not kept.
-    pub fn start(source: &str, light: bool, mut on_video: impl FnMut(&Video<'_>) + Send + 'static) -> Incoming {
+    pub fn start(source: &str, light: bool, on_video: impl FnMut(&Video<'_>) + Send + 'static) -> Incoming {
+        Self::start_inner(source, light, on_video, None)
+    }
+
+    /// Starts receiving the full stream including sound.
+    pub fn start_with_audio(
+        source: &str,
+        on_video: impl FnMut(&Video<'_>) + Send + 'static,
+        on_audio: impl FnMut(&Audio<'_>) + Send + 'static,
+    ) -> Incoming {
+        Self::start_inner(source, false, on_video, Some(Box::new(on_audio)))
+    }
+
+    fn start_inner(
+        source: &str,
+        light: bool,
+        mut on_video: impl FnMut(&Video<'_>) + Send + 'static,
+        mut on_audio: Option<Box<runtime::OnAudio>>,
+    ) -> Incoming {
         let shared =
             Arc::new(IncomingShared { state: Mutex::new(IncomingState::Starting), stop: AtomicBool::new(false) });
         let own = Arc::clone(&shared);
@@ -153,14 +171,16 @@ impl Incoming {
             }
         };
         let _ = std::thread::Builder::new().name("ndi-receive".to_owned()).spawn(move || {
-            let receiver = runtime::get().and_then(|runtime| runtime::Receiver::new(runtime, &source, light));
+            let receiver =
+                runtime::get().and_then(|runtime| runtime::Receiver::new(runtime, &source, light, on_audio.is_some()));
             let receiver = match receiver {
                 Ok(receiver) => receiver,
                 Err(problem) => return set_state(&own, IncomingState::Failed(problem)),
             };
             while !own.stop.load(Ordering::Relaxed) {
-                match receiver.capture(100, &mut on_video) {
+                match receiver.capture(100, &mut on_video, on_audio.as_deref_mut()) {
                     runtime::Captured::Video => set_state(&own, IncomingState::Receiving),
+                    runtime::Captured::Audio => {}
                     runtime::Captured::Nothing | runtime::Captured::Error => {
                         if receiver.connections() <= 0 {
                             set_state(&own, IncomingState::Waiting);
@@ -177,6 +197,13 @@ impl Incoming {
 
     pub fn state(&self) -> IncomingState {
         self.shared.state.lock().map_or(IncomingState::Waiting, |state| state.clone())
+    }
+
+    /// One that receives nothing and starts nothing, not even NDI's runtime: for tests of what
+    /// holds a receiver, on a computer whose network mustn't be touched.
+    pub fn idle() -> Incoming {
+        let state = Mutex::new(IncomingState::Starting);
+        Incoming { shared: Arc::new(IncomingShared { state, stop: AtomicBool::new(true) }) }
     }
 }
 

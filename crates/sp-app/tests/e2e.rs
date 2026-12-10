@@ -2730,6 +2730,46 @@ fn a_followed_folders_new_mp4_held_up_leaves_the_mp4_playing_going_round() {
     quitted.assert_clean(&run);
 }
 
+#[test]
+fn ndi_media_status_clear_and_playlist_picture_time() {
+    let Some(run) = Run::new("ndi_media_status_clear_and_playlist_picture_time") else { return };
+    std::fs::create_dir_all(&run.data).expect("the copy's data folder");
+    let first = sp_model::Uuid::new_v4();
+    let second = sp_model::Uuid::new_v4();
+    let saved = serde_json::json!({
+        "entries": [],
+        "ndi": [
+            {"id": first, "position": 0, "source": "PC (Lectern)"},
+            {"id": second, "position": 1, "source": "PC (Wide)"}
+        ]
+    });
+    std::fs::write(run.data.join("media.json"), saved.to_string()).expect("the bin's file");
+    let copy = run.start(&[("SOFTPRESENTER_NDI_FOUND", "PC (Lectern)|PC (Wide)")]);
+    assert_eq!(copy.ok(&["media"]).data, serde_json::json!(["Lectern", "Wide"]));
+    copy.ok(&["media", "show", "Lectern"]);
+    assert_eq!(copy.status()["media_ndi_source"], "PC (Lectern)");
+    copy.ok(&["clear", "media"]);
+    assert!(copy.status()["media_ndi_source"].is_null());
+
+    copy.ok(&["media-playlist", "new", "Loop"]);
+    copy.ok(&["media-playlist", "add", "Lectern", "Wide", "to", "Loop"]);
+    copy.ok(&["media-playlist", "seconds", "Loop", "5"]);
+    copy.ok(&["media-playlist", "item-seconds", "Wide", "in", "Loop", "3"]);
+    let began = Instant::now();
+    copy.ok(&["media-playlist", "play", "Loop"]);
+    assert_eq!(copy.status()["media"], "Lectern");
+    copy.wait_for("the next NDI item", Duration::from_secs(15), |status| status["media"] == "Wide");
+    assert!(began.elapsed() >= Duration::from_secs(5));
+    // The loop comes back to the first source after Wide has had its own time.
+    copy.wait_for("the loop to return to its first NDI item", Duration::from_secs(15), |status| {
+        status["media"] == "Lectern"
+    });
+    copy.ok(&["clear", "media"]);
+    assert!(copy.status()["media"].is_null());
+    let quitted = copy.quit();
+    quitted.assert_clean(&run);
+}
+
 /// A media playlist going round never waits for ever on a video of it that never starts (FFmpeg
 /// held back for it alone): once the wait for its first picture is over the playlist goes on to
 /// its next item, as from a video that can't play, and the operator is told once, naming it and
