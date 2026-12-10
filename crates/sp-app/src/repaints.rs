@@ -1,7 +1,7 @@
-//! What asks for the operator's window to be drawn, how long each drawing takes and where, and
-//! what wakes the app's loop, said in the log once a minute (a testing aid): so a window drawn
-//! over and over while nothing on it changes shows why, even from a log sent from someone else's
-//! computer.
+//! The repaint log reports what asks for the operator's window to be drawn, how long each drawing
+//! takes and where, how long the window was occluded, and what wakes the app's loop. These reports
+//! come once a minute when the testing aid is on, so the log shows why a window draws repeatedly
+//! while nothing on it changes.
 //!
 //! Testing aid: `SOFTPRESENTER_LOG_REPAINTS=1`, or a file named `log-repaints` in the data
 //! folder (for a computer where setting a variable is a bother), switches it on; read once. Off,
@@ -67,6 +67,8 @@ pub enum Timer {
     OldThumbnails,
     /// A slide that moves on by itself.
     Advance,
+    /// A timer, a preview clock or an overlay with a time limit.
+    Readout,
     /// An NDI or DeckLink output is starting.
     OutputStarting,
     /// The window isn't being shown: its surface is asked for a picture again.
@@ -80,6 +82,7 @@ impl Timer {
             Timer::Settling => "a new size settling",
             Timer::OldThumbnails => "thumbnails of the size before still shown",
             Timer::Advance => "a slide that moves on by itself",
+            Timer::Readout => "a timer, preview clock or overlay's time limit",
             Timer::OutputStarting => "an output starting",
             Timer::NotShown => "a window not shown asking for a picture again",
         }
@@ -197,6 +200,7 @@ struct Book {
     times: Times,
     delays: Vec<Duration>,
     delays_before: Vec<Duration>,
+    sleeping_until: Option<&'static str>,
     minute: Minute,
 }
 
@@ -204,6 +208,10 @@ struct Book {
 struct Minute {
     since: Option<Instant>,
     drawings: u64,
+    presented: u64,
+    occlusion_events: u64,
+    occluded_since: Option<Instant>,
+    occluded_for: Duration,
     total: Duration,
     times: Times,
     asked: BTreeMap<Why, u64>,
@@ -215,6 +223,7 @@ struct Minute {
     slept_on_nothing: u64,
     /// The loop's wake-ups that came at a clock's time, and the events that came, by kind.
     by_clock: u64,
+    clock_wakes: BTreeMap<&'static str, u64>,
     events: BTreeMap<String, u64>,
 }
 
@@ -330,6 +339,20 @@ pub fn painted(times: PaintTimes) {
     }
 }
 
+/// A frame was presented to the operator's window surface.
+pub fn presented() {
+    if on() {
+        book().minute.presented += 1;
+    }
+}
+
+/// The operator's window reported its occlusion state.
+pub fn occlusion_changed(occluded: bool) {
+    if on() {
+        book().minute.occlusion_changed(occluded, Instant::now());
+    }
+}
+
 /// A drawing of the window is done, having taken `took` in all: what asked for it is counted.
 pub fn drawn(took: Duration) {
     if !on() {
@@ -360,7 +383,11 @@ pub fn drawn(took: Duration) {
 /// The loop has woken: at the time a clock asked for (`by_clock`), or for an event.
 pub fn woke(by_clock: bool) {
     if on() && by_clock {
-        book().minute.by_clock += 1;
+        let mut book = book();
+        book.minute.by_clock += 1;
+        if let Some(clock) = book.sleeping_until {
+            *book.minute.clock_wakes.entry(clock).or_default() += 1;
+        }
     }
 }
 
@@ -380,6 +407,7 @@ pub fn sleeping(soonest: Option<&'static str>, past: bool) {
         return;
     }
     let mut book = book();
+    book.sleeping_until = soonest;
     let minute = &mut book.minute;
     let now = Instant::now();
     let since = *minute.since.get_or_insert(now);
@@ -391,8 +419,8 @@ pub fn sleeping(soonest: Option<&'static str>, past: bool) {
     minute.past += u64::from(past);
     let elapsed = now.duration_since(since);
     if elapsed >= Duration::from_secs(60) {
-        let said = [minute.drawings_words(elapsed), minute.wakes_words(elapsed)];
-        *minute = Minute { since: Some(now), ..Minute::default() };
+        let said = [minute.drawings_words(elapsed), minute.wakes_words(elapsed), minute.visibility_words(now)];
+        *minute = minute.next(now);
         drop(book);
         for line in said {
             crate::applog::event("repaints", &line);
@@ -401,6 +429,34 @@ pub fn sleeping(soonest: Option<&'static str>, past: bool) {
 }
 
 impl Minute {
+    fn occlusion_changed(&mut self, occluded: bool, now: Instant) {
+        self.since.get_or_insert(now);
+        self.occlusion_events += 1;
+        if occluded {
+            self.occluded_since.get_or_insert(now);
+        } else if let Some(since) = self.occluded_since.take() {
+            self.occluded_for += now.duration_since(since);
+        }
+    }
+
+    fn next(&self, now: Instant) -> Self {
+        // The window can stay occluded across reports without sending another event.
+        Self { since: Some(now), occluded_since: self.occluded_since.map(|_| now), ..Self::default() }
+    }
+
+    fn visibility_words(&self, now: Instant) -> String {
+        let occluded =
+            self.occluded_for + self.occluded_since.map_or(Duration::ZERO, |since| now.duration_since(since));
+        let elapsed = now.duration_since(self.since.unwrap_or(now));
+        format!(
+            "window visibility: {} Occluded events, {}/{} ms occluded, {} frames presented",
+            self.occlusion_events,
+            occluded.as_millis(),
+            elapsed.as_millis(),
+            self.presented,
+        )
+    }
+
     /// The minute's drawings: how many, how long they took and where, and what asked for them,
     /// most first.
     fn drawings_words(&self, elapsed: Duration) -> String {
@@ -440,7 +496,7 @@ impl Minute {
         let mut events: Vec<(&String, &u64)> = self.events.iter().collect();
         events.sort_by(|a, b| b.1.cmp(a.1).then_with(|| a.0.cmp(b.0)));
         let events: Vec<String> = events.iter().map(|(what, count)| format!("{count} {what}")).collect();
-        format!(
+        let mut words = format!(
             "the loop woke {} times in {:.0}s ({:.1}/s), {} at a clock's time, {} of them with a clock already past; \
              it slept until {}; the events that came: {}",
             self.wakes,
@@ -450,7 +506,14 @@ impl Minute {
             self.past,
             slept.join(", "),
             if events.is_empty() { "none".to_owned() } else { events.join(", ") },
-        )
+        );
+        if !self.clock_wakes.is_empty() {
+            let clocks: Vec<String> =
+                self.clock_wakes.iter().map(|(clock, count)| format!("{count} {clock}")).collect();
+            words.push_str("; clocks that woke it: ");
+            words.push_str(&clocks.join(", "));
+        }
+        words
     }
 }
 
@@ -535,6 +598,32 @@ mod tests {
             "the loop woke 120 times in 60s (2.0/s), 100 at a clock's time, 2 of them with a clock already past; it \
              slept until 60 next drawing, 59 video, 1 nothing (until something happened); the events that came: 15 \
              the operator's window told CursorMoved, 5 the app was told LivePreview"
+        );
+        minute.clock_wakes.insert("video", 99);
+        minute.clock_wakes.insert("VoxLive", 1);
+        assert!(minute.wakes_words(Duration::from_secs(60)).ends_with("; clocks that woke it: 1 VoxLive, 99 video"));
+    }
+
+    #[test]
+    fn occlusion_time_carries_over_to_the_next_minute() {
+        let start = Instant::now();
+        let at = |seconds| start + Duration::from_secs(seconds);
+        let mut minute = Minute { since: Some(start), ..Minute::default() };
+        minute.occlusion_changed(true, at(20));
+        assert_eq!(
+            minute.visibility_words(at(60)),
+            "window visibility: 1 Occluded events, 40000/60000 ms occluded, 0 frames presented"
+        );
+
+        let mut minute = minute.next(at(60));
+        assert_eq!(
+            minute.visibility_words(at(120)),
+            "window visibility: 0 Occluded events, 60000/60000 ms occluded, 0 frames presented"
+        );
+        minute.occlusion_changed(false, at(100));
+        assert_eq!(
+            minute.visibility_words(at(120)),
+            "window visibility: 1 Occluded events, 40000/60000 ms occluded, 0 frames presented"
         );
     }
 

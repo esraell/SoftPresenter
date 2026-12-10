@@ -147,7 +147,6 @@ use crate::key_table::{ActionGroup, KeyAction, KeyTable, Pressed, ShowKey};
 use crate::output::{Frame, OutputHandle, OutputMsg};
 use crate::screens::Placed;
 use crate::thumbs::Thumbs;
-use crate::timers::Timer;
 
 /// The GPU device and its queue: one per process, shared with the output thread.
 pub struct Gpu {
@@ -876,6 +875,8 @@ enum AppEvent {
     DeckLink,
     /// Canva Sync's thread has something to tell (see `canva`).
     Canva,
+    /// A VoxLive worker has queued a reply.
+    VoxLive,
     /// A song catalog download or check finished on its thread (see `catalog_cli`).
     CatalogDone,
     /// A free songbook's download finished on its thread (see `free_songbooks_cli`).
@@ -924,6 +925,7 @@ impl AppEvent {
             AppEvent::Tidied(_) => "Tidied",
             AppEvent::DeckLink => "DeckLink",
             AppEvent::Canva => "Canva",
+            AppEvent::VoxLive => "VoxLive",
             AppEvent::CatalogDone => "CatalogDone",
             AppEvent::SongbookDone => "SongbookDone",
             AppEvent::FindSongs => "FindSongs",
@@ -2990,6 +2992,9 @@ fn paint_ui(
         lap(&mut times.submit);
         gpu.queue.present(frame);
         lap(&mut times.present);
+        if of == surface_setup::Of::Operator {
+            repaints::presented();
+        }
         surface_setup::race_aid_drew(of, screen.size_in_pixels);
     } else if hand_over || !full.textures_delta.set.is_empty() {
         // No frame to draw into (the window is hidden or covered). The interface's data for
@@ -3078,6 +3083,7 @@ struct Running {
     /// which would then take drops meant for no one.
     file_drops: file_drop::Listening,
     home_window: repaints::HomeWindow,
+    home_occluded: bool,
     home_surface: wgpu::Surface<'static>,
     /// How the home window's surface is set up (see `surface_setup`).
     home_set_up: surface_setup::SetUp,
@@ -3911,6 +3917,7 @@ impl App {
         Ok(Some(Running {
             file_drops: file_drop::Listening::start(&home_window, self.waker.clone()),
             home_window: repaints::HomeWindow::new(home_window),
+            home_occluded: false,
             home_surface,
             home_set_up,
             home_resize: None,
@@ -5428,6 +5435,11 @@ impl App {
                     look.outcome = Some(why.words())
                 }
             }
+            if let Some(running) = self.running.as_ref() {
+                for panel in &running.panels {
+                    panel.window.request_redraw();
+                }
+            }
         }
         // The preview paints the look as it is changed (and again each second, in case the page
         // wasn't ready), and its pictures go to the look's page, about ten a second.
@@ -5523,15 +5535,14 @@ impl App {
                 running.home_window.request_redraw();
             }
             let view = &mut running.home_state.voxlive;
-            if view.schema != self.voxlive.schema {
-                view.schema = self.voxlive.schema.clone();
-            }
             if view.status != self.voxlive.status
                 || view.screens != self.voxlive.screens
+                || view.schema != self.voxlive.schema
                 || !self.voxlive.key_hint_is(view.key_hint.as_deref())
             {
                 view.status = self.voxlive.status.clone();
                 view.screens = self.voxlive.screens.clone();
+                view.schema = self.voxlive.schema.clone();
                 view.key_hint = self.voxlive.key_hint();
                 running.home_window.request_redraw();
                 for panel in &running.panels {
@@ -13135,8 +13146,22 @@ impl App {
         }
         // A surface left alone because the window isn't being shown has the window drawn again
         // when it is next asked for a picture, so the window is up to date once it is shown.
-        if let Some(at) = home_set_up.next_ask_after(Instant::now()) {
+        let surface_wait = home_set_up.next_ask_after(Instant::now());
+        if let Some(at) = surface_wait {
             repaints::wake_at(&mut running.next_repaint, at, repaints::Timer::NotShown);
+        }
+        if let Some(output) = &running.output {
+            let shown = home_state.preview_painted
+                && !home_state.preview_stage
+                && !running.home_occluded
+                && surface_wait.is_none()
+                && home_window.is_minimized() != Some(true);
+            let was_shown = output.show_preview_in_window(shown);
+            // On returning to the preview, a frame may have arrived between picking the
+            // texture for this drawing and subscribing to new pictures.
+            if shown && !was_shown && output.live_preview().1 != live.map_or(0, |(_, drawn)| drawn) {
+                home_window.request_redraw_for(|| repaints::Why::LivePreview);
+            }
         }
         repaints::painted(times);
 
@@ -14376,14 +14401,19 @@ impl App {
             return;
         };
         let state = &mut running.home_state;
-        let overlay = overlay_update(state, running.overlay_sent.as_ref(), copyright_line, Instant::now());
-        // While a timer runs, or a message counts down to leaving, the window shows it each second.
-        let ticking = state.timers.iter().any(Timer::running)
-            || state.message_live.is_some()
-            || state.props_live.iter().any(|(prop, _)| prop.auto_clear.is_some());
-        if ticking {
-            let soon = Instant::now() + Duration::from_millis(500);
-            running.next_repaint = Some(running.next_repaint.map_or(soon, |at| at.min(soon)));
+        let now = Instant::now();
+        let overlay = overlay_update(state, running.overlay_sent.as_ref(), copyright_line, now);
+        // Draw when the displayed count changes or a timed overlay comes off.
+        let message_end = state.message_live.as_ref().and_then(|(message, since)| {
+            message.dismiss_after.map(|after| *since + Duration::from_secs(u64::from(after)))
+        });
+        let props_end = state
+            .props_live
+            .iter()
+            .filter_map(|(prop, since)| prop.auto_clear.map(|after| *since + Duration::from_secs(u64::from(after))));
+        let timer_tick = state.timers.iter().filter_map(|timer| timer.next_tick(now));
+        if let Some(at) = timer_tick.chain(message_end).chain(props_end).min() {
+            repaints::wake_at(&mut running.next_repaint, at, repaints::Timer::Readout);
         }
         // Looking at one screen: an audience screen's picture is drawn by the output thread, as
         // that screen draws it; a stage screen's, as all stage pictures, by the window.
@@ -14401,11 +14431,12 @@ impl App {
         // The stage picture in the Program preview shows the time, so it is redrawn each second;
         // switching between the audience and the stage redraws it straight away.
         let switched = running.preview_shows_stage != state.preview_stage || looked_again;
-        let ticking = state.preview_stage || links_tick;
-        let stage_tick = ticking && running.stage_preview_at.elapsed() >= Duration::from_secs(1);
+        let ticking = state.preview_painted && (state.preview_stage || links_tick);
+        let stage_at = running.stage_preview_at + Duration::from_secs(1);
+        let stage_tick = ticking && stage_at <= now;
         if ticking {
-            let soon = Instant::now() + Duration::from_millis(500);
-            running.next_repaint = Some(running.next_repaint.map_or(soon, |at| at.min(soon)));
+            let at = if stage_tick { now } else { stage_at };
+            repaints::wake_at(&mut running.next_repaint, at, repaints::Timer::Readout);
         }
         let Some(overlay) = overlay else {
             if switched || stage_tick {
@@ -15629,6 +15660,10 @@ impl ApplicationHandler<AppEvent> for App {
             }
             // Taken in when the loop next waits (`tick_canva`).
             AppEvent::Canva => return,
+            AppEvent::VoxLive => {
+                self.tick_voxlive();
+                return;
+            }
             // Taken in when the loop next waits (`tick_mirror`, `tick_web`).
             AppEvent::Mirror => return,
             AppEvent::Tidied(said) => {
@@ -15710,15 +15745,10 @@ impl ApplicationHandler<AppEvent> for App {
                 // for nothing; what the screens' thread may have woken it for besides (how many
                 // watch an NDI source, a DeckLink output's state) still reaches the Screens
                 // window, which `sync_screens` keeps up to date.
-                if running.home_state.preview_painted {
+                if running.home_state.preview_painted && !running.home_occluded {
                     running.home_window.request_redraw_for(|| repaints::Why::LivePreview);
                 } else {
                     screens_only = true;
-                }
-                // Remote pages watching the preview are sent the new picture (read back on the
-                // server's own thread, at most ten a second).
-                if let Some(shared) = self.remote.shared() {
-                    shared.preview_drawn(output.live_preview().1);
                 }
                 // Testing aid: say once a second how many new previews the window was woken for.
                 if std::env::var_os("SOFTPRESENTER_TRACE_PREVIEW").is_some() {
@@ -15994,6 +16024,16 @@ impl ApplicationHandler<AppEvent> for App {
         if id != running.home_window.id() {
             return;
         }
+        if let WindowEvent::Occluded(occluded) = &event {
+            repaints::occlusion_changed(*occluded);
+            running.home_occluded = *occluded;
+            if *occluded && let Some(output) = &running.output {
+                output.show_preview_in_window(false);
+            }
+            if !*occluded {
+                running.home_window.request_redraw();
+            }
+        }
         if says_window_in_use(&event) {
             running.home_set_up.stirred();
         }
@@ -16072,6 +16112,11 @@ impl ApplicationHandler<AppEvent> for App {
                 None => self.quit(el),
             },
             WindowEvent::Resized(size) => {
+                if running.home_window.is_minimized() == Some(true)
+                    && let Some(output) = &running.output
+                {
+                    output.show_preview_in_window(false);
+                }
                 if size.width > 0 && size.height > 0 {
                     running.home_resize = Some((size, Instant::now()));
                 }
@@ -16088,7 +16133,12 @@ impl ApplicationHandler<AppEvent> for App {
             WindowEvent::RedrawRequested
                 if testing_aids::var("SOFTPRESENTER_STOP_DRAWING_AFTER")
                     .and_then(|s| s.parse::<f32>().ok())
-                    .is_some_and(|after| self.started.elapsed().as_secs_f32() >= after) => {}
+                    .is_some_and(|after| self.started.elapsed().as_secs_f32() >= after) =>
+            {
+                if let Some(output) = &running.output {
+                    output.show_preview_in_window(false);
+                }
+            }
             WindowEvent::RedrawRequested => {
                 self.notices_testing_aid();
                 let drawing = Instant::now();
@@ -17035,7 +17085,14 @@ fn main() -> ExitCode {
         })
     };
     start_steps::mark("picture readers started");
-    let voxlive = voxlive::Client::new();
+    let voxlive = {
+        let proxy = std::sync::Mutex::new(event_loop.create_proxy());
+        voxlive::Client::new(Arc::new(move || {
+            if let Ok(proxy) = proxy.lock() {
+                let _ = proxy.send_event(AppEvent::VoxLive);
+            }
+        }))
+    };
     start_steps::mark("voxlive client made");
     let canva = {
         let proxy = std::sync::Mutex::new(event_loop.create_proxy());
@@ -17894,7 +17951,7 @@ mod tests {
         let empty = draw(None);
         for manually in [false, true] {
             let now = Instant::now();
-            let mut timer = Timer::new("Service timer".to_owned());
+            let mut timer = timers::Timer::new("Service timer".to_owned());
             timer.start(now);
             let mut prop = props::Prop::new("Service starts".to_owned());
             prop.auto_clear = Some(2);

@@ -106,6 +106,16 @@ impl Timer {
             }
     }
 
+    /// When the displayed count next changes. A countdown to a time of day follows the wall
+    /// clock, which the operator's clock already redraws.
+    pub fn next_tick(&self, now: Instant) -> Option<Instant> {
+        if !self.running() || self.finished(now) || matches!(self.kind, Kind::CountdownTo { .. }) {
+            return None;
+        }
+        let fraction = self.counted(now).subsec_nanos();
+        Some(now + Duration::from_nanos(u64::from(1_000_000_000 - fraction)))
+    }
+
     /// The timer's value in seconds at `now`: what is left for a countdown (below zero once it
     /// has run over, if it may), or what has passed for a count up. `seconds_into_day` is the
     /// wall clock, for counting down to a time of day.
@@ -321,6 +331,17 @@ mod tests {
         assert_eq!(format_timer(3909, TimerFormat::Automatic), "01:05:09");
         assert_eq!(format_timer(-12, TimerFormat::Automatic), "-00:12", "an overrun under an hour");
         assert_eq!(format_timer(-3909, TimerFormat::Automatic), "-01:05:09");
+    }
+
+    #[test]
+    fn a_countdown_requests_the_next_changed_second_until_it_finishes() {
+        let start = Instant::now();
+        let mut timer = Timer { kind: Kind::Countdown { seconds: 3 }, ..Timer::new("T".to_owned()) };
+        assert_eq!(timer.next_tick(start), None);
+        timer.start(start);
+        assert_eq!(timer.next_tick(start + Duration::from_millis(800)), Some(start + Duration::from_secs(1)));
+        assert_eq!(timer.next_tick(start + Duration::from_millis(1500)), Some(start + Duration::from_secs(2)));
+        assert_eq!(timer.next_tick(start + Duration::from_secs(3)), None);
     }
 
     #[test]

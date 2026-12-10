@@ -6164,7 +6164,6 @@ fn preview_block(
 ) {
     let on = show.output_enabled();
     let on_screen = anything_shows && on;
-    state.preview_painted = true;
     ui.painter().rect_filled(block, 13.0, Color32::BLACK);
     let inner = block.shrink(10.0);
 
@@ -6222,6 +6221,7 @@ fn preview_block(
         Rect::from_min_max(pos2(inner.min.x, block.min.y + 46.0), pos2(inner.max.x, block.max.y - 90.0 - NEXT_LINE));
     let tall = room.height().min(room.width() * 9.0 / 16.0);
     let picture = Rect::from_center_size(room.center(), vec2((tall * 16.0 / 9.0).round(), tall));
+    state.preview_painted = ui.is_rect_visible(picture);
     const CORNER: f32 = 6.0;
     ui.painter().rect_filled(picture, CORNER, Color32::BLACK);
     // While the output fades from one picture to the next, so does this.

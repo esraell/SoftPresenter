@@ -7301,6 +7301,133 @@ impl Drop for VoxLiveStandIn {
     }
 }
 
+/// The video keeps playing on the audience screen while the operator looks at the Program
+/// preview and then opens Edit. The VoxLive account stays connected and answers its usual polls.
+#[test]
+fn idle_announcement_video_with_voxlive_stays_within_the_repaint_budget() {
+    let name = "idle_announcement_video_with_voxlive_stays_within_the_repaint_budget";
+    let Some(run) = Run::new(name) else { return };
+    let Some(video) = video_of_length(&run, name, "Idle Loop.mkv", 10) else { return };
+    if let Err(reason) = idle_announcement_video_repaint_attempt(&run, &video) {
+        say(&format!("{name}: {reason}; retrying once with a fresh quiet copy"));
+        let retry = run.beside();
+        if let Err(reason) = idle_announcement_video_repaint_attempt(&retry, &video) {
+            panic!("cannot measure the repaint budget after one retry: {reason}{}", retry.context());
+        }
+    }
+}
+
+fn idle_announcement_video_repaint_attempt(run: &Run, video: &Path) -> Result<(), String> {
+    let name = run.name;
+    let voxlive = VoxLiveStandIn::serve();
+    std::fs::create_dir_all(&run.data).expect("the test's data folder");
+    std::fs::write(
+        run.data.join("screens.json"),
+        r#"{"format":"softpresenter-screens","version":1,"screens":[
+            {"id":"6f0e1c52-8d1e-4d39-9f38-1a2b3c4d5e01","name":"Audience","output":"window"}]}"#,
+    )
+    .expect("an audience screen");
+    let copy = run.start(&[("SOFTPRESENTER_LOG_REPAINTS", "1"), ("SOFTPRESENTER_VOXLIVE_API", &voxlive.api())]);
+    let said = run.sp_with_input(&["voxlive", "connect"], Some("vxk_test_0123456789abcdef"));
+    assert!(said.ok, "{}{}", said.text, run.context());
+    copy.ok(&["media", "add", &video.to_string_lossy()]);
+    copy.ok(&["announce", "media", "idle loop"]);
+
+    let ready_by = Instant::now() + Duration::from_secs(30);
+    loop {
+        let vox = copy.ok(&["voxlive"]).data;
+        if vox["connected"] == true
+            && vox["screens"] == 1
+            && run.log().contains("the first picture of Idle Loop.mkv came")
+        {
+            break;
+        }
+        assert!(Instant::now() < ready_by, "VoxLive or the video didn't start{}", run.context());
+        std::thread::sleep(Duration::from_millis(100));
+    }
+
+    let minute = |number, view, max_draws, max_wakes| -> Result<(), String> {
+        let deadline = Instant::now() + Duration::from_secs(75);
+        loop {
+            let log = run.log();
+            let drawings = log
+                .lines()
+                .filter_map(|line| line.split_once("[repaints] ").map(|(_, words)| words))
+                .filter(|words| words.contains(" drawings of the operator's window in "))
+                .nth(number);
+            let wakes = log
+                .lines()
+                .filter_map(|line| line.split_once("[repaints] the loop woke ").map(|(_, words)| words))
+                .nth(number);
+            let visibility = log
+                .lines()
+                .filter_map(|line| line.split_once("[repaints] window visibility: ").map(|(_, words)| words))
+                .nth(number);
+            if let (Some(drawings), Some(wakes), Some(visibility)) = (drawings, wakes, visibility) {
+                say(&format!("{name} ({view}): {drawings}"));
+                say(&format!("{name} ({view}): the loop woke {wakes}"));
+                say(&format!("{name} ({view}): {visibility}"));
+                let (_, times) = visibility.split_once(" Occluded events, ").unwrap();
+                let (times, frames) = times.split_once(" ms occluded, ").unwrap();
+                let (occluded, elapsed) = times.split_once('/').unwrap();
+                let count = |line: &str| line.split_whitespace().next().unwrap().parse::<u64>().unwrap();
+                if count(occluded) > count(elapsed) / 2 {
+                    return Err(format!(
+                        "the operator's window was occluded for most of the {view} sample ({visibility})"
+                    ));
+                }
+                if count(frames) == 0 {
+                    return Err(format!(
+                        "the operator's window presented no frames in the {view} sample ({visibility})"
+                    ));
+                }
+                assert!(
+                    count(drawings) <= max_draws,
+                    "too many window drawings in {view} (limit {max_draws}): {drawings}{}",
+                    run.context()
+                );
+                assert!(
+                    count(wakes) <= max_wakes,
+                    "too many loop wakes in {view} (limit {max_wakes}): the loop woke {wakes}{}",
+                    run.context()
+                );
+                return Ok(());
+            }
+            assert!(Instant::now() < deadline, "no minute of repaint counts in {view}{}", run.context());
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    };
+
+    // Service includes the video preview, clock, and video time. Leave room for startup.
+    let measured = minute(0, "Service", 12 * 60, 32 * 60).and_then(|()| {
+        copy.ok(&["menu", "EditView"]);
+        // Edit has the clock, and FFmpeg's ready player checks in five times/s. Allow for native
+        // events, display checks, VoxLive's two polls, and the change of view.
+        minute(1, "Edit", 4 * 60, 20 * 60)
+    });
+    if measured.is_err() {
+        copy.quit().assert_clean(run);
+        return measured;
+    }
+
+    let log = run.log();
+    assert!(
+        log.lines()
+            .filter(|line| line.contains("[output]") && line.contains("screen drawings"))
+            .filter_map(|line| line.split_once(" video pictures,"))
+            .filter_map(|(before, _)| before.split_whitespace().last()?.parse::<u64>().ok())
+            .any(|pictures| pictures > 300),
+        "the screens didn't keep drawing the video{}",
+        run.context()
+    );
+    assert_eq!(copy.ok(&["voxlive"]).data["connected"], true);
+    let screen_requests =
+        voxlive.asked.lock().unwrap().iter().filter(|line| line.starts_with("GET /api/v1/screens ")).count();
+    assert!((3..=5).contains(&screen_requests), "expected VoxLive's 30-second polls, got {screen_requests}");
+    copy.quit().assert_clean(run);
+    Ok(())
+}
+
 /// VoxLive's captions put on screen while the only screen leaves them out: the screen's live
 /// display is never opened (it can start a paid translation), until the screen's switch is
 /// turned on, when it is opened at once. Web pages on slides are opened on macOS only.

@@ -1320,13 +1320,17 @@ enum NdiEntry {
 type NdiStatuses = Arc<Mutex<Vec<(Uuid, NdiEntry)>>>;
 
 /// The operator's Program preview is what the screens show: the output thread draws the
-/// audience picture a second time, small, into one of two textures the window shows, turn about: which one was drawn last, and how many
-/// have been drawn (so the window knows when to show a new one). Nothing is read back from the
-/// GPU, and the window only shows what is drawn.
+/// audience picture again, small, into two alternating textures and records the newest texture
+/// and its picture number. The operator's window shows the texture directly. Remote Control
+/// can read it back from the GPU on its own thread for phone pages.
 #[derive(Default)]
 pub struct LivePreview {
     front: std::sync::atomic::AtomicUsize,
     drawn: std::sync::atomic::AtomicU64,
+    /// Whether the operator's window shows the audience preview.
+    shown_in_window: std::sync::atomic::AtomicBool,
+    /// Tells phone pages about new pictures independently of the operator's window.
+    remote_preview: Mutex<Option<PreviewListener>>,
     /// True while the window has been woken for a new picture and hasn't shown it yet, so a
     /// burst of pictures wakes it once.
     wake_pending: std::sync::atomic::AtomicBool,
@@ -1349,12 +1353,19 @@ pub struct LivePreview {
 
 /// Wakes the operator's window (from the output thread) to show a new live preview.
 pub type Waker = Arc<dyn Fn() + Send + Sync>;
+type PreviewListener = Arc<dyn Fn(u64) + Send + Sync>;
 
 impl LivePreview {
     /// Which texture holds the newest picture, and how many have been drawn.
     pub fn newest(&self) -> (usize, u64) {
         use std::sync::atomic::Ordering::Acquire;
         (self.front.load(Acquire), self.drawn.load(Acquire))
+    }
+
+    pub fn listen_for_remote_preview(&self, listener: PreviewListener) {
+        if let Ok(mut remote) = self.remote_preview.lock() {
+            *remote = Some(listener);
+        }
     }
 }
 
@@ -1368,6 +1379,8 @@ impl LivePreview {
 /// which shows only every other picture of a 30 fps video.
 pub const LIVE_PREVIEW_SIZE: (u32, u32) = (640, 360);
 const LIVE_PREVIEW_EVERY: Duration = Duration::from_millis(30);
+/// Collect steady video frames before asking the operator's window to redraw.
+const WINDOW_PREVIEW_DELAY: Duration = Duration::from_millis(150);
 
 /// The size of the live preview's textures (the two are made alike).
 fn preview_size_of(targets: &[wgpu::Texture]) -> Option<(u32, u32)> {
@@ -1623,8 +1636,8 @@ impl OutputHandle {
         self.live_preview.newest()
     }
 
-    /// The same, shared with another thread (Remote Control reads the newest picture back on
-    /// its own), costing the output thread nothing.
+    /// Shares the newest picture number and texture index with Remote Control, which reads the
+    /// texture back on its own thread.
     pub fn live_preview_shared(&self) -> Arc<LivePreview> {
         self.live_preview.clone()
     }
@@ -1638,6 +1651,11 @@ impl OutputHandle {
     /// The window has woken for the newest live preview: the next new one wakes it again.
     pub fn live_preview_woken(&self) {
         self.live_preview.wake_pending.store(false, std::sync::atomic::Ordering::Release);
+    }
+
+    /// Whether the window was already listening for preview events.
+    pub fn show_preview_in_window(&self, shown: bool) -> bool {
+        self.live_preview.shown_in_window.swap(shown, std::sync::atomic::Ordering::AcqRel)
     }
 
     /// Never blocks. Returns false when the thread has ended and the message went nowhere.
@@ -2415,6 +2433,7 @@ struct Output {
     waker: Option<Waker>,
     preview_targets: Vec<wgpu::Texture>,
     previewed_at: Instant,
+    preview_wake_at: Option<Instant>,
     /// When a video last gave a new picture, or a message last came (so a video just shown is
     /// looked at often from the start).
     video_moved_at: Instant,
@@ -2942,6 +2961,7 @@ impl Output {
             waker,
             preview_targets: Vec::new(),
             previewed_at: Instant::now(),
+            preview_wake_at: None,
             video_moved_at: Instant::now(),
             video_came_at: None,
             ndi_seen: 0,
@@ -2994,6 +3014,9 @@ fn serve(output: &mut Output, rx: &Receiver<OutputMsg>) {
         // whatever else the thread is waiting for.
         if waiting.is_none() {
             output.draw_again_if_due();
+        }
+        if output.preview_wake_at.is_some_and(|at| at <= Instant::now()) {
+            output.wake_live_preview();
         }
         // While a fade is under way, look for messages without waiting, so it keeps moving;
         // otherwise sleep until there is one.
@@ -3394,7 +3417,7 @@ fn serve(output: &mut Output, rx: &Receiver<OutputMsg>) {
             let frame = output.frame.clone();
             output.preview_fade = None;
             output.preview_shown = None;
-            output.draw_live_preview(&frame, true);
+            output.draw_live_preview(&frame, true, false);
         }
         if nothing_else {
             // Only the NDI pictures are drawn, and only if the change of count asks for it.
@@ -4743,7 +4766,7 @@ impl Output {
     /// at once, ending a fade under way. (An uncovered window is drawn this way only while no
     /// fade is under way: see `uncovered`.)
     fn draw(&mut self, new_picture: bool) {
-        self.draw_with(new_picture, Which::All);
+        self.draw_with(new_picture, Which::All, false);
     }
 
     /// The app is closing: each NDI source finishes the picture it is sending and is taken down
@@ -4800,14 +4823,14 @@ impl Output {
             && !self.building()
             && !self.scrolling()
             && !self.identify_breathing();
-        self.draw_with(false, video_drawing(steady, time_moves, self.audience_ticks()));
+        self.draw_with(false, video_drawing(steady, time_moves, self.audience_ticks()), steady);
     }
 
     /// Draws the screens: all of them, or just those `which` takes.
-    fn draw_with(&mut self, new_picture: bool, which: Which) {
+    fn draw_with(&mut self, new_picture: bool, which: Which, steady_video: bool) {
         let started = Instant::now();
         let whole = which == Which::All;
-        self.draw_now(new_picture, which);
+        self.draw_now(new_picture, which, steady_video);
         self.drew_whole |= whole;
         self.timing.add(started.elapsed());
         // How each NDI source's pictures went out is its own line, from its own thread.
@@ -4833,7 +4856,7 @@ impl Output {
     /// Draws the audience picture small for the operator's window, as the screens show it: a
     /// new picture fades in as theirs does; a playing video's pictures are drawn at most thirty
     /// times a second.
-    fn draw_live_preview(&mut self, frame: &Frame, new_picture: bool) {
+    fn draw_live_preview(&mut self, frame: &Frame, new_picture: bool, steady_video: bool) {
         if self.preview_targets.len() < 2 {
             return;
         }
@@ -4859,7 +4882,7 @@ impl Output {
             }
             // A picture that was not painted is not the one the preview shows.
             before => {
-                let painted = self.paint_live_preview(Draw::Scene(&scene));
+                let painted = self.paint_live_preview(Draw::Scene(&scene), steady_video);
                 self.preview_shown = if painted { Some(scene) } else { before };
             }
         }
@@ -4873,26 +4896,26 @@ impl Output {
             amount.unwrap_or_else(|| self.fading.map_or(1.0, |(started, look)| fade_amount(started, look.duration())));
         if amount >= 1.0 {
             let Fade { from, to, .. } = fade;
-            let painted = self.paint_live_preview(Draw::Scene(&to));
+            let painted = self.paint_live_preview(Draw::Scene(&to), false);
             self.preview_shown = Some(if painted { to } else { from });
             return;
         }
         let (w, h) = self.preview_size();
         let look = self.fading.map_or(sp_model::Transition::default(), |(_, look)| look);
         if let Some((from, to, weights)) = fade.blend(look, amount) {
-            self.paint_live_preview(Draw::Blend(from, to, weights));
+            self.paint_live_preview(Draw::Blend(from, to, weights), false);
         } else {
             let mixing = Instant::now();
             let mixed = fade.mixed(look, amount, w, h);
             self.held.since(Part::Scene, For::Preview, mixing);
-            self.paint_live_preview(Draw::Scene(&mixed));
+            self.paint_live_preview(Draw::Scene(&mixed), false);
         }
         self.preview_fade = Some(fade);
     }
 
-    /// Paints a picture into the live preview texture the window isn't showing, then tells the
-    /// window to show it; true when it was painted.
-    fn paint_live_preview(&mut self, draw: Draw<'_>) -> bool {
+    /// Paints a picture into the back texture and tells Remote Control and the operator's window
+    /// when they are listening for new pictures. Returns true when the picture was painted.
+    fn paint_live_preview(&mut self, draw: Draw<'_>, steady_video: bool) -> bool {
         use std::sync::atomic::Ordering::{Acquire, Release};
         self.previewed_at = Instant::now();
         if self.round.slow {
@@ -4921,17 +4944,35 @@ impl Output {
         }
         self.preview_state.painted();
         self.live_preview.front.store(back, Release);
-        self.live_preview.drawn.fetch_add(1, Release);
-        // Whatever moved (a video, a build, scrolling words, a timer), the window is woken
-        // to show it; once, until it has.
-        if !self.live_preview.wake_pending.swap(true, Acquire)
-            && let Some(wake) = &self.waker
+        let drawn = self.live_preview.drawn.fetch_add(1, Release) + 1;
+        if let Ok(remote) = self.live_preview.remote_preview.lock()
+            && let Some(notify) = remote.as_ref()
+        {
+            notify(drawn);
+        }
+        if steady_video {
+            if self.waker.is_some() && self.live_preview.shown_in_window.load(Acquire) {
+                // Keep the first deadline as new frames come in. The output loop sends the
+                // wake even when the video pauses and no more frames arrive.
+                self.preview_wake_at.get_or_insert_with(|| Instant::now() + WINDOW_PREVIEW_DELAY);
+            }
+        } else {
+            self.wake_live_preview();
+        }
+        true
+    }
+
+    fn wake_live_preview(&mut self) {
+        use std::sync::atomic::Ordering::Acquire;
+        self.preview_wake_at = None;
+        if let Some(wake) = &self.waker
+            && self.live_preview.shown_in_window.load(Acquire)
+            && !self.live_preview.wake_pending.swap(true, Acquire)
         {
             let waking = Instant::now();
             wake();
             self.held.since(Part::Wake, For::Preview, waking);
         }
-        true
     }
 
     /// Whether a drawing of the screens starts a fade in a window, from what the window shows
@@ -4949,7 +4990,7 @@ impl Output {
             && (target.fade.is_some() || target.shown.is_some())
     }
 
-    fn draw_now(&mut self, new_picture: bool, which: Which) {
+    fn draw_now(&mut self, new_picture: bool, which: Which, steady_video: bool) {
         if self.cuts_only {
             self.look = sp_model::Transition::of(sp_model::TransitionKind::Cut);
         }
@@ -5045,7 +5086,7 @@ impl Output {
         self.windows_behind = None;
         // The preview follows, fading if the screens do.
         if which == Which::All || self.screen_motion().shows_video(self.preview_screen.unwrap_or(Uuid::nil())) {
-            self.draw_live_preview(&frame, new_picture);
+            self.draw_live_preview(&frame, new_picture, steady_video);
         }
         if fading || ndi_fading {
             self.fade_step();
@@ -5866,10 +5907,11 @@ impl Output {
     /// How long the thread may sleep with nothing to draw before it must look again: not at
     /// all (`None`) unless the GPU still holds memory the painter gave back (`rested` is
     /// false), a picture the GPU was too slow with is waiting to be drawn again, or a window's
-    /// X that couldn't be shown is to be tried again.
+    /// X that couldn't be shown is to be tried again, or a preview wake is due.
     fn look_again_in(&self, rested: bool) -> Option<Duration> {
         let for_memory = (!rested).then_some(GPU_LOOK_AGAIN);
-        [for_memory, self.draw_again_in(), self.close_again_in()].into_iter().flatten().min()
+        let preview = self.preview_wake_at.map(|at| at.saturating_duration_since(Instant::now()));
+        [for_memory, self.draw_again_in(), self.close_again_in(), preview].into_iter().flatten().min()
     }
 
     /// How long until a window's X that couldn't be shown is tried again, if one is to be.

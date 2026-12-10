@@ -439,6 +439,7 @@ const SETTING_ORDER: [&str; 22] = [
 
 /// Reads the key kept on this computer: `store::load`, or a test's stand-in.
 type Reader = std::sync::Arc<dyn Fn() -> store::Kept + Send + Sync>;
+type Wake = std::sync::Arc<dyn Fn() + Send + Sync>;
 
 /// The connection to VoxLive: the key, the screens last found, and requests under way.
 pub struct Client {
@@ -468,6 +469,7 @@ pub struct Client {
     key_reading: bool,
     /// What reads it.
     read: Reader,
+    wake: Wake,
     /// What the notices were told when it couldn't be read, while that stands.
     unread_told: Option<String>,
     /// A look being saved, by its screen.
@@ -483,25 +485,26 @@ pub struct Client {
 
 impl Client {
     /// The connection as it was left: with the key kept, if there is one, being checked.
-    pub fn new() -> Client {
-        Client::reading_with(std::sync::Arc::new(store::load))
+    pub fn new(wake: Wake) -> Client {
+        Client::reading_with(std::sync::Arc::new(store::load), wake)
     }
 
     /// The connection as it was left, its key read with `read`.
-    fn reading_with(read: Reader) -> Client {
-        let mut client = Client::blank(read);
+    fn reading_with(read: Reader, wake: Wake) -> Client {
+        let mut client = Client::blank(read, wake);
         client.start_reading();
         client
     }
 
     /// The connection with no key, and none being read; `read` reads the one kept, when asked.
-    fn blank(read: Reader) -> Client {
+    fn blank(read: Reader, wake: Wake) -> Client {
         let (tx, rx) = channel();
         Client {
             key: None,
             status: Status::NoKey,
             key_reading: false,
             read,
+            wake,
             unread_told: None,
             screens: Vec::new(),
             found_at: None,
@@ -522,14 +525,24 @@ impl Client {
         }
     }
 
+    /// The worker queues its reply before waking the app to take it in.
+    fn reply(&self) -> impl FnOnce(Answer) + Send + use<> {
+        let (tx, wake) = (self.tx.clone(), self.wake.clone());
+        move |answer| {
+            if tx.send(answer).is_ok() {
+                wake();
+            }
+        }
+    }
+
     /// Reads the key kept from the system's store, on a thread of its own: macOS may first ask
     /// the operator whether the app may have it (it asks again for each new build until the
     /// app is signed) and a keyring on Linux may ask to be unlocked, and the window must not
     /// wait for that answer. An answer that comes after a key was given or forgotten is let go.
     fn start_reading(&mut self) {
-        let (reader, read, generation) = (self.tx.clone(), self.read.clone(), self.generation);
+        let (reply, read, generation) = (self.reply(), self.read.clone(), self.generation);
         let started = std::thread::Builder::new().name("voxlive key".to_owned()).spawn(move || {
-            let _ = reader.send(Answer::KeyRead(generation, read()));
+            reply(Answer::KeyRead(generation, read()));
         });
         if started.is_ok() {
             self.key_reading = true;
@@ -686,10 +699,10 @@ impl Client {
         }
         self.saving = Some(screen.to_owned());
         self.saved = None;
-        let (tx, base, screen) = (self.tx.clone(), api_base(), screen.to_owned());
+        let (reply, base, screen) = (self.reply(), api_base(), screen.to_owned());
         std::thread::spawn(move || {
             let outcome = patch_look(&base, &key, &screen, version.as_deref(), changes);
-            let _ = tx.send(Answer::Saved(screen, outcome));
+            reply(Answer::Saved(screen, outcome));
         });
         Ok(())
     }
@@ -793,9 +806,9 @@ impl Client {
         {
             self.schema_asking = true;
             self.schema_next = None;
-            let (tx, base, generation) = (self.tx.clone(), api_base(), self.generation);
+            let (reply, base, generation) = (self.reply(), api_base(), self.generation);
             std::thread::spawn(move || {
-                let _ = tx.send(Answer::Schema(generation, get_schema(&base, &key)));
+                reply(Answer::Schema(generation, get_schema(&base, &key)));
             });
         }
         let due = self.next.is_some_and(|at| at <= Instant::now());
@@ -805,19 +818,16 @@ impl Client {
         {
             self.busy = true;
             self.next = None;
-            let (tx, base, generation) = (self.tx.clone(), api_base(), self.generation);
+            let (reply, base, generation) = (self.reply(), api_base(), self.generation);
             std::thread::spawn(move || {
-                let _ = tx.send(Answer::Screens(generation, get_screens(&base, &key)));
+                reply(Answer::Screens(generation, get_screens(&base, &key)));
             });
         }
-        if self.busy || self.saving.is_some() || self.schema_asking || self.key_reading {
-            Some(Instant::now() + Duration::from_millis(250))
-        } else {
-            let schema = self.schema_next.filter(|_| self.status == Status::Connected);
-            // With no key, nothing is asked, so nothing is due (a time left over would be past).
-            let next = self.next.filter(|_| self.key.is_some());
-            [next, schema].into_iter().flatten().min()
-        }
+        // Replies wake the loop. Only requests we can actually start need a clock.
+        let next = self.next.filter(|_| self.key.is_some() && !self.busy);
+        let schema =
+            self.schema_next.filter(|_| self.key.is_some() && self.status == Status::Connected && !self.schema_asking);
+        [next, schema].into_iter().flatten().min()
     }
 }
 
@@ -1230,9 +1240,33 @@ mod tests {
     /// A connection with no key, as if connected (nothing here reads the system's store for
     /// secrets or asks the network), and an empty list of notices.
     fn connected() -> (Client, Notices) {
-        let mut client = Client::blank(std::sync::Arc::new(|| store::Kept::Nothing));
+        let mut client = Client::blank(std::sync::Arc::new(|| store::Kept::Nothing), std::sync::Arc::new(|| {}));
         client.status = Status::Connected;
         (client, Notices::default())
+    }
+
+    #[test]
+    fn workers_wake_the_loop_and_only_due_requests_set_a_deadline() {
+        let (waking, woken) = channel();
+        let mut client = Client::blank(
+            std::sync::Arc::new(|| store::Kept::Nothing),
+            std::sync::Arc::new(move || waking.send(()).expect("wake the loop")),
+        );
+        client.key = Some("vxk_test_0123456789abcdef".to_owned());
+        client.status = Status::Connected;
+        client.schema_next = None;
+        client.next = Some(Instant::now());
+        client.busy = true;
+        assert_eq!(client.tick(), None, "a request already under way sets no deadline");
+
+        client.reply()(Answer::Screens(client.generation, Ok(Vec::new())));
+        woken.try_recv().expect("the reply woke the loop");
+        let began = Instant::now();
+        let due = client.tick().expect("the next screen-list refresh");
+        assert!(due >= began + POLL_EVERY && due <= Instant::now() + POLL_EVERY);
+
+        client.saving = Some("test-screen".to_owned());
+        assert_eq!(client.tick(), Some(due), "a save in flight leaves the refresh deadline alone");
     }
 
     /// A request for the screens comes back so, as the connection's thread sends it; the
@@ -1487,10 +1521,13 @@ mod tests {
         let reads = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let answers = std::sync::Mutex::new(std::collections::VecDeque::from(answers));
         let counted = reads.clone();
-        let client = Client::reading_with(std::sync::Arc::new(move || {
-            counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            answers.lock().unwrap().pop_front().unwrap_or(store::Kept::Nothing)
-        }));
+        let client = Client::reading_with(
+            std::sync::Arc::new(move || {
+                counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                answers.lock().unwrap().pop_front().unwrap_or(store::Kept::Nothing)
+            }),
+            std::sync::Arc::new(|| {}),
+        );
         (client, reads)
     }
 

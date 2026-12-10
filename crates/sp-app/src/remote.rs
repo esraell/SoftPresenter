@@ -1252,10 +1252,11 @@ impl crate::App {
         let Some(running) = self.running.as_ref() else { return };
         let Some(output) = running.output.as_ref() else { return };
         let newest = output.live_preview_shared();
+        let read_from = newest.clone();
         let textures = running.live_textures.clone();
         let (device, queue) = (running.gpu.device.clone(), running.gpu.queue.clone());
         shared.set_preview_read(Some(Arc::new(move || {
-            let (front, drawn) = newest.newest();
+            let (front, drawn) = read_from.newest();
             if drawn == 0 {
                 return None;
             }
@@ -1264,6 +1265,12 @@ impl crate::App {
                 sp_render::read_pixels_gently(&device, &queue, texture, std::time::Duration::from_secs(1)).ok()?;
             Some(server::Rgba { width: texture.width(), height: texture.height(), pixels })
         })));
+        let shared = Arc::downgrade(&shared);
+        newest.listen_for_remote_preview(Arc::new(move |drawn| {
+            if let Some(shared) = shared.upgrade() {
+                shared.preview_drawn(drawn);
+            }
+        }));
     }
 
     /// Something the server asked of the main thread.

@@ -853,11 +853,12 @@ impl crate::App {
             });
             Some(Shown { item, video, over_slides: on.on_slide_screens })
         });
-        // The window shows whole seconds.
+        // Only the Program preview's readout shows the position, in whole seconds.
+        let shows_position = running.home_state.preview_painted && !running.home_occluded;
         let drawn = |shown: &Option<Shown>| {
             shown.clone().map(|mut shown| {
                 if let Some(video) = shown.video.as_mut() {
-                    video.position = video.position.floor();
+                    video.position = if shows_position { video.position.floor() } else { 0.0 };
                 }
                 shown
             })
