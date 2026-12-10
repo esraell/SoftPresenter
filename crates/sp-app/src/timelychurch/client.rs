@@ -250,11 +250,35 @@ fn call(
     let mut response = sent.map_err(|error| Problem::Unreachable(unreachable_words(&error)))?;
     let status = response.status().as_u16();
     let header = |name: &str| response.headers().get(name).and_then(|value| value.to_str().ok()).map(str::to_owned);
-    let wait = header("retry-after").and_then(|value| value.trim().parse::<u64>().ok()).map(seconds_to_wait);
+    let wait = header("retry-after").and_then(|value| retry_after(&value, chrono::Utc::now()));
     let etag = header("etag").filter(|etag| etag.len() <= 200 && !etag.chars().any(char::is_control));
     let max_age = header("cache-control").as_deref().and_then(max_age);
     let body = response.body_mut().with_config().limit(LARGEST_REPLY).read_to_string().unwrap_or_default();
     Ok(Reply { status, body, wait, etag, max_age })
+}
+
+/// The time a Retry-After header asks us to wait, as the app waits it: a number of seconds, or
+/// the time from `now` until an HTTP date (a date already past is a wait of none).
+fn retry_after(value: &str, now: chrono::DateTime<chrono::Utc>) -> Option<Duration> {
+    let value = value.trim();
+    if let Ok(seconds) = value.parse::<u64>() {
+        return Some(seconds_to_wait(seconds));
+    }
+    let seconds = http_date(value)?.timestamp().saturating_sub(now.timestamp());
+    Some(seconds_to_wait(u64::try_from(seconds).unwrap_or(0)))
+}
+
+/// An HTTP date, in any of the three ways HTTP writes one: `Sun, 06 Nov 1994 08:49:37 GMT`
+/// (RFC 2822's way, which servers send today), and the older `Sunday, 06-Nov-94 08:49:37 GMT`
+/// and `Sun Nov  6 08:49:37 1994`.
+fn http_date(value: &str) -> Option<chrono::DateTime<chrono::Utc>> {
+    if let Ok(date) = chrono::DateTime::parse_from_rfc2822(value) {
+        return Some(date.with_timezone(&chrono::Utc));
+    }
+    ["%A, %d-%b-%y %H:%M:%S GMT", "%a %b %e %H:%M:%S %Y"]
+        .iter()
+        .find_map(|format| chrono::NaiveDateTime::parse_from_str(value, format).ok())
+        .map(|date| date.and_utc())
 }
 
 /// A wait asked for, in seconds, as the app waits it: a second at least, an hour at most.
@@ -478,5 +502,37 @@ pub fn song_use(base: &str, token: &str, used: &SongUse, key: &str) -> Result<Se
             Ok(Sent::Refused("403 insufficient_scope".to_owned()))
         }
         _ => Err(trouble(status, &body, wait, max_age)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn retry_after_accepts_http_dates() {
+        use chrono::TimeZone;
+        let at = chrono::Utc.with_ymd_and_hms(1994, 11, 6, 8, 49, 0).single().unwrap();
+        let seconds = Duration::from_secs;
+        // Both ways round: a date written the way servers write it reads back as itself.
+        let later = at + chrono::TimeDelta::seconds(37);
+        let written = later.format("%a, %d %b %Y %H:%M:%S GMT").to_string();
+        assert_eq!(written, "Sun, 06 Nov 1994 08:49:37 GMT");
+        assert_eq!(http_date(&written), Some(later));
+        assert_eq!(retry_after(&written, at), Some(seconds(37)));
+        // The two older ways HTTP has of writing one.
+        assert_eq!(http_date("Sunday, 06-Nov-94 08:49:37 GMT"), Some(later));
+        assert_eq!(http_date("Sun Nov  6 08:49:37 1994"), Some(later));
+        assert_eq!(retry_after("Sunday, 06-Nov-94 08:49:37 GMT", at), Some(seconds(37)));
+        assert_eq!(retry_after("Sun Nov  6 08:49:37 1994", at), Some(seconds(37)));
+        // A second at least, an hour at most, however far the date is.
+        assert_eq!(retry_after("Sun, 06 Nov 1994 08:48:59 GMT", at), Some(seconds(1)));
+        assert_eq!(retry_after("Sun, 06 Nov 1994 10:49:00 GMT", at), Some(seconds(3600)));
+        assert_eq!(retry_after("Mon, 01 Jan 0001 00:00:00 GMT", at), Some(seconds(1)));
+        assert_eq!(retry_after("Fri, 31 Dec 9999 23:59:59 GMT", at), Some(seconds(3600)));
+        assert_eq!(retry_after(" 15 ", at), Some(seconds(15)));
+        assert_eq!(retry_after("0", at), Some(seconds(1)));
+        assert_eq!(retry_after("later", at), None);
+        assert_eq!(retry_after("", at), None);
     }
 }

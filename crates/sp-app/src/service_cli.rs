@@ -1165,10 +1165,10 @@ impl crate::App {
         let usage = "slide web SONG N URL|off   (an https:// address)";
         let [song, number, address] = words else { return Err(usage.to_owned()) };
         let off = address.eq_ignore_ascii_case("off") || address.eq_ignore_ascii_case("none");
-        let address = address.trim().to_owned();
-        let address = if !off && !address.contains("://") { format!("https://{address}") } else { address };
-        if !off && !sp_video::web::allowed(&address) {
-            return Err(format!("{address} isn't an address SoftPresenter shows: it must start with https://."));
+        let address = if off { String::new() } else { slide_web_address(address) };
+        let label = crate::slide_cli::costly_web_label(&address);
+        if !off && let Some(refused) = slide_web_refused(&address) {
+            return Err(refused);
         }
         self.slide_edit(&[song.clone(), number.clone()], move |song, index, _| {
             let (_, slide) = song.slide(index)?;
@@ -1178,7 +1178,10 @@ impl crate::App {
                 format!("slide {} has no web page", index + 1)
             } else {
                 show_web_page(&mut changed, &address);
-                format!("slide {} shows the web page {address}", index + 1)
+                match label {
+                    Some(label) => format!("slide {} shows {label}", index + 1),
+                    None => format!("slide {} shows the web page {address}", index + 1),
+                }
             };
             song.with_slide(index, changed).map(|song| (song, said))
         })
@@ -1235,6 +1238,25 @@ impl crate::App {
     }
 }
 
+/// The address typed in `sp slide web`, with its scheme filled in when omitted.
+pub(crate) fn slide_web_address(address: &str) -> String {
+    let address = address.trim();
+    if address.contains("://") { address.to_owned() } else { format!("https://{address}") }
+}
+
+/// What `sp slide web` says of an address no web page box may show, and why; `None` for one it
+/// may. A VoxLive live display's address, or one with a name and password in it, is given by
+/// its host only.
+fn slide_web_refused(address: &str) -> Option<String> {
+    if sp_video::web::allowed(address) {
+        return None;
+    }
+    let named = sp_video::web::parts(address).is_some_and(|(_, authority, _)| authority.contains('@'));
+    let costly = crate::slide_cli::costly_web_label(address).is_some();
+    let shown = if costly || named { crate::web_host(address) } else { address };
+    Some(format!("{shown} isn't an address SoftPresenter shows: {}.", sp_video::web::why_refused(address)))
+}
+
 /// `sp slide web`'s change: the slide's web page box shows `address`, or a new one, over the
 /// whole slide as `Object::web` makes it, goes just under the slide's words (as one added in
 /// the Edit view does).
@@ -1255,6 +1277,32 @@ fn show_web_page(slide: &mut sp_model::Slide, address: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A refused address says what is wrong with it, a VoxLive one with a user name in it too
+    /// (not "must start with https://"), and gives only the host of one that is paid or holds a
+    /// name.
+    #[test]
+    fn sp_slide_web_says_why_an_address_is_refused() {
+        let refused = |typed: &str| slide_web_refused(&slide_web_address(typed));
+        assert_eq!(
+            refused("https://name@voxlive.app/listen/grace/screen/abc2345").as_deref(),
+            Some("voxlive.app isn't an address SoftPresenter shows: it may not hold a user name or password.")
+        );
+        assert_eq!(
+            refused("http://voxlive.app/listen/grace/screen/abc2345").as_deref(),
+            Some("voxlive.app isn't an address SoftPresenter shows: it must start with https://.")
+        );
+        assert_eq!(
+            refused("https://user:secret@example.com/clock").as_deref(),
+            Some("example.com isn't an address SoftPresenter shows: it may not hold a user name or password.")
+        );
+        assert_eq!(
+            refused("http://example.com").as_deref(),
+            Some("http://example.com isn't an address SoftPresenter shows: it must start with https://.")
+        );
+        assert_eq!(refused("voxlive.app/listen/grace/screen/abc2345"), None);
+        assert_eq!(refused("example.com/clock"), None);
+    }
 
     /// A new web page box goes just under the words, over a picture behind them; a second
     /// address changes the box that is there.

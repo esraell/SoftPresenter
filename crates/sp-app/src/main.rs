@@ -135,6 +135,7 @@ use sp_model::{MediaItem, ShowAction, Slide, Theme, Uuid, parse_song_text};
 use sp_render::Layers;
 use sp_render::vello::util::RenderContext;
 use sp_render::wgpu;
+use sp_video::web::host as web_host;
 use std::collections::HashMap;
 use winit::application::ApplicationHandler;
 use winit::event::{ElementState, WindowEvent};
@@ -1014,24 +1015,109 @@ fn web_stand_in(url: &str) -> Option<String> {
     web_costs(url).then(|| format!("{url}{}demo=1", if url.contains('?') { '&' } else { '?' }))
 }
 
-/// The host part of a web address, for the log (the rest may hold a key or a name).
-fn web_host(url: &str) -> &str {
-    url.split_once("://").map_or("", |(_, rest)| rest.split(['/', '?', '#']).next().unwrap_or(""))
+/// A VoxLive address for listening, including its test pattern and preview. Each contains the
+/// address of the live display, which can start a paid translation. Checked as written and as
+/// a web view reads it ([`web_address_as_read`]), so `/./listen/`, `:443` or `VoxLive.APP`
+/// count as the page they load.
+fn voxlive_web_address(url: &str) -> bool {
+    let prefix = voxlive::display_prefix(&voxlive::api_base());
+    [url.to_owned(), web_address_as_read(url)].iter().any(|form| {
+        let lower = form.to_ascii_lowercase();
+        let host = web_host(&lower);
+        let path = lower
+            .split_once("://")
+            .and_then(|(_, rest)| rest.find(['/', '?', '#']).map(|at| &rest[at..]))
+            .unwrap_or("");
+        ((host == "voxlive.app" || host.ends_with(".voxlive.app")) && path.starts_with("/listen/"))
+            || lower.starts_with(&prefix)
+    })
 }
 
-/// True for a web address that costs money when it is open: any of VoxLive's own pages for
-/// listening (`/listen/…`: a screen's live display joins the captions and can start a
-/// translation). A screen's test pattern (`demo=1`) and preview (`preview=1`) cost nothing.
+/// A web address as a web view reads it, to tell which page it loads: the scheme and host in
+/// lower case, without a name and password, a port that is the scheme's own (`:443`, `:0443`,
+/// a bare `:`) or a dot at the end; the path with `\` read as `/`, a letter, digit or `-._~`
+/// written as `%xx` read as itself, and `.` and `..` segments resolved; no query or fragment.
+/// An address without a scheme is given back as it is.
+fn web_address_as_read(url: &str) -> String {
+    let url: String = url.trim().chars().filter(|c| !matches!(c, '\t' | '\n' | '\r')).collect();
+    let Some((scheme, _, rest)) = sp_video::web::parts(&url) else { return url };
+    let scheme = scheme.to_ascii_lowercase();
+    let mut host = percent_unreserved(&web_host(&url).to_ascii_lowercase());
+    if let Some((name, port)) = host.rsplit_once(':')
+        && port.bytes().all(|b| b.is_ascii_digit())
+    {
+        let own = match scheme.as_str() {
+            "https" => Some(443),
+            "http" => Some(80),
+            _ => None,
+        };
+        if port.is_empty() || port.parse::<u32>().ok() == own {
+            host = name.to_owned();
+        }
+    }
+    let host = host.trim_end_matches('.');
+    let path = rest.split(['?', '#']).next().unwrap_or("").replace('\\', "/");
+    format!("{scheme}://{host}{}", without_dot_segments(&percent_unreserved(&path.to_ascii_lowercase())))
+}
+
+/// Text with each `%xx` that stands for a letter, digit or `-._~` written as that character (in
+/// lower case), as a web view reads them; any other `%xx` is left as it is.
+fn percent_unreserved(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut read = Vec::with_capacity(bytes.len());
+    let mut at = 0;
+    while at < bytes.len() {
+        let byte = match (bytes[at], text.get(at + 1..at + 3)) {
+            (b'%', Some(hex)) if hex.bytes().all(|b| b.is_ascii_hexdigit()) => u8::from_str_radix(hex, 16).ok(),
+            _ => None,
+        }
+        .filter(|byte| byte.is_ascii_alphanumeric() || b"-._~".contains(byte));
+        match byte {
+            Some(byte) => {
+                read.push(byte.to_ascii_lowercase());
+                at += 3;
+            }
+            None => {
+                read.push(bytes[at]);
+                at += 1;
+            }
+        }
+    }
+    String::from_utf8(read).unwrap_or_else(|_| text.to_owned())
+}
+
+/// A path with its `.` and `..` segments resolved, as a web view resolves them
+/// (`/x/../listen/./a` is `/listen/a`).
+fn without_dot_segments(path: &str) -> String {
+    let Some(segments) = path.strip_prefix('/') else { return path.to_owned() };
+    let mut kept: Vec<&str> = Vec::new();
+    let mut segments = segments.split('/').peekable();
+    while let Some(segment) = segments.next() {
+        let last = segments.peek().is_none();
+        match segment {
+            "." => {}
+            ".." => {
+                kept.pop();
+            }
+            _ => {
+                kept.push(segment);
+                continue;
+            }
+        }
+        // A dot segment at the end leaves the path ending with `/`.
+        if last {
+            kept.push("");
+        }
+    }
+    format!("/{}", kept.join("/"))
+}
+
+/// A screen's test pattern (`demo=1`) and preview (`preview=1`) cost nothing to open.
 fn web_costs(url: &str) -> bool {
-    let lower = url.to_ascii_lowercase();
-    let host = web_host(&lower);
-    // VoxLive's own pages for listening, or (for tests) the stand-in's. Not only a screen's
-    // usual address: any page there, so a change in how VoxLive lays its addresses out can't
-    // make a costly page look free (and be loaded ahead).
-    let path = lower.split_once("://").and_then(|(_, rest)| rest.find('/').map(|at| &rest[at..])).unwrap_or("");
-    let voxlive = ((host == "voxlive.app" || host.ends_with(".voxlive.app")) && path.starts_with("/listen/"))
-        || lower.starts_with(&voxlive::display_prefix(&voxlive::api_base()));
-    voxlive && !lower.contains("demo=1") && !lower.contains("preview=1")
+    voxlive_web_address(url) && {
+        let lower = url.to_ascii_lowercase();
+        !lower.contains("demo=1") && !lower.contains("preview=1")
+    }
 }
 
 /// The places in the window that name slides by where they are (picked out, and the one
@@ -17653,6 +17739,78 @@ mod tests {
         assert!(super::web_costs("https://voxlive.app/listen/grace/scr1"), "any page for listening, however laid out");
         assert!(!super::web_costs("https://voxlive.app.example.com/listen/grace/screen/abc"));
         assert_eq!(super::web_host("https://example.com:8443/a?b#c"), "example.com:8443");
+    }
+
+    #[test]
+    fn voxlive_host_spellings_count_as_paid() {
+        for (address, host) in [
+            ("HTTPS://x@VoxLive.app.:443/listen/grace/screen/abc2345", "VoxLive.app"),
+            ("http://x@VoxLive.app.:80/listen/grace/screen/abc2345", "VoxLive.app"),
+            ("https://voxlive.app./listen/grace/screen/abc2345", "voxlive.app"),
+            ("https://voxlive.app:443/listen/grace/screen/abc2345", "voxlive.app"),
+        ] {
+            assert!(super::web_costs(address), "{address}");
+            assert_eq!(super::web_host(address), host);
+        }
+    }
+
+    /// Spelled any way a web view loads the same paid page from, a VoxLive live display's
+    /// address still counts as one: it costs to open, and is never shown, logged or packed.
+    #[test]
+    fn voxlive_path_spellings_count_as_paid() {
+        for address in [
+            "https://voxlive.app/./listen/grace/screen/abc2345",
+            "https://voxlive.app/x/../listen/grace/screen/abc2345",
+            "https://voxlive.app/listen/./grace/../grace/screen/abc2345",
+            "https://voxlive.app:443/listen/grace/screen/abc2345",
+            "https://voxlive.app:0443/listen/grace/screen/abc2345",
+            "https://voxlive.app:/listen/grace/screen/abc2345",
+            "https://VoxLive.APP/listen/grace/screen/abc2345",
+            "https://voxlive.app/LISTEN/grace/screen/abc2345",
+            r"https://voxlive.app\listen\grace\screen\abc2345",
+            "https://voxlive.app/%6Cisten/grace/screen/abc2345",
+            "https://voxlive.app/%2e/listen/grace/screen/abc2345",
+            "https://vox%6Cive.app/listen/grace/screen/abc2345",
+            "https://eu.voxlive.app/listen/grace/screen/abc2345",
+        ] {
+            assert!(super::voxlive_web_address(address), "{address}");
+            assert!(super::web_costs(address), "{address}");
+        }
+        for free in [
+            "https://voxlive.app/listen/grace/screen/abc2345?demo=1",
+            "https://voxlive.app/./listen/grace/screen/abc2345?preview=1",
+        ] {
+            assert!(super::voxlive_web_address(free) && !super::web_costs(free), "{free}");
+        }
+        for other in [
+            "https://voxlive.app/about",
+            "https://voxlive.app/listen",
+            "https://voxlive.app:8443/listen/grace/screen/abc2345",
+            "https://notvoxlive.app/listen/grace/screen/abc2345",
+            "https://voxlive.app.example.com/listen/grace/screen/abc2345",
+            "https://example.com/listen/grace/screen/abc2345",
+        ] {
+            assert!(!super::voxlive_web_address(other), "{other}");
+        }
+    }
+
+    #[test]
+    fn a_web_address_is_read_as_a_web_view_reads_it() {
+        for (written, read) in [
+            ("HTTPS://Name:pw@VoxLive.App.:443/A/./b/../C?q=1#f", "https://voxlive.app/a/c"),
+            ("  https://example.com:0443/%7Euser/%41%2F/  ", "https://example.com/~user/a%2f/"),
+            (r"https://example.com\a\..\b", "https://example.com/b"),
+            ("https://example.com/a/b/..", "https://example.com/a/"),
+            ("https://example.com/..", "https://example.com/"),
+            ("https://example.com", "https://example.com"),
+            ("http://127.0.0.1:4321/listen/x", "http://127.0.0.1:4321/listen/x"),
+            ("http://example.com:80/x", "http://example.com/x"),
+            ("https://exa\tmple.com/x", "https://example.com/x"),
+            ("https://example.com/%zz/%4", "https://example.com/%zz/%4"),
+            ("example.com/a", "example.com/a"),
+        ] {
+            assert_eq!(super::web_address_as_read(written), read, "{written}");
+        }
     }
 
     #[test]

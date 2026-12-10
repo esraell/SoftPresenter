@@ -876,12 +876,9 @@ pub fn set_frame(mut frame: SlideRect, settings: &[String]) -> Result<SlideRect,
     Ok(frame)
 }
 
-/// One object of a slide, in words and as data: its number, name, role, kind, words, place,
-/// and how its text looks, each setting the slide's own or the theme's.
-/// What a web box with an address that costs to open is called instead of the address, as
-/// `voxlive screens` leaves the address out too; `None` for a free page.
-fn costly_web_label(url: &str) -> Option<String> {
-    crate::web_costs(url).then(|| {
+/// The label for a VoxLive display whose address must be kept private, even in demo or preview.
+pub(crate) fn costly_web_label(url: &str) -> Option<String> {
+    crate::voxlive_web_address(url).then(|| {
         let host = crate::web_host(url);
         if host.is_empty() {
             "VoxLive live display".to_owned()
@@ -891,8 +888,7 @@ fn costly_web_label(url: &str) -> Option<String> {
     })
 }
 
-/// The slide as `--json` gives it raw: with the address of any web box that costs to open
-/// taken out.
+/// The slide as `--json` gives it raw, with VoxLive display addresses taken out.
 fn without_costly_addresses(slide: &Slide) -> Slide {
     let mut slide = slide.clone();
     for object in &mut slide.objects {
@@ -905,6 +901,8 @@ fn without_costly_addresses(slide: &Slide) -> Slide {
     slide
 }
 
+/// One object of a slide, in words and as data: its number, name, role, kind, words, place,
+/// and how its text looks, each setting the slide's own or the theme's.
 fn describe(slide: &Slide, number: usize, object: &Object, theme: &Theme) -> (String, serde_json::Value) {
     let place = object.frame.unwrap_or_else(|| theme.place_on(slide, object.role.as_ref()));
     let whose_place = if object.frame.is_some() { "its own" } else { "the theme's" };
@@ -958,15 +956,14 @@ fn describe(slide: &Slide, number: usize, object: &Object, theme: &Theme) -> (St
             }
         }
         ObjectKind::Web { url } => {
-            // An address that costs to open (VoxLive's live display) is never given: it would
-            // start a paid translation for whoever reads it.
-            let shown = costly_web_label(url).unwrap_or_else(|| url.clone());
+            let label = costly_web_label(url);
+            let shown = label.as_deref().unwrap_or(url);
             text.push_str(&format!(
                 ": {shown}\n    at x={:.0} y={:.0} w={:.0} h={:.0} ({whose_place})",
                 place.x, place.y, place.w, place.h
             ));
             data["kind"] = serde_json::json!("web");
-            if costly_web_label(url).is_some() {
+            if label.is_some() {
                 data["page"] = serde_json::json!(shown);
             } else {
                 data["url"] = serde_json::json!(url);
@@ -1042,6 +1039,22 @@ mod tests {
         assert!(!raw.contains("abc2345") && raw.contains(free), "{raw}");
         let (text, data) = describe(&slide, 1, &slide.objects[1], &theme);
         assert!(text.contains(free) && data["url"] == free, "{text} {data}");
+    }
+
+    #[test]
+    fn voxlive_demo_and_preview_are_labelled_in_slide_replies() {
+        for query in ["demo=1", "preview=1&host=app"] {
+            let url = format!("https://voxlive.app/listen/grace/screen/abc2345?{query}");
+            assert!(!crate::web_costs(&url));
+            let slide = Slide::new(vec![Object::web(url)]);
+            let (text, data) = describe(&slide, 0, &slide.objects[0], &Theme::builtin());
+            let label = "VoxLive live display (voxlive.app), address not shown";
+            assert!(text.contains(label) && !text.contains("abc2345"));
+            assert_eq!(data["page"], label);
+            assert!(data.get("url").is_none());
+            let raw = serde_json::to_string(&without_costly_addresses(&slide)).unwrap();
+            assert!(raw.contains(label) && !raw.contains("abc2345"));
+        }
     }
 
     #[test]

@@ -170,7 +170,8 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   a song's or playlist's right-click Export…, or `sp song export SONG… [--playlist NAME] --to
   FILE.sppack [--no-videos]` makes one: the songs (or a playlist with its songs), the themes
   they set for themselves, and their pictures and videos (offered with their size, and left out
-  on request). No path or user name from the computer goes in. Opening one (drop it on the
+  on request). The export leaves out VoxLive live display boxes and says how many were left out.
+  No path or user name from the computer goes in. Opening one (drop it on the
   window, the Import files button or File › Import…, or `sp song import FILE.sppack`) brings the
   songs into the library (into the library listed or aimed at, if any, never into a playlist),
   their pictures into Images and videos into Media, the themes they need as new themes (a song

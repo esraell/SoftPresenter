@@ -538,8 +538,7 @@ pub fn describe(object: &Object, screens: &[crate::screens::Screen]) -> String {
         (ObjectKind::Text { text, .. }, None) => format!("the words \u{201c}{}\u{201d}", text.replace('\n', " / ")),
         (ObjectKind::Shape { shape, .. }, None) => format!("a shape ({})", shape.name().to_lowercase()),
         (ObjectKind::Image { file, .. }, None) => format!("a picture ({file})"),
-        // VoxLive's live display address is paid: whoever reads it could start a translation.
-        (ObjectKind::Web { url }, None) if crate::web_costs(url) => {
+        (ObjectKind::Web { url }, None) if crate::voxlive_web_address(url) => {
             format!("VoxLive's live display ({}, address not shown)", crate::web_host(url))
         }
         (ObjectKind::Web { url }, None) => format!("a web page ({url})"),
@@ -1056,6 +1055,12 @@ mod tests {
         let said = describe(&paid, &[]);
         assert!(!said.contains("abc2345") && !said.contains("/listen/") && said.contains("VoxLive"), "{said}");
         assert_eq!(describe(&free, &[]), "a web page (https://example.org/welcome)");
+    }
+
+    #[test]
+    fn voxlive_demo_is_labelled_on_stage() {
+        let demo = Object::web("https://voxlive.app/listen/grace/screen/abc2345?demo=1".to_owned());
+        assert_eq!(describe(&demo, &[]), "VoxLive's live display (voxlive.app, address not shown)");
     }
 
     /// Whether `words` are a time (any form) of a timer that started at `from` seconds and has

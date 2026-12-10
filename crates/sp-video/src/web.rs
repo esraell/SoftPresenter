@@ -106,6 +106,28 @@ pub enum Loading {
     Failed,
 }
 
+/// An address's scheme, its authority (`name@host:port`) and the rest (path, query and
+/// fragment), split as a web view splits them: the authority ends at `/`, `?`, `#` or `\`.
+pub fn parts(address: &str) -> Option<(&str, &str, &str)> {
+    let (scheme, rest) = address.split_once("://")?;
+    let end = rest.find(['/', '?', '#', '\\']).unwrap_or(rest.len());
+    Some((scheme, &rest[..end], &rest[end..]))
+}
+
+/// The host to show in a message, without any credentials or path.
+pub fn host(address: &str) -> &str {
+    let Some((scheme, authority, _)) = parts(address) else { return "" };
+    let host = authority.rsplit('@').next().unwrap_or("");
+    let default_port = if scheme.eq_ignore_ascii_case("https") {
+        ":443"
+    } else if scheme.eq_ignore_ascii_case("http") {
+        ":80"
+    } else {
+        return host.trim_end_matches('.');
+    };
+    host.strip_suffix(default_port).unwrap_or(host).trim_end_matches('.')
+}
+
 /// True for an address a page may be loaded from or go to: `https`, or plain `http` on this
 /// computer (127.0.0.1, localhost, [::1]). No name and password in it.
 pub fn allowed(address: &str) -> bool {
@@ -118,6 +140,18 @@ pub fn allowed(address: &str) -> bool {
         "https" => true,
         "http" => loopback(authority),
         _ => false,
+    }
+}
+
+/// Why [`allowed`] refuses an address, as the end of a sentence ("it must start with
+/// https://"); it quotes nothing of the address.
+pub fn why_refused(address: &str) -> &'static str {
+    let authority = address.split_once("://").map(|(_, rest)| rest.split(['/', '?', '#']).next().unwrap_or(""));
+    match authority {
+        Some(authority) if authority.contains('@') => "it may not hold a user name or password",
+        Some(_) if address.chars().any(char::is_control) => "it may not hold a tab or a line break",
+        Some("") => "it names no website after https://",
+        _ => "it must start with https://",
     }
 }
 
@@ -170,7 +204,12 @@ impl WebPage {
     /// operator.
     pub fn open(address: &str, width: u32, height: u32) -> Result<WebPage, String> {
         if !allowed(address) {
-            return Err(format!("{address} isn't a web address SoftPresenter opens (it must start with https://)."));
+            let (host, why) = (host(address), why_refused(address));
+            return Err(if host.is_empty() {
+                format!("SoftPresenter couldn't read the web address ({why}).")
+            } else {
+                format!("SoftPresenter couldn't open the web address for {host} ({why}).")
+            });
         }
         let frames = WebFrames::default();
         #[cfg(target_os = "macos")]
@@ -274,6 +313,36 @@ pub fn pump(seconds: f64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn web_open_error_quotes_only_the_host() {
+        // The credentials make this fail before creating a web view.
+        let address = "https://x@VoxLive.app.:443/listen/grace/screen/abc2345";
+        let error = WebPage::open(address, 64, 64).err().expect("address refused");
+        assert_eq!(
+            error,
+            "SoftPresenter couldn't open the web address for VoxLive.app (it may not hold a user name or password)."
+        );
+        let error = WebPage::open("http://voxlive.app/listen/grace/screen/abc2345", 64, 64).err().expect("refused");
+        assert_eq!(error, "SoftPresenter couldn't open the web address for voxlive.app (it must start with https://).");
+    }
+
+    /// The reason given for a refused address is the one that applies, and quotes none of it.
+    #[test]
+    fn a_refused_address_says_why() {
+        for (address, why) in [
+            ("https://name@voxlive.app/listen/grace/screen/abc2345", "it may not hold a user name or password"),
+            ("https://user:secret@example.com/", "it may not hold a user name or password"),
+            ("http://example.com", "it must start with https://"),
+            ("ftp://example.com", "it must start with https://"),
+            ("example.com", "it must start with https://"),
+            ("https://", "it names no website after https://"),
+            ("https://example.com/\nmore", "it may not hold a tab or a line break"),
+        ] {
+            assert!(!allowed(address), "{address}");
+            assert_eq!(why_refused(address), why, "{address}");
+        }
+    }
 
     #[test]
     fn a_pages_picture_asked_for_again_is_kept_though_it_is_the_same() {

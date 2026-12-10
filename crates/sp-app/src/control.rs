@@ -805,8 +805,9 @@ pub fn only_reads(args: &[String]) -> bool {
 }
 
 /// A command's words as the log shows them: the key given to `voxlive connect`, the client ID
-/// and secret given to `canva connect`, and the password given to `remote password`, are left
-/// out.
+/// and secret given to `canva connect`, the code given to `timelychurch connect` and the
+/// password given to `remote password` are left out, and a VoxLive live display's address
+/// anywhere in the words (it can start paid captions) is only its host.
 pub fn shown_args(args: &[String]) -> Vec<String> {
     let secret = args.len() > 2
         && (((args[0].eq_ignore_ascii_case("voxlive")
@@ -814,7 +815,50 @@ pub fn shown_args(args: &[String]) -> Vec<String> {
             || args[0].eq_ignore_ascii_case("timelychurch"))
             && args[1].eq_ignore_ascii_case("connect"))
             || (args[0].eq_ignore_ascii_case("remote") && args[1].eq_ignore_ascii_case("password")));
-    if secret { vec![args[0].clone(), args[1].clone(), "…".to_owned()] } else { args.to_vec() }
+    if secret {
+        return vec![args[0].clone(), args[1].clone(), "…".to_owned()];
+    }
+    args.iter().map(|word| without_voxlive_addresses(word)).collect()
+}
+
+/// A word with each VoxLive live display address in it only its host. A word that is such an
+/// address as `slide web` reads it (`https://` put in front of a bare name) is only the host,
+/// whatever else is in it; another is looked at part by part, between spaces, quotes and
+/// brackets (the words of a slide, a setting's value), and a part that starts an address that
+/// is one, with the rest of the word, is the host in place of them both.
+fn without_voxlive_addresses(word: &str) -> String {
+    let masked = |part: &str| {
+        let address = crate::service_cli::slide_web_address(part);
+        crate::voxlive_web_address(&address).then(|| crate::web_host(&address).to_owned())
+    };
+    if let Some(host) = masked(word) {
+        return host;
+    }
+    let between = |c: char| c.is_whitespace() || "\"'`<>()[]{}".contains(c);
+    let mut shown = String::with_capacity(word.len());
+    let mut start = 0;
+    let ends = word.char_indices().map(|(at, c)| (at, Some(c))).chain([(word.len(), None)]);
+    for (at, c) in ends {
+        if c.is_none_or(between) {
+            let part = &word[start..at];
+            if let Some(host) = masked(part) {
+                shown.push_str(&host);
+            } else if part.contains("://")
+                && let Some(host) = masked(&word[start..])
+            {
+                // An address with a quote, a bracket or a space inside it (`/x'/../listen/…`).
+                shown.push_str(&host);
+                return shown;
+            } else {
+                shown.push_str(part);
+            }
+            if let Some(c) = c {
+                shown.push(c);
+                start = at + c.len_utf8();
+            }
+        }
+    }
+    shown
 }
 
 /// The file arguments of `song import` after its presentation mode has been taken out.
@@ -4152,6 +4196,74 @@ fn setting_value(field: &serde_json::Value, key: &str, typed: &str) -> Result<se
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn slide_web_logs_only_the_host_for_voxlive() {
+        for (address, logged) in [
+            ("https://voxlive.app/listen/grace/screen/abc2345", "voxlive.app"),
+            ("  voxlive.app/listen/grace/screen/abc2345?demo=1  ", "voxlive.app"),
+            ("https://x@VoxLive.app.:443/listen/grace/screen/abc2345", "VoxLive.app"),
+            ("https://example.com/clock", "https://example.com/clock"),
+            ("off", "off"),
+        ] {
+            let args = ["SLIDE", "Web", "River Song", "1", address].map(str::to_owned);
+            assert_eq!(super::shown_args(&args), ["SLIDE", "Web", "River Song", "1", logged]);
+        }
+    }
+
+    /// A title typed without quotes moves the address along (`slide web` then refuses the
+    /// command, but the log still has its words); the address may be there twice, or inside a
+    /// word with others; and spelled another way it is still the same page.
+    #[test]
+    fn the_log_never_holds_a_voxlive_address_wherever_it_is_in_the_command() {
+        let paid = "https://voxlive.app/listen/grace/screen/abc2345";
+        let shown = |words: &[&str]| super::shown_args(&words.iter().map(|w| (*w).to_owned()).collect::<Vec<_>>());
+        assert_eq!(
+            shown(&["slide", "web", "River", "Song", "1", paid]),
+            ["slide", "web", "River", "Song", "1", "voxlive.app"]
+        );
+        assert_eq!(
+            shown(&["slide", "web", paid, "1", "voxlive.app/listen/grace/screen/abc2345?demo=1"]),
+            ["slide", "web", "voxlive.app", "1", "voxlive.app"]
+        );
+        // A word that holds one, whatever else is in it, is only the host; words without a
+        // scheme are looked at part by part.
+        assert_eq!(
+            shown(&["slide", "text", "River Song", "1", &format!("Captions: {paid} (on the wall)")]),
+            ["slide", "text", "River Song", "1", "voxlive.app"]
+        );
+        assert_eq!(shown(&["setting", &format!("page=\"{paid}\"")]), ["setting", "voxlive.app"]);
+        assert_eq!(
+            shown(&["message", "Captions at voxlive.app/listen/grace/screen/abc2345 tonight"]),
+            ["message", "Captions at voxlive.app tonight"]
+        );
+        assert_eq!(
+            shown(&["message", "https://example.com/a https://voxlive.app/x'/../listen/grace/screen/abc2345 now"]),
+            ["message", "https://example.com/a voxlive.app"]
+        );
+        for spelled in [
+            "https://voxlive.app/./listen/grace/screen/abc2345",
+            "https://voxlive.app/x/../listen/grace/screen/abc2345",
+            "https://voxlive.app:443/listen/grace/screen/abc2345",
+            "https://VOXLIVE.APP/Listen/grace/screen/abc2345",
+            r"https://voxlive.app\listen\grace\screen\abc2345",
+            // A quote, a bracket, a backtick or a tab inside it is no part to look at alone.
+            "https://voxlive.app/x'/../listen/grace/screen/abc2345",
+            "https://voxlive.app/x(/../listen/grace/screen/abc2345",
+            "https://voxlive.app/x`/../listen/grace/screen/abc2345",
+            "https://voxlive.app/lis\tten/grace/screen/abc2345",
+        ] {
+            assert!(crate::voxlive_web_address(spelled), "{spelled}");
+            let logged = shown(&["slide", "web", "River", "Song", "1", spelled]).join(" ");
+            assert!(!logged.contains("abc2345"), "{logged}");
+        }
+        // Other words, and other addresses, are as typed.
+        assert_eq!(
+            shown(&["slide", "web", "River Song", "1", "https://example.com/listen/clock"]),
+            ["slide", "web", "River Song", "1", "https://example.com/listen/clock"]
+        );
+        assert_eq!(shown(&["song", "new", "Listen (live)"]), ["song", "new", "Listen (live)"]);
+    }
+
     #[test]
     fn presentation_commands_are_command_line_aliases() {
         for (alias, command) in [("PrEsEnTaTiOn", "song"), ("presentations", "songs")] {

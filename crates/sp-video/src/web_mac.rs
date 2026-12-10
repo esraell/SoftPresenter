@@ -32,7 +32,7 @@ use objc2_web_kit::{
     WKWebsiteDataStore, WKWindowFeatures,
 };
 
-use crate::web::{Loading, WebFrames, may_go, on_this_computer};
+use crate::web::{Loading, WebFrames, host, may_go, on_this_computer};
 
 /// A picture asked for and not back after this long is given up on, so a page that hangs
 /// doesn't stop the pictures for good.
@@ -192,7 +192,7 @@ impl Page {
     pub fn open(address: &str, width: u32, height: u32, frames: WebFrames) -> Result<Page, String> {
         let mtm = MainThreadMarker::new().ok_or("A web page is opened on the main thread.")?;
         let url = NSURL::URLWithString(&NSString::from_str(address))
-            .ok_or_else(|| format!("{address} isn't a web address."))?;
+            .ok_or_else(|| format!("The web address for {} couldn't be read.", host(address)))?;
         // The window: borderless, see-through, far off every screen, never in the window
         // cycle, Mission Control or the Window menu, and never taking a click.
         let place = CGRect::new(off_screen(), CGSize::new(f64::from(width), f64::from(height)));

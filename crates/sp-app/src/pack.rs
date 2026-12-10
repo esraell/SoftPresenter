@@ -26,7 +26,7 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
-use sp_model::{ObjectKind, Presentation, ShowAction, Theme, Uuid};
+use sp_model::{Object, ObjectKind, Presentation, ShowAction, Theme, Uuid};
 
 use crate::i18n::{t, tf, tn};
 use crate::service::Item;
@@ -96,6 +96,8 @@ pub struct Export {
     pub videos: Vec<(String, PathBuf)>,
     /// Videos the songs use, left out when they aren't wanted.
     pub videos_left_out: Vec<(String, PathBuf)>,
+    /// VoxLive web boxes omitted because they carry a live display address.
+    voxlive_left_out: u64,
     pub playlist: Option<PlaylistFile>,
     /// Media bin items the songs' slides show behind their words, and the playlist's pictures,
     /// videos and media playlists hold.
@@ -126,6 +128,7 @@ impl Export {
             pictures: Vec::new(),
             videos: Vec::new(),
             videos_left_out: Vec::new(),
+            voxlive_left_out: 0,
             playlist: None,
             media_items: Vec::new(),
             media_playlists: Vec::new(),
@@ -151,11 +154,7 @@ impl Export {
             }
             for group in &mut song.groups {
                 for slide in &mut group.slides {
-                    for object in &mut slide.objects {
-                        if let ObjectKind::Image { file, .. } = &mut object.kind {
-                            *file = export.name_file(file, &mut named);
-                        }
-                    }
+                    export.pack_objects(&mut slide.objects, &mut named);
                     for action in &mut slide.actions {
                         match action {
                             ShowAction::Song { key }
@@ -177,11 +176,7 @@ impl Export {
             {
                 let mut theme = theme.clone();
                 for template in theme.all_templates_mut() {
-                    for object in &mut template.objects {
-                        if let ObjectKind::Image { file, .. } = &mut object.kind {
-                            *file = export.name_file(file, &mut named);
-                        }
-                    }
+                    export.pack_objects(&mut template.objects, &mut named);
                 }
                 if let Some(picture) = theme.background_picture.take() {
                     theme.background_picture = Some(export.name_file(&picture, &mut named)).filter(|n| !n.is_empty());
@@ -255,6 +250,20 @@ impl Export {
                 false
             }
         }
+    }
+
+    fn pack_objects(&mut self, objects: &mut Vec<Object>, named: &mut HashMap<PathBuf, String>) {
+        objects.retain_mut(|object| match &mut object.kind {
+            ObjectKind::Web { url } if crate::voxlive_web_address(url) => {
+                self.voxlive_left_out += 1;
+                false
+            }
+            ObjectKind::Image { file, .. } => {
+                *file = self.name_file(file, named);
+                true
+            }
+            _ => true,
+        });
     }
 
     /// The name a song's picture or video has in the pack, noting the file to put in it.
@@ -397,6 +406,16 @@ impl Export {
                 left,
                 "{n} video left out.",
                 "{n} videos left out.",
+                &[],
+            ));
+        }
+        if self.voxlive_left_out > 0 {
+            text.push(' ');
+            text.push_str(&tn(
+                "notices.pack.voxlive_left_out",
+                self.voxlive_left_out,
+                "{n} VoxLive live display left out: connect VoxLive on the other computer.",
+                "{n} VoxLive live displays left out: connect VoxLive on the other computer.",
                 &[],
             ));
         }
@@ -907,6 +926,45 @@ mod tests {
     use super::*;
 
     #[test]
+    fn packs_omit_voxlive_displays_from_songs_and_themes() {
+        use crate::i18n::{Language, with_language};
+
+        let paid = "https://voxlive.app/listen/grace/screen/abc2345";
+        let free = "https://example.com/clock";
+        let boxes = || vec![Object::web(paid.to_owned()), Object::web(free.to_owned())];
+        let mut theme = Theme::builtin();
+        theme.id = Uuid::new_v4();
+        theme.templates[0].objects = boxes();
+        let mut version_template = theme.templates[0].clone();
+        version_template.objects = vec![Object::web(format!("{paid}?demo=1"))];
+        theme.versions.push(sp_model::ThemeVersion {
+            id: Uuid::new_v4(),
+            name: "Stream".to_owned(),
+            templates: vec![version_template],
+        });
+        let mut song = sp_model::parse_song_text("River Song", "Light rises");
+        song.theme = Some(theme.id);
+        song.groups[0].slides[0].objects.extend(boxes());
+        let song_entry = format!("songs/{}.sppres", song.id);
+        let theme_entry = format!("themes/{}.sptheme", theme.id);
+        let export = Export::plan(vec![song], &[theme], None, |_| None, &|_| None, |_| None);
+
+        let dir = std::env::temp_dir().join(format!("sp-pack-voxlive-{}", Uuid::new_v4()));
+        std::fs::create_dir(&dir).unwrap();
+        let pack = dir.join("Sunday.sppack");
+        let summary = with_language(Language::English, || export.write(&pack)).unwrap();
+        assert!(summary.contains("3 VoxLive live displays left out: connect VoxLive on the other computer."));
+        let mut zip = zip::ZipArchive::new(std::fs::File::open(&pack).unwrap()).unwrap();
+        for name in [&song_entry, &theme_entry] {
+            let mut json = String::new();
+            zip.by_name(name).unwrap().read_to_string(&mut json).unwrap();
+            assert!(!json.contains("abc2345") && json.contains(free), "{name}");
+        }
+        drop(zip);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn only_the_kinds_of_entry_a_pack_holds_are_read() {
         assert_eq!(classify("manifest.json"), Some(Entry::Manifest));
         assert_eq!(classify("songs/abc.sppres"), Some(Entry::Song));
@@ -1087,6 +1145,7 @@ mod tests {
             pictures: vec![("a.png".to_owned(), dir.join("picture.png"))],
             videos: vec![("b.mp4".to_owned(), dir.join("clip.mp4"))],
             videos_left_out: Vec::new(),
+            voxlive_left_out: 0,
             playlist: Some(PlaylistFile {
                 name: "Sunday".to_owned(),
                 items: vec![Item::song(song.id.to_string(), song.title.clone())],
