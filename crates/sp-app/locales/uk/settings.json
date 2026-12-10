@@ -164,6 +164,7 @@
   "settings.song_files.again": "Прочитати їх знову",
   "settings.sound.video": "Звук відео",
   "settings.sound.video_note": "Відео на екранах",
+  "settings.sound.video_level.hint": "Гучність усіх відео: один рівень для всіх",
   "settings.song_files.changed": "Коли пісню змінили деінде",
   "settings.song_files.changed.about": "Смужка пропонує «Перечитати» або «Залишити мою»; нічого не замінюється без запитання",
   "settings.song_files.reload": "Перечитати пісні",

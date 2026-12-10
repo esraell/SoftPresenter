@@ -32,6 +32,7 @@
   "settings.song_files.again": "Neu einlesen",
   "settings.sound.video": "Videoton",
   "settings.sound.video_note": "Ein Video auf den Bildschirmen",
+  "settings.sound.video_level.hint": "Wie laut alle Videos spielen: eine Lautstärke für alle",
   "settings.screens.identify": "Identifizieren",
   "settings.screens.identify.stop": "Stopp",
   "settings.screens.identify.hint": "Jeder Bildschirm zeigt seinen Namen und seine Farbe. Der Saal und der Stream sehen es.",

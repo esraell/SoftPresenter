@@ -32,6 +32,7 @@
   "settings.song_files.again": "Leerlos de nuevo",
   "settings.sound.video": "Sonido del vídeo",
   "settings.sound.video_note": "Un vídeo en las pantallas",
+  "settings.sound.video_level.hint": "El volumen de todos los vídeos: un solo nivel para todos",
   "settings.screens.identify": "Identificar",
   "settings.screens.identify.stop": "Dejar de identificar",
   "settings.screens.identify.hint": "Cada pantalla muestra su nombre y su color. Lo ven la sala y la retransmisión.",

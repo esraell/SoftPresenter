@@ -6932,7 +6932,9 @@ fn video_volume(ui: &egui::Ui, level: u8, dim: bool, field: Rect) -> Option<u8> 
     let volume = level.min(100);
     let bar = field.with_max_x(field.max.x - 48.0).shrink2(vec2(6.0, 5.0));
     let sense = if dim { Sense::hover() } else { Sense::click_and_drag() };
-    let interact = ui.interact(bar, ui.scope_id().with("video volume"), sense);
+    let interact = ui
+        .interact(bar, ui.scope_id().with("video volume"), sense)
+        .hint(t("settings.sound.video_level.hint", "How loud every video plays: one level for them all"));
     let level = f64::from(volume) / 100.0;
     let level = interact
         .interact_pointer_pos()
