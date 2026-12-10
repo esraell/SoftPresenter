@@ -169,14 +169,13 @@ struct Way {
 }
 
 impl Way {
-    /// The Media layer's source live, held while the next one's first picture comes, or next
-    /// in a playing media playlist comes with its sound, so it goes live without being
-    /// connected again (its picture would freeze meanwhile, and its sound start late). Only the
-    /// one live and unmuted is heard (`Inputs::sync_sound`). The rest (a tile, a box on a slide)
-    /// get the picture alone; a tile, and boxes that all ask for it, the light stream.
-    fn of(source: &str, light: bool, (live, held, next): MediaSources<'_>) -> Way {
-        let media = [live, held, next].contains(&Some(source));
-        Way { light, sound: media && !light }
+    /// Every full stream comes with its sound, whatever shows it: a source going on or off the
+    /// Media layer (live, held, next in a playlist) while a box shows it is then never connected
+    /// again, which would freeze its picture in the box and on the screens. Only the Media
+    /// layer's, live and unmuted, is heard (`Inputs::sync_sound`). The light stream a tile (and
+    /// boxes that all ask for it) takes has no sound.
+    fn of(light: bool) -> Way {
+        Way { light, sound: !light }
     }
 }
 
@@ -201,6 +200,21 @@ struct Receiving {
 }
 
 impl Receiving {
+    /// Connects it again `way`, by `connect`. The old connection goes first: a picture its
+    /// receiver is publishing now is in before a tile's light picture is let go
+    /// (`lets_light_picture_go`), so it can't come back. No picture has come over the new one.
+    fn connect_again(&mut self, way: Way, in_a_box: bool, now: Instant, connect: impl FnOnce() -> Connection) {
+        let let_go = lets_light_picture_go(self.light, way.light, in_a_box);
+        drop(self.connection.take());
+        if let_go {
+            sp_render::forget_ndi(&self.source);
+        }
+        self.connection = Some(connect());
+        self.full_picture = false;
+        self.light = way.light;
+        self.since = now;
+    }
+
     /// How it is connected now, if it is.
     fn way(&self) -> Option<Way> {
         let connection = self.connection.as_ref()?;
@@ -275,12 +289,15 @@ fn want(source: &str, light: bool, into: &mut Vec<(String, bool)>) {
 }
 
 /// Sound follows the item actually on the Media layer, including during a first-picture wait.
+/// A quiet run (a test) makes none, as its videos make none: someone may be working at this
+/// computer.
 pub fn audible_media<'a>(
     show: &sp_engine::Show,
     on_screen: Option<sp_model::Uuid>,
     source: Option<&'a str>,
+    quiet: bool,
 ) -> Option<(sp_model::Uuid, &'a str)> {
-    let id = on_screen.filter(|_| show.output_enabled())?;
+    let id = on_screen.filter(|_| show.output_enabled() && !quiet)?;
     let item = show.media().iter().find(|item| item.id == id)?;
     let settings = item.ndi.as_ref()?;
     (!settings.muted).then_some((id, source?))
@@ -372,13 +389,27 @@ impl Report {
     }
 }
 
-/// What a source connected again (`was_light`, now `light`) keeps of its picture: whether the
-/// screens may show it at once, being a full picture (`full_picture`; only its sound was asked for
-/// or let go), and whether it is let go. A tile's light picture is let go when the source goes
-/// full, so the screens never show it frozen, even past the wait for the first full picture;
-/// unless a box shows it (`in_a_box`), which would blink.
-fn reconnected(full_picture: bool, was_light: bool, light: bool, in_a_box: bool) -> (bool, bool) {
-    (full_picture && !was_light && !light, was_light && !light && !in_a_box)
+/// The sources in use, each with whether the light stream will do: in a box (`boxes`), or the
+/// Media layer's live or held; and those wanted, which are those and the one next in a playing
+/// media playlist. The Media layer's take the full stream.
+fn in_use(boxes: &[(String, bool)], (live, held, next): MediaSources<'_>) -> InUse {
+    let mut shown = boxes.to_vec();
+    want_media(live, &mut shown);
+    want_media(held, &mut shown);
+    let mut wanted = shown.clone();
+    want_media(next, &mut wanted);
+    (shown, wanted)
+}
+
+/// Sources in use and sources wanted, each with whether the light stream will do (`in_use`).
+type InUse = (Vec<(String, bool)>, Vec<(String, bool)>);
+
+/// Whether a source connected again (`was_light`, now `light`; only the stream's quality makes
+/// a connection again) lets its picture go. A tile's light picture is let go when the source
+/// goes full, so the screens never show it frozen, even past the wait for the first full
+/// picture; unless a box shows it (`in_a_box`), which would blink.
+fn lets_light_picture_go(was_light: bool, light: bool, in_a_box: bool) -> bool {
+    was_light && !light && !in_a_box
 }
 
 /// When the window looks at the finder again, while it runs and works (`looking`): often while a
@@ -495,11 +526,13 @@ impl Inputs {
         }
         if let Some((_, slot)) = &target {
             match self.sound.start() {
-                Ok(writer) => {
+                Ok(Some(writer)) => {
                     if let Ok(mut slot) = slot.lock() {
                         *slot = Some(writer);
                     }
                 }
+                // The sound output is still opening: asked again at the next look.
+                Ok(None) => return,
                 Err(problem) => crate::applog::event("ndi", &format!("could not play NDI sound: {problem}")),
             }
         } else {
@@ -530,12 +563,7 @@ impl Inputs {
         }
         let now = Instant::now();
         let boxes = shown;
-        // In use: in a box, or the Media layer's source live or held.
-        let mut shown = boxes.to_vec();
-        want_media(media.0, &mut shown);
-        want_media(media.1, &mut shown);
-        let mut wanted = shown.clone();
-        want_media(media.2, &mut wanted);
+        let (shown, mut wanted) = in_use(boxes, media);
         // Discover while needed. During the linger the finder can keep its results, but
         // the window need only wake once to stop it.
         let discovering = choosing || !wanted.is_empty() || !previews.is_empty();
@@ -586,25 +614,14 @@ impl Inputs {
         });
         for (source, light) in wanted {
             let preview = previews.contains(&source);
-            let way = Way::of(&source, light, media);
+            let way = Way::of(light);
             if let Some(have) = self.receiving.iter_mut().find(|have| have.source == source) {
                 have.thumbnail.wanted.store(preview, Ordering::Relaxed);
                 if have.way() != Some(way) {
                     let in_a_box = boxes.iter().any(|(name, _)| *name == source);
-                    let (still_full, let_go) = reconnected(have.full_picture, have.light, light, in_a_box);
-                    if let_go {
-                        sp_render::forget_ndi(&source);
-                    }
-                    drop(have.connection.take());
-                    have.connection = Some(connect(
-                        &source,
-                        way,
-                        &have.thumbnail,
-                        self.thumbnails.get_or_insert_with(thumbnail_worker).clone(),
-                    ));
-                    have.full_picture = still_full;
-                    have.light = light;
-                    have.since = now;
+                    let worker = self.thumbnails.get_or_insert_with(thumbnail_worker).clone();
+                    let thumbnail = Arc::clone(&have.thumbnail);
+                    have.connect_again(way, in_a_box, now, || connect(&source, way, &thumbnail, worker));
                 }
                 continue;
             }
@@ -703,32 +720,63 @@ mod tests {
             "Lectern".into(),
             sp_model::NdiMedia { source: Some(source.into()), ..Default::default() },
         ));
-        assert_eq!(audible_media(&show, None, Some(source)), None, "tile or preview only");
+        let audible = |show: &sp_engine::Show, on_screen| audible_media(show, on_screen, Some(source), false);
+        assert_eq!(audible(&show, None), None, "tile or preview only");
         show.apply(Command::ShowMedia(index));
-        assert_eq!(audible_media(&show, None, Some(source)), None, "waiting for the first picture");
-        assert_eq!(audible_media(&show, Some(id), Some(source)), Some((id, source)));
+        assert_eq!(audible(&show, None), None, "waiting for the first picture");
+        assert_eq!(audible(&show, Some(id)), Some((id, source)));
+        // A quiet run (a test) makes no sound, as its videos make none.
+        assert_eq!(audible_media(&show, Some(id), Some(source), true), None);
         assert!(show.set_media_ndi_muted(id, true));
-        assert_eq!(audible_media(&show, Some(id), Some(source)), None);
+        assert_eq!(audible(&show, Some(id)), None);
         assert!(show.set_media_ndi_muted(id, false));
-        assert_eq!(audible_media(&show, Some(id), Some(source)), Some((id, source)));
+        assert_eq!(audible(&show, Some(id)), Some((id, source)));
         show.apply(Command::SetOutputEnabled(false));
-        assert_eq!(audible_media(&show, Some(id), Some(source)), None);
+        assert_eq!(audible(&show, Some(id)), None);
 
         // The receivers. A tile's alone gets the light stream without sound: it has no slot for
         // the speakers (`connect`), so nothing it receives can be heard, whatever the item says.
-        let none = (None, None, None);
-        assert_eq!(Way::of(source, true, none), Way { light: true, sound: false });
+        assert_eq!(Way::of(true), Way { light: true, sound: false });
         // The same source on the Media layer (live, held, or next in a playlist) takes the full
-        // stream with its sound, even while its tile is shown (`want` makes it full).
+        // stream, with its sound, even while its tile is shown (`want` makes it full).
         let mut wanted = Vec::new();
         want(source, true, &mut wanted);
         want_media(Some(source), &mut wanted);
         assert_eq!(wanted, [(source.to_owned(), false)]);
+        assert_eq!(Way::of(false), Way { light: false, sound: true });
+    }
+
+    /// A source shown in a box, going on the Media layer (live, held, or next in a playing
+    /// playlist) and off it again, is received as it was: nothing is connected again, so neither
+    /// the box nor the screens show its picture frozen meanwhile.
+    #[test]
+    fn a_source_in_a_box_going_on_and_off_the_media_layer_connects_nothing_again() {
+        let source = "PC (Camera)";
+        let ways = |boxes: &[(String, bool)], media| {
+            in_use(boxes, media).1.into_iter().map(|(source, light)| (source, Way::of(light))).collect::<Vec<_>>()
+        };
+        let boxed = [(source.to_owned(), false)];
+        let in_the_box = ways(&boxed, (None, None, None));
+        // Connected as the box asks.
+        let have = Receiving {
+            source: source.into(),
+            light: false,
+            connection: Some(connection(in_the_box[0].1, Arc::default(), |_| sp_ndi::Incoming::idle())),
+            thumbnail: Arc::default(),
+            since: Instant::now(),
+            had_picture: true,
+            full_picture: true,
+            told: false,
+        };
         for media in [(Some(source), None, None), (None, Some(source), None), (None, None, Some(source))] {
-            assert_eq!(Way::of(source, false, media), Way { light: false, sound: true }, "{media:?}");
+            let now = ways(&boxed, media);
+            assert_eq!(now, in_the_box, "{media:?}");
+            assert_eq!(have.way(), Some(now[0].1), "{media:?}: not connected again (`sync`)");
         }
-        // Only that one: a box on a slide showing another source gets the picture alone.
-        assert_eq!(Way::of("PC (Wide)", false, (Some(source), None, None)), Way { light: false, sound: false });
+        // A box that asks for the light stream goes full with the Media layer: that is connected
+        // again, as it must be, for the screens' full picture.
+        let small = [(source.to_owned(), true)];
+        assert_ne!(ways(&small, (Some(source), None, None)), ways(&small, (None, None, None)));
     }
 
     /// A tile's receiver has no way to the speakers: asked to sound (as the live, unmuted item
@@ -751,12 +799,12 @@ mod tests {
             told: false,
         };
         let slot = |inputs: &Inputs| inputs.receiving[0].connection.as_ref().and_then(|c| c.audio.clone());
-        inputs.receiving.push(receiving(Way::of(source, true, (None, None, None))));
+        inputs.receiving.push(receiving(Way::of(true)));
         assert!(slot(&inputs).is_none(), "the tile's receiver has no slot for the sound");
         inputs.sync_sound(Some((id, source)));
         assert!(inputs.sounding.is_none(), "nothing sounds from it");
 
-        inputs.receiving[0] = receiving(Way::of(source, false, (Some(source), None, None)));
+        inputs.receiving[0] = receiving(Way::of(false));
         inputs.sync_sound(Some((id, source)));
         let slot = slot(&inputs).expect("the Media layer's receiver has a slot");
         assert!(matches!(&inputs.sounding, Some((sounding, _)) if *sounding == id));
@@ -766,16 +814,87 @@ mod tests {
         assert!(inputs.sounding.is_none() && slot.lock().unwrap().is_none(), "muted: taken back");
     }
 
+    /// The computer's sound output opens on a thread of its own the first time an NDI item is
+    /// heard, never on the window's: while it opens nothing sounds, and the next look after it
+    /// is open gives the item its sound.
+    #[test]
+    fn ndi_sound_waits_for_the_output_opening_on_its_own_thread() {
+        let (source, id) = ("PC (Opening)", sp_model::Uuid::new_v4());
+        let (sound, open) = crate::audio::live::Live::opening();
+        let mut inputs = Inputs { sound, ..Inputs::default() };
+        inputs.receiving.push(Receiving {
+            source: source.into(),
+            light: false,
+            connection: Some(connection(Way::of(false), Arc::default(), |_| sp_ndi::Incoming::idle())),
+            thumbnail: Arc::default(),
+            since: Instant::now(),
+            had_picture: true,
+            full_picture: true,
+            told: false,
+        });
+        let slot = inputs.receiving[0].connection.as_ref().and_then(|c| c.audio.clone()).expect("a slot");
+        inputs.sync_sound(Some((id, source)));
+        assert!(inputs.sounding.is_none() && slot.lock().unwrap().is_none(), "still opening");
+        let _deck = open(48_000);
+        inputs.sync_sound(Some((id, source)));
+        assert!(matches!(&inputs.sounding, Some((sounding, _)) if *sounding == id), "open: heard");
+        assert!(slot.lock().unwrap().is_some());
+    }
+
     /// The source a playing media playlist goes on to next is received as the live one is, so it
     /// goes live without being connected again: no frozen picture, no late sound.
     #[test]
     fn going_live_from_next_in_a_playlist_connects_nothing_again() {
         let (next, after) = ("PC (Next)", "PC (After)");
-        let ahead = Way::of(next, false, (Some("PC (Now)"), None, Some(next)));
-        let live = Way::of(next, false, (Some(next), None, Some(after)));
-        let held = Way::of(next, false, (Some(after), Some(next), None));
+        let way = |media| {
+            let wanted = in_use(&[], media).1;
+            wanted.iter().find(|(source, _)| source == next).map(|(_, light)| Way::of(*light))
+        };
+        let ahead = way((Some("PC (Now)"), None, Some(next)));
+        let live = way((Some(next), None, Some(after)));
+        let held = way((Some(after), Some(next), None));
+        assert_eq!(ahead, Some(Way::of(false)));
         assert_eq!(ahead, live, "next, then live");
         assert_eq!(live, held, "live, then held while the one after it comes");
+    }
+
+    /// A tile's light picture let go as its source goes full stays gone, though its receiver
+    /// was publishing one just then: the old connection goes first, its picture in, and only
+    /// then is the picture let go.
+    #[test]
+    fn a_tiles_light_picture_let_go_stays_gone_though_its_receiver_was_publishing() {
+        let source = "Tile publishing as it goes full";
+        sp_render::set_ndi_receiving(source, true, false);
+        let active = Arc::new(Mutex::new(true));
+        let mut tile = Receiving {
+            source: source.into(),
+            light: true,
+            connection: Some(connection(Way::of(true), active.clone(), |_| sp_ndi::Incoming::idle())),
+            thumbnail: Arc::default(),
+            since: Instant::now(),
+            had_picture: true,
+            full_picture: false,
+            told: false,
+        };
+        // Its receiver's thread has a picture on its way, as `connect`'s callback publishes one:
+        // while it holds the connection's switch.
+        let (holding, held) = std::sync::mpsc::channel();
+        let publishing = std::thread::spawn(move || {
+            let enabled = active.lock().unwrap();
+            holding.send(()).unwrap();
+            std::thread::sleep(Duration::from_millis(100));
+            if *enabled {
+                sp_render::show_ndi(source, sp_render::Picture::from_rgba(1, 1, vec![9, 9, 9, 255]).unwrap());
+            }
+        });
+        held.recv().unwrap();
+        tile.connect_again(Way::of(false), false, Instant::now(), || {
+            connection(Way::of(false), Arc::default(), |_| sp_ndi::Incoming::idle())
+        });
+        publishing.join().unwrap();
+        assert!(!sp_render::ndi_ready(source), "the light picture stays gone");
+        assert!(!tile.light && !tile.full_picture && tile.way() == Some(Way::of(false)));
+        sp_render::forget_ndi(source);
     }
 
     /// A tile clicked goes on the screens at full quality: its light picture, kept while it is
@@ -823,18 +942,14 @@ mod tests {
     }
 
     #[test]
-    fn a_source_connected_again_keeps_only_a_full_picture_and_lets_a_tiles_light_one_go() {
-        // (full picture, was light, light, in a box) → (still full, let go)
+    fn a_source_going_full_lets_a_tiles_light_picture_go_unless_a_box_shows_it() {
+        // (was light, light, in a box)
         // A tile clicked: its light picture goes, and the screens wait for the full one.
-        assert_eq!(reconnected(false, true, false, false), (false, true));
+        assert!(lets_light_picture_go(true, false, false));
         // Unless a box shows it, kept there until the full one takes its place.
-        assert_eq!(reconnected(false, true, false, true), (false, false));
-        // Full, then full with its sound (going on the Media layer): the full picture stays.
-        assert_eq!(reconnected(true, false, false, false), (true, false));
-        // Full, then light (only the tile wants it now): not a full picture any more.
-        assert_eq!(reconnected(true, false, true, false), (false, false));
-        // A full stream that hadn't sent yet has nothing to keep.
-        assert_eq!(reconnected(false, false, false, false), (false, false));
+        assert!(!lets_light_picture_go(true, false, true));
+        // Full, then light (only the tile wants it now): the full picture shows in the tile.
+        assert!(!lets_light_picture_go(false, true, false));
     }
 
     /// The window looks at the finder four times a second only while a source is received; with

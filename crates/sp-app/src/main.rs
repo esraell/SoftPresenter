@@ -5476,9 +5476,9 @@ impl App {
     }
 
     fn sync_ndi_sound(&mut self) {
-        let live =
-            ndi_in::audible_media(&self.show, self.ndi_media_on_screens_item, self.ndi_media_on_screens.as_deref());
-        self.ndi.sync_sound(live.filter(|_| self.options.capture_home.is_none()));
+        let (on_screen, source) = (self.ndi_media_on_screens_item, self.ndi_media_on_screens.as_deref());
+        let live = ndi_in::audible_media(&self.show, on_screen, source, self.quiet());
+        self.ndi.sync_sound(live);
     }
 
     fn mute_ndi_media(&mut self, id: Uuid, muted: bool) {
