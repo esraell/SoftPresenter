@@ -365,6 +365,32 @@ pub fn video_timed(played: Duration, seconds: Option<u32>) -> bool {
     seconds.is_some_and(|seconds| played >= Duration::from_secs(u64::from(seconds)))
 }
 
+/// The time a playing media playlist expects to move on from the item on screen.
+#[derive(Clone, Copy, Debug)]
+pub struct Countdown(pub Instant);
+
+impl Countdown {
+    pub fn picture(since: Instant, seconds: u32) -> Self {
+        Self(since + Duration::from_secs(u64::from(seconds)))
+    }
+
+    pub fn video(now: Instant, played: Duration, seconds: Option<u32>, to_end: Option<f64>) -> Option<Self> {
+        let show_for = seconds.map(|seconds| Duration::from_secs(u64::from(seconds)).saturating_sub(played));
+        let to_end = to_end
+            .filter(|seconds| seconds.is_finite())
+            .and_then(|seconds| Duration::try_from_secs_f64(seconds.max(0.0)).ok());
+        let left = show_for.into_iter().chain(to_end).min()?;
+        now.checked_add(left).map(Self)
+    }
+
+    /// The whole seconds still showing and the instant that number next changes.
+    pub fn reading(self, now: Instant) -> Option<(u64, Instant)> {
+        let left = self.0.checked_duration_since(now).filter(|left| !left.is_zero())?;
+        let seconds = left.as_secs() + u64::from(left.subsec_nanos() != 0);
+        Some((seconds, self.0 - Duration::from_secs(seconds - 1)))
+    }
+}
+
 /// How long the video a playing media playlist shows has played toward the time it has of its
 /// own there. Only time it is seen playing counts: from its first picture on the screens (a
 /// video slow to open loses none of its time, and one that never gives a picture has none, so
@@ -896,6 +922,49 @@ pub fn load_small(path: &Path) -> Result<(Picture, bool), String> {
 mod tests {
 
     use super::*;
+
+    #[test]
+    fn picture_countdown_uses_the_playlists_time_or_its_own_show_for() {
+        let path = Path::new("notices.png");
+        let mut playlist = Playlist {
+            files: vec![path.to_owned(), PathBuf::from("welcome.png")],
+            seconds: Some(14),
+            ..Playlist::new("Notices".to_owned())
+        };
+        let start = Instant::now();
+        let now = start + Duration::from_millis(2250);
+        let seconds_left = |playlist: &Playlist| {
+            Countdown::picture(start, playlist.picture_seconds(path)).reading(now).map(|(seconds, _)| seconds)
+        };
+        assert_eq!(seconds_left(&playlist), Some(12));
+        assert!(playlist.set_own_seconds(path, Some(5)));
+        assert_eq!(seconds_left(&playlist), Some(3));
+    }
+
+    #[test]
+    fn video_countdown_uses_the_earlier_of_show_for_and_the_end() {
+        let now = Instant::now();
+        let played = Duration::from_secs(3);
+        let left = |show_for, to_end| {
+            Countdown::video(now, played, show_for, to_end)?.reading(now).map(|(seconds, _)| seconds)
+        };
+        assert_eq!(left(Some(8), Some(10.5)), Some(5));
+        assert_eq!(left(Some(20), Some(10.5)), Some(11));
+        assert_eq!(left(None, Some(10.5)), Some(11));
+        assert_eq!(left(None, None), None);
+    }
+
+    #[test]
+    fn countdown_wakes_at_the_next_whole_second() {
+        let start = Instant::now();
+        let countdown = Countdown::picture(start, 12);
+        let first = start + Duration::from_secs(1);
+        let second = start + Duration::from_secs(2);
+        assert_eq!(countdown.reading(start), Some((12, first)));
+        assert_eq!(countdown.reading(first - Duration::from_millis(1)), Some((12, first)));
+        assert_eq!(countdown.reading(first), Some((11, second)));
+        assert_eq!(countdown.reading(countdown.0), None);
+    }
 
     /// A playlist goes on from a video that ended at once, and from one that won't play (never
     /// gave a picture in time, or can't play) only once it has been up as long as a picture;

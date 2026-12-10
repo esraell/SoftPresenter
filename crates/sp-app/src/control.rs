@@ -409,8 +409,7 @@ fn with_changes(mut reply: Reply, since: Option<&str>) -> Reply {
     reply
 }
 
-/// What `status` says, less what changes every second by itself (the time each timer shows,
-/// how far the audio has played) and the token: what a change token's first part is made of.
+/// What `status` says, less the clocks and the token: what a change token's first part is made of.
 fn without_clocks(status: &serde_json::Value) -> serde_json::Value {
     let mut said = status.clone();
     if let Some(timers) = said.get_mut("timers").and_then(serde_json::Value::as_array_mut) {
@@ -423,6 +422,7 @@ fn without_clocks(status: &serde_json::Value) -> serde_json::Value {
     }
     if let Some(said) = said.as_object_mut() {
         said.remove("token");
+        said.remove("media_seconds_left");
     }
     said
 }
@@ -1961,6 +1961,9 @@ impl crate::App {
         });
         let next = live.and(self.show.upcoming()).map(|at| at.slide + 1);
         let media = self.show.live_media().and_then(|at| self.show.media().get(at)).map(|item| item.name.clone());
+        let now = std::time::Instant::now();
+        let media_seconds_left =
+            token.then(|| self.media_countdown(now)?.reading(now).map(|(seconds, _)| seconds)).flatten();
         let state = self.running.as_ref().map(|r| &r.home_state);
         let message = state.and_then(|s| {
             let (live, _) = s.message_live.as_ref()?;
@@ -1985,7 +1988,11 @@ impl crate::App {
         if let Some(next_up) = self.next_up().words() {
             lines.push(next_up);
         }
-        lines.push(format!("Media: {}", media.clone().unwrap_or_else(|| "none".to_owned())));
+        let mut media_line = format!("Media: {}", media.as_deref().unwrap_or("none"));
+        if let Some(seconds) = media_seconds_left {
+            media_line.push_str(&format!(" ({} left)", crate::audio::clock(Duration::from_secs(seconds))));
+        }
+        lines.push(media_line);
         if let Some(message) = &message {
             lines.push(format!("Message: {message}"));
         }
@@ -2100,6 +2107,9 @@ impl crate::App {
             "selected_song": selected,
         });
         let mut data = data;
+        if let Some(seconds) = media_seconds_left {
+            data["media_seconds_left"] = seconds.into();
+        }
         if token {
             data["token"] = serde_json::json!(self.change_token(&data));
         }
@@ -2107,8 +2117,8 @@ impl crate::App {
     }
 
     /// What `status --wait` compares: three parts, each changing when something of its kind
-    /// does. What `status` says, leaving out the time each timer shows and how far the audio has
-    /// played, which change every second; the playlists and their items; and the library (the
+    /// does. What `status` says, leaving out the clocks that change every second; the playlists
+    /// and their items; and the library (the
     /// songs and their slides, the libraries, the media bin and the media playlists).
     fn change_token(&self, status: &serde_json::Value) -> String {
         let said = without_clocks(status);
@@ -4317,6 +4327,7 @@ mod tests {
                 "live": null,
                 "timers": [{"name": "Sermon", "kind": "counts down from 30:00", "shows": shows, "running": running}],
                 "audio": {"track": "Welcome", "paused": false, "seconds": seconds, "volume": 80},
+                "media_seconds_left": 12 - seconds,
                 "token": "x-y-z",
             })
         };

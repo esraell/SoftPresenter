@@ -1916,6 +1916,19 @@ function syncVideo() {
   if (state.video.playing && el.paused) el.play().catch(() => {}); if (!state.video.playing && !el.paused) el.pause();
 }
 
+let mediaCountdownTimer;
+function paintMediaCountdown() {
+  clearTimeout(mediaCountdownTimer);
+  const readout = $('mediaCountdown');
+  if (!readout) return;
+  const advanceAt = REMOTE.parts.media?.media_playlist?.advance_at;
+  const left = advanceAt == null ? 0 : advanceAt - serverNow();
+  const seconds = Math.ceil(left / 1000);
+  (readout.closest('.lv-line') || readout).hidden = seconds <= 0;
+  if (seconds <= 0) return;
+  readout.textContent = mmss(seconds);
+  mediaCountdownTimer = setTimeout(paintMediaCountdown, left - (seconds - 1) * 1000);
+}
 function renderRight() {
   const on = anythingOn(), s = state.on, rv = rowVideo(), v = rv ? rv.v : state.video, vm = rv && rv.m, vk = rv ? rv.key : 'video', m = state.mediaOn && mediaById(state.mediaOn);
   // In the Edit view the column is the inspector alone, from the top (the owner, 25 November: "Remove it entirely"; the app, e4713a6)
@@ -1923,16 +1936,20 @@ function renderRight() {
   document.querySelector('.right').classList.toggle('inspnew', state.inspNew !== false);
   $('program').className = 'program' + (on ? ' on' : '');
   const mp = state.mediaPl && byId(DOC.mediaPlaylists, state.mediaPl.id);
+  const countdown = m && REMOTE.parts.media?.media_playlist?.advance_at != null;
+  const videoCountdown = countdown && vk === 'video' && vm;
   put('pgHead', html`<div class="pg-h"><i class="dot"></i>${seg(['Audience', 'Stage'], state.monitor, 'monitor')}${DOC.screens.length > 2 ? html`<button class="iconbtn lv-monpick ${monScreen() ? 'lit' : ''}" data-a="menu:monPick" title="Look at one screen" aria-label="Look at one screen"><span class="sc-chev">${I.chev}</span></button>` : ''}<span class="state">${on ? 'ON SCREEN' : 'CLEAR'}</span></div>`);
   renderMonitor();
   put('pgFoot', html`<div class="readout" ${s ? { 'data-a': 'goLiveSlide', title: 'Go to the slide on screen', role: 'button', tabindex: '0' } : {}}><span class="big">${s ? two(s.n) : '--'}<small>/${s ? two(s.total) : '--'}</small></span>
       <span class="txtline"><span class="l1">${s ? html`<b>${s.group || ''}</b> · ${s.title}` : state.ann && annName() ? html`<b>Announcements</b> · ${annName()}` : 'Nothing on screen'}</span><span class="l2">${[s && s.hidden ? 'Words hidden' : '', monScreen() ? 'Looking at ' + monScreen().name : '', s && buildSteps(s.slide).length ? `build ${state.build}/${buildSteps(s.slide).length}` : ''].filter(Boolean).join(' · ')}${state.advanceLeft ? html`${monScreen() || (s && buildSteps(s.slide).length) ? ' · ' : ''}next in <span id="lvAdv">${state.advanceLeft}</span>s` : ''}</span><span class="l3" id="lvNext">${(nx => nx ? `Next: ${nx}` : '')(nextWhat())}</span></span></div>
     <div class="pg-ctx">${vm ? html`<div class="lv-vid"><button class="vk big" data-a="${vk}:play" title="${v.playing ? 'Pause' : 'Play'}" aria-label="${v.playing ? 'Pause' : 'Play'}">${v.playing ? I.pause : I.play}</button><button class="vk" data-a="${vk}:restart" title="Start over">${I.prev}</button><button class="vk" data-a="${vk}:fwd" title="Forward 10 seconds">${I.fwd}</button>
-        <span class="tm" id="vGone" hidden>${mmss(v.pos)}</span><input type="range" id="vSeek" data-i="vseek" min="0" max="${vm.length}" value="${v.pos}" aria-label="Place in the video"><span class="tm" id="vLeft">-${mmss(vm.length - v.pos)}</span>
+        <span class="tm" id="vGone" hidden>${mmss(v.pos)}</span><input type="range" id="vSeek" data-i="vseek" min="0" max="${vm.length}" value="${v.pos}" aria-label="Place in the video"><span class="tm" id="vLeft" ${{ hidden: !!videoCountdown }}>-${mmss(vm.length - v.pos)}</span>${videoCountdown ? html`<span class="tm" id="mediaCountdown" hidden></span>` : ''}
         <button class="vk ${v.loop ? 'act' : ''}" data-a="${vk}:loop" title="Loop">${I.loop}</button><button class="vk ${v.mute ? '' : 'act'}" data-a="${vk}:mute" title="Sound">${v.mute ? I.mute : I.sound}</button>${mp ? html`<button class="vk wide" data-a="clear:media" title="Stop the media playlist ${mp.name}">Stop</button>` : ''}</div>`
       : mp ? html`<div class="lv-line"><span>Playing <b>${mp.name}</b> · ${state.mediaPl.n + 1} of ${mp.items.length}</span><button class="vk wide" data-a="clear:media">Stop</button></div>`
       : state.test !== 'off' ? html`<div class="lv-line"><span>Test pattern: <b>${({ bars: 'Colour bars', grid: 'Grid', white: 'White' })[state.test]}</b></span><button class="vk wide" data-a="test:off">Off</button></div>`
-      : state.identify ? html`<div class="lv-line"><span>Identifying the screens: <b>the room sees it</b></span><button class="vk wide" data-a="identify" title="Take each screen’s name and colour off it">Stop</button></div>` : ''}</div>`);      // Identify can be stopped from anywhere
+      : state.identify ? html`<div class="lv-line"><span>Identifying the screens: <b>the room sees it</b></span><button class="vk wide" data-a="identify" title="Take each screen’s name and colour off it">Stop</button></div>` : ''}
+      ${countdown && !videoCountdown ? html`<div class="lv-line" hidden><span>${m.name}</span><span class="tm" id="mediaCountdown"></span></div>` : ''}</div>`);      // Identify can be stopped from anywhere
+  paintMediaCountdown();
 
   // in the order the screens stack them, from the back (the app, 58a7d95); audio is heard, not seen, so it comes last
   { const e = $('lvNext'); if (e) e.title = e.scrollWidth > e.clientWidth ? e.textContent : ''; }      // the whole line on hover, only when it is cut

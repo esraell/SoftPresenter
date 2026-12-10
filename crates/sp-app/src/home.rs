@@ -662,6 +662,10 @@ pub struct HomeState {
     pub lists: crate::kept::Lists,
     /// The media playlist playing item after item on the media layer, if one is.
     pub media_playing: Option<sp_model::Uuid>,
+    /// When the item on the media layer will give way, in the playlist's own view.
+    pub media_countdown: Option<crate::media::Countdown>,
+    /// The last countdown wake set for a tile, keyed by its media id.
+    pub media_countdown_wake: Option<(sp_model::Uuid, std::time::Instant)>,
     /// New copyright details for a song, from its Info pop-over.
     pub copyright_request: Option<(usize, sp_model::Copyright)>,
     /// True while the Screens window is open.
@@ -2283,6 +2287,8 @@ impl Default for HomeState {
             ccli_licence: String::new(),
             lists: crate::kept::Lists::default(),
             media_playing: None,
+            media_countdown: None,
+            media_countdown_wake: None,
             copyright_request: None,
             edit_request: None,
             menu_asked: None,

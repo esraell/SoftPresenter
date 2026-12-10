@@ -514,6 +514,7 @@ impl crate::App {
     /// is paused), the media playlist playing and its step, the announcements.
     fn remote_media(&mut self) -> Value {
         let now = super::server::now_ms();
+        let advance_at = self.media_countdown(Instant::now()).map(|countdown| self.remote.clock.ms(countdown.0));
         let state = self.running.as_ref().map(|r| &r.home_state);
         let showing =
             self.show.live_media().and_then(|at| self.show.media().get(at)).map(|item| (item.id, item.name.clone()));
@@ -532,7 +533,7 @@ impl crate::App {
         let state = self.running.as_ref().map(|r| &r.home_state);
         let media_playlist = cycle.map(|(id, at, since)| {
             let name = state.and_then(|s| s.media_playlists.iter().find(|p| p.id == id)).map(|p| p.name.clone());
-            json!({"id": id, "name": name, "step": at + 1, "since": self.remote.clock.ms(since)})
+            json!({"id": id, "name": name, "step": at + 1, "since": self.remote.clock.ms(since), "advance_at": advance_at})
         });
         let announcements = self.announcing.as_ref().map(|on| {
             json!({

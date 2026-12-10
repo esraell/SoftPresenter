@@ -7009,7 +7009,7 @@ pub fn length_chip(painter: &egui::Painter, picture: Rect, seconds: f64) {
 /// A few words on a media tile's picture, as a video's length is: small fixed-width figures,
 /// white on a dark plate, in the lower right corner, or (`left`) the lower left one (the upper
 /// corners are the menu's button's and, while the numbers show, the number's).
-fn corner_chip(painter: &egui::Painter, picture: Rect, words: String, left: bool) {
+fn corner_chip(painter: &egui::Painter, picture: Rect, words: String, left: bool) -> Rect {
     let galley = painter.layout_no_wrap(words, fixed(9.0), Color32::WHITE);
     let size = galley.size() + vec2(10.0, 4.0);
     let min = if left {
@@ -7020,6 +7020,7 @@ fn corner_chip(painter: &egui::Painter, picture: Rect, words: String, left: bool
     let chip = Rect::from_min_size(min, size);
     painter.rect_filled(chip, 3.0, Color32::from_black_alpha(178));
     painter.galley(chip.min + vec2(5.0, 2.0), galley, Color32::WHITE);
+    chip
 }
 
 /// What a media playlist's own view says on a tile of what the playlist keeps of it: one
@@ -7034,6 +7035,7 @@ fn playlist_marks(
     playlist: &crate::media::Playlist,
     item: &sp_model::MediaItem,
     playing: bool,
+    counting_down: bool,
 ) {
     let off = playlist.is_off(&item.path);
     if off {
@@ -7044,7 +7046,7 @@ fn playlist_marks(
     let video = crate::media::is_video(&item.path);
     let shown = playing && !off && !video;
     let time = playlist.own_seconds(&item.path).or_else(|| shown.then(|| playlist.picture_seconds(&item.path)));
-    if let Some(seconds) = time.filter(|_| !video) {
+    if let Some(seconds) = time.filter(|_| !video && !counting_down) {
         corner_chip(painter, picture, seconds_chip(seconds), false);
     }
     if off {
@@ -7255,6 +7257,7 @@ pub fn media_strip(
             let playing = shown.as_ref().is_some_and(|playlist| {
                 state.media_playing == Some(playlist.id) || crate::announcements::plays_playlist(state, playlist.id)
             });
+            let countdown_wake = state.media_countdown_wake.take();
             state.picked_media.retain(|at| order.contains(at));
             // Tiles keep their size and wrap into rows from the left (the right edge is ragged:
             // none is stretched). The section shows whole rows and some of the next, and scrolls
@@ -7370,16 +7373,40 @@ pub fn media_strip(
                             }
                             // A video says how long it is in its corner (and before that, in a
                             // media playlist's own view, the time it has of its own there); a
-                            // picture says nothing.
+                            // countdown takes that corner while this item plays.
+                            let countdown = state
+                                .media_countdown
+                                .filter(|_| {
+                                    state.media_playing.is_some()
+                                        && state.media_playing == state.media_playlist_shown
+                                        && show.live_media() == Some(index)
+                                })
+                                .and_then(|countdown| countdown.reading(Instant::now()));
                             let own = shown.as_ref().and_then(|playlist| playlist.own_seconds(&item.path));
                             let own = own.filter(|_| crate::media::is_video(&item.path));
-                            if let Some(words) = video_chip(state.media_lengths.get(&item.id).copied(), own) {
+                            if countdown.is_none()
+                                && let Some(words) = video_chip(state.media_lengths.get(&item.id).copied(), own)
+                            {
                                 corner_chip(ui.painter(), image, words, false);
                             }
                             // In a media playlist's own view: one switched off in it is dimmed
                             // and says so, and a picture with a time of its own says it.
                             if let Some(playlist) = &shown {
-                                playlist_marks(ui.painter(), image, playlist, item, playing);
+                                playlist_marks(ui.painter(), image, playlist, item, playing, countdown.is_some());
+                            }
+                            if let Some((seconds, due)) = countdown {
+                                let words = crate::audio::clock(Duration::from_secs(seconds));
+                                let chip = corner_chip(ui.painter(), image, words, false);
+                                if ui.is_rect_visible(chip) {
+                                    // A video clock can stall or move after a seek. Keep countdown
+                                    // wakes at least a second apart even if its estimate changes.
+                                    let now = Instant::now();
+                                    let due = countdown_wake.filter(|(id, _)| *id == item.id).map_or(due, |(_, before)| {
+                                        due.max(if now < before { before } else { before + Duration::from_secs(1) })
+                                    });
+                                    state.media_countdown_wake = Some((item.id, due));
+                                    ui.ctx().request_repaint_after(due.saturating_duration_since(now));
+                                }
                             }
                             let live =
                                 show.live_media() == Some(index) || crate::announcements::shows_item(state, item.id);
@@ -10373,6 +10400,23 @@ pub mod tests {
             assert_eq!(video_chip(Some(72.0), None).as_deref(), Some("1:12"), "as in All Media");
             assert_eq!((video_chip(None, Some(30)).as_deref(), video_chip(None, None)), (Some("30 s"), None));
         });
+    }
+
+    #[test]
+    fn paused_media_playlist_has_no_countdown_or_wake() {
+        let (mut show, mut state) = strip_with_a_playlist(&["a.png", "b.png"]);
+        show.apply(Command::ShowMedia(0));
+        state.media_playing = state.media_playlist_shown;
+        let start = Instant::now();
+        state.media_countdown = Some(crate::media::Countdown::picture(start, 12));
+        let has_countdown =
+            |state: &mut HomeState| words_in_strip(&show, state, 1280.0).iter().any(|(text, _)| text.starts_with("0:"));
+        assert!(has_countdown(&mut state));
+        let (_, wake) = state.media_countdown_wake.expect("a visible countdown sets a wake");
+        assert_eq!(wake.duration_since(start).subsec_nanos(), 0);
+        state.media_playing = None;
+        assert!(!has_countdown(&mut state));
+        assert!(state.media_countdown_wake.is_none());
     }
 
     /// The Play key of a media playlist's line asks for it to play, and Stop for it to stop;

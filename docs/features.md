@@ -1057,7 +1057,9 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   plugged in) leaves the playlist as it was. The folder is looked at every few seconds on a
   thread of its own. **Play**, in the playlist's own view, shows its items in turn on the
   media layer (each picture for its time, videos to their end or for a time of their own), round and round, until other
-  media is put on or cleared. A video of it that can't play, or whose first picture hasn't
+  media is put on or cleared. The tile on screen shows how long it has left before the next
+  item, counting down by the second. The phone remote and `sp status` show that time too.
+  A video of it that can't play, or whose first picture hasn't
   come ten seconds after it was shown, is passed over: once it has been up as long as a picture
   (its still, or nothing), the next item goes on, and the notices name it and the playlist,
   once however many rounds it doesn't play (taken back once it plays on a later turn). After a

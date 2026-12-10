@@ -291,8 +291,10 @@ items, and the library: songs and their slides, libraries, the media bin and med
 and otherwise as soon as something does, or when SECONDS are up, with the status and a new
 token. Its JSON says which parts changed, in `changed` (`status`, `playlists`, `library`; none
 when the time was up), so the page knows whether to read the playlist or the songs again too.
-The time a timer shows and how far the audio has played change every second and don't count
-(a timer starting or stopping does).
+`status` shows the time until a playing media playlist advances beside the media name, and
+as `media_seconds_left` in JSON while there is a countdown. The media countdown, the time a
+timer shows and how far the audio has played change every second and don't count as changes
+for `status --wait` (a timer starting or stopping does).
 
     $ sp status --json | jq -r .data.token
     d86eed1f29b6730e-bfa496941899fa4c-b4a26a3cf80db679

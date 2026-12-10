@@ -4220,6 +4220,7 @@ impl App {
         self.cycle_failed = 0;
         if let Some(running) = self.running.as_mut() {
             running.home_state.media_playing = Some(id);
+            running.home_window.request_redraw();
         }
         applog::event("media", &format!("playing media playlist {id}"));
         self.apply(vec![Command::ShowMedia(first)]);
@@ -4245,8 +4246,10 @@ impl App {
         if self.media_cycle.take().is_some() {
             applog::event("media", "stopped the media playlist");
         }
-        if let Some(running) = self.running.as_mut() {
-            running.home_state.media_playing = None;
+        if let Some(running) = self.running.as_mut()
+            && running.home_state.media_playing.take().is_some()
+        {
+            running.home_window.request_redraw();
         }
     }
 
@@ -4484,6 +4487,33 @@ impl App {
         self.media_cycle.as_ref().is_some_and(|cycle| self.show.live_media() == Some(cycle.shown))
     }
 
+    /// The countdown on the media layer, while the playlist can advance on its own.
+    fn media_countdown(&self, now: Instant) -> Option<media::Countdown> {
+        let cycle = self.media_cycle.as_ref()?;
+        if self.show.live_media() != Some(cycle.shown) || !self.playlist_has_others(cycle.playlist, cycle.shown) {
+            return None;
+        }
+        let item = self.show.media().get(cycle.shown)?;
+        if !media::is_video(&item.path) {
+            return Some(media::Countdown::picture(
+                cycle.since,
+                self.playlist_picture_seconds(cycle.playlist, cycle.shown),
+            ));
+        }
+        let (id, player) = self.video.as_ref()?;
+        if *id != item.id || !player.ready() || !player.playing() || player.problem().is_some() {
+            return None;
+        }
+        let to_end = player.duration().filter(|_| !player.looping()).map(|length| length - player.position());
+        let mut time = cycle.video_time;
+        media::Countdown::video(
+            now,
+            time.look(now, true),
+            self.playlist_video_seconds(cycle.playlist, cycle.shown),
+            to_end,
+        )
+    }
+
     /// A whole round of the media playlist playing went by and none of its videos would play:
     /// it stops going round, on the last of them (its still, or nothing), and the operator is
     /// told once.
@@ -4530,7 +4560,7 @@ impl App {
         let others = round.others();
         let is_video = self.show.media().get(shown).is_some_and(|item| media::is_video(&item.path));
         let dwelt = since.elapsed() >= Duration::from_secs_f32(PICTURE_SECONDS);
-        let (done, wont_play) = if is_video {
+        let (done, wont_play, picture_due) = if is_video {
             // One video on its own loops, so it never ends; with others, it plays to its end (or
             // for the time it has of its own in the playlist, if that is up first), or is gone
             // on from when it never starts or can't play, once it has been up as long as a
@@ -4560,9 +4590,12 @@ impl App {
             {
                 player.set_volume(0.0);
             }
-            (media::video_done(others, ended, timed, wont_play, dwelt), wont_play)
+            (media::video_done(others, ended, timed, wont_play, dwelt), wont_play, None)
         } else {
-            (round.picture_done(since.elapsed(), self.playlist_picture_seconds(id, shown)), false)
+            let seconds = self.playlist_picture_seconds(id, shown);
+            let done = round.picture_done(since.elapsed(), seconds);
+            let due = (others && !done).then(|| media::Countdown::picture(since, seconds).0);
+            (done, false, due)
         };
         if done && others {
             // A whole round of items that wouldn't play: it stops going round, on the last of
@@ -4595,7 +4628,8 @@ impl App {
                 self.loop_as_playlist_asks(followed::OnLayer::Media);
             }
         }
-        Some(Instant::now() + Duration::from_millis(if is_video { 200 } else { 500 }))
+        let check_at = Instant::now() + Duration::from_millis(if is_video { 200 } else { 500 });
+        Some(picture_due.map_or(check_at, |due| due.min(check_at)))
     }
 
     /// Keeps the media playlists that follow folders up to date: has the folders looked at, on
@@ -12892,9 +12926,16 @@ impl App {
             .and_then(|r| r.home_state.editing.as_ref())
             .map_or(self.show.selected(), |draft| draft.at.presentation);
         let front_theme = self.theme_of(in_front).clone();
+        let countdown = self
+            .running
+            .as_ref()
+            .zip(self.media_cycle.as_ref())
+            .filter(|(running, cycle)| running.home_state.media_playlist_shown == Some(cycle.playlist))
+            .and_then(|_| self.media_countdown(Instant::now()));
         let Some(running) = self.running.as_mut() else {
             return Vec::new();
         };
+        running.home_state.media_countdown = countdown;
         let Running {
             home_window,
             home_surface,

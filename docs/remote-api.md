@@ -666,8 +666,11 @@ changes or an item leaves it.
 
     {"showing": {"id", "name"},
      "video": {"name", "playing", "loop", "mute", "duration_ms", "started_at", "position_ms"},
-     "media_playlist": {"id", "name", "step", "since"},
+     "media_playlist": {"id", "name", "step", "since", "advance_at"},
      "announcements": {"words", "step", "item", "since", "on_slide_screens"}}
+
+`advance_at` is the app's time in Unix milliseconds when the playing media playlist expects
+to advance. It is null while the current item has no countdown.
 
 **`audio`** — `{"track", "track_id", "playing", "paused", "length_ms", "started_at",
 "position_ms", "volume" (0–100), "mute", "shuffle", "through", "loop", "crossfade" (seconds)}`.
