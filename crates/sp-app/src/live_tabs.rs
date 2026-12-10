@@ -226,6 +226,29 @@ fn name_font() -> FontId {
     semibold(13.0)
 }
 
+/// How tall a card grows for a second line of words (a message's, a Translation screen's), and
+/// no taller.
+const TWO_LINE_CARD: f32 = 57.0;
+/// The room a card's words leave clear above and below them, at least.
+const CARD_CLEAR: f32 = 4.0;
+
+/// A card's words, laid out by `words` in at most the rows asked for, over a line `under` points
+/// tall, and how tall the card is for them: [`kit::CARD_TALL`] while they fit it, else
+/// [`TWO_LINE_CARD`]. Past that the words are cut to one row, so the card never grows more and
+/// nothing leaves it.
+fn two_line_card(under: f32, words: impl Fn(usize) -> Arc<egui::Galley>) -> (Arc<egui::Galley>, f32) {
+    let fits = |laid: &egui::Galley, tall: f32| laid.size().y + under + 2.0 * CARD_CLEAR <= tall;
+    let two = words(2);
+    for tall in [kit::CARD_TALL, TWO_LINE_CARD] {
+        if fits(&two, tall) {
+            return (two, tall);
+        }
+    }
+    let one = words(1);
+    let tall = if fits(&one, kit::CARD_TALL) { kit::CARD_TALL } else { TWO_LINE_CARD };
+    (one, tall)
+}
+
 /// A tab's heading: its name in small capitals and, when it adds things, a small + key at its
 /// right with `add` as its hint (`kit::heading`). A page's first heading stays put while the
 /// page scrolls: once whatever else goes in its row is drawn, the tab calls
@@ -996,7 +1019,7 @@ fn messages_tab(ui: &mut egui::Ui, state: &mut HomeState) {
         let button_width = kit::word_key_width(ui, &[show, hide]);
         let text_wide = card.head_width(ui.available_width()) - button_width - 26.0 - 2.0 * 8.0;
         let sub = message_summary_line(ui, message, text_wide);
-        let card = if sub.rows.len() > 1 { card.tall(57.0) } else { card };
+        let card = if sub.rows.len() > 1 { card.tall(TWO_LINE_CARD) } else { card };
         let shown = card.show(
             ui,
             message,
@@ -3322,33 +3345,35 @@ fn voxlive_tab(ui: &mut egui::Ui, show: &sp_engine::Show, state: &mut HomeState)
         let on = live == Some(index);
         let card =
             kit::Card::new(egui::Id::unique(("voxlive card", index))).plain().pressed().lamp(on.then_some(kit::HOT));
-        let shown = card.show(
+        // The name, two lines at most, and under it the screen's language and what it shows, as
+        // VoxLive says them (the screen found by its own id, which the slide's is made from): laid
+        // out first, so the card is as tall as they need (`two_line_card`).
+        let text_wide = card.head_width(ui.available_width()) - button_wide - CARD_GAP;
+        let about = crate::voxlive::screen_of(&state.voxlive.screens, group).map(|screen| {
+            let shows = match screen.mode.as_str() {
+                "captions" => t("tools.voxlive.captions", "Captions"),
+                "reference" => t("tools.voxlive.reference", "Bible passage"),
+                other => other,
+            };
+            [screen.language.to_uppercase(), shows.to_owned()]
+                .into_iter()
+                .filter(|part| !part.is_empty())
+                .collect::<Vec<_>>()
+                .join(" \u{b7} ")
+        });
+        let sub = about
+            .filter(|about| !about.is_empty())
+            .map(|about| fitted(ui, &about, FontId::proportional(12.0), TEXT_FAINT, text_wide, 1));
+        let under = sub.as_ref().map_or(0.0, |sub| sub.size().y);
+        let (name, tall) = two_line_card(under, |rows| fitted(ui, &group.name, name_font(), TEXT, text_wide, rows));
+        let shown = card.tall(tall).show(
             ui,
             state,
             |ui, row, state| {
                 let y = row.center().y;
                 let button =
                     Rect::from_center_size(pos2(row.max.x - button_wide / 2.0, y), vec2(button_wide, kit::FIELD));
-                let text_wide = button.min.x - CARD_GAP - row.min.x;
-                let name = fitted(ui, &group.name, name_font(), TEXT, text_wide, 2);
-                // Under the name, the screen's language and what it shows, as VoxLive says them
-                // (the screen found by its own id, which the slide's is made from).
-                let about = crate::voxlive::screen_of(&state.voxlive.screens, group).map(|screen| {
-                    let shows = match screen.mode.as_str() {
-                        "captions" => t("tools.voxlive.captions", "Captions"),
-                        "reference" => t("tools.voxlive.reference", "Bible passage"),
-                        other => other,
-                    };
-                    [screen.language.to_uppercase(), shows.to_owned()]
-                        .into_iter()
-                        .filter(|part| !part.is_empty())
-                        .collect::<Vec<_>>()
-                        .join(" \u{b7} ")
-                });
-                let sub = about
-                    .filter(|about| !about.is_empty())
-                    .map(|about| fitted(ui, &about, FontId::proportional(12.0), TEXT_FAINT, text_wide, 1));
-                let block = name.size().y + sub.as_ref().map_or(0.0, |sub| sub.size().y);
+                let block = name.size().y + under;
                 let top = y - block / 2.0;
                 let name_tall = name.size().y;
                 ui.painter().galley(pos2(row.min.x, top), name, TEXT);
@@ -5633,6 +5658,66 @@ mod tests {
         assert!(blocks.iter().any(|(rect, fill)| *fill == kit::plate_face(false) && *rect == plate));
         assert_eq!(ctx.data(|data| data.get_temp::<Color32>(lamp.with("lamp colour"))), Some(kit::HOT));
         assert!(kit::lit_amount(&ctx, lamp, true, kit::Pace::Lamp) > dark);
+    }
+
+    #[test]
+    fn a_translation_card_grows_for_a_long_screen_name_and_nothing_leaves_it() {
+        let screen = |id: &str, name: &str| crate::voxlive::Screen {
+            id: id.to_owned(),
+            name: name.to_owned(),
+            language: "es".to_owned(),
+            mode: "captions".to_owned(),
+            url: format!("https://voxlive.app/listen/grace/screen/{id}"),
+            ..Default::default()
+        };
+        let long = "Main sanctuary balcony screen for the Spanish speaking congregation and guests ".repeat(3);
+        let screens = vec![screen("abc2345", "Spanish"), screen("def6789", long.trim())];
+        let item = crate::voxlive::item(&screens);
+        let show = sp_engine::Show::new(vec![Arc::new(item)]);
+        let ctx = crate::studio::tests::styled();
+        let mut state = HomeState { voxlive_slot: Some(0), live_tab: 6, ..HomeState::default() };
+        state.voxlive.screens = screens;
+        frame(&ctx, &show, &mut state, vec![], next(&ctx));
+        let output = draw_output(&ctx, &show, &mut state, vec![], next(&ctx));
+        // Each text drawn: its galley, and where.
+        let mut texts: Vec<(Arc<egui::Galley>, Rect)> = Vec::new();
+        for clipped in &output.shapes {
+            if let egui::Shape::Text(text) = &clipped.shape {
+                texts.push((text.galley.clone(), text.visual_bounding_rect()));
+            }
+        }
+        output.drop_without_applying_deltas();
+        let plates: Vec<Rect> = (0..2_usize)
+            .map(|index| {
+                ctx.read_response(egui::Id::unique(("voxlive card", index)).with("card")).expect("its card").rect
+            })
+            .collect();
+        assert_eq!(plates[0].height(), kit::CARD_TALL, "a short name and its language line fit the usual card");
+        // How many lines of the long name fit depends on the computer's fonts: whatever they are,
+        // the card is one of the two heights and holds everything.
+        assert!([kit::CARD_TALL, TWO_LINE_CARD].contains(&plates[1].height()), "{}", plates[1].height());
+        for (plate, name) in plates.iter().zip(["Spanish", "Main sanctuary"]) {
+            let inside = |words: &str| {
+                texts
+                    .iter()
+                    .find(|(galley, at)| galley.text().starts_with(words) && plate.contains(at.center()))
+                    .unwrap_or_else(|| panic!("{words} is drawn on its card"))
+            };
+            let (name_galley, name_at) = inside(name);
+            let (_, about_at) = inside("ES \u{b7} Captions");
+            for (words, at) in [(name, name_at), ("the language line", about_at)] {
+                assert!(plate.contains_rect(*at), "{words} at {at:?} leaves its card {plate:?}");
+            }
+            assert!(about_at.min.y >= name_at.max.y - 1.0, "the language line is under the name");
+            if name == "Main sanctuary" {
+                let rows = name_galley.rows.len();
+                assert!(rows <= 2, "two lines at most: {rows}");
+                assert!(name_galley.elided, "the long name is cut, with …");
+                if rows == 2 {
+                    assert_eq!(plate.height(), TWO_LINE_CARD, "two lines of a name and the language line");
+                }
+            }
+        }
     }
 
     /// Only the pointer's click on a VoxLive card, or the card's number, puts its captions on:
