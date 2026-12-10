@@ -197,6 +197,18 @@ impl Batch {
     }
 }
 
+/// The endings the Import window lets be chosen: song files, words, bundles, presentation files,
+/// PDFs, pictures and videos.
+fn import_endings() -> Vec<&'static str> {
+    let mut endings = load::song_file_endings();
+    endings.extend(load::words_endings());
+    endings.extend(load::bundle_endings());
+    endings.extend(deck::DECK_ENDINGS);
+    endings.push(deck::PDF_ENDING);
+    endings.extend(media::PICTURE_ENDINGS);
+    endings
+}
+
 /// The batches with everything in them ready, taken out in the order they were started; the
 /// others keep waiting.
 fn take_ready(batches: &mut Vec<Batch>) -> Vec<Batch> {
@@ -232,12 +244,7 @@ impl App {
             self.import_files(std::env::split_paths(&files).collect(), to);
             return;
         }
-        let mut endings = load::song_file_endings();
-        endings.extend(load::words_endings());
-        endings.extend(load::bundle_endings());
-        endings.extend(deck::DECK_ENDINGS);
-        endings.push(deck::PDF_ENDING);
-        endings.extend(media::PICTURE_ENDINGS);
+        let endings = import_endings();
         let title = t("left.import", "Import files");
         let window = dialogs::Files::new(dialogs::Choose::Files, title).filter(title, &endings);
         self.ask(dialogs::For::ImportFiles(to), dialogs::Window::Files(window));
@@ -697,6 +704,17 @@ mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    #[test]
+    fn the_import_window_lets_videos_be_chosen() {
+        let endings = import_endings();
+        for video in media::VIDEOS {
+            assert!(endings.contains(&video), "{video} can't be chosen: {endings:?}");
+        }
+        for other in ["pptx", "key", "pdf", "png", "txt", "pro", "xml"] {
+            assert!(endings.contains(&other), "{other} can't be chosen: {endings:?}");
+        }
     }
 
     #[test]

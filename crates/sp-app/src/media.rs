@@ -718,7 +718,7 @@ pub fn list_not_saved(error: &std::io::Error) -> String {
 
 /// Videos by their names. macOS's own player plays MP4 and MOV; FFmpeg plays the rest (and any
 /// MP4 or MOV the system's player can't).
-const VIDEOS: [&str; 17] = [
+pub(crate) const VIDEOS: [&str; 17] = [
     "mp4", "mov", "m4v", "mkv", "webm", "avi", "wmv", "flv", "mpg", "mpeg", "m2ts", "mts", "ts", "ogv", "3gp", "vob",
     "divx",
 ];
