@@ -8462,19 +8462,26 @@ pub fn screens_ui(ui: &mut egui::Ui, state: &mut HomeState, output_on: bool) -> 
             let captions_offered = state.voxlive.captions_offered();
             let look = &mut state.screens[index].look;
             let before = *look;
-            ui.horizontal(|ui| {
-                ui.label(egui::RichText::new(t("screens.look.shows", "Shows")).color(TEXT_DIM));
+            // Shows, and its ticks after it. Ticks that don't fit the width go on to the next line,
+            // under the first tick, so none is ever cut: Shows sits beside the first line (a line
+            // of its own, as tall as a line of ticks, and centred in it as they are).
+            ui.horizontal_top(|ui| {
+                ui.horizontal(|ui| {
+                    ui.label(egui::RichText::new(t("screens.look.shows", "Shows")).color(TEXT_DIM));
+                });
                 ui.add_space(8.0);
-                let layer = t("quickhelp.screens.layer", "Show or hide this layer on this screen.");
-                ui.checkbox(&mut look.slides, t("screens.look.slides", "Slides")).hint(layer);
-                ui.checkbox(&mut look.translation, t("screens.look.translation", "Translation")).hint(t(
-                    "quickhelp.screens.translation",
-                    "Show songs\u{2019} translation on this screen. Off: this screen shows songs in their main language only, however each song was made.",
-                ));
-                ui.checkbox(&mut look.media, t("screens.look.media", "Media")).hint(layer);
-                ui.checkbox(&mut look.props, t("screens.look.props", "Props")).hint(layer);
-                ui.checkbox(&mut look.messages, t("screens.look.messages", "Messages")).hint(layer);
-                ui.checkbox(&mut look.announcements, t("screens.look.announcements", "Announcements")).hint(layer);
+                ui.horizontal_wrapped(|ui| {
+                    let layer = t("quickhelp.screens.layer", "Show or hide this layer on this screen.");
+                    ui.checkbox(&mut look.slides, t("screens.look.slides", "Slides")).hint(layer);
+                    ui.checkbox(&mut look.translation, t("screens.look.translation", "Translation")).hint(t(
+                        "quickhelp.screens.translation",
+                        "Show songs\u{2019} translation on this screen. Off: this screen shows songs in their main language only, however each song was made.",
+                    ));
+                    ui.checkbox(&mut look.media, t("screens.look.media", "Media")).hint(layer);
+                    ui.checkbox(&mut look.props, t("screens.look.props", "Props")).hint(layer);
+                    ui.checkbox(&mut look.messages, t("screens.look.messages", "Messages")).hint(layer);
+                    ui.checkbox(&mut look.announcements, t("screens.look.announcements", "Announcements")).hint(layer);
+                });
             });
             // VoxLive's captions, a line of its own under the layers, while VoxLive is connected
             // and has screens.
@@ -23913,50 +23920,122 @@ mod tests {
         });
     }
 
+    /// The Screens window's words as [`screens_window`] draws them with no events, each with the
+    /// rectangle it is shown within (its clip): words outside it are cut.
+    fn screens_window_clipped(ctx: &egui::Context, state: &mut HomeState, width: f32) -> Vec<(String, Rect, Rect)> {
+        fn walk(shape: &egui::Shape, clip: Rect, into: &mut Vec<(String, Rect, Rect)>) {
+            match shape {
+                egui::Shape::Text(text) => {
+                    into.push((text.galley.text().to_owned(), text.galley.rect.translate(text.pos.to_vec2()), clip))
+                }
+                egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| walk(shape, clip, into)),
+                _ => {}
+            }
+        }
+        let mut words = Vec::new();
+        for _ in 0..2 {
+            let raw = RawInput {
+                screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(width, 1400.0))),
+                ..RawInput::default()
+            };
+            let output = ctx.run_ui(raw, |ui| {
+                screens_ui(ui, state, true);
+            });
+            words.clear();
+            output.shapes.iter().for_each(|clipped| walk(&clipped.shape, clipped.clip_rect, &mut words));
+            output.drop_without_applying_deltas();
+        }
+        words
+    }
+
+    /// The Look's Shows row in every language, at widths it may be given (the Screens window
+    /// opens 780 wide and goes down to 640): its ticks in their order, Translation right after
+    /// Slides, and those that don't fit the width on the next line, under the first tick, with
+    /// the same spacing; none ever cut. Only what holds with any fonts is asserted, never where
+    /// a line breaks.
     #[test]
-    fn a_screens_translation_tick_sits_right_after_slides_in_the_row_in_every_language() {
+    fn a_screens_shows_row_puts_ticks_that_dont_fit_under_the_first_and_cuts_none_in_every_language() {
         use crate::i18n::Language;
+        let mut wrapped = 0;
         for language in Language::ALL {
             crate::i18n::with_language(language, || {
-                let (slides, translation, media, announcements) = (
+                let shows = t("screens.look.shows", "Shows");
+                let ticks = [
                     t("screens.look.slides", "Slides"),
                     t("screens.look.translation", "Translation"),
                     t("screens.look.media", "Media"),
+                    t("screens.look.props", "Props"),
+                    t("screens.look.messages", "Messages"),
                     t("screens.look.announcements", "Announcements"),
-                );
-                for width in [1100.0, 780.0, 640.0] {
+                ];
+                for width in [640.0, 780.0, 1000.0] {
                     let said = format!("{language:?} at {width} wide");
                     let ctx = crate::studio::tests::styled();
                     let mut state = with_voxlive();
                     state.screen_selected = 1;
-                    let words = screens_window(&ctx, &mut state, width, Vec::new());
-                    let tick = words
+                    let words = screens_window_clipped(&ctx, &mut state, width);
+                    let label = words
                         .iter()
-                        .find(|(text, ..)| text == translation)
-                        .unwrap_or_else(|| panic!("{said}: the tick isn't drawn"))
+                        .find(|(text, ..)| text == shows)
+                        .unwrap_or_else(|| panic!("{said}: Shows isn't drawn"))
                         .1;
-                    let in_its_row = |word: &str| {
-                        words
-                            .iter()
-                            .find(|(text, rect, _)| text == word && (rect.center().y - tick.center().y).abs() < 2.0)
-                            .unwrap_or_else(|| panic!("{said}: {word} isn't in the tick's row"))
-                            .1
-                    };
-                    assert!(in_its_row(slides).right() < tick.left(), "{said}: after Slides");
-                    assert!(tick.right() < in_its_row(media).left(), "{said}: before Media");
-                    // The whole row fits a wide window. (In a narrower one, the Screens window's
-                    // 780 and 640, it runs past the edge: one row, as the design has it.)
-                    if width >= 1100.0 {
-                        let last = in_its_row(announcements);
+                    // Each tick's words: the nearest of that wording after Shows, from its line down.
+                    let placed: Vec<(Rect, Rect)> = ticks
+                        .iter()
+                        .map(|tick| {
+                            words
+                                .iter()
+                                .filter(|(text, rect, _)| {
+                                    text == tick && rect.left() > label.right() && rect.top() >= label.top() - 4.0
+                                })
+                                .min_by(|a, b| a.1.top().total_cmp(&b.1.top()))
+                                .map(|(_, rect, clip)| (*rect, *clip))
+                                .unwrap_or_else(|| panic!("{said}: {tick} isn't drawn"))
+                        })
+                        .collect();
+                    let first = placed[0].0;
+                    assert!((first.center().y - label.center().y).abs() < 1.5, "{said}: Shows beside the first line");
+                    let same_line = |a: Rect, b: Rect| (a.center().y - b.center().y).abs() < 1.0;
+                    let mut gaps = Vec::new();
+                    let mut line_tops = vec![first.top()];
+                    for (at, (rect, clip)) in placed.iter().enumerate() {
+                        let name = ticks[at];
                         assert!(
-                            last.right() <= width,
-                            "{said}: the row ends at {} in a window {width} wide",
-                            last.right()
+                            clip.contains_rect(*rect) && rect.right() <= width,
+                            "{said}: {name} at {rect:?} is cut (shown within {clip:?})"
                         );
+                        if at == 0 {
+                            continue;
+                        }
+                        let before = placed[at - 1].0;
+                        if same_line(*rect, before) {
+                            assert!(rect.left() > before.right(), "{said}: {name} after {}", ticks[at - 1]);
+                            gaps.push(rect.left() - before.right());
+                        } else {
+                            assert!(rect.top() > before.bottom(), "{said}: {name} on the next line");
+                            assert!(
+                                (rect.left() - first.left()).abs() < 0.5,
+                                "{said}: {name} starts its line at {}, under the first tick at {}",
+                                rect.left(),
+                                first.left()
+                            );
+                            line_tops.push(rect.top());
+                        }
                     }
+                    let spread = |values: &[f32]| {
+                        let high = values.iter().copied().fold(f32::MIN, f32::max);
+                        high - values.iter().copied().fold(f32::MAX, f32::min)
+                    };
+                    assert!(gaps.len() < 2 || spread(&gaps) < 1.0, "{said}: ticks spaced {gaps:?}");
+                    let pitches: Vec<f32> = line_tops.windows(2).map(|pair| pair[1] - pair[0]).collect();
+                    assert!(pitches.len() < 2 || spread(&pitches) < 1.0, "{said}: lines spaced {pitches:?}");
+                    wrapped += usize::from(line_tops.len() > 1);
                 }
             });
         }
+        // At 640 wide, beside the list of screens, the six ticks are too wide for one line in any
+        // font: so the lines after the first were checked, in every language.
+        assert!(wrapped >= Language::ALL.len(), "the row went on to a next line only {wrapped} times");
     }
 
     #[test]
