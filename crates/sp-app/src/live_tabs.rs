@@ -105,7 +105,6 @@ pub fn live_tabs(ui: &mut egui::Ui, show: &sp_engine::Show, state: &mut HomeStat
     let places = tab_key_places(ui, ui.cursor().min, width, names);
     let foot = places.last().map_or(ui.cursor().min.y, |last| last.max.y) + 3.0;
     let (block, _) = ui.allocate_exact_size(vec2(width, foot - ui.cursor().min.y), Sense::hover());
-    let mut leave_audio = None;
     for (index, (name, place)) in names.iter().zip(&places).enumerate() {
         let chosen = state.live_tab == index;
         let id = egui::Id::unique(("live tab key", index));
@@ -125,14 +124,10 @@ pub fn live_tabs(ui: &mut egui::Ui, show: &sp_engine::Show, state: &mut HomeStat
         let response = response.hint(hint);
         response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Tab, true, chosen, *name));
         if response.clicked() {
-            if state.live_tab == 5 && audio_rename_active(ui) {
-                // Draw the field on the pass the tab key takes its focus so it can keep the name.
-                leave_audio = Some(index);
-            } else {
-                state.live_tab = index;
-            }
+            state.live_tab = index;
         }
     }
+    let page = page_to_draw(ui, state.live_tab, count);
     // While the tab's things are numbered, the keys are outlined in amber.
     if crate::keys::Numbers::showing(&state.numbers, crate::keys::NumbersOf::Tab) {
         let edge = egui::Stroke::new(1.5, crate::studio::CARE);
@@ -154,7 +149,7 @@ pub fn live_tabs(ui: &mut egui::Ui, show: &sp_engine::Show, state: &mut HomeStat
             kit::sample_page(ui);
             return;
         }
-        match state.live_tab {
+        match page {
             0 => timers_tab(ui, state),
             1 => messages_tab(ui, state),
             2 => props_tab(ui, show, state, thumb),
@@ -164,11 +159,56 @@ pub fn live_tabs(ui: &mut egui::Ui, show: &sp_engine::Show, state: &mut HomeStat
             _ => voxlive_tab(ui, show, state),
         }
         ui.add_space(4.0);
+        note_field_with_keyboard(ui);
     });
-    if let Some(tab) = leave_audio {
-        state.live_tab = tab;
-        ui.ctx().request_repaint();
+    ui.data_mut(|data| data.insert_temp(egui::Id::unique(PAGE_DRAWN), page));
+}
+
+/// Where the tabs keep the tab whose page was drawn last, and the field of that page that had
+/// the keyboard as it was drawn, if one had (see [`page_to_draw`]).
+const PAGE_DRAWN: &str = "live tab page drawn";
+const PAGE_FIELD: &str = "live tab field with the keyboard";
+
+/// The tab whose page to draw: the one chosen (`chosen`, of `count`), unless the choice changed
+/// (by a tab key, the View menu, a key or `sp`) while a field of the page drawn last has the
+/// keyboard. Then that page is drawn once more, the field giving up the keyboard as it is drawn,
+/// so the field keeps what was typed in it as leaving it does (`kit::EditField`); the page chosen
+/// follows on the next pass. A click elsewhere takes the keyboard by itself, the View menu
+/// doesn't: either way it is taken here, and only from a field of the page.
+fn page_to_draw(ui: &egui::Ui, chosen: usize, count: usize) -> usize {
+    let before: Option<usize> = ui.data(|data| data.get_temp(egui::Id::unique(PAGE_DRAWN)));
+    let field = ui
+        .data(|data| data.get_temp::<egui::Id>(egui::Id::unique(PAGE_FIELD)))
+        .filter(|field| ui.memory(|memory| memory.has_focus(*field)));
+    match (before, field) {
+        (Some(before), Some(field)) if before != chosen && before < count => {
+            ui.memory_mut(|memory| memory.surrender_focus(field));
+            ui.ctx().request_repaint();
+            before
+        }
+        _ => chosen,
     }
+}
+
+/// Notes, at the foot of the page, the text field of the page that has the keyboard, if one has,
+/// for [`page_to_draw`]: found by where it was drawn, across the page's width (nothing else in
+/// the right column takes typing; a field in a fold still growing, or scrolled away, is the
+/// page's too).
+fn note_field_with_keyboard(ui: &egui::Ui) {
+    let across = ui.min_rect().x_range();
+    let field = ui.memory(|memory| memory.focused()).filter(|id| {
+        egui::TextEdit::load_state(ui.ctx(), *id).is_some()
+            && ui.ctx().read_response(*id).is_some_and(|field| across.contains(field.rect.center().x))
+    });
+    let key = egui::Id::unique(PAGE_FIELD);
+    ui.data_mut(|data| match field {
+        Some(field) => {
+            data.insert_temp(key, field);
+        }
+        None => {
+            data.remove::<egui::Id>(key);
+        }
+    });
 }
 
 /// Testing aid: whether `SOFTPRESENTER_LIVE_TAB=kit` asked for the kit's sample page.
@@ -2399,14 +2439,6 @@ type AudioRename = (sp_model::Uuid, bool);
 
 const AUDIO_PLAYLIST_RENAMING: &str = "audio playlist renaming";
 const AUDIO_TRACK_RENAMING: &str = "audio track renaming";
-
-fn audio_rename_active(ui: &egui::Ui) -> bool {
-    ui.data(|data| {
-        [AUDIO_PLAYLIST_RENAMING, AUDIO_TRACK_RENAMING]
-            .iter()
-            .any(|key| data.get_temp::<AudioRename>(egui::Id::unique(*key)).is_some())
-    })
-}
 
 fn audio_name_field(
     ui: &mut egui::Ui,
@@ -5309,6 +5341,150 @@ mod tests {
                 assert_eq!(state.audio.shown().tracks[1].name, "Another name", "leaving the field keeps the draft");
             }
         }
+    }
+
+    /// How another tab is opened while a field has the keyboard.
+    #[derive(Clone, Copy, Debug)]
+    enum OpenedBy {
+        /// A click on its key.
+        Key,
+        /// The View menu's item, which sets the tab between two passes (`App::menu_action`).
+        Menu,
+    }
+
+    /// A message (leaving by itself), a prop, a macro and a timer, each with its fold open, and
+    /// the tabs open at `tab`.
+    fn one_of_each(tab: usize) -> HomeState {
+        let mut state = HomeState { live_tab: tab, ..HomeState::default() };
+        let mut message = Message::new("Notice".to_owned());
+        message.text = "Parents to the hall".to_owned();
+        message.dismiss_after = Some(15);
+        state.message_selected = Some(message.id);
+        state.messages.push(message);
+        let prop = crate::props::Prop::new("Logo".to_owned());
+        state.prop_open = Some(prop.id);
+        state.props.push(prop);
+        let made = crate::macros::Macro::new("Start".to_owned());
+        state.macro_open = Some(made.id);
+        state.macros.push(made);
+        let timer = Timer::new("Sermon".to_owned());
+        state.timer_open = Some(timer.id);
+        state.timers.push(timer);
+        state
+    }
+
+    /// The field `field`, drawn in the open tab of `state`, is given the keyboard and `words`
+    /// are typed over what it says; then tab `to` is opened `by` its key or the View menu.
+    /// Returns the state after.
+    fn typed_then_left(mut state: HomeState, field: egui::Id, words: &str, to: usize, by: OpenedBy) -> HomeState {
+        use crate::studio::tests::{click_frames, drawn, styled};
+        let ctx = styled();
+        let show = show();
+        let pass = |state: &mut HomeState, events: Vec<Event>| {
+            drawn(&ctx, events, |ui| live_tabs(ui, &show, state, &mut |_| None)).drop_without_applying_deltas();
+        };
+        // The folds open and grown.
+        for _ in 0..20 {
+            pass(&mut state, vec![]);
+        }
+        ctx.memory_mut(|memory| memory.request_focus(field));
+        pass(&mut state, vec![]);
+        assert!(ctx.memory(|memory| memory.has_focus(field)), "{field:?} is drawn");
+        let all = Event::Key {
+            key: egui::Key::A,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::COMMAND,
+        };
+        pass(&mut state, vec![all]);
+        pass(&mut state, vec![Event::Text(words.to_owned())]);
+        match by {
+            OpenedBy::Key => {
+                let key = ctx.read_response(egui::Id::unique(("live tab key", to))).expect("the tab key").rect;
+                for events in click_frames(key.center(), egui::PointerButton::Primary) {
+                    pass(&mut state, events);
+                }
+            }
+            OpenedBy::Menu => {
+                state.live_tab = to;
+                pass(&mut state, vec![]);
+                pass(&mut state, vec![]);
+            }
+        }
+        assert_eq!(state.live_tab, to, "{by:?}");
+        assert!(!ctx.memory(|memory| memory.has_focus(field)), "{by:?}: the field gave up the keyboard");
+        let page = ctx.data(|data| data.get_temp::<usize>(egui::Id::unique(PAGE_DRAWN)));
+        assert_eq!(page, Some(to), "{by:?}: the page opened is drawn");
+        state
+    }
+
+    #[test]
+    fn what_is_typed_in_a_fold_is_kept_when_another_tab_is_opened() {
+        for by in [OpenedBy::Key, OpenedBy::Menu] {
+            // Messages: the name, the words and the seconds it stays.
+            let state = one_of_each(1);
+            let id = state.messages[0].id;
+            let state = typed_then_left(state, egui::Id::unique(("message name", id)), "Car park", 0, by);
+            assert_eq!(state.messages[0].name, "Car park", "{by:?}: a message's name");
+            assert!(state.messages_changed);
+            let state = one_of_each(1);
+            let id = state.messages[0].id;
+            let state = typed_then_left(state, egui::Id::unique(("message words", id)), "Lights on, please", 0, by);
+            assert_eq!(state.messages[0].text, "Lights on, please", "{by:?}: a message's words");
+            let state = one_of_each(1);
+            let id = state.messages[0].id;
+            let state = typed_then_left(state, egui::Id::unique(("message seconds", id)), "40", 2, by);
+            assert_eq!(state.messages[0].dismiss_after, Some(40), "{by:?}: a message's seconds");
+            // A prop's name, a macro's and a timer's.
+            let state = one_of_each(2);
+            let id = state.props[0].id;
+            let state = typed_then_left(state, egui::Id::unique(("prop name", id)), "Church logo", 0, by);
+            assert_eq!(state.props[0].name, "Church logo", "{by:?}: a prop's name");
+            assert!(state.props_changed);
+            let state = one_of_each(3);
+            let id = state.macros[0].id;
+            let state = typed_then_left(state, egui::Id::unique(("macro name", id)), "Walk-in", 1, by);
+            assert_eq!(state.macros[0].name, "Walk-in", "{by:?}: a macro's name");
+            let state = one_of_each(0);
+            let id = state.timers[0].id;
+            let state = typed_then_left(state, egui::Id::unique(("timer name", id)), "Preaching", 1, by);
+            assert_eq!(state.timers[0].name, "Preaching", "{by:?}: a timer's name");
+        }
+        // The View menu's tab items set the tab as the test above does.
+        let source = include_str!("main.rs");
+        for (item, tab) in ["TimersTab", "MessagesTab", "PropsTab", "MacrosTab", "StageTab", "AudioTab"].iter().zip(0..)
+        {
+            assert!(source.contains(&format!("A::{item} => state.live_tab = {tab},")), "{item}");
+        }
+    }
+
+    #[test]
+    fn a_field_elsewhere_keeps_the_keyboard_when_the_view_menu_opens_a_tab() {
+        use crate::studio::tests::{drawn, styled};
+        let ctx = styled();
+        let show = show();
+        let mut state = one_of_each(1);
+        // A field drawn left of the column, as the find box or a Settings page is.
+        let elsewhere = egui::Id::unique("a field left of the tabs");
+        let pass = |state: &mut HomeState| {
+            drawn(&ctx, vec![], |ui| {
+                ui.horizontal_top(|ui| {
+                    let mut words = String::from("Grace");
+                    ui.add_sized(vec2(200.0, 28.0), egui::TextEdit::singleline(&mut words).id(elsewhere));
+                    ui.vertical(|ui| live_tabs(ui, &show, state, &mut |_| None));
+                });
+            })
+            .drop_without_applying_deltas();
+        };
+        pass(&mut state);
+        ctx.memory_mut(|memory| memory.request_focus(elsewhere));
+        pass(&mut state);
+        state.live_tab = 0;
+        pass(&mut state);
+        pass(&mut state);
+        assert!(ctx.memory(|memory| memory.has_focus(elsewhere)), "the View menu takes no keyboard from it");
+        assert_eq!(ctx.data(|data| data.get_temp::<usize>(egui::Id::unique(PAGE_DRAWN))), Some(0));
     }
 
     #[test]
