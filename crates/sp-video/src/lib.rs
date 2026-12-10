@@ -470,6 +470,7 @@ struct SystemOpening {
     volume: Option<f32>,
     playing: bool,
     seek: Option<f64>,
+    range: PlaybackRange,
     /// Why it won't play: the system's player didn't open it in time, and FFmpeg can't either.
     problem: Option<String>,
 }
@@ -485,6 +486,7 @@ impl SystemOpening {
             volume: None,
             playing: false,
             seek: None,
+            range: PlaybackRange::default(),
             problem: None,
         })
     }
@@ -525,6 +527,10 @@ impl SystemOpening {
         self.volume = Some(volume);
     }
 
+    fn set_playback_range(&mut self, range: PlaybackRange) {
+        self.range = range;
+    }
+
     fn ended(&self) -> bool {
         false
     }
@@ -541,10 +547,17 @@ impl SystemOpening {
     /// Does to the engine that took its place what was asked of it meanwhile.
     fn hand_asked_to(&self, engine: &mut Engine) {
         engine.set_looping(self.looping);
+        engine.set_playback_range(self.range);
         if let Some(volume) = self.volume {
             engine.set_volume(volume);
         }
         if let Some(to) = self.seek {
+            let length = engine.duration();
+            let to = if self.range.starts_at == Some(to) {
+                self.range.bounds(length).0
+            } else {
+                self.range.clamp(to, length)
+            };
             engine.seek(to);
         }
         if self.playing {
@@ -688,6 +701,10 @@ impl Engine {
         either!(self, engine => engine.set_looping(looping))
     }
 
+    fn set_playback_range(&mut self, range: PlaybackRange) {
+        either!(self, engine => engine.set_playback_range(range))
+    }
+
     fn set_volume(&mut self, volume: f32) {
         either!(self, engine => engine.set_volume(volume))
     }
@@ -738,6 +755,33 @@ fn look_again(asked: Duration, ready: bool, waited: Duration) -> Duration {
     if ready || waited < LOOK_OFTEN_FOR { asked } else { asked.max(LOOK_SELDOM_EVERY) }
 }
 
+/// The points inside a file between which it plays, in seconds.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct PlaybackRange {
+    pub starts_at: Option<f64>,
+    pub ends_at: Option<f64>,
+}
+
+impl PlaybackRange {
+    /// Brings saved points within the file, which may have been replaced with a shorter one.
+    pub fn bounds(self, duration: Option<f64>) -> (f64, Option<f64>) {
+        let end = self.ends_at.filter(|end| end.is_finite() && *end > 0.0);
+        let duration = duration.filter(|length| length.is_finite() && *length > 0.0);
+        let end = match (end, duration) {
+            (Some(end), Some(length)) => Some(end.min(length)),
+            (end, duration) => end.or(duration),
+        };
+        let start =
+            self.starts_at.filter(|start| start.is_finite() && *start >= 0.0 && end.is_none_or(|end| *start < end));
+        (start.unwrap_or(0.0), end)
+    }
+
+    pub fn clamp(self, position: f64, duration: Option<f64>) -> f64 {
+        let (start, end) = self.bounds(duration);
+        position.clamp(start, end.unwrap_or(f64::MAX))
+    }
+}
+
 /// A video playing, with its sound: through the system's player, or through FFmpeg.
 ///
 /// Another file can be lined up to follow it ([`Player::play_next`]): it is opened at once, so
@@ -752,7 +796,7 @@ pub struct Player {
     /// file's when it takes over, so frames handed out before go on working.
     source: Arc<Mutex<Source>>,
     /// The file lined up to follow, opened and waiting at its start.
-    next: Option<(Engine, PathBuf)>,
+    next: Option<(Engine, PathBuf, PlaybackRange)>,
     /// When the file lined up was lined up.
     next_since: Option<Instant>,
     /// The wait for the file lined up's first picture is over: until it comes, this one goes
@@ -767,6 +811,8 @@ pub struct Player {
     lend: Lend,
     looping: bool,
     volume: f32,
+    range: PlaybackRange,
+    ended_at_point: bool,
     /// How far in it was when last looked at, to see a looping video go round between two looks.
     last_position: f64,
     /// A file that took over since this was last asked, or why one lined up couldn't.
@@ -823,6 +869,8 @@ impl Player {
             lend,
             looping: false,
             volume: 1.0,
+            range: PlaybackRange::default(),
+            ended_at_point: false,
             last_position: 0.0,
             handed_over: None,
             pace,
@@ -905,6 +953,9 @@ impl Player {
     }
 
     pub fn play(&mut self) {
+        if self.ended_at_point || (self.engine.ended() && self.range.starts_at.is_some()) {
+            self.seek(self.range.bounds(self.duration()).0);
+        }
         self.engine.play();
         self.pace.break_run();
         self.pace.tick(self.moving());
@@ -921,19 +972,24 @@ impl Player {
 
     /// Goes to a time, in seconds from the start.
     pub fn seek(&mut self, to: f64) {
+        let to = self.range.clamp(to, self.duration());
+        self.ended_at_point = false;
         self.engine.seek(to);
-        self.last_position = to.max(0.0);
+        self.last_position = to;
         self.pace.break_run();
     }
 
     /// How far in it is, in seconds.
     pub fn position(&self) -> f64 {
-        self.engine.position()
+        if self.ended_at_point {
+            return self.range.bounds(self.duration()).1.unwrap_or_else(|| self.engine.position());
+        }
+        self.range.clamp(self.engine.position(), self.duration())
     }
 
     /// How long it is, once that is known.
     pub fn duration(&self) -> Option<f64> {
-        self.engine.duration()
+        self.engine.duration().filter(|length| length.is_finite() && *length > 0.0)
     }
 
     /// Whether it starts again at its end.
@@ -943,9 +999,25 @@ impl Player {
 
     pub fn set_looping(&mut self, looping: bool) {
         self.looping = looping;
-        self.engine.set_looping(looping);
-        if let Some((next, _)) = self.next.as_mut() {
-            next.set_looping(looping);
+        self.engine.set_looping(looping && self.range == PlaybackRange::default());
+        if let Some((next, _, range)) = self.next.as_mut() {
+            next.set_looping(looping && *range == PlaybackRange::default());
+        }
+    }
+
+    /// Sets the points for this file. A new player seeks to the start before it plays.
+    pub fn set_playback_range(&mut self, range: PlaybackRange) {
+        if self.range == range {
+            return;
+        }
+        let position = self.engine.position();
+        let to = range.clamp(position, self.duration());
+        self.range = range;
+        self.ended_at_point = false;
+        self.engine.set_playback_range(range);
+        self.set_looping(self.looping);
+        if to != position {
+            self.seek(to);
         }
     }
 
@@ -953,7 +1025,7 @@ impl Player {
     pub fn set_volume(&mut self, volume: f32) {
         self.volume = volume;
         self.engine.set_volume(volume);
-        if let Some((next, _)) = self.next.as_mut() {
+        if let Some((next, _, _)) = self.next.as_mut() {
             next.set_volume(volume);
         }
     }
@@ -961,7 +1033,7 @@ impl Player {
     /// True once a video that doesn't loop has played to its end (and no file lined up is about
     /// to take over).
     pub fn ended(&self) -> bool {
-        self.next.is_none() && self.engine.ended()
+        self.next.is_none() && (self.ended_at_point || self.engine.ended())
     }
 
     /// Why the video can't play, once the player has tried and failed.
@@ -975,13 +1047,19 @@ impl Player {
     /// the end of the first pass after its first picture has come. One lined up before is let
     /// go. The error is a sentence for the operator; this one plays on as it was.
     pub fn play_next(&mut self, path: &Path) -> Result<(), String> {
+        self.play_next_in_range(path, self.range)
+    }
+
+    /// Lines up a different media item, which can have its own points.
+    pub fn play_next_in_range(&mut self, path: &Path, range: PlaybackRange) -> Result<(), String> {
         let mut next = Engine::open(path, self.lend, &self.pace)?;
-        next.set_looping(self.looping);
+        next.set_looping(self.looping && range == PlaybackRange::default());
+        next.set_playback_range(range);
         next.set_volume(self.volume);
         // The system's player decodes the first picture once asked for a time: it is ready
         // when the file takes over.
-        next.seek(0.0);
-        self.next = Some((next, path.to_owned()));
+        next.seek(range.bounds(next.duration()).0);
+        self.next = Some((next, path.to_owned(), range));
         self.next_since = Some(Instant::now());
         self.round_meanwhile = false;
         self.rounds_meanwhile = 0;
@@ -991,14 +1069,14 @@ impl Player {
 
     /// The file lined up to follow, if one is.
     pub fn next_file(&self) -> Option<&Path> {
-        self.next.as_ref().map(|(_, path)| path.as_path())
+        self.next.as_ref().map(|(_, path, _)| path.as_path())
     }
 
     /// How long the file lined up has waited for its first picture, while it still hasn't
     /// given one (`None` with nothing lined up, or once it has, or once it is known it can't
     /// play).
     pub fn next_waiting(&self) -> Option<Duration> {
-        let (next, _) = self.next.as_ref()?;
+        let (next, _, _) = self.next.as_ref()?;
         if next.ready() {
             return None;
         }
@@ -1018,15 +1096,14 @@ impl Player {
     /// While a file lined up is still to give its first picture and the wait for it is over: a
     /// video that has played to its end starts again from its start.
     fn round_again_if_ended(&mut self) {
-        if self.round_meanwhile && self.engine.ended() {
-            self.engine.seek(0.0);
+        if self.round_meanwhile && (self.ended_at_point || self.engine.ended()) {
+            self.seek(self.range.bounds(self.duration()).0);
             self.engine.play();
-            self.last_position = 0.0;
             self.pace.break_run();
             self.rounds_meanwhile += 1;
             let named =
                 |path: &Path| path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
-            let next = self.next.as_ref().map(|(_, path)| named(path)).unwrap_or_default();
+            let next = self.next.as_ref().map(|(_, path, _)| named(path)).unwrap_or_default();
             self.note = Some(format!(
                 "{} started again from its start, as {next}, lined up to follow it, still hasn't given a picture \
                  ({} so far)",
@@ -1057,7 +1134,37 @@ impl Player {
         {
             return wait;
         }
-        look_again(self.engine.tick(), self.engine.ready(), self.opened.elapsed())
+        let wait = self.tick_pass();
+        look_again(wait, self.engine.ready(), self.opened.elapsed())
+    }
+
+    fn tick_pass(&mut self) -> Duration {
+        let wait = self.engine.tick();
+        if self.range == PlaybackRange::default() || self.ended_at_point {
+            return wait;
+        }
+        let (start, end) = self.range.bounds(self.duration());
+        let left = end.map(|end| end - self.engine.position());
+        let at_point = self.engine.playing() && left.is_some_and(|left| left <= 0.0);
+        if self.engine.ended() || at_point {
+            if self.looping {
+                self.seek(start);
+                self.engine.play();
+                return Duration::from_millis(10);
+            }
+            if at_point || self.range.ends_at.is_some() {
+                if at_point {
+                    self.engine.pause();
+                }
+                self.ended_at_point = true;
+            }
+        }
+        if self.engine.playing()
+            && let Some(left) = left
+        {
+            return wait.min(Duration::from_secs_f64(left.clamp(0.002, 0.2)));
+        }
+        wait
     }
 
     /// The system's player, opening this video or the file lined up, takes its place once the
@@ -1069,7 +1176,7 @@ impl Player {
             *self.source.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = self.engine.source();
             self.note = Some(note);
         }
-        if let Some((next, _)) = self.next.as_mut()
+        if let Some((next, _, _)) = self.next.as_mut()
             && let Some(note) = next.finish_opening(self.lend, &self.pace)
         {
             self.note = Some(note);
@@ -1084,23 +1191,23 @@ impl Player {
         // look is handed over at once.
         let went_round = position + 0.25 < self.last_position;
         self.last_position = position;
-        let left = self.engine.duration().map(|length| length - position);
+        let left = self.range.bounds(self.duration()).1.map(|end| end - position);
         let playing = self.engine.playing();
         // A file FFmpeg hasn't given a picture of yet isn't handed over to: this one goes round
         // again (or stays on its last picture, until the wait for the other is over) rather than
         // the screens waiting on it.
-        if !self.next.as_ref().is_some_and(|(next, _)| next.ready()) {
+        if !self.next.as_ref().is_some_and(|(next, _, _)| next.ready()) {
             // The system's player knows it has reached its end (and goes round, looping) only
             // when ticked: ticked meanwhile, or it would stay on its last picture, never ended,
             // for as long as the file lined up takes. FFmpeg's goes on by itself.
-            #[cfg(target_os = "macos")]
-            if let Engine::System(engine) = &mut self.engine {
-                engine.tick();
-            }
+            let wait = self.tick_pass();
             self.round_again_if_ended();
-            return (playing || self.round_meanwhile).then_some(Duration::from_millis(20));
+            return (playing || self.round_meanwhile).then_some(wait.min(Duration::from_millis(20)));
         }
-        if self.engine.ended() || (playing && (went_round || left.is_some_and(|left| left <= END_OF_PASS))) {
+        if self.ended_at_point
+            || self.engine.ended()
+            || (playing && (went_round || left.is_some_and(|left| left <= END_OF_PASS)))
+        {
             self.hand_over();
             return Some(Duration::from_millis(10));
         }
@@ -1114,14 +1221,16 @@ impl Player {
     /// let go. One the system's player can't play is tried with FFmpeg; if that can't either,
     /// this one plays on.
     fn hand_over(&mut self) {
-        let Some((mut next, path)) = self.next.take() else { return };
+        let Some((mut next, path, range)) = self.next.take() else { return };
         self.next_since = None;
         self.round_meanwhile = false;
         if let Some(problem) = next.problem() {
             match Engine::open_with_ffmpeg(&path, self.lend, &self.pace) {
                 Ok(mut ffmpeg) if !matches!(next, Engine::Ffmpeg(_)) => {
-                    ffmpeg.set_looping(self.looping);
+                    ffmpeg.set_looping(self.looping && range == PlaybackRange::default());
+                    ffmpeg.set_playback_range(range);
                     ffmpeg.set_volume(self.volume);
+                    ffmpeg.seek(range.bounds(ffmpeg.duration()).0);
                     next = ffmpeg;
                 }
                 _ => {
@@ -1138,7 +1247,9 @@ impl Player {
         *self.source.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = self.engine.source();
         self.opened = Instant::now();
         self.path = path.clone();
-        self.last_position = 0.0;
+        self.range = range;
+        self.ended_at_point = false;
+        self.last_position = range.bounds(self.duration()).0;
         self.handed_over = Some(Ok(path));
         drop(old);
     }
@@ -1475,7 +1586,7 @@ mod tests {
         // The blue video lined up, held back far longer than the test: it never gives a picture.
         let stuck = ffmpeg::Player::open_with(&blue, false, player.pace.clone(), None, Duration::from_secs(600))
             .expect("the blue video is lined up");
-        player.next = Some((Engine::Ffmpeg(Box::new(stuck)), blue.clone()));
+        player.next = Some((Engine::Ffmpeg(Box::new(stuck)), blue.clone(), PlaybackRange::default()));
         player.next_since = Some(Instant::now());
         let run = |player: &mut Player, until: Duration| {
             while base.elapsed() < until {

@@ -393,6 +393,9 @@ playlists use the picture time for NDI items, including any time set for the ind
 | `media move ITEM earlier\|later` (or `left\|right`), `media move ITEM to N` | Moves an item one place in the bin's order, which All Media shows and `sp media` lists, or to a place by its number, as dragging its tile does. What is on screen stays on screen. The order is kept |
 | `media delete ITEM --yes` | Takes an item out of the bin (the file stays where it is) |
 | `video play\|pause\|restart`, `video seek SECONDS`, `video loop on\|off`, `video mute on\|off` | The video behind the words. Mute also controls the live NDI media item and saves its mute setting. |
+| `video status` | The playing video's end action and points, plus its current place in JSON |
+| `video end stop\|clear\|loop\|next` | Keep the end action with the media item |
+| `video starts-at\|ends-at here\|SECONDS\|reset` | Keep or reset a playback point on the media item |
 | `media-playlist play NAME`, `media-playlist stop` | Plays a media playlist item after item |
 | `media-playlist new NAME`, `media-playlist add ITEM… to NAME`, `media-playlist remove ITEM… from NAME`, `media-playlist delete NAME --yes` | Makes and fills media playlists |
 | `media-playlist items NAME` | What is in a media playlist, in the order it plays: each item with whether it is off and how long it is shown: a picture for its time, a video to its end or, with a time of its own, for that time if its end doesn't come first (JSON: `playlist`, `seconds`, and `items` with `name`, `id`, `kind`, `off`, `seconds`, `own_seconds`; a video's `seconds` is its own time, and null when it plays to its end) |

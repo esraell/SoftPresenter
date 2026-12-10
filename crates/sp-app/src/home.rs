@@ -740,6 +740,7 @@ pub struct HomeState {
     pub audio_request: Option<AudioRequest>,
     /// The video on screen, as the operator sees it, and what they asked of it.
     pub video_live: Option<VideoLive>,
+    pub video_controls_open: bool,
     pub video_request: Option<VideoRequest>,
     pub audio_playing: crate::audio::Playing,
     pub audio_volume: f32,
@@ -2432,6 +2433,7 @@ impl Default for HomeState {
             audio_changed: false,
             audio_request: None,
             video_live: None,
+            video_controls_open: false,
             video_request: None,
             audio_playing: crate::audio::Playing::default(),
             audio_volume: 1.0,
@@ -6487,6 +6489,29 @@ pub struct VideoLive {
     pub playing: bool,
     pub looping: bool,
     pub muted: bool,
+    pub end_action: sp_model::VideoEnd,
+    pub in_playlist: bool,
+    pub settings: sp_model::VideoSettings,
+}
+
+impl VideoLive {
+    pub fn bounds(&self) -> (f64, Option<f64>) {
+        crate::video_range(self.settings).bounds(self.duration)
+    }
+
+    pub fn clamp(&self, position: f64) -> f64 {
+        crate::video_range(self.settings).clamp(position, self.duration)
+    }
+
+    pub fn points_json(&self) -> serde_json::Value {
+        let (start, end) = self.bounds();
+        serde_json::json!({
+            "end_action": (!self.in_playlist).then_some(self.end_action.code()),
+            "starts_at": start,
+            "ends_at": end,
+            "volume": self.settings.volume.min(100),
+        })
+    }
 }
 
 /// What the operator asked of the video on screen.
@@ -6494,7 +6519,13 @@ pub struct VideoLive {
 pub enum VideoRequest {
     TogglePause,
     Restart,
-    Looping(bool),
+    EndAction(sp_model::VideoEnd),
+    StartsAt(Option<f64>),
+    EndsAt(Option<f64>),
+    MarkStart,
+    MarkEnd,
+    ResetPoints,
+    Volume(u8),
     Muted(bool),
     /// Go to this many seconds in.
     Seek(f64),
@@ -16445,9 +16476,31 @@ mod tests {
             pressed,
             modifiers: Modifiers::NONE,
         };
-        // In a window of 1280 by 800 the right column's keys start 390 down and 920 across, in
-        // the order the layers stack from the back: Media first, then Slide, then Announce; Props
-        // begins the second row, and Clear All lies under the two rows.
+        // In a window of 1280 by 800 the right column's keys stand in the order the layers stack
+        // from the back: Media first, then Slide, then Announce; Props begins the second row, and
+        // Clear All lies under the two rows. Their places are read from the show view as drawn.
+        let keys = {
+            let ctx = egui::Context::default();
+            let mut state = HomeState::default();
+            for n in 0..2 {
+                let raw = RawInput {
+                    screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1280.0, 800.0))),
+                    time: Some(f64::from(n) * 0.1),
+                    ..RawInput::default()
+                };
+                let output = ctx.run_ui(raw, |ui| {
+                    let _ = home_ui(ui, &show, &mut state, &Theme::builtin(), &mut |_| None, Preview::default(), None);
+                });
+                output.drop_without_applying_deltas();
+            }
+            let at = |id: egui::Id| ctx.read_response(id).unwrap_or_else(|| panic!("{id:?} is drawn")).rect.center();
+            [
+                at(egui::Id::unique(("layer key", 0usize))),
+                at(egui::Id::unique(("layer key", 1usize))),
+                at(egui::Id::unique(("layer key", 3usize))),
+                at(egui::Id::unique("clear all")),
+            ]
+        };
         let click = |state: &mut HomeState, at: egui::Pos2| {
             let ctx = egui::Context::default();
             let mut asked = Vec::new();
@@ -16467,15 +16520,15 @@ mod tests {
             asked
         };
         let mut state = HomeState::default();
-        assert_eq!(click(&mut state, pos2(960.0, 412.0)), vec![Command::Clear(Layer::Media)]);
-        assert_eq!(click(&mut state, pos2(1080.0, 412.0)), vec![Command::Clear(Layer::Slides)]);
-        assert_eq!(click(&mut state, pos2(960.0, 466.0)), vec![Command::Clear(Layer::Props)]);
-        assert_eq!(click(&mut state, pos2(1090.0, 526.0)), vec![Command::ClearAll]);
+        assert_eq!(click(&mut state, keys[0]), vec![Command::Clear(Layer::Media)]);
+        assert_eq!(click(&mut state, keys[1]), vec![Command::Clear(Layer::Slides)]);
+        assert_eq!(click(&mut state, keys[2]), vec![Command::Clear(Layer::Props)]);
+        assert_eq!(click(&mut state, keys[3]), vec![Command::ClearAll]);
         // The Edit view has no keys to click there (the inspector stands in that place)...
         let editing = EditDraft::of(&show, SlideRef { presentation: 0, slide: 0 });
         let mut state = HomeState { editing, ..HomeState::default() };
         assert!(state.editing.is_some());
-        for at in [pos2(960.0, 412.0), pos2(1080.0, 412.0), pos2(960.0, 466.0), pos2(1090.0, 526.0)] {
+        for at in keys {
             let asked = click(&mut state, at);
             assert!(!asked.iter().any(|command| matches!(command, Command::Clear(_) | Command::ClearAll)), "{at:?}");
         }

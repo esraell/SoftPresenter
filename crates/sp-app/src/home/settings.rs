@@ -27,6 +27,7 @@ pub enum Pane {
     #[default]
     Screens,
     PhoneScreens,
+    Sound,
     Slides,
     Groups,
     Language,
@@ -42,7 +43,7 @@ pub enum Pane {
 /// The list's four groups, in order, each with its pages: what shows and sounds in the room, how
 /// slides look and behave, other services, assistants and phones, and the rest, out of the way.
 const GROUPS: [(Group, &[Pane]); 4] = [
-    (Group::Room, &[Pane::Screens, Pane::PhoneScreens]),
+    (Group::Room, &[Pane::Screens, Pane::PhoneScreens, Pane::Sound]),
     (Group::OnScreen, &[Pane::Slides, Pane::Groups, Pane::Language]),
     (Group::Connect, &[Pane::Integrations, Pane::AiAssistants, Pane::PhoneRemote]),
     (Group::Advanced, &[Pane::Keys, Pane::CommandLine, Pane::SongFiles, Pane::About]),
@@ -83,6 +84,7 @@ impl Pane {
         match self {
             Pane::Screens => tk("settings.pane.screens", "Screens"),
             Pane::PhoneScreens => tk("settings.pane.mirror", "AirPlay"),
+            Pane::Sound => tk("videocontrols.sound_pane", "Sound"),
             Pane::Slides => tk("settings.pane.slides", "Slides"),
             Pane::Groups => tk("settings.pane.groups", "Groups"),
             Pane::Language => tk("settings.pane.language", "Language"),
@@ -125,6 +127,7 @@ impl Pane {
         match self {
             Pane::Screens => Icon::Display,
             Pane::PhoneScreens => Icon::Phone,
+            Pane::Sound => Icon::Sound,
             Pane::Slides => Icon::Slide,
             Pane::Groups => Icon::Dots,
             Pane::Language => Icon::Globe,
@@ -511,6 +514,9 @@ fn pane_contents(ui: &mut egui::Ui, state: &mut HomeState, show: &Show, pane: Pa
     match pane {
         Pane::Screens => screens_page::page(ui, state, show),
         Pane::PhoneScreens => crate::mirror::pane(ui, &mut state.mirror),
+        Pane::Sound => card(ui, t("videocontrols.video_sound", "Video sound"), "", None, |ui| {
+            crate::studio::video_sound_settings(ui, state);
+        }),
         Pane::Slides => slides_page(ui, state, show),
         Pane::Groups => groups_page(ui, state, show),
         Pane::Language => language_page(ui),
@@ -1472,7 +1478,7 @@ mod tests {
     #[test]
     fn every_page_is_in_one_group_and_can_be_asked_for_by_name() {
         let all: Vec<Pane> = Pane::all().collect();
-        assert_eq!(all.len(), 12);
+        assert_eq!(all.len(), 13);
         for (at, pane) in all.iter().enumerate() {
             assert!(!all[at + 1..].contains(pane), "{pane:?} is listed twice");
             assert_eq!(Pane::named(pane.words().1), Some(*pane));
@@ -1981,6 +1987,7 @@ mod tests {
             crate::i18n::with_language(language, || {
                 for pane in [
                     Pane::Screens,
+                    Pane::Sound,
                     Pane::Slides,
                     Pane::Groups,
                     Pane::Language,

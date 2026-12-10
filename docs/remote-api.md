@@ -665,12 +665,17 @@ changes or an item leaves it.
 **`media`** — what plays on the media layer:
 
     {"showing": {"id", "name"},
-     "video": {"name", "playing", "loop", "mute", "duration_ms", "started_at", "position_ms"},
+     "video": {"name", "playing", "loop", "mute", "duration_ms", "started_at", "position_ms",
+               "end_action", "starts_at", "ends_at", "volume"},
      "media_playlist": {"id", "name", "step", "since", "advance_at"},
      "announcements": {"words", "step", "item", "since", "on_slide_screens"}}
 
 `advance_at` is the app's time in Unix milliseconds when the playing media playlist expects
 to advance. It is null while the current item has no countdown.
+
+The video reports its playable range in seconds as `starts_at` and `ends_at`, and its level
+(0–100) as `volume`. `end_action` is `stop`, `clear`, `loop` or `next`. It is null
+while a media playlist runs the video. `ends_at` can be null while the file opens.
 
 **`audio`** — `{"track", "track_id", "playing", "paused", "length_ms", "started_at",
 "position_ms", "volume" (0–100), "mute", "shuffle", "through", "loop", "crossfade" (seconds)}`.

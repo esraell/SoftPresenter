@@ -214,6 +214,7 @@ fn cases() -> Vec<(String, Vec<Silent>)> {
     let panes = [
         Pane::Screens,
         Pane::PhoneScreens,
+        Pane::Sound,
         Pane::Slides,
         Pane::Groups,
         Pane::Language,

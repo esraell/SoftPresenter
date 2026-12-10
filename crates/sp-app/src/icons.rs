@@ -37,7 +37,6 @@ pub enum Icon {
     Camera,
     Close,
     Back,
-    Forward,
     Undo,
     Redo,
     ToEnd,
@@ -62,8 +61,6 @@ pub enum Icon {
     /// A speaker with sound coming from it, and the same speaker struck through.
     Sound,
     Muted,
-    /// Back to the beginning: a bar and a triangle pointing at it.
-    ToStart,
     /// A tick: the one that is open, or in use.
     Check,
     /// An arrow coming down onto a line: bring something in.
@@ -110,7 +107,7 @@ pub enum Icon {
 
 /// Every icon, so a test can draw them all.
 #[cfg(test)]
-pub const ALL: [Icon; 74] = [
+pub const ALL: [Icon; 72] = [
     Icon::Search,
     Icon::Theme,
     Icon::Play,
@@ -140,7 +137,6 @@ pub const ALL: [Icon; 74] = [
     Icon::Camera,
     Icon::Close,
     Icon::Back,
-    Icon::Forward,
     Icon::Undo,
     Icon::Redo,
     Icon::ToEnd,
@@ -163,7 +159,6 @@ pub const ALL: [Icon; 74] = [
     Icon::Loop,
     Icon::Sound,
     Icon::Muted,
-    Icon::ToStart,
     Icon::Check,
     Icon::Import,
     Icon::Playlist,
@@ -422,12 +417,6 @@ pub fn paint(painter: &Painter, icon: Icon, rect: Rect, color: Color32) {
             p.arc(0.5, 0.54, 0.32, -0.25, 0.56);
             p.line(&[(0.58, 0.09), (0.44, 0.22), (0.58, 0.35)]);
         }
-        // A circle turning forward (clockwise), open at the upper right: from the right round the
-        // bottom and the left to the top, with the head at the top pointing right.
-        Icon::Forward => {
-            p.arc(0.5, 0.54, 0.32, -0.06, 0.75);
-            p.line(&[(0.42, 0.09), (0.56, 0.22), (0.42, 0.35)]);
-        }
         // An arrow back to the left, its tail turning down and under, as a step taken back.
         Icon::Undo => {
             p.line(&[(0.34, 0.22), (0.18, 0.38), (0.34, 0.54)]);
@@ -539,10 +528,6 @@ pub fn paint(painter: &Painter, icon: Icon, rect: Rect, color: Color32) {
                 p.line(&[(0.64, 0.36), (0.9, 0.64)]);
                 p.line(&[(0.9, 0.36), (0.64, 0.64)]);
             }
-        }
-        Icon::ToStart => {
-            p.fill_rect(0.18, 0.2, 0.28, 0.8, 0.02);
-            p.filled(&[(0.82, 0.2), (0.34, 0.5), (0.82, 0.8)]);
         }
         Icon::Check => p.line(&[(0.18, 0.54), (0.4, 0.76), (0.82, 0.26)]),
         Icon::Import => {

@@ -76,6 +76,8 @@ pub struct Entry {
     pub fit: sp_model::ImageFit,
     #[serde(default = "yes")]
     pub looping: bool,
+    #[serde(flatten)]
+    pub video: sp_model::VideoSettings,
     /// Brought into the bin by a media playlist following a folder (not added by hand): it
     /// leaves the bin when its file leaves the folder, unless something else uses it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -654,6 +656,7 @@ impl List {
                     path: item.path.clone(),
                     fit: item.fit,
                     looping: item.looping,
+                    video: item.video,
                     followed: followed.contains(&item.id),
                     sample: item.sample.clone(),
                 });
@@ -673,6 +676,7 @@ impl List {
                     path,
                     fit: filled(),
                     looping: true,
+                    video: Default::default(),
                     followed: false,
                     sample: None,
                 })
@@ -1018,6 +1022,20 @@ mod tests {
         assert_eq!(countdown.reading(first - Duration::from_millis(1)), Some((12, first)));
         assert_eq!(countdown.reading(first), Some((11, second)));
         assert_eq!(countdown.reading(countdown.0), None);
+    }
+
+    #[test]
+    fn old_media_settings_load_and_new_video_points_round_trip() {
+        use sp_model::{VideoEnd, VideoSettings};
+        let mut list = List::from_json(r#"{"entries":[{"path":"video.mp4","looping":false}]}"#).unwrap();
+        assert!(!list.entries[0].looping);
+        assert_eq!(list.entries[0].video, VideoSettings::default());
+        let points =
+            VideoSettings { end_action: Some(VideoEnd::Next), starts_at: Some(1.5), ends_at: Some(9.25), volume: 43 };
+        list.entries[0].video = points;
+        let text = serde_json::to_string(&list).unwrap();
+        assert!(text.contains(r#""end_action":"next""#));
+        assert_eq!(List::from_json(&text).unwrap().entries[0].video, points);
     }
 
     /// A playlist goes on from a video that ended at once, and from one that won't play (never
@@ -1473,6 +1491,7 @@ mod tests {
             path: "/media/Sky.png".into(),
             fit: sp_model::ImageFit::Fill,
             looping: true,
+            video: Default::default(),
             followed: false,
             sample: None,
         });
@@ -1592,6 +1611,7 @@ mod tests {
                     path: "/a/sky.png".into(),
                     fit: sp_model::ImageFit::Fit,
                     looping: false,
+                    video: Default::default(),
                     followed: false,
                     sample: None,
                 },
@@ -1600,6 +1620,7 @@ mod tests {
                     path: "/notices/week.png".into(),
                     fit: sp_model::ImageFit::Fill,
                     looping: true,
+                    video: Default::default(),
                     followed: true,
                     sample: None,
                 },
@@ -1629,6 +1650,7 @@ mod tests {
             path: "/media/Chapel.jpg".into(),
             fit: sp_model::ImageFit::Fill,
             looping: true,
+            video: Default::default(),
             followed: false,
             sample: Some("Olive.jpg".to_owned()),
         };

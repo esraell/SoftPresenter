@@ -300,7 +300,10 @@ impl Show {
             return Changes::default();
         }
         item.fit = fit;
-        item.looping = looping;
+        if item.looping != looping {
+            item.video.end_action = Some(sp_model::VideoEnd::from_looping(looping));
+            item.looping = looping;
+        }
         Changes { media: self.live_media == Some(index), ..Changes::default() }
     }
 
@@ -325,6 +328,19 @@ impl Show {
             return false;
         }
         ndi.muted = muted;
+        true
+    }
+
+    /// Updates the settings of a video without changing the media item on screen.
+    pub fn set_media_video(&mut self, id: sp_model::Uuid, video: sp_model::VideoSettings) -> bool {
+        let Some(item) = self.media.iter_mut().find(|item| item.id == id) else { return false };
+        if item.video == video {
+            return false;
+        }
+        item.video = video;
+        if let Some(end) = video.end_action {
+            item.looping = end == sp_model::VideoEnd::Loop;
+        }
         true
     }
 

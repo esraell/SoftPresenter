@@ -65,10 +65,6 @@
   "right.tab.numbered": "{tab}, con números",
   "right.video.play": "Reproducir",
   "right.video.pause": "Pausa",
-  "right.video.restart": "Volver a empezar, desde el principio",
-  "right.video.forward": "Adelantar 10 segundos",
   "right.video.muted": "Sin sonido. Haz clic para oír su sonido",
-  "right.video.sound": "Se oye su sonido. Haz clic para silenciarlo",
-  "right.video.looping": "En bucle: vuelve a empezar al terminar. Haz clic para dejar el bucle",
-  "right.video.not_looping": "Sin bucle: se para al terminar. Haz clic para ponerlo en bucle"
+  "right.video.sound": "Se oye su sonido. Haz clic para silenciarlo"
 }

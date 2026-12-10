@@ -116,6 +116,7 @@ start with `_` (`"_note"`) are comments.
 | `slides` | the slides area: item bars, tiles, tags, empty states |
 | `dock` | the bar under the slides: transitions, Continuous, Undo, Redo, views; theme versions |
 | `right` | the right column: preview, layer keys, Clear All, tool tabs |
+| `videocontrols` | the playing video’s transport, fold and end actions |
 | `program` | the Program preview's readout: what its second line says while the words are hidden |
 | `media` | the media strip under the slides: its menus, the empty strip, what adding pictures and videos says |
 | `biblepage` | the Bible view's page and left column: Books, History, the keypad and lists |

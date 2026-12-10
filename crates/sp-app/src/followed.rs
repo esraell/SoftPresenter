@@ -228,7 +228,14 @@ impl crate::App {
                     wake = Some(wake.map_or(until, |at| at.min(until)));
                 }
                 Step::LineUp(at) => {
-                    let lined = self.layer_player(layer).map(|player| player.play_next(&ready[at]));
+                    let path = &ready[at];
+                    let range = self
+                        .show
+                        .media()
+                        .iter()
+                        .find(|item| item.path == *path)
+                        .map_or_else(Default::default, |item| crate::video_range(item.video));
+                    let lined = self.layer_player(layer).map(|player| player.play_next_in_range(path, range));
                     match lined {
                         Some(Ok(())) => applog::event(
                             layer.area(),
@@ -482,6 +489,9 @@ impl crate::App {
                     running.home_window.request_redraw();
                 }
             }
+        }
+        if matches!(layer, OnLayer::Announcements) {
+            self.sync_announcement_video_settings();
         }
     }
 

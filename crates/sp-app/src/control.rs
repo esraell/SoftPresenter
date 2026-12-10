@@ -782,6 +782,7 @@ pub fn only_reads(args: &[String]) -> bool {
         "media-playlist" => alone || word(1) == "items",
         "version" => alone || (args.len() == 2 && word(1) == "list"),
         "audio" => alone || (args.len() == 2 && word(1) == "playlists"),
+        "video" => args.len() == 2 && word(1) == "status",
         "voxlive" => alone || (args.len() == 2 && word(1) == "screens"),
         "canva" => alone || (args.len() == 2 && word(1) == "status"),
         "timelychurch" => alone || (args.len() == 2 && matches!(word(1).as_str(), "services" | "newer")),
@@ -1153,7 +1154,8 @@ Running the show
                                on screen, a passage's too; 1 shows a picture or video, or
                                plays a media playlist)
   continuous on|off            after a song's last slide, go on to the playlist's next item
-  video play|pause|restart | video seek SECONDS | video loop on|off | video mute on|off
+  video status | video play|pause|restart | video seek SECONDS | video loop on|off | video mute on|off
+  video end stop|clear|loop|next | video starts-at|ends-at here|SECONDS|reset
   media next|previous          the next or previous picture or video behind the words
   media set ITEM scaling=fit|fill|stretch loop=on|off
   stage message TEXT | stage message clear      words for the stage screens only
@@ -2016,6 +2018,7 @@ impl crate::App {
         let media_seconds_left =
             token.then(|| self.media_countdown(now)?.reading(now).map(|(seconds, _)| seconds)).flatten();
         let state = self.running.as_ref().map(|r| &r.home_state);
+        let video = state.and_then(|s| s.video_live.as_ref()).map(crate::home::VideoLive::points_json);
         let message = state.and_then(|s| {
             let (live, _) = s.message_live.as_ref()?;
             s.messages.iter().find(|m| m.id == live.id).map(|m| m.name.clone())
@@ -2151,6 +2154,7 @@ impl crate::App {
             "next_slide": next,
             "media": media,
             "media_ndi_source": ndi_source,
+            "video": video,
             "message": message,
             "props": props,
             "audience_on": self.show.output_enabled(),
@@ -2181,7 +2185,7 @@ impl crate::App {
             .show
             .media()
             .iter()
-            .map(|item| format!("{} {} {:?} {}", item.id, item.name, item.fit, item.looping))
+            .map(|item| format!("{} {} {:?} {} {:?}", item.id, item.name, item.fit, item.looping, item.video))
             .collect();
         let library = state.map_or_else(String::new, |s| {
             format!(

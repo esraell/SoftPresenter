@@ -1929,6 +1929,8 @@ function paintMediaCountdown() {
   readout.textContent = mmss(seconds);
   mediaCountdownTimer = setTimeout(paintMediaCountdown, left - (seconds - 1) * 1000);
 }
+const VIDEO_POINT_WORDS = { atEnd: 'AT THE END', starts: 'STARTS AT', ends: 'ENDS AT',
+  actions: { stop: 'STOP', clear: 'CLEAR', loop: 'LOOP', next: 'NEXT' } };
 function renderRight() {
   const on = anythingOn(), s = state.on, rv = rowVideo(), v = rv ? rv.v : state.video, vm = rv && rv.m, vk = rv ? rv.key : 'video', m = state.mediaOn && mediaById(state.mediaOn);
   // In the Edit view the column is the inspector alone, from the top (the owner, 25 November: "Remove it entirely"; the app, e4713a6)
@@ -1940,16 +1942,21 @@ function renderRight() {
   const videoCountdown = countdown && vk === 'video' && vm;
   put('pgHead', html`<div class="pg-h"><i class="dot"></i>${seg(['Audience', 'Stage'], state.monitor, 'monitor')}${DOC.screens.length > 2 ? html`<button class="iconbtn lv-monpick ${monScreen() ? 'lit' : ''}" data-a="menu:monPick" title="Look at one screen" aria-label="Look at one screen"><span class="sc-chev">${I.chev}</span></button>` : ''}<span class="state">${on ? 'ON SCREEN' : 'CLEAR'}</span></div>`);
   renderMonitor();
+  const from = v.startsAt ?? 0, until = v.endsAt ?? vm?.length;
+  const points = vm && v.startsAt != null;
   put('pgFoot', html`<div class="readout" ${s ? { 'data-a': 'goLiveSlide', title: 'Go to the slide on screen', role: 'button', tabindex: '0' } : {}}><span class="big">${s ? two(s.n) : '--'}<small>/${s ? two(s.total) : '--'}</small></span>
       <span class="txtline"><span class="l1">${s ? html`<b>${s.group || ''}</b> · ${s.title}` : state.ann && annName() ? html`<b>Announcements</b> · ${annName()}` : 'Nothing on screen'}</span><span class="l2">${[s && s.hidden ? 'Words hidden' : '', monScreen() ? 'Looking at ' + monScreen().name : '', s && buildSteps(s.slide).length ? `build ${state.build}/${buildSteps(s.slide).length}` : ''].filter(Boolean).join(' · ')}${state.advanceLeft ? html`${monScreen() || (s && buildSteps(s.slide).length) ? ' · ' : ''}next in <span id="lvAdv">${state.advanceLeft}</span>s` : ''}</span><span class="l3" id="lvNext">${(nx => nx ? `Next: ${nx}` : '')(nextWhat())}</span></span></div>
     <div class="pg-ctx">${vm ? html`<div class="lv-vid"><button class="vk big" data-a="${vk}:play" title="${v.playing ? 'Pause' : 'Play'}" aria-label="${v.playing ? 'Pause' : 'Play'}">${v.playing ? I.pause : I.play}</button><button class="vk" data-a="${vk}:restart" title="Start over">${I.prev}</button><button class="vk" data-a="${vk}:fwd" title="Forward 10 seconds">${I.fwd}</button>
-        <span class="tm" id="vGone" hidden>${mmss(v.pos)}</span><input type="range" id="vSeek" data-i="vseek" min="0" max="${vm.length}" value="${v.pos}" aria-label="Place in the video"><span class="tm" id="vLeft" ${{ hidden: !!videoCountdown }}>-${mmss(vm.length - v.pos)}</span>${videoCountdown ? html`<span class="tm" id="mediaCountdown" hidden></span>` : ''}
+        <span class="tm" id="vGone" hidden>${mmss(v.pos)}</span><input type="range" id="vSeek" data-i="vseek" min="${from}" max="${until}" step="any" value="${v.pos}" aria-label="Place in the video"><span class="tm" id="vLeft" ${{ hidden: !!videoCountdown }}>-${mmss(Math.max(0, until - v.pos))}</span>${videoCountdown ? html`<span class="tm" id="mediaCountdown" hidden></span>` : ''}
         <button class="vk ${v.loop ? 'act' : ''}" data-a="${vk}:loop" title="Loop">${I.loop}</button><button class="vk ${v.mute ? '' : 'act'}" data-a="${vk}:mute" title="Sound">${v.mute ? I.mute : I.sound}</button>${mp ? html`<button class="vk wide" data-a="clear:media" title="Stop the media playlist ${mp.name}">Stop</button>` : ''}</div>`
       : typeof state.ndiMuted === 'boolean' ? html`<div class="lv-vid"><button class="vk ${state.ndiMuted ? '' : 'act'}" data-a="video:mute" title="Sound" aria-label="${state.ndiMuted ? 'Unmute' : 'Mute'}">${state.ndiMuted ? I.mute : I.sound}</button>${mp ? html`<button class="vk wide" data-a="clear:media">Stop</button>` : ''}</div>`
       : mp ? html`<div class="lv-line"><span>Playing <b>${mp.name}</b> · ${state.mediaPl.n + 1} of ${mp.items.length}</span><button class="vk wide" data-a="clear:media">Stop</button></div>`
       : state.test !== 'off' ? html`<div class="lv-line"><span>Test pattern: <b>${({ bars: 'Colour bars', grid: 'Grid', white: 'White' })[state.test]}</b></span><button class="vk wide" data-a="test:off">Off</button></div>`
       : state.identify ? html`<div class="lv-line"><span>Identifying the screens: <b>the room sees it</b></span><button class="vk wide" data-a="identify" title="Take each screen’s name and colour off it">Stop</button></div>` : ''}
-      ${countdown && !videoCountdown ? html`<div class="lv-line" hidden><span>${m.name}</span><span class="tm" id="mediaCountdown"></span></div>` : ''}</div>`);      // Identify can be stopped from anywhere
+      ${countdown && !videoCountdown ? html`<div class="lv-line" hidden><span>${m.name}</span><span class="tm" id="mediaCountdown"></span></div>` : ''}</div>
+    ${points ? html`<div class="video-points">${v.endAction ? html`<span>${VIDEO_POINT_WORDS.atEnd} <b>${VIDEO_POINT_WORDS.actions[v.endAction]}</b></span>` : ''}
+      <span>${VIDEO_POINT_WORDS.starts} <b>${mmss(from)}</b></span>
+      <span>${VIDEO_POINT_WORDS.ends} <b>${v.endsAt == null ? '–' : mmss(v.endsAt)}</b></span></div>` : ''}`);      // Identify can be stopped from anywhere
   paintMediaCountdown();
 
   // in the order the screens stack them, from the back (the app, 58a7d95); audio is heard, not seen, so it comes last
@@ -7249,7 +7256,16 @@ function remoteTimes() {
     t.run = !!a.running;
   }
   const v = (REMOTE.parts.media || {}).video;
-  if (v) { state.video.playing = !!v.playing; state.video.pos = Math.floor((v.started_at ? now - v.started_at : v.position_ms || 0) / 1000); state.video.loop = !!v.loop; state.video.mute = !!v.mute; }
+  if (v) {
+    const startsAt = v.starts_at ?? 0, endsAt = v.ends_at ?? (v.duration_ms == null ? null : v.duration_ms / 1000);
+    let pos = (v.started_at ? now - v.started_at : v.position_ms || 0) / 1000;
+    if (v.loop && endsAt > startsAt && pos >= endsAt) pos = startsAt + (pos - startsAt) % (endsAt - startsAt);
+    Object.assign(state.video, { playing: !!v.playing, pos: Math.min(endsAt ?? Infinity, Math.max(startsAt, pos)),
+      loop: !!v.loop, mute: !!v.mute, startsAt, endsAt, endAction: v.end_action });
+    DOC.settings.sound.video.level = v.volume ?? 100;
+  } else {
+    Object.assign(state.video, { startsAt: null, endsAt: null, endAction: null });
+  }
   const au = REMOTE.parts.audio || {};
   state.audio.pos = Math.floor((au.started_at ? now - au.started_at : au.position_ms || 0) / 1000);
 }
@@ -7282,8 +7298,15 @@ remoteWrapA('audio', (orig, [what, n]) => { const a = state.audio, pl = audioPl(
 // a slider is sent once it has settled, not at every step of a drag
 // (wrapped when the page starts as a remote: the sliders' own handlers are defined after this file)
 function remoteSliders() { if (remoteSliders.done) return; remoteSliders.done = true;
-  const later = {}, settle = (k, f) => { clearTimeout(later[k]); later[k] = setTimeout(f, 250); }, seek = TYPED.seek, volume = TYPED.volume, cross = C.crossfade;
+  const later = {}, settle = (k, f) => { clearTimeout(later[k]); later[k] = setTimeout(f, 250); }, seek = TYPED.seek, vseek = TYPED.vseek, volume = TYPED.volume, cross = C.crossfade;
   TYPED.seek = v => { if (!REMOTE.on) return seek(v); state.audio.pos = +v; paintAudio(); settle('seek', () => remoteSend(['audio', 'seek', String(Math.round(+v))])); };
+  TYPED.vseek = v => {
+    if (!REMOTE.on) return vseek(v);
+    const item = state.mediaOn;
+    state.video.pos = +v;
+    paintClock();
+    settle('vseek', () => { if (item && item === state.mediaOn) remoteSend(['video', 'seek', String(+v)]); });
+  };
   TYPED.volume = (v, el) => { volume(v, el); if (REMOTE.on) settle('volume', () => remoteSend(['audio', 'volume', String(Math.round(+v))])); };
   C.crossfade = v => REMOTE.on ? remoteSend(['audio', 'crossfade', String(+v)]) : cross(v); }
 
@@ -7376,7 +7399,7 @@ remoteWrapA('prop', (orig, [id]) => { const p = byId(DOC.props, id); if (p) remo
 remoteWrapA('macro', (orig, [id]) => { const m = byId(DOC.macros, id); if (m) remoteSend(['macro', 'run', m.name]); });
 remoteWrapA('video', (orig, [what]) => { const v = state.video;
   if (what === 'mute' && typeof state.ndiMuted === 'boolean') return remoteSend(['video', 'mute', state.ndiMuted ? 'off' : 'on']);
-  remoteSend(what === 'play' ? ['video', v.playing ? 'pause' : 'play'] : what === 'restart' ? ['video', 'restart'] : what === 'fwd' ? ['video', 'seek', v.pos + 10] : what === 'loop' || what === 'mute' ? ['video', what, v[what] ? 'off' : 'on'] : ['video', what]); });
+  remoteSend(what === 'play' ? ['video', v.playing ? 'pause' : 'play'] : what === 'restart' ? ['video', 'restart'] : what === 'fwd' ? ['video', 'seek', Math.min(v.endsAt ?? videoOn()?.length ?? Infinity, v.pos + 10)] : what === 'loop' || what === 'mute' ? ['video', what, v[what] ? 'off' : 'on'] : ['video', what]); });
 remoteWrapA('stageMsg', () => refuse('Stage messages come to the remote page with the next step. Use the computer for now.'));
 // What makes or changes things opens nothing here: it says at once where it is done (a form filled in vain helps nobody).
 for (const name of ['transSheet', 'messageEdit', 'timerEdit', 'propNew', 'macroNew', 'newSong', 'importSheet', 'audioNew', 'macroStepDel', 'macroAtStart']) remoteWrapA(name, () => refuse(REASON.edit));
@@ -7933,7 +7956,7 @@ function paintClock() {
   for (const t of DOC.timers) { const el = document.querySelector(`[data-time="${CSS.escape(t.id)}"]`); if (el) el.textContent = fmt(t.left); }
   const run = DOC.timers.find(t => t.run), rt = $('runTimer'); rt.hidden = !run; if (run) rt.textContent = `${run.name} ${fmt(run.left)}`;
   const r = rowVideo(), m = r && r.m, v = r ? r.v : state.video;
-  if (m && $('vSeek')) { if (document.activeElement !== $('vSeek')) $('vSeek').value = v.pos; $('vGone').textContent = mmss(v.pos); $('vLeft').textContent = '-' + mmss(m.length - v.pos); }
+  if (m && $('vSeek')) { if (document.activeElement !== $('vSeek')) $('vSeek').value = v.pos; $('vGone').textContent = mmss(Math.max(0, v.pos - (v.startsAt ?? 0))); $('vLeft').textContent = '-' + mmss(Math.max(0, (v.endsAt ?? m.length) - v.pos)); }
   const a = state.audio, pl = audioPl(), tr = pl && pl.tracks[a.track];
   paintAudio();
   if ($('lvAdv')) $('lvAdv').textContent = state.advanceLeft;

@@ -296,6 +296,7 @@ pub struct Player {
     pace: Arc<crate::pace::Pace>,
     looping: bool,
     ended: bool,
+    range: Arc<Mutex<crate::PlaybackRange>>,
     /// Its sound, tapped for the screens that send sound, when there are any (see `tap`).
     sound: Option<tap::Tapped>,
 }
@@ -373,6 +374,7 @@ impl Player {
             pace,
             looping: false,
             ended: false,
+            range: Arc::default(),
             sound,
         })
     }
@@ -386,6 +388,7 @@ impl Player {
             parked: self.parked.clone(),
             pace: self.pace.clone(),
             again: Arc::default(),
+            range: self.range.clone(),
         }
     }
 
@@ -447,6 +450,12 @@ impl Player {
 
     pub fn set_looping(&mut self, looping: bool) {
         self.looping = looping;
+    }
+
+    pub fn set_playback_range(&self, range: crate::PlaybackRange) {
+        let (start, end) = range.bounds(self.duration());
+        let range = crate::PlaybackRange { starts_at: range.starts_at.map(|_| start), ends_at: range.ends_at.and(end) };
+        *self.range.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = range;
     }
 
     /// From 0 (silent) to 1.
@@ -534,6 +543,7 @@ pub struct Frames {
     pace: Arc<crate::pace::Pace>,
     /// The picture for now is to be given once more though it isn't new (see `lend_again`).
     again: Arc<AtomicBool>,
+    range: Arc<Mutex<crate::PlaybackRange>>,
 }
 
 impl Frames {
@@ -622,7 +632,7 @@ impl Frames {
     fn newest(&self) -> Option<(Retained<CVPixelBuffer>, Due)> {
         if let Some(Parked(buffer, when)) = self.parked.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take()
         {
-            return Some((buffer, when));
+            return self.in_range(when).then_some((buffer, when));
         }
         let host = i64::try_from(CVGetCurrentHostTime()).unwrap_or(i64::MAX);
         let now = Instant::now();
@@ -646,7 +656,13 @@ impl Frames {
             let late = Duration::from_secs_f64((asked - at).max(0.0));
             (at, now.checked_sub(late).unwrap_or(now))
         });
-        Some((buffer, when))
+        self.in_range(when).then_some((buffer, when))
+    }
+
+    fn in_range(&self, when: Due) -> bool {
+        let Some((at, _)) = when else { return true };
+        let range = self.range.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        range.ends_at.is_none_or(|end| at <= end)
     }
 }
 

@@ -224,9 +224,10 @@ impl crate::App {
         )))
     }
 
-    /// `video play|pause|restart|seek SECONDS|loop on|off|mute on|off`: the video behind the words.
+    /// Query or control the video behind the words.
     pub(crate) fn ctl_video(&mut self, args: &[String]) -> Result<Reply, String> {
-        let usage = "video play | pause | restart | seek SECONDS | loop on|off | mute on|off";
+        let usage = "video status | play | pause | restart | seek SECONDS | loop on|off | mute on|off \
+            | end stop|clear|loop|next | starts-at|ends-at here|SECONDS|reset";
         if args.get(1).is_some_and(|word| word.eq_ignore_ascii_case("mute"))
             && let Some(id) = self.live_ndi_item().map(|item| item.id)
         {
@@ -234,9 +235,62 @@ impl crate::App {
             self.mute_ndi_media(id, muted);
             return Ok(Reply::done(format!("The NDI item's sound is {}.", if muted { "off" } else { "on" })));
         }
+        let live = self.running.as_ref().and_then(|r| r.home_state.video_live.as_ref());
         let playing = self.video.as_ref().map(|(_, player)| player.playing());
         let Some(playing) = playing else { return Err("No video is playing behind the words.".to_owned()) };
         let (request, said) = match args.get(1).map(|w| w.to_lowercase()).as_deref() {
+            Some("status") => {
+                let live = live.ok_or("No video is playing behind the words.")?;
+                let mut data = live.points_json();
+                data["position"] = serde_json::json!(live.position);
+                data["playing"] = serde_json::json!(live.playing);
+                let (start, end) = live.bounds();
+                let end = end.map_or_else(|| "unknown".to_owned(), |end| format!("{end:.2} s"));
+                let action = if live.in_playlist { "" } else { live.end_action.code() };
+                return Ok(Reply::with(format!("At the end: {action}\nStarts at: {start:.2} s\nEnds at: {end}"), data));
+            }
+            Some("end") => {
+                use sp_model::VideoEnd;
+                let end = match args.get(2).map(String::as_str) {
+                    Some("stop") => VideoEnd::Stop,
+                    Some("clear") => VideoEnd::Clear,
+                    Some("loop") => VideoEnd::Loop,
+                    Some("next") => VideoEnd::Next,
+                    _ => return Err(usage.to_owned()),
+                };
+                (VideoRequest::EndAction(end), format!("At the end: {}.", end.code()))
+            }
+            Some(point @ ("starts-at" | "ends-at")) => {
+                let live = live.ok_or("No video is playing behind the words.")?;
+                let at = match args.get(2).map(String::as_str) {
+                    Some("reset") => None,
+                    Some("here") => self.video.as_ref().map(|(_, player)| player.position()),
+                    Some(seconds) => {
+                        Some(seconds.parse::<f64>().ok().filter(|seconds| seconds.is_finite()).ok_or(usage)?)
+                    }
+                    None => return Err(usage.to_owned()),
+                };
+                let starts = point == "starts-at";
+                if let Some(at) = at {
+                    let (start, end) = live.bounds();
+                    let valid = if starts {
+                        at >= 0.0 && end.is_some_and(|end| at < end)
+                    } else {
+                        at > start && live.duration.is_some_and(|duration| at <= duration)
+                    };
+                    if !valid {
+                        return Err(
+                            "The point must be inside the video and leave time between its start and end.".to_owned()
+                        );
+                    }
+                }
+                let (request, label) = if starts {
+                    (VideoRequest::StartsAt(at), "Starts at")
+                } else {
+                    (VideoRequest::EndsAt(at), "Ends at")
+                };
+                (request, at.map_or_else(|| format!("{label}: reset."), |at| format!("{label}: {at:.2} s.")))
+            }
             Some("play") if playing => return Ok(Reply::done("The video is playing already.")),
             Some("pause") if !playing => return Ok(Reply::done("The video is paused already.")),
             Some("play") => (VideoRequest::TogglePause, "Playing the video.".to_owned()),
@@ -255,13 +309,21 @@ impl crate::App {
                     Some(length) if to > length => return Err(format!("The video is {length:.0} seconds long.")),
                     Some(_) => {}
                 }
+                let to = self
+                    .running
+                    .as_ref()
+                    .and_then(|r| r.home_state.video_live.as_ref())
+                    .map_or(to, |live| live.clamp(to));
                 let shown = format!("{to:.1}");
                 let shown = shown.trim_end_matches(".0");
                 (VideoRequest::Seek(to), format!("The video is at {shown} seconds."))
             }
             Some("loop") => {
                 let on = on_off(args.get(2))?;
-                (VideoRequest::Looping(on), format!("The video {}.", if on { "loops" } else { "stops at its end" }))
+                (
+                    VideoRequest::EndAction(sp_model::VideoEnd::from_looping(on)),
+                    format!("The video {}.", if on { "loops" } else { "stops at its end" }),
+                )
             }
             Some("mute") => {
                 let on = on_off(args.get(2))?;

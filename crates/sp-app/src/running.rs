@@ -52,7 +52,7 @@ impl Stop {
     }
 
     /// Whether opening it and pressing a key has something to put on screen.
-    fn startable(self) -> bool {
+    pub(crate) fn startable(self) -> bool {
         self.steps_into() || matches!(self, Stop::Media(Some(_)) | Stop::MediaPlaylist(true))
     }
 }

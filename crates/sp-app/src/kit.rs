@@ -1197,8 +1197,19 @@ fn whole_on_hover(ui: &egui::Ui, cell: Rect, id: egui::Id, whole: Option<&str>) 
 /// tall, which `field` draws in the rectangle it is given (a [`text_field`], a [`choice`], a
 /// key). Every change is kept on leaving the field or pressing Return: a fold has no Done key.
 pub fn fold_row<R>(ui: &mut egui::Ui, caption: &str, field: impl FnOnce(&mut egui::Ui, Rect) -> R) -> R {
-    let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), FIELD), Sense::hover());
-    let font = fixed_semibold(10.5);
+    fold_row_with_caption_size(ui, caption, FIELD, 10.5, field)
+}
+
+/// A fold row whose caption uses the given type size in the same 62-point space.
+pub fn fold_row_with_caption_size<R>(
+    ui: &mut egui::Ui,
+    caption: &str,
+    tall: f32,
+    caption_size: f32,
+    field: impl FnOnce(&mut egui::Ui, Rect) -> R,
+) -> R {
+    let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), tall), Sense::hover());
+    let font = fixed_semibold(caption_size);
     let words = crate::studio::spaced_within(ui, &caption.to_uppercase(), font, TEXT_DIM, 0.6, CAPTION);
     let cell = Rect::from_min_size(row.min, vec2(CAPTION, row.height()));
     whole_on_hover(ui, cell, ui.scope_id().with(("fold caption", caption)), words.elided.then_some(caption));

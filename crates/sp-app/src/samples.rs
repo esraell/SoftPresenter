@@ -137,7 +137,8 @@ fn add_unless(
             path,
             fit: ImageFit::Fill,
             // A video goes round and round behind the words; a picture has nothing to loop.
-            looping: true,
+            looping: id.is_none_or(|item| item.looping),
+            video: id.map_or_else(Default::default, |item| item.video),
             sample: Some(name.to_owned()),
             ndi: None,
         });

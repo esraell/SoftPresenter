@@ -239,13 +239,16 @@ pub fn probe(path: &Path) -> Result<Info, String> {
 /// FFmpeg asked to decode a file's sound from `from` seconds (going round and round with
 /// `looping`): stereo 32-bit floats at `rate` samples a second, to its output. The video
 /// player's sound and the audio player's tracks are both decoded this way.
-fn sound_command(ffmpeg: &Path, path: &Path, from: f64, looping: bool, rate: u32) -> Command {
+fn sound_command(ffmpeg: &Path, path: &Path, from: f64, looping: bool, rate: u32, limit: Option<f64>) -> Command {
     let mut command = quiet(ffmpeg);
     command.args(["-nostdin", "-hide_banner", "-loglevel", "error"]);
     if looping {
         command.args(["-stream_loop", "-1"]);
     }
     command.args(["-ss", &format!("{from:.3}"), "-i"]).arg(path).stdin(Stdio::null());
+    if let Some(limit) = limit {
+        command.args(["-t", &format!("{limit:.6}")]);
+    }
     command
         .args(["-vn", "-sn", "-ac", &CHANNELS.to_string(), "-ar", &rate.to_string(), "-f", "f32le", "pipe:1"])
         .stdout(Stdio::piped())
@@ -294,7 +297,7 @@ impl SoundReader {
 /// to end when the sound is no longer wanted (which ends a read waiting on it), and its sound.
 pub fn decode_sound(path: &Path, from: f64, rate: u32) -> Result<(Child, SoundReader), String> {
     let ffmpeg = tool("ffmpeg").ok_or_else(|| "FFmpeg isn't on this computer.".to_owned())?;
-    let mut child = sound_command(&ffmpeg, path, from.max(0.0), false, rate)
+    let mut child = sound_command(&ffmpeg, path, from.max(0.0), false, rate, None)
         .spawn()
         .map_err(|e| format!("FFmpeg could not be started: {e}"))?;
     let out = child.stdout.take().ok_or_else(|| "FFmpeg could not be started.".to_owned())?;
@@ -703,6 +706,7 @@ struct Direct {
     /// The colours of its pictures when they come as planes; `None` when they come as RGBA.
     planes: Option<Colours>,
     looping: bool,
+    range: crate::PlaybackRange,
     paused: bool,
     volume: f32,
     /// The graphics chip's decoder FFmpeg is asked to use: [`HARDWARE`], until it has failed
@@ -745,6 +749,7 @@ impl Direct {
             size,
             planes,
             looping: false,
+            range: crate::PlaybackRange::default(),
             paused: true,
             volume: 1.0,
             hardware,
@@ -762,7 +767,12 @@ impl Direct {
         self.run = None;
         self.pace.break_run();
         let ffmpeg = tool("ffmpeg").ok_or_else(|| missing(&self.path))?;
-        let from = self.info.duration.map_or(from, |length| from.clamp(0.0, (length - 0.05).max(0.0)));
+        let (start_point, end_point) = self.range.bounds(self.info.duration);
+        let from = if self.range.starts_at == Some(from) { start_point } else { from.max(start_point) };
+        let from = end_point.map_or(from, |end| from.min((end - 0.05).max(start_point)));
+        let limit = end_point
+            .filter(|end| self.range.ends_at.is_some() && self.info.duration.is_none_or(|length| *end < length))
+            .map(|end| end - from);
         let clock = Arc::new(Clock::default());
         clock.set_paused(self.paused);
         let stop = Arc::new(AtomicBool::new(false));
@@ -814,6 +824,9 @@ impl Direct {
             pictures.args(["-threads", "2"]);
         }
         start(&mut pictures, self.looping);
+        if let Some(limit) = limit {
+            pictures.args(["-t", &format!("{limit:.6}")]);
+        }
         pictures
             .args(["-an", "-sn", "-vf", &format!("fps={fps:.4},{scale},setsar=1")])
             .args(["-pix_fmt", format, "-f", "rawvideo", "pipe:1"])
@@ -869,6 +882,14 @@ impl Direct {
                             *problem = Some(format!("FFmpeg could not play the video: {first}"));
                         }
                     }
+                    if let Some(limit) = limit.filter(|_| shown > 0) {
+                        // The clock (and the sound) can still have part of the last frame left.
+                        while !stop_v.load(Ordering::Relaxed) && clock_v.elapsed().is_none_or(|elapsed| elapsed < limit)
+                        {
+                            let ms = if clock_v.paused() { 30 } else { 2 };
+                            std::thread::sleep(Duration::from_millis(ms));
+                        }
+                    }
                     if !looping {
                         ended_v.store(true, Ordering::Relaxed);
                     } else if shown > 0 && !stop_v.load(Ordering::Relaxed) {
@@ -915,7 +936,7 @@ impl Direct {
 
         // The sound: stereo at 48 kHz, into a queue the sound output drains.
         if let Some(stream) = self.stream.as_ref().filter(|_| self.info.sound) {
-            let mut child = sound_command(&ffmpeg, &self.path, from, self.looping, RATE)
+            let mut child = sound_command(&ffmpeg, &self.path, from, self.looping, RATE, limit)
                 .spawn()
                 .map_err(|e| format!("FFmpeg could not be started: {e}"))?;
             let Some(out) = child.stdout.take() else {
@@ -933,6 +954,7 @@ impl Direct {
             let stop_a = stop.clone();
             run.threads.push(std::thread::spawn(move || {
                 let mut samples: Vec<f32> = Vec::new();
+                let mut had_sound = false;
                 loop {
                     samples.clear();
                     match out.read(&mut samples) {
@@ -953,7 +975,12 @@ impl Direct {
                             Err(_) => return,
                         }
                     };
+                    had_sound = true;
                     waiting.extend(samples.drain(..));
+                }
+                if !had_sound {
+                    // This range can lie beyond the audio track.
+                    reader.clock.start();
                 }
                 reader.done.store(true, Ordering::Relaxed);
             }));
@@ -993,6 +1020,12 @@ impl Direct {
                     self.looping = looping;
                     start.get_or_insert_with(|| self.position());
                 }
+            }
+            Ask::Range(range) => {
+                if self.range.ends_at != range.ends_at {
+                    start.get_or_insert_with(|| self.position());
+                }
+                self.range = range;
             }
             Ask::Volume(volume) => {
                 self.volume = volume.clamp(0.0, 1.0);
@@ -1088,6 +1121,7 @@ enum Ask {
     Pause,
     Seek(f64),
     Looping(bool),
+    Range(crate::PlaybackRange),
     Volume(f32),
 }
 
@@ -1441,6 +1475,10 @@ impl Player {
 
     pub fn set_volume(&mut self, volume: f32) {
         self.ask(Ask::Volume(volume));
+    }
+
+    pub fn set_playback_range(&self, range: crate::PlaybackRange) {
+        self.ask(Ask::Range(range));
     }
 
     /// True once a video that doesn't loop has played to its end; not while it is on its way

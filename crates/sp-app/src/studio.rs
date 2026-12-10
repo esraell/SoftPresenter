@@ -570,21 +570,6 @@ pub fn clicked_by_pointer(response: &egui::Response) -> bool {
     response.clicked_by(egui::PointerButton::Primary)
 }
 
-/// A small round button that is only its icon, as the keys of the video on screen are: `fill`
-/// under it, lighter under the pointer; `on` gives it the lighter grey of a choice that is on.
-pub fn round_key(ui: &egui::Ui, centre: egui::Pos2, side: f32, id: &str, fill: Color32, on: bool) -> egui::Response {
-    let cell = Rect::from_center_size(centre, egui::Vec2::splat(side));
-    let response = ui.interact(cell, ui.scope_id().with(id), Sense::click());
-    let painter = ui.painter();
-    if on {
-        painter.circle_filled(centre, side / 2.0, SELECTED);
-        painter.circle_stroke(centre, side / 2.0 - 0.5, Stroke::new(1.0, ON_EDGE));
-    } else {
-        painter.circle_filled(centre, side / 2.0, if response.hovered() { BUTTON_HOVER } else { fill });
-    }
-    response
-}
-
 /// How a flat button is drawn: plain (the button grey), on (the lighter grey of a choice that
 /// is on, with a faint inner edge), the one main action of its place (the ink, with dark
 /// words), or amber, which marks what is new (the key that brings an update in): amber mixed
@@ -5945,8 +5930,11 @@ fn playlist_items(ui: &mut egui::Ui, show: &Show, state: &mut HomeState, command
 /// contents). In a window too short for it the preview's picture gives up height, down to
 /// [`LEAST_PICTURE`], so the keys under it move up; this depends only on the window's height,
 /// never on what is on screen. Two rows of tab keys, their spacing and the gap before the page
-/// take 77 points, leaving 101 for the page.
+/// take 77 points, leaving 101 for the page; the room kept for the video's rows
+/// ([`VIDEO_ROOM_ADDED`]) then comes out of the page, never out of the picture.
 const LEAST_BODY: f32 = 178.0;
+/// Room for the tab keys and the top of the open tab while the video controls are open.
+const LEAST_BODY_WITH_VIDEO_CONTROLS: f32 = 150.0;
 /// The least height of the preview's picture in a short window (it is 180 in a tall one).
 const LEAST_PICTURE: f32 = 112.0;
 /// The height the line under the preview's readout takes (see [`next_line`]), always, so nothing
@@ -5970,9 +5958,9 @@ fn right_panel() -> egui::Panel {
 }
 
 /// The right column of the Service and Bible views: the preview block (what the screens show,
-/// the slide's number and name, and one row for whatever is playing), the six layer keys, Clear
-/// All, and under them `body`, the tool tabs. Nothing from the top of the column down to Clear
-/// All moves, whatever is on screen. The Edit view's right column is [`edit_column`] instead.
+/// the slide's number and name, the video transport and its fold), the six layer keys, Clear
+/// All, and under them `body`, the tool tabs. The transport and handle keep their room while
+/// folded. The Edit view's right column is [`edit_column`] instead.
 pub fn right_column(
     ui: &mut egui::Ui,
     show: &Show,
@@ -5982,152 +5970,187 @@ pub fn right_column(
     body: impl FnOnce(&mut egui::Ui, &mut HomeState),
 ) {
     let shown = right_panel().show(ui, |ui| {
-        let column = ui.max_rect();
-        ui.allocate_rect(column, Sense::hover());
-        const SIDE: f32 = RIGHT_INSET;
-        let left = column.min.x + SIDE;
-        let width = column.width() - 2.0 * SIDE;
-        // Everything down to Clear All has its own fixed place. In a short window (under 780
-        // points tall) nothing is removed: the layer keys and Clear All are less tall, the
-        // room above the tab keys is less, and then the picture is less tall. Nothing else
-        // ever changes these places.
+        let viewport = ui.max_rect();
+        let fold = video_fold_room(state);
+        // In a short window the keys are less tall and the picture gives up some height.
+        // Base this on the closed layout so opening the fold moves the keys by its full height.
         let short = ui.ctx().content_rect().height() < SHORT_WINDOW;
         let (key_tall, clear_tall, above_tabs) = if short { (36.0, 40.0, 12.0) } else { (44.0, 50.0, 18.0) };
         let fixed_height =
-            10.0 + 316.0 + NEXT_LINE + 12.0 + key_tall + 10.0 + key_tall + 13.0 + clear_tall + above_tabs;
-        let short_by = (LEAST_BODY - (column.height() - SIDE - fixed_height)).clamp(0.0, 180.0 - LEAST_PICTURE);
-        let block = Rect::from_min_size(pos2(left, column.min.y + 10.0), vec2(width, 316.0 + NEXT_LINE - short_by));
-        // What shows, layer by layer. The screens show five of the layers; the sixth is heard.
-        let slide = show.live().is_some();
-        let media = show.live_media().is_some();
-        let props = !state.props_live.is_empty();
-        let message = state.message_live.is_some();
-        let audio = state.audio_playing.track.is_some();
-        let announcing = state.announcement_live.is_some();
-        let on_screen = slide || media || props || message || announcing;
-        // The screens' lamps follow the transition in use: a layer takes that long to come or
-        // go, and its lamp with it (at once with a cut, never slower than two seconds).
-        let with_slides = kit::Pace::screens(crate::slide_transition(show, state.transition).duration());
-        let with_media = kit::Pace::screens(state.media_transition.duration());
-        preview_block(ui, show, state, preview, block, on_screen, with_slides);
+            10.0 + PREVIEW_HEIGHT + NEXT_LINE + 12.0 + key_tall + 10.0 + key_tall + 13.0 + clear_tall + above_tabs;
+        let body_room = viewport.height() - RIGHT_INSET - fixed_height;
+        // The picture gives up the height it would without the video's rows: their room comes
+        // out of the page under the tab keys.
+        let short_by = (LEAST_BODY - (body_room + VIDEO_ROOM_ADDED)).clamp(0.0, 180.0 - LEAST_PICTURE);
+        let contents = |ui: &mut egui::Ui, column: Rect| {
+            ui.allocate_rect(column, Sense::hover());
+            const SIDE: f32 = RIGHT_INSET;
+            let left = column.min.x + SIDE;
+            let width = column.width() - 2.0 * SIDE;
+            let block = Rect::from_min_size(
+                pos2(left, column.min.y + 10.0),
+                vec2(width, PREVIEW_HEIGHT + NEXT_LINE - short_by),
+            );
+            // What shows, layer by layer. The screens show five of the layers; the sixth is heard.
+            let slide = show.live().is_some();
+            let media = show.live_media().is_some();
+            let props = !state.props_live.is_empty();
+            let message = state.message_live.is_some();
+            let audio = state.audio_playing.track.is_some();
+            let announcing = state.announcement_live.is_some();
+            let on_screen = slide || media || props || message || announcing;
+            // The screens' lamps follow the transition in use: a layer takes that long to come or
+            // go, and its lamp with it (at once with a cut, never slower than two seconds).
+            let with_slides = kit::Pace::screens(crate::slide_transition(show, state.transition).duration());
+            let with_media = kit::Pace::screens(state.media_transition.duration());
+            preview_block(ui, show, state, preview, block, on_screen, with_slides);
 
-        // The six layer keys: each is lit while its layer shows, and clears that layer alone. They
-        // stand in the order the screens stack the layers, from the back: the media, the slide,
-        // the announcements, the props, the message on top; then the audio, which is heard.
-        let keys_top = block.max.y + 12.0;
-        let each = (width - 2.0 * 7.0) / 3.0;
-        // Each key's hint names the keys that clear its layer now, as Settings › Keys has them.
-        let table = state.keys.clone();
-        use crate::key_table::KeyAction;
-        let hint = |what: &str, action: KeyAction| crate::keys::action_hint(&table, what, action);
-        let layers = [
-            (
-                tk("right.layer.media", "Media"),
-                Layer::Media,
-                media,
-                hint(
-                    t("right.layer.media.clear", "Clear the media: take the picture or video off the screens"),
-                    KeyAction::ClearMedia,
+            // The six layer keys: each is lit while its layer shows, and clears that layer alone. They
+            // stand in the order the screens stack the layers, from the back: the media, the slide,
+            // the announcements, the props, the message on top; then the audio, which is heard.
+            let keys_top = block.max.y + fold + 12.0;
+            let each = (width - 2.0 * 7.0) / 3.0;
+            // Each key's hint names the keys that clear its layer now, as Settings › Keys has them.
+            let table = state.keys.clone();
+            use crate::key_table::KeyAction;
+            let hint = |what: &str, action: KeyAction| crate::keys::action_hint(&table, what, action);
+            let layers = [
+                (
+                    tk("right.layer.media", "Media"),
+                    Layer::Media,
+                    media,
+                    hint(
+                        t("right.layer.media.clear", "Clear the media: take the picture or video off the screens"),
+                        KeyAction::ClearMedia,
+                    ),
                 ),
-            ),
-            (
-                tk("right.layer.slide", "Slide"),
-                Layer::Slides,
-                slide,
-                hint(
-                    t("right.layer.slide.clear", "Clear the slide: take the words off the screens"),
-                    KeyAction::ClearSlide,
+                (
+                    tk("right.layer.slide", "Slide"),
+                    Layer::Slides,
+                    slide,
+                    hint(
+                        t("right.layer.slide.clear", "Clear the slide: take the words off the screens"),
+                        KeyAction::ClearSlide,
+                    ),
                 ),
-            ),
-            (
-                tk("right.layer.announce", "Announce"),
-                Layer::Announcements,
-                announcing,
-                t("right.layer.announce.clear", "Clear the announcements: take them off the screens").to_owned(),
-            ),
-            (
-                tk("right.layer.props", "Props"),
-                Layer::Props,
-                props,
-                hint(t("right.layer.props.clear", "Clear the props: take them off the screens"), KeyAction::ClearProps),
-            ),
-            (
-                tk("right.layer.messages", "Messages"),
-                Layer::Messages,
-                message,
-                hint(
-                    t("right.layer.messages.clear", "Clear the message: take it off the screens"),
-                    KeyAction::ClearMessages,
+                (
+                    tk("right.layer.announce", "Announce"),
+                    Layer::Announcements,
+                    announcing,
+                    t("right.layer.announce.clear", "Clear the announcements: take them off the screens").to_owned(),
                 ),
-            ),
-            (
-                tk("right.layer.audio", "Audio"),
-                Layer::Audio,
-                audio,
-                hint(t("right.layer.audio.clear", "Clear the audio: stop it playing"), KeyAction::ClearAudio),
-            ),
-        ];
-        for (place, ((name_key, name_english), layer, lit, hint)) in layers.into_iter().enumerate() {
-            let row = keys_top + (key_tall + 10.0) * (place / 3) as f32;
-            let rect = Rect::from_min_size(pos2(left + (each + 7.0) * (place % 3) as f32, row), vec2(each, key_tall));
-            let id = egui::Id::unique(("layer key", place));
-            let pace = match layer {
-                Layer::Media => with_media,
-                // Heard, not seen: its lamp lights as any other lamp does.
-                Layer::Audio => kit::Pace::Lamp,
-                _ => with_slides,
-            };
-            // Lit: the orange mixed into the face and the edge, a faint orange glow inside, and
-            // the lamp at the left.
-            let amount = kit::lit_amount(ui.ctx(), id, lit, pace);
-            let look = kit::Key::layer()
-                .coloured(kit::mixed(KEY_LIT, BUTTON, amount), kit::mixed(KEY_LIT_EDGE, KEY_EDGE, amount))
-                .glowing((amount > 0.0).then(|| TALLY.gamma_multiply(amount)));
-            let (response, face) = kit::key(ui, rect, id, &look);
-            // The lamp shows the amount the face has: one value under the key's id, read once.
-            kit::paint_lamp(ui.painter(), pos2(face.min.x + 12.5, face.center().y), 7.0, TALLY, amount);
-            let ink = kit::mixed(TEXT, TEXT_FAINT, amount);
-            let at = pos2(face.min.x + 23.0, face.center().y);
-            let room = face.max.x - 8.0 - at.x;
-            let (name, size) = layer_name(ui, name_key, name_english, room);
-            paint_spaced(ui, at, Align2::LEFT_CENTER, &name, fixed_semibold(size), ink, 0.6);
-            // Only the pointer's click clears: never Return or Space on a key that has the
-            // keyboard (its own key, Settings › Keys has it, still clears).
-            let pressed =
-                response.hint_or_greyed(hint.as_str(), (!lit).then_some(t("right.layer.idle", "Nothing showing")));
-            if clicked_by_pointer(&pressed) {
-                commands.push(Command::Clear(layer));
-            }
-            pressed.context_menu(|ui| {
-                if ui.button(t("menubar.screens.configure", "Configure Screens…")).clicked() {
-                    let selected =
-                        state.preview_screen.and_then(|id| state.screens.iter().position(|screen| screen.id == id));
-                    state.configure_screens(selected);
-                    ui.close();
+                (
+                    tk("right.layer.props", "Props"),
+                    Layer::Props,
+                    props,
+                    hint(
+                        t("right.layer.props.clear", "Clear the props: take them off the screens"),
+                        KeyAction::ClearProps,
+                    ),
+                ),
+                (
+                    tk("right.layer.messages", "Messages"),
+                    Layer::Messages,
+                    message,
+                    hint(
+                        t("right.layer.messages.clear", "Clear the message: take it off the screens"),
+                        KeyAction::ClearMessages,
+                    ),
+                ),
+                (
+                    tk("right.layer.audio", "Audio"),
+                    Layer::Audio,
+                    audio,
+                    hint(t("right.layer.audio.clear", "Clear the audio: stop it playing"), KeyAction::ClearAudio),
+                ),
+            ];
+            for (place, ((name_key, name_english), layer, lit, hint)) in layers.into_iter().enumerate() {
+                let row = keys_top + (key_tall + 10.0) * (place / 3) as f32;
+                let rect =
+                    Rect::from_min_size(pos2(left + (each + 7.0) * (place % 3) as f32, row), vec2(each, key_tall));
+                let id = egui::Id::unique(("layer key", place));
+                let pace = match layer {
+                    Layer::Media => with_media,
+                    // Heard, not seen: its lamp lights as any other lamp does.
+                    Layer::Audio => kit::Pace::Lamp,
+                    _ => with_slides,
+                };
+                // Lit: the orange mixed into the face and the edge, a faint orange glow inside, and
+                // the lamp at the left.
+                let amount = kit::lit_amount(ui.ctx(), id, lit, pace);
+                let look = kit::Key::layer()
+                    .coloured(kit::mixed(KEY_LIT, BUTTON, amount), kit::mixed(KEY_LIT_EDGE, KEY_EDGE, amount))
+                    .glowing((amount > 0.0).then(|| TALLY.gamma_multiply(amount)));
+                let (response, face) = kit::key(ui, rect, id, &look);
+                // The lamp shows the amount the face has: one value under the key's id, read once.
+                kit::paint_lamp(ui.painter(), pos2(face.min.x + 12.5, face.center().y), 7.0, TALLY, amount);
+                let ink = kit::mixed(TEXT, TEXT_FAINT, amount);
+                let at = pos2(face.min.x + 23.0, face.center().y);
+                let room = face.max.x - 8.0 - at.x;
+                let (name, size) = layer_name(ui, name_key, name_english, room);
+                paint_spaced(ui, at, Align2::LEFT_CENTER, &name, fixed_semibold(size), ink, 0.6);
+                // Only the pointer's click clears: never Return or Space on a key that has the
+                // keyboard (its own key, Settings › Keys has it, still clears).
+                let pressed =
+                    response.hint_or_greyed(hint.as_str(), (!lit).then_some(t("right.layer.idle", "Nothing showing")));
+                if clicked_by_pointer(&pressed) {
+                    commands.push(Command::Clear(layer));
                 }
-            });
-        }
+                pressed.context_menu(|ui| {
+                    if ui.button(t("menubar.screens.configure", "Configure Screens…")).clicked() {
+                        let selected =
+                            state.preview_screen.and_then(|id| state.screens.iter().position(|screen| screen.id == id));
+                        state.configure_screens(selected);
+                        ui.close();
+                    }
+                });
+            }
 
-        // Clear All: the one orange key, orange while anything shows or plays (a message on the
-        // stage screens too, which it takes off with the rest), a plain grey key when nothing
-        // does, always in its place. Pressed, what is left of its edge keeps its own colour:
-        // grey when it is grey, dark orange when it is orange.
-        let any_live = on_screen || audio || state.stage_message_live;
-        let rect = Rect::from_min_size(pos2(left, keys_top + 2.0 * key_tall + 10.0 + 13.0), vec2(width, clear_tall));
-        let id = egui::Id::unique("clear all");
-        let amount = kit::lit_amount(ui.ctx(), id, any_live, with_slides);
-        let (response, face) = kit::key(ui, rect, id, &clear_all_look(amount));
-        let ink = kit::mixed(Color32::WHITE, TEXT_FAINT, amount);
-        ui.painter().text(face.center(), Align2::CENTER_CENTER, t("right.clear_all", "Clear All"), semibold(15.0), ink);
-        let pressed = response
-            .hint(hint(t("right.clear_all.hint", "Clear All: take everything off the screens"), KeyAction::ClearAll));
-        if clicked_by_pointer(&pressed) {
-            commands.push(Command::ClearAll);
-        }
+            // Clear All: the one orange key, orange while anything shows or plays (a message on the
+            // stage screens too, which it takes off with the rest), a plain grey key when nothing
+            // does, always in its place. Pressed, what is left of its edge keeps its own colour:
+            // grey when it is grey, dark orange when it is orange.
+            let any_live = on_screen || audio || state.stage_message_live;
+            let rect =
+                Rect::from_min_size(pos2(left, keys_top + 2.0 * key_tall + 10.0 + 13.0), vec2(width, clear_tall));
+            let id = egui::Id::unique("clear all");
+            let amount = kit::lit_amount(ui.ctx(), id, any_live, with_slides);
+            let (response, face) = kit::key(ui, rect, id, &clear_all_look(amount));
+            let ink = kit::mixed(Color32::WHITE, TEXT_FAINT, amount);
+            ui.painter().text(
+                face.center(),
+                Align2::CENTER_CENTER,
+                t("right.clear_all", "Clear All"),
+                semibold(15.0),
+                ink,
+            );
+            let pressed = response.hint(hint(
+                t("right.clear_all.hint", "Clear All: take everything off the screens"),
+                KeyAction::ClearAll,
+            ));
+            if clicked_by_pointer(&pressed) {
+                commands.push(Command::ClearAll);
+            }
 
-        // Under Clear All: the tabs and the open one's contents.
-        let under = Rect::from_min_max(pos2(left, rect.max.y + above_tabs), pos2(left + width, column.max.y - SIDE));
-        column_body(ui, under, state, body);
+            // Under Clear All: the tabs and the open one's contents.
+            let under =
+                Rect::from_min_max(pos2(left, rect.max.y + above_tabs), pos2(left + width, column.max.y - SIDE));
+            column_body(ui, under, state, body);
+        };
+        let overflow = LEAST_BODY_WITH_VIDEO_CONTROLS - (body_room + short_by - fold);
+        if fold > 0.0 && overflow > 0.0 {
+            // Scroll the whole column only when the open controls leave too little room for
+            // the tools. The scroll offset shifts the preview and the layer keys together.
+            egui::ScrollArea::vertical()
+                .id_salt("right column with video controls")
+                .auto_shrink([false, false])
+                .show_viewport(ui, |ui, visible| {
+                    let column = viewport.translate(-visible.min.to_vec2());
+                    contents(ui, column.with_max_y(column.max.y + overflow));
+                });
+        } else {
+            contents(ui, viewport);
+        }
     });
     round_corners(ui, column_panel(shown.response.rect, Column::Right));
 }
@@ -6178,8 +6201,8 @@ fn next_line(ui: &egui::Ui, state: &mut HomeState, rect: Rect) {
 /// something on it): black, with a head (the on-screen light, the switch between
 /// the audience's picture and the stage's, and ON SCREEN or CLEAR), the picture, the readout
 /// (the slide's number large, then its group and song, or the announcements playing), the line
-/// saying what Next will put on screen ([`next_line`]), and one row, always there, for whatever
-/// is playing.
+/// saying what Next will put on screen ([`next_line`]), and the fixed room for the video
+/// transport and its handle.
 fn preview_block(
     ui: &mut egui::Ui,
     show: &Show,
@@ -6191,7 +6214,8 @@ fn preview_block(
 ) {
     let on = show.output_enabled();
     let on_screen = anything_shows && on;
-    ui.painter().rect_filled(block, 13.0, Color32::BLACK);
+    let fold = video_fold_room(state);
+    ui.painter().rect_filled(block.with_max_y(block.max.y + fold), 13.0, Color32::BLACK);
     let inner = block.shrink(10.0);
 
     // The head.
@@ -6244,8 +6268,10 @@ fn preview_block(
     paint_spaced(ui, pos2(inner.max.x - 3.0, head), Align2::RIGHT_CENTER, &words, fixed_semibold(11.0), ink, 0.9);
 
     // The picture: as wide as the block allows, 16 to 9, in the middle of its room.
-    let room =
-        Rect::from_min_max(pos2(inner.min.x, block.min.y + 46.0), pos2(inner.max.x, block.max.y - 90.0 - NEXT_LINE));
+    let room = Rect::from_min_max(
+        pos2(inner.min.x, block.min.y + 46.0),
+        pos2(inner.max.x, block.max.y - (90.0 + VIDEO_ROOM_ADDED) - NEXT_LINE),
+    );
     let tall = room.height().min(room.width() * 9.0 / 16.0);
     let picture = Rect::from_center_size(room.center(), vec2((tall * 16.0 / 9.0).round(), tall));
     state.preview_painted = ui.is_rect_visible(picture);
@@ -6403,10 +6429,9 @@ fn preview_block(
     }
     next_line(ui, state, Rect::from_min_size(pos2(readout.min.x, readout.max.y), vec2(readout.width(), NEXT_LINE)));
 
-    // The row for whatever is playing: always there, so Clear All never moves.
     let row = Rect::from_min_max(
         pos2(inner.min.x + 2.0, readout.max.y + NEXT_LINE + 6.0),
-        pos2(inner.max.x - 2.0, readout.max.y + NEXT_LINE + 36.0),
+        pos2(inner.max.x - 2.0, readout.max.y + NEXT_LINE + 6.0 + VIDEO_ROW),
     );
     // Identify first: it covers every screen the room sees, so it can be stopped from here
     // whatever else plays, however it was started.
@@ -6422,13 +6447,20 @@ fn preview_block(
             state.identify = false;
         }
     } else if let Some((of, video)) = row_video(state) {
-        // The same keys for a video on either layer, each acting on its own player. The
-        // Announce key and Clear All take the announcements off.
-        if let Some(asked) = video_row(ui, &video, row) {
-            match of {
-                RowVideo::Media => state.video_request = Some(asked),
-                RowVideo::Announcement => state.announcement_video_request = Some(asked),
-            }
+        let handle = Rect::from_min_size(pos2(row.min.x, row.max.y + VIDEO_GAP), vec2(row.width(), VIDEO_HANDLE));
+        let open = fold > 0.0;
+        let mut asked = video_row(ui, video, row);
+        let toggled = video_handle(ui, video, handle, open);
+        if open {
+            let panel = Rect::from_min_size(handle.left_bottom(), vec2(handle.width(), fold));
+            asked = video_controls(ui, video, panel).or(asked);
+        }
+        if toggled {
+            state.video_controls_open = !state.video_controls_open;
+            ui.ctx().request_repaint();
+        }
+        if let Some(asked) = asked {
+            of.ask(state, asked);
         }
     } else {
         // An NDI item on the Media layer has its Sound key at the row's end, and a test pattern
@@ -6437,11 +6469,11 @@ fn preview_block(
         if let Some(item) = show.live_media().and_then(|at| show.media().get(at))
             && let Some(ndi) = item.ndi.as_ref()
         {
-            let sound_at = pos2(row.max.x - 13.0, row.center().y);
-            if media_sound_key(ui, sound_at, ndi.muted, Color32::from_rgb(0x1e, 0x1e, 0x1e)) {
+            let (sound, clicked) = media_sound_key(ui, row, ndi.muted);
+            if clicked {
                 state.media_request = Some(crate::home::MediaRequest::NdiMute(item.id, !ndi.muted));
             }
-            rest.max.x = sound_at.x - 13.0 - 8.0;
+            rest.max.x = sound.min.x - 8.0;
         }
         if let Some(pattern) = state.test_pattern {
             let name = match pattern {
@@ -6543,8 +6575,21 @@ fn playing_line(ui: &egui::Ui, row: Rect, what: &str, name: &str, key: &str, hin
     clicked_by_pointer(&response.hint(hint))
 }
 
-/// How far Forward goes in the video on screen, in seconds.
-const VIDEO_STEP: f64 = 10.0;
+const VIDEO_ROW: f32 = 32.0;
+const VIDEO_GAP: f32 = 7.0;
+const VIDEO_HANDLE: f32 = 26.0;
+const VIDEO_ROOM: f32 = VIDEO_ROW + VIDEO_GAP + VIDEO_HANDLE;
+/// How much more the video's rows take than the one 30-point row before them.
+const VIDEO_ROOM_ADDED: f32 = VIDEO_ROOM - 30.0;
+const PREVIEW_HEIGHT: f32 = 316.0 + VIDEO_ROOM_ADDED;
+const VIDEO_FOLD_PADDING: f32 = 8.0;
+const VIDEO_FOLD_GAP: f32 = 4.0;
+const VIDEO_FOLD_HEIGHT: f32 = 7.0 * kit::FIELD + 6.0 * VIDEO_FOLD_GAP + 2.0 * VIDEO_FOLD_PADDING;
+const VIDEO_EDGE: Color32 = Color32::from_gray(46);
+
+fn video_fold_room(state: &HomeState) -> f32 {
+    if state.video_controls_open && !state.identify && row_video(state).is_some() { VIDEO_FOLD_HEIGHT } else { 0.0 }
+}
 
 /// Which layer's video the preview block's row has the keys of.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -6553,12 +6598,22 @@ enum RowVideo {
     Announcement,
 }
 
+impl RowVideo {
+    fn ask(self, state: &mut HomeState, request: crate::home::VideoRequest) {
+        match self {
+            Self::Media => state.video_request = Some(request),
+            Self::Announcement => state.announcement_video_request = Some(request),
+        }
+    }
+}
+
 /// The video whose keys the preview block's row has: the announcement's while the layer shows
 /// it over the slides (it covers the media), then the one on the media layer, then the
 /// announcement's that a lobby screen alone shows.
-fn row_video(state: &HomeState) -> Option<(RowVideo, crate::home::VideoLive)> {
-    let announced = state.announcement_media.as_ref().and_then(|shown| Some((shown.video.clone()?, shown.over_slides)));
-    match (announced, state.video_live.clone()) {
+fn row_video(state: &HomeState) -> Option<(RowVideo, &crate::home::VideoLive)> {
+    let announced =
+        state.announcement_media.as_ref().and_then(|shown| Some((shown.video.as_ref()?, shown.over_slides)));
+    match (announced, state.video_live.as_ref()) {
         (Some((video, true)), _) => Some((RowVideo::Announcement, video)),
         (_, Some(video)) => Some((RowVideo::Media, video)),
         (Some((video, false)), None) => Some((RowVideo::Announcement, video)),
@@ -6566,86 +6621,300 @@ fn row_video(state: &HomeState) -> Option<(RowVideo, crate::home::VideoLive)> {
     }
 }
 
-/// The Sound key shared by videos and live NDI media.
-fn media_sound_key(ui: &mut egui::Ui, sound_at: egui::Pos2, muted: bool, dark: Color32) -> bool {
-    let (sound, sound_hint) = if muted {
-        (Icon::Muted, t("right.video.muted", "Muted. Click to play its sound"))
-    } else {
-        (Icon::Sound, t("right.video.sound", "Its sound plays. Click to mute"))
-    };
-    let response = round_key(ui, sound_at, 26.0, "video sound", dark, !muted);
-    let ink = if muted { TEXT_FAINT } else { TEXT };
-    icons::paint(ui.painter(), sound, Rect::from_center_size(sound_at, egui::Vec2::splat(14.0)), ink);
-    clicked_by_pointer(&response.hint(sound_hint))
+fn video_clock(seconds: f64) -> String {
+    crate::audio::clock(std::time::Duration::try_from_secs_f64(seconds.max(0.0)).unwrap_or_default())
 }
 
-/// The keys of a video on screen, in the preview block's one row: Play or Pause, Start Over,
-/// Forward ten seconds, a slim bar to click or drag through, the time left, Loop and Sound.
-/// Returns what was asked of the video.
+fn video_left_ink(left: Option<f64>, looping: bool) -> Color32 {
+    match left.filter(|_| !looping) {
+        Some(left) if left <= 10.0 => TALLY,
+        Some(left) if left <= 30.0 => Color32::from_rgb(255, 196, 0),
+        _ => SCREEN_DIM,
+    }
+}
+
+/// The SOUND key at the right end of the preview's row, shared by a video and a live NDI item:
+/// latched with its green lamp lit while the sound plays. Returns where it is and whether a
+/// pointer's click asked for the other.
+fn media_sound_key(ui: &mut egui::Ui, row: Rect, muted: bool) -> (Rect, bool) {
+    let sound = Rect::from_center_size(pos2(row.max.x - 34.0, row.center().y), vec2(68.0, 26.0));
+    let sound_id = ui.scope_id().with("video sound");
+    let (response, face) = kit::key(ui, sound, sound_id, &kit::Key::small().latched(!muted));
+    kit::lamp(
+        ui,
+        pos2(face.min.x + 10.0, face.center().y),
+        6.0,
+        sound_id,
+        (!muted).then_some(kit::OK),
+        kit::Pace::Lamp,
+    );
+    ui.painter().text(
+        face.center() + vec2(5.0, 0.0),
+        Align2::CENTER_CENTER,
+        t("videocontrols.sound", "SOUND"),
+        fixed_semibold(10.5),
+        if muted { TEXT_DIM } else { TEXT },
+    );
+    let hint = if muted {
+        t("right.video.muted", "Muted. Click to play its sound")
+    } else {
+        t("right.video.sound", "Its sound plays. Click to mute")
+    };
+    (sound, clicked_by_pointer(&response.hint(hint)))
+}
+
+/// The transport stays in the same place as videos come and go.
 fn video_row(ui: &mut egui::Ui, video: &crate::home::VideoLive, row: Rect) -> Option<crate::home::VideoRequest> {
     use crate::home::VideoRequest;
-    let mut asked = None;
-    let clock = |seconds: f64| crate::audio::clock(std::time::Duration::from_secs_f64(seconds.max(0.0)));
-    let length = video.duration;
+    let id = ui.scope_id();
     let y = row.center().y;
-    let dark = Color32::from_rgb(0x1e, 0x1e, 0x1e);
-    // Play or Pause: the one light key.
-    let play_at = pos2(row.min.x + 14.0, y);
-    let big = ui.interact(
-        Rect::from_center_size(play_at, egui::Vec2::splat(28.0)),
-        ui.scope_id().with("video play"),
-        Sense::click(),
-    );
-    ui.painter().circle_filled(play_at, 14.0, if big.hovered() { Color32::WHITE } else { TEXT });
-    let (play, words) = if video.playing {
+    let play = Rect::from_center_size(pos2(row.min.x + 20.0, y), vec2(40.0, 26.0));
+    let (glyph, words) = if video.playing {
         (Icon::Pause, t("right.video.pause", "Pause"))
     } else {
         (Icon::Play, t("right.video.play", "Play"))
     };
-    let nudge = if video.playing { 0.0 } else { 1.0 };
-    let glyph = Rect::from_center_size(play_at + vec2(nudge, 0.0), egui::Vec2::splat(12.0));
-    icons::paint(ui.painter(), play, glyph, Color32::from_gray(17));
-    if clicked_by_pointer(&big.hint(words)) {
-        asked = Some(VideoRequest::TogglePause);
-    }
-    // Start Over, and Forward ten seconds.
-    let start_at = pos2(row.min.x + 45.0, y);
-    let start = round_key(ui, start_at, 26.0, "video start", dark, false);
-    icons::paint(ui.painter(), Icon::ToStart, Rect::from_center_size(start_at, egui::Vec2::splat(12.0)), TEXT);
-    if clicked_by_pointer(&start.hint(t("right.video.restart", "Start over, from the beginning"))) {
-        asked = Some(VideoRequest::Restart);
-    }
-    let forward_at = pos2(row.min.x + 75.0, y);
-    let forward = round_key(ui, forward_at, 26.0, "video forward", dark, false);
-    icons::paint(ui.painter(), Icon::Forward, Rect::from_center_size(forward_at, egui::Vec2::splat(15.0)), TEXT);
-    if clicked_by_pointer(&forward.hint(t("right.video.forward", "Forward 10 seconds")))
-        && let Some(length) = length
-    {
-        asked = Some(VideoRequest::Seek((video.position + VIDEO_STEP).min(length)));
-    }
-    // Sound and Loop, from the right: each the lighter grey while it is on.
-    let sound_at = pos2(row.max.x - 13.0, y);
-    if media_sound_key(ui, sound_at, video.muted, dark) {
+    let play = kit::mark_key(ui, play, id.with("video play"), glyph, 13.0, false).hint(words);
+    let mut asked = clicked_by_pointer(&play).then_some(VideoRequest::TogglePause);
+
+    let (sound, clicked) = media_sound_key(ui, row, video.muted);
+    if clicked {
         asked = Some(VideoRequest::Muted(!video.muted));
     }
-    let loop_at = pos2(row.max.x - 43.0, y);
-    let loop_hint = if video.looping {
-        t("right.video.looping", "Looping: it starts again at the end. Click to stop looping")
-    } else {
-        t("right.video.not_looping", "Not looping: it stops at the end. Click to loop")
-    };
-    let response = round_key(ui, loop_at, 26.0, "video loop", dark, video.looping);
-    let ink = if video.looping { TEXT } else { TEXT_FAINT };
-    icons::paint(ui.painter(), Icon::Loop, Rect::from_center_size(loop_at, egui::Vec2::splat(14.0)), ink);
-    if clicked_by_pointer(&response.hint(loop_hint)) {
-        asked = Some(VideoRequest::Looping(!video.looping));
-    }
-    // The bar between them, and the time left at its right.
-    let bar = Rect::from_x_y_ranges(row.min.x + 98.0..=row.max.x - 112.0, y - 8.0..=y + 8.0);
+
+    let bar = Rect::from_x_y_ranges(row.min.x + 52.0..=sound.min.x - 63.0, y - 9.0..=y + 9.0);
     let (shown, on_bar) = video_bar(ui, video, bar);
-    let left = length.map_or_else(|| "\u{2013}".to_owned(), |length| format!("\u{2212}{}", clock(length - shown)));
-    ui.painter().text(pos2(row.max.x - 64.0, y), Align2::RIGHT_CENTER, left, fixed(12.0), SCREEN_DIM);
+    let left = video.bounds().1.map(|end| (end - shown).max(0.0));
+    let words = left.map_or_else(|| "–".to_owned(), |left| format!("−{}", video_clock(left.ceil())));
+    let ink = video_left_ink(left, video.looping);
+    let at = pos2(sound.min.x - 7.0, y);
+    let font = fixed(12.0);
+    if ink == TALLY {
+        for offset in [vec2(-1.0, 0.0), vec2(1.0, 0.0), vec2(0.0, -1.0), vec2(0.0, 1.0)] {
+            ui.painter().text(at + offset, Align2::RIGHT_CENTER, &words, font.clone(), ink.gamma_multiply(0.22));
+        }
+    }
+    ui.painter().text(at, Align2::RIGHT_CENTER, words, font, ink);
     on_bar.or(asked)
+}
+
+fn video_handle(ui: &egui::Ui, video: &crate::home::VideoLive, row: Rect, open: bool) -> bool {
+    use sp_model::VideoEnd;
+    let id = egui::Id::unique("video controls");
+    let response = ui.interact(row, id, Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+    let corner = egui::CornerRadius { nw: 8, ne: 8, sw: if open { 0 } else { 8 }, se: if open { 0 } else { 8 } };
+    ui.painter().rect(row, corner, Color32::from_gray(21), Stroke::new(1.0, VIDEO_EDGE), StrokeKind::Inside);
+    let y = row.center().y;
+    kit::lamp(ui, pos2(row.min.x + 11.0, y), 6.0, id, video.playing.then_some(kit::OK), kit::Pace::Lamp);
+    let font = fixed_semibold(10.5);
+    let name = ui.painter().text(
+        pos2(row.min.x + 22.0, y),
+        Align2::LEFT_CENTER,
+        t("videocontrols.video", "VIDEO"),
+        font.clone(),
+        TEXT,
+    );
+    if !video.in_playlist {
+        let words = match video.end_action {
+            VideoEnd::Stop => t("videocontrols.then_stops", "Then stops"),
+            VideoEnd::Clear => t("videocontrols.then_clears", "Then clears"),
+            VideoEnd::Loop => t("videocontrols.loops", "Loops"),
+            VideoEnd::Next => t("videocontrols.then_next", "Then next"),
+        };
+        ui.painter().text(pos2(name.max.x + 10.0, y), Align2::LEFT_CENTER, words, FontId::proportional(11.5), TEXT_DIM);
+    }
+    let (words, icon) = if open {
+        (t("videocontrols.hide", "HIDE"), Icon::ChevronUp)
+    } else {
+        (t("videocontrols.controls", "CONTROLS"), Icon::ChevronDown)
+    };
+    ui.painter().text(pos2(row.max.x - 24.0, y), Align2::RIGHT_CENTER, words, font, TEXT_DIM);
+    icons::paint(ui.painter(), icon, Rect::from_center_size(pos2(row.max.x - 13.0, y), vec2(13.0, 13.0)), TEXT_DIM);
+    clicked_by_pointer(&response)
+}
+
+fn video_readout(ui: &egui::Ui, field: Rect, value: &str) {
+    kit::window(ui.painter(), field, 5.0);
+    let shown = spaced_within(ui, value, fixed(11.0), TEXT, 0.0, field.width() - 16.0);
+    if shown.elided {
+        ui.interact(field, ui.scope_id().with(("video readout", value)), Sense::hover()).full_name(value);
+    }
+    ui.painter().galley(pos2(field.min.x + 8.0, field.center().y - shown.size().y / 2.0), shown, TEXT);
+}
+
+fn video_choices<T: Copy>(
+    ui: &egui::Ui,
+    field: Rect,
+    id: egui::Id,
+    choices: &[(&str, T, bool)],
+    enabled: bool,
+) -> Option<T> {
+    let mut asked = None;
+    let gap = 4.0;
+    let wide = (field.width() + gap) / choices.len() as f32;
+    for (slot, &(words, value, on)) in choices.iter().enumerate() {
+        let cell = Rect::from_min_size(field.min + vec2(slot as f32 * wide, 1.0), vec2(wide - gap, 26.0));
+        let key = kit::word_key(ui, cell, id.with(words), words, on, enabled);
+        if clicked_by_pointer(&key) {
+            asked = Some(value);
+        }
+    }
+    asked
+}
+
+fn video_fold_row<R>(ui: &mut egui::Ui, caption: &str, field: impl FnOnce(&mut egui::Ui, Rect) -> R) -> R {
+    kit::fold_row_with_caption_size(ui, caption, kit::FIELD, 9.0, field)
+}
+
+fn video_controls(ui: &mut egui::Ui, video: &crate::home::VideoLive, panel: Rect) -> Option<crate::home::VideoRequest> {
+    use crate::home::VideoRequest;
+    use sp_model::VideoEnd;
+    let corner = egui::CornerRadius { nw: 0, ne: 0, sw: 8, se: 8 };
+    ui.painter().rect(panel, corner, Color32::from_gray(16), Stroke::new(1.0, VIDEO_EDGE), StrokeKind::Inside);
+    let id = ui.scope_id().with("video fold");
+    let mut ui = ui.new_child(
+        egui::UiBuilder::new()
+            .id_salt("video fold")
+            .max_rect(panel.shrink(VIDEO_FOLD_PADDING))
+            .layout(Layout::top_down(Align::Min)),
+    );
+    ui.spacing_mut().item_spacing.y = VIDEO_FOLD_GAP;
+    let (start, end) = video.bounds();
+    let time = |at: Option<f64>| at.map_or_else(|| "–".to_owned(), video_clock);
+    video_fold_row(&mut ui, t("videocontrols.file", "FILE"), |ui, field| video_readout(ui, field, &video.name));
+    video_fold_row(&mut ui, t("videocontrols.gone", "GONE"), |ui, field| {
+        let middle = field.center().x;
+        video_readout(ui, field.with_max_x(middle - 35.0), &video_clock(video.position - start));
+        ui.painter().text(
+            pos2(middle - 27.0, field.center().y),
+            Align2::LEFT_CENTER,
+            t("videocontrols.length", "LENGTH"),
+            fixed_semibold(10.5),
+            TEXT_DIM,
+        );
+        video_readout(ui, field.with_min_x(middle + 27.0), &time(end.map(|end| end - start)));
+    });
+    let end_action = video_fold_row(&mut ui, t("videocontrols.at_the_end", "AT THE END"), |ui, field| {
+        let options = [
+            (t("videocontrols.stop", "STOP"), VideoEnd::Stop),
+            (t("videocontrols.clear", "CLEAR"), VideoEnd::Clear),
+            (t("videocontrols.loop", "LOOP"), VideoEnd::Loop),
+            (t("videocontrols.next", "NEXT"), VideoEnd::Next),
+        ];
+        video_choices(
+            ui,
+            field,
+            id,
+            &options.map(|(label, end)| (label, VideoRequest::EndAction(end), end == video.end_action)),
+            true,
+        )
+    });
+    let jump = video_fold_row(&mut ui, t("videocontrols.jump", "JUMP"), |ui, field| {
+        let skip = |by| VideoRequest::Seek(video.clamp(video.position + by));
+        video_choices(
+            ui,
+            field,
+            id,
+            &[
+                (t("videocontrols.start", "START"), VideoRequest::Restart, false),
+                (t("videocontrols.back_ten", "−10 S"), skip(-10.0), false),
+                (t("videocontrols.back_one", "−1 S"), skip(-1.0), false),
+                (t("videocontrols.ahead_one", "+1 S"), skip(1.0), false),
+                (t("videocontrols.ahead_ten", "+10 S"), skip(10.0), false),
+            ],
+            end.is_some(),
+        )
+    });
+    let volume =
+        video_fold_row(&mut ui, t("videocontrols.volume", "VOLUME"), |ui, field| video_volume(ui, Some(video), field));
+    let starts = video_fold_row(&mut ui, t("videocontrols.starts_at", "STARTS AT"), |ui, field| {
+        video_point(
+            ui,
+            field,
+            time(Some(start)),
+            t("videocontrols.start_here", "START HERE"),
+            end.is_some_and(|end| video.position < end),
+            false,
+            VideoRequest::MarkStart,
+        )
+    });
+    let ends = video_fold_row(&mut ui, t("videocontrols.ends_at", "ENDS AT"), |ui, field| {
+        video_point(
+            ui,
+            field,
+            time(end),
+            t("videocontrols.end_here", "END HERE"),
+            end.is_some() && video.position > start,
+            video.settings.starts_at.is_some() || video.settings.ends_at.is_some(),
+            VideoRequest::MarkEnd,
+        )
+    });
+    end_action.or(jump).or(volume).or(starts).or(ends)
+}
+
+/// Settings and the preview adjust the same media item's sound.
+pub(crate) fn video_sound_settings(ui: &mut egui::Ui, state: &mut HomeState) {
+    let active = row_video(state);
+    let video = active.map(|(_, video)| video);
+    let asked = kit::fold_row(ui, t("videocontrols.volume", "VOLUME"), |ui, field| video_volume(ui, video, field));
+    if let (Some((layer, _)), Some(asked)) = (active, asked) {
+        layer.ask(state, asked);
+    }
+}
+
+fn video_volume(
+    ui: &egui::Ui,
+    video: Option<&crate::home::VideoLive>,
+    field: Rect,
+) -> Option<crate::home::VideoRequest> {
+    use crate::home::VideoRequest;
+    let volume = video.map_or(0, |video| video.settings.volume.min(100));
+    let dim = video.is_none_or(|video| video.muted);
+    let bar = field.with_max_x(field.max.x - 48.0).shrink2(vec2(6.0, 5.0));
+    let sense = if dim { Sense::hover() } else { Sense::click_and_drag() };
+    let interact = ui.interact(bar, ui.scope_id().with("video volume"), sense);
+    let level = f64::from(volume) / 100.0;
+    let level = interact
+        .interact_pointer_pos()
+        .filter(|_| !dim && (interact.dragged() || interact.drag_stopped() || clicked_by_pointer(&interact)))
+        .map_or(level, |pointer| f64::from(((pointer.x - bar.min.x) / bar.width()).clamp(0.0, 1.0)));
+    paint_video_fader(ui, bar, level as f32, 0.0, 1.0, dim);
+    let now = (level * 100.0).round() as u8;
+    ui.painter().text(
+        field.right_center(),
+        Align2::RIGHT_CENTER,
+        video.map_or_else(|| "–".to_owned(), |_| format!("{now}%")),
+        fixed(11.0),
+        if dim { TEXT_FAINT } else { TEXT },
+    );
+    (now != volume).then_some(VideoRequest::Volume(now))
+}
+
+fn video_point(
+    ui: &egui::Ui,
+    field: Rect,
+    time: String,
+    words: &str,
+    can_set: bool,
+    can_reset: bool,
+    set: crate::home::VideoRequest,
+) -> Option<crate::home::VideoRequest> {
+    let wide = kit::word_key_width(ui, &[words]);
+    let key = field.with_min_x(field.max.x - wide - 28.0).with_max_x(field.max.x - 28.0).shrink2(vec2(0.0, 1.0));
+    video_readout(ui, field.with_max_x(key.min.x - 6.0), &time);
+    let response = kit::word_key(ui, key, ui.scope_id().with(words), words, false, can_set);
+    if clicked_by_pointer(&response) {
+        return Some(set);
+    }
+    if can_reset {
+        let clear = field.with_min_x(field.max.x - 24.0);
+        let reset = ui.interact(clear, ui.scope_id().with((words, "reset")), Sense::click());
+        ui.painter().text(clear.center(), Align2::CENTER_CENTER, "×", fixed(15.0), TEXT_DIM);
+        if clicked_by_pointer(&reset.hint(t("videocontrols.reset_points", "Play the whole video"))) {
+            return Some(crate::home::VideoRequest::ResetPoints);
+        }
+    }
+    None
 }
 
 /// How tall the open media strip is: its top margin, its head, the room under that, a picture
@@ -7917,35 +8186,60 @@ fn transition_settings(ui: &mut egui::Ui, look: &mut sp_model::Transition, id: &
     }
 }
 
-/// The bar of the video on screen, in `bar`: a slim rounded track, the part played in white, the
-/// playhead under the pointer (and while dragged), and the time a click would go to over it.
-/// Clicking or dragging asks for the video to go there. Returns the time it shows, and what was
-/// asked.
+fn paint_video_fader(ui: &egui::Ui, bar: Rect, fraction: f32, from: f32, to: f32, dim: bool) {
+    let groove = Rect::from_center_size(bar.center(), vec2(bar.width(), 6.0));
+    let ink = |colour: Color32| if dim { colour.gamma_multiply(0.45) } else { colour };
+    let x = |fraction| groove.min.x + groove.width() * fraction;
+    ui.painter().rect(
+        groove,
+        3.0,
+        ink(Color32::from_gray(46)),
+        Stroke::new(1.0, Color32::from_gray(63)),
+        StrokeKind::Inside,
+    );
+    if fraction > from {
+        let gone = groove.with_min_x(x(from)).with_max_x(x(fraction));
+        ui.painter().rect_filled(gone, 3.0, ink(TEXT));
+    }
+    for hatch in [groove.with_max_x(x(from)), groove.with_min_x(x(to))] {
+        if hatch.width() > 0.0 {
+            let painter = ui.painter().with_clip_rect(hatch);
+            let stroke = Stroke::new(1.0, Color32::from_rgb(105, 47, 14));
+            for offset in (0..(hatch.width().ceil() as usize + 6)).step_by(4) {
+                let x = hatch.min.x - 6.0 + offset as f32;
+                painter.line_segment([pos2(x, hatch.max.y), pos2(x + 6.0, hatch.min.y)], stroke);
+            }
+        }
+    }
+    let cap = Rect::from_center_size(pos2(x(fraction), bar.center().y), vec2(12.0, 18.0));
+    if dim {
+        ui.painter().rect_filled(cap, 4.0, Color32::from_gray(42));
+    } else {
+        kit::cap(ui.painter(), cap);
+    }
+}
+
+/// The playhead follows a drag even when the player itself waits until the drag ends to seek.
 fn video_bar(ui: &mut egui::Ui, video: &crate::home::VideoLive, bar: Rect) -> (f64, Option<crate::home::VideoRequest>) {
     use crate::home::VideoRequest;
-    let clock = |seconds: f64| crate::audio::clock(std::time::Duration::from_secs_f64(seconds.max(0.0)));
-    let length = video.duration;
-    let response = ui.interact(bar, ui.scope_id().with("video bar"), Sense::click_and_drag());
-    let active = response.hovered() || response.dragged();
-    let track = Rect::from_center_size(bar.center(), vec2(bar.width(), if active { 6.0 } else { 4.0 }));
-    let seconds_at = |x: f32, length: f64| f64::from(((x - track.min.x) / track.width()).clamp(0.0, 1.0)) * length;
-    // While the playhead is dragged it follows the pointer, not the player, which catches up a
-    // moment later (or, playing through FFmpeg, at the end of the drag).
+    let length = video.duration.filter(|length| *length > 0.0);
+    let response = ui.interact(bar.expand2(vec2(6.0, 0.0)), ui.scope_id().with("video bar"), Sense::click_and_drag());
+    let seconds_at =
+        |x: f32, length: f64| video.clamp(f64::from(((x - bar.min.x) / bar.width()).clamp(0.0, 1.0)) * length);
     let dragged = length
         .zip(response.interact_pointer_pos().filter(|_| response.dragged() || response.drag_stopped()))
         .map(|(length, at)| seconds_at(at.x, length));
-    let shown = dragged.unwrap_or(video.position);
-    let fraction = length.map_or(0.0, |length| (shown / length.max(0.001)).clamp(0.0, 1.0));
-    let x = track.min.x + track.width() * fraction as f32;
-    ui.painter().rect_filled(track, 3.0, Color32::from_white_alpha(38));
-    ui.painter().rect_filled(Rect::from_min_max(track.min, pos2(x, track.max.y)), 3.0, Color32::WHITE);
-    if active && let Some(length) = length {
-        ui.painter().circle_filled(pos2(x, track.center().y), 7.0, Color32::WHITE);
+    let shown = dragged.unwrap_or_else(|| video.clamp(video.position));
+    let (start, end) = video.bounds();
+    let fraction = |seconds: f64| length.map_or(0.0, |length| (seconds / length) as f32);
+    paint_video_fader(ui, bar, fraction(shown), fraction(start), end.map_or(1.0, fraction), length.is_none());
+    if (response.hovered() || response.dragged())
+        && let Some(length) = length
+    {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-        // Where a click would go, over the bar.
         if let Some(hover) = response.hover_pos().filter(|_| !response.dragged()) {
-            let tip = clock(seconds_at(hover.x, length));
-            let at = pos2(hover.x.clamp(track.min.x + 16.0, track.max.x - 16.0), bar.min.y - 9.0);
+            let tip = video_clock(seconds_at(hover.x, length) - start);
+            let at = pos2(hover.x.clamp(bar.min.x + 16.0, bar.max.x - 16.0), bar.min.y - 9.0);
             let galley = ui.painter().layout_no_wrap(tip, FontId::proportional(11.0), TEXT);
             let pill = Rect::from_center_size(at, galley.size() + vec2(10.0, 4.0));
             ui.painter().rect_filled(pill, 4.0, Color32::from_black_alpha(200));
@@ -10088,7 +10382,7 @@ pub mod tests {
     }
 
     /// Runs the video's row of keys through frames of input, and returns what each frame asked
-    /// of the video. The row is 316 wide from 20 in, so its bar runs from 118 to 224.
+    /// of the video. The transport starts at (20, 20) and its groove runs from 72 to 205.
     fn video_frames(video: &crate::home::VideoLive, frames: &[Vec<Event>]) -> Vec<Option<crate::home::VideoRequest>> {
         let ctx = egui::Context::default();
         let mut asked = Vec::new();
@@ -10101,7 +10395,11 @@ pub mod tests {
                 ..RawInput::default()
             };
             let mut this = None;
-            let output = ctx.run_ui(input, |ui| this = video_row(ui, video, row));
+            let output = ctx.run_ui(input, |ui| {
+                let panel = Rect::from_min_size(pos2(20.0, 50.0), vec2(316.0, VIDEO_FOLD_HEIGHT));
+                let transport = video_row(ui, video, row);
+                this = video_controls(ui, video, panel).or(transport);
+            });
             output.drop_without_applying_deltas();
             asked.push(this);
         }
@@ -10112,20 +10410,19 @@ pub mod tests {
     fn the_playhead_follows_a_drag_and_the_video_goes_where_it_is_let_go() {
         use crate::home::VideoRequest;
         let video = crate::home::VideoLive {
-            name: "Walk-in".to_owned(),
-            position: 0.0,
+            position: 58.0,
             duration: Some(100.0),
-            playing: true,
             looping: false,
-            muted: false,
+            end_action: sp_model::VideoEnd::Stop,
+            ..announced_video("Walk-in")
         };
         // A drag along the bar, in the middle of the row's height.
         let frames = vec![
-            vec![Event::PointerMoved(pos2(130.0, 35.0))],
-            vec![press(pos2(130.0, 35.0), true)],
+            vec![Event::PointerMoved(pos2(149.0, 35.0))],
+            vec![press(pos2(149.0, 35.0), true)],
             vec![Event::PointerMoved(pos2(170.0, 35.0))],
-            vec![Event::PointerMoved(pos2(210.0, 35.0))],
-            vec![press(pos2(210.0, 35.0), false)],
+            vec![Event::PointerMoved(pos2(195.0, 35.0))],
+            vec![press(pos2(195.0, 35.0), false)],
             vec![],
         ];
         let asked = video_frames(&video, &frames);
@@ -10142,24 +10439,76 @@ pub mod tests {
     fn the_videos_keys_ask_for_what_they_say() {
         use crate::home::VideoRequest;
         let video = crate::home::VideoLive {
-            name: "Walk-in".to_owned(),
-            position: 5.0,
             duration: Some(100.0),
-            playing: true,
             looping: false,
-            muted: false,
+            end_action: sp_model::VideoEnd::Stop,
+            ..announced_video("Walk-in")
         };
-        // From the left: Play or Pause, Start Over, Forward; from the right: Sound, then Loop.
-        let click = |x: f32| {
-            let at = pos2(x, 35.0);
+        let click = |x: f32, y: f32| {
+            let at = pos2(x, y);
             let frames = vec![vec![Event::PointerMoved(at)], vec![press(at, true)], vec![press(at, false)], vec![]];
             video_frames(&video, &frames).into_iter().flatten().next()
         };
-        assert_eq!(click(34.0), Some(VideoRequest::TogglePause));
-        assert_eq!(click(65.0), Some(VideoRequest::Restart));
-        assert_eq!(click(95.0), Some(VideoRequest::Seek(15.0)));
-        assert_eq!(click(293.0), Some(VideoRequest::Looping(true)));
-        assert_eq!(click(323.0), Some(VideoRequest::Muted(true)));
+        assert_eq!(click(40.0, 35.0), Some(VideoRequest::TogglePause));
+        assert_eq!(click(120.0, 168.0), Some(VideoRequest::Restart));
+        assert_eq!(click(305.0, 168.0), Some(VideoRequest::Seek(15.0)));
+        assert_eq!(click(243.0, 136.0), Some(VideoRequest::EndAction(sp_model::VideoEnd::Loop)));
+        assert_eq!(click(302.0, 35.0), Some(VideoRequest::Muted(true)));
+        assert_eq!(click(275.0, 232.0), Some(VideoRequest::MarkStart));
+        assert_eq!(click(275.0, 264.0), Some(VideoRequest::MarkEnd));
+        assert_eq!(click(138.5, 35.0), Some(VideoRequest::Seek(50.0)));
+    }
+
+    #[test]
+    fn video_jumps_and_clicks_stay_between_the_points() {
+        use crate::home::VideoRequest;
+        let video = crate::home::VideoLive {
+            duration: Some(100.0),
+            position: 15.0,
+            settings: sp_model::VideoSettings { starts_at: Some(12.0), ends_at: Some(20.0), ..Default::default() },
+            ..announced_video("Walk-in")
+        };
+        let click = |x, y| {
+            let at = pos2(x, y);
+            let frames = [vec![Event::PointerMoved(at)], vec![press(at, true)], vec![press(at, false)], vec![]];
+            video_frames(&video, &frames).into_iter().flatten().next()
+        };
+        assert_eq!(click(166.0, 168.0), Some(VideoRequest::Seek(12.0)));
+        assert_eq!(click(306.0, 168.0), Some(VideoRequest::Seek(20.0)));
+        assert_eq!(click(72.0, 35.0), Some(VideoRequest::Seek(12.0)));
+        assert_eq!(click(204.0, 35.0), Some(VideoRequest::Seek(20.0)));
+        assert_eq!(click(318.0, 264.0), Some(VideoRequest::ResetPoints));
+    }
+
+    #[test]
+    fn video_time_left_changes_colour_at_thirty_and_ten_seconds_unless_looping() {
+        for (left, expected) in [(30.001, SCREEN_DIM), (30.0, CARE), (10.001, CARE), (10.0, TALLY), (0.0, TALLY)] {
+            assert_eq!(video_left_ink(Some(left), false), expected);
+            assert_eq!(video_left_ink(Some(left), true), SCREEN_DIM);
+        }
+        assert_eq!(video_left_ink(None, false), SCREEN_DIM);
+    }
+
+    #[test]
+    fn the_video_handle_only_names_the_end_action_until_the_fold_is_opened() {
+        let show = Show::new(Vec::new());
+        let name = "A rather distinctive video.mp4";
+        let mut state = HomeState { video_live: Some(announced_video(name)), ..Default::default() };
+        let folded = preview_frames(&show, &mut state, &[vec![]]);
+        assert!(folded.iter().any(|word| word == "VIDEO"));
+        assert!(folded.iter().any(|word| word == "CONTROLS"));
+        assert!(folded.iter().any(|word| word == "Loops"));
+        assert!(!folded.iter().any(|word| word.contains(name) || word == "FILE"));
+        if let Some(video) = state.video_live.as_mut() {
+            video.in_playlist = true;
+        }
+        let in_playlist = preview_frames(&show, &mut state, &[vec![]]);
+        assert!(!in_playlist.iter().any(|word| word == "Loops"));
+        state.video_controls_open = true;
+        let open = preview_frames(&show, &mut state, &[vec![]]);
+        assert!(open.iter().any(|word| word == "HIDE"));
+        assert!(open.iter().any(|word| word == "FILE"));
+        assert!(open.iter().any(|word| word.starts_with("A rather distinctive")));
     }
 
     /// Draws the preview block, 320 wide and as tall as in a tall window, at (10, 10), with what
@@ -10174,11 +10523,11 @@ pub mod tests {
             }
         }
         let ctx = egui::Context::default();
-        let block = Rect::from_min_size(pos2(10.0, 10.0), vec2(320.0, 316.0 + NEXT_LINE));
+        let block = Rect::from_min_size(pos2(10.0, 10.0), vec2(320.0, PREVIEW_HEIGHT + NEXT_LINE));
         let mut drawn = Vec::new();
         for (n, events) in frames.iter().enumerate() {
             let input = RawInput {
-                screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(400.0, 400.0))),
+                screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(400.0, 700.0))),
                 time: Some(n as f64 * 0.1),
                 events: events.clone(),
                 ..RawInput::default()
@@ -10203,6 +10552,9 @@ pub mod tests {
             playing: true,
             looping: true,
             muted: false,
+            end_action: sp_model::VideoEnd::Loop,
+            in_playlist: false,
+            settings: Default::default(),
         }
     }
 
@@ -10417,7 +10769,7 @@ pub mod tests {
         let shown = |video: bool, over_slides: bool| {
             Some(Shown { item, video: video.then(|| announced_video("Notices")), over_slides })
         };
-        let of = |state: &HomeState| row_video(state).map(|(of, video)| (of, video.name));
+        let of = |state: &HomeState| row_video(state).map(|(of, video)| (of, video.name.clone()));
         let mut state = HomeState {
             video_live: Some(announced_video("Walk-in")),
             announcement_media: shown(true, true),
@@ -11505,6 +11857,52 @@ pub mod tests {
     }
 
     #[test]
+    fn video_rows_keep_the_keys_in_place_and_the_fold_stays_open_for_the_next_video() {
+        let ctx = styled();
+        let show = Show::new(Vec::new());
+        let mut state = HomeState::default();
+        let draw = |state: &mut HomeState, time, events| {
+            let raw = RawInput {
+                screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1280.0, 1000.0))),
+                events,
+                time: Some(time),
+                ..RawInput::default()
+            };
+            let preview = crate::home::Preview { amount: 1.0, ..Default::default() };
+            let output = ctx.run_ui(raw, |ui| {
+                right_column(ui, &show, state, preview, &mut Vec::new(), |ui, state| {
+                    crate::live_tabs::live_tabs(ui, &show, state, &mut |_| None);
+                });
+            });
+            // The painted labels give the positions from this frame, even when the pointer's
+            // stored widget responses still have the positions they were hit-tested against.
+            let media = t("right.layer.media", "Media").to_uppercase();
+            let clear = t("right.clear_all", "Clear All");
+            let places = (place_of(&output, &media).expect(&media), place_of(&output, clear).expect(clear));
+            output.drop_without_applying_deltas();
+            places
+        };
+        let no_video = draw(&mut state, 0.0, vec![]);
+        state.video_live = Some(announced_video("First.mp4"));
+        let folded = draw(&mut state, 0.1, vec![]);
+        assert_eq!(no_video, folded);
+        assert!(!state.video_controls_open);
+        let handle = ctx.read_response(egui::Id::unique("video controls")).expect("handle drawn").rect.center();
+        draw(&mut state, 0.2, vec![Event::PointerMoved(handle)]);
+        draw(&mut state, 0.3, vec![press(handle, true)]);
+        draw(&mut state, 0.4, vec![press(handle, false)]);
+        assert!(state.video_controls_open);
+        assert_eq!(video_fold_room(&state), VIDEO_FOLD_HEIGHT);
+        let open = draw(&mut state, 0.5, vec![]);
+        assert_eq!(open.0.y - folded.0.y, VIDEO_FOLD_HEIGHT);
+        assert_eq!(open.1.y - folded.1.y, VIDEO_FOLD_HEIGHT);
+        state.video_live = None;
+        assert_eq!(draw(&mut state, 0.6, vec![]), no_video);
+        state.video_live = Some(announced_video("Second.mp4"));
+        assert_eq!(draw(&mut state, 0.7, vec![]), open);
+    }
+
+    #[test]
     fn a_short_window_keeps_every_key_and_gives_the_tabs_their_room() {
         let show = Show::new(vec![Arc::new(sp_model::parse_song_text("Song", "One\n\nTwo\n"))]);
         let places = |size: egui::Vec2| {
@@ -11580,8 +11978,9 @@ pub mod tests {
         // The tab keys are the size they always are, and the open tab keeps room under them.
         assert!((tabs[0].size() - usual_tabs[0].size()).length() < 0.01);
         let page = page.expect("the scroll area's bottom fade");
-        assert!((page - 101.0).abs() <= 1.0, "room for the open tab: {page}");
-        assert_eq!(tall_preview, Some(316.0 + NEXT_LINE));
+        // 101 points, less the room kept for the video's rows, which the page gives up.
+        assert!((page - (101.0 - VIDEO_ROOM_ADDED)).abs() <= 1.0, "room for the open tab: {page}");
+        assert_eq!(tall_preview, Some(PREVIEW_HEIGHT + NEXT_LINE));
     }
 
     #[test]
@@ -11870,6 +12269,7 @@ pub mod tests {
         video.duration = Some(100.0);
         let row = Rect::from_min_size(pos2(20.0, 20.0), vec2(316.0, 30.0));
         let scope = std::cell::Cell::new(None);
+        let fold_scope = std::cell::Cell::new(None);
         let frame = |asked: &mut Vec<VideoRequest>, events: Vec<Event>, time: f64| {
             let raw = RawInput {
                 screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(400.0, 300.0))),
@@ -11880,24 +12280,28 @@ pub mod tests {
             let output = ctx.run_ui(raw, |ui| {
                 scope.set(Some(ui.scope_id()));
                 asked.extend(video_row(ui, &video, row));
+                let panel = Rect::from_min_size(pos2(20.0, 50.0), vec2(316.0, VIDEO_FOLD_HEIGHT));
+                asked.extend(video_controls(ui, &video, panel));
+                fold_scope.set(Some(ui.scope_id().with("video fold")));
             });
             output.drop_without_applying_deltas();
             Vec::new()
         };
         frame(&mut Vec::new(), vec![], 0.1);
         let scope_id = scope.get().expect("the video keys were drawn");
-        for (name, request) in [
-            ("video play", VideoRequest::TogglePause),
-            ("video start", VideoRequest::Restart),
-            ("video forward", VideoRequest::Seek(15.0)),
-            ("video loop", VideoRequest::Looping(!video.looping)),
-            ("video sound", VideoRequest::Muted(!video.muted)),
-            ("video bar", VideoRequest::Seek(50.0)),
+        let fold_id = fold_scope.get().expect("the fold was drawn");
+        for (id, request) in [
+            (scope_id.with("video play"), VideoRequest::TogglePause),
+            (fold_id.with("START"), VideoRequest::Restart),
+            (fold_id.with("+10 S"), VideoRequest::Seek(15.0)),
+            (fold_id.with("STOP"), VideoRequest::EndAction(sp_model::VideoEnd::Stop)),
+            (scope_id.with("video sound"), VideoRequest::Muted(!video.muted)),
+            (scope_id.with("video bar"), VideoRequest::Seek(50.0)),
         ] {
             pressed_only_by_the_pointer(
                 &ctx,
                 &mut Vec::new(),
-                scope_id.with(name),
+                id,
                 frame,
                 |asked, _| asked.is_empty(),
                 |asked, _| asked.as_slice() == [request],

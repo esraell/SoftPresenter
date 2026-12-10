@@ -1283,6 +1283,8 @@ button.conn, .conn { order: 0; }
 .pg-ctx .lv-vid { display: flex; align-items: center; gap: 4px; margin: 0; }
 .pg-ctx .vk { width: 26px; height: 26px; flex: none; border-radius: 50%; } .pg-ctx .vk.big { width: 28px; height: 28px; background: var(--ink); color: #111; } .pg-ctx .vk.wide { width: auto; padding: 0 9px; border-radius: 999px; }
 .pg-ctx input[type=range] { flex: 1; min-width: 40px; width: auto; margin: 0 4px; accent-color: #d9d9d3; } .pg-ctx .tm { flex: none; font: 12px var(--mono); color: var(--screen-dim); min-width: 40px; text-align: right; margin-right: 4px; }
+.video-points { display: flex; flex-wrap: wrap; gap: 4px 12px; margin: 4px 2px 0; font: 10px var(--mono); color: var(--screen-dim); }
+.video-points b { color: var(--ink); }
 .pg-ctx .lv-line { margin: 0; font-size: 12px; }
 /* focus is a quiet grey ring, not the browser's blue; ticks and sliders are neutral (orange is for what is on screen) */
 :focus { outline: 0; } :focus-visible { outline: 2px solid var(--faint); outline-offset: 1px; }

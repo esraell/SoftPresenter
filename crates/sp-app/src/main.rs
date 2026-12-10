@@ -549,31 +549,69 @@ fn seek_audio(player: &mut audio::Player, state: &HomeState, to: Duration) {
     player.seek(track, to);
 }
 
+fn video_range(settings: sp_model::VideoSettings) -> sp_video::PlaybackRange {
+    sp_video::PlaybackRange { starts_at: settings.starts_at, ends_at: settings.ends_at }
+}
+
+/// Settings › Sound shows the video's level: open, it is drawn again when the sound changes.
+fn redraw_video_sound(running: &Running) {
+    if running.home_state.preferences_open && running.home_state.preferences_pane == home::Pane::Sound {
+        running.home_window.request_redraw();
+    }
+}
+
+fn set_video_volume(player: &mut sp_video::Player, volume: u8, silent: bool) {
+    player.set_volume(if silent { 0.0 } else { f32::from(volume.min(100)) / 100.0 });
+}
+
 /// Does what the operator asked of a playing video (on the media layer or the Announcements
-/// layer), and keeps the window's view of it (`live`) in step.
-fn ask_of_video(player: &mut sp_video::Player, live: &mut home::VideoLive, request: home::VideoRequest) {
+/// layer), returning settings to save with its item when changed.
+fn ask_of_video(
+    player: &mut sp_video::Player,
+    live: &mut home::VideoLive,
+    request: home::VideoRequest,
+    quiet: bool,
+) -> Option<sp_model::VideoSettings> {
     use home::VideoRequest;
+    let before = live.settings;
     match request {
         VideoRequest::TogglePause if player.playing() => player.pause(),
         VideoRequest::TogglePause => player.play(),
         VideoRequest::Restart => {
-            player.seek(0.0);
+            player.seek(live.bounds().0);
             player.play();
         }
-        VideoRequest::Looping(on) => {
-            player.set_looping(on);
-            live.looping = on;
+        VideoRequest::EndAction(end) => live.settings.end_action = Some(end),
+        VideoRequest::StartsAt(at) => live.settings.starts_at = at,
+        VideoRequest::EndsAt(at) => live.settings.ends_at = at,
+        VideoRequest::MarkStart => {
+            let now = player.position();
+            if live.bounds().1.is_some_and(|end| now < end) {
+                live.settings.starts_at = Some(now);
+            }
         }
-        VideoRequest::Muted(on) => {
-            player.set_volume(if on { 0.0 } else { 1.0 });
-            live.muted = on;
+        VideoRequest::MarkEnd => {
+            let now = player.position();
+            if now > live.bounds().0 {
+                live.settings.ends_at = Some(now);
+            }
         }
+        VideoRequest::ResetPoints => {
+            live.settings.starts_at = None;
+            live.settings.ends_at = None;
+        }
+        VideoRequest::Volume(volume) => live.settings.volume = volume,
+        VideoRequest::Muted(on) => live.muted = on,
         VideoRequest::Seek(to) => player.seek(to),
         VideoRequest::Scrub(to) if !player.uses_ffmpeg() => player.seek(to),
         VideoRequest::Scrub(_) => {}
     }
+    if before.volume != live.settings.volume || matches!(request, VideoRequest::Muted(_)) {
+        set_video_volume(player, live.settings.volume, quiet || live.muted);
+    }
     live.playing = player.playing();
     live.position = player.position();
+    (before != live.settings).then_some(live.settings)
 }
 
 /// Does an action that changes the window's own state: shows or hides a message or a prop,
@@ -4515,7 +4553,9 @@ impl App {
         if *id != item.id || !player.ready() || !player.playing() || player.problem().is_some() {
             return None;
         }
-        let to_end = player.duration().filter(|_| !player.looping()).map(|length| length - player.position());
+        // It ends at its end point, if it has one.
+        let end = video_range(item.video).bounds(player.duration()).1;
+        let to_end = end.filter(|_| !player.looping()).map(|end| end - player.position());
         let mut time = cycle.video_time;
         media::Countdown::video(
             now,
@@ -4830,11 +4870,60 @@ impl App {
         used
     }
 
-    /// Whether a video loops now: as it is set, unless a media playlist of several items is
-    /// playing, when it plays to its end so the next can follow.
+    /// The media playlist governs how its videos end. An older item keeps its loop preference
+    /// when it is the only item in the playlist, as it did before video controls were added.
     fn loops_now(&self, item: &MediaItem) -> bool {
-        let many = self.media_cycle.as_ref().is_some_and(|cycle| self.playlist_has_others(cycle.playlist, cycle.shown));
-        item.looping && !many
+        if let Some(cycle) = self.media_cycle.as_ref() {
+            !self.playlist_has_others(cycle.playlist, cycle.shown) && (item.video.end_action.is_some() || item.looping)
+        } else {
+            self.media_end_action(item) == sp_model::VideoEnd::Loop
+        }
+    }
+
+    fn media_end_action(&self, item: &MediaItem) -> sp_model::VideoEnd {
+        item.video.end_action.unwrap_or_else(|| sp_model::VideoEnd::from_looping(item.looping))
+    }
+
+    /// Apply the item's settings on both layers if it is playing on both.
+    fn keep_video_settings(&mut self, id: Uuid, settings: sp_model::VideoSettings) {
+        if self.show.set_media_video(id, settings) {
+            self.save_media_list();
+            self.sync_video();
+            self.sync_announcement_video_settings();
+        }
+    }
+
+    /// Follow an end action after the common player reaches the end of the playable range.
+    fn video_finished(&mut self, layer: sp_engine::Layer, end: sp_model::VideoEnd, id: Uuid) {
+        use sp_model::VideoEnd;
+        if !matches!(end, VideoEnd::Clear | VideoEnd::Next) {
+            return;
+        }
+        let next = (end == VideoEnd::Next).then(|| self.next_after_video(id)).flatten();
+        self.apply(vec![Command::Clear(layer)]);
+        if end == VideoEnd::Next {
+            match next {
+                Some(Some(item)) => self.start_item_as(item, false, true),
+                Some(None) => {}
+                None => {
+                    self.step_keys(true);
+                }
+            }
+        }
+    }
+
+    /// For a video in the service playlist, Next starts the next playable item after it.
+    fn next_after_video(&self, id: Uuid) -> Option<Option<usize>> {
+        let state = &self.running.as_ref()?.home_state;
+        let (stops, _) = self.playlist_stops();
+        let holds = |item: &service::Item| matches!(item, service::Item::Media { id: media, .. } if *media == id);
+        let items = &state.services.front().items;
+        let here = state
+            .services
+            .chosen
+            .filter(|at| items.get(*at).is_some_and(holds))
+            .or_else(|| items.iter().position(holds))?;
+        Some(stops.iter().enumerate().skip(here + 1).find(|(_, stop)| stop.startable()).map(|(at, _)| at))
     }
 
     /// How the media on screen fills the screen.
@@ -4878,14 +4967,22 @@ impl App {
             return;
         }
         if self.video.as_ref().map(|(id, _)| *id) == live.as_ref().map(|item| item.id) {
-            // The same video: it may have been told to loop or not.
-            let loops = live.as_ref().is_some_and(|item| self.loops_now(item));
-            if let (Some((_, player)), Some(running)) = (self.video.as_mut(), self.running.as_mut())
-                && let Some(shown) = running.home_state.video_live.as_mut()
-                && shown.looping != loops
-            {
-                player.set_looping(loops);
-                shown.looping = loops;
+            if let Some(item) = live.as_ref() {
+                let loops = self.loops_now(item);
+                let end = self.media_end_action(item);
+                let quiet = self.quiet();
+                if let (Some((_, player)), Some(running)) = (self.video.as_mut(), self.running.as_mut())
+                    && let Some(shown) = running.home_state.video_live.as_mut()
+                {
+                    player.set_looping(loops);
+                    player.set_playback_range(video_range(item.video));
+                    if shown.settings.volume != item.video.volume {
+                        set_video_volume(player, item.video.volume, quiet || shown.muted);
+                    }
+                    shown.looping = loops;
+                    shown.end_action = end;
+                    shown.settings = item.video;
+                }
             }
             return;
         }
@@ -4904,6 +5001,8 @@ impl App {
         let Some(item) = live else { return };
         let started = Instant::now();
         let loops = self.loops_now(&item);
+        let end_action = self.media_end_action(&item);
+        let in_playlist = self.media_cycle.is_some();
         let quiet = self.quiet();
         let Some(running) = self.running.as_mut() else { return };
         // The video behind the slide goes to the GPU from this thread only (the screens'), so
@@ -4916,18 +5015,19 @@ impl App {
                 let engine = if player.uses_ffmpeg() { "FFmpeg" } else { "the system's player" };
                 applog::event("video", &format!("opening {} with {engine}", item.path.display()));
                 player.set_looping(loops);
-                // A quiet run (a test) makes no sound: someone may be working at this computer.
-                if quiet {
-                    player.set_volume(0.0);
-                }
+                player.set_playback_range(video_range(item.video));
+                set_video_volume(&mut player, item.video.volume, quiet);
                 player.play();
                 running.home_state.video_live = Some(home::VideoLive {
                     name: item.name.clone(),
-                    position: 0.0,
-                    duration: None,
+                    position: player.position(),
+                    duration: player.duration(),
                     playing: true,
                     looping: loops,
                     muted: false,
+                    end_action,
+                    in_playlist,
+                    settings: item.video,
                 });
                 // The screens wait for its first picture from now, for so long at most.
                 self.video_wait =
@@ -5922,6 +6022,7 @@ impl App {
             Some(Err(problem)) => applog::problem("video", &format!("the new file couldn't take over: {problem}")),
             None => {}
         }
+        let in_playlist = self.playlist_shows_live_media();
         let (_, player) = self.video.as_mut()?;
         let running = self.running.as_mut()?;
         if let Some(problem) = player.problem() {
@@ -5940,9 +6041,9 @@ impl App {
                     Ok(mut fallback) => {
                         applog::event("video", &format!("playing {} with FFmpeg instead", item.path.display()));
                         fallback.set_looping(loops);
-                        if quiet {
-                            fallback.set_volume(0.0);
-                        }
+                        fallback.set_playback_range(video_range(item.video));
+                        let muted = running.home_state.video_live.as_ref().is_some_and(|live| live.muted);
+                        set_video_volume(&mut fallback, item.video.volume, quiet || muted);
                         fallback.play();
                         self.end_video_wait();
                         self.video_wait = (!fallback.ready())
@@ -5984,12 +6085,22 @@ impl App {
             return None;
         }
         if let Some(live) = running.home_state.video_live.as_mut() {
+            if !in_playlist
+                && player.ended()
+                && matches!(live.end_action, sp_model::VideoEnd::Clear | sp_model::VideoEnd::Next)
+            {
+                let end = live.end_action;
+                self.video_finished(sp_engine::Layer::Media, end, id);
+                return self.video.is_some().then(Instant::now);
+            }
             let (position, duration, playing) = (player.position(), player.duration(), player.playing());
             // The window shows whole seconds, so it is drawn again only when one passes, and only
             // while it shows them (in the row under the Program preview, not in the Edit view).
-            let changed =
-                live.position.floor() != position.floor() || live.duration != duration || live.playing != playing;
-            *live = home::VideoLive { position, duration, playing, ..live.clone() };
+            let changed = live.position.floor() != position.floor()
+                || live.duration != duration
+                || live.playing != playing
+                || live.in_playlist != in_playlist;
+            *live = home::VideoLive { position, duration, playing, in_playlist, ..live.clone() };
             if changed {
                 if running.home_state.preview_painted {
                     running.home_window.request_redraw();
@@ -6003,19 +6114,26 @@ impl App {
 
     /// Carries out what the operator asked of the video on screen.
     fn handle_video(&mut self) {
+        let quiet = self.quiet();
         let Some(running) = self.running.as_mut() else { return };
         let Some(request) = running.home_state.video_request.take() else { return };
-        let (Some((_, player)), Some(live)) = (self.video.as_mut(), running.home_state.video_live.as_mut()) else {
+        let (Some((id, player)), Some(live)) = (self.video.as_mut(), running.home_state.video_live.as_mut()) else {
             return;
         };
-        ask_of_video(player, live, request);
+        let id = *id;
+        let settings = ask_of_video(player, live, request, quiet);
         running.home_window.request_redraw();
+        redraw_video_sound(running);
         // Started over in a media playlist playing: the time it has of its own starts again.
         if request == home::VideoRequest::Restart
             && let Some(cycle) = self.media_cycle.as_mut()
         {
             cycle.video_time.start_over();
         }
+        if let Some(settings) = settings {
+            self.keep_video_settings(id, settings);
+        }
+        self.remote.stir();
     }
 
     /// Carries out what the Audio tab asked of the player, and tells the tab what is playing.
@@ -6747,6 +6865,7 @@ impl App {
         let Some(running) = self.running.as_mut() else {
             return;
         };
+        redraw_video_sound(running);
         running.end_mark_sent = end_mark;
         let slide = frame_slide(&self.show);
         // The slide Next would show, in the song's play order, for the stage screens.
@@ -14813,6 +14932,7 @@ impl App {
                     path,
                     fit: sp_model::ImageFit::Fill,
                     looping: true,
+                    video: Default::default(),
                     followed: false,
                     sample: None,
                 });
@@ -14831,6 +14951,7 @@ impl App {
                 id: entry.id,
                 fit: entry.fit,
                 looping: entry.looping,
+                video: entry.video,
                 sample: entry.sample.clone(),
                 ..MediaItem::new(name, path.clone())
             });

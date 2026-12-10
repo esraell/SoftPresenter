@@ -65,10 +65,6 @@
   "right.tab.numbered": "{tab}, nummeriert",
   "right.video.play": "Abspielen",
   "right.video.pause": "Pause",
-  "right.video.restart": "Von vorn beginnen",
-  "right.video.forward": "10 Sekunden vor",
   "right.video.muted": "Stumm. Klicke, um den Ton einzuschalten",
-  "right.video.sound": "Ton an. Klicke zum Stummschalten",
-  "right.video.looping": "Läuft in Schleife: beginnt am Ende von vorn. Klicke, um die Schleife zu beenden",
-  "right.video.not_looping": "Keine Schleife: hält am Ende an. Klicke für eine Schleife"
+  "right.video.sound": "Ton an. Klicke zum Stummschalten"
 }

@@ -1689,6 +1689,58 @@ pub struct NdiMedia {
     pub muted: bool,
 }
 
+/// What the video does after its last picture.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VideoEnd {
+    Stop,
+    Clear,
+    Loop,
+    Next,
+}
+
+impl VideoEnd {
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::Stop => "stop",
+            Self::Clear => "clear",
+            Self::Loop => "loop",
+            Self::Next => "next",
+        }
+    }
+
+    pub fn from_looping(looping: bool) -> Self {
+        if looping { Self::Loop } else { Self::Stop }
+    }
+}
+
+/// The video's settings shared by all the places its media item can play.
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct VideoSettings {
+    /// Absent in older lists, which use the layer's original looping behaviour.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub end_action: Option<VideoEnd>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub starts_at: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ends_at: Option<f64>,
+    #[serde(skip_serializing_if = "VideoSettings::full_volume")]
+    pub volume: u8,
+}
+
+impl Default for VideoSettings {
+    fn default() -> Self {
+        Self { end_action: None, starts_at: None, ends_at: None, volume: 100 }
+    }
+}
+
+impl VideoSettings {
+    fn full_volume(volume: &u8) -> bool {
+        *volume == 100
+    }
+}
+
 /// A picture, video or live source that can be shown behind the words. Only what
 /// identifies it is kept here; the pixels are loaded by the app.
 #[derive(Clone, Debug, PartialEq)]
@@ -1702,6 +1754,7 @@ pub struct MediaItem {
     pub fit: ImageFit,
     /// A video starts again at its end; one that doesn't stays on its last picture.
     pub looping: bool,
+    pub video: VideoSettings,
     /// Which of the sample backgrounds the app comes with this is, by the file name it came as
     /// ("Olive.jpg"); `None` for any other file. It stays when the file is renamed.
     pub sample: Option<String>,
@@ -1720,7 +1773,16 @@ impl MediaItem {
 
     /// A file in the media bin, filling the screen and, for a video, looping.
     pub fn new(name: String, path: std::path::PathBuf) -> MediaItem {
-        MediaItem { id: Uuid::new_v4(), name, path, fit: ImageFit::Fill, looping: true, sample: None, ndi: None }
+        MediaItem {
+            id: Uuid::new_v4(),
+            name,
+            path,
+            fit: ImageFit::Fill,
+            looping: true,
+            video: VideoSettings::default(),
+            sample: None,
+            ndi: None,
+        }
     }
 }
 

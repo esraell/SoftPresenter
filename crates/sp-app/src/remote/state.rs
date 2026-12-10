@@ -521,14 +521,17 @@ impl crate::App {
             self.show.live_media().and_then(|at| self.show.media().get(at)).map(|item| (item.id, item.name.clone()));
         let video = state.and_then(|s| s.video_live.clone());
         let video = video.map(|video| {
-            let position = Duration::from_secs_f64(video.position.max(0.0));
+            let position = Duration::try_from_secs_f64(video.position.max(0.0)).unwrap_or_default();
             let started_at = video.playing.then(|| self.remote.looks.anchor(VIDEO, now, position));
-            json!({
-                "name": video.name, "playing": video.playing, "loop": video.looping, "mute": video.muted,
-                "duration_ms": video.duration.map(|d| (d * 1000.0) as u64),
-                "started_at": started_at,
-                "position_ms": (!video.playing).then_some(position.as_millis() as u64),
-            })
+            let mut data = video.points_json();
+            data["name"] = json!(video.name);
+            data["playing"] = json!(video.playing);
+            data["loop"] = json!(video.looping);
+            data["mute"] = json!(video.muted);
+            data["duration_ms"] = json!(video.duration.map(|d| (d * 1000.0) as u64));
+            data["started_at"] = json!(started_at);
+            data["position_ms"] = json!((!video.playing).then_some(position.as_millis() as u64));
+            data
         });
         let cycle = self.media_cycle.as_ref().map(|cycle| (cycle.playlist, cycle.at, cycle.since));
         let state = self.running.as_ref().map(|r| &r.home_state);

@@ -67,10 +67,6 @@
   "right.tab.numbered": "{tab}, по номерам",
   "right.video.play": "Воспроизвести",
   "right.video.pause": "Пауза",
-  "right.video.restart": "Начать сначала",
-  "right.video.forward": "Вперёд на 10 секунд",
   "right.video.muted": "Без звука. Нажмите, чтобы включить звук",
-  "right.video.sound": "Звук включён. Нажмите, чтобы выключить",
-  "right.video.looping": "По кругу: в конце начинается снова. Нажмите, чтобы не повторять",
-  "right.video.not_looping": "Не по кругу: в конце останавливается. Нажмите, чтобы повторять по кругу"
+  "right.video.sound": "Звук включён. Нажмите, чтобы выключить"
 }

@@ -2051,6 +2051,59 @@ fn video_of_length(run: &Run, what: &str, file: &str, seconds: u32) -> Option<Pa
     Some(path)
 }
 
+#[test]
+fn saved_video_points_bound_playback_and_apply_the_end_action() {
+    let name = "saved_video_points_bound_playback_and_apply_the_end_action";
+    let Some(run) = Run::new(name) else { return };
+    let Some(video) = video_of_length(&run, name, "Trim.mkv", 24) else { return };
+    let blue = run.file("After.png");
+    write_png(&blue, [30, 90, 200]);
+    let copy = run.start(&[]);
+    copy.ok(&["media", "add", &video.to_string_lossy(), &blue.to_string_lossy()]);
+    copy.ok(&["media", "show", "Trim"]);
+    copy.ok(&["video", "pause"]);
+    let began = Instant::now();
+    while copy.ok(&["video", "status"]).data["ends_at"].as_f64() != Some(24.0) {
+        assert!(began.elapsed() < Duration::from_secs(30), "length never arrived{}", run.context());
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    copy.ok(&["video", "starts-at", "4"]);
+    copy.ok(&["video", "ends-at", "6"]);
+    copy.ok(&["video", "end", "stop"]);
+    copy.quit().assert_clean(&run);
+
+    let copy = run.start(&[]);
+    copy.ok(&["media", "show", "Trim"]);
+    let saved = copy.ok(&["video", "status"]).data;
+    assert_eq!(saved["starts_at"], 4.0);
+    assert_eq!(saved["ends_at"], 6.0);
+    assert_eq!(saved["end_action"], "stop");
+    assert!(saved["position"].as_f64().is_some_and(|at| (4.0..=6.0).contains(&at)), "{saved}");
+    let began = Instant::now();
+    loop {
+        let status = copy.ok(&["video", "status"]).data;
+        if status["playing"].as_bool() == Some(false) {
+            assert_eq!(status["position"], 6.0, "stopped at the set point: {status}");
+            break;
+        }
+        assert!(began.elapsed() < Duration::from_secs(30), "video did not stop{}", run.context());
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    copy.ok(&["video", "end", "clear"]);
+    let began = Instant::now();
+    while !copy.status()["media"].is_null() {
+        assert!(began.elapsed() < Duration::from_secs(30), "video stayed on{}", run.context());
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    copy.ok(&["playlist", "media", "Trim"]);
+    copy.ok(&["playlist", "header", "Pictures"]);
+    copy.ok(&["playlist", "media", "After"]);
+    copy.ok(&["playlist", "go", "Trim", "1"]);
+    copy.ok(&["video", "end", "next"]);
+    copy.wait_for("next playable item", Duration::from_secs(30), |status| status["media"] == "After.png");
+    copy.quit().assert_clean(&run);
+}
+
 /// How long the window's thread was busy, for each `[stall]` line of the log that says it was.
 fn stalls(log: &str) -> Vec<(f64, &str)> {
     log.lines()
