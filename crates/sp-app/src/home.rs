@@ -715,7 +715,11 @@ pub struct HomeState {
     pub props_changed: bool,
     /// The props on screen, in the order they were put on, and since when.
     pub props_live: Vec<(crate::props::Prop, std::time::Instant)>,
-    /// A prop being renamed, and its name as typed so far.
+    /// The prop whose settings are folded out in the Props tab.
+    pub prop_open: Option<sp_model::Uuid>,
+    /// Give a newly made prop's name field the keyboard on the next drawing.
+    pub prop_name_focus: bool,
+    /// A prop being renamed in the Edit view, and its name as typed so far.
     pub prop_rename: Option<(sp_model::Uuid, String)>,
     /// The macros, and true when they have changed and are to be saved.
     pub macros: Vec<crate::macros::Macro>,
@@ -2433,6 +2437,8 @@ impl Default for HomeState {
             actions_to_run: Vec::new(),
             actions_depth: 0,
             props_live: Vec::new(),
+            prop_open: None,
+            prop_name_focus: false,
             prop_rename: None,
             live_tab: 0,
             timers: Vec::new(),
@@ -5973,7 +5979,7 @@ fn prop_list(ui: &mut egui::Ui, state: &mut HomeState, thumb: &mut crate::studio
                 }
                 let auto_clear = prop.auto_clear;
                 let mut chose = None;
-                response.context_menu(|ui| chose = crate::live_tabs::prop_menu(ui, auto_clear, true).or(chose));
+                response.context_menu(|ui| chose = crate::live_tabs::prop_menu(ui, auto_clear).or(chose));
                 if response.double_clicked() {
                     chose = Some(crate::live_tabs::PropAsk::Rename);
                 }
@@ -16880,7 +16886,7 @@ mod tests {
     }
 
     #[test]
-    fn a_props_right_click_menu_offers_what_its_more_button_in_the_props_tab_does() {
+    fn a_props_right_click_menu_in_the_edit_view_offers_rename_and_clear_time() {
         use crate::live_tabs::PropAsk;
         use egui::PointerButton::{Primary, Secondary};
         let ctx = crate::studio::tests::styled();

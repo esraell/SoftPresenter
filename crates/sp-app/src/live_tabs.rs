@@ -4,8 +4,8 @@
 //! The tabs use small-capital headings and lists of cards. A card whose thing is on screen
 //! is marked in orange and a running timer lights a green lamp. The keys keep their grey and
 //! their width whatever they say, so nothing moves. What a card can do beyond its buttons is in
-//! its ⋯ menu, which a right-click on the card opens too. A timer's card itself takes a click,
-//! which opens the timer's settings under it (a second click folds them away); the card's keys
+//! its ⋯ menu, which a right-click on the card opens too. A timer, message or prop card takes
+//! a click to open its settings (a second click folds them away). The card's keys
 //! lie over it, so a click on one of them is that key's alone. A key that changes what the
 //! screens show (a message's or a prop's Show, a macro's Run, a stage layout) is pressed by the
 //! pointer alone, or by its number: never by Return or Space while it has the keyboard, since
@@ -172,8 +172,7 @@ fn kit_sample_asked() -> bool {
 const GAP: f32 = 7.0;
 /// The room inside a card, round what it holds.
 const CARD_MARGIN: egui::Margin = egui::Margin { left: 13, right: 10, top: 9, bottom: 9 };
-/// A card's square keys (start, reset, ⋯), and the room between the parts of a card.
-const CARD_KEY: f32 = 34.0;
+/// The room between the parts of a card.
 const CARD_GAP: f32 = 10.0;
 /// The face of a card's name.
 fn name_font() -> FontId {
@@ -1192,14 +1191,9 @@ pub enum PropAsk {
     Move(bool),
 }
 
-/// A prop's menu: behind its ⋯ and a right-click on its card in the Props tab, and a
-/// right-click on its picture in the Edit view (`in_editor`), where it is open already, so
-/// Edit in the Editor isn't offered, and where Delete asks first.
-pub fn prop_menu(ui: &mut egui::Ui, auto_clear: Option<u32>, in_editor: bool) -> Option<PropAsk> {
+/// The Edit view's prop menu. The prop opens from its picture and Delete asks first here.
+pub fn prop_menu(ui: &mut egui::Ui, auto_clear: Option<u32>) -> Option<PropAsk> {
     let mut asked = None;
-    if !in_editor && ui.button(t("tools.prop.edit", "Edit in the Editor")).clicked() {
-        asked = Some(PropAsk::Edit);
-    }
     ui.menu_button(t("tools.prop.clears_itself", "Clears Itself"), |ui| {
         for choice in [None, Some(5), Some(10), Some(15), Some(20), Some(30), Some(45), Some(60)] {
             let label = choice.map_or(t("tools.prop.never", "Never").to_owned(), |seconds| {
@@ -1281,14 +1275,32 @@ pub fn carry_out_prop_ask(state: &mut HomeState, index: usize, ask: PropAsk) -> 
     None
 }
 
+/// A Props tab card's menu, behind ⋯ and a right-click.
+fn prop_card_menu(ui: &mut egui::Ui) -> Option<PropAsk> {
+    let edit = kit::menu_row(ui, None, None, t("dash.prop.edit_in_editor", "Edit in the Editor"))
+        .hint(t("dash.prop.open_editor.hint", "Change what this prop shows in the editor."))
+        .clicked();
+    let duplicate = kit::menu_row(ui, None, None, t("tools.menu.duplicate", "Duplicate"))
+        .hint(t("dash.prop.duplicate.hint", "Make a copy of this prop."))
+        .clicked();
+    kit::menu_line(ui);
+    let delete = kit::menu_row(ui, None, None, t("tools.menu.delete", "Delete"))
+        .hint(t("dash.prop.delete.hint", "Delete this prop. Undo puts it back."))
+        .clicked();
+    if edit {
+        Some(PropAsk::Edit)
+    } else if duplicate {
+        Some(PropAsk::Duplicate)
+    } else {
+        delete.then_some(PropAsk::Delete)
+    }
+}
+
 fn props_tab(ui: &mut egui::Ui, state: &mut HomeState, thumb: &mut Thumb) {
     let (_, add) = heading(ui, t("right.tab.props", "Props"), Some(t("tools.prop.new", "New prop")));
     kit::under_heading(ui);
-    if add {
-        carry_out_prop_ask(state, 0, PropAsk::New);
-    }
-    if state.props.is_empty() {
-        empty_note(
+    if state.props.is_empty() && !add {
+        kit::note(
             ui,
             t(
                 "tools.prop.none",
@@ -1297,134 +1309,205 @@ fn props_tab(ui: &mut egui::Ui, state: &mut HomeState, thumb: &mut Thumb) {
         );
         return;
     }
-    let mut asked: Option<(usize, PropAsk)> = None;
-    let mut renamed: Option<Option<(sp_model::Uuid, String)>> = None;
-    let mut rename_started = std::mem::take(&mut state.rename_started);
-    let button_font = FontId::proportional(12.5);
-    let button_wide = flat_button_width(ui, &[t("tools.show", "Show"), t("tools.hide", "Hide")], &button_font, 13.0);
-    // The picture, 16 to 9.
-    let picture = vec2(62.0, 62.0 * 9.0 / 16.0);
-    for index in 0..state.props.len() {
-        let id = state.props[index].id;
+
+    ui.spacing_mut().item_spacing.y = kit::CARD_APART;
+    let mut asked = None;
+    let mut next_open = state.prop_open;
+    let select_name = std::mem::take(&mut state.prop_name_focus);
+    for (index, prop) in state.props.iter_mut().enumerate() {
+        let id = prop.id;
         let showing = state.props_live.iter().any(|(live, _)| live.id == id);
-        card(ui, if showing { CARD_SHOWN } else { CARD }, |ui, _| {
-            let prop = &state.props[index];
-            let width = ui.available_width();
-            let text_wide = width - picture.x - CARD_KEY - button_wide - 3.0 * CARD_GAP;
-            let name = fitted(ui, &prop.name, name_font(), TEXT, text_wide, 2);
-            // In one line beside the picture: a short form where the usual words don't fit.
-            let small = FontId::proportional(12.0);
-            let leaves = match prop.auto_clear {
-                None => fitting(
-                    ui,
-                    tk("tools.prop.stays", "Stays until taken off"),
-                    &[],
-                    small.clone(),
-                    0.0,
-                    text_wide,
-                    false,
-                ),
-                Some(seconds) => fitting(
-                    ui,
-                    tk("tools.prop.clears_after", "Clears itself after {seconds} s"),
-                    &[("seconds", &seconds.to_string())],
-                    small.clone(),
-                    0.0,
-                    text_wide,
-                    false,
-                ),
-            };
-            let sub = fitted(ui, &leaves, small, TEXT_FAINT, text_wide, 1);
-            let block = name.size().y + sub.size().y;
-            let (row, _) = ui.allocate_exact_size(vec2(width, block.max(CARD_KEY).max(picture.y)), Sense::hover());
-            let back = card_back(ui, row, egui::Id::unique(("prop card", id)));
-            // Its number, as its button: Hide while it is on screen, even edited or renamed since.
-            if numbered(ui, state, row, index) {
-                asked = Some((index, PropAsk::Show(!showing)));
-            }
-            let y = row.center().y;
-            let place = Rect::from_min_size(pos2(row.min.x, y - picture.y / 2.0), picture);
-            prop_picture(ui, thumb, place, 4.0, prop);
-            let left = place.max.x + CARD_GAP;
-            let top = y - block / 2.0;
-            let (name_tall, first_line) = (name.size().y, name.rows.first().map_or(15.0, |row| row.height()));
-            match state.prop_rename.as_mut().filter(|(renaming, _)| *renaming == id) {
-                Some((_, typed)) => {
-                    let start = pos2(left, top + first_line / 2.0);
-                    let look = crate::studio::Lettering::plain(name_font(), TEXT);
-                    let field = crate::studio::rename_field_at(ui, typed, &look, start, left + text_wide);
-                    if std::mem::take(&mut rename_started) {
-                        field.request_focus();
-                    }
-                    let (enter, escape) =
-                        ui.input(|input| (input.key_pressed(egui::Key::Enter), input.key_pressed(egui::Key::Escape)));
-                    if escape {
-                        renamed = Some(None);
-                    } else if enter || field.lost_focus() {
-                        renamed = Some(Some((id, typed.clone())));
-                    }
-                }
-                None => {
-                    ui.painter().galley(pos2(left, top), name, TEXT);
-                }
-            }
-            ui.painter().galley(pos2(left, top + name_tall), sub, TEXT_FAINT);
-            let more = Rect::from_min_size(pos2(row.max.x - CARD_KEY, y - CARD_KEY / 2.0), vec2(CARD_KEY, CARD_KEY));
-            let button =
-                Rect::from_min_size(pos2(more.min.x - CARD_GAP - button_wide, y - 15.0), vec2(button_wide, 30.0));
-            // On screen, as it was shown or as it is now, the button takes it off: a click on
-            // the card sends what was changed in it.
-            let (words, look, hint) = if showing {
-                (t("tools.hide", "Hide"), Flat::On, t("tools.prop.hide.hint", "Take this prop off the screens"))
-            } else {
-                (
-                    t("tools.show", "Show"),
-                    Flat::Plain,
-                    t("tools.prop.show.hint", "Show this prop over the slides on the audience screens"),
-                )
-            };
-            let toggle = egui::Id::unique(("prop show", id));
-            // Only the pointer's click shows or hides it (or its number): never Return or Space on
-            // the key while it has the keyboard, as a VoxLive card's Show.
-            if clicked_by_pointer(&flat_button(ui, button, toggle, words, button_font.clone(), look, true).hint(hint)) {
-                asked = Some((index, PropAsk::Show(!showing)));
-            }
-            let auto_clear = prop.auto_clear;
-            let more = more_key(ui, more, egui::Id::unique(("prop more", id)));
-            egui::Popup::menu(&more).show(|ui| {
-                if let Some(ask) = prop_menu(ui, auto_clear, false) {
-                    asked = Some((index, ask));
-                }
-            });
-            if back.double_clicked() {
-                asked = Some((index, PropAsk::Edit));
-            } else if showing && clicked_by_pointer(&back) {
+        let open = state.prop_open == Some(id);
+        let card_id = egui::Id::unique(("prop card", id));
+        let shown = kit::Card::new(card_id).open(open).lamp(showing.then_some(kit::HOT)).show(
+            ui,
+            prop,
+            |ui, row, prop| prop_head(ui, row, thumb, prop, showing),
+            |ui, prop| prop_settings(ui, prop, select_name),
+        );
+        let toggled = shown.toggled();
+        let head = shown.head.hint(t(
+            "dash.prop.card.hint",
+            "Open or close this prop's settings. A double-click opens it in the editor.",
+        ));
+        if numbered_at(ui, &state.numbers, head.rect, index) {
+            asked = Some((index, PropAsk::Show(!showing)));
+        }
+        if let Some(action) = shown.inner {
+            asked = Some((index, action));
+        }
+        if toggled {
+            next_open = (!open).then_some(id);
+            ui.ctx().request_repaint();
+            // A pointer click also puts any saved edits to a live prop on screen.
+            if showing && clicked_by_pointer(&head) {
                 asked = Some((index, PropAsk::Show(true)));
             }
-            back.hint(t("tools.prop.double_click", "Double-click to change it in the editor")).context_menu(|ui| {
-                if let Some(ask) = prop_menu(ui, auto_clear, false) {
-                    asked = Some((index, ask));
-                }
-            });
-        });
-    }
-    state.rename_started = rename_started;
-    match renamed {
-        Some(Some((id, name))) => {
-            if let Some(prop) = state.props.iter_mut().find(|prop| prop.id == id)
-                && !name.trim().is_empty()
-            {
-                prop.name = name.trim().to_owned();
-                state.props_changed = true;
-            }
-            state.prop_rename = None;
         }
-        Some(None) => state.prop_rename = None,
-        None => {}
+        if let Some((changed, edit)) = shown.fold {
+            state.props_changed |= changed;
+            if edit {
+                asked = Some((index, PropAsk::Edit));
+            }
+        }
+        if head.double_clicked() {
+            asked = Some((index, PropAsk::Edit));
+        }
+        if let Some(action) = kit::context_menu(&head, prop_card_menu).flatten() {
+            asked = Some((index, action));
+        }
     }
-    if let Some((index, ask)) = asked {
-        carry_out_prop_ask(state, index, ask);
+    state.prop_open = next_open;
+    if let Some((index, action)) = asked {
+        if action == PropAsk::Delete && state.prop_open == Some(state.props[index].id) {
+            state.prop_open = None;
+        }
+        carry_out_prop_ask(state, index, action);
+        ui.ctx().request_repaint();
     }
+
+    if add {
+        let base = t("tools.prop.default_name", "Prop");
+        let name = kit::fresh_name(state.props.iter().map(|prop| prop.name.as_str()), base);
+        let prop = crate::props::Prop::new(name);
+        state.prop_open = Some(prop.id);
+        state.prop_name_focus = true;
+        state.props.push(prop);
+        state.props_changed = true;
+        ui.ctx().request_repaint();
+    }
+}
+
+fn prop_head(
+    ui: &mut egui::Ui,
+    row: Rect,
+    thumb: &mut Thumb,
+    prop: &crate::props::Prop,
+    showing: bool,
+) -> Option<PropAsk> {
+    let id = prop.id;
+    let y = row.center().y;
+    let picture = Rect::from_min_size(pos2(row.min.x, y - 17.0), vec2(34.0 * 16.0 / 9.0, 34.0));
+    kit::window(ui.painter(), picture, 4.0);
+    prop_picture(ui, thumb, picture, 4.0, prop);
+
+    let (show, hide) = (t("tools.show", "Show"), t("tools.hide", "Hide"));
+    let wide = kit::word_key_width(ui, &[show, hide]);
+    let more = Rect::from_center_size(pos2(row.max.x - 13.0, y), vec2(26.0, 26.0));
+    let button = Rect::from_center_size(pos2(more.min.x - 8.0 - wide / 2.0, y), vec2(wide, kit::FIELD));
+    let left = picture.max.x + 8.0;
+    let name = fitted(ui, &prop.name, name_font(), TEXT, button.min.x - 8.0 - left, 2);
+    let top = y - name.size().y / 2.0;
+    ui.painter().galley(pos2(left, top), name, TEXT);
+
+    let hint = if showing {
+        t("tools.prop.hide.hint", "Take this prop off the screens")
+    } else {
+        t("tools.prop.show.hint", "Show this prop over the slides on the audience screens")
+    };
+    let toggle = kit::word_key(
+        ui,
+        button,
+        egui::Id::unique(("prop show", id)),
+        if showing { hide } else { show },
+        showing,
+        true,
+    )
+    .hint(hint);
+    let more = more_key(ui, more, egui::Id::unique(("prop more", id)));
+    let menu = kit::menu(&more, prop_card_menu).flatten();
+    if clicked_by_pointer(&toggle) { Some(PropAsk::Show(!showing)) } else { menu }
+}
+
+/// The fold keeps each setting as it is left. Returns whether a setting changed and whether
+/// the editor was asked for.
+fn prop_settings(ui: &mut egui::Ui, prop: &mut crate::props::Prop, select_name: bool) -> (bool, bool) {
+    let id = prop.id;
+    let mut changed = false;
+    kit::fold_row(ui, t("dialogs.new.name", "Name"), |ui, rect| {
+        let field = egui::Id::unique(("prop name", id));
+        if select_name {
+            kit::select_all(ui, field, &prop.name);
+        }
+        let edited = kit::edit_field(ui, rect, field, &prop.name, "");
+        edited.response.hint(t("dash.prop.name.hint", "This prop's name in the list."));
+        if let Some(name) = edited.kept {
+            prop.name = name;
+            changed = true;
+        }
+    });
+    let edit = kit::fold_row(ui, t("dash.prop.design", "Design"), |ui, rect| {
+        kit::word_key(
+            ui,
+            rect,
+            egui::Id::unique(("prop open editor", id)),
+            t("dash.prop.open_editor", "Open in the editor"),
+            false,
+            true,
+        )
+        .hint(t("dash.prop.open_editor.hint", "Change what this prop shows in the editor."))
+        .clicked()
+    });
+    kit::fold_row(ui, t("dash.prop.picture", "Picture"), |ui, rect| {
+        let words = prop_picture_name(prop).unwrap_or_else(|| t("dash.prop.made_in_editor", "Made in the editor"));
+        kit::window(ui.painter(), rect, 6.0);
+        let label = fitted(ui, words, FontId::proportional(13.0), TEXT, rect.width() - 18.0, 1);
+        let at = rect.left_center() + vec2(9.0, -label.size().y / 2.0);
+        ui.interact(rect, egui::Id::unique(("prop picture field", id)), Sense::hover()).full_name_and_hint(
+            t("dash.prop.picture.hint", "The picture this prop shows."),
+            label.elided.then_some(words),
+        );
+        ui.painter().galley(at, label, TEXT);
+    });
+
+    let on = prop.auto_clear.is_some();
+    let about = if on {
+        t("dash.prop.clears.on", "After these seconds")
+    } else {
+        t("dash.prop.clears.off", "Stays until you hide it")
+    };
+    let (keys, chosen, field) = kit::fold_switch_with_field(
+        ui,
+        egui::Id::unique(("prop clears", id)),
+        t("dash.prop.clears", "Clears itself"),
+        about,
+        on,
+        on.then_some(54.0),
+    );
+    for key in keys {
+        key.hint(t("dash.prop.clears.hint", "Choose whether the prop clears itself after a time."));
+    }
+    if let (Some(seconds), Some(rect)) = (prop.auto_clear, field) {
+        let edited = kit::EditField::new(egui::Id::unique(("prop seconds", id)), &seconds.to_string())
+            .fixed_width()
+            .show(ui, rect);
+        edited.response.hint(t("dash.prop.seconds.hint", "How many seconds the prop stays on screen."));
+        if let Some(kept) = edited.kept
+            && let Ok(seconds) = kept.parse::<u32>()
+            && seconds > 0
+        {
+            prop.auto_clear = Some(seconds);
+            changed = true;
+        }
+    }
+    if let Some(on) = chosen {
+        prop.auto_clear = on.then_some(30);
+        changed = true;
+    }
+    if changed {
+        ui.ctx().request_repaint();
+    }
+    (changed, edit)
+}
+
+fn prop_picture_name(prop: &crate::props::Prop) -> Option<&str> {
+    let [object] = prop.slide.objects.as_slice() else { return None };
+    let sp_model::ObjectKind::Image { file, file_name, .. } = &object.kind else { return None };
+    let path = std::path::Path::new(file);
+    if object.hidden || crate::media::is_video(path) {
+        return None;
+    }
+    file_name.as_deref().filter(|name| !name.is_empty()).or_else(|| path.file_name()?.to_str())
 }
 
 /// The songs an action can name, each with its key: those in the library, in order.
@@ -4067,6 +4150,160 @@ mod tests {
     }
 
     #[test]
+    fn prop_cards_fold_and_show_does_only_that() {
+        let (ctx, show) = (egui::Context::default(), show());
+        let props = ["Logo", "Welcome"].map(|name| crate::props::Prop::new(name.to_owned()));
+        let [logo, welcome] = props.each_ref().map(|prop| prop.id);
+        let mut state = HomeState { live_tab: 2, props: Vec::from(props), ..HomeState::default() };
+        let card = |id| egui::Id::unique(("prop card", id)).with("card");
+        let show_key = egui::Id::unique(("prop show", logo));
+        click(&ctx, &show, &mut state, show_key, egui::Vec2::ZERO);
+        assert_eq!(state.props_live[0].0.id, logo);
+        assert_eq!(state.prop_open, None);
+        click(&ctx, &show, &mut state, card(logo), egui::Vec2::ZERO);
+        assert_eq!(state.prop_open, Some(logo));
+        click(&ctx, &show, &mut state, show_key, egui::Vec2::ZERO);
+        assert!(state.props_live.is_empty());
+        assert_eq!(state.prop_open, Some(logo));
+        click(&ctx, &show, &mut state, card(welcome), egui::Vec2::ZERO);
+        assert_eq!(state.prop_open, Some(welcome));
+        click(&ctx, &show, &mut state, card(welcome), egui::Vec2::ZERO);
+        assert_eq!(state.prop_open, None);
+        assert!(state.props_live.is_empty(), "clicking a hidden prop's card never shows it");
+    }
+
+    #[test]
+    fn a_live_prop_has_a_plain_plate_lit_lamp_and_latched_hide() {
+        let (ctx, show) = (egui::Context::default(), show());
+        let prop = crate::props::Prop::new("Logo".to_owned());
+        let id = prop.id;
+        let mut state = HomeState { live_tab: 2, props: vec![prop], ..HomeState::default() };
+        let key = egui::Id::unique(("prop show", id));
+        let card = egui::Id::unique(("prop card", id));
+        let lamp = card.with("card lamp");
+        frame(&ctx, &show, &mut state, vec![], next(&ctx));
+        let dark = kit::lit_amount(&ctx, lamp, false, kit::Pace::Lamp);
+        assert_eq!(dark, 0.0);
+        click(&ctx, &show, &mut state, key, egui::Vec2::ZERO);
+        let (texts, blocks) = drawn(&ctx, &show, &mut state, vec![Event::PointerMoved(pos2(2.0, 2.0))], next(&ctx));
+        let key = ctx.read_response(key).expect("prop key").rect;
+        let plate = ctx.read_response(card.with("card")).expect("prop card").rect;
+        assert!(key.contains(place_of(&texts, "Hide")));
+        assert!(
+            blocks.iter().any(|(rect, fill)| {
+                *fill == kit::SEL && rect.contains(key.center()) && rect.min.y == key.min.y + 1.0
+            })
+        );
+        assert!(blocks.iter().any(|(rect, fill)| *fill == kit::plate_face(false) && *rect == plate));
+        assert_eq!(ctx.data(|data| data.get_temp::<Color32>(lamp.with("lamp colour"))), Some(kit::HOT));
+        assert!(kit::lit_amount(&ctx, lamp, true, kit::Pace::Lamp) > dark);
+    }
+
+    #[test]
+    fn a_prop_keeps_its_clear_time_until_switched_off() {
+        use crate::studio::tests::key;
+        let (ctx, show) = (egui::Context::default(), show());
+        let prop = crate::props::Prop::new("Logo".to_owned());
+        let id = prop.id;
+        let mut state = HomeState { live_tab: 2, prop_open: Some(id), props: vec![prop], ..HomeState::default() };
+        for _ in 0..4 {
+            frame(&ctx, &show, &mut state, vec![], next(&ctx));
+        }
+        let clears = egui::Id::unique(("prop clears", id));
+        click(&ctx, &show, &mut state, clears.with("on"), egui::Vec2::ZERO);
+        assert_eq!(state.props[0].auto_clear, Some(30));
+        let seconds = egui::Id::unique(("prop seconds", id));
+        click(&ctx, &show, &mut state, seconds, egui::Vec2::ZERO);
+        let select_all = Event::Key {
+            key: egui::Key::A,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::COMMAND,
+        };
+        frame(&ctx, &show, &mut state, vec![select_all], next(&ctx));
+        frame(&ctx, &show, &mut state, vec![Event::Text("45".to_owned())], next(&ctx));
+        assert_eq!(state.props[0].auto_clear, Some(30), "the draft waits in the field");
+        frame(&ctx, &show, &mut state, vec![key(egui::Key::Enter)], next(&ctx));
+        assert_eq!(state.props[0].auto_clear, Some(45));
+        click(&ctx, &show, &mut state, clears.with("off"), egui::Vec2::ZERO);
+        assert_eq!(state.props[0].auto_clear, None);
+    }
+
+    #[test]
+    fn a_props_design_key_opens_the_editor() {
+        let (ctx, show) = (egui::Context::default(), show());
+        let mut prop = crate::props::Prop::new("Logo".to_owned());
+        let id = prop.id;
+        assert_eq!(prop_picture_name(&prop), None);
+        prop.slide = sp_model::Slide::new(vec![sp_model::Object::image(
+            "Images/logo.png".to_owned(),
+            "Logo".to_owned(),
+            200,
+            100,
+        )]);
+        let mut state = HomeState { live_tab: 2, prop_open: Some(id), props: vec![prop], ..HomeState::default() };
+        for _ in 0..4 {
+            frame(&ctx, &show, &mut state, vec![], next(&ctx));
+        }
+        let texts = frame(&ctx, &show, &mut state, vec![], next(&ctx));
+        place_of(&texts, "logo.png");
+        let editor = egui::Id::unique(("prop open editor", id));
+        click(&ctx, &show, &mut state, editor, egui::Vec2::ZERO);
+        let draft = state.editing.expect("the prop opened in the editor");
+        assert_eq!((draft.at.presentation, draft.at.slide), (crate::props::PROP_SLOT, 0));
+    }
+
+    #[test]
+    fn adding_props_names_them_and_selects_the_newest_name() {
+        use crate::studio::tests::key;
+        let (ctx, show) = (egui::Context::default(), show());
+        let mut state = HomeState { live_tab: 2, ..HomeState::default() };
+        let add = egui::Id::unique(("tab heading +", "Props"));
+        click(&ctx, &show, &mut state, add, egui::Vec2::ZERO);
+        click(&ctx, &show, &mut state, add, egui::Vec2::ZERO);
+        let names: Vec<_> = state.props.iter().map(|prop| prop.name.as_str()).collect();
+        assert_eq!(names, ["Prop", "Prop 2"]);
+        let second = state.props[1].id;
+        assert_eq!(state.prop_open, Some(second));
+        let name = egui::Id::unique(("prop name", second));
+        assert!(ctx.memory(|memory| memory.has_focus(name)));
+        frame(&ctx, &show, &mut state, vec![Event::Text("Logo".to_owned())], next(&ctx));
+        frame(&ctx, &show, &mut state, vec![key(egui::Key::Enter)], next(&ctx));
+        assert_eq!(state.props[1].name, "Logo");
+    }
+
+    #[test]
+    fn a_prop_cards_menus_offer_edit_duplicate_and_delete() {
+        use crate::studio::tests::click_frames;
+        let show = show();
+        for right_click in [false, true] {
+            let ctx = egui::Context::default();
+            let prop = crate::props::Prop::new("Logo".to_owned());
+            let id = prop.id;
+            let mut state = HomeState { live_tab: 2, props: vec![prop], ..HomeState::default() };
+            let before = frame(&ctx, &show, &mut state, vec![], next(&ctx));
+            if right_click {
+                let card = egui::Id::unique(("prop card", id)).with("card");
+                let at = ctx.read_response(card).expect("prop card").rect.center();
+                for events in click_frames(at, egui::PointerButton::Secondary) {
+                    frame(&ctx, &show, &mut state, events, next(&ctx));
+                }
+            } else {
+                let more = egui::Id::unique(("prop more", id));
+                click(&ctx, &show, &mut state, more, egui::Vec2::ZERO);
+            }
+            let texts = frame(&ctx, &show, &mut state, vec![], next(&ctx));
+            let mut labels = texts.iter().map(|(text, _)| text.as_str());
+            for (label, _) in &before {
+                assert_eq!(labels.next(), Some(label.as_str()));
+            }
+            assert_eq!(labels.collect::<Vec<_>>(), ["Edit in the Editor", "Duplicate", "Delete"]);
+            assert_eq!(state.prop_open, None, "the menu leaves the fold closed");
+        }
+    }
+
+    #[test]
     fn clicking_live_overlay_cards_takes_edits_and_leaves_unchanged_overlays_alone() {
         let show = show();
         let ctx = egui::Context::default();
@@ -4082,7 +4319,7 @@ mod tests {
         let message_key = egui::Id::unique(("message show", message_id));
         let message_card = egui::Id::unique(("message card", message_id)).with("card");
         let prop_key = egui::Id::unique(("prop show", prop_id));
-        let prop_card = egui::Id::unique(("prop card", prop_id));
+        let prop_card = egui::Id::unique(("prop card", prop_id)).with("card");
         click(&ctx, &show, &mut state, message_key, egui::Vec2::ZERO);
         state.live_tab = 2;
         click(&ctx, &show, &mut state, prop_key, egui::Vec2::ZERO);
@@ -4538,7 +4775,7 @@ mod tests {
                 drawn(&ctx, events, |ui| live_tabs(ui, &show, state, &mut |_| None))
             };
             let card_id = egui::Id::unique((place, id));
-            let card_id = if tab == 1 { card_id.with("card") } else { card_id };
+            let card_id = if matches!(tab, 1 | 2) { card_id.with("card") } else { card_id };
             let card = || ctx.read_response(card_id).expect("drawn").rect;
             let before = letters(drawn_tab(&mut state, vec![]), words);
             let was = card();
@@ -4548,7 +4785,10 @@ mod tests {
                     state.message_selected = Some(id);
                     state.message_name_focus = true;
                 }
-                2 => state.prop_rename = Some(renaming),
+                2 => {
+                    state.prop_open = Some(id);
+                    state.prop_name_focus = true;
+                }
                 3 => state.macro_rename = Some(renaming),
                 _ => ctx.data_mut(|data| {
                     data.insert_temp(egui::Id::unique("audio track renaming"), renaming);
@@ -4558,13 +4798,15 @@ mod tests {
             drawn_tab(&mut state, vec![]).drop_without_applying_deltas();
             same_letters(&before, &letters(drawn_tab(&mut state, vec![]), words), place);
             assert_eq!(card(), was, "{place}: as tall, in the same place");
-            if tab == 1 {
-                let name = egui::Id::unique(("message name", id));
+            if matches!(tab, 1 | 2) {
+                let field = if tab == 1 { "message name" } else { "prop name" };
+                let name = egui::Id::unique((field, id));
                 assert!(ctx.memory(|memory| memory.has_focus(name)));
                 drawn_tab(&mut state, vec![Event::Text("Another name".to_owned())]).drop_without_applying_deltas();
                 drawn_tab(&mut state, vec![key(egui::Key::Escape)]).drop_without_applying_deltas();
                 assert!(!ctx.memory(|memory| memory.has_focus(name)), "{place}: Escape ends it");
-                assert_eq!(state.messages[0].name, words, "Escape drops the draft");
+                let saved = if tab == 1 { &state.messages[0].name } else { &state.props[0].name };
+                assert_eq!(saved, words, "Escape drops the draft");
             } else {
                 drawn_tab(&mut state, vec![key(egui::Key::Escape)]).drop_without_applying_deltas();
                 assert!(state.prop_rename.is_none() && state.macro_rename.is_none(), "{place}: Escape ends it");

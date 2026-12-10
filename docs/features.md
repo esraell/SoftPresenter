@@ -1235,19 +1235,20 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   Leaves by itself on to start at 15 seconds, or type another number. Click a live message's
   card to put its edits on screen. Hide or the card's number takes it off. Its ⋯ menu has
   Duplicate and Delete. Undo puts a deleted message back.
-- **Props**: things that stay over the slides until taken off, made in the editor, with an
-  optional time to clear themselves. A timer shown in a prop disappears with the prop and keeps
-  counting. Each prop is a card with a small picture of it, its name, Show
-  or Hide (the card is tinted orange while it shows), and ⋯ with Edit in the Editor (a
-  double-click does the same), Clears Itself, Rename, Duplicate and Delete. The Props key (off
-  a Mac, F4 too) takes them all off. In the Edit view, under Props, they are also made (Add), copied
-  (Duplicate), moved (↑ and ↓, or dragged) and deleted (at once; Undo puts it back, open
-  again); a prop's right-click menu there has Clears Itself, Rename, Duplicate and Delete, and
-  the strip under the picture of one that shows is orange. With no props, Edit › Props shows
-  the list empty, with Add to make the first; with the last prop deleted there, the list stays,
-  empty.
-  Editing a prop on screen leaves it as it was until you click its card; its button reads
-  Hide while it is on screen, edited or renamed or not, and takes it off, as its number does.
+- **Props**: things that stay over the slides until taken off. Press + to make a prop with a
+  small box of words. Each card has a small preview, its name, Show or Hide, and an orange
+  lamp while it is on screen. Click the card to fold out its name, Open in the editor, its
+  picture's file name (or Made in the editor), and Clears itself. Switch Clears itself on to
+  start at 30 seconds, or type another number. Double-click the card to open it in the editor
+  too. The ⋯ and right-click menus have Edit in the Editor, Duplicate and Delete. Undo puts a
+  deleted prop back. Editing a live prop leaves it as it was on screen until you click its
+  card. Hide or the card's number takes it off. The Props key (off a Mac, F4 too) takes them
+  all off. A timer shown in a prop disappears with it and keeps counting.
+  In the Edit view, under Props, they are also made (Add), copied (Duplicate), moved
+  (↑ and ↓, or dragged) and deleted (Undo puts the prop back, open again). A prop's
+  right-click menu there has Clears Itself, Rename, Duplicate and Delete, and the strip
+  under a prop's picture is orange while it shows. With no props, the Edit view's list is
+  empty, with Add to make one.
 - **Macros**: steps done in turn, which clear layers (all, or the slide, the media, the props,
   the message, the audio or the announcements alone), show or hide messages and props, start,
   stop or reset timers, switch the audience screens, go to songs, show a picture from the
