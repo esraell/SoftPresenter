@@ -8,6 +8,7 @@
   "topbar.view.bible.hint": "{bible}; auch {key}",
   "topbar.view.edit.hint": "Editor",
   "topbar.find": "Lied, Zeile oder Vers suchen",
+  "topbar.find.short": "Suchen",
   "topbar.find.hint": "Nach einem Lied (Titel oder Textzeile), einer Bibelstelle oder einem Vers suchen (drücke / oder {key})",
   "topbar.settings": "Einstellungen",
   "topbar.quick_help": "Schnellhilfe: Schalte sie ein und zeige dann auf etwas, um zu sehen, was es tut. Für alle Tasten drücke ?",
