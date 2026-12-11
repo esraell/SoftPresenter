@@ -93,12 +93,35 @@ pub fn unreadable_told(unreadable: &[Unreadable]) -> Option<String> {
 }
 
 /// Reads the library's own song files: the songs, and each file that couldn't be read, with
-/// why (never left out unsaid).
+/// why (never left out unsaid). A large library's files are read and taken apart by several
+/// threads at once ([`library_readers`]); what comes back is what reading them one after
+/// another gives, in the same order, with the same words.
 pub fn load_library(paths: &[PathBuf]) -> (Vec<Loaded>, Vec<Unreadable>) {
+    load_library_by(paths, library_readers(paths.len()))
+}
+
+/// A library of fewer files than twice this is read on the calling thread alone; a larger one by
+/// a thread for each this many files, up to [`library_readers`]' limit. A song file takes some
+/// 0.2 ms to read on a slow PC (9,894 in 1,967 ms), so each thread has at least some 13 ms of
+/// work there, far more than starting it costs.
+const FILES_PER_READER: usize = 64;
+
+/// How many threads read a library of `files` song files at start: one, the calling thread, for
+/// a small one, else a thread for each [`FILES_PER_READER`] files, as many as the computer has
+/// processors for, from 2 to 8 (as a deck's pages are drawn).
+fn library_readers(files: usize) -> usize {
+    let most = std::thread::available_parallelism().map_or(2, |n| n.get()).clamp(2, 8);
+    (files / FILES_PER_READER).clamp(1, most)
+}
+
+/// [`load_library`] by `readers` threads. The threads only read the files and take them apart;
+/// every word (why a file can't be read) is made here, on the calling thread, in the files'
+/// order, in the language set for this thread, as before.
+fn load_library_by(paths: &[PathBuf], readers: usize) -> (Vec<Loaded>, Vec<Unreadable>) {
     let mut songs = Vec::new();
     let mut unreadable = Vec::new();
-    for path in paths {
-        let read = read_song_file(path).and_then(|song| {
+    for (path, read) in paths.iter().zip(in_order(paths, readers, |path| read_song(path))) {
+        let read = read.map_err(|why| why.words()).and_then(|song| {
             if song.slide_count() == 0 {
                 Err(t("notices.import.no_slides_reason", "no slides found").to_owned())
             } else {
@@ -111,6 +134,39 @@ pub fn load_library(paths: &[PathBuf]) -> (Vec<Loaded>, Vec<Unreadable>) {
         }
     }
     (songs, unreadable)
+}
+
+/// `each` of every item, in the items' order, by up to `threads` threads at once. The items are
+/// cut into that many runs, one after another; the calling thread takes the first run itself,
+/// so with one thread nothing is started and the items are taken one after another, here. A
+/// thread that can't be started leaves its run to the calling thread. A panic in any run is the
+/// caller's, with its own words, once every thread has stopped: nothing is given back of a part.
+fn in_order<I: Sync, R: Send>(items: &[I], threads: usize, each: impl Fn(&I) -> R + Sync) -> Vec<R> {
+    let each = &each;
+    let take = move |run: &[I]| run.iter().map(each).collect::<Vec<R>>();
+    let mut runs = items.chunks(items.len().div_ceil(threads.max(1)).max(1));
+    let first = runs.next().unwrap_or_default();
+    std::thread::scope(|scope| {
+        let others: Vec<_> = runs
+            .map(|run| {
+                std::thread::Builder::new()
+                    .name("library reader".to_owned())
+                    .spawn_scoped(scope, move || take(run))
+                    .map_err(|_| run)
+            })
+            .collect();
+        let mut all = take(first);
+        for other in others {
+            match other {
+                Ok(thread) => match thread.join() {
+                    Ok(taken) => all.extend(taken),
+                    Err(panic) => std::panic::resume_unwind(panic),
+                },
+                Err(run) => all.extend(take(run)),
+            }
+        }
+        all
+    })
 }
 
 /// The extension of SoftPresenter's own song file.
@@ -824,12 +880,37 @@ fn document_text(_path: &Path) -> Result<String, String> {
 
 /// Reads one of SoftPresenter's own song files.
 pub fn read_song_file(path: &Path) -> Result<Presentation, String> {
-    let size = std::fs::metadata(path).map_err(|e| e.to_string())?.len();
-    if size > LARGEST_SONG_FILE * 4 {
-        return Err(t("notices.import.too_large_file", "too large to be a song file").to_owned());
+    read_song(path).map_err(|why| why.words())
+}
+
+/// Why a song file couldn't be read, kept as what it is until it is said: a thread of the
+/// library's readers says nothing, and the calling thread says it in its language.
+enum NotRead {
+    /// The system's own words.
+    System(String),
+    TooLarge,
+    Reader(Reason),
+}
+
+impl NotRead {
+    /// In the language set, as [`read_song_file`] says it.
+    fn words(&self) -> String {
+        match self {
+            NotRead::System(said) => said.clone(),
+            NotRead::TooLarge => t("notices.import.too_large_file", "too large to be a song file").to_owned(),
+            NotRead::Reader(reason) => reason_words(reason),
+        }
     }
-    let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
-    from_json(&text).map_err(|reason| reason_words(&reason))
+}
+
+/// [`read_song_file`], with why it couldn't be read not said yet.
+fn read_song(path: &Path) -> Result<Presentation, NotRead> {
+    let size = std::fs::metadata(path).map_err(|e| NotRead::System(e.to_string()))?.len();
+    if size > LARGEST_SONG_FILE * 4 {
+        return Err(NotRead::TooLarge);
+    }
+    let text = std::fs::read_to_string(path).map_err(|e| NotRead::System(e.to_string()))?;
+    from_json(&text).map_err(NotRead::Reader)
 }
 
 /// True for a SoftPresenter song file, of either extension.
@@ -1666,5 +1747,225 @@ mod tests {
         assert!(song.slide_count() >= 6);
         assert!(song.slides().any(|(_, s)| s.text_for(&Role::translation()).is_some()));
         assert!(song.slides().any(|(_, s)| s.objects.len() == 1));
+    }
+
+    /// A song written for the tests, the size of a usual one: three parts of two slides, in two
+    /// languages.
+    fn test_song(n: usize) -> Presentation {
+        let words = format!(
+            "[Verse 1]\nMorning comes to field {n}\nThe lane runs down to the river\n--\nУтро приходит в поле {n}\nДорога бежит к реке\n\n\
+             The gate is open wide\nThe swallows know the way\n--\nВорота открыты\nЛасточки знают путь\n\n\
+             [Chorus]\nSing out, test song {n}\nOver the hills and home\n--\nПой, тестовая песня {n}\nЧерез холмы домой\n\n\
+             Sing out, the day is long\nThe road will bring us home\n--\nПой, день долог\nДорога приведёт домой\n\n\
+             [Verse 2]\nEvening falls on field {n}\nThe lamps are lit along the river\n--\nВечер на поле {n}\nФонари горят у реки\n\n\
+             The gate is closing now\nThe swallows rest till day\n--\nВорота закрываются\nЛасточки спят до утра"
+        );
+        parse_song_text(&format!("Test Song {n:05}"), &words)
+    }
+
+    /// A library made for the tests, in the order its files are read: `good` songs, and spread
+    /// among them from the first file to the last every kind of file that can't be read, a file
+    /// whose name isn't text where the system allows one, a second copy of a song under another
+    /// name, and a file listed twice.
+    fn a_library_with_every_kind_of_file(dir: &TempDir, good: usize) -> Vec<PathBuf> {
+        let mut paths: Vec<PathBuf> = (0..good)
+            .map(|n| {
+                let song = test_song(n);
+                dir.write(&format!("{}.{SONG_EXTENSION}", song.id), to_json(&song).as_bytes())
+            })
+            .collect();
+        let mut broken = Vec::new();
+        let id = sp_model::Uuid::new_v4();
+        broken.push(dir.write(&format!("{id}.{SONG_EXTENSION}"), b"{\"format\": \"softpresenter-pres"));
+        broken.push(dir.write(&format!("Empty.{SONG_EXTENSION}"), b""));
+        let newer = format!(
+            r#"{{"format":"softpresenter-presentation","version":999,"id":"{}","title":"Evening Hymn"}}"#,
+            sp_model::Uuid::new_v4()
+        );
+        broken.push(dir.write(&format!("Newer.{SONG_EXTENSION}"), newer.as_bytes()));
+        broken.push(dir.write(&format!("Other.{SONG_EXTENSION}"), br#"{"format":"a-shopping-list","version":1}"#));
+        broken.push(dir.write(&format!("No version.{SONG_EXTENSION}"), br#"{"format":"softpresenter-presentation"}"#));
+        let damaged = br#"{"format":"softpresenter-presentation","version":1,"title":5}"#;
+        broken.push(dir.write(&format!("Damaged.{SONG_EXTENSION}"), damaged));
+        let mut empty = parse_song_text("No Slides", "Words\n");
+        empty.groups.clear();
+        broken.push(dir.write(&format!("{}.{SONG_EXTENSION}", empty.id), to_json(&empty).as_bytes()));
+        let large = dir.0.join(format!("Large.{SONG_EXTENSION}"));
+        std::fs::File::create(&large).unwrap().set_len(LARGEST_SONG_FILE * 4 + 1).unwrap();
+        broken.push(large);
+        let folder = dir.0.join(format!("Folder.{SONG_EXTENSION}"));
+        std::fs::create_dir_all(&folder).unwrap();
+        broken.push(folder);
+        broken.push(dir.0.join(format!("Gone.{SONG_EXTENSION}")));
+        broken.push(dir.write(&format!("Не текст ☼.{SONG_EXTENSION}"), &[0xff, 0xfe, 0x00, 0x7b, 0x80]));
+        #[cfg(unix)]
+        {
+            use std::os::unix::ffi::OsStrExt;
+            use std::os::unix::fs::PermissionsExt;
+            let locked = test_song(good + 1);
+            let path = dir.write(&format!("{}.{SONG_EXTENSION}", locked.id), to_json(&locked).as_bytes());
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
+            broken.push(path);
+            // Not text: Linux keeps such a name, a Mac refuses to make one.
+            let odd = dir.0.join(std::ffi::OsStr::from_bytes(b"Caf\xe9 \xff.sppres"));
+            if std::fs::write(&odd, b"{\"format\": \"softpresenter-pres").is_ok() {
+                broken.push(odd);
+            }
+        }
+        let first = paths[0].clone();
+        let copy = dir.0.join(format!("Copy of the first.{SONG_EXTENSION}"));
+        std::fs::copy(&first, &copy).unwrap();
+        broken.push(copy);
+        broken.push(paths[good / 2].clone());
+        let gap = good / broken.len();
+        for (n, path) in broken.into_iter().enumerate().rev() {
+            paths.insert(n * gap, path);
+        }
+        let last = dir.write(&format!("Last.{SONG_EXTENSION}"), b"[]");
+        paths.push(last);
+        paths
+    }
+
+    /// The library read by several threads at once is, to the byte, the library read by one:
+    /// the same songs from the same files in the same order, and each file that can't be read
+    /// with the same title, id and reason, in the language of the thread that asked.
+    #[test]
+    fn the_library_read_by_several_threads_is_the_one_read_by_one() {
+        use crate::i18n::{Language, with_language};
+        let dir = TempDir::new("library-by-threads");
+        let paths = a_library_with_every_kind_of_file(&dir, 500);
+        let read = |readers: usize| {
+            let (songs, unreadable) = with_language(Language::Russian, || load_library_by(&paths, readers));
+            let songs: Vec<(PathBuf, String)> =
+                songs.iter().map(|loaded| (loaded.path.clone(), to_json(&loaded.song))).collect();
+            (songs, unreadable)
+        };
+        let (songs, unreadable) = read(1);
+        assert!(songs.len() >= 502, "the songs, the copy and the one listed twice: {}", songs.len());
+        assert!(unreadable.len() >= 12, "each kind that can't be read: {unreadable:?}");
+        assert_eq!(songs.len() + unreadable.len(), paths.len(), "every file is told of");
+        let reason_of = |title: &str| unreadable.iter().find(|u| u.title == title).map(|u| u.reason.as_str());
+        assert_eq!(reason_of("No Slides"), Some("слайды не найдены"));
+        assert_eq!(reason_of("Large"), Some("слишком большой для файла песни"));
+        assert_eq!(reason_of("Evening Hymn").map(|reason| reason.contains("SoftPresenter")), Some(true));
+        for readers in [2, 3, 7, 8, 13, paths.len(), paths.len() + 5] {
+            let (by_several, unreadable_by_several) = read(readers);
+            assert!(
+                by_several == songs,
+                "{readers} threads: {} songs, not {}, the first different at {:?}",
+                by_several.len(),
+                songs.len(),
+                by_several.iter().zip(&songs).position(|(a, b)| a != b)
+            );
+            assert_eq!(unreadable_by_several, unreadable, "{readers} threads");
+        }
+        assert_eq!(load_library(&paths).0.len(), songs.len(), "load_library itself, by as many as it chooses");
+    }
+
+    /// Whatever the number of threads, everything comes back in its order; with one, all of it is
+    /// taken on the calling thread and no thread is started.
+    #[test]
+    fn items_come_back_in_their_order_however_many_threads_take_them() {
+        let here = std::thread::current().id();
+        for count in [0, 1, 2, 7, 64, 65, 129, 1000] {
+            let items: Vec<usize> = (0..count).collect();
+            for threads in [0, 1, 2, 3, 8, 13, count + 1] {
+                let taken = in_order(&items, threads, |&n| (n, std::thread::current().id()));
+                let order: Vec<usize> = taken.iter().map(|(n, _)| *n).collect();
+                assert_eq!(order, items, "{count} items by {threads} threads");
+                let elsewhere = taken.iter().filter(|(_, thread)| *thread != here).count();
+                if threads <= 1 || count <= 1 {
+                    assert_eq!(elsewhere, 0, "{count} items by {threads} threads: all taken here");
+                } else {
+                    assert!(elsewhere > 0, "{count} items by {threads} threads: some taken by the others");
+                }
+            }
+        }
+    }
+
+    /// A panic while a file is read, on the calling thread or another, is the caller's, with its
+    /// own words: the start stops as it did when the files were read one after another, and never
+    /// goes on with part of the library.
+    #[test]
+    fn a_panic_in_any_run_is_the_callers_and_nothing_is_given_back() {
+        let items: Vec<usize> = (0..100).collect();
+        for threads in [1, 4] {
+            for at in [0, 99] {
+                let caught = std::panic::catch_unwind(|| {
+                    in_order(&items, threads, |&n| if n == at { panic!("item {n} could not be taken") } else { n })
+                });
+                let panic = caught.expect_err("the panic reaches the caller");
+                assert_eq!(
+                    panic.downcast_ref::<String>().map(String::as_str),
+                    Some(format!("item {at} could not be taken").as_str()),
+                    "{threads} threads, at {at}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_small_library_is_read_on_the_calling_thread() {
+        for files in [0, 1, FILES_PER_READER, FILES_PER_READER * 2 - 1] {
+            assert_eq!(library_readers(files), 1, "{files} files");
+        }
+        assert_eq!(library_readers(FILES_PER_READER * 2), 2);
+        assert!((2..=8).contains(&library_readers(10_000)), "{}", library_readers(10_000));
+    }
+
+    /// How long 10,000 song files take to read, by one thread and by as many as a library that
+    /// big gets, and a few small libraries by one and by two. Run by hand, in a release build:
+    /// `cargo test --release -p sp-app --bins load::tests::reading_ten_thousand -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "a measurement, run by hand"]
+    fn reading_ten_thousand_songs_by_one_thread_and_by_several() {
+        use std::time::{Duration, Instant};
+        const SONGS: usize = 10_000;
+        let dir = TempDir::new("ten-thousand-songs");
+        let paths: Vec<PathBuf> = (0..SONGS)
+            .map(|n| {
+                let song = test_song(n);
+                dir.write(&format!("{}.{SONG_EXTENSION}", song.id), to_json(&song).as_bytes())
+            })
+            .collect();
+        let bytes: u64 = paths.iter().map(|path| std::fs::metadata(path).map_or(0, |meta| meta.len())).sum();
+        let time = |paths: &[PathBuf], readers: usize| {
+            let began = Instant::now();
+            let (songs, unreadable) = load_library_by(paths, readers);
+            let took = began.elapsed();
+            assert_eq!((songs.len(), unreadable.len()), (paths.len(), 0));
+            took
+        };
+        let ms =
+            |all: &[Duration]| all.iter().map(|took| format!("{:.1}", took.as_secs_f64() * 1000.0)).collect::<Vec<_>>();
+        let readers = library_readers(SONGS);
+        let _warm = time(&paths, readers);
+        let (mut by_one, mut by_several) = (Vec::new(), Vec::new());
+        for _ in 0..3 {
+            by_one.push(time(&paths, 1));
+            by_several.push(time(&paths, readers));
+        }
+        println!(
+            "{SONGS} song files of {} bytes on average; {} processors; {readers} readers.\n  by one thread (ms): {:?}\n  by {readers} threads (ms): {:?}",
+            bytes / SONGS as u64,
+            std::thread::available_parallelism().map_or(0, |n| n.get()),
+            ms(&by_one),
+            ms(&by_several),
+        );
+        for small in [32, 64, 128, 256] {
+            let paths = &paths[..small];
+            let (mut by_one, mut by_two) = (Vec::new(), Vec::new());
+            for _ in 0..20 {
+                by_one.push(time(paths, 1));
+                by_two.push(time(paths, 2));
+            }
+            by_one.sort();
+            by_two.sort();
+            println!(
+                "  {small} files, the middle of 20 runs (ms): by one {:?}, by two {:?}",
+                ms(&by_one[10..11]),
+                ms(&by_two[10..11])
+            );
+        }
     }
 }
