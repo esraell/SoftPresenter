@@ -33,6 +33,13 @@
   "quickhelp.find.again": "Знову пошукати файли пісень.",
   "quickhelp.find.another": "Пошукати файли пісень в іншій папці.",
   "quickhelp.fold": "Розгорнути чи згорнути цю частину картки.",
+  "quickhelp.inspector.align_left": "Вирівняти текст за лівим краєм поля.",
+  "quickhelp.inspector.align_centre": "Вирівняти кожен рядок тексту по центру поля.",
+  "quickhelp.inspector.align_right": "Вирівняти текст за правим краєм поля.",
+  "quickhelp.inspector.align_justify": "Розтягнути кожен рядок тексту до обох країв поля.",
+  "quickhelp.inspector.align_top": "Розмістити текст угорі поля.",
+  "quickhelp.inspector.align_middle": "Розмістити текст посередині поля за висотою.",
+  "quickhelp.inspector.align_bottom": "Розмістити текст унизу поля.",
   "quickhelp.inspector.box": "Сама рамка: її місце, розмір, поворот, вигляд і порядок.",
   "quickhelp.inspector.behind_theme": "Використовує тло рамки із шаблону.",
   "quickhelp.inspector.build": "Як рамка зʼявляється на слайді й зникає з нього.",
@@ -213,6 +220,7 @@
   "quickhelp.tools.timer.overrun": "Рахувати далі після кінця, щоб було видно, на скільки перевищено час.",
   "quickhelp.tools.timer.time": "Час: хвилини й секунди або час доби.",
   "quickhelp.tools.timer.period": "Виберіть, на який час налаштовано таймер: до полудня чи після.",
+  "quickhelp.topbar.clock": "Поточний час на цьому компʼютері.",
   "quickhelp.transition.pick": "Змінювати слайди так.",
   "quickhelp.transition.sheet": "Усі види зміни слайдів, із тривалістю й напрямом."
 }

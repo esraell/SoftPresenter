@@ -121,6 +121,7 @@ impl Hint for Response {
             return self;
         }
         said(&self, what.text());
+        helps(&self);
         if is_on(&self.ctx) { self.on_hover_text(what) } else { self }
     }
 
@@ -131,6 +132,7 @@ impl Hint for Response {
             noted(&self);
             if !self.enabled() {
                 describe(&self, why.text());
+                helps(&self);
             }
         }
         self.on_disabled_hover_text(why)
@@ -142,6 +144,7 @@ impl Hint for Response {
             return self;
         }
         said(&self, why.text());
+        helps(&self);
         self.on_hover_text(why)
     }
 
@@ -166,6 +169,10 @@ impl Hint for Response {
         if !what.is_empty() {
             describe(&self, what);
         }
+        // Its name is what it is, on or off: a line for Quick Help too.
+        if !what.is_empty() || !name.is_empty() {
+            helps(&self);
+        }
         if what.is_empty() || !is_on(&self.ctx) { self.full_name(name.to_owned()) } else { self.hint(what.to_owned()) }
     }
 
@@ -176,6 +183,7 @@ impl Hint for Response {
             return self.full_name(whole.to_owned());
         }
         said(&self, what.text());
+        helps(&self);
         if is_on(&self.ctx) {
             let both = format!("{whole}\n{}", what.text());
             self.on_hover_text(both)
@@ -194,12 +202,13 @@ impl Hint for Response {
             return self;
         }
         said(&self, what.text());
+        helps(&self);
         self.on_hover_text(what)
     }
 
     fn no_hint(self) -> Self {
-        #[cfg(test)]
-        tests::saw(self.id);
+        noted(&self);
+        helps(&self);
         self
     }
 }
@@ -220,6 +229,13 @@ fn said(response: &Response, words: &str) {
 fn noted(_response: &Response) {
     #[cfg(test)]
     tests::saw(_response.id);
+}
+
+/// Notes, in the tests, that the control has a line to show while Quick Help is on (what it does,
+/// why it is greyed while it is, or a picture key's name), or is no control.
+fn helps(_response: &Response) {
+    #[cfg(test)]
+    tests::helped(_response.id);
 }
 
 /// The control's description and (when it has none) name for a screen reader.
@@ -260,10 +276,19 @@ pub mod tests {
         /// The controls that said what they do (or that they are no control) in this thread's
         /// drawing since [`forget`].
         static SEEN: RefCell<HashSet<u64>> = RefCell::new(HashSet::new());
+        /// Those of them that have a line to show while Quick Help is on: what they do, why they
+        /// are greyed while they are, a picture key's name (the label it doesn't have), or that
+        /// they are no control. A whole name drawn cut short, or a reason while not greyed, shows
+        /// nothing of what a control does.
+        static HELPED: RefCell<HashSet<u64>> = RefCell::new(HashSet::new());
     }
 
     pub(super) fn saw(id: egui::Id) {
         SEEN.with(|seen| seen.borrow_mut().insert(id.value()));
+    }
+
+    pub(super) fn helped(id: egui::Id) {
+        HELPED.with(|helped| helped.borrow_mut().insert(id.value()));
     }
 
     /// Whether the control `id` has said anything (a hint, a reason, its whole name) since the
@@ -275,6 +300,7 @@ pub mod tests {
     /// Forgets which controls said what they do, before a drawing.
     pub fn forget() {
         SEEN.with(|seen| seen.borrow_mut().clear());
+        HELPED.with(|helped| helped.borrow_mut().clear());
     }
 
     /// A control the toolkit knows of that said nothing: its name or words for a screen reader,
@@ -287,8 +313,10 @@ pub mod tests {
     }
 
     /// Every control in `output` (each thing the toolkit made focusable: a click or drag
-    /// sensed, as every key, field, switch, tab, row and card is) that said nothing since
-    /// [`forget`]. `output` is a drawing of a context with `enable_accesskit` on.
+    /// sensed, as every key, field, switch, tab, row and card is) that has had nothing to show
+    /// with Quick Help on since [`forget`]: neither what it does, nor (greyed) why it is greyed,
+    /// nor a picture key's name, nor that it is no control. The whole of a name drawn cut short
+    /// isn't enough. `output` is a drawing of a context with `enable_accesskit` on.
     pub fn silent(output: &egui::FullOutput) -> Vec<Silent> {
         fn walk(shape: &egui::Shape, into: &mut Vec<(String, Rect)>) {
             match shape {
@@ -300,13 +328,11 @@ pub mod tests {
         let mut texts = Vec::new();
         output.shapes.iter().for_each(|clipped| walk(&clipped.shape, &mut texts));
         let update = output.platform_output.accesskit_update.as_ref().expect("the drawing has accesskit on");
-        let seen = SEEN.with(|seen| seen.borrow().clone());
-        let control =
-            |node: &Node| node.supports_action(Action::Focus) && !matches!(node.role(), Role::Window | Role::ScrollBar);
+        let seen = HELPED.with(|helped| helped.borrow().clone());
         update
             .nodes
             .iter()
-            .filter(|(id, node)| control(node) && !seen.contains(&id.0))
+            .filter(|(id, node)| is_control(node) && !seen.contains(&id.0))
             .map(|(_, node)| {
                 let rect = node.bounds().map_or(Rect::NOTHING, |b| {
                     Rect::from_min_max(pos2(b.x0 as f32, b.y0 as f32), pos2(b.x1 as f32, b.y1 as f32))
@@ -320,6 +346,17 @@ pub mod tests {
                 Silent { name, rect, words }
             })
             .collect()
+    }
+
+    /// How many controls `output` has (as [`silent`] counts them, said or not).
+    pub fn controls(output: &egui::FullOutput) -> usize {
+        let update = output.platform_output.accesskit_update.as_ref().expect("the drawing has accesskit on");
+        update.nodes.iter().filter(|(_, node)| is_control(node)).count()
+    }
+
+    /// Whether the toolkit made `node` focusable as a control (not a window or a scroll bar).
+    fn is_control(node: &Node) -> bool {
+        node.supports_action(Action::Focus) && !matches!(node.role(), Role::Window | Role::ScrollBar)
     }
 
     /// Says each silent control, one to a line, for a test's failure.
@@ -399,11 +436,24 @@ pub mod tests {
             ui.interact(at(70.0), egui::Id::unique("only hover"), Sense::hover());
             ui.interact(at(100.0), egui::Id::unique("background"), Sense::click()).no_hint();
             let _ = ui.button("Unhinted button");
+            // A whole name alone, a reason while it isn't greyed, or a picture key with neither a
+            // name nor a sentence, says nothing of what it does.
+            ui.interact(at(130.0), egui::Id::unique("named"), Sense::click()).full_name("A Long Name");
+            ui.interact(at(160.0), egui::Id::unique("reasoned"), Sense::click()).reason("Why it would be greyed");
+            ui.interact(at(190.0), egui::Id::unique("picture"), Sense::click()).name_or_hint("", "");
+            // Greyed with its reason, or a picture key with its name or a sentence, has a line.
+            ui.add_enabled_ui(false, |ui| {
+                ui.interact(at(220.0), egui::Id::unique("greyed"), Sense::click()).reason("Why it is greyed");
+            });
+            ui.interact(at(250.0), egui::Id::unique("picture key"), Sense::click()).name_or_hint("Name", "Does it.");
+            ui.interact(at(280.0), egui::Id::unique("named key"), Sense::click()).name_or_hint("Bold", "");
         });
         let silent = silent(&output);
         output.drop_without_applying_deltas();
-        assert_eq!(silent.len(), 2, "{}", list(&silent));
-        assert!(silent.iter().any(|one| one.rect.min.y == 40.0), "{}", list(&silent));
+        assert_eq!(silent.len(), 5, "{}", list(&silent));
+        for y in [40.0, 130.0, 160.0, 190.0] {
+            assert!(silent.iter().any(|one| one.rect.min.y == y), "{y}: {}", list(&silent));
+        }
         assert!(silent.iter().any(|one| one.name == "Unhinted button"), "{}", list(&silent));
     }
 

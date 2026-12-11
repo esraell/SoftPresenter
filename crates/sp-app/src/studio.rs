@@ -1508,6 +1508,9 @@ fn toolbar_at(
         // and the time moves half a figure only when the hour gains or loses one.
         let at = pos2(clock.center().x - figures.size().x / 2.0, middle - figures.size().y / 2.0);
         ui.painter().galley(at, figures, TEXT);
+        // It takes no click; pointed at with Quick Help on, it says what it is.
+        ui.interact(clock, egui::Id::unique("top bar clock"), Sense::hover())
+            .status(t("quickhelp.topbar.clock", "The time of day on this computer."));
         let into_second = u64::from(chrono::Timelike::nanosecond(&now) % 1_000_000_000);
         ui.ctx().request_repaint_after(std::time::Duration::from_nanos(1_000_000_000 - into_second));
 

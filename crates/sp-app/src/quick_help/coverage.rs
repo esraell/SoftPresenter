@@ -1,7 +1,8 @@
 //! Every control has a hint: the windows drawn in the states a person meets, with Quick Help off,
 //! and every control the toolkit knows of in each (everything it made focusable: each key, field,
-//! switch, tab, slide, row and card that takes a click or a drag) must have said what it does,
-//! why it is greyed or its whole name through `quick_help::Hint`, or that it is no control.
+//! switch, tab, slide, row and card that takes a click or a drag) must have something to show
+//! with Quick Help on, through `quick_help::Hint`: what it does, why it is greyed while it is, a
+//! picture key's name, or that it is no control.
 //!
 //! A closed menu is never drawn, so its items (which need no hint) drop out by themselves. A
 //! state a person meets that isn't drawn here isn't checked: a new view, page or sheet adds its
@@ -12,16 +13,22 @@ use std::sync::Arc;
 use egui::{Rect, pos2, vec2};
 use sp_engine::{Command, Show, SlideRef};
 
-use super::tests::{Silent, forget, list, silent};
+use super::tests::{Silent, controls, forget, list, silent};
 use crate::home::{HomeState, Pane, Preview};
+
+/// A window drawn: its controls that said nothing, and how many controls it had.
+struct Drawn {
+    silent: Vec<Silent>,
+    controls: usize,
+}
 
 /// Draws `body` a few frames in a window `size` large (later frames lay out what the first
 /// measured), and gives the controls that said nothing in the last.
-fn draw(size: egui::Vec2, mut body: impl FnMut(&mut egui::Ui)) -> Vec<Silent> {
+fn draw(size: egui::Vec2, mut body: impl FnMut(&mut egui::Ui)) -> Drawn {
     let ctx = egui::Context::default();
     crate::studio::apply_style(&ctx);
     ctx.enable_accesskit();
-    let mut last = Vec::new();
+    let mut last = Drawn { silent: Vec::new(), controls: 0 };
     for frame in 0..3 {
         forget();
         let raw = egui::RawInput {
@@ -31,7 +38,7 @@ fn draw(size: egui::Vec2, mut body: impl FnMut(&mut egui::Ui)) -> Vec<Silent> {
         };
         let output = ctx.run_ui(raw, &mut body);
         if frame == 2 {
-            last = silent(&output);
+            last = Drawn { silent: silent(&output), controls: controls(&output) };
         }
         output.drop_without_applying_deltas();
     }
@@ -39,20 +46,20 @@ fn draw(size: egui::Vec2, mut body: impl FnMut(&mut egui::Ui)) -> Vec<Silent> {
 }
 
 /// The operator's window, 1440 × 900, in `state`.
-fn home(show: &Show, state: &mut HomeState) -> Vec<Silent> {
+fn home(show: &Show, state: &mut HomeState) -> Drawn {
     draw(vec2(1440.0, 900.0), |ui| {
         crate::home::home_ui(ui, show, state, &sp_model::Theme::builtin(), &mut |_| None, Preview::default(), None);
     })
 }
 
 /// The Settings window at `pane`, tall enough for a whole page to lay out.
-fn settings(show: &Show, state: &mut HomeState, pane: Pane) -> Vec<Silent> {
+fn settings(show: &Show, state: &mut HomeState, pane: Pane) -> Drawn {
     state.preferences_pane = pane;
     draw(vec2(1100.0, 3200.0), |ui| crate::home::settings_ui(ui, state, show))
 }
 
 /// The Screens window.
-fn screens(state: &mut HomeState) -> Vec<Silent> {
+fn screens(state: &mut HomeState) -> Drawn {
     draw(vec2(1100.0, 1600.0), |ui| {
         crate::home::screens_ui(ui, state, true);
     })
@@ -75,17 +82,70 @@ fn sample() -> Show {
     show
 }
 
-/// Every case: its name and the controls in it that said nothing.
-fn cases() -> Vec<(String, Vec<Silent>)> {
+/// The tool tabs open at `tab`, with one of each thing in them and its card's settings folded
+/// out: a timer, a message (leaving by itself), a prop, a macro, a stage screen with the layouts,
+/// two tracks in the audio playlist (the first playing) and a translation's screen.
+fn one_of_each(tab: usize) -> HomeState {
+    use crate::screens::{Output, Screen};
+    let mut state = HomeState { live_tab: tab, ..HomeState::default() };
+    let timer = crate::timers::Timer::new("Sermon".to_owned());
+    state.timer_open = Some(timer.id);
+    state.timers.push(timer);
+    let mut message = crate::messages::Message::new("Notice".to_owned());
+    message.text = "Parents to the hall".to_owned();
+    message.dismiss_after = Some(15);
+    state.message_selected = Some(message.id);
+    state.messages.push(message);
+    let prop = crate::props::Prop::new("Logo".to_owned());
+    state.prop_open = Some(prop.id);
+    state.props.push(prop);
+    let made = crate::macros::Macro::new("Start".to_owned());
+    state.macro_open = Some(made.id);
+    state.macros.push(made);
+    state.screens =
+        vec![Screen::new("Room".to_owned(), Output::Window), Screen::stage("Band".to_owned(), Output::Window)];
+    state.stage_layouts = crate::stage::builtin_layouts();
+    let tracks: Vec<crate::audio::Track> =
+        ["Prelude", "Offering"].iter().map(|name| crate::audio::Track::of(format!("{name}.wav").into())).collect();
+    state.audio_playing.track = tracks.first().map(|track| track.id);
+    state.audio.shown_mut().name = "Walk-in".to_owned();
+    state.audio.shown_mut().tracks = tracks;
+    state.voxlive.screens = vec![crate::voxlive::Screen {
+        name: "Spanish".to_owned(),
+        language: "es".to_owned(),
+        mode: "captions".to_owned(),
+        url: "https://voxlive.app/listen/example/screen/abc2345".to_owned(),
+        ..Default::default()
+    }];
+    state
+}
+
+/// Every case: its name and its drawing.
+fn cases() -> Vec<(String, Drawn)> {
     let show = sample();
     let mut cases = Vec::new();
-    let mut case = |name: &str, silent: Vec<Silent>| cases.push((name.to_owned(), silent));
+    let mut case = |name: &str, drawn: Drawn| cases.push((name.to_owned(), drawn));
 
-    // The Show view, each tool tab of the right column in turn.
+    // The Show view, each tool tab of the right column in turn: empty, and with one of each
+    // thing in it, its card's settings folded out (a timer running, a message leaving by itself).
     for tab in 0..7 {
         let mut state = HomeState { live_tab: tab, ..HomeState::default() };
         case(&format!("Show view, tool tab {tab}"), home(&show, &mut state));
+        let mut state = one_of_each(tab);
+        case(&format!("Show view, tool tab {tab}, one of each, folded out"), home(&show, &mut state));
     }
+    // Timers with a timer running and one counting to a time of day, folded away; a message on
+    // screen.
+    let mut state = one_of_each(0);
+    state.timer_open = None;
+    state.timers[0].start(std::time::Instant::now());
+    let mut until = crate::timers::Timer::new("Doors".to_owned());
+    until.kind = crate::timers::Kind::CountdownTo { hour: 10, minute: 30, second: 0 };
+    state.timers.push(until);
+    case("Show view, timers running, folded away", home(&show, &mut state));
+    let mut state = one_of_each(1);
+    state.message_live = state.messages.first().map(|message| (message.clone(), std::time::Instant::now()));
+    case("Show view, a message on screen", home(&show, &mut state));
     // A media item whose file is missing (its tile's Locate…), one that can't be read, and a song
     // file that can't be read (its row after the songs).
     let mut state = HomeState {
@@ -265,17 +325,49 @@ fn cases() -> Vec<(String, Vec<Silent>)> {
     // The Screens window.
     let mut state = HomeState::default();
     case("Screens window", screens(&mut state));
+    // Settings › Screens and the Screens window with screens set up: an audience screen in a
+    // window, a stage screen, and an audience screen switched off; each picked in turn.
+    let three = || {
+        use crate::screens::{Output, Screen};
+        let mut off = Screen::new("Lobby".to_owned(), Output::Window);
+        off.on = false;
+        vec![Screen::new("Room".to_owned(), Output::Window), Screen::stage("Band".to_owned(), Output::Window), off]
+    };
+    let mut state = HomeState { screens: three(), ..HomeState::default() };
+    case("Settings, Screens with three screens", settings(&show, &mut state, Pane::Screens));
+    for picked in 0..3 {
+        let mut state = HomeState { screens: three(), screen_selected: picked, ..HomeState::default() };
+        case(&format!("Screens window, screen {picked} of three picked"), screens(&mut state));
+    }
     cases
 }
 
 #[test]
 fn every_control_has_a_hint() {
     let cases = cases();
+    let count = |name: &str| {
+        cases.iter().find(|(case, _)| case == name).map(|(_, drawn)| drawn.controls).unwrap_or_else(|| panic!("{name}"))
+    };
+    for (name, drawn) in &cases {
+        eprintln!("{name}: {} controls", drawn.controls);
+    }
+    // The states filled in reach the controls that only show with something there.
+    let mut more = vec![
+        ("Settings, Screens".to_owned(), "Settings, Screens with three screens".to_owned()),
+        // An audience screen picked (a stage screen has fewer settings here).
+        ("Screens window".to_owned(), "Screens window, screen 0 of three picked".to_owned()),
+    ];
+    more.extend((0..7).map(|tab| {
+        (format!("Show view, tool tab {tab}"), format!("Show view, tool tab {tab}, one of each, folded out"))
+    }));
+    for (empty, filled) in more {
+        assert!(count(&filled) > count(&empty), "{filled}: {} controls, {empty}: {}", count(&filled), count(&empty));
+    }
     let report: Vec<String> = cases
         .iter()
-        .filter(|(_, silent)| !silent.is_empty())
-        .map(|(name, silent)| format!("{name}: {} without a hint\n{}", silent.len(), list(silent)))
+        .filter(|(_, drawn)| !drawn.silent.is_empty())
+        .map(|(name, drawn)| format!("{name}: {} without a hint\n{}", drawn.silent.len(), list(&drawn.silent)))
         .collect();
-    let total: usize = cases.iter().map(|(_, silent)| silent.len()).sum();
+    let total: usize = cases.iter().map(|(_, drawn)| drawn.silent.len()).sum();
     assert!(report.is_empty(), "{total} controls say nothing (quick_help::Hint):\n{}", report.join("\n"));
 }

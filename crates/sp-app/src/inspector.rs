@@ -593,8 +593,20 @@ fn key_width(room: f32, count: usize) -> f32 {
 fn square_key(
     ui: &mut egui::Ui,
     width: f32,
-    (on, mixed): (bool, bool),
+    look: (bool, bool),
     hint: &str,
+    draw: impl FnOnce(&egui::Painter, Rect, Color32),
+) -> egui::Response {
+    picture_key(ui, width, look, (hint, ""), draw)
+}
+
+/// A [`square_key`] whose name, a word or two, says too little for Quick Help: `what` it does
+/// shows in the name's place while Quick Help is on.
+fn picture_key(
+    ui: &mut egui::Ui,
+    width: f32,
+    (on, mixed): (bool, bool),
+    (name, what): (&str, &str),
     draw: impl FnOnce(&egui::Painter, Rect, Color32),
 ) -> egui::Response {
     use crate::studio::Flat;
@@ -606,8 +618,9 @@ fn square_key(
         painter.rect_filled(lower, egui::CornerRadius { nw: 0, ne: 0, sw: 9, se: 9 }, BLUE);
     }
     draw(painter, rect, INK);
-    // A key that is only a picture: its name always shows (the label it doesn't have).
-    response.full_name(hint)
+    // A key that is only a picture: its name always shows (the label it doesn't have), and is
+    // what Quick Help says of it unless it has a sentence.
+    response.name_or_hint(name, what)
 }
 
 /// A [`square_key`] with a letter or two on it.
@@ -3745,27 +3758,62 @@ fn text_look(
         let rule = BETWEEN + 1.0;
         let wide = key_width(room - rule, 7);
         let across = [
-            (TextAlign::Left, t("inspector.align.left", "Left")),
-            (TextAlign::Center, t("inspector.align.centre", "Centre")),
-            (TextAlign::Right, t("inspector.align.right", "Right")),
-            (TextAlign::Justify, t("inspector.align.justify", "Both edges")),
+            (
+                TextAlign::Left,
+                t("inspector.align.left", "Left"),
+                t("quickhelp.inspector.align_left", "Line the words up along the left of the box."),
+            ),
+            (
+                TextAlign::Center,
+                t("inspector.align.centre", "Centre"),
+                t("quickhelp.inspector.align_centre", "Centre each line of the words across the box."),
+            ),
+            (
+                TextAlign::Right,
+                t("inspector.align.right", "Right"),
+                t("quickhelp.inspector.align_right", "Line the words up along the right of the box."),
+            ),
+            (
+                TextAlign::Justify,
+                t("inspector.align.justify", "Both edges"),
+                t(
+                    "quickhelp.inspector.align_justify",
+                    "Stretch each line of the words to reach both sides of the box.",
+                ),
+            ),
         ];
-        for (which, (align, hint)) in across.into_iter().enumerate() {
+        for (which, (align, name, what)) in across.into_iter().enumerate() {
             let on = wanted.align == align;
-            if square_key(ui, wide, (on, false), hint, |p, cell, ink| text_lines(p, cell, which, ink)).clicked() {
+            if picture_key(ui, wide, (on, false), (name, what), |p, cell, ink| text_lines(p, cell, which, ink))
+                .clicked()
+            {
                 wanted.align = align;
             }
         }
         let (line, _) = ui.allocate_exact_size(vec2(1.0, 18.0), Sense::hover());
         ui.painter().rect_filled(line.translate(vec2(0.0, -6.0)), 0.0, crate::studio::LINE);
         let down = [
-            (VAlign::Top, t("inspector.align.top", "Top")),
-            (VAlign::Middle, t("inspector.align.middle", "Middle")),
-            (VAlign::Bottom, t("inspector.align.bottom", "Bottom")),
+            (
+                VAlign::Top,
+                t("inspector.align.top", "Top"),
+                t("quickhelp.inspector.align_top", "Put the words at the top of the box."),
+            ),
+            (
+                VAlign::Middle,
+                t("inspector.align.middle", "Middle"),
+                t("quickhelp.inspector.align_middle", "Put the words halfway down the box."),
+            ),
+            (
+                VAlign::Bottom,
+                t("inspector.align.bottom", "Bottom"),
+                t("quickhelp.inspector.align_bottom", "Put the words at the bottom of the box."),
+            ),
         ];
-        for (which, (align, hint)) in down.into_iter().enumerate() {
+        for (which, (align, name, what)) in down.into_iter().enumerate() {
             let on = wanted.valign == align;
-            if square_key(ui, wide, (on, false), hint, |p, cell, ink| vertical_mark(p, cell, which, ink)).clicked() {
+            if picture_key(ui, wide, (on, false), (name, what), |p, cell, ink| vertical_mark(p, cell, which, ink))
+                .clicked()
+            {
                 wanted.valign = align;
             }
         }

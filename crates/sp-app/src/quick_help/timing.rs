@@ -308,3 +308,22 @@ fn a_hint_shows_a_tenth_of_a_second_after_a_click_when_the_pointer_comes_at_once
     eprintln!("{report}");
     assert!(shown.is_some_and(|at| at <= click + 0.1 + 2.0 * NEXT_FRAME), "{report}");
 }
+
+#[test]
+fn the_clock_says_what_it_shows_with_quick_help_on_and_nothing_with_it_off() {
+    let line = t("quickhelp.topbar.clock", "The time of day on this computer.");
+    for on in [true, false] {
+        let mut app = Loop::new(on);
+        let clock = app.top_bar("the top bar's clock", is_clock);
+        let drawings = app.run(vec![(0.1, Event::PointerMoved(clock))], 2.0);
+        let shown = first_shown(&drawings, line, 0.1);
+        let report =
+            said(if on { "The clock, Quick Help on" } else { "The clock, Quick Help off" }, shown, 0.1, &drawings);
+        eprintln!("{report}");
+        if on {
+            assert!(shown.is_some_and(|at| at <= 0.1 + 2.0 * NEXT_FRAME), "{report}");
+        } else {
+            assert!(shown.is_none(), "{report}");
+        }
+    }
+}

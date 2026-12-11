@@ -33,6 +33,13 @@
   "quickhelp.find.again": "Erneut nach Lieddateien suchen.",
   "quickhelp.find.another": "In einem anderen Ordner nach Lieddateien suchen.",
   "quickhelp.fold": "Diesen Abschnitt auf- oder zuklappen.",
+  "quickhelp.inspector.align_left": "Den Text am linken Rand des Felds ausrichten.",
+  "quickhelp.inspector.align_centre": "Jede Zeile des Texts im Feld zentrieren.",
+  "quickhelp.inspector.align_right": "Den Text am rechten Rand des Felds ausrichten.",
+  "quickhelp.inspector.align_justify": "Jede Zeile des Texts bis an beide Ränder des Felds strecken.",
+  "quickhelp.inspector.align_top": "Den Text oben im Feld platzieren.",
+  "quickhelp.inspector.align_middle": "Den Text auf halber Höhe des Felds platzieren.",
+  "quickhelp.inspector.align_bottom": "Den Text unten im Feld platzieren.",
   "quickhelp.inspector.box": "Das Feld selbst: Position, Größe, Drehung, Aussehen und Reihenfolge.",
   "quickhelp.inspector.behind_theme": "Verwendet den Feldhintergrund der Vorlage.",
   "quickhelp.inspector.build": "Wie das Feld auf die Folie kommt und sie wieder verlässt.",
@@ -213,6 +220,7 @@
   "quickhelp.tools.timer.overrun": "Nach dem Ende weiterzählen, damit man sieht, um wie viel überzogen wurde.",
   "quickhelp.tools.timer.time": "Die Zeit in Minuten und Sekunden oder eine Uhrzeit.",
   "quickhelp.tools.timer.period": "Wähle für die Zielzeit AM oder PM.",
+  "quickhelp.topbar.clock": "Die Uhrzeit auf diesem Computer.",
   "quickhelp.transition.pick": "Folien auf diese Weise wechseln.",
   "quickhelp.transition.sheet": "Alle Arten von Folienwechseln, mit Dauer und Richtung."
 }

@@ -33,6 +33,13 @@
   "quickhelp.find.again": "Снова поискать файлы песен.",
   "quickhelp.find.another": "Поискать файлы песен в другой папке.",
   "quickhelp.fold": "Развернуть или свернуть эту часть карточки.",
+  "quickhelp.inspector.align_left": "Выровнять текст по левому краю блока.",
+  "quickhelp.inspector.align_centre": "Выровнять каждую строку текста по центру блока.",
+  "quickhelp.inspector.align_right": "Выровнять текст по правому краю блока.",
+  "quickhelp.inspector.align_justify": "Растянуть каждую строку текста до обоих краёв блока.",
+  "quickhelp.inspector.align_top": "Разместить текст вверху блока.",
+  "quickhelp.inspector.align_middle": "Разместить текст посередине блока по высоте.",
+  "quickhelp.inspector.align_bottom": "Разместить текст внизу блока.",
   "quickhelp.inspector.box": "Сам блок: его место, размер, поворот, вид и порядок.",
   "quickhelp.inspector.behind_theme": "Использует фон блока из шаблона.",
   "quickhelp.inspector.build": "Как блок появляется на слайде и уходит с него.",
@@ -213,6 +220,7 @@
   "quickhelp.tools.timer.overrun": "Считать дальше после конца, чтобы было видно, на сколько превышено время.",
   "quickhelp.tools.timer.time": "Время: минуты и секунды или время суток.",
   "quickhelp.tools.timer.period": "Выберите, на какое время настроен таймер: до полудня или после.",
+  "quickhelp.topbar.clock": "Текущее время на этом компьютере.",
   "quickhelp.transition.pick": "Менять слайды так.",
   "quickhelp.transition.sheet": "Все виды смены слайдов, с длительностью и направлением."
 }

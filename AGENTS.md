@@ -354,8 +354,10 @@ process, and nextest gives each test a process of its own). One test alone:
   own `on_hover_text` is refused by a test. A new key, field, switch, tab, row or card gets one
   plain sentence saying what it does (never how to click it), in the `quickhelp` table unless its
   area already has one; a switch or key in a Settings row says its row's sentence.
-  `quick_help::coverage::every_control_has_a_hint` draws the windows and names any control
-  without one; a new view, page or sheet adds its case there.
+  `quick_help::coverage::every_control_has_a_hint` draws the windows (the right column's tabs
+  empty and filled, their cards folded out) and names any control that would show nothing with
+  Quick Help on: a whole name alone, or a reason while the control isn't greyed, isn't enough.
+  A new view, page, sheet or state adds its case there.
 
 ## Commits
 
