@@ -14,7 +14,7 @@ use egui::{Rect, pos2, vec2};
 use sp_engine::{Command, Show, SlideRef};
 
 use super::tests::{Silent, controls, forget, list, silent};
-use crate::home::{HomeState, Pane, Preview};
+use crate::home::{HomeState, NewStart, Pane, Preview};
 
 /// A window drawn: its controls that said nothing, and how many controls it had.
 struct Drawn {
@@ -298,11 +298,17 @@ fn cases() -> Vec<(String, Drawn)> {
     state.report_request.demo("see");
     case("Settings, Report a Problem, See What's Sent", settings(&show, &mut state, Pane::About));
     // The New Presentation window, at each of its starts (with words, so a song's details show).
-    for start in crate::home::NewStart::ALL {
+    for (start, theme) in [
+        (NewStart::Words, None),
+        (NewStart::Blank, Some(crate::theme_store::BLANK_THEME_ID)),
+        (NewStart::Blank, None),
+        (NewStart::Files, None),
+    ] {
         let asked = crate::home::NewSong {
             title: "New Presentation".to_owned(),
             words: "Words\n".to_owned(),
             start,
+            theme,
             ..crate::home::NewSong::default()
         };
         let mut state = HomeState {
@@ -310,7 +316,7 @@ fn cases() -> Vec<(String, Drawn)> {
             new_song_sheet: Some(asked),
             ..HomeState::default()
         };
-        case(&format!("New Presentation, {start:?}"), home(&show, &mut state));
+        case(&format!("New Presentation, {start:?}, theme {theme:?}"), home(&show, &mut state));
     }
     // The Song Report window: on This month, and on Custom range with its date fields, with
     // dates it can use and with dates it can't (Save CSV… greyed).

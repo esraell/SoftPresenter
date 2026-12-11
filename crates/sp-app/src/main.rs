@@ -10386,14 +10386,17 @@ impl App {
             None => None,
         };
         let (groups, arrangements, arrangement) = if asked.start == home::NewStart::Blank {
-            // Blank slides: one empty slide drawn with the template chosen (the first the theme
-            // offers, Blank, with none chosen), in a group with no name, as slides made from a
-            // file are. A template with boxes gets an empty box for words; Blank gets nothing.
-            let theme = theme.unwrap_or(main);
-            let template = asked
-                .template
-                .and_then(|id| theme.slide_templates().find(|template| template.id == id))
-                .or_else(|| theme.slide_templates().next());
+            // The Blank theme makes a slide without a template. Other themes use the template
+            // chosen, or the first they offer. A template with boxes gets an empty box for words.
+            let template = if asked.theme == Some(theme_store::BLANK_THEME_ID) {
+                None
+            } else {
+                let theme = theme.unwrap_or(main);
+                asked
+                    .template
+                    .and_then(|id| theme.slide_templates().find(|template| template.id == id))
+                    .or_else(|| theme.slide_templates().next())
+            };
             let boxed = template.is_some_and(|template| !template.free_form && !template.boxes.is_empty());
             let objects = if boxed { vec![sp_model::Object::text(sp_model::Role::primary(), "")] } else { Vec::new() };
             let slide = Slide { template: template.map(|template| template.id), ..Slide::new(objects) };
@@ -13817,7 +13820,7 @@ impl App {
                 && let Ok(start) = std::env::var("SOFTPRESENTER_NEW_SONG")
                 && let Some(sheet) = running.home_state.new_song_sheet.as_mut()
             {
-                sheet.start = home::NewStart::named(&start);
+                sheet.choose_start(home::NewStart::named(&start));
                 if start == "song" {
                     sheet.words = "[Verse 1]\nMorning comes over the hills\nand the valley wakes\n\n[Chorus]\nSing, all the earth".to_owned();
                 }
@@ -20924,31 +20927,37 @@ mod tests {
             title: "River".to_owned(),
             start: home::NewStart::Blank,
             theme: Some(theme_store::BLANK_THEME_ID),
+            template: Some(sp_model::BUILTIN_TEMPLATES[1].0),
             ..Default::default()
         };
-        let song = App::make_presentation(&asked, &main, &[]);
-        let saved = sp_model::from_json(&sp_model::to_json(&song)).expect("the saved presentation opens");
-        assert_eq!(saved.theme, Some(theme_store::BLANK_THEME_ID));
-        let slide = &saved.groups[0].slides[0];
-        assert_eq!(slide.template, Some(sp_model::BUILTIN_TEMPLATES[3].0));
+        let mut song = App::make_presentation(&asked, &main, &[]);
+        assert_eq!(song.slide_count(), 1);
+        assert!(song.groups[0].slides[0].objects.is_empty());
 
         let mut changed = Theme::builtin();
         changed.id = Uuid::new_v4();
         changed.background = Some(sp_model::Rgba::WHITE);
-        let blank_template = changed.templates.iter_mut().find(|template| Some(template.id) == slide.template);
-        blank_template
-            .expect("the new main theme has a Blank template")
-            .objects
-            .push(sp_model::Object::shape(sp_model::Shape::Rectangle));
+        for template in &mut changed.templates {
+            template.objects.push(sp_model::Object::shape(sp_model::Shape::Rectangle));
+        }
         let changed = Arc::new(changed);
         let saved_themes = [main.clone(), changed.clone()];
-        let before = theme_store::presentation_theme(saved.theme, &main, &saved_themes);
-        let after = theme_store::presentation_theme(saved.theme, &changed, &saved_themes);
-        assert!(Arc::ptr_eq(before, after));
-        assert!(sp_render::plain_black(after.background));
-        assert!(after.background_picture.is_none());
-        assert!(sp_render::layout_objects(slide, after).is_none());
-        assert!(sp_render::layout_objects(slide, &changed).is_some());
+        // Older presentations explicitly named the Blank template.
+        let legacy = Some(sp_model::BUILTIN_TEMPLATES[3].0);
+        for template in [None, legacy] {
+            let saved = sp_model::from_json(&sp_model::to_json(&song)).expect("the saved presentation opens");
+            assert_eq!(saved.theme, Some(theme_store::BLANK_THEME_ID));
+            let slide = &saved.groups[0].slides[0];
+            assert_eq!(slide.template, template);
+            let before = theme_store::presentation_theme(saved.theme, &main, &saved_themes);
+            let after = theme_store::presentation_theme(saved.theme, &changed, &saved_themes);
+            assert!(Arc::ptr_eq(before, after));
+            assert!(sp_render::plain_black(after.background));
+            assert!(after.background_picture.is_none());
+            assert!(sp_render::layout_objects(slide, after).is_none());
+            assert!(sp_render::layout_objects(slide, &changed).is_some());
+            song.groups[0].slides[0].template = legacy;
+        }
     }
 
     #[test]
@@ -21838,7 +21847,7 @@ mod tests {
         keyboard.draw();
         if create {
             let words = &keyboard.words;
-            let at = words.iter().rfind(|(said, _)| said == "Create").map(|(_, rect)| rect.center());
+            let at = words.iter().rfind(|(said, _)| said == "CREATE").map(|(_, rect)| rect.center());
             keyboard.click(at.expect("Create is drawn"));
         } else {
             assert!(keyboard.ctx.text_edit_focused(), "the name has the keyboard");
@@ -21847,6 +21856,47 @@ mod tests {
         }
         assert!(keyboard.state.new_song_sheet.is_none(), "the window closed");
         keyboard.state.new_song_request.take().expect("it asked for the presentation")
+    }
+
+    #[test]
+    fn blank_slides_default_to_blank_and_keep_a_theme_picked_by_hand() {
+        crate::i18n::with_language(crate::i18n::Language::English, || {
+            let state = home::HomeState {
+                new_song: true,
+                template_names: vec![template_names(&Theme::builtin())],
+                ..home::HomeState::default()
+            };
+            let mut keyboard = Keyboard::new(state);
+            keyboard.draw();
+            keyboard.waiting.push(egui::Event::Text("River".to_owned()));
+            keyboard.draw();
+            assert_eq!(keyboard.state.new_song_sheet.as_ref().expect("sheet is open").title, "River");
+            let find = |keyboard: &Keyboard, label: &str| {
+                keyboard.words.iter().rfind(|(said, _)| said == label).map(|(_, rect)| rect.center())
+            };
+            let click = |keyboard: &mut Keyboard, label: &str| {
+                let at = find(keyboard, label).unwrap_or_else(|| panic!("{label} is drawn"));
+                keyboard.click(at);
+                keyboard.draw();
+            };
+            click(&mut keyboard, "BLANK SLIDES");
+            let sheet = keyboard.state.new_song_sheet.as_ref().expect("sheet is open");
+            assert_eq!((sheet.start, sheet.theme), (home::NewStart::Blank, Some(theme_store::BLANK_THEME_ID)));
+            assert!(find(&keyboard, "TEMPLATE").is_none());
+
+            click(&mut keyboard, "Blank");
+            click(&mut keyboard, "Main Theme");
+            assert!(find(&keyboard, "TEMPLATE").is_some());
+            assert!(find(&keyboard, "One language").is_some());
+
+            click(&mut keyboard, "WORDS");
+            let sheet = keyboard.state.new_song_sheet.as_ref().expect("sheet is open");
+            assert_eq!((sheet.start, sheet.theme), (home::NewStart::Words, None));
+            click(&mut keyboard, "BLANK SLIDES");
+            let sheet = keyboard.state.new_song_sheet.as_ref().expect("sheet is open");
+            assert_eq!((sheet.start, sheet.theme), (home::NewStart::Blank, None));
+            assert!(find(&keyboard, "TEMPLATE").is_some());
+        });
     }
 
     /// What the app does with a new presentation asked for (`App::add_new_song`,

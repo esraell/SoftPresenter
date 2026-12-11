@@ -1,20 +1,20 @@
 //! The **New Presentation** window (Command-N): a name, then how to start. **Words** typed or
 //! pasted (split into slides and parts, as an imported song's are), **Blank slides** (an empty
-//! slide drawn with a template of the theme), or **Files** (pictures, or a presentation file or
-//! a PDF). A song's details (its author, its
-//! CCLI song number) are asked for only once there are words. Enter in the name creates;
-//! Escape or Cancel closes.
+//! slide with a template if the theme offers one), or **Files** (pictures, a presentation file
+//! or a PDF). A song's details (its author and CCLI song number) are asked for only once there
+//! are words. Enter in the name creates. Escape or Cancel closes.
 
-use egui::{Align, Align2, FontId, Frame, Layout, Rect, Sense, Stroke, StrokeKind, vec2};
+use egui::{Align, Align2, Color32, FontId, Layout, Rect, Sense, Stroke, StrokeKind, pos2, vec2};
 use sp_model::Uuid;
 
 use super::{HomeState, NewSong};
 use crate::i18n::t;
 use crate::icons::Icon;
 use crate::kept::ListKind;
+use crate::kit::{self, ChoiceLook, Key, Pace};
 use crate::quick_help::Hint;
-use crate::studio::{CARD, Emphasis, HOVER, LINE, PANEL, TEXT, TEXT_DIM};
-use crate::theme_store::{BLANK_THEME_ID, blank_theme, blank_theme_name, template_name};
+use crate::studio::{TEXT, TEXT_DIM, TEXT_FAINT, fixed, fixed_semibold, paint_spaced};
+use crate::theme_store::{BLANK_THEME_ID, blank_theme_name, template_name};
 
 /// What kind of files to choose from New Presentation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -29,10 +29,24 @@ pub enum NewStart {
     /// From words typed or pasted (none gives one empty slide for words).
     #[default]
     Words,
-    /// One empty slide, drawn with a template of the theme.
+    /// One empty slide, with a template when the theme offers one.
     Blank,
     /// From files chosen: pictures, or a presentation file or a PDF.
     Files,
+}
+
+impl NewSong {
+    pub(crate) fn choose_start(&mut self, start: NewStart) {
+        self.start = start;
+        if !self.theme_set {
+            self.theme = (start == NewStart::Blank).then_some(BLANK_THEME_ID);
+        }
+    }
+
+    fn choose_theme(&mut self, theme: Option<Uuid>) {
+        self.theme = theme;
+        self.theme_set = true;
+    }
 }
 
 impl NewStart {
@@ -70,20 +84,22 @@ pub struct NewFiles {
 const WIDE: f32 = 600.0;
 const BETWEEN: f32 = 8.0;
 const UNDER: f32 = 284.0;
-/// The width of a row's field, beside its name.
-const FIELD: f32 = 440.0;
+const LABEL: f32 = 136.0;
+const ROW_GAP: f32 = 12.0;
+const FIELD: f32 = WIDE - LABEL - ROW_GAP;
+const FIELD_TALL: f32 = 34.0;
+const WORDS_TALL: f32 = 128.0;
+const CARD_TALL: f32 = 96.0;
+const FOOT_KEY: f32 = 96.0;
+const FOOT_TALL: f32 = 32.0;
 
 /// The templates a blank slide can be drawn with, in the theme chosen: its own, Blank first,
 /// without the one for Bible slides.
 fn templates_of(theme: Option<Uuid>, ids: &[Uuid], names: &[Vec<(Uuid, String)>], main: usize) -> Vec<(Uuid, String)> {
-    let bible = sp_model::BUILTIN_TEMPLATES[2].0;
     if theme == Some(BLANK_THEME_ID) {
-        return blank_theme()
-            .slide_templates()
-            .filter(|template| template.id != bible)
-            .map(|template| (template.id, template_name(template.id, &template.name).into_owned()))
-            .collect();
+        return Vec::new();
     }
+    let bible = sp_model::BUILTIN_TEMPLATES[2].0;
     theme
         .and_then(|id| ids.iter().position(|have| *have == id))
         .and_then(|at| names.get(at))
@@ -120,46 +136,43 @@ pub fn new_sheet(ui: &mut egui::Ui, state: &mut HomeState) {
         .collapsible(false)
         .resizable(false)
         .fade_in(false)
-        .frame(sheet_frame())
+        .frame(kit::sheet_frame())
         .anchor(Align2::CENTER_CENTER, [0.0, -30.0])
         .show(ui.ctx(), |ui| {
             ui.set_width(WIDE);
-            ui.spacing_mut().item_spacing = vec2(BETWEEN, 10.0);
-            if title_row(ui, t("dialogs.new", "New Presentation")) {
+            ui.spacing_mut().item_spacing = vec2(BETWEEN, 0.0);
+            if sheet_title_row(ui) {
                 decided = Some(false);
             }
+            ui.add_space(14.0);
             let from_files = sheet.start == NewStart::Files;
-            egui::Grid::new("new name").num_columns(2).spacing([12.0, 10.0]).min_col_width(WIDE - FIELD - 12.0).show(
-                ui,
-                |ui| {
-                    ui.label(egui::RichText::new(t("dialogs.new.name", "Name")).color(TEXT_DIM));
-                    if from_files {
-                        // Slides made from files are named after the file, as an import's are,
-                        // unless a name is typed (and one presentation is made).
-                        let named = t("dialogs.new.files.name", "The file\u{2019}s name, unless you type one here");
-                        ui.add(egui::TextEdit::singleline(&mut sheet.file_name).hint_text(named).desired_width(FIELD))
-                            .hint(t(
-                                "quickhelp.new.file_name",
-                                "A name for the presentation made from the files; without one it takes the file\u{2019}s name.",
-                            ));
-                    } else {
-                        let name = ui
-                            .add(egui::TextEdit::singleline(&mut sheet.title).desired_width(FIELD))
-                            .hint(t("quickhelp.new.name", "The new presentation\u{2019}s name."));
-                        if std::mem::take(&mut sheet.focus) {
-                            name.request_focus();
-                        }
-                        if name.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter)) {
-                            decided = Some(true);
-                        }
+            rows(ui, "new name", |ui| {
+                row_name(ui, t("dialogs.new.name", "Name"));
+                if from_files {
+                    // The file's name is used unless a name is typed and one presentation is made.
+                    let named = t("dialogs.new.files.name", "The file\u{2019}s name, unless you type one here");
+                    text_field(ui, "file name", &mut sheet.file_name, named).hint(t(
+                        "quickhelp.new.file_name",
+                        "A name for the presentation made from the files; without one it takes the file\u{2019}s name.",
+                    ));
+                } else {
+                    let name = text_field(ui, "title", &mut sheet.title, "")
+                        .hint(t("quickhelp.new.name", "The new presentation\u{2019}s name."));
+                    if std::mem::take(&mut sheet.focus) {
+                        kit::select_all(ui, name.id, &sheet.title);
                     }
-                    ui.end_row();
-                },
-            );
-            ui.label(egui::RichText::new(t("dialogs.new.start", "Start with")).color(TEXT_DIM));
+                    if name.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter)) {
+                        decided = Some(true);
+                    }
+                }
+                ui.end_row();
+            });
+            ui.add_space(16.0);
+            ui.label(caption(t("dialogs.new.start", "Start with")));
+            ui.add_space(8.0);
             // Three cards of one size: the one chosen is ringed.
             let wide = (WIDE - 2.0 * BETWEEN) / 3.0;
-            let (row, _) = ui.allocate_exact_size(vec2(WIDE, 96.0), Sense::hover());
+            let (row, _) = ui.allocate_exact_size(vec2(WIDE, CARD_TALL), Sense::hover());
             let cards = [
                 (
                     t("dialogs.new.words", "Words"),
@@ -171,7 +184,7 @@ pub fn new_sheet(ui: &mut egui::Ui, state: &mut HomeState) {
                 ),
                 (
                     t("dialogs.new.blank", "Blank slides"),
-                    t("dialogs.new.blank.line", "An empty slide to lay out yourself, drawn with a template you pick"),
+                    t("dialogs.new.blank.line", "An empty slide to lay out yourself"),
                     t("quickhelp.new.start.blank", "Start with one empty slide."),
                 ),
                 (
@@ -180,45 +193,36 @@ pub fn new_sheet(ui: &mut egui::Ui, state: &mut HomeState) {
                     t("quickhelp.new.start.files", "Start from pictures, a PDF or a presentation file."),
                 ),
             ];
+            let selected = sheet.start;
             for (place, (which, (title, line, hint))) in NewStart::ALL.into_iter().zip(cards).enumerate() {
                 let at = row.min + vec2(place as f32 * (wide + BETWEEN), 0.0);
                 let card = Rect::from_min_size(at, vec2(wide, row.height()));
-                if card_in(ui, card, title, line, sheet.start == which, hint) {
-                    sheet.start = which;
+                if card_in(ui, card, title, line, Some(selected == which), hint) && selected != which {
+                    sheet.choose_start(which);
+                    ui.ctx().request_repaint();
                 }
             }
-            ui.allocate_ui_with_layout(vec2(WIDE, UNDER), Layout::top_down(Align::Min), |ui| {
-                ui.set_min_size(vec2(WIDE, UNDER));
-                match sheet.start {
+            ui.add_space(14.0);
+            let (under, _) = ui.allocate_exact_size(vec2(WIDE, UNDER), Sense::hover());
+            let mut body = ui.new_child(
+                egui::UiBuilder::new().id_salt("new start body").max_rect(under).layout(Layout::top_down(Align::Min)),
+            );
+            body.set_clip_rect(body.clip_rect().intersect(under));
+            egui::ScrollArea::vertical().max_height(UNDER).auto_shrink([false, false]).show(
+                &mut body,
+                |ui| match sheet.start {
                     NewStart::Words => words_start(ui, sheet, &choices),
                     NewStart::Blank => blank_start(ui, sheet, &choices, templates),
                     NewStart::Files => {
                         rows(ui, "new files", |ui| theme_row(ui, sheet, &choices));
                         files = files_start(ui);
                     }
-                }
-            });
-            ui.horizontal(|ui| {
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    let size = vec2(96.0, 30.0);
-                    // Files are chosen in the system's file window, which their cards open.
-                    if !from_files {
-                        let ready = !sheet.title.trim().is_empty();
-                        let emphasis = if ready { Emphasis::Plain } else { Emphasis::Idle };
-                        let create = t("dialogs.new_song.create", "Create");
-                        let made = t("quickhelp.new.create", "Make the presentation and open its slides.");
-                        if crate::studio::block_button(ui, size, create, "", emphasis).hint(made).clicked() {
-                            decided = Some(true);
-                        }
-                        ui.add_space(4.0);
-                    }
-                    let cancel = t("dialogs.new_song.cancel", "Cancel");
-                    let closes = t("quickhelp.new.cancel", "Close this window without making anything.");
-                    if crate::studio::block_button(ui, size, cancel, "", Emphasis::Plain).hint(closes).clicked() {
-                        decided = Some(false);
-                    }
-                });
-            });
+                },
+            );
+            ui.add_space(18.0);
+            if let Some(create) = footer(ui, sheet) {
+                decided = Some(create);
+            }
             if ui.input(|input| input.key_pressed(egui::Key::Escape)) {
                 decided = Some(false);
             }
@@ -269,7 +273,44 @@ pub(crate) fn playlist_listed(state: &HomeState) -> Option<crate::PlaylistSpot> 
 
 /// A row's name, in the grid under the cards.
 fn row_name(ui: &mut egui::Ui, name: &str) {
-    ui.label(egui::RichText::new(name).color(TEXT_DIM));
+    let (rect, _) = ui.allocate_exact_size(vec2(LABEL, FIELD_TALL), Sense::hover());
+    paint_spaced(
+        ui,
+        rect.left_center(),
+        Align2::LEFT_CENTER,
+        &name.to_uppercase(),
+        fixed_semibold(10.0),
+        TEXT_DIM,
+        0.9,
+    );
+}
+
+fn caption(name: &str) -> egui::RichText {
+    egui::RichText::new(name.to_uppercase()).font(fixed_semibold(10.0)).color(TEXT_DIM).extra_letter_spacing(0.9)
+}
+
+fn text_field(ui: &mut egui::Ui, salt: &str, text: &mut String, faint: &str) -> egui::Response {
+    let id = ui.scope_id().with(salt);
+    let (rect, _) = ui.allocate_exact_size(vec2(FIELD, FIELD_TALL), Sense::hover());
+    kit::sheet_well(ui.painter(), rect, ui.memory(|memory| memory.has_focus(id)));
+    let inner = rect.shrink2(vec2(10.0, 0.0));
+    let mut field = ui.new_child(egui::UiBuilder::new().max_rect(inner));
+    field.add(
+        egui::TextEdit::singleline(text)
+            .id(id)
+            .hint_text(egui::RichText::new(faint).color(TEXT_FAINT))
+            .desired_width(inner.width())
+            .min_size(inner.size())
+            .margin(egui::Margin::ZERO)
+            .align(Align2::LEFT_CENTER)
+            .frame(egui::Frame::new())
+            .background_color(Color32::TRANSPARENT),
+    )
+}
+
+fn choice(ui: &mut egui::Ui, salt: &str, shown: &str, hint: &str) -> egui::Response {
+    let (rect, _) = ui.allocate_exact_size(vec2(FIELD, FIELD_TALL), Sense::hover());
+    kit::choice(ui, rect, ui.scope_id().with(salt), shown, ChoiceLook::Sheet).hint(hint)
 }
 
 /// The row that chooses the theme for the new presentation.
@@ -277,42 +318,73 @@ fn theme_row(ui: &mut egui::Ui, sheet: &mut NewSong, choices: &[(Option<Uuid>, &
     row_name(ui, t("dialogs.new_song.theme", "Theme"));
     let shown = choices.iter().find(|(id, _)| *id == sheet.theme).map(|(_, name)| *name).unwrap_or(main_theme_name());
     let hint = t("quickhelp.new.theme", "The theme the new presentation is drawn with.");
-    egui::ComboBox::from_id_salt("new theme")
-        .selected_text(shown)
-        .width(FIELD)
-        .show_ui(ui, |ui| {
-            for &(id, name) in choices {
-                if ui.add(egui::Button::selectable(sheet.theme == id, name)).hint(hint).clicked() {
-                    sheet.theme = id;
-                }
-                if id == Some(BLANK_THEME_ID) {
-                    ui.separator();
-                }
+    let opener = choice(ui, "new theme", shown, hint);
+    choices_menu(&opener, |ui| {
+        for &(id, name) in choices {
+            if kit::menu_row(ui, Some(sheet.theme == id), None, name).hint(hint).clicked() {
+                sheet.choose_theme(id);
             }
-        })
-        .response
-        .hint(hint);
+            if id == Some(BLANK_THEME_ID) {
+                kit::menu_line(ui);
+            }
+        }
+    });
     ui.end_row();
+}
+
+fn choices_menu(opener: &egui::Response, contents: impl FnOnce(&mut egui::Ui)) {
+    let tall = (opener.ctx.content_rect().height() * 0.45).min(300.0);
+    kit::menu(opener, |ui| {
+        egui::ScrollArea::vertical().max_height(tall).show(ui, contents);
+    });
 }
 
 /// The grid the rows under the cards are laid in: a name, then its field.
 fn rows(ui: &mut egui::Ui, salt: &str, add: impl FnOnce(&mut egui::Ui)) {
-    egui::Grid::new(salt).num_columns(2).spacing([12.0, 10.0]).min_col_width(WIDE - FIELD - 12.0).show(ui, add);
+    egui::Grid::new(salt).num_columns(2).spacing([ROW_GAP, 10.0]).show(ui, add);
 }
 
 /// Starting with words: the words to paste in (the song text format), the theme, and, once
 /// there are words, the song's details.
 fn words_start(ui: &mut egui::Ui, sheet: &mut NewSong, choices: &[(Option<Uuid>, &str)]) {
-    egui::ScrollArea::vertical().max_height(128.0).show(ui, |ui| {
-        ui.add(egui::TextEdit::multiline(&mut sheet.words).desired_rows(7).desired_width(f32::INFINITY).hint_text(t(
-            "dialogs.new_song.words.example",
-            "[Verse 1]\nThe first slide's lines\n\nThe next slide\n\n[Chorus]\n…",
-        )))
+    let id = ui.scope_id().with("new words field");
+    let (rect, _) = ui.allocate_exact_size(vec2(WIDE, WORDS_TALL), Sense::hover());
+    kit::sheet_well(ui.painter(), rect, ui.memory(|memory| memory.has_focus(id)));
+    let inside = rect.shrink(1.0);
+    let mut well = ui.new_child(egui::UiBuilder::new().max_rect(inside));
+    well.set_clip_rect(well.clip_rect().intersect(inside));
+    egui::ScrollArea::vertical().max_height(inside.height()).auto_shrink([false, false]).show(&mut well, |ui| {
+        let example =
+            t("dialogs.new_song.words.example", "[Verse 1]\nThe first slide's lines\n\nThe next slide\n\n[Chorus]\n…");
+        let mut layout = |ui: &egui::Ui, text: &dyn egui::TextBuffer, width: f32| {
+            let mut job = egui::text::LayoutJob::default();
+            job.wrap.max_width = width;
+            job.append(
+                text.as_str(),
+                0.0,
+                egui::TextFormat { font_id: fixed(13.0), color: TEXT, line_height: Some(19.5), ..Default::default() },
+            );
+            ui.fonts_mut(|fonts| fonts.layout_job(job))
+        };
+        ui.add(
+            egui::TextEdit::multiline(&mut sheet.words)
+                .id(id)
+                .font(fixed(13.0))
+                .desired_rows(7)
+                .desired_width(f32::INFINITY)
+                .min_size(vec2(0.0, inside.height()))
+                .margin(egui::Margin::symmetric(11, 9))
+                .frame(egui::Frame::new())
+                .background_color(Color32::TRANSPARENT)
+                .layouter(&mut layout)
+                .hint_text(egui::RichText::new(example).font(fixed(13.0)).color(TEXT_FAINT)),
+        )
         .hint(t(
             "quickhelp.new_song.words",
             "The song\u{2019}s words, if you have them: a blank line starts a new slide.",
         ));
     });
+    ui.add_space(8.0);
     ui.label(
         egui::RichText::new(t(
             "dialogs.new_song.syntax",
@@ -321,17 +393,18 @@ fn words_start(ui: &mut egui::Ui, sheet: &mut NewSong, choices: &[(Option<Uuid>,
         .size(11.0)
         .color(TEXT_DIM),
     );
+    ui.add_space(12.0);
     let has_words = !sheet.words.trim().is_empty();
     rows(ui, "new words", |ui| {
         theme_row(ui, sheet, choices);
         // A song's details, only once there are words: nothing else has an author to credit.
         if has_words {
             row_name(ui, t("dialogs.new.author", "Author"));
-            ui.add(egui::TextEdit::singleline(&mut sheet.author).desired_width(FIELD))
+            text_field(ui, "author", &mut sheet.author, "")
                 .hint(t("quickhelp.new.author", "Who wrote the song, for its copyright line."));
             ui.end_row();
             row_name(ui, t("dialogs.new.ccli", "CCLI song number"));
-            ui.add(egui::TextEdit::singleline(&mut sheet.ccli).desired_width(FIELD)).hint(t(
+            text_field(ui, "ccli", &mut sheet.ccli, "").hint(t(
                 "quickhelp.new.ccli",
                 "The song\u{2019}s number in the CCLI catalogue, for its copyright line.",
             ));
@@ -357,8 +430,8 @@ fn blank_start(
             row_name(ui, t("dialogs.new.template", "Template"));
             let names: Vec<&str> = templates.iter().map(|(_, name)| name.as_str()).collect();
             let font = FontId::proportional(12.0);
-            let (track, _) = ui.allocate_exact_size(vec2(FIELD + 8.0, 28.0), Sense::hover());
-            if names.len() <= 4 && crate::studio::even_switch_fits(ui, track, &names, &font) {
+            if names.len() <= 4 {
+                let (track, _) = ui.allocate_exact_size(vec2(FIELD, FIELD_TALL), Sense::hover());
                 let hints = vec![hint; names.len()];
                 if let Some(at) =
                     crate::studio::even_switch(ui, "new template", track, &names, &hints, Some(chosen), font)
@@ -366,24 +439,19 @@ fn blank_start(
                     sheet.template = Some(templates[at].0);
                 }
             } else {
-                ui.scope_builder(egui::UiBuilder::new().max_rect(track), |ui| {
-                    egui::ComboBox::from_id_salt("new template")
-                        .selected_text(names[chosen])
-                        .width(FIELD)
-                        .show_ui(ui, |ui| {
-                            for (at, name) in names.iter().enumerate() {
-                                if ui.add(egui::Button::selectable(at == chosen, *name)).clicked() {
-                                    sheet.template = Some(templates[at].0);
-                                }
-                            }
-                        })
-                        .response
-                        .hint(hint);
+                let opener = choice(ui, "new template menu", names[chosen], hint);
+                choices_menu(&opener, |ui| {
+                    for (at, name) in names.iter().enumerate() {
+                        if kit::menu_row(ui, Some(at == chosen), None, name).hint(hint).clicked() {
+                            sheet.template = Some(templates[at].0);
+                        }
+                    }
                 });
             }
             ui.end_row();
         }
     });
+    ui.add_space(12.0);
     ui.label(
         egui::RichText::new(t(
             "dialogs.new.blank.more",
@@ -398,8 +466,9 @@ fn blank_start(
 /// window. Says which was pressed.
 fn files_start(ui: &mut egui::Ui) -> Option<SlidesChoice> {
     let mut chosen = None;
+    ui.add_space(12.0);
     let wide = (WIDE - BETWEEN) / 2.0;
-    let (row, _) = ui.allocate_exact_size(vec2(WIDE, 100.0), Sense::hover());
+    let (row, _) = ui.allocate_exact_size(vec2(WIDE, CARD_TALL), Sense::hover());
     let cards = [
         (
             SlidesChoice::Pictures,
@@ -420,10 +489,11 @@ fn files_start(ui: &mut egui::Ui) -> Option<SlidesChoice> {
     for (place, (which, title, line, hint)) in cards.into_iter().enumerate() {
         let at = row.min + vec2(place as f32 * (wide + BETWEEN), 0.0);
         let card = Rect::from_min_size(at, vec2(wide, row.height()));
-        if card_in(ui, card, title, line, false, hint) {
+        if card_in(ui, card, title, line, None, hint) {
             chosen = Some(which);
         }
     }
+    ui.add_space(12.0);
     ui.label(
         egui::RichText::new(t(
             "dialogs.new.files.more",
@@ -435,46 +505,94 @@ fn files_start(ui: &mut egui::Ui) -> Option<SlidesChoice> {
     chosen
 }
 
-fn card_in(ui: &mut egui::Ui, rect: Rect, title: &str, line: &str, ringed: bool, hint: &str) -> bool {
+fn card_in(ui: &egui::Ui, rect: Rect, title: &str, line: &str, selected: Option<bool>, hint: &str) -> bool {
     let id = ui.scope_id().with(("start card", title));
-    let response = ui.interact(rect, id, Sense::click());
-    let fill = if response.hovered() { HOVER } else { CARD };
-    ui.painter().rect_filled(rect, crate::studio::RADIUS_CARD, fill);
-    if ringed {
-        ui.painter().rect_stroke(rect, crate::studio::RADIUS_CARD, Stroke::new(2.0, TEXT), StrokeKind::Inside);
+    let mut look = Key::small().corner(10.0);
+    if selected == Some(true) {
+        look = Key { top_light: 0.0, ..look.coloured(kit::KEY_HI, Color32::BLACK) };
     }
-    ui.painter().text(rect.min + vec2(14.0, 13.0), Align2::LEFT_TOP, title, crate::studio::semibold(13.0), TEXT);
-    let words = ui.painter().layout(line.to_owned(), egui::FontId::proportional(12.0), TEXT_DIM, rect.width() - 28.0);
-    ui.painter().with_clip_rect(rect.shrink(1.0)).galley(rect.min + vec2(14.0, 35.0), words, TEXT_DIM);
+    let (response, face) = kit::key(ui, rect, id, &look);
+    let painter = ui.painter();
+    if selected == Some(true) {
+        painter.rect_stroke(face, look.corner, Stroke::new(2.0, TEXT), StrokeKind::Inside);
+    }
+    let mut title_at = face.min + vec2(14.0, 19.0);
+    if let Some(on) = selected {
+        kit::lamp(ui, title_at + vec2(3.5, 0.0), 7.0, id, on.then_some(kit::HOT), Pace::Lamp);
+        title_at.x += 15.0;
+    }
+    paint_spaced(ui, title_at, Align2::LEFT_CENTER, &title.to_uppercase(), fixed_semibold(11.5), TEXT, 0.805);
+    let mut line_job = egui::text::LayoutJob::default();
+    line_job.wrap.max_width = face.width() - 28.0;
+    line_job.append(
+        line,
+        0.0,
+        egui::TextFormat {
+            font_id: FontId::proportional(12.0),
+            line_height: Some(16.2),
+            color: TEXT_DIM,
+            ..Default::default()
+        },
+    );
+    let words = ui.fonts_mut(|fonts| fonts.layout_job(line_job));
+    painter.with_clip_rect(face.shrink(1.0)).galley(face.min + vec2(14.0, 33.0), words, TEXT_DIM);
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, title));
     response.hint(hint).clicked()
 }
 
-/// The sheet’s frame, and the Song Report’s.
-pub(super) fn sheet_frame() -> Frame {
-    Frame::new().fill(PANEL).stroke(Stroke::new(1.0, LINE)).corner_radius(14.0).inner_margin(egui::Margin {
-        left: 18,
-        right: 18,
-        top: 16,
-        bottom: 16,
-    })
+fn sheet_title_row(ui: &mut egui::Ui) -> bool {
+    let (row, _) = ui.allocate_exact_size(vec2(WIDE, 30.0), Sense::hover());
+    kit::sheet_title(ui, row.left_center(), t("dialogs.new", "New Presentation"));
+    let close = Rect::from_min_size(row.right_top() - vec2(24.0, 0.0), vec2(30.0, 30.0));
+    let response = kit::mark_key(ui, close, ui.scope_id().with("close"), Icon::Close, 11.0, false);
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, t("import.close", "Close")));
+    response.hint(t("quickhelp.sheet.close", "Close this window.")).clicked()
 }
 
-/// The title row: the title, and a close key on the right. Says whether it was closed.
-pub(super) fn title_row(ui: &mut egui::Ui, title: &str) -> bool {
-    let mut closed = false;
-    ui.horizontal(|ui| {
-        ui.label(egui::RichText::new(title).font(crate::studio::semibold(15.0)).color(TEXT));
-        ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
-            let (close, _) = ui.allocate_exact_size(vec2(22.0, 22.0), Sense::hover());
-            if crate::studio::quiet_icon(ui, close, ui.scope_id().with("close"), Icon::Close, 11.0, 0.7, None)
-                .hint(t("import.close", "Close"))
-                .clicked()
-            {
-                closed = true;
-            }
-        });
-    });
-    closed
+/// A footer key with its press drawn in place. Create keeps the plain face while idle.
+fn footer_key(ui: &egui::Ui, rect: Rect, label: &str, primary: bool, enabled: bool) -> egui::Response {
+    let id = ui.scope_id().with(("new footer", primary));
+    let mut look = Key::small();
+    let mut ink = if enabled { TEXT } else { TEXT_FAINT };
+    if primary && enabled {
+        look = Key {
+            hover: kit::mixed(Color32::WHITE, kit::HOT, 0.12),
+            top_light: 0.22,
+            ..look.coloured(kit::HOT, kit::mixed(kit::HOT, Color32::BLACK, 0.45))
+        };
+        ink = Color32::WHITE;
+    }
+    let (response, face) = if enabled {
+        kit::key(ui, rect, id, &look)
+    } else {
+        (ui.interact(rect, id, Sense::hover()), kit::paint_key(ui, rect, id, &look, false, false))
+    };
+    paint_spaced(ui, face.center(), Align2::CENTER_CENTER, &label.to_uppercase(), fixed_semibold(11.0), ink, 0.88);
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, label));
+    response
+}
+
+fn footer(ui: &mut egui::Ui, sheet: &NewSong) -> Option<bool> {
+    let (row, _) = ui.allocate_exact_size(vec2(WIDE, FOOT_TALL), Sense::hover());
+    let size = vec2(FOOT_KEY, FOOT_TALL);
+    let mut right = row.max.x;
+    // Files open their own chooser.
+    if sheet.start != NewStart::Files {
+        let rect = Rect::from_min_size(pos2(right - FOOT_KEY, row.min.y), size);
+        let ready = !sheet.title.trim().is_empty();
+        if footer_key(ui, rect, t("dialogs.new_song.create", "Create"), true, ready)
+            .hint(t("quickhelp.new.create", "Make the presentation and open its slides."))
+            .clicked()
+        {
+            return Some(true);
+        }
+        right -= FOOT_KEY + BETWEEN;
+    }
+    let rect = Rect::from_min_size(pos2(right - FOOT_KEY, row.min.y), size);
+    footer_key(ui, rect, t("dialogs.new_song.cancel", "Cancel"), false, true)
+        .hint(t("quickhelp.new.cancel", "Close this window without making anything."))
+        .clicked()
+        .then_some(false)
 }
 
 #[cfg(test)]
@@ -509,7 +627,99 @@ mod tests {
             ..HomeState::default()
         };
         let templates = |theme| templates_of(theme, &state.theme_ids, &state.template_names, state.theme_for_songs);
+        let mut sheet = NewSong::default();
+        sheet.choose_start(NewStart::Blank);
+        assert_eq!(sheet.theme, Some(BLANK_THEME_ID));
+        assert!(templates(sheet.theme).is_empty());
+        sheet.choose_theme(None);
+        assert_eq!(sheet.theme, None);
         assert_eq!(templates(None), [(main, "Main template".to_owned())]);
         assert_eq!(templates(Some(front)), [(front, "Front song".to_owned())]);
+    }
+
+    #[test]
+    fn words_and_files_start_at_main_theme() {
+        let mut sheet = NewSong::default();
+        assert_eq!((sheet.start, sheet.theme), (NewStart::Words, None));
+        for start in [NewStart::Words, NewStart::Files] {
+            sheet.choose_start(NewStart::Blank);
+            assert_eq!(sheet.theme, Some(BLANK_THEME_ID));
+            sheet.choose_start(start);
+            assert_eq!((sheet.start, sheet.theme), (start, None));
+        }
+    }
+
+    #[test]
+    fn all_starts_keep_the_same_window_size_and_card_order() {
+        #[derive(Default)]
+        struct Drawn {
+            frame: Option<Rect>,
+            create: Option<Rect>,
+            wells: Vec<Rect>,
+            cards: Vec<Rect>,
+            words: Vec<(String, egui::Pos2)>,
+        }
+
+        fn walk(shape: &egui::Shape, drawn: &mut Drawn) {
+            match shape {
+                egui::Shape::Rect(rect) if rect.fill == Color32::from_gray(0x15) => drawn.frame = Some(rect.rect),
+                egui::Shape::Rect(rect) if rect.fill == kit::HOT => drawn.create = Some(rect.rect),
+                egui::Shape::Rect(rect) if rect.fill == kit::SOCKET => drawn.wells.push(rect.rect),
+                egui::Shape::Rect(rect) if [kit::KEY, kit::KEY_HI].contains(&rect.fill) => drawn.cards.push(rect.rect),
+                egui::Shape::Text(text) => drawn.words.push((text.galley.text().to_owned(), text.pos)),
+                egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| walk(shape, drawn)),
+                _ => {}
+            }
+        }
+
+        crate::i18n::with_language(crate::i18n::Language::English, || {
+            let ctx = egui::Context::default();
+            crate::studio::apply_style(&ctx);
+            let mut sheet =
+                NewSong { title: "Example".to_owned(), words: "A line of words".to_owned(), ..Default::default() };
+            let mut size = None;
+            for start in NewStart::ALL {
+                sheet.choose_start(start);
+                let mut state = HomeState { new_song_sheet: Some(sheet.clone()), ..HomeState::default() };
+                let mut drawn = Drawn::default();
+                for _ in 0..3 {
+                    let raw = egui::RawInput {
+                        screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(1100.0, 700.0))),
+                        ..Default::default()
+                    };
+                    let output = ctx.run_ui(raw, |ui| new_sheet(ui, &mut state));
+                    drawn = Drawn::default();
+                    output.shapes.iter().for_each(|clipped| walk(&clipped.shape, &mut drawn));
+                    output.drop_without_applying_deltas();
+                }
+                let frame = drawn.frame.expect("dashboard sheet frame");
+                assert_eq!(*size.get_or_insert(frame.size()), frame.size(), "{start:?}");
+                assert_eq!(
+                    drawn.create.map(|rect| rect.size()),
+                    (start != NewStart::Files).then_some(vec2(96.0, 32.0)),
+                );
+                let text_at = |label: &str| drawn.words.iter().find(|(said, _)| said == label).expect(label).1;
+                let [words, blank, files] = ["WORDS", "BLANK SLIDES", "FILES"].map(text_at);
+                assert!(words.x < blank.x && blank.x < files.x);
+                assert_eq!(words.y, blank.y);
+                assert_eq!(words.y, files.y);
+                let start_cards: Vec<_> =
+                    drawn.cards.iter().filter(|rect| rect.min.y < words.y && rect.max.y > words.y).collect();
+                assert_eq!(start_cards.len(), 3);
+                for card in &start_cards {
+                    assert!((card.height() - 96.0).abs() < 0.01);
+                }
+                assert!((start_cards[2].max.x - start_cards[0].min.x - 600.0).abs() < 0.01);
+                assert!(
+                    drawn.cards.iter().any(|rect| rect.size() == vec2(96.0, 32.0) && rect.contains(text_at("CANCEL")))
+                );
+                let under_top = start_cards[0].max.y + 14.0;
+                let cancel = drawn.cards.iter().find(|rect| rect.contains(text_at("CANCEL"))).expect("Cancel key");
+                assert!((cancel.min.y - 18.0 - under_top - 284.0).abs() < 0.01);
+                if start == NewStart::Words {
+                    assert!(drawn.wells.iter().any(|well| well.size() == vec2(600.0, 128.0)));
+                }
+            }
+        });
     }
 }

@@ -389,6 +389,28 @@ pub fn window(painter: &egui::Painter, rect: Rect, corner: f32) {
     painter.hline(inner, rect.min.y + 0.5, Stroke::new(1.0, Color32::BLACK));
 }
 
+/// The dark module for a dashboard sheet.
+pub fn sheet_frame() -> egui::Frame {
+    egui::Frame::new()
+        .fill(Color32::from_gray(0x15))
+        .stroke(Stroke::new(1.0, Color32::from_gray(0x2a)))
+        .corner_radius(18.0)
+        .inner_margin(egui::Margin { left: 18, right: 18, top: 14, bottom: 16 })
+        .shadow(egui::Shadow { offset: [0, 30], blur: 80, spread: 0, color: Color32::from_black_alpha(153) })
+}
+
+/// The title of a dashboard sheet, in the column headings' type.
+pub fn sheet_title(ui: &egui::Ui, at: egui::Pos2, title: &str) {
+    paint_spaced(ui, at, Align2::LEFT_CENTER, &title.to_uppercase(), fixed_semibold(11.0), TEXT_DIM, 1.1);
+}
+
+/// The inset field used in dashboard sheets, with a light rim while it has the keyboard.
+pub fn sheet_well(painter: &egui::Painter, rect: Rect, focused: bool) {
+    let rim = if focused { Stroke::new(1.5, TEXT_DIM) } else { Stroke::new(1.0, Color32::from_gray(0x26)) };
+    painter.rect_filled(rect, 8.0, SOCKET);
+    painter.rect_stroke(rect, 8.0, rim, StrokeKind::Inside);
+}
+
 /// The colour in the middle of a plate's face, hovered or not: what a test looks for to see
 /// that a card is lighter under the pointer.
 #[cfg(test)]
@@ -1026,6 +1048,8 @@ pub fn off_on(ui: &egui::Ui, min: egui::Pos2, id: egui::Id, on: bool) -> ([egui:
 pub enum ChoiceLook {
     /// In a fold: a window, as a field is.
     Window,
+    /// A dark well with an outline, in a dashboard sheet.
+    Sheet,
     /// A window in a row that can be dragged by its number or its field.
     DraggableWindow { reach: Rect, ink: Color32 },
     /// On a page (which playlist, which stage screen): a small key.
@@ -1038,15 +1062,19 @@ pub enum ChoiceLook {
 /// and then the whole of them shows on hover (the caller's own hint is added to that).
 pub fn choice(ui: &egui::Ui, rect: Rect, id: egui::Id, words: &str, look: ChoiceLook) -> egui::Response {
     let (response, face) = match look {
-        ChoiceLook::Window | ChoiceLook::DraggableWindow { .. } => {
+        ChoiceLook::Window | ChoiceLook::Sheet | ChoiceLook::DraggableWindow { .. } => {
             let (reach, sense) = match look {
                 ChoiceLook::DraggableWindow { reach, .. } => (reach, Sense::click_and_drag()),
                 _ => (rect, Sense::click()),
             };
             let response = ui.interact(reach, id, sense);
-            window(ui.painter(), rect, 6.0);
-            if response.has_focus() {
-                ui.painter().rect_stroke(rect, 6.0, Stroke::new(1.0, SEL), StrokeKind::Inside);
+            if look == ChoiceLook::Sheet {
+                sheet_well(ui.painter(), rect, response.has_focus());
+            } else {
+                window(ui.painter(), rect, 6.0);
+                if response.has_focus() {
+                    ui.painter().rect_stroke(rect, 6.0, Stroke::new(1.0, SEL), StrokeKind::Inside);
+                }
             }
             (response, rect)
         }

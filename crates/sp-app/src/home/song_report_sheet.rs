@@ -1,11 +1,13 @@
 use chrono::{Datelike, Local, Months, NaiveDate};
-use egui::{Align2, Color32, Id, Key, Ui, vec2};
+use egui::{Align, Align2, Color32, Frame, Id, Key, Layout, Sense, Stroke, Ui, vec2};
 
-use super::{HomeState, new_sheet};
+use super::HomeState;
 use crate::{
     i18n::t,
+    icons::Icon,
     quick_help::Hint,
     song_report::{Range, date},
+    studio::{LINE, PANEL, TEXT},
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -50,19 +52,40 @@ impl SongReportSheet {
     }
 }
 
+fn sheet_frame() -> Frame {
+    Frame::new().fill(PANEL).stroke(Stroke::new(1.0, LINE)).corner_radius(14.0).inner_margin(egui::Margin {
+        left: 18,
+        right: 18,
+        top: 16,
+        bottom: 16,
+    })
+}
+
+fn title_row(ui: &mut Ui, title: &str) -> bool {
+    ui.horizontal(|ui| {
+        ui.label(egui::RichText::new(title).font(crate::studio::semibold(15.0)).color(TEXT));
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            let (close, _) = ui.allocate_exact_size(vec2(22.0, 22.0), Sense::hover());
+            crate::studio::quiet_icon(ui, close, ui.scope_id().with("close"), Icon::Close, 11.0, 0.7, None)
+                .hint(t("import.close", "Close"))
+                .clicked()
+        })
+        .inner
+    })
+    .inner
+}
+
 pub(super) fn show(ui: &mut Ui, state: &mut HomeState) {
     let Some(sheet) = state.song_report_sheet.as_mut() else { return };
     let id = Id::unique("song report");
     let area = egui::Modal::default_area(id).anchor(Align2::CENTER_CENTER, vec2(0.0, -30.0)).fade_in(false);
     let mut closed = false;
     let mut save = None;
-    egui::Modal::new(id)
-        .area(area)
-        .backdrop_color(Color32::from_black_alpha(110))
-        .frame(new_sheet::sheet_frame())
-        .show(ui.ctx(), |ui| {
+    egui::Modal::new(id).area(area).backdrop_color(Color32::from_black_alpha(110)).frame(sheet_frame()).show(
+        ui.ctx(),
+        |ui| {
             ui.set_width(370.0);
-            closed |= new_sheet::title_row(ui, t("song_report.title", "Song Report"));
+            closed |= title_row(ui, t("song_report.title", "Song Report"));
             for (preset, label, hint) in [
                 (
                     Preset::ThisMonth,
@@ -132,7 +155,8 @@ pub(super) fn show(ui: &mut Ui, state: &mut HomeState) {
                     .hint(t("song_report.cancel.hint", "Close this window without saving a report"))
                     .clicked();
             });
-        });
+        },
+    );
     if closed || save.is_some() {
         state.song_report_sheet = None;
     }

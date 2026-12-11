@@ -6487,6 +6487,8 @@ pub struct NewSong {
     pub words: String,
     /// How it starts: from the words, as blank slides, or from files.
     pub start: NewStart,
+    /// The operator picked a theme, so changing the start keeps their choice.
+    pub theme_set: bool,
     /// Blank slides: the template of the theme the first slide is drawn with, by its id
     /// (`None` for the first the theme offers, Blank).
     pub template: Option<sp_model::Uuid>,

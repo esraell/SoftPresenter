@@ -255,15 +255,16 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   author or CCLI number, an arrangement, the catalog it came from). Slides made from pictures, a
   PDF or a presentation file, and blank slides, are presentations too, kept and listed with the
   songs.
-- New Presentation (Command-N, or New presentation under the library's list) asks for a name
-  and how to start, and the theme, the main theme unless another is chosen, whichever way it
-  starts. **Blank**, first in the Theme menu (and in a presentation's Theme menu in the left
-  column), draws it on plain black with the built-in text styles, with no background, picture or
-  theme boxes, and it stays so when the main theme changes. **Words** can be pasted in (a line
+- New Presentation (Command-N, or New under the library's list) asks for a name, how to start
+  and a theme. Words and Files start with Main Theme, and Blank slides starts with Blank. A
+  theme picked by hand stays selected when switching starts. **Blank** is first in both Theme
+  menus, in the sheet and in the left column. It draws on plain black with the built-in text
+  styles and keeps that look when the main theme changes. **Words** can be pasted in (a line
   in square brackets starts a group, a blank line a new slide; a lyric file pasted in whole
   gives its sections and details, as an import does; a song with a verse and a chorus sings the chorus after each
   verse, see above); once there are words it also asks for the author and the CCLI song number.
-  **Blank slides**: one empty slide drawn with a template of the theme, Blank first. **Files**:
+  **Blank slides**: one empty slide. With the Blank theme it has no template. Other themes
+  offer a template choice with the Blank template first. **Files**:
   pictures (together one presentation), or a presentation file or a PDF, chosen in a file
   window; one presentation made takes a name typed, and several
   files are each named after their file. Made while the left column
