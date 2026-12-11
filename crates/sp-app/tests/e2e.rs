@@ -2190,6 +2190,53 @@ fn stalls(log: &str) -> Vec<(f64, &str)> {
 /// `status` goes on being answered while the video opens, the window's thread is never busy for
 /// long, the screens keep the picture they showed until the video's first picture has come, and
 /// the video plays once it has opened.
+/// A video the media bin has listed starts without FFmpeg being asked what it is a second time:
+/// the bin's reader asks as it takes the video's still, and the player, given the same file by
+/// the same name, takes that answer (remembered, or waited for if the reader is still asking).
+/// So for a video added in this run, and for one the bin already had when the app started (as
+/// in a service), whose still is read as the app starts.
+#[test]
+fn a_video_the_media_bin_listed_starts_without_asking_ffmpeg_what_it_is_again() {
+    let name = "a_video_the_media_bin_listed_starts_without_asking_ffmpeg_what_it_is_again";
+    let Some(run) = Run::new(name) else { return };
+    let Some(video) = video_for_ffmpeg(&run, name) else { return };
+    // Testing aid: SOFTPRESENTER_VIDEO_OPEN_SLOW holds the player back before it asks FFmpeg what
+    // the video is, so the bin's reader, asked first, has asked by then on any computer.
+    const HELD: [(&str, &str); 1] = [("SOFTPRESENTER_VIDEO_OPEN_SLOW", "3000")];
+    // Shows the video and says how its open was logged, in this start's part of the log.
+    let shown = |copy: &Copy<'_>, when: &str| {
+        copy.ok(&["media", "show", "grey"]);
+        let began = Instant::now();
+        let this_start = || run.log().rsplit("[start] SoftPresenter").next().unwrap_or_default().to_owned();
+        while !this_start().contains("the first picture of Grey.mkv") {
+            assert!(began.elapsed() < Duration::from_secs(40), "{when}: no picture of the video{}", run.context());
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        let log = this_start();
+        let opened = log
+            .lines()
+            .find(|line| line.contains("[video] opened ") && line.contains("Grey.mkv"))
+            .unwrap_or_else(|| panic!("{when}: the log says the video opened{}", run.context()));
+        assert!(
+            opened.contains(" for FFmpeg to say what it is (remembered), ")
+                || opened.contains(" for FFmpeg to say what it is (asked once, with another reader of the file), "),
+            "{when}: FFmpeg was asked what the listed video is a second time: {opened}{}",
+            run.context()
+        );
+        say(&format!("{name}, {when}: {}", opened.split_once("[video] ").map_or(opened, |(_, said)| said)));
+        assert_eq!(copy.status()["media"], "Grey.mkv");
+        copy.ok(&["clear", "media"]);
+    };
+    let copy = run.start(&HELD);
+    copy.ok(&["media", "add", &video.to_string_lossy()]);
+    shown(&copy, "added and shown");
+    copy.quit().assert_clean(&run);
+    // Started again with the video in its bin: nothing was kept of the run before.
+    let copy = run.start(&HELD);
+    shown(&copy, "in the bin as the app started");
+    copy.quit().assert_clean(&run);
+}
+
 #[test]
 fn a_video_slow_to_open_holds_up_neither_sp_nor_the_window() {
     let name = "a_video_slow_to_open_holds_up_neither_sp_nor_the_window";

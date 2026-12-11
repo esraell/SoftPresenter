@@ -994,7 +994,11 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   once, and `sp media show` answers at once. What FFmpeg said a video is, is remembered while
   the app runs (256 files, each by its path, length and time of change; never written down): a
   video played again, its still and its length ask FFmpeg's `ffprobe` once until the file
-  changes. Each time FFmpeg starts (as a video opens, after a seek, or going round between two
+  changes, and once when two of them ask at the same moment (a video added to the media bin and
+  shown at once: the player waits for the answer its still's reader is asking for, five seconds
+  at most, instead of starting `ffprobe` a second time). So the first show of a video the bin
+  has listed asks nothing; the log's `[video] opened …` line says `(remembered)`, or `(asked
+  once, with another reader of the file)`. Each time FFmpeg starts (as a video opens, after a seek, or going round between two
   points), the video's sound waits, silent, for its first picture, two seconds at most: the clock
   both go by starts with that picture put out for the screens, so the pictures after it each wait
   for their time instead of going out together, most of them never shown. Until the first

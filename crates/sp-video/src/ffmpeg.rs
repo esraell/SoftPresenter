@@ -452,8 +452,13 @@ const REMEMBERED: usize = 256;
 /// What ffprobe said of the videos looked at lately, for as long as the app runs (never
 /// written anywhere): a video played again, lined up, its still taken or its length asked by
 /// the media bin, starts FFmpeg without starting ffprobe first. Starting ffprobe took 100 to
-/// 300 ms on the Windows test PC, every time.
-static PROBED: Mutex<Remembered<Info>> = Mutex::new(Remembered::new(REMEMBERED));
+/// 300 ms on the Windows test PC, every time (and up to 1.8 s at a busy moment).
+static PROBED: Memory<Info> = Memory::new(REMEMBERED);
+
+/// How long one thread waits for the answer another is already asking for about the same file
+/// ([`remembered`]) before it asks for itself, as it did before answers were shared: half of
+/// what the screens wait for a video's first picture, and far longer than ffprobe has taken.
+const SHARED_FOR: Duration = Duration::from_secs(5);
 
 /// A file as it was when it was looked at: its length and when it was last changed. A file
 /// written again or replaced since has another, and is looked at again.
@@ -472,15 +477,70 @@ impl Stamp {
 }
 
 /// The last few answers about files, each kept with the file's stamp and its path as given;
-/// past `most`, the one used longest ago goes.
+/// past `most`, the one used longest ago goes. With them, the files being asked about now.
 struct Remembered<V> {
     most: usize,
     kept: VecDeque<(PathBuf, Stamp, V)>,
+    /// The files a thread is asking about at this moment, as they were when it began.
+    asking: Vec<(PathBuf, Stamp)>,
+    /// How many threads are waiting for another's answer at this moment.
+    waiting: usize,
+}
+
+/// [`Remembered`] answers, shared by the threads that ask: `answered` wakes those waiting for
+/// an answer another thread is asking for.
+struct Memory<V> {
+    held: Mutex<Remembered<V>>,
+    answered: Condvar,
+}
+
+impl<V> Memory<V> {
+    const fn new(most: usize) -> Memory<V> {
+        Memory {
+            held: Mutex::new(Remembered { most, kept: VecDeque::new(), asking: Vec::new(), waiting: 0 }),
+            answered: Condvar::new(),
+        }
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, Remembered<V>> {
+        self.held.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// A file a thread is asking about, noted in the memory until this goes: when the answer is
+/// kept, when there is none, and when the asking panics. Those waiting for it are woken each
+/// time, so none waits for an answer that will never come.
+struct Asking<'a, V> {
+    memory: &'a Memory<V>,
+    path: &'a Path,
+    stamp: Stamp,
+}
+
+impl<V> Drop for Asking<'_, V> {
+    fn drop(&mut self) {
+        let mut held = self.memory.lock();
+        if let Some(at) = held.asking.iter().position(|(path, stamp)| path == self.path && *stamp == self.stamp) {
+            held.asking.swap_remove(at);
+        }
+        drop(held);
+        self.memory.answered.notify_all();
+    }
+}
+
+/// How an answer about a file was come by ([`remembered`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Answer {
+    /// Asked for now, by this thread.
+    Asked,
+    /// Another thread was asking about the same file: its answer was waited for and taken.
+    Shared,
+    /// Kept from an earlier time, the file unchanged since.
+    Remembered,
 }
 
 impl<V: Clone> Remembered<V> {
-    const fn new(most: usize) -> Remembered<V> {
-        Remembered { most, kept: VecDeque::new() }
+    fn is_asked(&self, path: &Path, stamp: Stamp) -> bool {
+        self.asking.iter().any(|(asked, as_it_was)| asked == path && *as_it_was == stamp)
     }
 
     /// The answer kept for the file, if it is as it was then; one kept for it as it was before a
@@ -505,31 +565,75 @@ impl<V: Clone> Remembered<V> {
     }
 }
 
-/// What `ask` says of a file, or what it said before of the file as it is now, with true when
-/// it was remembered. The stamp is the file's before it is asked, so a file that changes while
-/// it is asked is asked again next time. A failed answer isn't kept. Nothing waits on the lock
-/// while `ask` runs: two threads asking at once each ask.
+/// What `ask` says of a file, or what it said before of the file as it is now, with how the
+/// answer was come by. The stamp is the file's before it is asked, so a file that changes while
+/// it is asked is asked again next time. A failed answer isn't kept. Nothing holds the lock
+/// while `ask` runs.
+///
+/// Two threads asking about the same file (as it is now) at once ask once: the second waits
+/// for the first's answer and takes it (a video added to the media bin and shown at once: its
+/// still's reader and its player both need to know what it is, and each used to start ffprobe).
+/// It never waits for longer than its own asking would have had to: if the first has no answer
+/// (the file can't be read, or its thread panicked) the second asks for itself and says what
+/// it is told, as before, and after `share_for` it stops waiting and asks for itself too.
 fn remembered<V: Clone>(
-    memory: &Mutex<Remembered<V>>,
+    memory: &Memory<V>,
     path: &Path,
     stamp: Option<Stamp>,
+    share_for: Duration,
     ask: impl FnOnce(&Path) -> Result<V, String>,
-) -> Result<(V, bool), String> {
-    let lock = || memory.lock().unwrap_or_else(PoisonError::into_inner);
-    let Some(stamp) = stamp else { return ask(path).map(|value| (value, false)) };
-    if let Some(value) = lock().get(path, stamp) {
-        return Ok((value, true));
-    }
+) -> Result<(V, Answer), String> {
+    let Some(stamp) = stamp else { return ask(path).map(|value| (value, Answer::Asked)) };
+    let waiting_since = Instant::now();
+    let mut how = Answer::Remembered;
+    let mut held = memory.lock();
+    let noted = loop {
+        if let Some(value) = held.get(path, stamp) {
+            return Ok((value, how));
+        }
+        if !held.is_asked(path, stamp) {
+            // Nobody is asking (any more): this thread does, and others wait for it.
+            held.asking.push((path.to_owned(), stamp));
+            break true;
+        }
+        let left = share_for.saturating_sub(waiting_since.elapsed());
+        if left.is_zero() {
+            // The other is taking too long: asked here as well, with nothing noted (its note
+            // stays until it is done).
+            break false;
+        }
+        how = Answer::Shared;
+        held.waiting += 1;
+        held = memory.answered.wait_timeout(held, left).unwrap_or_else(PoisonError::into_inner).0;
+        held.waiting -= 1;
+    };
+    drop(held);
+    let asking = noted.then(|| Asking { memory, path, stamp });
     let value = ask(path)?;
-    lock().keep(path.to_owned(), stamp, value.clone());
-    Ok((value, false))
+    memory.lock().keep(path.to_owned(), stamp, value.clone());
+    // Its note goes, which wakes those waiting for it; an answer that was asked for beside
+    // another's asking wakes them too, as it is theirs as well.
+    match asking {
+        Some(asking) => drop(asking),
+        None => memory.answered.notify_all(),
+    }
+    Ok((value, Answer::Asked))
 }
 
 /// What a video is, as [`probe`] says, asked of ffprobe only the first time for a file that
-/// hasn't changed since (its length and its time of change the same): true with it when it was
-/// remembered.
-pub fn probe_remembered(path: &Path) -> Result<(Info, bool), String> {
-    remembered(&PROBED, path, Stamp::of(path), probe)
+/// hasn't changed since (its length and its time of change the same), and only once by threads
+/// that ask at the same moment; with it, how the answer was come by.
+pub fn probe_remembered(path: &Path) -> Result<(Info, Answer), String> {
+    remembered(&PROBED, path, Stamp::of(path), SHARED_FOR, probe)
+}
+
+/// What the log's line about a video opened adds to how long FFmpeg took to say what it is.
+fn answer_words(how: Answer) -> &'static str {
+    match how {
+        Answer::Asked => "",
+        Answer::Shared => " (asked once, with another reader of the file)",
+        Answer::Remembered => " (remembered)",
+    }
 }
 
 /// FFmpeg asked to decode a file's sound from `from` seconds (going round and round with
@@ -1669,7 +1773,7 @@ fn play_on_this_thread(opening: Opening, asks: &Receiver<Ask>, told: &Mutex<Told
     let Opening { path, planes, hardware, wait, slot, first, pace } = opening;
     std::thread::sleep(wait);
     let waited = asked_at.elapsed();
-    let (info, recalled) = match probe_remembered(&path) {
+    let (info, how_known) = match probe_remembered(&path) {
         Ok(probed) => probed,
         Err(problem) => {
             tell(told, |told| told.problem = Some(problem));
@@ -1722,7 +1826,7 @@ fn play_on_this_thread(opening: Opening, asks: &Receiver<Ask>, told: &Mutex<Told
             let note = (!said_opened).then(|| {
                 let ms = |time: Duration| format!("{:.0} ms", time.as_secs_f64() * 1000.0);
                 let held = if wait.is_zero() { String::new() } else { format!("{} held back to test, ", ms(waited)) };
-                let remembered = if recalled { " (remembered)" } else { "" };
+                let remembered = answer_words(how_known);
                 format!(
                     "opened {} with FFmpeg ({}) in {}: {held}{} for FFmpeg to say what it is{remembered}, {} to open \
                      the sound output, {} to start FFmpeg; {} fps",
@@ -2175,35 +2279,180 @@ mod tests {
             }
         };
         let stamp = |len: u64, secs: u64| Some(Stamp { len, modified: UNIX_EPOCH + Duration::from_secs(secs) });
-        let memory = Mutex::new(Remembered::new(3));
+        let memory = Memory::new(3);
+        const NO_WAIT: Duration = Duration::ZERO;
         let file = Path::new("/videos/Welcome.mkv");
-        assert_eq!(remembered(&memory, file, stamp(100, 7), ask(Ok(1))), Ok((1, false)));
-        assert_eq!(remembered(&memory, file, stamp(100, 7), ask(Ok(2))), Ok((1, true)), "asked once");
+        assert_eq!(remembered(&memory, file, stamp(100, 7), NO_WAIT, ask(Ok(1))), Ok((1, Answer::Asked)));
+        assert_eq!(
+            remembered(&memory, file, stamp(100, 7), NO_WAIT, ask(Ok(2))),
+            Ok((1, Answer::Remembered)),
+            "asked once"
+        );
         assert_eq!(asked.get(), 1);
         // Written again: longer, or the same length at another time.
-        assert_eq!(remembered(&memory, file, stamp(101, 7), ask(Ok(3))), Ok((3, false)));
-        assert_eq!(remembered(&memory, file, stamp(101, 8), ask(Ok(4))), Ok((4, false)));
-        assert_eq!(remembered(&memory, file, stamp(101, 8), ask(Ok(5))), Ok((4, true)));
+        assert_eq!(remembered(&memory, file, stamp(101, 7), NO_WAIT, ask(Ok(3))), Ok((3, Answer::Asked)));
+        assert_eq!(remembered(&memory, file, stamp(101, 8), NO_WAIT, ask(Ok(4))), Ok((4, Answer::Asked)));
+        assert_eq!(remembered(&memory, file, stamp(101, 8), NO_WAIT, ask(Ok(5))), Ok((4, Answer::Remembered)));
         assert_eq!(asked.get(), 3);
         // A look that failed isn't kept: the next one asks again.
         let other = Path::new("/videos/Broken.mkv");
-        assert!(remembered(&memory, other, stamp(5, 1), ask(Err("no".to_owned()))).is_err());
-        assert_eq!(remembered(&memory, other, stamp(5, 1), ask(Ok(6))), Ok((6, false)));
+        assert!(remembered(&memory, other, stamp(5, 1), NO_WAIT, ask(Err("no".to_owned()))).is_err());
+        assert_eq!(remembered(&memory, other, stamp(5, 1), NO_WAIT, ask(Ok(6))), Ok((6, Answer::Asked)));
         assert_eq!(asked.get(), 5);
         // A file whose stamp can't be read is asked every time.
-        assert_eq!(remembered(&memory, Path::new("/gone.mkv"), None, ask(Ok(7))), Ok((7, false)));
-        assert_eq!(remembered(&memory, Path::new("/gone.mkv"), None, ask(Ok(8))), Ok((8, false)));
+        assert_eq!(remembered(&memory, Path::new("/gone.mkv"), None, NO_WAIT, ask(Ok(7))), Ok((7, Answer::Asked)));
+        assert_eq!(remembered(&memory, Path::new("/gone.mkv"), None, NO_WAIT, ask(Ok(8))), Ok((8, Answer::Asked)));
         // The bound: three kept. Welcome (used last) stays; Broken, used longest ago, goes.
-        assert_eq!(remembered(&memory, file, stamp(101, 8), ask(Ok(9))), Ok((4, true)));
+        assert_eq!(remembered(&memory, file, stamp(101, 8), NO_WAIT, ask(Ok(9))), Ok((4, Answer::Remembered)));
         for (n, name) in ["/a.mkv", "/b.mkv"].into_iter().enumerate() {
-            remembered(&memory, Path::new(name), stamp(1, 1), ask(Ok(10 + n as u32))).unwrap();
+            remembered(&memory, Path::new(name), stamp(1, 1), NO_WAIT, ask(Ok(10 + n as u32))).unwrap();
         }
-        assert_eq!(memory.lock().unwrap().kept.len(), 3);
-        assert_eq!(remembered(&memory, file, stamp(101, 8), ask(Ok(12))), Ok((4, true)));
-        assert_eq!(remembered(&memory, other, stamp(5, 1), ask(Ok(13))), Ok((13, false)), "forgotten");
-        assert_eq!(memory.lock().unwrap().kept.len(), 3);
+        assert_eq!(memory.lock().kept.len(), 3);
+        assert_eq!(remembered(&memory, file, stamp(101, 8), NO_WAIT, ask(Ok(12))), Ok((4, Answer::Remembered)));
+        assert_eq!(remembered(&memory, other, stamp(5, 1), NO_WAIT, ask(Ok(13))), Ok((13, Answer::Asked)), "forgotten");
+        assert_eq!(memory.lock().kept.len(), 3);
         // The app's own memory keeps 256, for as long as it runs.
-        assert_eq!(PROBED.lock().unwrap().most, 256);
+        assert_eq!(PROBED.lock().most, 256);
+        assert!(memory.lock().asking.is_empty() && memory.lock().waiting == 0, "nothing is left being asked");
+    }
+
+    /// Two threads that want to know what the same file is at the same moment (the media bin's
+    /// reader taking a new video's still, and the player showing it at once) ask once: the
+    /// second waits for the first's answer. It asks for itself, and says what it is told, when
+    /// the first has no answer, when the first's thread panics, and when the first takes longer
+    /// than the wait allowed; a file that has changed since the first asked is asked anew.
+    #[test]
+    fn threads_asking_what_one_file_is_at_once_ask_once() {
+        use std::sync::atomic::AtomicU32;
+        use std::sync::mpsc::channel;
+        use std::time::UNIX_EPOCH;
+        const LONG: Duration = Duration::from_secs(30);
+        let stamp = |len: u64| Some(Stamp { len, modified: UNIX_EPOCH + Duration::from_secs(7) });
+        let file = Path::new("/videos/Welcome.mkv");
+        // The first thread's asking, held until the test lets it answer.
+        struct First {
+            answer: Sender<Result<u32, String>>,
+            thread: JoinHandle<std::thread::Result<Result<(u32, Answer), String>>>,
+        }
+        let first = |memory: &'static Memory<u32>, len: u64| {
+            let (began, has_begun) = channel::<()>();
+            let (answer, answers) = channel::<Result<u32, String>>();
+            let stamp = stamp(len);
+            let thread = std::thread::spawn(move || {
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    remembered(memory, file, stamp, LONG, |_| {
+                        began.send(()).unwrap();
+                        // Let go with no answer sent: the asking panics.
+                        answers.recv().expect("an answer")
+                    })
+                }))
+            });
+            has_begun.recv_timeout(LONG).expect("the first thread asks");
+            First { answer, thread }
+        };
+        // A second thread asking while the first still is; `waits` until it is seen waiting.
+        let asks = Arc::new(AtomicU32::new(0));
+        let second = |memory: &'static Memory<u32>, len: u64, wait: Duration, own: Result<u32, String>| {
+            let (asks, stamp) = (asks.clone(), stamp(len));
+            std::thread::spawn(move || {
+                remembered(memory, file, stamp, wait, |_| {
+                    asks.fetch_add(1, Ordering::Relaxed);
+                    own
+                })
+            })
+        };
+        let memory = |most: usize| -> &'static Memory<u32> { Box::leak(Box::new(Memory::new(most))) };
+        // Until that many threads wait for another's answer.
+        let waiting = |memory: &Memory<u32>, threads: usize| {
+            let began = Instant::now();
+            while memory.lock().waiting != threads {
+                assert!(began.elapsed() < LONG, "{threads} threads never waited");
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        };
+
+        // The first answers: the second takes its answer, and never asks.
+        let shared = memory(3);
+        let leader = first(shared, 100);
+        let (a, b) = (second(shared, 100, LONG, Ok(2)), second(shared, 100, LONG, Ok(3)));
+        waiting(shared, 2);
+        assert!(!a.is_finished() && !b.is_finished(), "both wait for the first");
+        leader.answer.send(Ok(1)).unwrap();
+        assert_eq!(leader.thread.join().unwrap().unwrap(), Ok((1, Answer::Asked)));
+        assert_eq!(a.join().unwrap(), Ok((1, Answer::Shared)));
+        assert_eq!(b.join().unwrap(), Ok((1, Answer::Shared)));
+        assert_eq!(asks.load(Ordering::Relaxed), 0, "asked once, by the first");
+        assert_eq!(remembered(shared, file, stamp(100), LONG, |_| Ok(9)), Ok((1, Answer::Remembered)));
+        assert!(shared.lock().asking.is_empty());
+
+        // The first has no answer (not a video): the second asks for itself and says its own.
+        let refused = memory(3);
+        let leader = first(refused, 100);
+        let waiter = second(refused, 100, LONG, Err("Welcome.mkv: not a video SoftPresenter can open.".to_owned()));
+        waiting(refused, 1);
+        assert!(!waiter.is_finished());
+        leader.answer.send(Err("the first's words".to_owned())).unwrap();
+        assert_eq!(leader.thread.join().unwrap().unwrap(), Err("the first's words".to_owned()));
+        assert_eq!(waiter.join().unwrap(), Err("Welcome.mkv: not a video SoftPresenter can open.".to_owned()));
+        assert_eq!(asks.swap(0, Ordering::Relaxed), 1);
+        assert!(refused.lock().asking.is_empty() && refused.lock().kept.is_empty(), "nothing kept of a failure");
+
+        // The first's thread panics while asking: the second is woken, and asks for itself.
+        let broken = memory(3);
+        let leader = first(broken, 100);
+        let waiter = second(broken, 100, LONG, Ok(5));
+        waiting(broken, 1);
+        assert!(!waiter.is_finished());
+        drop(leader.answer);
+        assert!(leader.thread.join().unwrap().is_err(), "the first panicked");
+        assert_eq!(waiter.join().unwrap(), Ok((5, Answer::Asked)));
+        assert_eq!(asks.swap(0, Ordering::Relaxed), 1);
+        assert!(broken.lock().asking.is_empty());
+        assert_eq!(remembered(broken, file, stamp(100), LONG, |_| Ok(9)), Ok((5, Answer::Remembered)));
+
+        // The first takes longer than the second may wait: the second asks for itself, and the
+        // first's asking is still noted for those who come after, until it is done.
+        let slow = memory(3);
+        let leader = first(slow, 100);
+        let waited = Instant::now();
+        assert_eq!(second(slow, 100, Duration::from_millis(60), Ok(6)).join().unwrap(), Ok((6, Answer::Asked)));
+        assert!(waited.elapsed() >= Duration::from_millis(60) && waited.elapsed() < LONG, "{:?}", waited.elapsed());
+        assert_eq!(asks.swap(0, Ordering::Relaxed), 1);
+        assert_eq!(slow.lock().asking.len(), 1, "the first is still asking");
+        // One that came before that answer and waits longer is woken by it, and takes it.
+        let slower = memory(3);
+        let late = first(slower, 100);
+        let patient = second(slower, 100, LONG, Ok(60));
+        waiting(slower, 1);
+        assert_eq!(second(slower, 100, Duration::from_millis(60), Ok(6)).join().unwrap(), Ok((6, Answer::Asked)));
+        assert_eq!(patient.join().unwrap(), Ok((6, Answer::Shared)), "woken by the answer, not by the first");
+        assert_eq!(asks.swap(0, Ordering::Relaxed), 1);
+        late.answer.send(Ok(7)).unwrap();
+        let _ = late.thread.join();
+        leader.answer.send(Ok(7)).unwrap();
+        assert_eq!(leader.thread.join().unwrap().unwrap(), Ok((7, Answer::Asked)));
+        assert!(slow.lock().asking.is_empty());
+
+        // A file written again since the first asked is another question: asked at once.
+        let changed = memory(3);
+        let leader = first(changed, 100);
+        assert_eq!(second(changed, 101, LONG, Ok(8)).join().unwrap(), Ok((8, Answer::Asked)));
+        assert_eq!(asks.swap(0, Ordering::Relaxed), 1);
+        // One whose stamp can't be read is asked every time, and waits for nobody.
+        let unread = remembered(changed, file, None, LONG, |_| Ok(4));
+        assert_eq!(unread, Ok((4, Answer::Asked)));
+        leader.answer.send(Ok(1)).unwrap();
+        let _ = leader.thread.join();
+        assert!(changed.lock().asking.is_empty());
+    }
+
+    /// The log's line about a video opened says how FFmpeg's answer was come by: nothing more
+    /// when it was asked now, and the words the measurements look for otherwise.
+    #[test]
+    fn the_log_says_whether_ffmpeg_was_asked_what_a_video_is() {
+        assert_eq!(answer_words(Answer::Asked), "");
+        assert_eq!(answer_words(Answer::Remembered), " (remembered)");
+        assert_eq!(answer_words(Answer::Shared), " (asked once, with another reader of the file)");
     }
 
     /// A file's stamp changes when it is written again, longer or at another time.
