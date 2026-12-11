@@ -1,7 +1,7 @@
 //! The output thread. It owns the output's surface and its own painter, draws only when told
 //! what to show, and never waits on the home window.
 
-use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, TryRecvError, channel};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -3157,9 +3157,9 @@ fn serve(output: &mut Output, rx: &Receiver<OutputMsg>) {
             // NDI pictures on their way back from the GPU are looked for every couple of
             // milliseconds (never waited on), with a playing video kept going meanwhile.
             let look = Duration::from_millis(2);
-            match output.idle(Some(look), || rx.recv_timeout(look)) {
+            match output.idle_for(look, rx) {
                 Ok(msg) => Some(msg),
-                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                Err(RecvTimeoutError::Timeout) => {
                     // The picture that was waiting may be painted now: a drawing of its own,
                     // so that one the GPU is too slow with is drawn again, and the operator is
                     // told of one that cannot be drawn, or that all is well again.
@@ -3171,21 +3171,21 @@ fn serve(output: &mut Output, rx: &Receiver<OutputMsg>) {
                     }
                     continue;
                 }
-                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return,
+                Err(RecvTimeoutError::Disconnected) => return,
             }
         } else if capture_wanted() {
             // Testing aid: while a picture of the output is still to be taken, keep drawing, so
             // it is taken even where no window asks to be drawn (a quiet run's are hidden).
             let look = Duration::from_millis(200);
-            match output.idle(Some(look), || rx.recv_timeout(look)) {
+            match output.idle_for(look, rx) {
                 Ok(msg) => Some(msg),
-                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                Err(RecvTimeoutError::Timeout) => {
                     // With a video's (or web page's) newest picture, as the screens show it.
                     output.take_video_picture();
                     output.draw(false);
                     continue;
                 }
-                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return,
+                Err(RecvTimeoutError::Disconnected) => return,
             }
         } else if output.ticks() {
             // Stage screens show the time: wake at the start of each second to redraw them.
@@ -3200,9 +3200,9 @@ fn serve(output: &mut Output, rx: &Receiver<OutputMsg>) {
             };
             // No longer than until a picture the GPU was too slow with is due again.
             let wait = output.draw_again_in().map_or(wait, |due| wait.min(due));
-            match output.idle(Some(wait), || rx.recv_timeout(wait)) {
+            match output.idle_for(wait, rx) {
                 Ok(msg) => Some(msg),
-                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                Err(RecvTimeoutError::Timeout) => {
                     // Woken for that picture: it redraws every screen, the time included.
                     if output.draw_again_if_due() {
                         continue;
@@ -3231,19 +3231,19 @@ fn serve(output: &mut Output, rx: &Receiver<OutputMsg>) {
                     }
                     continue;
                 }
-                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return,
+                Err(RecvTimeoutError::Disconnected) => return,
             }
         } else if output.plays_video() {
             let wait = output.video_poll();
-            match output.idle(Some(wait), || rx.recv_timeout(wait)) {
+            match output.idle_for(wait, rx) {
                 Ok(msg) => Some(msg),
-                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                Err(RecvTimeoutError::Timeout) => {
                     if output.take_video_picture() {
                         output.draw_video();
                     }
                     continue;
                 }
-                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return,
+                Err(RecvTimeoutError::Disconnected) => return,
             }
         } else {
             // Nothing moves until the next message: memory a heavy picture took is given back.
@@ -3253,15 +3253,15 @@ fn serve(output: &mut Output, rx: &Receiver<OutputMsg>) {
             let rested = output.painter.rest(&output.device, &output.queue);
             output.held.since(Part::Rest, For::Nothing, resting);
             match output.look_again_in(rested) {
-                None => match output.idle(None, || rx.recv()) {
+                None => match output.rest(rx) {
                     Ok(msg) => Some(msg),
                     Err(_) => return,
                 },
                 // The top of the loop looks at the GPU, and draws a picture again if it is due.
-                Some(wait) => match output.idle(Some(wait), || rx.recv_timeout(wait)) {
+                Some(wait) => match output.idle_for(wait, rx) {
                     Ok(msg) => Some(msg),
-                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
-                    Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return,
+                    Err(RecvTimeoutError::Timeout) => continue,
+                    Err(RecvTimeoutError::Disconnected) => return,
                 },
             }
         };
@@ -3799,17 +3799,29 @@ impl Output {
         }
     }
 
-    /// Waits as `wait` does (for at most `most`, when it says), as the end of one pass and the
-    /// start of the next; a wait that went on well past `most` is noted for the minute.
-    fn idle<T>(&mut self, most: Option<Duration>, wait: impl FnOnce() -> T) -> T {
+    /// Waits for a message for at most `most`, as the end of one pass and the start of the
+    /// next; a wait that went on well past `most` is noted for the minute, and so is how late
+    /// each wait ended that no message ended.
+    fn idle_for(&mut self, most: Duration, rx: &Receiver<OutputMsg>) -> Result<OutputMsg, RecvTimeoutError> {
         self.end_pass();
         let asked = Instant::now();
-        let got = wait();
+        let got = rx.recv_timeout(most);
         let now = Instant::now();
-        if let Some(most) = most {
-            self.held.woke_late(now.saturating_duration_since(asked).saturating_sub(most));
+        let waited = now.saturating_duration_since(asked);
+        self.held.woke_late(waited.saturating_sub(most));
+        if matches!(got, Err(RecvTimeoutError::Timeout)) {
+            self.held.timed_out(most, waited);
         }
         self.held.begin(now, self.totals());
+        got
+    }
+
+    /// Waits for the next message, however long it takes, as the end of one pass and the start
+    /// of the next.
+    fn rest(&mut self, rx: &Receiver<OutputMsg>) -> Result<OutputMsg, std::sync::mpsc::RecvError> {
+        self.end_pass();
+        let got = rx.recv();
+        self.held.begin(Instant::now(), self.totals());
         got
     }
 

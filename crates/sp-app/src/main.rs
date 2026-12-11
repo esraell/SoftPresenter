@@ -17079,6 +17079,11 @@ fn main() -> ExitCode {
     sp_video::set_open_limit(video_wait::limit());
     // The testing switches set, and those this copy leaves alone (it isn't a test copy).
     testing_aids::log_at_start();
+    // On Windows: how the system's timer stands, which the screens' thread's waits with a time
+    // limit end by (see `output/held.rs`, `Overshoot`). Nothing elsewhere.
+    if let Some(timer) = sp_winapi::timer_resolution() {
+        applog::event("start", &format!("Windows' timer stands at {}.", timer.words()));
+    }
     // Says in the log how the last run ended if it didn't quit, and notes this one until the app
     // has quit (any return from here on). A list of the displays, which may run beside the copy
     // running on this folder, leaves that copy's note alone.

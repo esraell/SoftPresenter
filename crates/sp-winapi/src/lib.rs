@@ -352,6 +352,44 @@ pub fn ui_languages() -> Vec<String> {
 #[cfg(windows)]
 pub use windows::{DisplayKeptOn, keep_display_on};
 
+/// How often Windows' clock ticks: a wait with a time limit ends on a tick, so it can end this
+/// much late. `coarsest` is what a computer left alone has (15.6 ms as a rule), `finest` the
+/// least it can be made, `now` what it is at this moment for the whole computer (since Windows
+/// 10's 2004 a program that hasn't asked for finer is promised no better than the coarsest).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TimerResolution {
+    pub now: std::time::Duration,
+    pub finest: std::time::Duration,
+    pub coarsest: std::time::Duration,
+}
+
+impl TimerResolution {
+    /// From Windows' own counts, of a ten-millionth of a second each.
+    pub fn from_100ns(now: u32, finest: u32, coarsest: u32) -> TimerResolution {
+        let time = |count: u32| std::time::Duration::from_nanos(u64::from(count) * 100);
+        TimerResolution { now: time(now), finest: time(finest), coarsest: time(coarsest) }
+    }
+
+    /// For the log: "15.6 ms (it can be 0.5 ms to 15.6 ms)".
+    pub fn words(&self) -> String {
+        let ms = |time: std::time::Duration| format!("{:.1} ms", time.as_secs_f64() * 1000.0);
+        format!("{} (it can be {} to {})", ms(self.now), ms(self.finest), ms(self.coarsest))
+    }
+}
+
+/// Windows' timer as it stands (`NtQueryTimerResolution`: one quick call). `None` on every
+/// system but Windows, or when Windows doesn't say.
+pub fn timer_resolution() -> Option<TimerResolution> {
+    #[cfg(windows)]
+    {
+        windows::timer_resolution()
+    }
+    #[cfg(not(windows))]
+    {
+        None
+    }
+}
+
 /// Who owns a file or folder and who may open it, read and set with Windows' own security
 /// calls, and the user this program runs as: what keeps the control socket's folder to one
 /// user. Access lists go in and out written down as Windows writes them (SDDL); what they mean
@@ -452,6 +490,19 @@ mod tests {
             assert_eq!(nul.kind(), std::io::ErrorKind::InvalidInput);
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_timer_is_said_in_milliseconds() {
+        let timer = super::TimerResolution::from_100ns(156_250, 5_000, 156_250);
+        assert_eq!(timer.now, std::time::Duration::from_micros(15_625));
+        assert_eq!(timer.words(), "15.6 ms (it can be 0.5 ms to 15.6 ms)");
+        assert_eq!(
+            super::TimerResolution::from_100ns(10_000, 5_000, 156_250).words(),
+            "1.0 ms (it can be 0.5 ms to 15.6 ms)"
+        );
+        // Only Windows has such a timer to read.
+        assert_eq!(super::timer_resolution().is_some(), cfg!(windows));
     }
 
     #[cfg(windows)]

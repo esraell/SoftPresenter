@@ -7,7 +7,8 @@
 //! nothing is written while passes are quick. A pass held for [`HELD`] or more writes one line:
 //! when it began, the longest single step and what it was for, every part's share, and what the
 //! DeckLink and NDI threads were doing. The per-minute line counts the passes over [`SLOW`] and
-//! over [`HELD`], the pictures the windows showed and didn't, and how late the thread woke.
+//! over [`HELD`], the pictures the windows showed and didn't, how late the thread woke, and how
+//! late its waits with a time limit ended when nothing came to end them ([`Overshoot`]).
 //!
 //! The last few passes of [`LONG`] or more are kept too, with the other things the thread does
 //! that can keep an NDI picture from coming in time (a fade, a picture the GPU was too slow
@@ -31,6 +32,10 @@ pub(super) const SLOW: Duration = Duration::from_millis(50);
 /// A pass this long or longer is kept a while, with where its time went, for the line that
 /// says what held up an NDI picture: one picture's time at the rate NDI sends.
 pub(super) const LONG: Duration = sp_ndi::FRAME;
+
+/// A wait with a time limit that ended this much after its limit, or later, is counted for the
+/// minute: half the time between two looks at a playing video.
+const WOKE_OVER: Duration = Duration::from_millis(4);
 
 /// How many long passes are kept, and how many of the other things that can hold up a picture.
 const KEPT: usize = 4;
@@ -219,6 +224,52 @@ struct Minute {
     shown: u32,
     not_shown: u32,
     late: Duration,
+    waits: Overshoot,
+}
+
+/// How late the thread's waits with a time limit ended, of those that nothing ended before the
+/// limit (no message came): how many there were, how late they ended in all and at most, and
+/// how many ended more than [`WOKE_OVER`] late. Where the system's clock ticks coarsely (Windows,
+/// 15.6 ms unless the timer is raised) such a wait ends on a tick, and the looks at a playing
+/// video and at NDI pictures on their way back from the GPU come that much late.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct Overshoot {
+    waits: u32,
+    total: Duration,
+    longest: Duration,
+    over: u32,
+}
+
+impl Overshoot {
+    /// A wait asked to end after `asked` ended, by its limit, after `waited`.
+    pub(super) fn add(&mut self, asked: Duration, waited: Duration) {
+        let late = waited.saturating_sub(asked);
+        self.waits = self.waits.saturating_add(1);
+        self.total = self.total.saturating_add(late);
+        self.longest = self.longest.max(late);
+        if late > WOKE_OVER {
+            self.over = self.over.saturating_add(1);
+        }
+    }
+
+    /// How late such a wait ended on average.
+    fn mean(&self) -> Duration {
+        self.total.checked_div(self.waits).unwrap_or_default()
+    }
+
+    /// What the per-minute line says of them; nothing when there were none.
+    fn words(&self) -> Option<String> {
+        (self.waits > 0).then(|| {
+            format!(
+                "{} ended {} late on average, {} at most, {} over {} ms",
+                count(self.waits, "timed wait", "timed waits"),
+                ms(self.mean()),
+                ms(self.longest),
+                self.over,
+                WOKE_OVER.as_millis(),
+            )
+        })
+    }
 }
 
 impl Pass {
@@ -474,6 +525,11 @@ impl Held {
         self.minute.late = self.minute.late.max(late);
     }
 
+    /// A wait asked to end after `asked` ended by its limit, nothing having come, after `waited`.
+    pub(super) fn timed_out(&mut self, asked: Duration, waited: Duration) {
+        self.minute.waits.add(asked, waited);
+    }
+
     /// The pass ends now. Its length when it was held for [`HELD`] or more (it should then be
     /// written, with [`Held::words`]); counted for the minute either way.
     pub(super) fn end(&mut self, now: Instant) -> Option<Duration> {
@@ -511,6 +567,9 @@ impl Held {
         );
         if minute.late >= SLOW {
             words.push_str(&format!("; woke up to {} late", ms(minute.late)));
+        }
+        if let Some(waits) = minute.waits.words() {
+            words.push_str(&format!("; {waits}"));
         }
         words
     }
@@ -626,6 +685,62 @@ mod tests {
         );
         held.woke_late(Duration::from_millis(400));
         assert!(held.minute_words().ends_with("not; woke up to 400.0 ms late"), "counted afresh, late said");
+    }
+
+    #[test]
+    fn waits_that_ended_by_their_limit_say_how_late_they_ended() {
+        let ms = Duration::from_millis;
+        let mut waits = Overshoot::default();
+        assert_eq!(waits.words(), None, "none: nothing is said");
+        assert_eq!(waits.mean(), Duration::ZERO);
+        // On time (or, by the clock's grain, a touch early: never less than nothing late).
+        waits.add(ms(8), ms(8));
+        waits.add(ms(8), Duration::from_micros(7_900));
+        assert_eq!(
+            waits.words().as_deref(),
+            Some("2 timed waits ended 0.0 ms late on average, 0.0 ms at most, 0 over 4 ms")
+        );
+        // Exactly 4 ms late is not over it; 7.6 ms late (an 8 ms wait ended on a 15.6 ms tick) is.
+        waits.add(ms(8), ms(12));
+        waits.add(ms(8), Duration::from_micros(15_600));
+        waits.add(ms(2), Duration::from_micros(15_600));
+        assert_eq!(
+            waits,
+            Overshoot {
+                waits: 5,
+                total: Duration::from_micros(25_200),
+                longest: Duration::from_micros(13_600),
+                over: 2
+            }
+        );
+        assert_eq!(
+            waits.words().as_deref(),
+            Some("5 timed waits ended 5.0 ms late on average, 13.6 ms at most, 2 over 4 ms")
+        );
+        let mut one = Overshoot::default();
+        one.add(ms(8), ms(9));
+        assert_eq!(
+            one.words().as_deref(),
+            Some("1 timed wait ended 1.0 ms late on average, 1.0 ms at most, 0 over 4 ms")
+        );
+    }
+
+    #[test]
+    fn the_minute_says_of_timed_waits_only_when_there_were_some_and_counts_them_afresh() {
+        let start = Instant::now();
+        let mut held = Held::new(start);
+        let plain = "longest pass 0.0 ms, 0 over 50 ms, 0 over 100 ms; window pictures 0 shown, 0 not";
+        assert_eq!(held.minute_words(), plain);
+        held.timed_out(Duration::from_millis(8), Duration::from_millis(14));
+        // After the late waking, when that is said too.
+        held.woke_late(Duration::from_millis(60));
+        assert_eq!(
+            held.minute_words(),
+            format!(
+                "{plain}; woke up to 60.0 ms late; 1 timed wait ended 6.0 ms late on average, 6.0 ms at most, 1 over 4 ms"
+            )
+        );
+        assert_eq!(held.minute_words(), plain, "counted afresh");
     }
 
     #[test]

@@ -18,11 +18,12 @@ license.workspace = true
 # window the front again when one closes, hearing on the operator's window that Windows is
 # ending the session (a log-off, a restart, a shut-down), so the app saves first, and telling
 # Windows why the app keeps it waiting while it does, and asking Windows to keep the display on
-# while the screens are on (a power request). windows-sys is already in the build (winit and
-# others use it); this adds no crate.
+# while the screens are on (a power request), and reading how fine Windows' timer is.
+# windows-sys is already in the build (winit and others use it); this adds no crate.
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = [
     "Win32_Devices_Display",
+    "Wdk_System_SystemInformation",
     "Win32_Foundation",
     "Win32_Globalization",
     "Win32_Graphics_Gdi",

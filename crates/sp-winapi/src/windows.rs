@@ -691,6 +691,15 @@ impl Drop for DisplayKeptOn {
     }
 }
 
+/// Windows' timer as it stands, the finest and the coarsest it can be.
+pub fn timer_resolution() -> Option<crate::TimerResolution> {
+    use windows_sys::Wdk::System::SystemInformation::NtQueryTimerResolution;
+    let (mut coarsest, mut finest, mut now) = (0u32, 0u32, 0u32);
+    // SAFETY: the three are this function's own numbers, written by the call and read after it.
+    let status = unsafe { NtQueryTimerResolution(&mut coarsest, &mut finest, &mut now) };
+    (status >= 0 && now > 0).then(|| crate::TimerResolution::from_100ns(now, finest, coarsest))
+}
+
 pub fn keep_display_on(reason: &str) -> Result<DisplayKeptOn, String> {
     use windows_sys::Win32::System::Power::{
         PowerCreateRequest, PowerRequestDisplayRequired, PowerRequestSystemRequired, PowerSetRequest,
