@@ -177,6 +177,9 @@ fn checked(document: &Document) -> bool {
 }
 
 fn parse(text: &str) -> Option<Document<'_>> {
+    if crate::xml_limits::too_many_attributes(text, MOST_ATTRIBUTES) {
+        return None;
+    }
     let options =
         roxmltree::ParsingOptions { allow_dtd: false, nodes_limit: 1_000_000, ..roxmltree::ParsingOptions::default() };
     let document = Document::parse_with_options(text, options).ok()?;
@@ -1906,6 +1909,28 @@ mod tests {
         let read = read(&bytes, "Hostile.pptx", 300, &mut numbered_saver()).unwrap();
         assert!(read.slides[0].objects.is_empty());
         assert!(read.check.iter().any(|(n, why)| *n == 1 && why.join("; ").contains("couldn't be read")));
+    }
+
+    #[test]
+    fn slide_attribute_limit_counts_namespace_declarations() {
+        let read_slide = |count| {
+            // The slide root also declares four namespaces, which roxmltree exposes separately.
+            let attrs: String = (0..count - 4).map(|n| format!(" a{n}=\"1\"")).collect();
+            let shape = text_shape("Title", "<p:ph type=\"title\"/>", "", "<a:p><a:r><a:t>Welcome</a:t></a:r></a:p>");
+            let bytes = frame(&[(String::new(), slide(&attrs, "", &shape), vec![])], vec![]);
+            read(&bytes, "Slide.pptx", 300, &mut numbered_saver()).unwrap()
+        };
+        let accepted = read_slide(64);
+        assert!(accepted.check.is_empty());
+        assert!(
+            accepted.slides[0]
+                .objects
+                .iter()
+                .any(|object| { matches!(&object.kind, ObjectKind::Text { text, .. } if text == "Welcome") })
+        );
+        let refused = read_slide(65);
+        assert!(refused.slides[0].objects.is_empty());
+        assert!(refused.check.iter().any(|(n, why)| *n == 1 && why.join("; ").contains("couldn't be read")));
     }
 
     fn unzip_all(bytes: &[u8]) -> Vec<(String, Vec<u8>)> {

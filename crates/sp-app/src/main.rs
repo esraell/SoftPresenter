@@ -127,6 +127,7 @@ mod whats_new;
 mod whole_file;
 mod window_plan;
 mod writer;
+mod xml_limits;
 
 use std::path::PathBuf;
 use std::process::ExitCode;

@@ -107,6 +107,19 @@ fn files_that_are_dangerous_xml_are_skipped_not_followed() {
 }
 
 #[test]
+fn a_song_tag_over_the_attribute_limit_is_refused() {
+    let file = xml("Song", &[("Verse 1", "Words")], &[]);
+    let with_attributes = |count| {
+        let attrs: String = (0..count).map(|n| format!(" a{n}=\"1\"")).collect();
+        file.replacen("<song>", &format!("<song{attrs}>"), 1)
+    };
+    let song = read::read_song(with_attributes(64).as_bytes()).expect("well formed").expect("words");
+    assert_eq!(song.title, "Song");
+    assert_eq!(song.sections[0].text, "Words");
+    assert!(read::read_song(with_attributes(65).as_bytes()).is_err());
+}
+
+#[test]
 fn a_zip_that_is_too_big_or_too_odd_is_refused_whole() {
     assert_eq!(read::read_pack(b"not a zip at all").unwrap_err(), Refused::NotAZip);
     assert_eq!(read::read_pack(&[]).unwrap_err(), Refused::NotAZip);
