@@ -762,8 +762,10 @@ pub fn run_client(args: Vec<String>) -> std::process::ExitCode {
         Some(job)
             if (wait || reply.data.get("wait").and_then(serde_json::Value::as_bool) == Some(true)) && reply.ok =>
         {
+            let mut asked = 0;
             loop {
-                std::thread::sleep(Duration::from_millis(500));
+                std::thread::sleep(job_asked_after(asked));
+                asked += 1;
                 match send(&["job".to_owned(), job.to_string()]) {
                     Ok(now) if now.data.get("done").and_then(serde_json::Value::as_bool) == Some(false) => {}
                     Ok(now) => break now,
@@ -787,6 +789,14 @@ pub fn run_client(args: Vec<String>) -> std::process::ExitCode {
     crate::cli_timing::mark("reply printed");
     crate::cli_timing::finish();
     if reply.ok { std::process::ExitCode::SUCCESS } else { std::process::ExitCode::from(1) }
+}
+
+/// How long `--wait` waits before it asks the app about its job again, having asked `asked` times:
+/// soon at first, as many jobs are done in a moment (a Bible read from a file, a search of a small
+/// folder, an update check), then less and less often, and never more than half a second apart,
+/// as every look was before (when the first look, too, came half a second after the reply).
+fn job_asked_after(asked: u32) -> Duration {
+    Duration::from_millis((25u64 << asked.min(5)).min(500))
 }
 
 /// Reads a line typed at the terminal without showing it, through the system's shell: it turns
@@ -4473,6 +4483,23 @@ mod tests {
         for line in in_turn {
             assert!(!super::waits_for_audio(&words(line)), "{line}");
         }
+    }
+
+    /// `--wait` asks about its job 25 ms after the reply, then twice as long after each look up
+    /// to half a second: a job done at once is told at once, and one of a minute is asked about
+    /// about as often as before (every half second, 120 looks).
+    #[test]
+    fn a_job_waited_for_is_asked_about_soon_then_every_half_second() {
+        use std::time::Duration;
+        let after: Vec<u128> = (0..8).map(|asked| super::job_asked_after(asked).as_millis()).collect();
+        assert_eq!(after, [25, 50, 100, 200, 400, 500, 500, 500]);
+        assert_eq!(super::job_asked_after(u32::MAX), Duration::from_millis(500));
+        let (mut waited, mut looks) = (Duration::ZERO, 0);
+        while waited + super::job_asked_after(looks) <= Duration::from_secs(60) {
+            waited += super::job_asked_after(looks);
+            looks += 1;
+        }
+        assert_eq!(looks, 123, "looks at a job in its first minute");
     }
 
     /// The app's timing line for a command (`cli_timing`): each part in its order, and a request

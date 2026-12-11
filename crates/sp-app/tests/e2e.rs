@@ -2418,6 +2418,15 @@ fn ms_before(line: &str, words: &str) -> Option<f64> {
     before.rsplit(' ').next()?.parse().ok()
 }
 
+/// The milliseconds of each step of that name in a timing line (`… reply read 5.2 ms, connected
+/// 26.1 ms, …`), in its order.
+fn steps_named(line: &str, step: &str) -> Vec<f64> {
+    line.split([',', ';'])
+        .map(|part| part.trim().trim_start_matches("then "))
+        .filter_map(|part| part.strip_prefix(&format!("{step} "))?.strip_suffix(" ms")?.parse().ok())
+        .collect()
+}
+
 /// The middle one of some times.
 fn median<T: std::marker::Copy + PartialOrd>(times: &[T]) -> T {
     let mut sorted = times.to_vec();
@@ -2510,6 +2519,20 @@ fn sp_is_answered_at_once_and_says_where_its_time_went() {
         assert!(app_median < 250.0, "the app took {app_median:.1} ms a command{}", run.context());
         assert!(app_most < 2_000.0, "the app took {app_most:.1} ms for a command{}", run.context());
     }
+    // A job waited for (a search of an empty folder) is asked about soon after its reply: the run
+    // connects again 25 ms after the reply, not half a second (a step's time is the wait before it
+    // and the connection), however long the job itself takes here.
+    let empty = run.file("Empty");
+    std::fs::create_dir_all(&empty).expect("an empty folder");
+    let (found, line, took) = sp_timed(&run, &["songs", "find", "--in", &empty.to_string_lossy()]);
+    assert_eq!(found["ok"], true, "{found}{}", run.context());
+    let connected = steps_named(&line, "connected");
+    say(&format!(
+        "{name}: a search of an empty folder took {took:?} with --wait, asking {} times: {line}",
+        connected.len()
+    ));
+    assert!(connected.len() >= 2, "the run asked about its job: {line}");
+    assert!(connected[1] < 400.0, "the first look at the job came {} ms after the reply: {line}", connected[1]);
     copy.quit().assert_clean(&run);
 }
 
