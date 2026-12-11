@@ -3789,14 +3789,18 @@ impl App {
         // behind everything else and do not take the keyboard, so whoever is using the
         // computer is not interrupted.
         let quiet = self.options.capture_home.is_some() || std::env::var_os("SOFTPRESENTER_QUIET").is_some();
-        let behind = |attrs: winit::window::WindowAttributes| {
-            if quiet {
-                attrs.with_active(false).with_window_level(winit::window::WindowLevel::AlwaysOnBottom)
+        let home_attrs = if quiet {
+            // Testing aid: SOFTPRESENTER_HOME_ON_TOP keeps the operator's window visible for
+            // repaint measurements while the quiet copy leaves the keyboard alone.
+            let level = if testing_aids::set("SOFTPRESENTER_HOME_ON_TOP") {
+                winit::window::WindowLevel::AlwaysOnTop
             } else {
-                attrs
-            }
+                winit::window::WindowLevel::AlwaysOnBottom
+            };
+            home_attrs.with_active(false).with_window_level(level)
+        } else {
+            home_attrs
         };
-        let home_attrs = behind(home_attrs);
         let home_window =
             Arc::new(el.create_window(home_attrs).map_err(|e| format!("Could not open the home window: {e}"))?);
         start_steps::mark("window made");

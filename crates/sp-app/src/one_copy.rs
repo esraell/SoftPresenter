@@ -331,7 +331,14 @@ mod tests {
         assert!(matches!(take_for(&folder), Hold::Taken), "a second is turned away while the first holds it");
         assert!(matches!(take_for(&folder), Hold::Taken), "and a third");
         drop(first);
-        assert!(matches!(take_for(&folder), Hold::Held(_)), "the next takes it once the first let it go");
+        // A child process started by another test can briefly inherit the lock's file descriptor.
+        assert!(
+            matches!(
+                settle(|| take_for(&folder), |_| false, Duration::from_secs(2), Duration::from_millis(10)),
+                Settled::Go(Some(_), None)
+            ),
+            "the next takes it within two seconds of the first letting it go"
+        );
         let _ = std::fs::remove_dir_all(&folder);
     }
 

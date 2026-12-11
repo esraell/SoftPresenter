@@ -8193,7 +8193,12 @@ fn idle_announcement_video_repaint_attempt(run: &Run, video: &Path) -> Result<()
             {"id":"6f0e1c52-8d1e-4d39-9f38-1a2b3c4d5e01","name":"Audience","output":"window"}]}"#,
     )
     .expect("an audience screen");
-    let copy = run.start(&[("SOFTPRESENTER_LOG_REPAINTS", "1"), ("SOFTPRESENTER_VOXLIVE_API", &voxlive.api())]);
+    // A covered operator window can spend most of the minute asleep, invalidating the sample.
+    let copy = run.start(&[
+        ("SOFTPRESENTER_LOG_REPAINTS", "1"),
+        ("SOFTPRESENTER_HOME_ON_TOP", "1"),
+        ("SOFTPRESENTER_VOXLIVE_API", &voxlive.api()),
+    ]);
     let said = run.sp_with_input(&["voxlive", "connect"], Some("vxk_test_0123456789abcdef"));
     assert!(said.ok, "{}{}", said.text, run.context());
     copy.ok(&["media", "add", &video.to_string_lossy()]);
@@ -8544,7 +8549,12 @@ fn preview_follows_the_video(
 }
 
 fn stage_preview_attempt(run: &Run, video: &Path) -> Result<(), String> {
-    let copy = run.start(&[("SOFTPRESENTER_TRACE_PREVIEW", "1"), ("SOFTPRESENTER_PREVIEW", "stage")]);
+    // A covered operator window stops asking for new Program preview pictures.
+    let copy = run.start(&[
+        ("SOFTPRESENTER_HOME_ON_TOP", "1"),
+        ("SOFTPRESENTER_TRACE_PREVIEW", "1"),
+        ("SOFTPRESENTER_PREVIEW", "stage"),
+    ]);
     let software = draws_in_software(&copy);
     copy.ok(&["screen", "add", "stage", "Band"]);
     copy.ok(&["screen", "set", "Band", "layout=Words Only"]);
@@ -8583,6 +8593,7 @@ fn the_preview_plays_the_video_on_while_the_audience_screens_are_off() {
     let Some(video) = video_of_length(&run, name, "Off Loop.mkv", 10) else { return };
     let attempt = |run: &Run| -> Result<(), String> {
         let copy = run.start(&[
+            ("SOFTPRESENTER_HOME_ON_TOP", "1"),
             ("SOFTPRESENTER_TRACE_PREVIEW", "1"),
             ("SOFTPRESENTER_NDI", "Stream"),
             ("SOFTPRESENTER_PRETEND_NDI", "2"),
