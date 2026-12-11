@@ -7,6 +7,32 @@ Versions are numbered 0.x until version 1, and until then things may still chang
 
 Nothing yet.
 
+## 0.9.0-dev.35 — 10 December 2026 (development build)
+
+The main window takes the new look, the playing video gets controls under the preview, and NDI sources go in the media bin.
+
+### New
+
+- **NDI sources in the media bin.** Add NDI Source makes a media item for a camera or computer on the network; a click shows it behind the words like a video, it can go in a media playlist, and its sound plays unless the item is muted.
+- **A song report for CCLI.** File › Song Report… on a Mac, or Settings › Slides › Song Report on Windows and Linux, saves which songs were shown in a date range, with their CCLI numbers and how many times each was shown, ready for CCLI reporting.
+- **OpenLyrics songs.** Song files in the open OpenLyrics format (.xml) import like other song files, with their sections, order, authors, CCLI number and a second language.
+
+### Better
+
+- **The new look.** The top bar and the right column take the new dashboard look: keys with lamps, and cards whose settings fold out in place, in Timers, Messages, Stage, Props, Macros, Audio and Translation. Settings and Screens open inside the main window.
+- **The playing video's controls.** Under the preview: play/pause, where the video is, time left (amber in the last 30 seconds, orange in the last 10) and Sound. CONTROLS opens the rest: what happens at the end (stop, clear, loop, next), jumps, how loud videos play, and where the video starts and ends, kept with the video. Settings › Sound has the same level.
+- **One Import, and it goes where you are.** The import key opens the file chooser straight away and brings in songs, PDFs, presentations, pictures and videos, each its own way, without asking first; what you import goes into the playlist or library you're in (in a playlist, after the item that's open), and the left column stays where it is. A song pack still makes its own playlist.
+- **Find a song by its number.** Typing a hymn number lists that song first, then the songs whose numbers begin with it, in number order, then the other matches. Thanks to lillianaleksandra on GitHub, who built it in her own copy first.
+- **Time left in a media playlist.** In a playing media playlist's view, the item on screen counts down how long it has left before the playlist moves on; the phone page and sp status show it too.
+- **New Presentation can start blank.** Its Theme menu has Blank first: plain black, with no background, picture or theme boxes, and it stays plain when the main theme changes.
+- **Lighter when nothing changes.** The window redraws and wakes far less often while the show sits still.
+
+### Fixed
+
+- **VoxLive's live display in song packs.** A song or theme exported in a pack leaves out a VoxLive live display box, whose address can start paid captions, and the export says so; the log never holds that address either.
+- **The Shows row in Settings › Screens.** When the window is narrow, its ticks wrap to a second line instead of being cut off.
+- **Timer window width.** Turning Runs over on or off no longer changes the size of the timer's time.
+
 ## 0.9.0-dev.34 — 9 December 2026 (development build)
 
 TimelyChurch connects with a pairing code, and every editor has the same settings.
