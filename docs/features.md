@@ -1607,6 +1607,16 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   Audience or Stage goes back. The screens' thread draws the same one preview picture as
   before, for the screen chosen, so nothing it does costs more. The readout no longer names
   the video playing (the row under it has the video's keys).
+- **The preview moves as the screens do**: while its picture is in view (not in the Edit view,
+  nor with the window covered or minimised), the window is drawn for each picture the screens'
+  thread draws for it, a playing video's too: about thirty a second at most. Looking at the
+  stage, the picture is a stage screen's own (the one looked at, or the first), drawn by the
+  screens' thread as that screen draws it, so a video in a picture of the audience screen on
+  its layout plays there, and a fade shows as on the stage; with no stage screen, or with the
+  stage screens or that screen off, the window draws the layout itself, and a video in it
+  stands on its first picture. While the audience screens are switched off they are black, and
+  the preview goes on showing what they would show, a video playing, under the words that say
+  they are off. Remote Control's live preview is the same picture.
 - **The right column**, in the Service and Bible views: the preview block, six layer keys
   (Media, Slide, Announce, Props, Messages, Audio: each is lit while its layer shows, and
   pressing it clears that layer alone), Clear All (orange while anything shows, grey when

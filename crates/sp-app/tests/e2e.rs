@@ -7999,7 +7999,7 @@ fn idle_announcement_video_repaint_attempt(run: &Run, video: &Path) -> Result<()
         std::thread::sleep(Duration::from_millis(100));
     }
 
-    let minute = |number, view, max_draws, max_wakes| -> Result<(), String> {
+    let minute = |number, view, max_draws, (min_preview, max_preview), max_wakes| -> Result<(), String> {
         let deadline = Instant::now() + Duration::from_secs(75);
         loop {
             let log = run.log();
@@ -8034,11 +8034,48 @@ fn idle_announcement_video_repaint_attempt(run: &Run, video: &Path) -> Result<()
                         "the operator's window presented no frames in the {view} sample ({visibility})"
                     ));
                 }
+                // The drawings a new picture of the Program preview asked for follow the video
+                // (see below); every other is counted against the limit.
+                let for_preview = drawings
+                    .split_once("asked for by ")
+                    .and_then(|(_, by)| {
+                        by.split(", ").find_map(|one| one.strip_suffix(" a new Program preview picture"))
+                    })
+                    .map_or(0, |n| n.trim().parse::<u64>().unwrap());
+                let each_ms = drawings
+                    .split_once(" ms each")
+                    .and_then(|(before, _)| before.rsplit(' ').next()?.parse::<f64>().ok())
+                    .unwrap_or(f64::MAX);
                 assert!(
-                    count(drawings) <= max_draws,
-                    "too many window drawings in {view} (limit {max_draws}): {drawings}{}",
+                    count(drawings) - for_preview <= max_draws,
+                    "too many window drawings in {view} that no new preview picture asked for (limit \
+                     {max_draws}): {drawings}{}",
                     run.context()
                 );
+                assert!(
+                    for_preview <= max_preview,
+                    "more window drawings for the preview in {view} than the video has pictures (limit \
+                     {max_preview}): {drawings}{}",
+                    run.context()
+                );
+                // The preview keeps the video's pace: the window is drawn for each picture of
+                // it, where a drawing takes the few milliseconds it does with a GPU (drawn in
+                // software, each takes longer than a picture lasts, and fewer can be drawn).
+                // (For the part of the minute the window wasn't covered: covered, it is left asleep.)
+                let min_preview = min_preview * (count(elapsed) - count(occluded)) / count(elapsed).max(1);
+                if min_preview > 0 && each_ms <= 8.0 {
+                    assert!(
+                        for_preview >= min_preview,
+                        "the Program preview didn't follow the video in {view} (at least {min_preview} drawings \
+                         for its pictures in the minute): {drawings}{}",
+                        run.context()
+                    );
+                } else if min_preview > 0 {
+                    say(&format!(
+                        "{name} ({view}): a drawing of the window takes {each_ms} ms here, so whether the preview \
+                         keeps the video's pace wasn't checked"
+                    ));
+                }
                 assert!(
                     count(wakes) <= max_wakes,
                     "too many loop wakes in {view} (limit {max_wakes}): the loop woke {wakes}{}",
@@ -8051,12 +8088,18 @@ fn idle_announcement_video_repaint_attempt(run: &Run, video: &Path) -> Result<()
         }
     };
 
-    // Service includes the video preview, clock, and video time. Leave room for startup.
-    let measured = minute(0, "Service", 12 * 60, 32 * 60).and_then(|()| {
+    // Service has the clock and the video's time, and the Program preview, in view, shows the
+    // video: the window is drawn for each of its pictures (30 a second; the preview showed six
+    // of them a second while they were gathered for 150 ms, which this test's limit of 12
+    // drawings a second then allowed and now would not), and at least 20 a second of them where
+    // a drawing is quick. Every other drawing keeps the limit Edit has. The loop wakes for each
+    // picture and its drawing besides. Leave room for startup.
+    let measured = minute(0, "Service", 4 * 60, (20 * 60, 31 * 60), SERVICE_WAKES * 60).and_then(|()| {
         copy.ok(&["menu", "EditView"]);
         // Edit has the clock, and FFmpeg's ready player checks in five times/s. Allow for native
-        // events, display checks, VoxLive's two polls, and the change of view.
-        minute(1, "Edit", 4 * 60, 20 * 60)
+        // events, display checks, VoxLive's two polls, and the change of view. The preview is
+        // out of view: no drawing is for its pictures, but the few as the view changes.
+        minute(1, "Edit", 4 * 60, (0, 30), 20 * 60)
     });
     if measured.is_err() {
         copy.quit().assert_clean(run);
@@ -8079,6 +8122,170 @@ fn idle_announcement_video_repaint_attempt(run: &Run, video: &Path) -> Result<()
     assert!((3..=5).contains(&screen_requests), "expected VoxLive's 30-second polls, got {screen_requests}");
     copy.quit().assert_clean(run);
     Ok(())
+}
+
+/// How often the app's loop may wake in a second of the Service minute above: for each picture
+/// of the video and the window's drawing of it, and what the Edit minute is allowed.
+const SERVICE_WAKES: u64 = 80;
+
+/// The Program preview looking at the stage, with a stage screen whose layout has a picture of
+/// the audience screen, while a video plays there: the preview is the stage screen's own
+/// picture, drawn by the screens' thread again for the video's pictures, and the window is
+/// woken for them. (It was the window's own drawing of the layout once, from the video's small
+/// still, drawn again each second: the video never moved in it. And while a video's pictures
+/// were gathered for the window, the stage's preview was woken for none.)
+#[test]
+fn the_stage_preview_plays_the_video_a_stage_screen_shows() {
+    let name = "the_stage_preview_plays_the_video_a_stage_screen_shows";
+    let Some(run) = Run::new(name) else { return };
+    let Some(video) = video_of_length(&run, name, "Stage Loop.mkv", 10) else { return };
+    if let Err(reason) = stage_preview_attempt(&run, &video) {
+        say(&format!("{name}: {reason}; retrying once with a fresh quiet copy"));
+        let retry = run.beside();
+        if let Err(reason) = stage_preview_attempt(&retry, &video) {
+            panic!("the stage preview didn't follow the video, after one retry: {reason}{}", retry.context());
+        }
+    }
+}
+
+/// What a copy started with `SOFTPRESENTER_TRACE_PREVIEW` said, each second its window was
+/// woken for a picture of the Program preview: how many times, in how long, how many pictures
+/// have been drawn in all, and whether the newest is a stage screen's.
+fn preview_said(copy: &Copy<'_>) -> Vec<(u64, f64, u64, bool)> {
+    std::fs::read_to_string(&copy.err)
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|line| {
+            let (wakes, rest) = line.strip_prefix("preview wakes ")?.split_once(" in ")?;
+            let (seconds, rest) = rest.split_once("s, ")?;
+            let (drawn, of) = rest.split_once(" drawn, the newest of ")?;
+            Some((wakes.parse().ok()?, seconds.parse().ok()?, drawn.parse().ok()?, of == "a stage screen"))
+        })
+        .collect()
+}
+
+/// Six seconds of what the window said of the preview from its line `from` on: it must have been
+/// woken in at least three of them (or the window may be covered: an error, for another try),
+/// and well more pictures than one a second (the time on a stage screen draws its preview
+/// that often) must have been drawn, on the slowest computer too: a playing video's.
+///
+/// A computer that draws in software (`software`) takes longer over one drawing than a picture
+/// of the video lasts: there the window must only have been woken for the preview at all.
+fn preview_follows_the_video(
+    run: &Run,
+    copy: &Copy<'_>,
+    from: usize,
+    what: &str,
+    software: bool,
+) -> Result<(), String> {
+    std::thread::sleep(Duration::from_secs(6));
+    let lines = preview_said(copy);
+    let lines = lines.get(from..).unwrap_or_default();
+    say(&format!("{} ({what}): {lines:?}", run.name));
+    if software {
+        say(&format!(
+            "{} ({what}): this computer draws in software, too slowly to tell a video's pictures from the \
+             time's: only that the window was woken for the preview was checked",
+            run.name
+        ));
+        return if lines.is_empty() {
+            Err(format!("{what}: the window was never woken for the preview in six seconds"))
+        } else {
+            Ok(())
+        };
+    }
+    if lines.len() < 3 {
+        return Err(format!("{what}: the window was woken for the preview in only {} of six seconds", lines.len()));
+    }
+    let seconds: f64 = lines[1..].iter().map(|(_, seconds, ..)| seconds).sum();
+    let drawn = lines[lines.len() - 1].2 - lines[0].2;
+    assert!(
+        drawn as f64 >= 2.0 * seconds,
+        "{what}: the preview was drawn {drawn} times in {seconds:.1} s while a video played in it: not for the \
+         video's pictures{}",
+        run.context()
+    );
+    assert!(lines.iter().all(|(wakes, ..)| *wakes >= 1));
+    Ok(())
+}
+
+fn stage_preview_attempt(run: &Run, video: &Path) -> Result<(), String> {
+    let copy = run.start(&[("SOFTPRESENTER_TRACE_PREVIEW", "1"), ("SOFTPRESENTER_PREVIEW", "stage")]);
+    let software = draws_in_software(&copy);
+    copy.ok(&["screen", "add", "stage", "Band"]);
+    copy.ok(&["screen", "set", "Band", "layout=Words Only"]);
+    copy.ok(&["stage", "picture", "Words Only", "main"]);
+    copy.ok(&["media", "add", &video.to_string_lossy()]);
+    copy.ok(&["media", "show", "Stage Loop"]);
+    copy.ok(&["video", "loop", "on"]);
+    // Once the preview is the stage's, six more seconds of it.
+    let began = Instant::now();
+    let from = loop {
+        if let Some(at) = preview_said(&copy).iter().position(|(.., stage)| *stage) {
+            break at + 1;
+        }
+        if began.elapsed() > Duration::from_secs(30) {
+            copy.quit().assert_clean(run);
+            return Err("the window was never woken for a picture of the stage screen's preview \
+                        (its window may be covered)"
+                .to_owned());
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    let followed = preview_follows_the_video(run, &copy, from, "the stage's preview", software);
+    let all_stage = preview_said(&copy).get(from..).unwrap_or_default().iter().all(|(.., stage)| *stage);
+    assert!(all_stage, "the preview went back to the audience's{}", run.context());
+    copy.quit().assert_clean(run);
+    followed
+}
+
+/// The audience screens switched off while a video plays: they are black (told from what an
+/// audience screen on NDI is sent), and the Program preview goes on playing the video (it stood
+/// still on the picture it had, or went black).
+#[test]
+fn the_preview_plays_the_video_on_while_the_audience_screens_are_off() {
+    let name = "the_preview_plays_the_video_on_while_the_audience_screens_are_off";
+    let Some(run) = Run::new(name) else { return };
+    let Some(video) = video_of_length(&run, name, "Off Loop.mkv", 10) else { return };
+    let attempt = |run: &Run| -> Result<(), String> {
+        let copy = run.start(&[
+            ("SOFTPRESENTER_TRACE_PREVIEW", "1"),
+            ("SOFTPRESENTER_NDI", "Stream"),
+            ("SOFTPRESENTER_PRETEND_NDI", "2"),
+            ("SOFTPRESENTER_NDI_SAMPLE", "560,200,800,560"),
+        ]);
+        let software = draws_in_software(&copy);
+        copy.ok(&["media", "add", &video.to_string_lossy()]);
+        copy.ok(&["media", "show", "Off Loop"]);
+        copy.ok(&["video", "loop", "on"]);
+        // The grey video is on the screens.
+        let began = Instant::now();
+        while !audience_pictures(&run.log()).last().is_some_and(|mean| *mean > 60.0) {
+            assert!(began.elapsed() < Duration::from_secs(30), "the video never went on screen{}", run.context());
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        copy.ok(&["audience", "off"]);
+        // The fade to black is over, and what was said of the preview until then is left out.
+        std::thread::sleep(Duration::from_millis(2500));
+        assert_eq!(copy.status()["audience_on"], false);
+        let (from, sent) = (preview_said(&copy).len(), run.log().len());
+        let followed = preview_follows_the_video(run, &copy, from, "the audience screens off", software);
+        // Black is all the audience screen was sent meanwhile, and what it rests on.
+        let log = run.log();
+        let meanwhile = audience_pictures(log.get(sent..).unwrap_or_default());
+        assert!(meanwhile.iter().all(|mean| *mean < 2.0), "an audience screen switched off was sent {meanwhile:?}");
+        let rests_on = audience_pictures(&log).last().copied();
+        assert!(rests_on.is_some_and(|mean| mean < 2.0), "the audience screen rests on {rests_on:?}, not black");
+        copy.quit().assert_clean(run);
+        followed
+    };
+    if let Err(reason) = attempt(&run) {
+        say(&format!("{name}: {reason}; retrying once with a fresh quiet copy"));
+        let retry = run.beside();
+        if let Err(reason) = attempt(&retry) {
+            panic!("the preview didn't go on playing the video, after one retry: {reason}{}", retry.context());
+        }
+    }
 }
 
 /// VoxLive's captions put on screen while the only screen leaves them out: the screen's live

@@ -430,9 +430,11 @@ pub enum OutputMsg {
     /// as every screen of its kind is while that kind is switched off, black (clear, for a
     /// see-through one), with no sound, so a stream or switcher keeps it as a source.
     Dark(Vec<Uuid>),
-    /// The operator's live preview looks at one audience screen, drawn as that screen draws it
-    /// (its own theme and layers), or with `None` at what the room sees. Only the preview is
-    /// drawn again: it is the same one picture, drawn for another screen.
+    /// The operator's live preview looks at one screen, drawn as that screen draws it (an
+    /// audience screen with its own theme and layers; a stage screen with its layout, the time
+    /// and its pictures of other screens, as the people on stage see it), or with `None` at
+    /// what the room sees. Only the preview is drawn again: it is the same one picture, drawn
+    /// for another screen.
     PreviewScreen(Option<Uuid>),
     /// How a screen's window is to draw its X now (see `close_button`), or `None` for no X. Only
     /// that window is shown again, with the picture it has: nothing is painted, and nothing
@@ -958,6 +960,14 @@ fn video_drawing(steady: bool, second: bool, audience: bool) -> Which {
     }
 }
 
+/// Whether a drawing of the screens draws the operator's live preview again: a drawing of
+/// every screen does; one for a video's new picture when the screen the preview looks at shows
+/// the video (`shows_video`); and one that draws the stage screens for the time on them when
+/// the preview looks at a stage screen (`stage`), which shows the time as they do.
+fn preview_follows(which: Which, shows_video: bool, stage: bool) -> bool {
+    which == Which::All || which.takes(shows_video, stage)
+}
+
 /// Whether two screens show the same picture at the same size: one screen, or two that both
 /// show the show as it is. `own_way` says a screen shows it its own way (a stage screen, one
 /// being identified, one with a look or a theme of its own).
@@ -1324,14 +1334,20 @@ enum NdiEntry {
 type NdiStatuses = Arc<Mutex<Vec<(Uuid, NdiEntry)>>>;
 
 /// The operator's Program preview is what the screens show: the output thread draws the
-/// audience picture again, small, into two alternating textures and records the newest texture
-/// and its picture number. The operator's window shows the texture directly. Remote Control
-/// can read it back from the GPU on its own thread for phone pages.
+/// picture of the screen looked at (the audience's, or a stage screen's) again, small, into two
+/// alternating textures and records the newest texture and its picture number. The operator's
+/// window shows the texture directly. Remote Control can read it back from the GPU on its own
+/// thread for phone pages.
 #[derive(Default)]
 pub struct LivePreview {
     front: std::sync::atomic::AtomicUsize,
     drawn: std::sync::atomic::AtomicU64,
-    /// Whether the operator's window shows the audience preview.
+    /// Whether the newest picture is a stage screen's (see `OutputMsg::PreviewScreen`), so the
+    /// window never shows the audience's picture as the stage's, or the other way, for the
+    /// moment between asking for the other and its first picture.
+    of_stage: std::sync::atomic::AtomicBool,
+    /// Whether the operator's window shows the preview these pictures are for: its picture is
+    /// in view, and the window isn't covered, minimised or left undrawn.
     shown_in_window: std::sync::atomic::AtomicBool,
     /// Tells phone pages about new pictures independently of the operator's window.
     remote_preview: Mutex<Option<PreviewListener>>,
@@ -1366,10 +1382,36 @@ impl LivePreview {
         (self.front.load(Acquire), self.drawn.load(Acquire))
     }
 
+    /// Whether the newest picture is a stage screen's.
+    pub fn newest_is_stage(&self) -> bool {
+        self.of_stage.load(std::sync::atomic::Ordering::Acquire)
+    }
+
     pub fn listen_for_remote_preview(&self, listener: PreviewListener) {
         if let Ok(mut remote) = self.remote_preview.lock() {
             *remote = Some(listener);
         }
+    }
+
+    /// A new picture was painted into the texture `back` (a stage screen's, with `stage`): it
+    /// is the newest now. Gives its number, and whether the operator's window is to be woken to
+    /// show it: while the window shows the preview, for every picture, whatever made it (a
+    /// video's next picture as much as a new slide), so the preview moves as the screens do;
+    /// once, until the window says it has woken (`woken`), so pictures that come faster than
+    /// the window draws never queue up wake-ups. A window that doesn't show the preview is
+    /// left asleep.
+    fn painted(&self, back: usize, stage: bool) -> (u64, bool) {
+        use std::sync::atomic::Ordering::{AcqRel, Acquire, Release};
+        self.of_stage.store(stage, Release);
+        self.front.store(back, Release);
+        let drawn = self.drawn.fetch_add(1, AcqRel) + 1;
+        let wake = self.shown_in_window.load(Acquire) && !self.wake_pending.swap(true, AcqRel);
+        (drawn, wake)
+    }
+
+    /// The window has woken for the newest picture: the next new one wakes it again.
+    fn woken(&self) {
+        self.wake_pending.store(false, std::sync::atomic::Ordering::Release);
     }
 }
 
@@ -1377,14 +1419,14 @@ impl LivePreview {
 /// to the point: `interface_size::picture_scale`; the size is the targets' own), and how often a
 /// playing video's pictures are drawn in it at most: about thirty a second, so a 24 or 30 fps
 /// video shows every picture and a 60 fps one every other (every change of slide or media is
-/// drawn at once, and fades as the screens do).
+/// drawn at once, and fades as the screens do). The least time between two is well under a
+/// 30 fps video's 33 ms: its pictures don't come evenly, and at 30 ms about one in six came too
+/// soon after the one before and was left out (24 drawn a second of 29, on an Intel iMac).
 /// Measured in quiet runs (release build, a 30 fps 720p video, two window screens; ten-second
 /// averages, three runs each): about 23% CPU for the whole app at this cap, 21% at a 50 ms cap,
 /// which shows only every other picture of a 30 fps video.
 pub const LIVE_PREVIEW_SIZE: (u32, u32) = (640, 360);
-const LIVE_PREVIEW_EVERY: Duration = Duration::from_millis(30);
-/// Collect steady video frames before asking the operator's window to redraw.
-const WINDOW_PREVIEW_DELAY: Duration = Duration::from_millis(150);
+const LIVE_PREVIEW_EVERY: Duration = Duration::from_millis(25);
 
 /// The size of the live preview's textures (the two are made alike).
 fn preview_size_of(targets: &[wgpu::Texture]) -> Option<(u32, u32)> {
@@ -1660,7 +1702,13 @@ impl OutputHandle {
 
     /// The window has woken for the newest live preview: the next new one wakes it again.
     pub fn live_preview_woken(&self) {
-        self.live_preview.wake_pending.store(false, std::sync::atomic::Ordering::Release);
+        self.live_preview.woken();
+    }
+
+    /// Whether the newest live preview picture is a stage screen's (the window asked for one
+    /// with `OutputMsg::PreviewScreen`), not the audience's.
+    pub fn live_preview_is_stage(&self) -> bool {
+        self.live_preview.newest_is_stage()
     }
 
     /// Whether the window was already listening for preview events.
@@ -2443,7 +2491,6 @@ struct Output {
     waker: Option<Waker>,
     preview_targets: Vec<wgpu::Texture>,
     previewed_at: Instant,
-    preview_wake_at: Option<Instant>,
     /// When a video last gave a new picture, or a message last came (so a video just shown is
     /// looked at often from the start).
     video_moved_at: Instant,
@@ -2996,7 +3043,6 @@ impl Output {
             waker,
             preview_targets: Vec::new(),
             previewed_at: Instant::now(),
-            preview_wake_at: None,
             video_moved_at: Instant::now(),
             video_came_at: None,
             ndi_pictures: NdiPictures::default(),
@@ -3050,9 +3096,6 @@ fn serve(output: &mut Output, rx: &Receiver<OutputMsg>) {
         // whatever else the thread is waiting for.
         if waiting.is_none() {
             output.draw_again_if_due();
-        }
-        if output.preview_wake_at.is_some_and(|at| at <= Instant::now()) {
-            output.wake_live_preview();
         }
         // While a fade is under way, look for messages without waiting, so it keeps moving;
         // otherwise sleep until there is one.
@@ -3453,7 +3496,7 @@ fn serve(output: &mut Output, rx: &Receiver<OutputMsg>) {
             let frame = output.frame.clone();
             output.preview_fade = None;
             output.preview_shown = None;
-            output.draw_live_preview(&frame, true, false);
+            output.draw_live_preview(&frame, true);
         }
         if nothing_else {
             // Only the NDI pictures are drawn, and only if the change of count asks for it.
@@ -4880,7 +4923,7 @@ impl Output {
     /// at once, ending a fade under way. (An uncovered window is drawn this way only while no
     /// fade is under way: see `uncovered`.)
     fn draw(&mut self, new_picture: bool) {
-        self.draw_with(new_picture, Which::All, false);
+        self.draw_with(new_picture, Which::All);
     }
 
     /// The app is closing: each NDI source finishes the picture it is sending and is taken down
@@ -4938,15 +4981,15 @@ impl Output {
             && !self.scrolling()
             && !self.identify_breathing();
         self.drawing_picture_changes = true;
-        self.draw_with(false, video_drawing(steady, time_moves, self.audience_ticks()), steady);
+        self.draw_with(false, video_drawing(steady, time_moves, self.audience_ticks()));
         self.drawing_picture_changes = false;
     }
 
     /// Draws the screens: all of them, or just those `which` takes.
-    fn draw_with(&mut self, new_picture: bool, which: Which, steady_video: bool) {
+    fn draw_with(&mut self, new_picture: bool, which: Which) {
         let started = Instant::now();
         let whole = which == Which::All;
-        self.draw_now(new_picture, which, steady_video);
+        self.draw_now(new_picture, which);
         self.drew_whole |= whole;
         self.timing.add(started.elapsed());
         // How each NDI source's pictures went out is its own line, from its own thread.
@@ -4971,14 +5014,23 @@ impl Output {
 
     /// Draws the audience picture small for the operator's window, as the screens show it: a
     /// new picture fades in as theirs does; a playing video's pictures are drawn at most thirty
-    /// times a second.
-    fn draw_live_preview(&mut self, frame: &Frame, new_picture: bool, steady_video: bool) {
+    /// times a second. While the audience screens are switched off, which leaves them black, the
+    /// preview goes on showing what they would show, the video playing (the window says over
+    /// it that they are off): the operator sees what goes up when they are switched on again.
+    fn draw_live_preview(&mut self, frame: &Frame, new_picture: bool) {
         if self.preview_targets.len() < 2 {
             return;
         }
         if !new_picture && self.plays_video() && self.previewed_at.elapsed() < LIVE_PREVIEW_EVERY {
             return;
         }
+        let as_if_on;
+        let frame = if frame.enabled {
+            frame
+        } else {
+            as_if_on = Frame { enabled: true, ..frame.clone() };
+            &as_if_on
+        };
         let (w, h) = self.preview_size();
         let scene = self.scene_for(self.preview_screen.unwrap_or(Uuid::nil()), frame, w, h);
         // A video's new picture during a fade: the fade goes on, towards the newer picture.
@@ -4989,7 +5041,8 @@ impl Output {
         }
         let before = self.preview_fade.take().map(|fade| fade.to).or_else(|| self.preview_shown.take());
         match before {
-            Some(from) if new_picture && self.fading.is_some() => {
+            // (A stage screen changes at once, and so does the preview of one.)
+            Some(from) if new_picture && self.fading.is_some() && !self.previews_stage() => {
                 let looking = self.preview_screen.unwrap_or(Uuid::nil());
                 let sides = Sides { from: &from, painted: None, to: &scene };
                 let cache = self.cache_sides(For::Preview, self.see_through(looking).is_some(), sides, w, h);
@@ -4998,7 +5051,7 @@ impl Output {
             }
             // A picture that was not painted is not the one the preview shows.
             before => {
-                let painted = self.paint_live_preview(Draw::Scene(&scene), steady_video);
+                let painted = self.paint_live_preview(Draw::Scene(&scene));
                 self.preview_shown = if painted { Some(scene) } else { before };
             }
         }
@@ -5012,27 +5065,27 @@ impl Output {
             amount.unwrap_or_else(|| self.fading.map_or(1.0, |(started, look)| fade_amount(started, look.duration())));
         if amount >= 1.0 {
             let Fade { from, to, .. } = fade;
-            let painted = self.paint_live_preview(Draw::Scene(&to), false);
+            let painted = self.paint_live_preview(Draw::Scene(&to));
             self.preview_shown = Some(if painted { to } else { from });
             return;
         }
         let (w, h) = self.preview_size();
         let look = self.fading.map_or(sp_model::Transition::default(), |(_, look)| look);
         if let Some((from, to, weights)) = fade.blend(look, amount) {
-            self.paint_live_preview(Draw::Blend(from, to, weights), false);
+            self.paint_live_preview(Draw::Blend(from, to, weights));
         } else {
             let mixing = Instant::now();
             let mixed = fade.mixed(look, amount, w, h);
             self.held.since(Part::Scene, For::Preview, mixing);
-            self.paint_live_preview(Draw::Scene(&mixed), false);
+            self.paint_live_preview(Draw::Scene(&mixed));
         }
         self.preview_fade = Some(fade);
     }
 
     /// Paints a picture into the back texture and tells Remote Control and the operator's window
     /// when they are listening for new pictures. Returns true when the picture was painted.
-    fn paint_live_preview(&mut self, draw: Draw<'_>, steady_video: bool) -> bool {
-        use std::sync::atomic::Ordering::{Acquire, Release};
+    fn paint_live_preview(&mut self, draw: Draw<'_>) -> bool {
+        use std::sync::atomic::Ordering::Acquire;
         self.previewed_at = Instant::now();
         if self.round.slow {
             self.preview_state.skipped();
@@ -5059,36 +5112,26 @@ impl Output {
             return false;
         }
         self.preview_state.painted();
-        self.live_preview.front.store(back, Release);
-        let drawn = self.live_preview.drawn.fetch_add(1, Release) + 1;
+        let stage = self.previews_stage();
+        let (drawn, wake) = self.live_preview.painted(back, stage);
         if let Ok(remote) = self.live_preview.remote_preview.lock()
             && let Some(notify) = remote.as_ref()
         {
             notify(drawn);
         }
-        if steady_video {
-            if self.waker.is_some() && self.live_preview.shown_in_window.load(Acquire) {
-                // Keep the first deadline as new frames come in. The output loop sends the
-                // wake even when the video pauses and no more frames arrive.
-                self.preview_wake_at.get_or_insert_with(|| Instant::now() + WINDOW_PREVIEW_DELAY);
-            }
-        } else {
-            self.wake_live_preview();
-        }
-        true
-    }
-
-    fn wake_live_preview(&mut self) {
-        use std::sync::atomic::Ordering::Acquire;
-        self.preview_wake_at = None;
-        if let Some(wake) = &self.waker
-            && self.live_preview.shown_in_window.load(Acquire)
-            && !self.live_preview.wake_pending.swap(true, Acquire)
-        {
+        // Whatever moved (a video, a build, scrolling words, a timer), the window that shows
+        // the preview is woken for each picture of it (see `LivePreview::painted`).
+        if wake && let Some(wake) = &self.waker {
             let waking = Instant::now();
             wake();
             self.held.since(Part::Wake, For::Preview, waking);
         }
+        true
+    }
+
+    /// Whether the live preview looks at a stage screen (see `OutputMsg::PreviewScreen`).
+    fn previews_stage(&self) -> bool {
+        self.preview_screen.is_some_and(|id| self.is_stage(id))
     }
 
     /// Whether a drawing of the screens starts a fade in a window, from what the window shows
@@ -5106,7 +5149,7 @@ impl Output {
             && (target.fade.is_some() || target.shown.is_some())
     }
 
-    fn draw_now(&mut self, new_picture: bool, which: Which, steady_video: bool) {
+    fn draw_now(&mut self, new_picture: bool, which: Which) {
         if self.cuts_only {
             self.look = sp_model::Transition::of(sp_model::TransitionKind::Cut);
         }
@@ -5202,8 +5245,11 @@ impl Output {
         }
         self.windows_behind = None;
         // The preview follows, fading if the screens do.
-        if which == Which::All || self.drawing_motion().shows_video(self.preview_screen.unwrap_or(Uuid::nil())) {
-            self.draw_live_preview(&frame, new_picture, steady_video);
+        // (With the audience screens off no screen shows the video, and the preview still does.)
+        let looking = self.preview_screen.unwrap_or(Uuid::nil());
+        let shows_video = self.drawing_motion().shows_video(looking) || (!frame.enabled && self.plays_video());
+        if preview_follows(which, shows_video, self.is_stage(looking)) {
+            self.draw_live_preview(&frame, new_picture);
         }
         if fading || ndi_fading {
             self.fade_step();
@@ -5555,9 +5601,16 @@ impl Output {
     }
 
     /// True when something on the screens changes by itself each second: the time on a stage
-    /// screen, or a message with the time or a timer in it.
+    /// screen (or on the operator's preview of one), or a message with the time or a timer in
+    /// it.
     fn ticks(&self) -> bool {
-        self.has_stage() || self.audience_ticks()
+        self.has_stage() || self.stage_preview_ticks() || self.audience_ticks()
+    }
+
+    /// True while the operator's live preview looks at a stage screen, with the stage screens
+    /// on: it shows the time, as they do, whether or not one of them is shown anywhere.
+    fn stage_preview_ticks(&self) -> bool {
+        self.stage_on && self.previews_stage() && self.preview_targets.len() >= 2
     }
 
     /// True when an audience screen shows the time or a timer: in a message, or in linked text.
@@ -5628,7 +5681,10 @@ impl Output {
                 continue;
             }
             let behind = self.windows_behind;
+            // (Drawn for the operator's preview as if the audience screens were on, while they
+            // are off: a window's picture is then not the one, and it is made from the frame.)
             let window = self.targets.iter().position(|target| target.id == screen);
+            let window = window.filter(|_| frame.enabled == self.frame.enabled);
             let window =
                 window.filter(|index| behind.is_none_or(|behind| self.window_fades(*index, behind.new_picture)));
             let shown = window.and_then(|index| {
@@ -5864,6 +5920,10 @@ impl Output {
         if self.ndi.iter().any(|(id, _)| self.is_stage(*id)) || self.decklink.iter().any(|(id, _)| self.is_stage(*id)) {
             self.send_ndi_of(&frame, NdiChange::Stage, Which::Stage, &[]);
         }
+        // So does the operator's preview, while it looks at a stage screen.
+        if preview_follows(Which::Stage, false, self.previews_stage()) {
+            self.draw_live_preview(&frame, false);
+        }
         self.end_round();
     }
 
@@ -5914,6 +5974,8 @@ impl Output {
         }
         // Stage screens showing a picture of a screen that is fading are drawn again with it.
         let following = self.stage_following_fades();
+        // So is the operator's preview of such a stage screen.
+        let preview_following = self.preview_screen.is_some_and(|id| self.screen_motion().follows_fade(id));
         // A stage screen on NDI or DeckLink that shows such a picture is owed it whole once the
         // fade is over: its last step is not known to it as one.
         let followed_on_ndi = self.stage_follows_on_ndi();
@@ -5973,6 +6035,11 @@ impl Output {
                 self.targets[index].shown = Some(scene);
             }
         }
+        if preview_following {
+            // Every step, the last one too: never left out for coming soon after a video's.
+            let frame = self.frame.clone();
+            self.draw_live_preview(&frame, true);
+        }
         self.step_live_preview(Some(amount));
         // NDI pictures that have come back from the GPU are handed over at every step, and the
         // sources and DeckLink outputs are given the step itself when one is owed them. After
@@ -6018,11 +6085,10 @@ impl Output {
     /// How long the thread may sleep with nothing to draw before it must look again: not at
     /// all (`None`) unless the GPU still holds memory the painter gave back (`rested` is
     /// false), a picture the GPU was too slow with is waiting to be drawn again, or a window's
-    /// X that couldn't be shown is to be tried again, or a preview wake is due.
+    /// X that couldn't be shown is to be tried again.
     fn look_again_in(&self, rested: bool) -> Option<Duration> {
         let for_memory = (!rested).then_some(GPU_LOOK_AGAIN);
-        let preview = self.preview_wake_at.map(|at| at.saturating_duration_since(Instant::now()));
-        [for_memory, self.draw_again_in(), self.close_again_in(), preview].into_iter().flatten().min()
+        [for_memory, self.draw_again_in(), self.close_again_in()].into_iter().flatten().min()
     }
 
     /// How long until a window's X that couldn't be shown is tried again, if one is to be.
@@ -8800,6 +8866,56 @@ mod tests {
         // A fade, a build, scrolling words: everything, whatever the time.
         assert_eq!(video_drawing(false, false, false), Which::All);
         assert_eq!(video_drawing(false, true, false), Which::All);
+    }
+
+    /// The operator's window is woken for every picture of the live preview while it shows the
+    /// preview, a playing video's pictures as much as any other (they were gathered for 150 ms
+    /// once, and the preview showed six of a video's thirty pictures a second).
+    #[test]
+    fn the_window_is_woken_for_each_preview_picture_while_it_shows_the_preview() {
+        use std::sync::atomic::Ordering::Release;
+        let preview = LivePreview::default();
+        // The window doesn't show the preview (covered, minimised, the Edit view): never woken,
+        // though the pictures are drawn and counted (the phone pages are sent them).
+        for n in 1..=3 {
+            assert_eq!(preview.painted(n % 2, false), (n as u64, false));
+        }
+        // It shows it: thirty pictures of a video, each shown before the next comes, are
+        // thirty wake-ups, and each is the newest picture when the window looks.
+        preview.shown_in_window.store(true, Release);
+        let mut wakes = 0;
+        for n in 4..=33 {
+            let (drawn, wake) = preview.painted(n % 2, false);
+            assert_eq!(drawn, n as u64);
+            wakes += u32::from(wake);
+            preview.woken();
+            assert_eq!(preview.newest(), (n % 2, n as u64));
+        }
+        assert_eq!(wakes, 30, "a wake-up for each picture");
+        // Pictures that come faster than the window wakes ask once, until it has woken.
+        assert!(preview.painted(0, false).1);
+        assert!(!preview.painted(1, false).1 && !preview.painted(0, false).1);
+        preview.woken();
+        assert!(preview.painted(1, false).1);
+        // The picture says whose it is: the audience's, or a stage screen's.
+        assert!(!preview.newest_is_stage());
+        preview.painted(0, true);
+        assert!(preview.newest_is_stage());
+    }
+
+    /// The preview of a stage screen is drawn again whenever the stage screens are: for a new
+    /// picture of a video one of its screen pictures shows, and for the time as a second begins.
+    #[test]
+    fn the_preview_follows_the_screen_it_looks_at() {
+        // Every screen drawn: the preview too, whatever it looks at.
+        assert!(preview_follows(Which::All, false, false) && preview_follows(Which::All, false, true));
+        // A video's new picture: when the screen looked at shows the video, an audience screen
+        // or a stage screen whose layout has a picture of one that does.
+        assert!(preview_follows(Which::Moving, true, false) && preview_follows(Which::Moving, true, true));
+        assert!(!preview_follows(Which::Moving, false, false) && !preview_follows(Which::Moving, false, true));
+        // A second begins: a stage screen's preview shows the time, an audience screen's stays.
+        assert!(preview_follows(Which::MovingAndStage, false, true) && preview_follows(Which::Stage, false, true));
+        assert!(!preview_follows(Which::MovingAndStage, false, false) && !preview_follows(Which::Stage, true, false));
     }
 
     #[test]

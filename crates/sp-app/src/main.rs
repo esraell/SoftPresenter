@@ -418,6 +418,28 @@ fn clear_overlays(state: &mut home::HomeState, command: &Command) -> bool {
     cleared
 }
 
+/// The screen the screens' thread draws the Program preview for, as that screen draws it, or
+/// `None` for what the room sees. Looking at the audience: the audience screen looked at, if
+/// one is. Looking at the stage (`stage`): the stage screen looked at, or the first, while the
+/// stage screens are on (`stage_on`) and it is: the preview is then that screen's own picture
+/// of this moment, with the video a screen picture in its layout shows playing in it, as the
+/// people on stage see it. With no stage screen, or with it off, there is none: the window
+/// draws the stage layout itself, from the media's small still.
+fn preview_from_screens(
+    screens: &[screens::Screen],
+    looked_at: Option<Uuid>,
+    stage: bool,
+    stage_on: bool,
+) -> Option<Uuid> {
+    let is_stage = |screen: &&screens::Screen| screen.kind == screens::Kind::Stage;
+    if !stage {
+        return looked_at.filter(|id| screens.iter().any(|screen| screen.id == *id && !is_stage(&screen)));
+    }
+    let mut stage_screens = screens.iter().filter(is_stage);
+    let shown = stage_screens.clone().find(|screen| Some(screen.id) == looked_at).or_else(|| stage_screens.next());
+    shown.filter(|screen| stage_on && screen.on).map(|screen| screen.id)
+}
+
 /// Expires timed overlays and returns a new snapshot if the output needs one.
 fn overlay_update(
     state: &mut HomeState,
@@ -3216,6 +3238,10 @@ struct Running {
     preview_shows_stage: bool,
     /// The one screen the Program preview was last told to look at.
     preview_screen_shown: Option<Uuid>,
+    /// The screen the output thread was last asked to draw the live preview for (see
+    /// `preview_from_screens`), and whether the stage's picture in the preview is that one.
+    preview_from_screens: Option<Uuid>,
+    stage_preview_live: bool,
     stage_preview_at: Instant,
     home_state: HomeState,
     next_repaint: Option<Instant>,
@@ -4015,6 +4041,8 @@ impl App {
             preview_changed: Instant::now(),
             preview_shows_stage: false,
             preview_screen_shown: None,
+            preview_from_screens: None,
+            stage_preview_live: false,
             stage_preview_at: Instant::now(),
             home_state: HomeState {
                 clock,
@@ -13213,8 +13241,16 @@ impl App {
         let live_ids = running.live_preview_before.as_ref().map_or(&running.live_preview_ids, |(before, _)| before);
         // A screen that could not draw what is live still shows the picture before it.
         let undrawn = running.output.as_ref().and_then(OutputHandle::undrawn);
+        // The stage's picture is the screens' too, while they draw the stage screen looked at
+        // (`preview_from_screens`); the newest picture says whose it is, so the audience's is
+        // never shown as the stage's, or the other way, while the first of the other is on its
+        // way: the window's own picture is, as at the start.
+        let live_is_stage = running.output.as_ref().is_some_and(OutputHandle::live_preview_is_stage);
         let preview = match live.and_then(|(front, _)| live_ids.get(front)) {
-            Some(texture) if !running.home_state.preview_stage => {
+            Some(texture)
+                if live_is_stage == running.home_state.preview_stage
+                    && (!running.home_state.preview_stage || running.stage_preview_live) =>
+            {
                 home::Preview { now: Some(*texture), before: None, amount: 1.0, undrawn }
             }
             _ => home::Preview { now: running.preview, before: running.preview_before, amount, undrawn },
@@ -13351,8 +13387,9 @@ impl App {
             repaints::wake_at(&mut running.next_repaint, at, repaints::Timer::NotShown);
         }
         if let Some(output) = &running.output {
+            // (The stage's picture is the screens' only while they draw it for the window.)
             let shown = home_state.preview_painted
-                && !home_state.preview_stage
+                && (!home_state.preview_stage || running.stage_preview_live)
                 && !running.home_occluded
                 && surface_wait.is_none()
                 && home_window.is_minimized() != Some(true);
@@ -13373,6 +13410,11 @@ impl App {
             && testing_aids::var("SOFTPRESENTER_OPEN_DIALOG").is_some_and(|which| which == "add-media")
         {
             running.home_state.media_request = Some(home::MediaRequest::Choose);
+        }
+        // Testing aid: SOFTPRESENTER_PREVIEW=stage shows the stage picture in the Program preview,
+        // as its Stage switch does, in a run that saves a picture and in a test copy.
+        if running.frames == 5 && testing_aids::capture_var("SOFTPRESENTER_PREVIEW").as_deref() == Some("stage") {
+            running.home_state.preview_stage = true;
         }
         if let Some(path) = &self.options.capture_home {
             const GO_LIVE_AT: u32 = 3;
@@ -13663,10 +13705,6 @@ impl App {
                 running.home_state.edit_kind_request = Some(home::EditKind::Stage);
                 running.home_state.stage_edit =
                     (0, if pick == "none" { None } else { Some(pick.parse().unwrap_or(0)) });
-            }
-            // Testing aid: show the stage picture in the Program preview.
-            if running.frames == GO_LIVE_AT + 2 && std::env::var("SOFTPRESENTER_PREVIEW").as_deref() == Ok("stage") {
-                running.home_state.preview_stage = true;
             }
             // Testing aid: open a tab under the Program panel, and show the first message.
             if running.frames == GO_LIVE_AT + 2
@@ -14500,23 +14538,27 @@ impl App {
         if let Some(at) = timer_tick.chain(message_end).chain(props_end).min() {
             repaints::wake_at(&mut running.next_repaint, at, repaints::Timer::Readout);
         }
-        // Looking at one screen: an audience screen's picture is drawn by the output thread, as
-        // that screen draws it; a stage screen's, as all stage pictures, by the window.
-        let mut looked_again = false;
-        if running.preview_screen_shown != state.preview_screen {
-            running.preview_screen_shown = state.preview_screen;
-            let audience = state.preview_screen.filter(|id| {
-                state.screens.iter().any(|screen| screen.id == *id && screen.kind != screens::Kind::Stage)
-            });
+        // The screen the output thread draws the preview for, as that screen draws it: the
+        // audience screen looked at, or the stage screen (`preview_from_screens`). With none,
+        // what the room sees; the window draws a stage picture no screen shows itself.
+        let looked_again = running.preview_screen_shown != state.preview_screen;
+        running.preview_screen_shown = state.preview_screen;
+        let from_screens =
+            preview_from_screens(&state.screens, state.preview_screen, state.preview_stage, state.stage_on);
+        running.stage_preview_live = state.preview_stage && from_screens.is_some();
+        if running.preview_from_screens != from_screens {
+            running.preview_from_screens = from_screens;
             if let Some(output) = &running.output {
-                output.send(OutputMsg::PreviewScreen(audience));
+                output.send(OutputMsg::PreviewScreen(from_screens));
             }
-            looked_again = true;
+            running.home_window.request_redraw();
         }
-        // The stage picture in the Program preview shows the time, so it is redrawn each second;
-        // switching between the audience and the stage redraws it straight away.
+        // The window's own stage picture in the Program preview shows the time, so it is
+        // redrawn each second (the screens' thread does that for the one it draws); switching
+        // between the audience and the stage redraws it straight away.
         let switched = running.preview_shows_stage != state.preview_stage || looked_again;
-        let ticking = state.preview_painted && (state.preview_stage || links_tick);
+        let own_stage = state.preview_stage && !running.stage_preview_live;
+        let ticking = state.preview_painted && (own_stage || links_tick);
         let stage_at = running.stage_preview_at + Duration::from_secs(1);
         let stage_tick = ticking && stage_at <= now;
         if ticking {
@@ -15814,7 +15856,8 @@ impl ApplicationHandler<AppEvent> for App {
                 } else {
                     screens_only = true;
                 }
-                // Testing aid: say once a second how many new previews the window was woken for.
+                // Testing aid: say once a second how many new previews the window was woken for,
+                // how many have been drawn, and whose the newest is.
                 if std::env::var_os("SOFTPRESENTER_TRACE_PREVIEW").is_some() {
                     static COUNT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
                     static SINCE: std::sync::OnceLock<std::sync::Mutex<Instant>> = std::sync::OnceLock::new();
@@ -15824,7 +15867,11 @@ impl ApplicationHandler<AppEvent> for App {
                         && since.elapsed() >= Duration::from_secs(1)
                     {
                         let (_, drawn) = output.live_preview();
-                        eprintln!("preview wakes {count} in {:.1}s, {drawn} drawn", since.elapsed().as_secs_f32());
+                        let of = if output.live_preview_is_stage() { "a stage screen" } else { "the audience" };
+                        eprintln!(
+                            "preview wakes {count} in {:.1}s, {drawn} drawn, the newest of {of}",
+                            since.elapsed().as_secs_f32()
+                        );
                         COUNT.store(0, std::sync::atomic::Ordering::Relaxed);
                         *since = Instant::now();
                     }
@@ -17295,6 +17342,31 @@ fn main() -> ExitCode {
 
 #[cfg(test)]
 mod tests {
+    /// The Program preview's stage picture is a stage screen's own, drawn by the screens'
+    /// thread (so a video in it plays), whenever a stage screen is on to draw it.
+    #[test]
+    fn the_stage_preview_is_the_stage_screens_own_picture_while_one_is_on() {
+        use super::preview_from_screens;
+        use crate::screens::{Output, Screen};
+        let main = Screen::new("Main".to_owned(), Output::Window);
+        let lobby = Screen::new("Lobby".to_owned(), Output::Window);
+        let band = Screen::stage("Band".to_owned(), Output::Window);
+        let choir = Screen::stage("Choir".to_owned(), Output::Off);
+        let all = [main.clone(), lobby.clone(), band.clone(), choir.clone()];
+        // Looking at the audience: what the room sees, or the one audience screen looked at.
+        assert_eq!(preview_from_screens(&all, None, false, true), None);
+        assert_eq!(preview_from_screens(&all, Some(lobby.id), false, true), Some(lobby.id));
+        assert_eq!(preview_from_screens(&all, Some(band.id), false, true), None);
+        // Looking at the stage: the first stage screen, or the one looked at, wherever it goes.
+        assert_eq!(preview_from_screens(&all, None, true, true), Some(band.id));
+        assert_eq!(preview_from_screens(&all, Some(choir.id), true, true), Some(choir.id));
+        assert_eq!(preview_from_screens(&all, Some(main.id), true, true), Some(band.id));
+        // The stage screens off, the screen itself off, or no stage screen: the window's own.
+        assert_eq!(preview_from_screens(&all, None, true, false), None);
+        let off = Screen { on: false, ..band.clone() };
+        assert_eq!(preview_from_screens(&[main.clone(), off], None, true, true), None);
+        assert_eq!(preview_from_screens(&[main, lobby], None, true, true), None);
+    }
     /// In a media playlist the playlist decides whether a video loops, as before there were end
     /// actions: it loops as it is set only as the playlist's one item, whatever end action is
     /// kept with it; outside one, its end action decides (an older item's loop setting stands
