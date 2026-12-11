@@ -399,6 +399,20 @@ pub fn sheet_frame() -> egui::Frame {
         .shadow(egui::Shadow { offset: [0, 30], blur: 80, spread: 0, color: Color32::from_black_alpha(153) })
 }
 
+/// What a dashboard sheet puts over the page behind it: 60% black.
+pub const SHEET_DIM: Color32 = Color32::from_black_alpha(153);
+
+/// A dashboard sheet: the dark module in the middle of the operator's window, moved by `offset`,
+/// over the whole of the window behind it (its top bar too) dimmed with [`SHEET_DIM`]. While it
+/// is shown the pointer does nothing outside it, and a click there doesn't close it: the sheet
+/// closes itself (Escape, its close key, its own keys). The dim is drawn with the sheet's own
+/// frames, at once: nothing fades and nothing asks for another frame. Only this window is
+/// dimmed; no output is touched.
+pub fn sheet<R>(ctx: &egui::Context, id: egui::Id, offset: egui::Vec2, contents: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    let area = egui::Modal::default_area(id).anchor(Align2::CENTER_CENTER, offset).fade_in(false);
+    egui::Modal::new(id).area(area).backdrop_color(SHEET_DIM).frame(sheet_frame()).show(ctx, contents).inner
+}
+
 /// The title of a dashboard sheet, in the column headings' type.
 pub fn sheet_title(ui: &egui::Ui, at: egui::Pos2, title: &str) {
     paint_spaced(ui, at, Align2::LEFT_CENTER, &title.to_uppercase(), fixed_semibold(11.0), TEXT_DIM, 1.1);

@@ -21862,6 +21862,64 @@ mod tests {
         keyboard.state.new_song_request.take().expect("it asked for the presentation")
     }
 
+    /// New Presentation dims the page behind it, and the pointer does nothing there while it
+    /// is open: a click on Clear All or on a slide behind it changes nothing and doesn't close
+    /// it. The keys that run the show wait, as they did before the dim; Escape closes it, and
+    /// the page takes clicks again.
+    #[test]
+    fn new_presentation_dims_the_page_and_a_click_outside_does_nothing() {
+        crate::i18n::with_language(crate::i18n::Language::English, || {
+            let mut keyboard = listed_keyboard(|_| {});
+            let clear = keyboard.ctx.read_response(egui::Id::unique("clear all")).expect("Clear All is drawn");
+            let clear = clear.rect.center();
+            keyboard.state.new_song = true;
+            keyboard.draw();
+            keyboard.draw();
+            assert!(keyboard.state.new_song_sheet.is_some());
+            // What the window covers, from its own words: the title at its head, Create at its foot.
+            let said = |keyboard: &Keyboard, label: &str| {
+                keyboard.words.iter().rfind(|(said, _)| said == label).map(|(_, rect)| *rect).expect(label)
+            };
+            let sheet = said(&keyboard, "NEW PRESENTATION").union(said(&keyboard, "CREATE")).expand(20.0);
+            let screen = keyboard.ctx.content_rect();
+            assert!(screen.contains_rect(sheet), "the window is inside the operator\u{2019}s window");
+            // A slide beside the window that isn't the one on screen: a click would put it there.
+            let rects = &keyboard.state.slide_rects;
+            let (slide, slide_at) = rects
+                .iter()
+                .filter(|(at, _)| (at.presentation, at.slide) != (0, 0))
+                .map(|(at, rect)| ((at.presentation, at.slide), rect.left_top() + egui::vec2(8.0, rect.height() * 0.3)))
+                .find(|(_, at)| !sheet.contains(*at) && screen.contains(*at))
+                .unwrap_or_else(|| panic!("a slide beside the window {sheet:?}: {rects:?}"));
+            assert!(!sheet.contains(clear), "Clear All is outside the window");
+            for (at, what) in
+                [(clear, "Clear All"), (slide_at, "a slide"), (screen.min + egui::vec2(4.0, 4.0), "the corner")]
+            {
+                keyboard.pause();
+                keyboard.click(at);
+                assert_eq!(keyboard.live(), Some((0, 0)), "a click on {what} behind the window does nothing");
+                assert!(keyboard.state.pick(&keyboard.show).is_none(), "{what}: nothing is picked");
+                assert!(keyboard.state.new_song_sheet.is_some(), "{what}: the window stays open");
+            }
+            // The keys that run the show wait while it is open, as before.
+            for key in [NamedKey::Space, NamedKey::ArrowRight, NamedKey::F1] {
+                let goes =
+                    home_key_goes(&keyboard.state, &keyboard.ctx, &keyboard.show, &us(&Key::Named(key)), false, true);
+                assert_eq!(goes, KeyGoes::Window, "{key:?} is the window\u{2019}s");
+            }
+            // Escape closes it, and the page takes a click again.
+            keyboard.press(Key::Named(NamedKey::Escape));
+            keyboard.draw();
+            assert!(keyboard.state.new_song_sheet.is_none(), "Escape closed the window");
+            keyboard.pause();
+            keyboard.click(slide_at);
+            assert_eq!(keyboard.live(), Some(slide), "the slide goes on screen once the window has closed");
+            keyboard.pause();
+            keyboard.click(clear);
+            assert_eq!(keyboard.live(), None, "and Clear All clears");
+        });
+    }
+
     #[test]
     fn blank_slides_default_to_blank_and_keep_a_theme_picked_by_hand() {
         crate::i18n::with_language(crate::i18n::Language::English, || {

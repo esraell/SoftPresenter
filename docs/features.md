@@ -256,7 +256,8 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   PDF or a presentation file, and blank slides, are presentations too, kept and listed with the
   songs.
 - New Presentation (Command-N, or New under the library's list) asks for a name, how to start
-  and a theme. Words and Files start with Main Theme, and Blank slides starts with Blank. A
+  and a theme. While it is open the window behind it is dimmed and takes no clicks; Escape,
+  Cancel or its close key put it away. Words and Files start with Main Theme, and Blank slides starts with Blank. A
   theme picked by hand stays selected when switching starts. **Blank** is first in both Theme
   menus, in the sheet and in the left column. It draws on plain black with the built-in text
   styles and keeps that look when the main theme changes. **Words** can be pasted in (a line
