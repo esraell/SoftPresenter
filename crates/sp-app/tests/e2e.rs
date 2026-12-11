@@ -2392,6 +2392,127 @@ fn a_window_that_is_not_shown_does_not_hold_up_sp() {
     assert!(said.len() <= 1, "each drawing that waited was said in the log: {said:?}{}", run.context());
 }
 
+/// Runs `sp` with these words, `--json` and the timing switch (`SOFTPRESENTER_TRACE_CLI=1`), as a
+/// script would; it must be done. Its reply, its timing line, and how long it took as the test saw
+/// it.
+fn sp_timed(run: &Run, args: &[&str]) -> (Value, String, Duration) {
+    let mut command = run.program();
+    command.env("SOFTPRESENTER_TRACE_CLI", "1").args(args).arg("--json");
+    let (status, stdout, stderr, took) = run_to_end(command, None, COMMAND_WITHIN);
+    let words = args.join(" ");
+    assert!(
+        status.is_some_and(|status| status.success()),
+        "sp {words} ended {status:?}: {stdout:?} {stderr:?}{}",
+        run.context()
+    );
+    let reply: Value = serde_json::from_str(stdout.trim())
+        .unwrap_or_else(|e| panic!("sp {words} didn't answer in JSON ({e}): {stdout:?} {stderr:?}{}", run.context()));
+    let line = stderr.lines().find(|line| line.starts_with("sp timing: "));
+    let line = line.unwrap_or_else(|| panic!("sp {words} said no timing line: {stderr:?}")).to_owned();
+    (reply, line, took)
+}
+
+/// The milliseconds a timing line says just before `words` (`… 1.3 ms from the request read …`).
+fn ms_before(line: &str, words: &str) -> Option<f64> {
+    let (before, _) = line.split_once(&format!(" ms {words}"))?;
+    before.rsplit(' ').next()?.parse().ok()
+}
+
+/// The middle one of some times.
+fn median<T: std::marker::Copy + PartialOrd>(times: &[T]) -> T {
+    let mut sorted = times.to_vec();
+    sorted.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    sorted[sorted.len() / 2]
+}
+
+/// A command is answered at once: the time `sp` takes is its own start and the app's turn, never a
+/// wait for a timer or for the window's next drawing. With the timing switch set for the copy and
+/// for `sp` (`cli_timing`), each run says where its time went and the copy's log says the app's
+/// share of each command: printed here, and held to bounds far above what they are anywhere but on
+/// a computer that draws in software (where the main thread may be in the middle of a drawing of a
+/// second or more when a command comes).
+#[test]
+fn sp_is_answered_at_once_and_says_where_its_time_went() {
+    let name = "sp_is_answered_at_once_and_says_where_its_time_went";
+    let Some(run) = Run::new(name) else { return };
+    let copy = run.start(&[("SOFTPRESENTER_TRACE_CLI", "1")]);
+    let words = song_text(&[("Verse 1", "A line to time"), ("Chorus", "Another to time"), ("Verse 2", "A third")]);
+    copy.ok(&["song", "new", "Timed Hymn", "--words", &words]);
+    copy.ok(&["go", "Timed Hymn"]);
+    let software = draws_in_software(&copy);
+    // `help` reaches no app: its line has no connection in it. Only Windows says when a program
+    // began, so only there does the line count from the program's start.
+    let (_, help, _) = sp_timed(&run, &["help"]);
+    assert!(help.contains("console set up") && help.contains("reply printed"), "{help}");
+    assert!(!help.contains("connected"), "help reached for the app: {help}");
+    if cfg!(windows) {
+        assert!(help.contains("from the program's start to main"), "{help}");
+    } else {
+        assert!(help.contains("when the program started isn't known on this system"), "{help}");
+    }
+    const RUNS: usize = 20;
+    let (mut walls, mut lines) = (Vec::new(), Vec::new());
+    for at in 0..RUNS {
+        let word = if at % 2 == 0 { "next" } else { "previous" };
+        let (reply, line, took) = sp_timed(&run, &[word]);
+        assert_eq!(reply["ok"], true, "sp {word}: {reply}{}", run.context());
+        for step in ["console set up", "connected", "request sent", "reply read", "reply printed"] {
+            assert!(line.contains(step), "sp {word}'s timing line has no {step:?}: {line}");
+        }
+        walls.push(took);
+        lines.push(line);
+    }
+    // The app's share of each, from its log (written by a thread of its own, so waited for).
+    let ours = |log: &str| -> Vec<f64> {
+        log.lines()
+            .filter(|line| {
+                line.contains(r#"[control] timing of ["next"]"#) || line.contains(r#"[control] timing of ["previous"]"#)
+            })
+            .filter_map(|line| ms_before(line, "from the request read to the reply written"))
+            .collect()
+    };
+    let began = Instant::now();
+    while ours(&run.log()).len() < RUNS && began.elapsed() < Duration::from_secs(10) {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let app = ours(&run.log());
+    assert_eq!(app.len(), RUNS, "the copy's log says the app's share of each command{}", run.context());
+    let (wall_median, wall_most) = (median(&walls), walls.iter().copied().max().unwrap_or_default());
+    let (app_median, app_most) = (median(&app), app.iter().copied().fold(0.0, f64::max));
+    // And its parts: the wait for the main thread, and the main thread's own work.
+    let part = |read: fn(&str) -> Option<f64>| -> f64 {
+        let log = run.log();
+        let each: Vec<f64> = log
+            .lines()
+            .filter(|line| {
+                line.contains(r#"[control] timing of ["next"]"#) || line.contains(r#"[control] timing of ["previous"]"#)
+            })
+            .filter_map(read)
+            .collect();
+        if each.is_empty() { f64::NAN } else { median(&each) }
+    };
+    let waited = part(|line| ms_before(line, "later and carried it out"));
+    let carried = part(|line| line.split_once("carried it out in ")?.1.split(' ').next()?.parse().ok());
+    say(&format!(
+        "{name}: {RUNS} runs of sp next and previous took {wall_median:?} each as the test saw them (the slowest \
+         {wall_most:?}); in the app {app_median:.1} ms each from the request read to the reply written (the slowest \
+         {app_most:.1} ms), of which {waited:.1} ms waiting for the main thread and {carried:.1} ms its work (middle \
+         figures); the middle run's own line: {}",
+        lines[RUNS / 2]
+    ));
+    // However slow the computer, never the 15 seconds after which a command the app doesn't
+    // answer is given up on, nor anything near.
+    assert!(wall_most < Duration::from_secs(10), "a run took {wall_most:?}{}", run.context());
+    if software {
+        say_skipped(&format!("{name}'s bounds on the time taken"), "this computer draws in software");
+    } else {
+        assert!(wall_median < Duration::from_secs(1), "sp took {wall_median:?} a run{}", run.context());
+        assert!(app_median < 250.0, "the app took {app_median:.1} ms a command{}", run.context());
+        assert!(app_most < 2_000.0, "the app took {app_most:.1} ms for a command{}", run.context());
+    }
+    copy.quit().assert_clean(&run);
+}
+
 /// A short MP4, which a Mac's own player is asked to play first (and FFmpeg when it is given up
 /// on), made with the FFmpeg the app finds. `None`, said, when it can't be made here.
 fn mp4_for_the_system(run: &Run, what: &str, file: &str) -> Option<PathBuf> {
