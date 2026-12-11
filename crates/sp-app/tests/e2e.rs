@@ -6570,6 +6570,44 @@ fn a_song_made_from_the_command_line_goes_into_no_playlist() {
     copy.quit().assert_clean(&run);
 }
 
+/// A song of the library is noted as the start reads it (its file's time and size, taken with the
+/// read: no second look at every file), and saves are checked against that note: changed on
+/// screen after a start, it is saved over its file with nothing read again; its file changed
+/// outside after a start, while it is on screen, it is never saved over.
+#[test]
+fn a_song_read_at_start_is_saved_and_a_change_made_outside_after_it_is_kept() {
+    let Some(run) = Run::new("a_song_read_at_start_is_saved_and_a_change_made_outside_after_it_is_kept") else {
+        return;
+    };
+    let copy = run.start(&[]);
+    copy.ok(&["song", "new", "River", "--words", "The river flows"]);
+    copy.quit().assert_clean(&run);
+    // Read at the start, put on screen and changed: saved, and nothing taken for a change outside.
+    let copy = run.start(&[]);
+    copy.ok(&["go", "River", "1"]);
+    let changed = copy.ok(&["slide", "text", "River", "1", "The river runs on"]);
+    assert!(!changed.text.contains("Not saved"), "{}{}", changed.text, run.context());
+    copy.quit().assert_clean(&run);
+    assert!(song_file_with(&run.data, "The river runs on").is_some(), "the change was saved{}", run.context());
+    assert!(!run.log().contains("[outside]"), "a file was taken for one changed outside{}", run.context());
+    // Read at the start and put on screen, then changed outside: the app's change isn't saved
+    // over it.
+    let copy = run.start(&[]);
+    copy.ok(&["go", "River", "1"]);
+    let file = std::fs::read_dir(run.data.join("Songs"))
+        .expect("the Songs folder")
+        .flatten()
+        .map(|entry| entry.path())
+        .find(|path| std::fs::read_to_string(path).is_ok_and(|text| text.contains("The river runs on")))
+        .expect("River's file");
+    let text = std::fs::read_to_string(&file).expect("River's file");
+    std::fs::write(&file, text.replace("The river runs on", "The river turned, outside")).expect("changed outside");
+    copy.refused(&["slide", "text", "River", "1", "The river runs again"], "changed outside SoftPresenter");
+    copy.quit().assert_clean(&run);
+    let kept = std::fs::read_to_string(&file).unwrap_or_default();
+    assert!(kept.contains("The river turned, outside"), "the change made outside was saved over: {kept}");
+}
+
 #[test]
 fn sp_creates_blank_presentations_and_accepts_both_presentation_aliases() {
     let Some(run) = Run::new("sp_creates_blank_presentations_and_accepts_both_presentation_aliases") else { return };

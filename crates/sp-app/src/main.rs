@@ -17370,9 +17370,16 @@ fn main() -> ExitCode {
         songs.clear();
         sources.clear();
     }
+    // How each song file is as the app read it. The library's are noted from what their reads
+    // found (`load::Loaded::stamp`; a library file is its own song file), so the start doesn't
+    // ask the system about each again (158 ms for 9,894 songs on a tester's PC); a file that
+    // couldn't be read is noted nowhere, as before.
+    let mut stamps = outside::Stamps::default();
+    let named = sources.len();
     let mut have: std::collections::HashSet<PathBuf> = sources.iter().flatten().cloned().collect();
     for loaded in made_here {
         if have.insert(loaded.path.clone()) {
+            stamps.note_as(&loaded.path, loaded.stamp);
             songs.push(loaded.song);
             sources.push(Some(loaded.path));
         }
@@ -17461,9 +17468,9 @@ fn main() -> ExitCode {
         main.end_look = look;
     }
     let (bible_theme, bible_layout) = (songs_theme, themes[songs_theme].bible_template_index());
-    // How each song and theme file is now, as it was just read.
-    let mut stamps = outside::Stamps::default();
-    for source in sources.iter().flatten() {
+    // How the songs named on the command line (whose song file may not be the file read) and
+    // each theme file are now, as they were just read.
+    for source in sources[..named].iter().flatten() {
         stamps.note(&load::song_file_for(source));
     }
     for theme in &themes {

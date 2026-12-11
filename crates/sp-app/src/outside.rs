@@ -24,7 +24,16 @@ pub type Stamp = (SystemTime, u64);
 
 /// The stamp of a file as it is now, or `None` when there is no such file.
 pub fn stamp(path: &Path) -> Option<Stamp> {
-    let meta = std::fs::metadata(path).ok().filter(|meta| meta.is_file())?;
+    stamp_of(&std::fs::metadata(path).ok()?)
+}
+
+/// The stamp of a file from what the system said of it (`std::fs::metadata`), the way [`stamp`]
+/// takes it: `None` for anything that isn't a file. For a file read already, so the system
+/// isn't asked twice (the library's songs at start, `load::Loaded::stamp`).
+pub fn stamp_of(meta: &std::fs::Metadata) -> Option<Stamp> {
+    if !meta.is_file() {
+        return None;
+    }
     Some((meta.modified().ok()?, meta.len()))
 }
 
@@ -41,6 +50,7 @@ pub enum Now {
 
 /// The stamps of the files the app read or wrote, and the files it is writing.
 #[derive(Default)]
+#[cfg_attr(test, derive(Debug, PartialEq))]
 pub struct Stamps {
     seen: HashMap<PathBuf, Stamp>,
     /// Files with a save of the app's on its way, by the number the writer gave the last one.
@@ -51,6 +61,12 @@ impl Stamps {
     /// Notes how the file is now, as the app has just read it.
     pub fn note(&mut self, path: &Path) {
         self.set(path, stamp(path));
+    }
+
+    /// Notes how the file was as the app read it, from the stamp taken with the read
+    /// ([`stamp_of`]; `None`: no such file), without asking the system again.
+    pub fn note_as(&mut self, path: &Path, stamp: Option<Stamp>) {
+        self.set(path, stamp);
     }
 
     fn set(&mut self, path: &Path, now: Option<Stamp>) {
@@ -144,6 +160,30 @@ mod tests {
         stamps.note(&song);
         std::fs::remove_file(&song).unwrap();
         assert_eq!(stamps.check(&song), Now::Gone);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A stamp from what the system said as a file was read is the one [`stamp`] takes of it, and
+    /// noting it is noting the file: a folder has none, as with `stamp`.
+    #[test]
+    fn a_stamp_taken_with_a_read_is_the_one_a_look_takes() {
+        let dir = std::env::temp_dir().join(format!("sp-outside-read-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let song = dir.join("song.sppres");
+        std::fs::write(&song, "read at the start").unwrap();
+        let read = stamp_of(&std::fs::metadata(&song).unwrap());
+        assert!(read.is_some());
+        assert_eq!(read, stamp(&song));
+        let (mut taken, mut looked) = (Stamps::default(), Stamps::default());
+        taken.note_as(&song, read);
+        looked.note(&song);
+        assert_eq!(taken, looked);
+        assert_eq!(taken.check(&song), Now::Same);
+        std::fs::write(&song, "changed since it was read").unwrap();
+        assert_eq!(taken.check(&song), Now::Changed);
+        assert_eq!(stamp_of(&std::fs::metadata(&dir).unwrap()), None);
+        assert_eq!(stamp(&dir), None);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

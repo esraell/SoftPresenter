@@ -21,6 +21,10 @@ pub const SAMPLE_SONG: &str = include_str!("../../../samples/sample-song.txt");
 pub struct Loaded {
     pub song: Presentation,
     pub path: PathBuf,
+    /// How its file was as it was read (`outside::stamp_of`), for a song of the library
+    /// ([`load_library`]), so the start doesn't ask the system about each file again. `None`
+    /// from [`load_songs`], whose song may be saved to another file than the one read.
+    pub stamp: Option<crate::outside::Stamp>,
 }
 
 /// A song file of the library that couldn't be read at start. It stays listed ("can't be
@@ -121,15 +125,15 @@ fn load_library_by(paths: &[PathBuf], readers: usize) -> (Vec<Loaded>, Vec<Unrea
     let mut songs = Vec::new();
     let mut unreadable = Vec::new();
     for (path, read) in paths.iter().zip(in_order(paths, readers, |path| read_song(path))) {
-        let read = read.map_err(|why| why.words()).and_then(|song| {
+        let read = read.map_err(|why| why.words()).and_then(|(song, stamp)| {
             if song.slide_count() == 0 {
                 Err(t("notices.import.no_slides_reason", "no slides found").to_owned())
             } else {
-                Ok(song)
+                Ok((song, stamp))
             }
         });
         match read {
-            Ok(song) => songs.push(Loaded { song, path: path.clone() }),
+            Ok((song, stamp)) => songs.push(Loaded { song, path: path.clone(), stamp }),
             Err(reason) => unreadable.push(Unreadable::of(path, reason)),
         }
     }
@@ -880,7 +884,7 @@ fn document_text(_path: &Path) -> Result<String, String> {
 
 /// Reads one of SoftPresenter's own song files.
 pub fn read_song_file(path: &Path) -> Result<Presentation, String> {
-    read_song(path).map_err(|why| why.words())
+    read_song(path).map(|(song, _)| song).map_err(|why| why.words())
 }
 
 /// Why a song file couldn't be read, kept as what it is until it is said: a thread of the
@@ -903,14 +907,16 @@ impl NotRead {
     }
 }
 
-/// [`read_song_file`], with why it couldn't be read not said yet.
-fn read_song(path: &Path) -> Result<Presentation, NotRead> {
-    let size = std::fs::metadata(path).map_err(|e| NotRead::System(e.to_string()))?.len();
-    if size > LARGEST_SONG_FILE * 4 {
+/// [`read_song_file`], with why it couldn't be read not said yet, and the file's stamp from
+/// what the system said of it before it was read (`outside::stamp_of`).
+fn read_song(path: &Path) -> Result<(Presentation, Option<crate::outside::Stamp>), NotRead> {
+    let meta = std::fs::metadata(path).map_err(|e| NotRead::System(e.to_string()))?;
+    if meta.len() > LARGEST_SONG_FILE * 4 {
         return Err(NotRead::TooLarge);
     }
     let text = std::fs::read_to_string(path).map_err(|e| NotRead::System(e.to_string()))?;
-    from_json(&text).map_err(NotRead::Reader)
+    let song = from_json(&text).map_err(NotRead::Reader)?;
+    Ok((song, crate::outside::stamp_of(&meta)))
 }
 
 /// True for a SoftPresenter song file, of either extension.
@@ -1057,7 +1063,7 @@ fn load_one(path: &Path, songs: &mut Vec<Loaded>, problems: &mut Vec<String>) {
             &[("file", &path.display().to_string())],
         ));
     }
-    songs.push(Loaded { song, path: path.to_owned() });
+    songs.push(Loaded { song, path: path.to_owned(), stamp: None });
 }
 
 #[cfg(test)]
@@ -1860,6 +1866,36 @@ mod tests {
             assert_eq!(unreadable_by_several, unreadable, "{readers} threads");
         }
         assert_eq!(load_library(&paths).0.len(), songs.len(), "load_library itself, by as many as it chooses");
+    }
+
+    /// The stamps the start takes from the library's reads (`Loaded::stamp`) are the ones it
+    /// took before by asking the system about each song file again once all were read: for every
+    /// kind of file, read by one thread or by several; and a file that couldn't be read (broken,
+    /// empty, too large, a folder, gone, locked) is noted by neither, as the start never noted
+    /// one. Nothing touches the files between the reads and the second look.
+    #[test]
+    fn the_stamps_taken_with_the_reads_are_the_ones_a_second_look_takes() {
+        use crate::outside::{Stamps, stamp};
+        let dir = TempDir::new("library-stamps");
+        let paths = a_library_with_every_kind_of_file(&dir, 200);
+        for readers in [1, 4] {
+            let (songs, unreadable) = load_library_by(&paths, readers);
+            assert!(songs.len() >= 202 && unreadable.len() >= 12, "{} songs, {unreadable:?}", songs.len());
+            // As the start notes them now, and as it noted them before.
+            let (mut taken, mut looked) = (Stamps::default(), Stamps::default());
+            for loaded in &songs {
+                let again = stamp(&song_file_for(&loaded.path));
+                assert!(again.is_some(), "{} has a stamp", loaded.path.display());
+                assert_eq!(loaded.stamp, again, "{}, {readers} readers", loaded.path.display());
+                taken.note_as(&loaded.path, loaded.stamp);
+                looked.note(&song_file_for(&loaded.path));
+            }
+            assert_eq!(taken, looked, "{readers} readers");
+            for file in &unreadable {
+                assert_eq!(taken.check(&file.path), looked.check(&file.path), "{}", file.path.display());
+                assert!(!songs.iter().any(|loaded| loaded.path == file.path), "{}", file.path.display());
+            }
+        }
     }
 
     /// Whatever the number of threads, everything comes back in its order; with one, all of it is
