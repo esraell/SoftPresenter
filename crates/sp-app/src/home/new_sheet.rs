@@ -91,6 +91,8 @@ const WORDS_TALL: f32 = 128.0;
 const CARD_TALL: f32 = 96.0;
 const FOOT_KEY: f32 = 96.0;
 const FOOT_TALL: f32 = 32.0;
+/// The room a part's heading has: from 118 to 130 under the window's top, the cards 18 under it.
+const CAPTION_TALL: f32 = 12.0;
 /// The room down the window, as the design has it: from the title row to the name, from the
 /// name to Start with, from there to the cards, from the cards to the part under them, and
 /// from that to the keys at the foot.
@@ -179,7 +181,7 @@ pub fn new_sheet(ui: &mut egui::Ui, state: &mut HomeState) {
             ui.end_row();
         });
         ui.add_space(AFTER_NAME);
-        ui.label(caption(t("dialogs.new.start", "Start with")));
+        caption(ui, t("dialogs.new.start", "Start with"));
         ui.add_space(AFTER_START);
         // Three cards of one size: the one chosen is ringed.
         let wide = (WIDE - 2.0 * BETWEEN) / 3.0;
@@ -315,8 +317,19 @@ fn note(ui: &mut egui::Ui, words: &str) {
     ui.label(job);
 }
 
-fn caption(name: &str) -> egui::RichText {
-    egui::RichText::new(name.to_uppercase()).font(fixed_semibold(10.0)).color(TEXT_DIM).extra_letter_spacing(0.9)
+/// A part's heading ("START WITH"), in the design's 12 pt of room whatever the face's own line
+/// is, so what is under it stands where the design puts it with any face.
+fn caption(ui: &mut egui::Ui, name: &str) {
+    let (rect, _) = ui.allocate_exact_size(vec2(WIDE, CAPTION_TALL), Sense::hover());
+    paint_spaced(
+        ui,
+        rect.left_center(),
+        Align2::LEFT_CENTER,
+        &name.to_uppercase(),
+        fixed_semibold(10.0),
+        TEXT_DIM,
+        0.9,
+    );
 }
 
 /// What a field says while it is empty, in the faint ink. Laid out here, because the text box
