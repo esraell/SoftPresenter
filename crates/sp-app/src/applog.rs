@@ -77,9 +77,27 @@ pub fn start() {
         open(&path).map(|file| (file, path))
     });
     let _ = FILE.set(Mutex::new(opened));
+    // Which Windows, after the words the line has always had (scripts read the version from
+    // them): asked of the registry, since the calls that answer with a version answer with the
+    // one the program's manifest names. Other systems are not asked here: their versions are
+    // read by running a program, which the reports do on a thread of their own.
+    const WINDOWS: &str = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion";
+    let windows = |name: &str| sp_winapi::machine_text(WINDOWS, name);
+    let system = windows_version(
+        windows("CurrentBuildNumber").as_deref(),
+        windows("DisplayVersion").or_else(|| windows("ReleaseId")).as_deref(),
+        windows("InstallationType").as_deref(),
+    )
+    .map(|version| format!(" ({version})"))
+    .unwrap_or_default();
     event(
         "start",
-        &format!("SoftPresenter {} on {} {}", crate::updates::VERSION, std::env::consts::OS, std::env::consts::ARCH),
+        &format!(
+            "SoftPresenter {} on {} {}{system}",
+            crate::updates::VERSION,
+            std::env::consts::OS,
+            std::env::consts::ARCH
+        ),
     );
     let before = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
@@ -97,6 +115,27 @@ thread_local! {
     static WRITING: std::cell::Cell<std::time::Duration> = const { std::cell::Cell::new(std::time::Duration::ZERO) };
     /// This thread hands its lines to the log's own thread instead of writing them.
     static NEVER_WAITS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Which Windows this is, from what its registry says of itself: the build number
+/// (`CurrentBuildNumber`), the release's name where there is one (`DisplayVersion`, "22H2"; or
+/// the older `ReleaseId`, "1909") and the kind of installation (`InstallationType`). As
+/// "Windows 10 22H2, build 19045". Windows 11 calls itself 10.0, and its registry still names
+/// the product Windows 10: the build number tells them apart (22000 and over is Windows 11).
+/// None without a build number, as on every other system.
+fn windows_version(build: Option<&str>, release: Option<&str>, kind: Option<&str>) -> Option<String> {
+    let build = build?.trim();
+    let number: u32 = build.parse().ok()?;
+    let name = match kind.map(str::trim) {
+        Some(kind) if !kind.is_empty() && !kind.eq_ignore_ascii_case("Client") => "Windows Server",
+        _ if number >= 22_000 => "Windows 11",
+        _ if number >= 10_240 => "Windows 10",
+        _ => "Windows",
+    };
+    Some(match release.map(str::trim).filter(|release| !release.is_empty()) {
+        Some(release) => format!("{name} {release}, build {build}"),
+        None => format!("{name}, build {build}"),
+    })
 }
 
 /// From now on the calling thread never waits for the log: its lines go to the log's own thread,
@@ -326,6 +365,30 @@ impl Timing {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn windows_is_named_by_its_build_number() {
+        assert_eq!(
+            windows_version(Some("19045"), Some("22H2"), Some("Client")).as_deref(),
+            Some("Windows 10 22H2, build 19045")
+        );
+        // Windows 11's registry still names the product Windows 10: the build tells.
+        assert_eq!(
+            windows_version(Some("26100"), Some("24H2"), Some("Client")).as_deref(),
+            Some("Windows 11 24H2, build 26100")
+        );
+        assert_eq!(windows_version(Some("22000"), None, None).as_deref(), Some("Windows 11, build 22000"));
+        assert_eq!(windows_version(Some("10240"), Some(" "), None).as_deref(), Some("Windows 10, build 10240"));
+        // A server shares its build numbers with the desktop of its year.
+        assert_eq!(
+            windows_version(Some("20348"), Some("21H2"), Some("Server")).as_deref(),
+            Some("Windows Server 21H2, build 20348")
+        );
+        assert_eq!(windows_version(Some("9600"), None, Some("Client")).as_deref(), Some("Windows, build 9600"));
+        // Nothing is said where the registry says nothing (every other system), or nonsense.
+        assert_eq!(windows_version(None, Some("22H2"), Some("Client")), None);
+        assert_eq!(windows_version(Some("soon"), None, None), None);
+    }
 
     #[test]
     fn a_line_from_a_start_turned_away_goes_at_the_end_of_the_log_and_makes_none() {
