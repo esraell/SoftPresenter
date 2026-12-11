@@ -700,13 +700,13 @@ const KEY_RIGHT: f32 = 12.0;
 /// The key's name, as it is set: capitals in the fixed-width face.
 fn key_name(ui: &egui::Ui, ink: Color32) -> std::sync::Arc<egui::Galley> {
     let name = t("notices.title", "Notices").to_uppercase();
-    crate::studio::spaced(ui, &name, crate::studio::fixed_semibold(11.0), ink, 0.66)
+    crate::studio::spaced(ui, &name, crate::studio::fixed_bold(11.0), ink, 0.66)
 }
 
 /// The room kept after the name for the number: two figures' worth, always, so the key never
 /// changes width.
 fn key_count_room(ui: &egui::Ui) -> f32 {
-    crate::studio::spaced(ui, "00", crate::studio::fixed_semibold(11.0), TEXT, 0.0).size().x
+    crate::studio::spaced(ui, "00", crate::studio::fixed_bold(11.0), TEXT, 0.0).size().x
 }
 
 /// How wide the NOTICES key is in the language set: the same whatever it shows.
@@ -781,7 +781,7 @@ pub fn button(ui: &mut egui::Ui, state: &mut crate::home::HomeState, rect: Rect,
     let name_ends = name_at.x + name.size().x;
     ui.painter().galley(name_at, name, ink);
     if let (Some(count), Some(colour)) = (look.count(), lit) {
-        let font = crate::studio::fixed_semibold(11.0);
+        let font = crate::studio::fixed_bold(11.0);
         ui.painter().text(pos2(name_ends + KEY_BETWEEN, y), Align2::LEFT_CENTER, count, font, colour);
     }
     let hint = match look {

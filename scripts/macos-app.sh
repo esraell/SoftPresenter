@@ -97,6 +97,10 @@ cp assets/icons/SoftPresenter.icns "$app/Contents/Resources/SoftPresenter.icns"
 # SoftPresenter Sans, the slides' typeface, is built into the program; its licence goes with it.
 mkdir -p "$app/Contents/Resources/SoftPresenterSans"
 cp crates/sp-render/fonts/OFL.txt crates/sp-render/fonts/AUTHORS.txt "$app/Contents/Resources/SoftPresenterSans/"
+# Inter and JetBrains Mono, the window's own typefaces, are built into the program too.
+mkdir -p "$app/Contents/Resources/InterfaceFonts"
+cp crates/sp-app/fonts/Inter-LICENSE.txt crates/sp-app/fonts/JetBrainsMono-OFL.txt \
+  crates/sp-app/fonts/JetBrainsMono-AUTHORS.txt "$app/Contents/Resources/InterfaceFonts/"
 # The sample backgrounds (pictures and a looping video, CC0), for the screen that will offer them.
 mkdir -p "$app/Contents/Resources/Backgrounds"
 cp assets/backgrounds/*.jpg assets/backgrounds/*.mp4 assets/backgrounds/README.md "$app/Contents/Resources/Backgrounds/"

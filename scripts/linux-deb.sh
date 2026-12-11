@@ -285,8 +285,10 @@ License: GPL-3+ with SoftPresenter exception
  The GNU GPL gives no rights to the name "SoftPresenter" (GPL section 7(e)).
 Comment: The program has the SoftPresenter Sans typeface built in, under the
  SIL Open Font License 1.1 (SoftPresenterSans-OFL.txt in this folder, with its
- authors in SoftPresenterSans-AUTHORS.txt), and the other fonts and tables
- NOTICE.md lists, each under its own licence.
+ authors in SoftPresenterSans-AUTHORS.txt), the Inter and JetBrains Mono
+ typefaces, each under the SIL Open Font License 1.1 (Inter-OFL.txt, and
+ JetBrainsMono-OFL.txt with JetBrainsMono-AUTHORS.txt), and the other fonts
+ and tables NOTICE.md lists, each under its own licence.
 
 Files: usr/lib/softpresenter/softpresenter-mirror
 Copyright: 2026 Esrael Nate and the SoftPresenter contributors
@@ -340,6 +342,9 @@ for the details)|' target/ffmpeg-linux/SOURCE.txt >"$doc/FFmpeg-SOURCE.txt"
 cp target/ffmpeg-linux/LICENSE.md "$doc/FFmpeg-LICENSE.md"
 cp crates/sp-render/fonts/OFL.txt "$doc/SoftPresenterSans-OFL.txt"
 cp crates/sp-render/fonts/AUTHORS.txt "$doc/SoftPresenterSans-AUTHORS.txt"
+cp crates/sp-app/fonts/Inter-LICENSE.txt "$doc/Inter-OFL.txt"
+cp crates/sp-app/fonts/JetBrainsMono-OFL.txt "$doc/JetBrainsMono-OFL.txt"
+cp crates/sp-app/fonts/JetBrainsMono-AUTHORS.txt "$doc/JetBrainsMono-AUTHORS.txt"
 cp assets/backgrounds/README.md "$doc/Backgrounds.md"
 # Debian's changelog of the package: one entry, for this build. What changed in the app is in
 # its own CHANGELOG.md.

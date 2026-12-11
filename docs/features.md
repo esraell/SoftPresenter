@@ -2408,6 +2408,12 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   with Latin, Cyrillic (Russian, Ukrainian) and Greek, so slides wrap the same on a Mac, Windows
   and Linux. New themes, the built-in theme and new stage layouts use it; a saved theme, slide or layout
   that names another font keeps it. It comes first in the Text tab's font list.
+- **The window's own typefaces** are built into the program too: Inter for ordinary words and
+  JetBrains Mono for numbers, clocks and key labels (open licences,
+  [docs/licences/interface-fonts.md](licences/interface-fonts.md)), with Latin and Cyrillic. The
+  window is set in the same letters on a Mac, Windows and Linux. A letter neither has (Hebrew
+  or Arabic, say) comes from the computer's own interface font, where that has it. The Bible
+  page's book typeface is still the computer's own.
 - The built-in theme has a template for each: two languages and one for songs, and one for
   Bible slides (the Russian Synodal verse and its reference on top, the King James Version and
   its reference below, in SoftPresenter Sans on black; its settings live in

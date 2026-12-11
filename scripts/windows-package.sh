@@ -70,6 +70,9 @@ cp "$ffmpeg/LICENSE.md" "$folder/Licences/FFmpeg-LICENSE.md"
 cp "$ffmpeg/SOURCE.txt" "$folder/Licences/FFmpeg-SOURCE.txt"
 cp crates/sp-render/fonts/OFL.txt "$folder/Licences/SoftPresenterSans-OFL.txt"
 cp crates/sp-render/fonts/AUTHORS.txt "$folder/Licences/SoftPresenterSans-AUTHORS.txt"
+cp crates/sp-app/fonts/Inter-LICENSE.txt "$folder/Licences/Inter-OFL.txt"
+cp crates/sp-app/fonts/JetBrainsMono-OFL.txt "$folder/Licences/JetBrainsMono-OFL.txt"
+cp crates/sp-app/fonts/JetBrainsMono-AUTHORS.txt "$folder/Licences/JetBrainsMono-AUTHORS.txt"
 cp assets/backgrounds/README.md "$folder/Licences/Backgrounds-CC0.md"
 
 cat >"$folder/READ ME.txt" <<TEXT
@@ -122,8 +125,8 @@ Licences
 --------
 SoftPresenter is free software under the GNU General Public License. The Licences folder has
 that licence and the notices for the parts that come with it: FFmpeg (LGPL, with a note of
-its exact source), the SoftPresenter Sans typeface (Open Font Licence) and the sample
-backgrounds (CC0).
+its exact source), the SoftPresenter Sans, Inter and JetBrains Mono typefaces (Open Font
+Licence) and the sample backgrounds (CC0).
 TEXT
 # Windows' Notepad shows line ends properly with either, but older tools want CR LF.
 sed 's/$/\r/' "$folder/READ ME.txt" >"$folder/READ ME.crlf"

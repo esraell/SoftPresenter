@@ -5334,7 +5334,8 @@ mod tests {
                 let show = show();
                 let mut state = HomeState { live_tab: 4, ..HomeState::default() };
                 state.screens = vec![Screen::new("Room".to_owned(), Output::Window)];
-                let ctx = egui::Context::default();
+                // In the window's own faces, which the app carries: the same on every computer.
+                let ctx = crate::studio::tests::styled();
                 let (_, texts) = frame_with_pictures(&ctx, &show, &mut state);
                 let key = ctx.read_response(egui::Id::unique("stage add screen")).expect("the key").rect;
                 let words = t("tools.stage.add_screen", "Add a Stage Screen\u{2026}");

@@ -89,7 +89,7 @@ pub const SCREEN_DIM: Color32 = Color32::from_rgb(0xa3, 0xa3, 0x9c);
 /// 8.5 if it must, when even that is too wide).
 fn layer_name(ui: &egui::Ui, key: &'static str, english: &'static str, room: f32) -> (String, f32) {
     let fits = |words: &str| {
-        let wide_at = |size: f32| spaced(ui, words, fixed_semibold(size), TEXT, 0.6).size().x;
+        let wide_at = |size: f32| spaced(ui, words, fixed_bold(size), TEXT, 0.6).size().x;
         kit::fitting_size(wide_at, LAYER_NAME, LAYER_NAME_LEAST, room)
     };
     let usual = t(key, english).to_uppercase();
@@ -289,7 +289,7 @@ impl SwitchLook {
     /// of the bar.
     pub fn views() -> SwitchLook {
         SwitchLook {
-            font: FontId::proportional(12.5),
+            font: medium(12.5),
             spacing: 0.0,
             pad: 15.0,
             height: 26.0,
@@ -297,6 +297,16 @@ impl SwitchLook {
             track: PANEL,
             idle: TEXT_DIM,
             edge: Some(LINE),
+        }
+    }
+
+    /// The face of the chosen side: ordinary words are set heavier there; a switch in the
+    /// fixed-width face keeps its one cut.
+    fn chosen_font(&self) -> FontId {
+        match &self.font.family {
+            FontFamily::Proportional => semibold(self.font.size),
+            FontFamily::Name(name) if name.as_ref() == MEDIUM => semibold(self.font.size),
+            _ => self.font.clone(),
         }
     }
 
@@ -352,7 +362,8 @@ pub fn pill_switch(
         let on = chosen == Some(index);
         paint_pill(ui.painter(), cell, on, look.edge.is_some());
         let ink = if on || response.hovered() { TEXT } else { look.idle };
-        paint_spaced(ui, cell.center(), Align2::CENTER_CENTER, label, look.font.clone(), ink, look.spacing);
+        let font = if on { look.chosen_font() } else { look.font.clone() };
+        paint_spaced(ui, cell.center(), Align2::CENTER_CENTER, label, font, ink, look.spacing);
         if let Some(hint) = hints.get(index) {
             response = response.hint(*hint);
         }
@@ -366,9 +377,12 @@ pub fn pill_switch(
 /// The room between two pills of a segmented switch.
 const PILL_BETWEEN: f32 = 2.0;
 
-/// How wide one choice of a segmented switch is: its words and the padding either side.
+/// How wide one choice of a segmented switch is: its words and the padding either side. The
+/// words are measured in the chosen side's heavier cut too, and the wider kept, so a choice is
+/// as wide chosen as not and nothing moves when it is chosen.
 fn pill_width(ui: &egui::Ui, label: &str, look: &SwitchLook) -> f32 {
-    spaced(ui, label, look.font.clone(), look.idle, look.spacing).size().x + 2.0 * look.pad
+    let wide = |font: FontId| spaced(ui, label, font, look.idle, look.spacing).size().x;
+    wide(look.font.clone()).max(wide(look.chosen_font())) + 2.0 * look.pad
 }
 
 /// How wide a segmented switch with these choices is, as [`pill_switch`] draws it, to place it
@@ -736,7 +750,7 @@ pub fn apply_style(ctx: &egui::Context) {
     ctx.all_styles_mut(|style| {
         use egui::TextStyle::{Body, Button, Heading, Monospace, Small};
         style.text_styles.insert(Body, FontId::new(13.0, FontFamily::Proportional));
-        style.text_styles.insert(Button, FontId::new(13.0, FontFamily::Proportional));
+        style.text_styles.insert(Button, medium(13.0));
         style.text_styles.insert(Small, FontId::new(11.5, FontFamily::Proportional));
         style.text_styles.insert(Heading, FontId::new(18.0, FontFamily::Proportional));
         style.text_styles.insert(Monospace, FontId::new(12.5, FontFamily::Monospace));
@@ -763,26 +777,71 @@ pub fn apply_style(ctx: &egui::Context) {
     });
 }
 
-/// The name of the heavier cut of the interface font, for headings and buttons.
+/// The name of the heavier cut of the interface font, for names set heavier and the chosen side
+/// of a switch.
 const SEMIBOLD: &str = "semibold";
+
+/// The name of the interface font's cut for buttons with ordinary words and menu keys.
+const MEDIUM: &str = "medium";
+
+/// The name of the interface font's cut for titles: the app's name, a song's name over its
+/// slides, the playlist's name.
+const TITLE: &str = "title";
+
+/// The name of the interface font's heaviest cut, Clear All's.
+const BOLD: &str = "bold";
 
 /// The fixed-width face at a size.
 pub fn fixed(size: f32) -> FontId {
     FontId::new(size, FontFamily::Monospace)
 }
 
+/// The name of the fixed-width face's cut for the slide count's big figure and a video's times.
+const FIXED_MEDIUM: &str = "fixed medium";
+
 /// The name of the heavier cut of the fixed-width face, for small capital labels.
 const FIXED_SEMIBOLD: &str = "fixed semibold";
 
-/// The heavier cut of the fixed-width face at a size (the plain cut where the computer's
-/// fixed-width font has only one).
+/// The name of the fixed-width face's heaviest cut, for the layer keys, the keys with a lamp
+/// and the readout's first line.
+const FIXED_BOLD: &str = "fixed bold";
+
+/// The fixed-width face a step heavier than plain, at a size: the slide count's big figure and
+/// a video's times.
+pub fn fixed_medium(size: f32) -> FontId {
+    FontId::new(size, FontFamily::Name(FIXED_MEDIUM.into()))
+}
+
+/// The heavier cut of the fixed-width face at a size: small capital headings, pills and the tab
+/// keys.
 pub fn fixed_semibold(size: f32) -> FontId {
     FontId::new(size, FontFamily::Name(FIXED_SEMIBOLD.into()))
+}
+
+/// The heaviest cut of the fixed-width face at a size: the layer keys, the keys with a lamp and
+/// the readout's first line.
+pub fn fixed_bold(size: f32) -> FontId {
+    FontId::new(size, FontFamily::Name(FIXED_BOLD.into()))
+}
+
+/// The interface font's cut for buttons with ordinary words and menu keys, at a size.
+pub fn medium(size: f32) -> FontId {
+    FontId::new(size, FontFamily::Name(MEDIUM.into()))
 }
 
 /// The heavier cut of the interface font at a size.
 pub fn semibold(size: f32) -> FontId {
     FontId::new(size, FontFamily::Name(SEMIBOLD.into()))
+}
+
+/// The interface font's cut for titles, at a size.
+pub fn title(size: f32) -> FontId {
+    FontId::new(size, FontFamily::Name(TITLE.into()))
+}
+
+/// The interface font's heaviest cut, at a size.
+pub fn bold(size: f32) -> FontId {
+    FontId::new(size, FontFamily::Name(BOLD.into()))
 }
 
 /// The name of the face a page of the Bible is read in.
@@ -806,29 +865,209 @@ pub fn marks(ctx: &egui::Context, size: f32) -> FontId {
     if loaded { FontId::new(size, FontFamily::Name(MARKS.into())) } else { FontId::proportional(size) }
 }
 
-/// Uses the computer's own interface font, so the app looks at home on it, with a
-/// wide-coverage font behind it so song titles in any script show as letters. Without either
-/// the app still works with its built-in font.
-fn load_fonts(ctx: &egui::Context) {
+/// The interface's own two faces, carried in the program so every computer draws the same
+/// letters, as wide and as high in a key: Inter 4.1 for ordinary words and JetBrains Mono 2.304
+/// for numbers, clocks, key labels and small capital headings. Both are under the SIL Open Font
+/// License 1.1; the licences are beside the files in `crates/sp-app/fonts`.
+static INTER: &[u8] = include_bytes!("../fonts/InterVariable.ttf");
+static JETBRAINS_MONO: &[u8] = include_bytes!("../fonts/JetBrainsMono[wght].ttf");
+
+/// Which of the two carried faces a cut is drawn from.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Face {
+    Words,
+    Fixed,
+}
+
+/// One cut of a carried face: the family the code asks for it by, the name its font entry
+/// goes by, its weight, and the entry of the other face that stands behind it for the marks
+/// this one lacks (the fixed-width face has the small triangles the words' face doesn't).
+struct Cut {
+    family: fn() -> FontFamily,
+    entry: &'static str,
+    face: Face,
+    weight: f32,
+    lighter: f32,
+    behind: &'static str,
+}
+
+impl Cut {
+    /// The weight the cut's font entry is set to: the design's, less the step the toolkit's
+    /// drawing adds back (see [`CUTS`]).
+    fn drawn(&self) -> f32 {
+        self.weight - self.lighter
+    }
+}
+
+/// The size the words' face is told it is drawn at (its optical size, which it has from 14 to
+/// 32): the toolkit holds one setting for a font entry, so each cut has the size it is mostly
+/// drawn at, held within that range. Rows, buttons and names are set at 11 to 14 points, which
+/// is 14 held within the range; the titles are 14 to 19 (the app's name 15.5, a song's 14, the
+/// playlist's 19); Clear All is 15.
+fn optical_size(cut: &Cut) -> f32 {
+    match cut.entry {
+        "interface title" => 16.0,
+        "interface bold" => 15.0,
+        _ => 14.0,
+    }
+}
+
+/// Every cut of the two faces, with the weight the design gives it (`weight`) and how much
+/// lighter its font entry is set (`lighter`). The fixed-width face is drawn thinner, weight for
+/// weight, than the one the design was first drawn with, so the design's two heavy cuts of it
+/// are each a step up (700 and 800 where a page asks for 600 and 700).
+///
+/// The entries are set a step lighter than the design's weights because the toolkit draws light
+/// letters on dark heavier than a web page does: it brightens the edges of each letter (its
+/// dark look's `FontColorTransferFunction`), which thickens every stroke by about the same
+/// amount, so small letters gain most. Measured on the mini-server at 1.75 pixels to the point against the design's
+/// pictures (`faces-keys.png`, `faces-whole.png`), by how much of a word's height its ink fills:
+/// set at the design's own weights the app drew 400 as about 450 to 590, 600 as 705, 700 as 745
+/// to 780; a step lighter it draws close to the design's. The slide count's big figure is the
+/// one cut left as it is: at 26 points the gain is small, and it measured the same as the
+/// picture's.
+const CUTS: [Cut; 9] = [
+    Cut {
+        family: || FontFamily::Proportional,
+        entry: "interface",
+        face: Face::Words,
+        weight: 400.0,
+        lighter: 100.0,
+        behind: "fixed",
+    },
+    Cut {
+        family: || FontFamily::Name(MEDIUM.into()),
+        entry: "interface medium",
+        face: Face::Words,
+        weight: 500.0,
+        lighter: 100.0,
+        behind: "fixed medium",
+    },
+    Cut {
+        family: || FontFamily::Name(SEMIBOLD.into()),
+        entry: "interface heavy",
+        face: Face::Words,
+        weight: 600.0,
+        lighter: 100.0,
+        behind: "fixed heavy",
+    },
+    Cut {
+        family: || FontFamily::Name(TITLE.into()),
+        entry: "interface title",
+        face: Face::Words,
+        weight: 650.0,
+        lighter: 50.0,
+        behind: "fixed heavy",
+    },
+    Cut {
+        family: || FontFamily::Name(BOLD.into()),
+        entry: "interface bold",
+        face: Face::Words,
+        weight: 700.0,
+        lighter: 50.0,
+        behind: "fixed bold",
+    },
+    Cut {
+        family: || FontFamily::Monospace,
+        entry: "fixed",
+        face: Face::Fixed,
+        weight: 400.0,
+        lighter: 100.0,
+        behind: "interface",
+    },
+    Cut {
+        family: || FontFamily::Name(FIXED_MEDIUM.into()),
+        entry: "fixed medium",
+        face: Face::Fixed,
+        weight: 500.0,
+        lighter: 0.0,
+        behind: "interface medium",
+    },
+    Cut {
+        family: || FontFamily::Name(FIXED_SEMIBOLD.into()),
+        entry: "fixed heavy",
+        face: Face::Fixed,
+        weight: 700.0,
+        lighter: 100.0,
+        behind: "interface heavy",
+    },
+    Cut {
+        family: || FontFamily::Name(FIXED_BOLD.into()),
+        entry: "fixed bold",
+        face: Face::Fixed,
+        weight: 800.0,
+        lighter: 100.0,
+        behind: "interface bold",
+    },
+];
+
+/// The settings a cut's font entry is drawn with: its weight, and for the words' face its
+/// optical size.
+fn cut_coords(cut: &Cut) -> egui::epaint::text::VariationCoords {
     use egui::epaint::text::VariationCoords;
-    // Each is the system's interface font where it exists, then a common one, with the file
-    // that holds its heavier cut.
-    const INTERFACE: [(&str, &str); 4] = [
-        ("/System/Library/Fonts/SFNS.ttf", "/System/Library/Fonts/SFNS.ttf"),
-        ("/System/Library/Fonts/HelveticaNeue.ttc", "/System/Library/Fonts/HelveticaNeue.ttc"),
-        ("C:\\Windows\\Fonts\\segoeui.ttf", "C:\\Windows\\Fonts\\seguisb.ttf"),
-        ("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"),
+    match cut.face {
+        Face::Words => VariationCoords::new([(b"opsz", optical_size(cut)), (b"wght", cut.drawn())]),
+        Face::Fixed => VariationCoords::new([(b"wght", cut.drawn())]),
+    }
+}
+
+/// The window's fonts: the two carried faces first in every family of the interface, on every
+/// computer, each cut at its weight; behind them the toolkit's own fonts, and last the
+/// computer's own interface font (`system`) and its wide-coverage font (`wide`, where it has
+/// one), for letters the two lack, so song titles and Bibles' names in any script show as
+/// letters. The Bible page's book face (`serif`, the computer's)
+/// and the slides' own face for the marks at the end of a song keep their own first place.
+fn font_definitions(system: Option<Vec<u8>>, wide: Option<Vec<u8>>, serif: Option<Vec<u8>>) -> egui::FontDefinitions {
+    let mut fonts = egui::FontDefinitions::default();
+    let own_proportional = fonts.families.get(&FontFamily::Proportional).cloned().unwrap_or_default();
+    let own_fixed = fonts.families.get(&FontFamily::Monospace).cloned().unwrap_or_default();
+    for cut in &CUTS {
+        let (bytes, own) = match cut.face {
+            Face::Words => (INTER, &own_proportional),
+            Face::Fixed => (JETBRAINS_MONO, &own_fixed),
+        };
+        let tweak = egui::FontTweak { coords: cut_coords(cut), ..egui::FontTweak::default() };
+        fonts.font_data.insert(cut.entry.to_owned(), Arc::new(egui::FontData::from_static(bytes).tweak(tweak)));
+        let mut family = vec![cut.entry.to_owned(), cut.behind.to_owned()];
+        family.extend(own.iter().cloned());
+        fonts.families.insert((cut.family)(), family);
+    }
+    // Without a book face, the page is read in the interface font.
+    let mut book = fonts.families.get(&FontFamily::Proportional).cloned().unwrap_or_default();
+    if let Some(bytes) = serif {
+        fonts.font_data.insert(READING.to_owned(), Arc::new(egui::FontData::from_owned(bytes)));
+        book.insert(0, READING.to_owned());
+    }
+    fonts.families.insert(FontFamily::Name(READING.into()), book);
+    // The marks for the end of a song: the slides' own face first, then the interface's.
+    let mut marks = fonts.families.get(&FontFamily::Proportional).cloned().unwrap_or_default();
+    fonts.font_data.insert(MARKS.to_owned(), Arc::new(egui::FontData::from_static(sp_render::bundled_regular())));
+    marks.insert(0, MARKS.to_owned());
+    fonts.families.insert(FontFamily::Name(MARKS.into()), marks);
+    for (name, bytes) in [("system", system), ("wide", wide)] {
+        let Some(bytes) = bytes else { continue };
+        fonts.font_data.insert(name.to_owned(), Arc::new(egui::FontData::from_owned(bytes)));
+        for family in fonts.families.values_mut() {
+            family.push(name.to_owned());
+        }
+    }
+    fonts
+}
+
+/// Sets the window's fonts ([`font_definitions`]): the interface's own two faces, with the
+/// computer's own interface font, its wide-coverage font and its book face read from where
+/// each system keeps them.
+fn load_fonts(ctx: &egui::Context) {
+    // The computer's own interface font, which the window was set in before it carried its own:
+    // now only for letters the carried faces lack (Segoe UI and DejaVu Sans have Hebrew, Arabic,
+    // Armenian and Georgian, which a Bible's name may be written in).
+    const SYSTEM: [&str; 4] = [
+        "/System/Library/Fonts/SFNS.ttf",
+        "/System/Library/Fonts/HelveticaNeue.ttc",
+        "C:\\Windows\\Fonts\\segoeui.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
     ];
-    // The fixed-width face, for numbers, clocks, slide numbers, key caps and small capital labels.
-    const FIXED: [&str; 5] = [
-        "/System/Library/Fonts/SFNSMono.ttf",
-        "/System/Library/Fonts/Menlo.ttc",
-        "C:\\Windows\\Fonts\\consola.ttf",
-        "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
-        "/usr/share/fonts/truetype/liberation/LiberationMono-Regular.ttf",
-    ];
-    // Windows 10 and 11 have no Arial Unicode; Segoe UI Symbol has the arrows and shapes (the
-    // little triangle on a menu button, ▾) that Segoe UI itself lacks, which drew as an empty box.
+    // Windows 10 and 11 have no Arial Unicode; Segoe UI Symbol has the arrows and shapes.
     const WIDE: [&str; 3] = [
         "/System/Library/Fonts/Supplemental/Arial Unicode.ttf",
         "C:\\Windows\\Fonts\\arialuni.ttf",
@@ -842,62 +1081,9 @@ fn load_fonts(ctx: &egui::Context) {
         "/usr/share/fonts/truetype/dejavu/DejaVuSerif.ttf",
         "/usr/share/fonts/truetype/liberation/LiberationSerif-Regular.ttf",
     ];
-    // Apple's system font is one file that can be drawn at any weight, and in a cut made for
-    // small sizes or one made for headlines. Left alone it uses the headline cut, which looks
-    // cramped and thin at the size of a label; ask for the small-text cut, a touch heavier
-    // because light text on dark looks thinner than it is. Fonts without these settings
-    // ignore them.
-    let cut = |weight: f32| egui::FontTweak {
-        coords: VariationCoords::new([(b"opsz", 17.0), (b"wght", weight)]),
-        ..egui::FontTweak::default()
-    };
-    let mut fonts = egui::FontDefinitions::default();
-    let mut regular_first = fonts.families.get(&FontFamily::Proportional).cloned().unwrap_or_default();
-    let mut heavy_first = regular_first.clone();
-    let found =
-        INTERFACE.iter().find_map(|(regular, heavy)| Some((std::fs::read(regular).ok()?, std::fs::read(heavy).ok())));
-    if let Some((regular, heavy)) = found {
-        let heavy = heavy.unwrap_or_else(|| regular.clone());
-        fonts.font_data.insert("interface".to_owned(), Arc::new(egui::FontData::from_owned(regular).tweak(cut(440.0))));
-        fonts
-            .font_data
-            .insert("interface heavy".to_owned(), Arc::new(egui::FontData::from_owned(heavy).tweak(cut(620.0))));
-        regular_first.insert(0, "interface".to_owned());
-        heavy_first.insert(0, "interface heavy".to_owned());
-    }
-    fonts.families.insert(FontFamily::Proportional, regular_first);
-    fonts.families.insert(FontFamily::Name(SEMIBOLD.into()), heavy_first);
-    // The heavier cut of the fixed-width face is the same file asked for at a heavier weight;
-    // a font that cannot be drawn heavier is drawn as it is.
-    let mut fixed_heavy = fonts.families.get(&FontFamily::Monospace).cloned().unwrap_or_default();
-    if let Some(bytes) = FIXED.iter().find_map(|path| std::fs::read(path).ok()) {
-        let heavy = egui::FontTweak { coords: VariationCoords::new([(b"wght", 600.0)]), ..egui::FontTweak::default() };
-        fonts.font_data.insert("fixed".to_owned(), Arc::new(egui::FontData::from_owned(bytes.clone())));
-        fonts.font_data.insert("fixed heavy".to_owned(), Arc::new(egui::FontData::from_owned(bytes).tweak(heavy)));
-        fonts.families.entry(FontFamily::Monospace).or_default().insert(0, "fixed".to_owned());
-        fixed_heavy.insert(0, "fixed heavy".to_owned());
-    }
-    fonts.families.insert(FontFamily::Name(FIXED_SEMIBOLD.into()), fixed_heavy);
-    // Without a book face, the page is read in the interface font.
-    let mut book = fonts.families.get(&FontFamily::Proportional).cloned().unwrap_or_default();
-    if let Some(bytes) = SERIF.iter().find_map(|path| std::fs::read(path).ok()) {
-        fonts.font_data.insert(READING.to_owned(), Arc::new(egui::FontData::from_owned(bytes)));
-        book.insert(0, READING.to_owned());
-    }
-    fonts.families.insert(FontFamily::Name(READING.into()), book);
-    // The marks for the end of a song: the slides' own face first, then the interface's.
-    let mut marks = fonts.families.get(&FontFamily::Proportional).cloned().unwrap_or_default();
-    fonts.font_data.insert(MARKS.to_owned(), Arc::new(egui::FontData::from_static(sp_render::bundled_regular())));
-    marks.insert(0, MARKS.to_owned());
-    fonts.families.insert(FontFamily::Name(MARKS.into()), marks);
+    let read = |paths: &[&str]| paths.iter().find_map(|path| std::fs::read(path).ok());
     ctx.data_mut(|data| data.insert_temp(egui::Id::unique(MARKS), true));
-    if let Some(bytes) = WIDE.iter().find_map(|path| std::fs::read(path).ok()) {
-        fonts.font_data.insert("wide".to_owned(), Arc::new(egui::FontData::from_owned(bytes)));
-        for family in fonts.families.values_mut() {
-            family.push("wide".to_owned());
-        }
-    }
-    ctx.set_fonts(fonts);
+    ctx.set_fonts(font_definitions(read(&SYSTEM), read(&WIDE), read(&SERIF)));
 }
 
 /// How a line of words is set where it is shown: its face (the heavier cut, or the fixed-width
@@ -1068,7 +1254,7 @@ fn screens_key(ui: &egui::Ui, bar: Rect, right: f32, id: &str, name: &str, on: b
     const LAMP: f32 = 7.0;
     const BETWEEN: f32 = 8.0;
     const RIGHT: f32 = 12.0;
-    let font = fixed_semibold(11.0);
+    let font = fixed_bold(11.0);
     let name = name.to_uppercase();
     let name_wide = spaced(ui, &name, font.clone(), TEXT, 0.66).size().x;
     let (on_word, off_word) =
@@ -1314,7 +1500,7 @@ fn toolbar_at(
         // there is room is known once the rest of the bar is laid out, so it follows the
         // drawing before this one (see `name_fits` below).
         let name_shown = ui.data(|data| data.get_temp::<bool>(bar_name_id())).unwrap_or(true);
-        let name = ui.painter().layout_no_wrap("SoftPresenter".to_owned(), semibold(15.5), TEXT);
+        let name = ui.painter().layout_no_wrap("SoftPresenter".to_owned(), title(15.5), TEXT);
         let name_room = 9.0 + name.size().x;
         let mut name_ends = mark.max.x;
         if name_shown {
@@ -1434,7 +1620,7 @@ fn toolbar_at(
         let keys = Rect::from_min_size(pos2(gear.min.x - 10.0 - BAR_PIECE, gear.min.y), side);
         let response = kit::bar_key(ui, keys, ui.scope_id().with("keys"), 9.0, state.quick_help, None);
         let ink = if state.quick_help || response.hovered() { TEXT } else { TEXT_DIM };
-        ui.painter().text(keys.center(), Align2::CENTER_CENTER, "?", fixed_semibold(13.0), ink);
+        ui.painter().text(keys.center(), Align2::CENTER_CENTER, "?", fixed_bold(13.0), ink);
         let hint = if state.quick_help {
             t(
                 "topbar.quick_help.on",
@@ -3249,11 +3435,11 @@ pub fn library(ui: &mut egui::Ui, show: &Show, state: &mut HomeState, commands: 
         let title = if !state.playlist_open
             && state.library_shown.and_then(|id| state.libraries.iter().find(|library| library.id == id)).is_none()
         {
-            within(ui, "left.all_presentations", "All Presentations", semibold(19.0), -0.38, clip.width(), false)
+            within(ui, "left.all_presentations", "All Presentations", title(19.0), -0.38, clip.width(), false)
         } else {
             source_name(state)
         };
-        let galley = spaced_within(ui, &title, semibold(19.0), ink, -0.38, clip.width());
+        let galley = spaced_within(ui, &title, self::title(19.0), ink, -0.38, clip.width());
         let cut = galley.elided;
         ui.painter().with_clip_rect(clip).galley(pos2(clip.min.x, middle - galley.size().y / 2.0), galley, ink);
         if crate::keys::tags_shown(state) {
@@ -6149,7 +6335,7 @@ pub fn right_column(
                 let at = pos2(face.min.x + 23.0, face.center().y);
                 let room = face.max.x - 8.0 - at.x;
                 let (name, size) = layer_name(ui, name_key, name_english, room);
-                paint_spaced(ui, at, Align2::LEFT_CENTER, &name, fixed_semibold(size), ink, 0.6);
+                paint_spaced(ui, at, Align2::LEFT_CENTER, &name, fixed_bold(size), ink, 0.6);
                 // Only the pointer's click clears: never Return or Space on a key that has the
                 // keyboard (its own key, Settings › Keys has it, still clears).
                 let pressed =
@@ -6178,13 +6364,7 @@ pub fn right_column(
             let amount = kit::lit_amount(ui.ctx(), id, any_live, with_slides);
             let (response, face) = kit::key(ui, rect, id, &clear_all_look(amount));
             let ink = kit::mixed(Color32::WHITE, TEXT_FAINT, amount);
-            ui.painter().text(
-                face.center(),
-                Align2::CENTER_CENTER,
-                t("right.clear_all", "Clear All"),
-                semibold(15.0),
-                ink,
-            );
+            ui.painter().text(face.center(), Align2::CENTER_CENTER, t("right.clear_all", "Clear All"), bold(15.0), ink);
             let pressed = response.hint(hint(
                 t("right.clear_all.hint", "Clear All: take everything off the screens"),
                 KeyAction::ClearAll,
@@ -6408,7 +6588,7 @@ fn preview_block(
         (None, Some(media)) => media.figure.words(),
         (None, None) => ("--".to_owned(), "/--".to_owned()),
     };
-    let big = fixed(26.0);
+    let big = fixed_medium(26.0);
     let small = fixed(12.0);
     // Two dashes stand a little apart, so they do not run into one line.
     let number = spaced(ui, &number, big.clone(), TEXT, if number == "--" { 2.0 } else { -1.0 });
@@ -6455,7 +6635,7 @@ fn preview_block(
     // hover.
     let what_and_whose = |what: &str, whose: &str| -> Option<String> {
         let room = words.width();
-        let shown = spaced_within(ui, &what.to_uppercase(), fixed_semibold(12.0), TEXT, 0.7, room);
+        let shown = spaced_within(ui, &what.to_uppercase(), fixed_bold(12.0), TEXT, 0.7, room);
         let (wide, mut cut) = (shown.size().x, shown.elided);
         painter.galley(pos2(words.min.x, first_y - shown.size().y / 2.0), shown, TEXT);
         let after = format!(" \u{b7} {}", whose.to_uppercase());
@@ -6877,7 +7057,7 @@ struct VideoRowParts {
 fn video_row_parts(ui: &egui::Ui, row: Rect, left: &str) -> VideoRowParts {
     let play = Rect::from_min_size(pos2(row.min.x, row.min.y + 2.0), vec2(40.0, 26.0));
     let sound = media_sound_rect(ui, row);
-    let wide = spaced(ui, left, fixed(12.0), TEXT, 0.0).size().x.max(40.0);
+    let wide = spaced(ui, left, fixed_medium(12.0), TEXT, 0.0).size().x.max(40.0);
     let left = Rect::from_min_max(pos2(sound.min.x - 8.0 - wide, row.min.y), pos2(sound.min.x - 8.0, row.max.y));
     let y = row.center().y;
     let bar = Rect::from_x_y_ranges(play.max.x + 10.0..=left.min.x - 10.0, y - 10.0..=y + 10.0);
@@ -6935,7 +7115,7 @@ fn video_row(ui: &mut egui::Ui, video: &crate::home::VideoLive, row: Rect) -> Op
     let words = video_left_words(left);
     let ink = video_left_ink(left, video.looping, video.playing);
     let at = parts.left.left_center();
-    let font = fixed(12.0);
+    let font = fixed_medium(12.0);
     if ink == TALLY {
         for offset in [vec2(-1.0, 0.0), vec2(1.0, 0.0), vec2(0.0, -1.0), vec2(0.0, 1.0)] {
             ui.painter().text(at + offset, Align2::LEFT_CENTER, &words, font.clone(), ink.gamma_multiply(0.22));
@@ -7097,12 +7277,18 @@ fn video_controls(
     let y = rows.gone.center().y;
     let gone_at = video_caption(ui, rows.gone, t("videocontrols.gone", "GONE"));
     let painter = ui.painter();
-    painter.text(pos2(gone_at, y), Align2::LEFT_CENTER, video_clock(video.position - start), fixed(13.0), TEXT_DIM);
+    painter.text(
+        pos2(gone_at, y),
+        Align2::LEFT_CENTER,
+        video_clock(video.position - start),
+        fixed_medium(13.0),
+        TEXT_DIM,
+    );
     let length = painter.text(
         pos2(rows.gone.max.x, y),
         Align2::RIGHT_CENTER,
         time(end.map(|end| end - start)),
-        fixed(13.0),
+        fixed_medium(13.0),
         TEXT_DIM,
     );
     let caption = t("videocontrols.length", "LENGTH").to_uppercase();
@@ -11674,11 +11860,230 @@ pub mod tests {
         let mut fonts = egui::FontDefinitions::default();
         let plain = fonts.families.get(&FontFamily::Proportional).cloned().unwrap_or_default();
         let fixed = fonts.families.get(&FontFamily::Monospace).cloned().unwrap_or_default();
-        fonts.families.insert(FontFamily::Name(SEMIBOLD.into()), plain);
-        fonts.families.insert(FontFamily::Name(FIXED_SEMIBOLD.into()), fixed);
+        for cut in &CUTS {
+            let own = if cut.face == Face::Words { &plain } else { &fixed };
+            fonts.families.insert((cut.family)(), own.clone());
+        }
         ctx.set_fonts(fonts);
         ctx.run_ui(RawInput::default(), |_| {}).drop_without_applying_deltas();
         ctx
+    }
+
+    /// A context with the window's fonts as [`font_definitions`] gives them for a computer with
+    /// this interface font and this wide-coverage font of the computer's, and no book face.
+    fn with_fonts(system: Option<Vec<u8>>, wide: Option<Vec<u8>>) -> egui::Context {
+        let ctx = egui::Context::default();
+        ctx.set_fonts(font_definitions(system, wide, None));
+        ctx.run_ui(RawInput::default(), |_| {}).drop_without_applying_deltas();
+        ctx
+    }
+
+    #[test]
+    fn the_two_carried_faces_come_first_in_every_family_of_the_interface_on_every_computer() {
+        // Nothing here is read from the computer, so this is every system's answer: with and
+        // without a wide-coverage font and a book face.
+        let stand_in = || Some(sp_render::bundled_regular().to_vec());
+        for (system, wide, serif) in [
+            (None, None, None),
+            (stand_in(), None, None),
+            (None, stand_in(), None),
+            (None, None, stand_in()),
+            (stand_in(), stand_in(), stand_in()),
+        ] {
+            let (has_system, has_wide) = (system.is_some(), wide.is_some());
+            let fonts = font_definitions(system, wide, serif);
+            // The computer's own fonts are last in every family, its interface font before its
+            // wide one.
+            let last: Vec<&str> = [("system", has_system), ("wide", has_wide)]
+                .into_iter()
+                .filter_map(|(name, there)| there.then_some(name))
+                .collect();
+            for (family, entries) in &fonts.families {
+                let ends: Vec<&str> = entries[entries.len() - last.len()..].iter().map(String::as_str).collect();
+                assert_eq!(ends, last, "{family:?}");
+                assert!(!entries[..entries.len() - last.len()].iter().any(|name| name == "system" || name == "wide"));
+            }
+            for cut in &CUTS {
+                let family = &fonts.families[&(cut.family)()];
+                let bytes = |entry: &str| AsRef::<[u8]>::as_ref(&*fonts.font_data[entry].font).as_ptr();
+                let (own, other) = match cut.face {
+                    Face::Words => (INTER.as_ptr(), JETBRAINS_MONO.as_ptr()),
+                    Face::Fixed => (JETBRAINS_MONO.as_ptr(), INTER.as_ptr()),
+                };
+                assert_eq!(family[0], cut.entry);
+                assert_eq!(bytes(&family[0]), own, "{}: its own face first", cut.entry);
+                assert_eq!(bytes(&family[1]), other, "{}: then the other carried face", cut.entry);
+            }
+            // The Bible page's book face and the slides' face for the marks keep their own
+            // first place, with the interface's family behind them.
+            let plain = &fonts.families[&FontFamily::Proportional];
+            for (name, own) in [(READING, fonts.font_data.contains_key(READING)), (MARKS, true)] {
+                let family = &fonts.families[&FontFamily::Name(name.into())];
+                let behind = if own { &family[1..] } else { &family[..] };
+                assert_eq!(own, family[0] == name, "{name}");
+                assert_eq!(behind, &plain[..], "{name}: the interface's family behind it");
+            }
+        }
+    }
+
+    #[test]
+    fn each_family_is_drawn_at_the_weight_the_design_gives_it() {
+        let asked: Vec<(FontId, Face, f32)> = vec![
+            (FontId::proportional(13.0), Face::Words, 400.0),
+            (medium(13.0), Face::Words, 500.0),
+            (semibold(13.0), Face::Words, 600.0),
+            (title(13.0), Face::Words, 650.0),
+            (bold(13.0), Face::Words, 700.0),
+            (fixed(13.0), Face::Fixed, 400.0),
+            (fixed_medium(13.0), Face::Fixed, 500.0),
+            (fixed_semibold(13.0), Face::Fixed, 700.0),
+            (fixed_bold(13.0), Face::Fixed, 800.0),
+        ];
+        assert_eq!(asked.len(), CUTS.len(), "a family the table lacks, or one no helper asks for");
+        let fonts = font_definitions(None, None, None);
+        for (font, face, weight) in asked {
+            // The table has the design's weight for the family, and sets its entry one step
+            // lighter (see `CUTS`), but for the big figure's cut.
+            let cut = CUTS.iter().find(|cut| (cut.family)() == font.family).expect("in the table");
+            assert_eq!((cut.face, cut.weight), (face, weight), "{:?}", font.family);
+            let step = match (face, weight as u32) {
+                (Face::Fixed, 500) => 0.0,
+                (Face::Words, 650 | 700) => 50.0,
+                _ => 100.0,
+            };
+            assert_eq!(cut.lighter, step, "{:?}", font.family);
+            let weight = cut.drawn();
+            let first = &fonts.font_data[&fonts.families[&font.family][0]];
+            let coords: &[_] = first.tweak.coords.as_ref();
+            let of = |tag: &[u8; 4]| {
+                let mut found = coords.iter().filter(|(axis, _)| axis.to_be_bytes() == *tag).map(|(_, value)| *value);
+                (found.next(), found.next())
+            };
+            assert_eq!(of(b"wght"), (Some(weight), None), "{:?}", font.family);
+            let carried = if face == Face::Words { INTER } else { JETBRAINS_MONO };
+            assert_eq!(AsRef::<[u8]>::as_ref(&*first.font).as_ptr(), carried.as_ptr(), "{:?}", font.family);
+            // The words' face is told a size it has (14 to 32); the fixed-width face has no
+            // such setting.
+            match (face, of(b"opsz")) {
+                (Face::Words, (Some(size), None)) => assert!((14.0..=32.0).contains(&size), "{:?}", font.family),
+                (Face::Fixed, (None, None)) => {}
+                (_, other) => panic!("{:?}: optical size {other:?}", font.family),
+            }
+        }
+        // A button of the toolkit's own is set in the cut for buttons.
+        let ctx = styled();
+        assert_eq!(ctx.global_style().text_styles[&egui::TextStyle::Button], medium(13.0));
+    }
+
+    #[test]
+    fn the_chosen_side_of_a_switch_is_set_heavier_and_no_wider_than_its_room() {
+        // Ordinary words are heavier on the chosen side; capitals in the fixed-width face keep
+        // their one cut.
+        assert_eq!(SwitchLook::views().chosen_font(), semibold(12.5));
+        assert_eq!(SwitchLook::small_capitals().chosen_font(), SwitchLook::small_capitals().font);
+        let ctx = styled();
+        drawn(&ctx, vec![], |ui| {
+            let look = SwitchLook::views();
+            for words in ["Service", "Bible", "Edit", "\u{411}\u{438}\u{431}\u{43b}\u{438}\u{44f}"] {
+                // A choice's room holds its words in either cut, with the padding either side.
+                let room = pill_width(ui, words, &look) - 2.0 * look.pad;
+                for font in [look.font.clone(), look.chosen_font()] {
+                    assert!(spaced(ui, words, font, TEXT, look.spacing).size().x <= room, "{words}");
+                }
+            }
+        })
+        .textures_delta
+        .clear();
+    }
+
+    #[test]
+    fn the_carried_faces_are_the_versions_named_and_draw_the_interfaces_letters() {
+        // The version each file names itself (its name table says "Version 4.001" and "Version
+        // 2.304", in two-byte letters).
+        let named = |bytes: &[u8], words: &str| {
+            let wide: Vec<u8> = words.encode_utf16().flat_map(u16::to_be_bytes).collect();
+            bytes.windows(wide.len()).any(|part| part == wide)
+        };
+        assert!(named(INTER, "Version 4.001"));
+        assert!(named(JETBRAINS_MONO, "Version 2.304"));
+        // Latin and Cyrillic letters, figures, and the marks the window draws as letters come
+        // from the carried faces alone, in every family: none is left to the computer.
+        let ctx = with_fonts(None, None);
+        let fonts = font_definitions(None, None, None);
+        let letters =
+            "AaZz09\u{416}\u{44f}\u{407}\u{491}\u{d1}\u{df}:/%\u{b7}\u{2026}\u{2014}\u{25be}\u{25b8}\u{2713}\u{d7}";
+        for cut in &CUTS {
+            let family = (cut.family)();
+            let carried: Vec<&String> = fonts.families[&family].iter().take(2).collect();
+            ctx.fonts_mut(|fonts| {
+                let has = fonts.characters(&family);
+                for letter in letters.chars() {
+                    let from = has.get(&letter).unwrap_or_else(|| panic!("{family:?} has no {letter:?}"));
+                    assert!(
+                        from.iter().any(|name| carried.contains(&name)),
+                        "{family:?} draws {letter:?} from {from:?}"
+                    );
+                }
+            });
+        }
+    }
+
+    #[test]
+    fn a_letter_neither_carried_face_has_is_drawn_from_the_computers_fonts() {
+        // The slides' face stands in for the computer's own interface font or its wide-coverage
+        // font, so this holds on a computer with neither: it has this letter and neither carried
+        // face (nor the toolkit's own fonts) does.
+        let letter = '\u{255}';
+        let stand_in = || Some(sp_render::bundled_regular().to_vec());
+        let without = with_fonts(None, None);
+        for with in [with_fonts(stand_in(), None), with_fonts(None, stand_in())] {
+            for cut in &CUTS {
+                let font = FontId::new(13.0, (cut.family)());
+                assert!(!without.fonts_mut(|fonts| fonts.has_glyph(&font, letter)), "{:?}", font.family);
+                assert!(with.fonts_mut(|fonts| fonts.has_glyph(&font, letter)), "{:?}", font.family);
+                assert!(with.fonts_mut(|fonts| fonts.glyph_width(&font, letter)) > 0.0, "{:?}", font.family);
+            }
+        }
+        // A Bible's name in Hebrew or Arabic is letters in the window as it is set up, on a Mac
+        // (from Arial Unicode), Windows (Segoe UI) and Linux (DejaVu Sans, where it is installed).
+        let ctx = styled();
+        let own = ctx.fonts(|fonts| {
+            let data = &fonts.definitions().font_data;
+            data.contains_key("system") || data.contains_key("wide")
+        });
+        if own {
+            for letter in ['\u{5d1}', '\u{639}'] {
+                assert!(ctx.fonts_mut(|fonts| fonts.has_glyph(&FontId::proportional(13.0), letter)), "{letter:?}");
+            }
+        }
+        // Where this computer has a wide-coverage font, a Chinese character is a letter in the
+        // window as it is set up.
+        let ctx = styled();
+        let wide = ctx.fonts(|fonts| fonts.definitions().font_data.contains_key("wide"));
+        let chinese = ctx.fonts_mut(|fonts| fonts.has_glyph(&FontId::proportional(13.0), '\u{4e2d}'));
+        if cfg!(target_os = "macos") {
+            assert!(wide && chinese, "a Mac has Arial Unicode");
+        }
+    }
+
+    #[test]
+    fn a_label_stands_at_the_same_height_in_a_key_in_both_faces() {
+        // A key's label is centred on its line (the face's own ascent and descent). In both
+        // carried faces a capital's height is centred in that line to within a twentieth of the
+        // size, so capitals stand in the middle of a key with nothing measured on one computer.
+        let ctx = with_fonts(None, None);
+        for cut in &CUTS {
+            for size in [10.0, 11.0, 12.5, 15.0] {
+                let font = FontId::new(size, (cut.family)());
+                let galley = ctx.fonts_mut(|fonts| fonts.layout_no_wrap("H".to_owned(), font.clone(), TEXT));
+                let glyph = &galley.rows[0].glyphs[0];
+                let ink = glyph.uv_rect;
+                let top = glyph.pos.y + ink.offset.y;
+                let bottom = top + ink.size.y;
+                let off = (top + bottom) / 2.0 - galley.size().y / 2.0;
+                assert!(off.abs() <= 0.05 * size + 0.5, "{:?} at {size}: {off} off the middle", font.family);
+            }
+        }
     }
 
     #[test]

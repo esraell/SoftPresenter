@@ -2435,7 +2435,7 @@ fn item_bar(
     };
     // The name; for the song chosen a double click turns it into a field to retype it.
     let mut name_response = None;
-    let font = semibold(14.0);
+    let font = crate::studio::title(14.0);
     let renaming = state.renaming_song.is_some()
         && song.is_some_and(|(at, _)| at == show.selected())
         && slides.is_none_or(|slides| slides.lead);

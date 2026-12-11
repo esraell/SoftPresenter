@@ -961,14 +961,14 @@ pub fn word_key(ui: &egui::Ui, rect: Rect, id: egui::Id, words: &str, on: bool, 
     let look = Key::small().latched(on).enabled(enabled);
     let (response, face) = key(ui, rect, id, &look);
     let ink = if enabled { TEXT } else { TEXT_FAINT };
-    ui.painter().text(face.center(), Align2::CENTER_CENTER, words, FontId::proportional(12.5), ink);
+    ui.painter().text(face.center(), Align2::CENTER_CENTER, words, crate::studio::medium(12.5), ink);
     response
 }
 
 /// How wide a [`word_key`] is that may say any of `wordings`: the widest, with room either
 /// side, so it keeps one width whatever it says.
 pub fn word_key_width(ui: &egui::Ui, wordings: &[&str]) -> f32 {
-    crate::studio::widest(ui, wordings, &FontId::proportional(12.5)) + 26.0
+    crate::studio::widest(ui, wordings, &crate::studio::medium(12.5)) + 26.0
 }
 
 /// A small key with a mark on it (play, pause, reset, +), in `rect`; `dim` draws the mark a
@@ -1148,7 +1148,7 @@ pub fn choice(ui: &egui::Ui, rect: Rect, id: egui::Id, words: &str, look: Choice
         ChoiceLook::DraggableWindow { ink, .. } => ink,
         _ => TEXT,
     };
-    let line = crate::studio::spaced_within(ui, words, FontId::proportional(12.5), ink, 0.0, room);
+    let line = crate::studio::spaced_within(ui, words, crate::studio::medium(12.5), ink, 0.0, room);
     let at = pos2(face.min.x + 10.0, face.center().y - line.size().y / 2.0);
     let cut = line.elided;
     ui.painter().galley(at, line, ink);

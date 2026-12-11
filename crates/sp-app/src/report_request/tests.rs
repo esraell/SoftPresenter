@@ -653,9 +653,9 @@ fn the_github_key_opens_the_form_for_the_kind_with_nothing_typed_in_it() {
 
 #[test]
 fn it_fits_its_size_in_every_language_kind_and_state() {
-    // The interface is drawn with each system's own font (`studio::load_fonts`), and `styled`
-    // loads this system's, so each system's run checks its own. Every language, kind and state is
-    // looked at before the test fails, so one run lists them all.
+    // The interface is drawn in the two faces the app carries (`studio::load_fonts`), the same on
+    // every system. Every language, kind and state is looked at before the test fails, so one run
+    // lists them all.
     let ctx = crate::studio::tests::styled();
     let mut problems = Vec::new();
     for language in crate::i18n::Language::ALL {

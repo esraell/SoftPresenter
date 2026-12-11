@@ -255,6 +255,17 @@ Bold Italic and a small black square (U+25AA) added, licensed under the SIL Open
 are kept beside the font files in `crates/sp-render/fonts` and in the Mac app's Resources.
 [`docs/licences/softpresenter-sans.md`](docs/licences/softpresenter-sans.md) explains.
 
+### Inter and JetBrains Mono
+
+SoftPresenter's own window is set in two typefaces built into the program, so it is drawn the same
+on every computer: Inter 4.1 (<https://github.com/rsms/inter>), copyright 2016 the Inter Project
+Authors, for ordinary words, and JetBrains Mono 2.304
+(<https://github.com/JetBrains/JetBrainsMono>), copyright 2020 the JetBrains Mono Project Authors,
+for numbers, clocks and key labels. Both are unchanged and licensed under the SIL Open Font
+License 1.1. Each one's licence is kept beside the font files in `crates/sp-app/fonts`, and goes
+with the Mac app, the Windows package and the Linux package.
+[`docs/licences/interface-fonts.md`](docs/licences/interface-fonts.md) explains.
+
 ### Sample backgrounds
 
 SoftPresenter carries seven sample slide backgrounds, five pictures, a stand-in for a camera shot
