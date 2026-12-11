@@ -28,8 +28,8 @@ use windows_sys::Win32::System::Console::{
 };
 use windows_sys::Win32::System::Ole::{OleInitialize, OleUninitialize};
 use windows_sys::Win32::System::Registry::{
-    HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, REG_EXPAND_SZ, RRF_NOEXPAND, RRF_RT_REG_EXPAND_SZ, RRF_RT_REG_SZ,
-    RegGetValueW, RegSetKeyValueW,
+    HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, REG_EXPAND_SZ, RRF_NOEXPAND, RRF_RT_REG_EXPAND_SZ,
+    RRF_RT_REG_MULTI_SZ, RRF_RT_REG_SZ, RegGetValueW, RegSetKeyValueW,
 };
 use windows_sys::Win32::System::Shutdown::{ShutdownBlockReasonCreate, ShutdownBlockReasonDestroy};
 use windows_sys::Win32::System::Threading::{CreateMutexW, GetCurrentProcessId, GetCurrentThreadId};
@@ -183,6 +183,14 @@ pub fn machine_text(key: &str, name: &str) -> Option<String> {
 /// where there is no such value, or it isn't plain text.
 pub fn user_text(key: &str, name: &str) -> Option<String> {
     registry_value(HKEY_CURRENT_USER, key, name, RRF_RT_REG_SZ).map(text_of)
+}
+
+/// The texts of a list value (`REG_MULTI_SZ`) under the signed-in user's own part of the
+/// registry, in order; empty where there is no such value, or it is of another kind.
+pub fn user_texts(key: &str, name: &str) -> Vec<String> {
+    registry_value(HKEY_CURRENT_USER, key, name, RRF_RT_REG_MULTI_SZ)
+        .map(|data| crate::texts_of(&data))
+        .unwrap_or_default()
 }
 
 pub fn add_to_user_path(folder: &str) -> Result<bool, String> {
@@ -522,7 +530,7 @@ pub fn ui_languages() -> Vec<String> {
         return Vec::new();
     }
     names.truncate(room as usize);
-    names.split(|&c| c == 0).filter(|name| !name.is_empty()).map(String::from_utf16_lossy).collect()
+    crate::texts_of(&names)
 }
 
 // Windows ending the session: a log-off, a restart or a shut-down. Windows asks every top-level

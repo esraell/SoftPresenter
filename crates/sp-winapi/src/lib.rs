@@ -234,6 +234,29 @@ pub fn user_text(key: &str, name: &str) -> Option<String> {
     }
 }
 
+/// The texts of a list value (`REG_MULTI_SZ`) under the signed-in user's own part of the
+/// registry, in order, such as the languages they chose (`Control Panel\International\User
+/// Profile`, `Languages`): read at once, with no program started. Empty where there is no such
+/// value, and on other systems.
+pub fn user_texts(key: &str, name: &str) -> Vec<String> {
+    #[cfg(windows)]
+    {
+        windows::user_texts(key, name)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (key, name);
+        Vec::new()
+    }
+}
+
+/// The texts in a list as Windows hands one over (`REG_MULTI_SZ`, or the languages of
+/// `GetUserPreferredUILanguages`): wide characters, each text ended by a NUL, the list by one
+/// more; an empty text is passed over.
+pub fn texts_of(data: &[u16]) -> Vec<String> {
+    data.split(|&c| c == 0).filter(|text| !text.is_empty()).map(String::from_utf16_lossy).collect()
+}
+
 /// Whether `folder` is on the signed-in user's own PATH (false where it can't be read, and on
 /// other systems).
 pub fn on_user_path(folder: &str) -> bool {
@@ -568,7 +591,19 @@ pub fn process_stats() -> Option<ProcessStats> {
 
 #[cfg(test)]
 mod tests {
-    use super::{path_with, path_without};
+    use super::{path_with, path_without, texts_of};
+
+    /// A list as Windows hands it over: the user's languages as the registry holds them, and
+    /// the odd shapes (nothing, one NUL, no last NUL).
+    #[test]
+    fn a_list_of_texts_is_read_as_windows_hands_it_over() {
+        let wide = |text: &str| text.encode_utf16().collect::<Vec<u16>>();
+        assert_eq!(texts_of(&wide("en-US\0ru\0uk-UA\0\0")), ["en-US", "ru", "uk-UA"]);
+        assert_eq!(texts_of(&wide("sr-Latn-RS\0\0")), ["sr-Latn-RS"]);
+        assert_eq!(texts_of(&wide("de-DE\0en-US")), ["de-DE", "en-US"], "no last NUL");
+        assert!(texts_of(&wide("\0")).is_empty());
+        assert!(texts_of(&[]).is_empty());
+    }
 
     #[test]
     fn a_folder_goes_on_the_end_of_the_path_once() {

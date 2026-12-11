@@ -4,14 +4,15 @@
 //!
 //! Each system is asked in its own way, as the clock asks for its setting (`clock.rs`): on a
 //! Mac the user's preferred languages (the global `AppleLanguages` default, read with
-//! `defaults`); on Windows the user's interface language (PowerShell's `Get-UICulture`, which
-//! Windows fills from the user's preferred UI languages), then the user's language list
-//! (`Get-WinUserLanguageList`, in the same run); elsewhere `LC_ALL`, `LC_MESSAGES` or `LANG`,
-//! the first one set, as POSIX orders them, then the languages `LANGUAGE` lists. The first is
-//! the computer's language (the app's own words, the Bible view); the rest are its other
-//! preferred languages, which the Bibles window lists Bibles in first too. Running a program is
-//! slow, so it is read once, when the app starts, on a thread of its own; until it answers (and
-//! in tests, which read nothing of the computer they run on) the language is not known.
+//! `defaults`); on Windows the user's interface language, then the user's language list, asked
+//! of Windows directly (see [`from_windows`]; PowerShell's `Get-UICulture` and
+//! `Get-WinUserLanguageList`, as before, only when Windows' own answers aren't there);
+//! elsewhere `LC_ALL`, `LC_MESSAGES` or `LANG`, the first one set, as POSIX orders them, then
+//! the languages `LANGUAGE` lists. The first is the computer's language (the app's own words,
+//! the Bible view); the rest are its other preferred languages, which the Bibles window lists
+//! Bibles in first too. Running a program is slow, so it is read once, when the app starts, on a
+//! thread of its own; until it answers (and in tests, which read nothing of the computer they
+//! run on) the language is not known.
 
 use std::sync::{Arc, OnceLock};
 
@@ -55,6 +56,32 @@ pub fn from_ui_culture(printed: &str) -> Vec<String> {
     }
 }
 
+/// The languages Windows gives for the two questions PowerShell was asked, in its order: the
+/// interface language, then the user's language list. Which call answers which:
+/// - the interface language, what `(Get-UICulture).Name` printed: the first of
+///   `GetUserPreferredUILanguages(MUI_LANGUAGE_NAME)` (`sp_winapi::ui_languages`), such as
+///   `en-US`. Only the first: the rest of that list are the display language's fallbacks, not
+///   languages the user chose;
+/// - the user's language list, what `(Get-WinUserLanguageList).LanguageTag` printed (Settings ›
+///   Time & language › Language & region, the preferred languages, display or not): the
+///   multi-string `Languages` under `HKEY_CURRENT_USER\Control Panel\International\User Profile`
+///   (`sp_winapi::user_texts`), such as `en-US`, `ru`, `uk-UA`. Microsoft documents the list,
+///   not where Windows keeps it; that value is where Windows 8 and later keep it.
+///
+/// Empty when the interface language is no tag (so the caller asks PowerShell, as before); a
+/// later entry that is no tag is passed over, as [`from_ui_culture`] passes over a line.
+#[cfg(any(test, target_os = "windows"))]
+pub fn from_windows(ui_languages: &[String], language_list: &[String]) -> Vec<String> {
+    let tag = |entry: &&str| !entry.is_empty() && entry.chars().all(|c| c.is_ascii_alphanumeric() || c == '-');
+    match ui_languages.first().map(|first| first.trim()) {
+        Some(first) if tag(&first) => std::iter::once(first)
+            .chain(language_list.iter().map(|entry| entry.trim()).filter(tag))
+            .map(str::to_owned)
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
 /// The language in the locale variables, the first set of `LC_ALL`, `LC_MESSAGES` and `LANG`
 /// (POSIX's order). `C` and `POSIX` name no language.
 #[cfg(any(test, not(any(target_os = "macos", target_os = "windows"))))]
@@ -87,8 +114,31 @@ fn read_system() -> Vec<String> {
     printed(command).map(|printed| from_apple_languages(&printed)).unwrap_or_default()
 }
 
+/// The computer's languages on Windows: asked of Windows directly, with no program started (see
+/// [`from_windows`]), and said in the log; through PowerShell, as before, only when Windows'
+/// own answers aren't there (no interface language, or no language list).
 #[cfg(target_os = "windows")]
 fn read_system() -> Vec<String> {
+    let started = std::time::Instant::now();
+    let list = sp_winapi::user_texts(r"Control Panel\International\User Profile", "Languages");
+    let direct = from_windows(&sp_winapi::ui_languages(), &list);
+    let (tags, how) = if direct.len() > 1 {
+        (direct, "asked of Windows directly")
+    } else {
+        (powershell_languages(), "asked of PowerShell, as Windows' own answers weren't there")
+    };
+    crate::applog::event(
+        "start",
+        &format!("the computer's languages: {} ({how}, in {} ms)", tags.join(", "), started.elapsed().as_millis()),
+    );
+    tags
+}
+
+/// The computer's languages as PowerShell prints them: the interface language, then the user's
+/// language list (see [`from_ui_culture`]). Slow: a program, started where Windows' own answers
+/// aren't there.
+#[cfg(target_os = "windows")]
+fn powershell_languages() -> Vec<String> {
     use std::os::windows::process::CommandExt;
     // Run without a console window flashing up.
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -211,6 +261,37 @@ mod tests {
         assert_eq!(from_ui_culture("en-US\r\nen-US\r\nru\r\nuk-UA\r\n"), ["en-US", "en-US", "ru", "uk-UA"]);
         // A line that is no tag after the first is passed over; the first stays.
         assert_eq!(from_ui_culture("ru-RU\r\nSomething went wrong.\r\nuk\r\n"), ["ru-RU", "uk"]);
+    }
+
+    /// What Windows' own calls give, as the PowerShell run printed it before: the interface
+    /// language first (only the first of `GetUserPreferredUILanguages`), then the user's language
+    /// list from the registry's multi-string, duplicates and all.
+    #[test]
+    fn windows_own_answers_give_the_interface_language_then_the_language_list() {
+        let owned = |tags: &[&str]| tags.iter().map(|tag| (*tag).to_owned()).collect::<Vec<String>>();
+        // An English Windows with Russian and Ukrainian added (the list holds the display
+        // language too, as Get-WinUserLanguageList prints it).
+        assert_eq!(
+            from_windows(&owned(&["en-US"]), &owned(&["en-US", "ru", "uk-UA"])),
+            ["en-US", "en-US", "ru", "uk-UA"]
+        );
+        assert_eq!(
+            from_windows(&owned(&["en-US"]), &owned(&["en-US", "ru", "uk-UA"])),
+            from_ui_culture("en-US\r\nen-US\r\nru\r\nuk-UA\r\n"),
+            "the same as PowerShell printed"
+        );
+        // A fallback after the display language is not the user's: only the first is taken.
+        assert_eq!(from_windows(&owned(&["ca-ES", "es-ES"]), &owned(&["ca-ES"])), ["ca-ES", "ca-ES"]);
+        assert_eq!(from_windows(&owned(&["ru-RU"]), &[]), ["ru-RU"], "no list: the caller asks PowerShell");
+        assert_eq!(from_windows(&owned(&["es-419"]), &owned(&["es-419", "en-US"])), ["es-419", "es-419", "en-US"]);
+        // Script subtags and the odd entry that is no tag.
+        assert_eq!(
+            from_windows(&owned(&["sr-Latn-RS"]), &owned(&["sr-Latn-RS", "", "x y"])),
+            ["sr-Latn-RS", "sr-Latn-RS"]
+        );
+        assert!(from_windows(&[], &owned(&["ru"])).is_empty(), "no interface language: nothing");
+        assert!(from_windows(&owned(&[""]), &owned(&["ru"])).is_empty());
+        assert_eq!(bible_language(&from_windows(&owned(&["uk-UA"]), &owned(&["uk", "ru"]))[0]), "uk");
     }
 
     #[test]
