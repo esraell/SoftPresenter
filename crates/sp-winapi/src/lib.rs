@@ -592,9 +592,55 @@ pub fn process_stats() -> Option<ProcessStats> {
     }
 }
 
+/// When this process was made, as Windows noted it, and the processor time (kernel and user) it
+/// has used since: for the command line's timing line, which says how long a run took before its
+/// own code began. Windows counts both in steps of its clock's tick (about 16 ms, finer while a
+/// program holds the timer finer).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ProcessStart {
+    pub made: std::time::SystemTime,
+    pub processor: std::time::Duration,
+}
+
+/// The figures above, or `None` where they can't be asked (every system but Windows).
+pub fn process_start() -> Option<ProcessStart> {
+    #[cfg(windows)]
+    {
+        windows::process_start()
+    }
+    #[cfg(not(windows))]
+    {
+        None
+    }
+}
+
+/// A moment as Windows writes it (tenths of a microsecond since 1601) by the system's clock;
+/// `None` for one before 1970, which no process of ours began at.
+pub fn system_time_of(filetime: u64) -> Option<std::time::SystemTime> {
+    const FROM_1601_TO_1970: u64 = 116_444_736_000_000_000;
+    let since_1970 = filetime.checked_sub(FROM_1601_TO_1970)?;
+    let since = std::time::Duration::new(since_1970 / 10_000_000, (since_1970 % 10_000_000) as u32 * 100);
+    std::time::UNIX_EPOCH.checked_add(since)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{path_with, path_without, texts_of};
+    use super::{path_with, path_without, system_time_of, texts_of};
+    use std::time::{Duration, UNIX_EPOCH};
+
+    /// Windows' count of time (tenths of a microsecond since 1601) as the system's clock's.
+    #[test]
+    fn a_moment_as_windows_writes_it_is_read_by_the_systems_clock() {
+        // 1970's start, and 11 December 2026 12:20:36.617 UTC (1796991636.617 s after it).
+        assert_eq!(system_time_of(116_444_736_000_000_000), Some(UNIX_EPOCH));
+        let moment = 116_444_736_000_000_000 + 17_969_916_366_170_000;
+        assert_eq!(system_time_of(moment), Some(UNIX_EPOCH + Duration::from_millis(1_796_991_636_617)));
+        // A tenth of a microsecond is 100 ns, kept.
+        assert_eq!(system_time_of(116_444_736_000_000_001), Some(UNIX_EPOCH + Duration::from_nanos(100)));
+        // Before 1970: nothing (no process of ours began then).
+        assert_eq!(system_time_of(0), None);
+        assert_eq!(system_time_of(116_444_735_999_999_999), None);
+    }
 
     /// A list as Windows hands it over: the user's languages as the registry holds them, and
     /// the odd shapes (nothing, one NUL, no last NUL).

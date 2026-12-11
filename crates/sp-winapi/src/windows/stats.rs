@@ -37,6 +37,22 @@ fn process_figures(process: HANDLE) -> Option<(f64, u64)> {
     Some((seconds, if got == 0 { 0 } else { memory.PrivateUsage as u64 }))
 }
 
+/// When this process was made, and the processor time it has used since.
+pub fn process_start() -> Option<crate::ProcessStart> {
+    // SAFETY: GetCurrentProcess returns a pseudo-handle that needs no closing.
+    let me = unsafe { GetCurrentProcess() };
+    let (mut made, mut exited, mut kernel, mut user) = (EMPTY_TIME, EMPTY_TIME, EMPTY_TIME, EMPTY_TIME);
+    // SAFETY: the four FILETIMEs are valid for the call to fill in; `me` stands for this process.
+    if unsafe { GetProcessTimes(me, &mut made, &mut exited, &mut kernel, &mut user) } == 0 {
+        return None;
+    }
+    let tenths = filetime(kernel).saturating_add(filetime(user));
+    Some(crate::ProcessStart {
+        made: crate::system_time_of(filetime(made))?,
+        processor: std::time::Duration::from_nanos(tenths.saturating_mul(100)),
+    })
+}
+
 /// This process and the processes it started, and the whole computer.
 pub fn process_stats() -> Option<crate::ProcessStats> {
     // SAFETY: GetCurrentProcess returns a pseudo-handle that needs no closing.

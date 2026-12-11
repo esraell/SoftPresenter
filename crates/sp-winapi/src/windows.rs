@@ -2,7 +2,7 @@ pub mod credentials;
 pub mod security;
 
 mod stats;
-pub use stats::process_stats;
+pub use stats::{process_start, process_stats};
 
 use std::ptr::{null, null_mut};
 

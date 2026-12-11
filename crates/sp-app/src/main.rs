@@ -21,6 +21,7 @@ mod catalog;
 mod catalog_cli;
 mod catalog_songs;
 mod cli_install;
+mod cli_timing;
 mod clock;
 mod close_button;
 mod control;
@@ -16028,8 +16029,10 @@ impl ApplicationHandler<AppEvent> for App {
         let id = match event {
             AppEvent::Menu(id) => id,
             // A command from `softpresenter ctl`: done now, and its outcome sent back.
-            AppEvent::Control(incoming) => {
+            AppEvent::Control(mut incoming) => {
                 let _stall = stall::inside(stall::Doing::Command);
+                // When this thread took it up, for the timing a tester may ask for (`cli_timing`).
+                incoming.reply.taken_up();
                 // An AI assistant's, through `sp mcp`: checked against Settings › Integrations ›
                 // AI assistants and `mcp::policy` first (which never lets a wait through).
                 if incoming.request.mcp.is_some() {
@@ -17154,6 +17157,8 @@ fn save_setting(
 }
 
 fn main() -> ExitCode {
+    // How long a run of the command line takes, step by step, when a tester asks (`cli_timing`).
+    cli_timing::main_began();
     // `softpresenter ctl …` (or just `softpresenter next`, `softpresenter status`…) controls
     // the running app, and nothing else: no window, no log.
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -17161,6 +17166,7 @@ fn main() -> ExitCode {
     // that needs the console it was typed in, unless the output already goes to a file or pipe.
     if !args.is_empty() {
         sp_winapi::attach_parent_console();
+        cli_timing::mark("console set up");
     }
     match args.first().map(String::as_str) {
         Some("ctl") => return control::run_client(args[1..].to_vec()),
