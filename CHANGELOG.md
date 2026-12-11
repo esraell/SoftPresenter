@@ -26,12 +26,16 @@ The main window takes the new look, the playing video gets controls under the pr
 - **Time left in a media playlist.** In a playing media playlist's view, the item on screen counts down how long it has left before the playlist moves on; the phone page and sp status show it too.
 - **New Presentation can start blank.** Its Theme menu has Blank first: plain black, with no background, picture or theme boxes, and it stays plain when the main theme changes.
 - **Lighter when nothing changes.** The window redraws and wakes far less often while the show sits still.
+- **More Quick Help.** With ? on, the clock in the top bar and the editor's alignment keys say what they do.
 
 ### Fixed
 
 - **VoxLive's live display in song packs.** A song or theme exported in a pack leaves out a VoxLive live display box, whose address can start paid captions, and the export says so; the log never holds that address either.
 - **The Shows row in Settings › Screens.** When the window is narrow, its ticks wrap to a second line instead of being cut off.
 - **The time on a timer's card.** Turning Runs over on or off no longer changes its width.
+- **Stage preview.** The Stage picture in the Program preview showed a video from the audience screen as a still picture; now it plays, as it does on the stage screen.
+- **Preview with the audience screens off.** With Audience off, a playing video stood still or went black in the Program preview; now it keeps playing there while the screens stay black.
+- **Quick Help at once.** With ? on, pointing at something showed what it does only after half a second, and after a click sometimes not until the pointer moved again; now it shows as soon as the pointer rests on it.
 
 ## 0.9.0-dev.34 — 9 December 2026 (development build)
 
