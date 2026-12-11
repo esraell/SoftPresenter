@@ -1,5 +1,5 @@
-//! Quick Help: what each control does, in one plain sentence under it while the pointer rests on
-//! it, once it is asked for. The **?** key at the top right of the top bar switches it on and off;
+//! Quick Help: what each control does, in one plain sentence under it from the moment the pointer
+//! is on it, once it is asked for. The **?** key at the top right of the top bar switches it on and off;
 //! it is off on a new install and remembered after that (`Prefs::quick_help`). The list of every
 //! key stays the keyboard's ? and, on a Mac, the Help menu.
 //!
@@ -16,7 +16,8 @@
 //!
 //! Whether it is on lives in each window's context (the operator's window, Screens and Settings
 //! each have their own), written at the top of each window's drawing from
-//! `HomeState::quick_help` ([`set_on`]).
+//! `HomeState::quick_help` ([`set_on`]), which also takes away the toolkit's wait before a tip
+//! while it is on (`timing.rs` drives the window as the app's loop does, to see it).
 //!
 //! A hint is also the control's description for a screen reader, on or off, and its name where it
 //! has none (an icon key), as egui's own hover text made them; a reason is said that way only
@@ -28,9 +29,52 @@ fn on_id() -> egui::Id {
     egui::Id::unique("quick help on")
 }
 
+/// How the toolkit times this window's tips while Quick Help is off (its wait before a first tip,
+/// and whether it waits for the pointer to stop), kept while Quick Help is on.
+fn timing_off_id() -> egui::Id {
+    egui::Id::unique("quick help: tips timed as before")
+}
+
 /// Says whether Quick Help is on in this window, for its drawing from now on.
+///
+/// While it is on, what a control does shows the moment the pointer is on it. The toolkit
+/// otherwise waits for the pointer to stop, then half a second more, before a first tip; that
+/// wait is taken away while Quick Help is on, and given back as it was when it goes off (the
+/// hovers that show with it off keep it).
+///
+/// And while the pointer moves, each drawing asks for the next, until the toolkit sees it has
+/// stopped (its speed over the last tenth of a second is nil). The toolkit holds every tip back
+/// for a tenth of a second after a click, counted from the pointer's last movement as the toolkit
+/// last saw it. A window drawn only as events came showed it a pointer that stopped with its last
+/// event, so a control reached within that time after a click kept its tip back until the
+/// pointer moved again; drawn on until the pointer has stopped, the tip shows at most a tenth of
+/// a second after the click.
 pub fn set_on(ctx: &egui::Context, on: bool) {
     ctx.data_mut(|data| data.insert_temp(on_id(), on));
+    let set = |(delay, still): (f32, bool)| {
+        ctx.all_styles_mut(|style| {
+            style.interaction.tooltip_delay = delay;
+            style.interaction.show_tooltips_only_when_still = still;
+        });
+    };
+    const AT_ONCE: (f32, bool) = (0.0, false);
+    let now = tip_timing(ctx);
+    if on && now != AT_ONCE {
+        ctx.data_mut(|data| data.insert_temp(timing_off_id(), now));
+        set(AT_ONCE);
+    } else if !on && let Some(before) = ctx.data_mut(|data| data.remove_temp::<(f32, bool)>(timing_off_id())) {
+        set(before);
+    }
+    if on && ctx.input(|input| input.pointer.is_moving() || input.pointer.delta() != egui::Vec2::ZERO) {
+        ctx.request_repaint();
+    }
+}
+
+/// How the toolkit times tips in this window: its wait before a first tip (seconds), and whether
+/// it waits for the pointer to stop.
+fn tip_timing(ctx: &egui::Context) -> (f32, bool) {
+    let style = ctx.global_style();
+    (style.interaction.tooltip_delay, style.interaction.show_tooltips_only_when_still)
 }
 
 /// True while Quick Help is on in this window.
@@ -199,6 +243,8 @@ fn describe(response: &Response, words: &str) {
 
 #[cfg(test)]
 mod coverage;
+#[cfg(test)]
+mod timing;
 
 #[cfg(test)]
 pub mod tests {
@@ -378,7 +424,7 @@ pub mod tests {
     }
 
     /// The texts of a drawing.
-    fn texts(output: &egui::FullOutput) -> Vec<(String, Rect)> {
+    pub(super) fn texts(output: &egui::FullOutput) -> Vec<(String, Rect)> {
         fn walk(shape: &egui::Shape, into: &mut Vec<(String, Rect)>) {
             match shape {
                 egui::Shape::Text(text) => into.push((text.galley.text().to_owned(), text.visual_bounding_rect())),
