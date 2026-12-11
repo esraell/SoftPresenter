@@ -17084,6 +17084,13 @@ fn main() -> ExitCode {
     if let Some(timer) = sp_winapi::timer_resolution() {
         applog::event("start", &format!("Windows' timer stands at {}.", timer.words()));
     }
+    // On Windows: the program is never slowed down, nor its timers coarsened, while another
+    // program is in front or its windows are covered (the screens go on playing while the
+    // operator reads in a browser), as a Mac is asked through the app's Info.plist. Asked once,
+    // for the whole run, and said in the log. Nothing elsewhere.
+    if let Some(asked) = sp_winapi::never_throttled() {
+        applog::event("start", &asked.words());
+    }
     // Says in the log how the last run ended if it didn't quit, and notes this one until the app
     // has quit (any return from here on). A list of the displays, which may run beside the copy
     // running on this folder, leaves that copy's note alone.

@@ -488,7 +488,8 @@ none), how late the thread woke when that was 50 ms or more, and, when any of it
 time limit ended by the limit (no message came), how late those ended: "N timed waits ended
 X ms late on average, Y ms at most, N over 4 ms" (`held.rs`, `Overshoot`). On Windows such a
 wait ends on a tick of the system's clock, 15.6 ms apart unless the program asks for finer. At start the log says
-(`[start]`) how Windows' timer stands.
+(`[start]`) how Windows' timer stands and that Windows was asked never to slow the program
+down or coarsen its timers while another program is in front (`sp_winapi::never_throttled`).
 Its "N NDI" is how many NDI
 sources are switched on (one that could not start included); its "video pictures" are the new
 pictures that came in to be shown (videos, and NDI Source boxes), never the pictures sent out

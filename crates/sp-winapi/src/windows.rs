@@ -691,6 +691,37 @@ impl Drop for DisplayKeptOn {
     }
 }
 
+/// Asks Windows not to hold back, in this program, what `about` names (see
+/// `crate::never_throttled`): the request names them and switches none of them on. Windows'
+/// error when it refuses.
+pub fn set_power_throttling(about: u32) -> Result<(), u32> {
+    use windows_sys::Win32::System::Threading::{
+        GetCurrentProcess, PROCESS_POWER_THROTTLING_CURRENT_VERSION, PROCESS_POWER_THROTTLING_STATE,
+        ProcessPowerThrottling, SetProcessInformation,
+    };
+    let state = PROCESS_POWER_THROTTLING_STATE {
+        Version: PROCESS_POWER_THROTTLING_CURRENT_VERSION,
+        ControlMask: about,
+        StateMask: 0,
+    };
+    // SAFETY: GetCurrentProcess gives the pseudo-handle of this process, which needs no closing;
+    // `state` is a whole PROCESS_POWER_THROTTLING_STATE that outlives the call, and the size
+    // given is its own. Windows reads it and keeps nothing of it.
+    let set = unsafe {
+        SetProcessInformation(
+            GetCurrentProcess(),
+            ProcessPowerThrottling,
+            (&raw const state).cast(),
+            size_of::<PROCESS_POWER_THROTTLING_STATE>() as u32,
+        )
+    };
+    if set != 0 {
+        return Ok(());
+    }
+    // SAFETY: GetLastError takes nothing and reads the calling thread's last error.
+    Err(unsafe { GetLastError() })
+}
+
 /// Windows' timer as it stands, the finest and the coarsest it can be.
 pub fn timer_resolution() -> Option<crate::TimerResolution> {
     use windows_sys::Wdk::System::SystemInformation::NtQueryTimerResolution;

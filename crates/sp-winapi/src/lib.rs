@@ -352,6 +352,69 @@ pub fn ui_languages() -> Vec<String> {
 #[cfg(windows)]
 pub use windows::{DisplayKeptOn, keep_display_on};
 
+/// What Windows answered when asked never to slow this program down ([`never_throttled`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Unthrottled {
+    /// Neither its speed nor its timers are held back, wherever its windows are.
+    SpeedAndTimers,
+    /// Its speed is not held back; this Windows doesn't know the request about timers (it came
+    /// with Windows 11) and refused the two together with this error.
+    SpeedOnly { timers_error: u32 },
+    /// Windows refused both ways, the second with this error: nothing is changed.
+    Refused { error: u32 },
+}
+
+/// The two things Windows may hold back in a program it takes for background work, as the
+/// request names them (`PROCESS_POWER_THROTTLING_EXECUTION_SPEED` and
+/// `PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION`).
+pub const THROTTLE_SPEED: u32 = 0x1;
+pub const THROTTLE_TIMERS: u32 = 0x4;
+
+/// Asks, through `set`, that neither be held back; refused, asks for the speed alone, which an
+/// older Windows knows. `set` is given what the request is about and says Windows' error when
+/// it is refused.
+pub fn unthrottle_with(mut set: impl FnMut(u32) -> Result<(), u32>) -> Unthrottled {
+    match set(THROTTLE_SPEED | THROTTLE_TIMERS) {
+        Ok(()) => Unthrottled::SpeedAndTimers,
+        Err(timers_error) => match set(THROTTLE_SPEED) {
+            Ok(()) => Unthrottled::SpeedOnly { timers_error },
+            Err(error) => Unthrottled::Refused { error },
+        },
+    }
+}
+
+impl Unthrottled {
+    /// The line for the log.
+    pub fn words(self) -> String {
+        match self {
+            Unthrottled::SpeedAndTimers => "Windows is asked never to slow the program down or coarsen its timers                                             while another program is in front."
+                .to_owned(),
+            Unthrottled::SpeedOnly { timers_error } => format!(
+                "Windows is asked never to slow the program down while another program is in front. It would not                  promise the same of its timers (error {timers_error}; that came with Windows 11)."
+            ),
+            Unthrottled::Refused { error } => format!(
+                "Windows would not promise to leave the program's speed alone while another program is in front                  (error {error}); nothing is changed."
+            ),
+        }
+    }
+}
+
+/// Asks Windows never to slow this program down (its "efficiency mode", which a program gets
+/// while another is in front or its windows are covered) and always to keep the timer as fine
+/// as the program asked, which Windows 11 otherwise stops doing for a program
+/// whose windows are all hidden: the screens go on playing while the operator works in another
+/// program. For the whole run; no priority is raised. `None` on every system but Windows.
+pub fn never_throttled() -> Option<Unthrottled> {
+    #[cfg(windows)]
+    {
+        Some(unthrottle_with(windows::set_power_throttling))
+    }
+    #[cfg(not(windows))]
+    {
+        None
+    }
+}
+
 /// How often Windows' clock ticks: a wait with a time limit ends on a tick, so it can end this
 /// much late. `coarsest` is what a computer left alone has (15.6 ms as a rule), `finest` the
 /// least it can be made, `now` what it is at this moment for the whole computer (since Windows
@@ -490,6 +553,39 @@ mod tests {
             assert_eq!(nul.kind(), std::io::ErrorKind::InvalidInput);
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn windows_is_asked_for_speed_and_timers_then_for_speed_alone() {
+        use super::{THROTTLE_SPEED, THROTTLE_TIMERS, Unthrottled, unthrottle_with};
+        let mut asked = Vec::new();
+        let both = unthrottle_with(|about| {
+            asked.push(about);
+            Ok(())
+        });
+        assert_eq!(both, Unthrottled::SpeedAndTimers);
+        assert_eq!(asked, [THROTTLE_SPEED | THROTTLE_TIMERS], "asked once");
+        // A Windows that doesn't know the request about timers refuses the two together.
+        let mut asked = Vec::new();
+        let older = unthrottle_with(|about| {
+            asked.push(about);
+            if about & THROTTLE_TIMERS != 0 { Err(87) } else { Ok(()) }
+        });
+        assert_eq!(older, Unthrottled::SpeedOnly { timers_error: 87 });
+        assert_eq!(asked, [THROTTLE_SPEED | THROTTLE_TIMERS, THROTTLE_SPEED]);
+        assert!(older.words().contains("error 87"), "{}", older.words());
+        // Refused both ways: the second error is the one said, and nothing more is asked.
+        let mut asked = 0;
+        let refused = unthrottle_with(|about| {
+            asked += 1;
+            Err(if about == THROTTLE_SPEED { 5 } else { 87 })
+        });
+        assert_eq!(refused, Unthrottled::Refused { error: 5 });
+        assert_eq!(asked, 2);
+        assert!(refused.words().contains("error 5") && refused.words().ends_with("nothing is changed."));
+        assert!(both.words().starts_with("Windows is asked never to slow the program down or coarsen its timers"));
+        // Only Windows is asked.
+        assert_eq!(super::never_throttled().is_some(), cfg!(windows));
     }
 
     #[test]
