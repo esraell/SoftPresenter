@@ -19,8 +19,9 @@
 //!
 //! The file is not trusted: a document type is refused (so no entity is expanded and nothing is
 //! fetched), its size is bounded as every song file's is, and so are the number of its nodes, of
-//! its namespace declarations and of the names in its verse order. Whether a file is a song at
-//! all is told from its first part only, as files held over the window are asked it.
+//! its namespace declarations, of its attributes and of the names in its verse order. Whether a
+//! file is a song at all is told from its first part only, as files held over the window are
+//! asked it.
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -50,6 +51,13 @@ const FIRST_READ: usize = 16 * 1024;
 /// reader copies the namespaces in scope for each element that declares one, so a file of many
 /// thousands of them takes minutes to read, whatever its number of nodes.
 const MOST_NAMESPACES: usize = 64;
+/// The most attributes a file may have, counted by their `=` (each attribute has one; any other
+/// `=` only counts against it): many times any song's. The XML reader compares each attribute
+/// of an element with every one before it, so its time grows with their square: one element of
+/// 500,000 took nearly six minutes, in a file no larger than any song file may be. The
+/// OpenLyrics project's own 36 example songs, chords and all, have 452 at most; and 10,000 on one
+/// element, the most this lets by, read in about a seventh of a second.
+const MOST_ATTRIBUTES: usize = 10_000;
 /// The most names of the verse order read: many times any song's. Names past it are left out, so
 /// "As sung" plays the first this many parts.
 const MOST_IN_ORDER: usize = 1_000;
@@ -139,18 +147,20 @@ fn root_tag_end(text: &str) -> Option<usize> {
 /// Why a file isn't an OpenLyrics song.
 #[derive(Debug, PartialEq, Eq)]
 enum Refused {
-    /// Not well-formed XML, with a document type in it, or with a root that is no `song` of the
-    /// OpenLyrics namespace.
+    /// Not well-formed XML, with a document type in it, with a root that is no `song` of the
+    /// OpenLyrics namespace, or with more namespace declarations or attributes than any song has.
     NotASong,
     /// More nodes than any song has.
     TooLarge,
 }
 
 /// The file parsed: no document type allowed, no more namespace declarations than
-/// [`MOST_NAMESPACES`] (counted first, as the reader's time grows with their square), and no more
-/// nodes than [`MOST_NODES`].
+/// [`MOST_NAMESPACES`] nor attributes than [`MOST_ATTRIBUTES`] (both counted first, as the
+/// reader's time grows with their square), and no more nodes than [`MOST_NODES`].
 fn parse(text: &str) -> Result<roxmltree::Document<'_>, Refused> {
-    if text.matches("xmlns").count() > MOST_NAMESPACES {
+    if text.matches("xmlns").count() > MOST_NAMESPACES
+        || text.bytes().filter(|byte| *byte == b'=').count() > MOST_ATTRIBUTES
+    {
         return Err(Refused::NotASong);
     }
     let options =
@@ -1200,6 +1210,83 @@ mod tests {
             ),
         );
         assert!(is_openlyrics(&quoted));
+    }
+
+    /// `count` attributes on one element, each with a name of its own as short as it can be
+    /// (` a=""` … ` z=""`, ` aa=""` …): a letter, then the rest of its number in letters and
+    /// figures, so no two are alike.
+    fn crowded_attributes(count: usize) -> String {
+        const FIRST: &[u8] = b"abcdefghijklmnopqrstuvwxyz";
+        const REST: &[u8] = b"abcdefghijklmnopqrstuvwxyz0123456789";
+        let mut out = String::with_capacity(count * 8);
+        for at in 0..count {
+            out.push(' ');
+            out.push(char::from(FIRST[at % FIRST.len()]));
+            let mut rest = at / FIRST.len();
+            while rest > 0 {
+                rest -= 1;
+                out.push(char::from(REST[rest % REST.len()]));
+                rest /= REST.len();
+            }
+            out.push_str("=\"\"");
+        }
+        out
+    }
+
+    #[test]
+    fn an_element_crowded_with_attributes_is_refused_unread_and_at_once() {
+        let dir = TempDir::new("crowded");
+        let not_a_song = "could not be read (the file is damaged or isn't an OpenLyrics song file).";
+        // Half a million attributes on one element, in a file no larger than a song file may be:
+        // the XML reader would compare each with every one before it, for minutes. Refused
+        // before it reads a thing, at once.
+        let flood = xml(&format!("<properties{}/>", crowded_attributes(500_000)));
+        assert!(flood.len() as u64 <= LARGEST_SONG_FILE, "{} bytes", flood.len());
+        let began = std::time::Instant::now();
+        assert_eq!(parse(&flood).err(), Some(Refused::NotASong));
+        let took = began.elapsed();
+        assert!(took < std::time::Duration::from_secs(2), "refused, but after {took:?}");
+        let file = dir.write("Crowded.xml", &flood);
+        assert!(is_openlyrics(&file), "it begins as a song");
+        assert_eq!(refused(&file), format!("Crowded.xml {not_a_song}"), "as a damaged song file is");
+        // As many as a file may have, all on one element, are read; one more is refused.
+        let wrapper = xml("<properties/>").matches('=').count();
+        let crowded = |count: usize| xml(&format!("<properties{}/>", crowded_attributes(count)));
+        assert!(parse(&crowded(MOST_ATTRIBUTES - wrapper)).is_ok());
+        assert_eq!(parse(&crowded(MOST_ATTRIBUTES - wrapper + 1)).err(), Some(Refused::NotASong));
+    }
+
+    #[test]
+    fn a_song_with_a_chord_over_every_word_in_two_languages_still_imports() {
+        let dir = TempDir::new("chords");
+        // As full of attributes as the OpenLyrics project's own example songs are at their
+        // fullest (452): a chord over every word of eight verses, each in two languages.
+        let chorded = |words: &str| {
+            words
+                .split("<br/>")
+                .map(|line| {
+                    line.split(' ').map(|word| format!("<chord name=\"G\"/>{word}")).collect::<Vec<_>>().join(" ")
+                })
+                .collect::<Vec<_>>()
+                .join("<br/>")
+        };
+        let verses: String = (1..=8)
+            .map(|n| {
+                let name = format!("v{n}");
+                format!("{}{}", verse(&name, "en", &chorded(GRACE)), verse(&name, "de", &chorded(GNADE)))
+            })
+            .collect();
+        let text =
+            xml(&format!("<properties><titles><title>Grace</title></titles></properties><lyrics>{verses}</lyrics>"));
+        let attributes = text.matches('=').count();
+        assert!((440..MOST_ATTRIBUTES).contains(&attributes), "{attributes}");
+        let file = dir.write("Chords.xml", &text);
+        let read = imported(&file).expect("imported");
+        assert_eq!(read.song.groups.len(), 8, "a group for each verse, its two languages paired");
+        assert_eq!(
+            slides(&read.song)[0],
+            ("Verse 1".to_owned(), Some(GRACE.replace("<br/>", "\n")), Some(GNADE.replace("<br/>", "\n")))
+        );
     }
 
     #[test]
