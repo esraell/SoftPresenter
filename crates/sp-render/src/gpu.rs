@@ -1090,8 +1090,8 @@ mod tests {
             |a: (DeviceType, Backend), b: (DeviceType, Backend)| adapter_order(a.0, a.1) < adapter_order(b.0, b.1);
         // What was wrong before: an OpenGL adapter of a "better" kind came before a Vulkan or
         // a DirectX 12 one. (Software graphics that OpenGL calls `Other` still come before
-        // DirectX 12's own, which says it runs on the processor: what keeps them behind it is
-        // that OpenGL is not started while DirectX 12 gives a device.)
+        // DirectX 12's own in this order, which goes by the kind: what keeps them behind is
+        // that the choice knows them by their names too, and tries software graphics last.)
         assert!(before((DeviceType::IntegratedGpu, Backend::Vulkan), (DeviceType::DiscreteGpu, Backend::Gl)));
         assert!(before((DeviceType::Other, Backend::Dx12), (DeviceType::IntegratedGpu, Backend::Gl)));
         // Kept as it was: a discrete card before an integrated chip, and Vulkan before
@@ -1104,5 +1104,110 @@ mod tests {
                 assert!(before(*a, *b), "{a:?} before {b:?}");
             }
         }
+    }
+
+    /// What `vello::util::choose_adapter` chooses among adapters given as (kind, backend,
+    /// whether it makes a device): `first` are those of the backends started with the app,
+    /// `later` those of the backends started only if needed. The adapter chosen, and whether
+    /// the later backends were started.
+    fn chosen(
+        first: &[(DeviceType, Backend, bool)],
+        later: &[(DeviceType, Backend, bool)],
+    ) -> (Option<(DeviceType, Backend)>, bool) {
+        use vello::util::{adapter_order, choose_adapter, runs_on_processor};
+        let in_order = |listed: &[(DeviceType, Backend, bool)]| {
+            let mut listed = listed.to_vec();
+            listed.sort_by_key(|(kind, backend, _)| adapter_order(*kind, *backend));
+            listed.into_iter().map(|adapter| (adapter, runs_on_processor("", adapter.0))).collect::<Vec<_>>()
+        };
+        let mut asked = Vec::new();
+        let (made, started) = choose_adapter(
+            &mut asked,
+            in_order(first),
+            |_| in_order(later),
+            |asked: &mut Vec<(DeviceType, Backend)>, (kind, backend, makes), _| {
+                asked.push((kind, backend));
+                makes.then_some((kind, backend))
+            },
+        );
+        // An adapter is never asked twice, and none after the one that made a device.
+        let mut once = asked.clone();
+        once.dedup();
+        assert_eq!(once, asked);
+        assert_eq!(made.map(|(adapter, _)| adapter), asked.last().copied().filter(|_| made.is_some()));
+        // The adapter chosen is said to be of the later backends exactly when it is.
+        if let Some((adapter, of_later)) = made {
+            assert_eq!(of_later, later.iter().any(|(kind, backend, _)| (*kind, *backend) == adapter));
+        }
+        (made.map(|(adapter, _)| adapter), started)
+    }
+
+    #[test]
+    fn opengl_is_started_only_without_a_real_gpu_and_software_graphics_come_last() {
+        use Backend::{Dx12, Gl, Vulkan};
+        use DeviceType::{Cpu, DiscreteGpu, IntegratedGpu, Other};
+        let warp = (Cpu, Dx12, true);
+        // An ordinary PC: its Vulkan driver makes the device, and OpenGL is never started,
+        // whatever it would have listed.
+        assert_eq!(chosen(&[(IntegratedGpu, Vulkan, true)], &[]), (Some((IntegratedGpu, Vulkan)), false));
+        assert_eq!(
+            chosen(&[(IntegratedGpu, Vulkan, true), (IntegratedGpu, Dx12, true), warp], &[(DiscreteGpu, Gl, true)]),
+            (Some((IntegratedGpu, Vulkan)), false)
+        );
+        // Vulkan refuses, DirectX 12 makes the device: still no OpenGL.
+        assert_eq!(
+            chosen(&[(IntegratedGpu, Vulkan, false), (IntegratedGpu, Dx12, true), warp], &[(IntegratedGpu, Gl, true)]),
+            (Some((IntegratedGpu, Dx12)), false)
+        );
+        // A PC whose only real driver is an OpenGL one: DirectX 12 lists only Windows' software
+        // graphics, so OpenGL is started and its GPU draws.
+        assert_eq!(chosen(&[warp], &[(IntegratedGpu, Gl, true)]), (Some((IntegratedGpu, Gl)), true));
+        assert_eq!(chosen(&[warp], &[(Other, Gl, true)]), (Some((Other, Gl)), true));
+        assert_eq!(chosen(&[], &[(DiscreteGpu, Gl, true)]), (Some((DiscreteGpu, Gl)), true));
+        // Its OpenGL adapter is refused (an old chip without compute shaders): the software
+        // graphics found first draw, and the start does not fail.
+        assert_eq!(chosen(&[warp], &[(IntegratedGpu, Gl, false)]), (Some((Cpu, Dx12)), true));
+        // A real GPU that refuses, then nothing real through OpenGL either.
+        assert_eq!(chosen(&[(IntegratedGpu, Dx12, false), warp], &[(Other, Gl, false)]), (Some((Cpu, Dx12)), true));
+        // Only software graphics: OpenGL is started to look, lists nothing, and they draw.
+        assert_eq!(chosen(&[warp], &[]), (Some((Cpu, Dx12)), true));
+        // Software graphics of the first backends before software graphics through OpenGL.
+        assert_eq!(chosen(&[warp], &[(Cpu, Gl, true)]), (Some((Cpu, Dx12)), true));
+        assert_eq!(chosen(&[(Cpu, Dx12, false)], &[(Cpu, Gl, true)]), (Some((Cpu, Gl)), true));
+        // Nothing at all, or nothing that makes a device: none is chosen (the app then says
+        // this computer's graphics can't run it).
+        assert_eq!(chosen(&[], &[]), (None, true));
+        assert_eq!(chosen(&[(Cpu, Dx12, false)], &[(IntegratedGpu, Gl, false)]), (None, true));
+        // The order among real GPUs is as it was: a discrete card before an integrated chip,
+        // and Vulkan before DirectX 12 for the same chip.
+        assert_eq!(
+            chosen(&[(IntegratedGpu, Vulkan, true), (DiscreteGpu, Dx12, true)], &[]),
+            (Some((DiscreteGpu, Dx12)), false)
+        );
+        assert_eq!(
+            chosen(&[(IntegratedGpu, Dx12, true), (IntegratedGpu, Vulkan, true)], &[]),
+            (Some((IntegratedGpu, Vulkan)), false)
+        );
+    }
+
+    #[test]
+    fn software_graphics_are_known_by_name_where_opengl_calls_them_something_else() {
+        use vello::util::{choose_adapter, runs_on_processor};
+        assert!(runs_on_processor("D3D12 (Microsoft Basic Render Driver)", DeviceType::Other));
+        assert!(runs_on_processor("llvmpipe (LLVM 15.0.7, 256 bits)", DeviceType::IntegratedGpu));
+        assert!(runs_on_processor("Anything", DeviceType::Cpu));
+        assert!(!runs_on_processor("Intel(R) HD Graphics 4600", DeviceType::IntegratedGpu));
+        // So Windows' software graphics shown through OpenGL as "other" do not come before
+        // DirectX 12's own, on which the painters know to work the early stages out themselves.
+        let first = vec![(
+            "Microsoft Basic Render Driver",
+            runs_on_processor("Microsoft Basic Render Driver", DeviceType::Cpu),
+        )];
+        let later = vec![(
+            "D3D12 (Microsoft Basic Render Driver)",
+            runs_on_processor("D3D12 (Microsoft Basic Render Driver)", DeviceType::Other),
+        )];
+        let (made, started) = choose_adapter(&mut (), first, |_| later, |_, name, _| Some(name));
+        assert_eq!((made, started), (Some(("Microsoft Basic Render Driver", false)), true));
     }
 }

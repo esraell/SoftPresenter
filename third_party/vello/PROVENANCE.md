@@ -151,10 +151,15 @@ Everything is marked `SoftPresenter:` in the source. Removed from the published 
   (the tests' own, on Linux), so that a new field is filled in one place.
   On Windows the instance is made with Vulkan and DirectX 12 only, unless one of those three
   variables is set (`backends_to_start`): upstream starts every backend, and starting OpenGL
-  loads `opengl32.dll` and makes a WGL context at every start. OpenGL is started, in a new
-  instance that takes the first one's place, only when the first gave no device: by
-  `device(None)` itself, and by the caller (`start_later_backends`) where there is a window,
-  whose surface must be made again from the new instance.
+  loads `opengl32.dll` and makes a WGL context at every start. OpenGL is started, in a second
+  instance, only when no real GPU of the first made a device (`choose_adapter`): a real GPU
+  through OpenGL is then tried before software graphics (Windows' own through DirectX 12
+  first), which are known by their kind and, through OpenGL, by their names
+  (`runs_on_processor`). `device(None)` does this itself; for a window,
+  `device_for_window` does, taking a function that makes the window's surface, since a
+  surface belongs to its instance and is made again from the second. When the device comes
+  from the second instance it takes the first one's place. `later_started` says whether
+  OpenGL was started.
   A `listed` field keeps every adapter the choice was made among, in the order tried, with
   whether it can draw to the window asked for: SoftPresenter's log says them.
 - **`src/lib.rs`, stages on the processor (`RendererOptions::use_cpu`):** Vello can run every

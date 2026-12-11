@@ -500,9 +500,7 @@ pub(crate) fn adapters_words(listed: &[Listed<'_>], chosen: Option<usize>, all: 
 /// says are (`DeviceType::Cpu`), and those known by their names where OpenGL, which cannot
 /// say, shows them as another kind (Windows' software graphics, Mesa's, SwiftShader).
 pub(crate) fn software_graphics(name: &str, kind: wgpu::DeviceType) -> bool {
-    let name = name.to_ascii_lowercase();
-    kind == wgpu::DeviceType::Cpu
-        || ["basic render driver", "llvmpipe", "softpipe", "swiftshader"].iter().any(|known| name.contains(known))
+    sp_render::vello::util::runs_on_processor(name, kind)
 }
 
 #[cfg(test)]
