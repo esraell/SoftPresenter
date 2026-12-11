@@ -3785,14 +3785,13 @@ impl App {
                     .with_min_inner_size(winit::dpi::LogicalSize::new(1100.0, 700.0));
             }
         }
-        // A run that only saves a picture of the window stays out of the way: its windows open
-        // behind everything else and do not take the keyboard, so whoever is using the
-        // computer is not interrupted.
+        // Quiet and capture runs do not take the keyboard. Their windows normally open
+        // behind everything else.
         let quiet = self.options.capture_home.is_some() || std::env::var_os("SOFTPRESENTER_QUIET").is_some();
         let home_attrs = if quiet {
             // Testing aid: SOFTPRESENTER_HOME_ON_TOP keeps the operator's window visible for
-            // repaint measurements while the quiet copy leaves the keyboard alone.
-            let level = if testing_aids::set("SOFTPRESENTER_HOME_ON_TOP") {
+            // a repaint measurement on macOS, where a covered window stops drawing the preview.
+            let level = if cfg!(target_os = "macos") && testing_aids::set("SOFTPRESENTER_HOME_ON_TOP") {
                 winit::window::WindowLevel::AlwaysOnTop
             } else {
                 winit::window::WindowLevel::AlwaysOnBottom

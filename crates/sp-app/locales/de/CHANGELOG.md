@@ -4,6 +4,57 @@ Aus CHANGELOG.md übersetzt, Version für Version. Noch nicht von einem Muttersp
 
 > Translated from [CHANGELOG.md](../../../../CHANGELOG.md); not yet reviewed by a native German speaker. Every `## ` heading and every `### New`, `### Better` and `### Fixed` stays exactly as CHANGELOG.md writes it. What's new shows a version in German when this file has it, and in English otherwise. See docs/translating.md.
 
+## 0.9.0-dev.34 — 9 December 2026 (development build)
+
+TimelyChurch verbindet sich per Kopplungscode, und alle Editoren haben dieselben Einstellungen.
+
+### New
+
+- **TimelyChurch für alle Gemeinden.** Unter Einstellungen › Integrationen › TimelyChurch ist die Adresse bereits hinterlegt, und Gemeinden mit dem Tarif Growth oder Pro brauchen nur den Kopplungscode, den ein Administrator in TimelyChurch unter Worship › Setlists › Devices erstellt.
+- **Format für Timer auf der Bühne.** Ein „Timer“ im Bühnenlayout hat dasselbe Menü „Format“ wie ein Textfeld mit einem Timer, und „Automatisch“ zeigt 25:00 statt 00:25:00.
+- **Eckig oder abgerundet.** Im Tab „Form“ hat ein Rechteck den Regler „Ecken“ von 0 % (eckig) bis 100 % (ganz runde Enden).
+- **„Anzeigen für“ bei Videos.** In einer Medienliste kannst du für ein Video eine Dauer einstellen, und die Liste geht zum nächsten Eintrag, sobald diese Zeit abgelaufen ist oder das Video vorher endet.
+- **Neue Präsentation.** Command-N (Ctrl-N unter Windows und Linux) öffnet „Neue Präsentation“, wo du einen Namen eingibst und mit Text, einer leeren Folie, Bildern, einem PDF oder einer Präsentationsdatei beginnst. Die App nennt jetzt alles davon Präsentationen, und Lieder sind eine eigene Art von Präsentation. In der Bibliothek gibt es „Alle Präsentationen“, eine Bibliothek mit beiden Arten kann nur „Lieder“ oder nur „Andere“ zeigen, und die Suche kennzeichnet jeden Treffer mit „LIED“ oder „FOLIEN“.
+- **Dasselbe Lied zweimal im Ablauf.** Du kannst ein Lied oder eine Bibelstelle erneut in den Ablauf aufnehmen, um das Lied später im Gottesdienst noch einmal zu singen oder die Bibelstelle noch einmal vorzulesen, und jeder Eintrag wird an seiner eigenen Stelle gezeigt.
+- **Zurück zum Bühnenaussehen.** Eine neue Uhr, ein neuer Timer oder ein anderes neues Element in einem Bühnenlayout übernimmt sein Aussehen aus den mitgelieferten Layouts (die Uhr rechts, der Timer grün), und „Mehr › Zurück zum Bühnenaussehen“ stellt es wieder her, so wie „Stil zurücksetzen“ bei einem Feld auf einer Folie.
+
+### Better
+
+- **Weniger Anfragen an TimelyChurch.** Wenn TimelyChurch SoftPresenter um eine Pause bittet, wartet SoftPresenter die angegebene Zeit ab, auch wenn du „Jetzt prüfen“ drückst.
+- **Kopplungscodes werden vorher geprüft.** SoftPresenter sendet einen TimelyChurch-Kopplungscode nur mit 8 bis 12 Zeichen, damit ein Tippfehler keinen der fünf erlaubten Fehlversuche pro Stunde verbraucht.
+- **Die Verbindung zu TimelyChurch bleibt erhalten.** Wenn TimelyChurch den Computer kurz nicht erkennt oder der Schlüsselbund beim Start gesperrt ist, wartet SoftPresenter und versucht es erneut, ohne die Verbindung zu trennen oder einen neuen Kopplungscode zu verlangen.
+- **Die Einstellungen für TimelyChurch sind klarer.** In der Zeile eines Ablaufs steht, wenn er darauf wartet, dass sein Lied von den Bildschirmen verschwindet, ein Kopplungscode mit falscher Länge bleibt im Feld und „Verbinden“ ist ausgegraut, und wenn du bei der Frage des Mac-Schlüsselbunds „Ablehnen“ wählst, bittet dich die Seite, „Jetzt prüfen“ zu drücken und „Immer erlauben“ zu wählen.
+- **Formen sind leichter zu finden.** „Neu › Form“ zeigt ein kleines Bild neben dem Namen jeder Form, mit dem einfachen Rechteck zuerst.
+- **Eine Kachel zum Hinzufügen in der Mediathek.** Nach dem letzten Bild oder Video in „Alle Medien“ steht die Kachel „Hinzufügen“ mit gestricheltem Rand in der Größe eines Bilds, die das Fenster zur Dateiauswahl öffnet und Dateien annimmt, die du auf sie ziehst.
+- **„Autostart“ ist ein Schalter.** Im Editor ist „Autostart“ in einem Feld mit einem Timer jetzt ein grüner Schalter, an dem du siehst, ob er eingeschaltet ist.
+- **„Abspielen“ direkt in der Medienliste.** Eine Medienliste zeigt „Abspielen“ und die Anzeigedauer der Bilder jetzt direkt über den Bildern, und während die Liste läuft, steht an jedem Bild seine Zeit.
+- **Videos, die langsam starten.** Wenn ein Video auf dem Mac noch nicht gestartet ist, sagt die Meldung jetzt, dass macOS möglicherweise um Zugriff auf den Ordner bittet, und SoftPresenter belastet den Computer beim Warten weniger.
+- **Verborgenes Fenster unter Linux.** Wenn der Desktop das Fenster nicht zeigt, reagieren `sp`, die Fernbedienung und die Tasten ohne eine Sekunde Verzögerung, und das Protokoll füllt sich dabei nicht mehr.
+- **Die Bildschirme erholen sich nach einem Fehler.** Tritt beim Zeichnen der Bilder für die Bildschirme, NDI und DeckLink ein Fehler auf, startet dieser Teil von SoftPresenter von selbst neu und zeichnet wieder, was zu sehen war, und wenn der Fehler sofort wieder auftritt, blendet er die Folie, Medien, Ankündigung, Grafiken und die Nachricht aus und zeigt eine Meldung. Die Ausgaben bleiben sichtbar, und wenn die Fehler auch bei leerem Bildschirm weiter auftreten, behalten sie ihr letztes Bild, bis SoftPresenter neu gestartet wird.
+- **Der Design-Editor zeigt, was in jedem Feld steht.** Ein kleiner Hinweis an jedem Textfeld der Vorlage benennt seinen Inhalt, eine Zeile unter der Folie warnt, wenn Lieder ohne Haupttext auf die Bildschirme kämen, und „Echtes Lied“ zeigt ein Lied aus deiner Bibliothek so, wie es auf den Bildschirmen aussieht.
+- **TimelyChurch-Kopplungscode.** Die Felder für den Code sind so angeordnet wie der Code selbst (vier, Bindestrich, vier), Buchstaben werden großgeschrieben, und ein eingefügter Code füllt alle Felder. Sobald das letzte Feld voll ist, stellt SoftPresenter die Verbindung ohne einen Klick auf „Verbinden“ her, einmal pro Code, sodass ein erneut eingegebener, bereits abgelehnter Code keinen weiteren der fünf Fehlversuche pro Stunde verbraucht, und bei einem längeren Code brauchst du weiterhin „Verbinden“ oder Enter.
+- **Uhren.** Ob auf einer Folie, in einem Design, auf einer Grafik oder auf der Bühne, eine Uhr hat dieselben Einstellungen für das 12- oder 24-Stunden-Format oder die Einstellung des Computers, mit oder ohne Sekunden.
+- **Lieder in zwei Sprachen.** Beim Import eines zweisprachigen Lieds (Englisch mit Russisch oder Ukrainisch, in beliebiger Reihenfolge) kommt die Übersetzung jeder Folie auf dieselbe Folie. „Wie geschrieben importieren“ übernimmt die Sprachen so, wie sie in der Datei stehen. Bei jedem Textimport wird ein mehrfach ausgeschriebener Refrain einmal übernommen und in der geschriebenen Reihenfolge gesungen.
+- **Dieselben Einstellungen in jedem Editor.** Verknüpfter Text (Uhr, Timer, Notizen, nächste Folie, Liedtitel und weitere Inhalte) wird in den Editoren für Folien, Grafiken, Designs und Bühnenlayouts gleich hinzugefügt und hat dieselben Einstellungen.
+- **Kontur, Verlauf und Ecken überall gleich.** Die Kontur einer Form und der Verlauf einer Füllung haben in jedem Editor dieselben Einstellungen, und für ein Bildschirmbild im Bühnenlayout gibt es denselben Regler „Ecken“ wie für ein Rechteck.
+- **Der Timer in der oberen Leiste.** Laufen mehrere Timer, zeigt ein Klick auf den Timer in der oberen Leiste den nächsten laufenden Timer in der Reihenfolge des Tabs „Timer“.
+- **Die Uhr in Nachrichten.** {Clock} in einer Nachricht zeigt die Uhrzeit im 12- oder 24-Stunden-Format der Computeruhr.
+
+### Fixed
+
+- **Bauchbinden mit einem eigenen Feld.** Wenn eine Liedvorlage nur ein von dir hinzugefügtes Feld hatte, zeichnete sie die Übersetzung über den Haupttext, selbst wenn das Feld „Haupttext“ hieß, und jetzt kommt der Haupttext in dieses Feld und die Übersetzung bleibt auf diesem Bildschirm weg. Mit so einer Vorlage zeigt eine Bibelstelle nur die erste Übersetzung ohne Stellenangabe, und mit „Mit dieser Vorlage nicht gezeigt › Feld hinzufügen“ kannst du beides wieder ergänzen.
+- **Timer zeigen nur die Zeit.** Ein Timer im Bühnenlayout zeigte „Sermon  00:24:10“ und ein Feld mit einem Timer in der Folienvorschau zeigte „[Timer: Countdown]“, und jetzt zeigen beide nur die Zeit (in der Vorschau die Startzeit des Timers, etwa 05:00).
+- **Video über NDI.** Ein Video hinter dem Text mit etwa der halben Bildrate des NDI-Bildschirms (30 Bilder pro Sekunde bei 59,94 oder 60, 25 oder 24 bei 50) läuft jetzt gleichmäßig.
+- **Schnelle Suche in einer großen Bibliothek.** Bei rund 10.000 Liedern dauerte jeder Tastendruck im Suchfeld eine Fünftelsekunde, und jetzt läuft die Suche im Hintergrund, sodass du flüssig tippen kannst, die bisherigen Treffer sichtbar bleiben und Enter den markierten Treffer öffnet.
+- **Countdown bis zu einer Uhrzeit.** Bei „Countdown bis zu einer Uhrzeit“ gibst du die Zeit im 12- oder 24-Stunden-Format der Computeruhr ein, und sie wird auch so angezeigt. Der Timer zählt jetzt wie die anderen nur, solange er läuft, also drück vor dem Gottesdienst „Starten“, und nach dem Anhalten bleibt die Zeit auf der Karte, auf der Bühne, auf den Folien und in Nachrichten stehen.
+- **Timer auf der Seite der Fernbedienung.** Ein Feld mit einem Timer zeigt auch dort nur dessen Zeit.
+- **Der gespeicherte Schlüssel von VoxLive.** Wenn du die Frage nach dem Zugriff auf den gespeicherten Schlüssel ablehntest, zeigte VoxLive nur „Nicht verbunden“, und jetzt steht in den Einstellungen und Meldungen, dass der Schlüssel nicht gelesen werden konnte, und „Erneut versuchen“ liest ihn noch einmal.
+- **NDI nach einem Update.** Unter Linux wird NDI aus einer früheren Installation wieder verwendet.
+- **Start mit einer großen Liedbibliothek.** Beim Start wird jede Lieddatei nur einmal gelesen, sodass eine große Bibliothek schneller geöffnet ist.
+- **Webseiten auf Grafiken.** Ein Webseitenfeld auf einer Grafik erscheint jetzt auf den Bildschirmen, während sich die Seite früher schloss, sobald die Grafik den Editor verließ.
+- **Die Adresse der kostenpflichtigen Live-Anzeige von VoxLive.** Wenn sp und die Fernbedienung eine Folie oder ein Bühnenlayout lesen, nennen sie den Namen und den Host der Live-Anzeige von VoxLive, ohne ihre Adresse preiszugeben.
+- **Verknüpfter Text in Ankündigungen.** Eine Ankündigung zeigt die Uhrzeit, das Datum, einen Timer oder die Bühnennachricht, mit denen ihre Felder verknüpft sind, wo vorher „[Timer]“ oder „[Timer: name]“ stand.
+
 ## 0.9.0-dev.33 — 7 December 2026 (development build)
 
 Die Bühne zeigt den Text, den du wählst, und Folien starten Timer und Makros.

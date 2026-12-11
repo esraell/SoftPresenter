@@ -4,6 +4,57 @@ Traducido de CHANGELOG.md, versión por versión. Aún no lo ha revisado un habl
 
 > Translated from [CHANGELOG.md](../../../../CHANGELOG.md); not yet reviewed by a native Spanish speaker. Every `## ` heading and every `### New`, `### Better` and `### Fixed` stays exactly as CHANGELOG.md writes it. What's new shows a version in Spanish when this file has it, and in English otherwise. See docs/translating.md.
 
+## 0.9.0-dev.34 — 9 December 2026 (development build)
+
+TimelyChurch se conecta con un código de emparejamiento, y todos los editores tienen los mismos ajustes.
+
+### New
+
+- **TimelyChurch para todas las iglesias.** En Ajustes › Integraciones › TimelyChurch ya viene puesta la dirección del servicio, así que si tu iglesia tiene el plan Growth o Pro, solo hace falta el código de emparejamiento que crea un administrador en TimelyChurch, en Worship › Setlists › Devices.
+- **Formato del temporizador del escenario.** El Temporizador de un diseño del escenario tiene el mismo menú Formato que un cuadro de texto que muestra un temporizador, y Automático muestra 25:00 en vez de 00:25:00.
+- **Esquinas rectas o redondeadas.** La pestaña Forma de un rectángulo tiene un control Esquinas que va del 0 % (esquinas rectas) al 100 % (extremos del todo redondos).
+- **Mostrar durante en vídeos.** En una lista multimedia puedes dar un tiempo a un vídeo, y la lista pasa al siguiente elemento cuando se cumple ese tiempo o cuando termina el vídeo, lo que ocurra antes.
+- **Presentación nueva.** Command-N (Ctrl-N en Windows y Linux) abre Presentación nueva, donde le pones un nombre y empiezas con texto, una diapositiva en blanco, imágenes, un PDF o un archivo de presentación. La aplicación llama ahora presentaciones a todas ellas, y las canciones son un tipo de presentación. La biblioteca muestra Todas las presentaciones, una biblioteca con los dos tipos puede mostrar solo Canciones u Otras, y el cuadro de búsqueda marca cada resultado como CANCIÓN o DIAPOSITIVAS.
+- **La misma canción dos veces en una lista.** Puedes añadir otra vez una canción o un pasaje de la Biblia para cantarlo o leerlo más adelante en el culto, y cada copia se muestra desde su lugar en la lista.
+- **Volver al aspecto del escenario.** Un reloj, un temporizador u otro elemento nuevo de un diseño del escenario toma el aspecto de los diseños incluidos (el reloj a la derecha, el temporizador en verde), y Más › Volver al aspecto del escenario lo recupera, igual que Volver al tema en un cuadro de una diapositiva.
+
+### Better
+
+- **El límite de consultas de TimelyChurch.** Cuando TimelyChurch pide a SoftPresenter que espere, SoftPresenter deja de hacer consultas hasta que pasa el plazo indicado, incluso si pulsas Comprobar ahora.
+- **El código de emparejamiento se comprueba antes.** Si un código de emparejamiento de TimelyChurch tiene menos de 8 caracteres o más de 12, SoftPresenter lo rechaza antes de enviarlo, así que un error al escribirlo no gasta uno de los cinco intentos fallidos por hora que admite TimelyChurch.
+- **Se conserva la conexión con TimelyChurch.** Si TimelyChurch deja de reconocer el ordenador por un momento, o si el llavero está bloqueado al arrancar, SoftPresenter espera y vuelve a intentarlo sin perder la conexión ni pedir otro código de emparejamiento.
+- **Los ajustes de TimelyChurch son más claros.** La fila de una lista indica si está esperando a que su canción salga de pantalla, un código con una longitud incorrecta se queda en su campo con Conectar desactivado y, si eliges Denegar cuando pregunta el Llavero del Mac, la página te indica que pulses Comprobar ahora y elijas Permitir siempre.
+- **Las formas se encuentran más fácilmente.** Añadir › Forma muestra un dibujo pequeño de cada forma junto a su nombre, con el rectángulo sencillo primero.
+- **Un recuadro Añadir en la mediateca.** Después de la última imagen o vídeo en Todo, aparece un recuadro Añadir con borde discontinuo y del tamaño de una imagen, que abre la ventana para elegir archivos y acepta los que sueltes encima.
+- **Autoinicio es un interruptor.** En el editor, Autoinicio en un cuadro de temporizador es ahora un interruptor verde en el que se ve si está activado.
+- **Reproducir en la propia vista de la lista multimedia.** Una lista multimedia muestra ahora Reproducir y el tiempo que dura cada imagen justo encima de las imágenes, y cada una indica su tiempo mientras se reproduce la lista.
+- **Vídeos que tardan en empezar.** En un Mac, el aviso de que un vídeo no ha empezado dice ahora que macOS puede estar pidiendo permiso para abrir su carpeta, y SoftPresenter hace menos trabajo mientras espera.
+- **Ventana oculta en Linux.** Si el escritorio oculta la ventana, ya no se retrasa un segundo la respuesta de `sp`, del mando del móvil ni de las teclas, y el registro ya no se llena.
+- **Las pantallas se recuperan de un fallo.** Si falla la parte de SoftPresenter que dibuja las pantallas y las salidas NDI y DeckLink, se reinicia sola y vuelve a dibujar lo que había en pantalla, y si el fallo se repite enseguida, retira la diapositiva, el contenido multimedia, el anuncio, los gráficos y el mensaje, y muestra un aviso. Las salidas nunca se quedan a oscuras y, si los fallos continúan con la pantalla vacía, conservan la última imagen hasta que se reinicia SoftPresenter.
+- **El editor de temas muestra lo que contiene cada cuadro.** Cada cuadro de texto de una plantilla lleva una etiqueta que indica qué texto contiene, una línea bajo la diapositiva avisa si las canciones se mostrarían sin su texto principal y Canción real muestra una canción de tu biblioteca tal como se verá en las pantallas.
+- **Código de emparejamiento de TimelyChurch.** El código se escribe en casillas dispuestas como el código (cuatro, un guion, cuatro), las letras pasan a mayúsculas y, si lo pegas, se llenan todas las casillas. Al llenar la última casilla, SoftPresenter se conecta sin pulsar Conectar, una sola vez por código, así que volver a escribir un código rechazado no gasta otro de los cinco intentos fallidos por hora de TimelyChurch, y para un código más largo aún hace falta pulsar Conectar o Intro.
+- **Relojes.** Un reloj tiene los mismos ajustes en una diapositiva, un tema, un gráfico o el escenario, con el formato de 12 o 24 horas o el que use el ordenador, con o sin segundos.
+- **Canciones en dos idiomas.** Las canciones escritas en dos idiomas (inglés con ruso o ucraniano, en cualquier orden) se importan con la traducción de cada diapositiva en la misma diapositiva. Importar tal como está escrito trae la canción con los idiomas tal como están en el archivo. Al importar cualquier texto, un estribillo escrito varias veces se importa una sola vez y se canta en el orden escrito.
+- **Los mismos ajustes en todos los editores.** El texto vinculado (el reloj, los temporizadores, las notas, la diapositiva siguiente, el título de la canción y demás) se añade del mismo modo y tiene los mismos ajustes en los editores de diapositivas, gráficos, temas y diseños del escenario.
+- **El mismo contorno, degradado y redondeo en todas partes.** El contorno de una forma y el degradado de un relleno tienen los mismos controles en todos los editores, y la imagen de una pantalla en un diseño del escenario tiene el mismo control Esquinas que un rectángulo.
+- **El temporizador de la barra superior.** Con varios temporizadores en marcha, un clic en el de la barra superior muestra el siguiente que esté en marcha, en el orden de la pestaña Temporizadores.
+- **El reloj en los mensajes.** {Clock} en un mensaje muestra la hora según el formato de 12 o 24 horas del reloj del ordenador.
+
+### Fixed
+
+- **Tercios inferiores con un cuadro propio.** Si una plantilla de canciones solo tenía un cuadro añadido por ti, aunque se llamara Principal, ponía la traducción encima del texto principal, y ahora pone el texto principal en ese cuadro y omite la traducción en esa pantalla. Con esa plantilla, un pasaje de la Biblia muestra solo su primera traducción, sin la referencia, y No se muestra con esta plantilla › Añadir un cuadro permite recuperar lo que falta.
+- **Los temporizadores muestran solo el tiempo.** Un temporizador en un diseño del escenario mostraba “Sermon  00:24:10” y un cuadro de temporizador mostraba “[Timer: Countdown]” en las vistas previas de las diapositivas, y ahora ambos muestran solo el tiempo (en la vista previa, el tiempo del que parte el temporizador, como 05:00).
+- **Vídeo por NDI.** Un vídeo detrás del texto que va a cerca de la mitad de la frecuencia de una pantalla NDI (30 fotogramas por segundo a 59,94 o 60, o 25 o 24 a 50) se mueve ahora con fluidez.
+- **Búsqueda rápida en una biblioteca grande.** Al escribir en el cuadro de búsqueda de una biblioteca de unas 10.000 canciones, cada tecla llevaba un quinto de segundo, y ahora la búsqueda se hace en segundo plano para que puedas seguir escribiendo, ver los resultados anteriores mientras busca y abrir con Intro el resultado resaltado.
+- **Cuenta atrás hasta una hora.** La hora de Atrás hasta una hora se escribe y se muestra con el formato de 12 o 24 horas del reloj del ordenador. Ahora solo cuenta mientras está en marcha, como los demás temporizadores, así que pulsa Iniciar antes del culto, y al pararlo se queda quieto en su tarjeta, en el escenario, en las diapositivas y en los mensajes.
+- **Temporizadores en la página del móvil.** Un cuadro de temporizador muestra también allí solo el tiempo.
+- **La clave guardada de VoxLive.** Si respondías que no cuando el ordenador pedía usar la clave guardada de VoxLive, este solo mostraba “No conectado”, y ahora Ajustes y los avisos dicen que no se pudo leer la clave y Reintentar vuelve a leerla.
+- **NDI después de una actualización.** En Linux se vuelve a usar el NDI que instaló una versión anterior.
+- **Inicio con una biblioteca grande de canciones.** Cada archivo de canción se lee una sola vez al arrancar, así que una biblioteca grande se abre antes.
+- **Páginas web en gráficos.** Un cuadro de página web en un gráfico se muestra en las pantallas, cuando antes la página se cerraba al sacar el gráfico del editor.
+- **La dirección de la pantalla en directo de pago de VoxLive.** Cuando sp y la página del móvil leen una diapositiva o un diseño del escenario, dan el nombre de la pantalla en directo de VoxLive y su servidor, sin dar su dirección.
+- **Texto vinculado en los anuncios.** Un anuncio muestra la hora, la fecha, un temporizador o el mensaje al escenario al que están vinculados sus cuadros, donde antes se leía “[Timer]” o “[Timer: name]”.
+
 ## 0.9.0-dev.33 — 7 December 2026 (development build)
 
 El escenario muestra el texto que eliges, y las diapositivas inician temporizadores y macros.
