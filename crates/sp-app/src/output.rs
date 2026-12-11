@@ -10,6 +10,7 @@ use sp_model::{Slide, Theme, Uuid};
 use sp_ndi::NdiOutput;
 
 mod decklink;
+mod gpu_memory;
 mod held;
 mod next_picture;
 pub use decklink::DeckLinkStatus;
@@ -59,6 +60,28 @@ fn fine_timer_words(raised: bool, before: Option<sp_winapi::TimerResolution>) ->
 
 /// A video picture that takes this long to hand to the GPU says in the log where the time went.
 const SLOW_VIDEO_COPY: Duration = Duration::from_millis(100);
+
+/// The line for a video picture that was slow to hand to the GPU: how long it took in all,
+/// `making` of it for a new texture, and the rest call by call (`sp_render::PlanesWork`), so a
+/// call that waited for another thread's work in the graphics library is named.
+fn slow_copy_words(copying: Duration, making: Duration, work: sp_render::PlanesWork) -> String {
+    let ms = |time: Duration| format!("{:.1} ms", time.as_secs_f64() * 1000.0);
+    let colours = work.colours + work.binding + work.recording + work.submit;
+    format!(
+        "A picture of the video took {} to hand to the GPU: {} making its texture, {} making the textures its \
+         planes go into, {} handing over their bytes, {} asking for the colours ({} writing the colours' rows, {} \
+         binding the textures, {} recording the pass, {} handing it to the GPU's queue)",
+        ms(copying),
+        ms(making),
+        ms(work.textures),
+        ms(work.bytes),
+        ms(colours),
+        ms(work.colours),
+        ms(work.binding),
+        ms(work.recording),
+        ms(work.submit)
+    )
+}
 
 /// Everything the output needs to draw one picture. Immutable once sent.
 #[derive(Clone)]
@@ -2654,6 +2677,8 @@ struct Output {
     /// window that changed size were last said (see `resize`).
     adapter: Option<wgpu::Adapter>,
     present_modes_said: Vec<(Uuid, crate::applog::Sparing)>,
+    /// The graphics library's blocks of GPU memory as last looked at (see `output/gpu_memory.rs`).
+    gpu_memory: gpu_memory::Watch,
     /// The live preview: what the window is told, the two textures drawn into, and when the
     /// last was drawn.
     live_preview: Arc<LivePreview>,
@@ -3060,6 +3085,14 @@ fn restarts_over_words() -> String {
     )
 }
 
+/// The line for a screen's window that said its size is nothing, as a minimised one does.
+fn minimised_words(name: &str, (w, h): (u32, u32)) -> String {
+    format!(
+        "The window of \"{name}\" says it has no size (minimised): its pictures go on being drawn at {w} x {h}, and \
+         nothing is set up again"
+    )
+}
+
 /// The screens' painter, readied for video: made as the thread starts, and again each time it
 /// starts over (see `Output::start_again`). `None`, with the log told, where it can't be made.
 fn screens_painter(device: &wgpu::Device, queue: &wgpu::Queue) -> Option<Painter> {
@@ -3221,6 +3254,7 @@ impl Output {
             fine_timer_said: false,
             adapter: None,
             present_modes_said: Vec::new(),
+            gpu_memory: gpu_memory::Watch::default(),
             live_preview,
             waker,
             preview_targets: Vec::new(),
@@ -3510,6 +3544,9 @@ fn serve(output: &mut Output, rx: &Receiver<OutputMsg>) {
                     if !same_video {
                         output.video_picture = None;
                         output.video_texture = None;
+                        // The GPU memory's blocks before the new video's first picture, to
+                        // set beside them should that picture be held.
+                        output.look_at_gpu_memory();
                     }
                     // A video box that stops playing goes back to its still.
                     for (file, _) in &output.frame.slide_video {
@@ -3896,6 +3933,19 @@ impl Output {
             ));
         }
         crate::applog::event("output", &line);
+        // Whether the graphics library took a block of GPU memory meanwhile, which holds every
+        // thread that draws (see `output/gpu_memory.rs`).
+        self.look_at_gpu_memory();
+    }
+
+    /// Looks at the graphics library's blocks of GPU memory, and says in the log when they are
+    /// seen for the first time or have changed since the last look (see `output/gpu_memory.rs`):
+    /// when a video starts or stops and once a minute, to have the blocks from before, and after
+    /// a pass that was held.
+    fn look_at_gpu_memory(&mut self) {
+        if let Some(line) = self.gpu_memory.look(&self.device, Instant::now()) {
+            crate::applog::event("gpu", &line);
+        }
     }
 
     /// Says in the log, for each NDI source that has had a hitch since this last looked (a new
@@ -4254,7 +4304,12 @@ impl Output {
     fn resize(&mut self, id: Uuid, w: u32, h: u32) {
         let Some(target) = self.targets.iter_mut().find(|target| target.id == id) else { return };
         // A minimised window reports zero; keep the last real size until it comes back.
-        if w == 0 || h == 0 || (w == target.config.width && h == target.config.height) {
+        if w == 0 || h == 0 {
+            // Said with its time, to set beside a pass held then: nothing is done for it here.
+            crate::applog::event("output", &minimised_words(&target.name, (target.config.width, target.config.height)));
+            return;
+        }
+        if w == target.config.width && h == target.config.height {
             return;
         }
         target.config.width = w;
@@ -5360,6 +5415,7 @@ impl Output {
         };
         if self.timing.report_each_minute("output", extra) {
             self.video_pictures = 0;
+            self.look_at_gpu_memory();
         }
     }
 
@@ -5982,20 +6038,8 @@ impl Output {
             // A picture that was slow to reach the GPU says where the time went: the screens
             // wait for nothing else meanwhile.
             if copying >= SLOW_VIDEO_COPY {
-                let ms = |time: Duration| format!("{:.1} ms", time.as_secs_f64() * 1000.0);
                 let work = if as_planes { painter.planes_work() } else { sp_render::PlanesWork::default() };
-                crate::applog::event(
-                    "video",
-                    &format!(
-                        "A picture of the video took {} to hand to the GPU: {} making its texture, {} making the \
-                         textures its planes go into, {} handing over their bytes, {} asking for the colours",
-                        ms(copying),
-                        ms(making),
-                        ms(work.textures),
-                        ms(work.bytes),
-                        ms(work.pass)
-                    ),
-                );
+                crate::applog::event("video", &slow_copy_words(copying, making, work));
             }
             if let Some(shown) = shown {
                 held.add(Part::VideoCopy, For::Nothing, copying);
@@ -7194,6 +7238,39 @@ fn capture_wanted() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_slow_video_copy_says_which_call_waited() {
+        let ms = Duration::from_micros;
+        let work = sp_render::PlanesWork {
+            textures: ms(0),
+            bytes: ms(800),
+            colours: ms(979_000),
+            binding: ms(40),
+            recording: ms(30),
+            submit: ms(30),
+        };
+        assert_eq!(
+            slow_copy_words(ms(981_000), ms(1_100), work),
+            "A picture of the video took 981.0 ms to hand to the GPU: 1.1 ms making its texture, 0.0 ms making the \
+             textures its planes go into, 0.8 ms handing over their bytes, 979.1 ms asking for the colours (979.0 ms \
+             writing the colours' rows, 0.0 ms binding the textures, 0.0 ms recording the pass, 0.0 ms handing it to \
+             the GPU's queue)"
+        );
+        // A picture that came as colours already (no planes) says nothing went into them.
+        let said = slow_copy_words(ms(120_000), ms(119_000), sp_render::PlanesWork::default());
+        assert!(said.starts_with("A picture of the video took 120.0 ms to hand to the GPU: 119.0 ms making"), "{said}");
+        assert!(said.contains("0.0 ms asking for the colours (0.0 ms writing"), "{said}");
+    }
+
+    #[test]
+    fn a_minimised_window_is_said_with_the_size_it_keeps() {
+        assert_eq!(
+            minimised_words("Main", (1280, 720)),
+            "The window of \"Main\" says it has no size (minimised): its pictures go on being drawn at 1280 x 720, \
+             and nothing is set up again"
+        );
+    }
 
     #[test]
     fn windows_timer_is_raised_only_for_waits_shorter_than_its_tick() {

@@ -353,6 +353,31 @@ pub fn occlusion_changed(occluded: bool) {
     }
 }
 
+/// A drawing of the window that takes this long is said in the log by itself, with when it
+/// began and where its time went: the screens' thread shares the graphics library's locks with
+/// it, so a pass of theirs held at the same moment (`output/held.rs`) can be set beside it.
+const SLOW_DRAWING: Duration = Duration::from_millis(100);
+
+/// The line for one slow drawing, which began at `began_at` (a time of day).
+fn slow_drawing_words(took: Duration, began_at: &str, times: &Times) -> String {
+    let ms = |part: Duration| format!("{:.1} ms", part.as_secs_f64() * 1000.0);
+    let paint = &times.paint;
+    let parts = times.layout + paint.tessellate + paint.upload + paint.acquire + paint.submit + paint.present;
+    format!(
+        "A drawing of the operator's window took {} from {began_at}: laying out {}, tessellating {}, handing over \
+         textures and triangles {}, waiting for the window's picture {}, recording and submitting {}, presenting {}, \
+         the rest {}",
+        ms(took),
+        ms(times.layout),
+        ms(paint.tessellate),
+        ms(paint.upload),
+        ms(paint.acquire),
+        ms(paint.submit),
+        ms(paint.present),
+        ms(took.saturating_sub(parts)),
+    )
+}
+
 /// A drawing of the window is done, having taken `took` in all: what asked for it is counted.
 pub fn drawn(took: Duration) {
     if !on() {
@@ -361,6 +386,11 @@ pub fn drawn(took: Duration) {
     let mut book = book();
     let pending = std::mem::take(&mut book.pending);
     let times = std::mem::take(&mut book.times);
+    if took >= SLOW_DRAWING {
+        let began_at = chrono::Local::now() - chrono::Duration::from_std(took).unwrap_or_default();
+        let began_at = began_at.format("%H:%M:%S%.3f").to_string();
+        crate::applog::event("repaints", &slow_drawing_words(took, &began_at, &times));
+    }
     let minute = &mut book.minute;
     minute.since.get_or_insert_with(Instant::now);
     minute.drawings += 1;
@@ -556,6 +586,21 @@ mod tests {
         assert!(finished, "the window's thread and the asking thread were left waiting on each other");
         noter.join().unwrap();
         asker.join().unwrap();
+    }
+
+    #[test]
+    fn a_slow_drawing_says_when_it_began_and_where_its_time_went() {
+        let ms = Duration::from_millis;
+        let times = Times {
+            layout: ms(2),
+            paint: PaintTimes { tessellate: ms(1), upload: ms(975), acquire: ms(1), submit: ms(2), present: ms(0) },
+        };
+        assert_eq!(
+            slow_drawing_words(Duration::from_micros(981_800), "14:13:57.625", &times),
+            "A drawing of the operator's window took 981.8 ms from 14:13:57.625: laying out 2.0 ms, tessellating 1.0 \
+             ms, handing over textures and triangles 975.0 ms, waiting for the window's picture 1.0 ms, recording \
+             and submitting 2.0 ms, presenting 0.0 ms, the rest 0.8 ms"
+        );
     }
 
     #[test]

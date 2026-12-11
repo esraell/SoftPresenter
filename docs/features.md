@@ -3057,7 +3057,13 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   and how long after it was asked for its first picture came (and, when that was more than the
   ten seconds the screens wait for it, that they went on without it, and when it came after). A video picture that takes a
   tenth of a second or more to hand to the GPU says where that time went (making its texture,
-  making the textures its planes go into, handing over their bytes, asking for the colours).
+  making the textures its planes go into, handing over their bytes, asking for the colours, and
+  of that last the colours' rows, binding the textures, recording the pass and handing it to the
+  GPU's queue). On Vulkan and DirectX 12 a `[gpu]` line says the blocks of GPU memory the graphics
+  library holds and the largest things in them, the first time they are looked at (when a video
+  starts or stops, once a minute, and after a pass of the screens' thread that was held), and
+  again whenever a block has come or gone since the last look. A screen's window that says it
+  has no size (minimised) is said too.
   Once a minute while it plays, and for the part
   of a minute it played as it stops, a `[video]` line says how its pictures reached the screens:
   how many its time playing called for, how many FFmpeg decoded, how many the screens showed,

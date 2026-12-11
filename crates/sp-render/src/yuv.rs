@@ -172,12 +172,19 @@ pub(crate) struct ToColours {
 
 /// Where the time went sending a video's planes to the GPU and turning them into colours, for
 /// one picture: making the textures the planes go into (only for the first picture of a size),
-/// handing the GPU's queue their bytes, and handing it the pass that turns them into colours.
+/// handing the GPU's queue their bytes, and handing it the pass that turns them into colours,
+/// step by step: the colours' rows (only when they change, so for a video's first picture),
+/// what the pass reads and writes (the textures' views and their binding), recording the pass,
+/// and handing it over. Each is a call into the graphics library that shares its locks with
+/// the other threads that draw, so one that was held says which call waited.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct PlanesWork {
     pub textures: std::time::Duration,
     pub bytes: std::time::Duration,
-    pub pass: std::time::Duration,
+    pub colours: std::time::Duration,
+    pub binding: std::time::Duration,
+    pub recording: std::time::Duration,
+    pub submit: std::time::Duration,
 }
 
 struct PlaneTextures {
@@ -269,6 +276,7 @@ impl ToColours {
             queue.write_buffer(&self.uniform, 0, &bytes);
             self.written = Some(planes.colours);
         }
+        let coloured = began.elapsed();
         let view = |texture: &wgpu::Texture| texture.create_view(&wgpu::TextureViewDescriptor::default());
         let (luma, chroma, to) = (view(&textures.luma), view(&textures.chroma), view(dest));
         let bindings = device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -281,6 +289,7 @@ impl ToColours {
                 wgpu::BindGroupEntry { binding: 3, resource: self.uniform.as_entire_binding() },
             ],
         });
+        let bound = began.elapsed();
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
         {
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor::default());
@@ -288,9 +297,17 @@ impl ToColours {
             pass.set_bind_group(0, &bindings, &[]);
             pass.dispatch_workgroups(width.div_ceil(8), height.div_ceil(8), 1);
         }
-        queue.submit([encoder.finish()]);
-        self.work =
-            PlanesWork { textures: made, bytes: sent.saturating_sub(made), pass: began.elapsed().saturating_sub(sent) };
+        let commands = encoder.finish();
+        let recorded = began.elapsed();
+        queue.submit([commands]);
+        self.work = PlanesWork {
+            textures: made,
+            bytes: sent.saturating_sub(made),
+            colours: coloured.saturating_sub(sent),
+            binding: bound.saturating_sub(coloured),
+            recording: recorded.saturating_sub(bound),
+            submit: began.elapsed().saturating_sub(recorded),
+        };
         true
     }
 }
