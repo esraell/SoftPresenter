@@ -1163,7 +1163,8 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   that slide's words, as Media in the slide's menu does. A slide moved among the tiles shows
   its place with the same bar. A
   picture fills the slide, and a video's slide puts the video on screen as its Media item
-  plays it, looping or not and fitted as it is set to there. A slide that only shows a
+  plays it, looping or not and fitted as it is set to there. Each slide made is labelled with
+  the item's name in Media, without the file's ending. A slide that only shows a
   picture or video from Media (dragged in as a video, added with Add to Song as Slide, or
   imported with no words: it has nothing of its own, and names no template) is drawn with the
   theme's Blank template, in a theme version too, so it looks as it does shown from Media:
@@ -1681,8 +1682,8 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
 - The preview shows what the audience sees, drawn by the screens' own renderer, so a
   playing video, a fade or a build moves in it as on the screens; or (from the switch at its
   head) what the stage screens show, with the time kept up to date. Under the picture: the
-  slide's number in the song as it is played, its group and the song; under that, a dimmed line
-  saying what Next will put on screen, worked out by the same rules as the key: "Next: Verse 2"
+  slide's number in the song as it is played and, beside it, its group and the song; under
+  those, still beside the number, a dimmed line saying what Next will put on screen, worked out by the same rules as the key: "Next: Verse 2"
   (the next slide, by its group, or "slide 4"), "Next: John 3:18", "Next: Amazing Grace, slide
   1" (an item opened, or the next one Continuous goes on into), "Next: nothing — end of the
   playlist", "Next: nothing — Continuous is off", or nothing when Next would put nothing new on

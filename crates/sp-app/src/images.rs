@@ -79,7 +79,8 @@ pub fn media_slide(imported: Imported) -> sp_model::Slide {
 
 /// The slides media dragged from the bin into a song make, in the order given, and a sentence
 /// for each item that couldn't make one: it is left out, and the others go in. A picture is
-/// kept in the library (by `import`) and fills a slide of its own; a video is linked to its bin
+/// kept in the library (by `import`) and fills a slide of its own, labelled with its name in the
+/// bin as a video's slide is ([`crate::home::media_slide_label`]); a video is linked to its bin
 /// item ([`crate::home::linked_media_slide`]), so it plays as the item is set to there, looping
 /// or not and fitted as it is, and nothing of it is read now.
 pub fn dropped_media_slides<'a>(
@@ -94,7 +95,10 @@ pub fn dropped_media_slides<'a>(
             continue;
         }
         match import(item) {
-            Ok(picture) => slides.push(media_slide(picture)),
+            Ok(picture) => {
+                let label = Some(crate::home::media_slide_label(item));
+                slides.push(sp_model::Slide { label, ..media_slide(picture) });
+            }
             Err(problem) => problems.push(problem),
         }
     }
@@ -260,6 +264,9 @@ mod tests {
             );
             assert!(slide.actions.is_empty());
         }
+        // Each picture's slide is labelled with its name in the bin, as the video's is.
+        assert_eq!(slides[0].label.as_deref(), Some("first"));
+        assert_eq!(slides[2].label.as_deref(), Some("second"));
         // The video shows its bin item, which keeps its own loop and fit: no box of its own.
         let video = &slides[1];
         assert!(video.objects.is_empty());

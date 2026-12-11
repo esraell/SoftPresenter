@@ -18385,6 +18385,7 @@ mod tests {
                 matches!(&object.kind, sp_model::ObjectKind::Image { file, fit: sp_model::ImageFit::Fill, .. } if file == "picture.png")
             );
             assert!(picture.actions.is_empty());
+            assert_eq!(picture.label.as_deref(), Some("picture"), "labelled with the file's name");
             // The video: the slide puts its bin item on screen, which plays as the bin has it
             // (looping or not, and fitted as it is set to), and has no box of its own.
             if count == 2 {

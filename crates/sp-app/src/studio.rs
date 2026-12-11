@@ -5993,9 +5993,11 @@ const LEAST_BODY: f32 = 178.0;
 const LEAST_BODY_WITH_VIDEO_CONTROLS: f32 = 150.0;
 /// The least height of the preview's picture in a short window (it is 180 in a tall one).
 const LEAST_PICTURE: f32 = 112.0;
-/// The height the line under the preview's readout takes (see [`next_line`]), always, so nothing
-/// moves when it says nothing.
+/// The height kept under the preview's readout for its last line (see [`next_line`]), always, so
+/// nothing moves when it says nothing.
 const NEXT_LINE: f32 = 16.0;
+/// How far one line of the readout stands under the one before it, beside the figure.
+const READOUT_LINE: f32 = 17.0;
 /// How wide the readout's figure is kept, whatever it says: a slide's place, a video's time
 /// left, a video input's time on screen.
 const READOUT_FIGURE: f32 = 64.0;
@@ -6235,16 +6237,18 @@ fn column_body(ui: &mut egui::Ui, room: Rect, state: &mut HomeState, body: impl 
     body(&mut child, state);
 }
 
-/// The line under the preview's readout that says what Next will put on screen ("Next: Verse 2",
-/// `HomeState::next_line`, which the app works out when what it depends on changes), dimmed and
-/// in capitals as the readout's second line is, cut short with "…" where it is wider than
-/// `rect` (the whole of it shows on hover). Its room ([`NEXT_LINE`]) is kept when it says
-/// nothing, so nothing under it moves. The owner may take it away: this function, its one call
-/// in [`preview_block`], `NEXT_LINE`, and `App::refresh_next_line` with what it keeps.
-fn next_line(ui: &egui::Ui, state: &mut HomeState, rect: Rect, words: Option<&str>) {
-    // A key's refusal is said under this line, not over it (`notices::paint_cue`).
+/// The last line of the preview's readout, which says what Next will put on screen ("Next:
+/// Verse 2", `HomeState::next_line`, which the app works out when what it depends on changes),
+/// dimmed and in capitals as the readout's second line is, cut short with "…" where it is wider
+/// than `rect` (the whole of it shows on hover). It stands in `rect`, beside the figure and under
+/// the readout's other lines. Its room (`room`, [`NEXT_LINE`] added to the readout's height) is
+/// kept when it says nothing, so nothing under it moves. The owner may take it away: this
+/// function, its one call in [`preview_block`], `NEXT_LINE`, and `App::refresh_next_line` with
+/// what it keeps.
+fn next_line(ui: &egui::Ui, state: &mut HomeState, room: Rect, rect: Rect, words: Option<&str>) {
+    // A key's refusal is said under this line's room, not over it (`notices::paint_cue`).
     if let Some(readout) = state.notices.readout.as_mut() {
-        *readout = readout.union(rect);
+        *readout = readout.union(room);
     }
     let Some(words) = words else { return };
     let line = spaced_within(ui, &words.to_uppercase(), fixed(12.0), TEXT_FAINT, 0.7, rect.width());
@@ -6259,9 +6263,9 @@ fn next_line(ui: &egui::Ui, state: &mut HomeState, rect: Rect, words: Option<&st
 /// The preview block, in `block` (`anything_shows` says whether any layer the screens show has
 /// something on it): black, with a head (the on-screen light, the switch between
 /// the audience's picture and the stage's, and ON SCREEN or CLEAR), the picture, the readout
-/// (the slide's number large, then its group and song, or the announcements playing), the line
-/// saying what Next will put on screen ([`next_line`]), and the fixed room for the video
-/// transport and its handle.
+/// (the slide's number large, and beside it its group and song, or the announcements playing,
+/// with the line saying what Next will put on screen under them, [`next_line`]), and the fixed
+/// room for the video transport and its handle.
 fn preview_block(
     ui: &mut egui::Ui,
     show: &Show,
@@ -6414,9 +6418,12 @@ fn preview_block(
     let kept = spaced(ui, "00", big, TEXT, -1.0).size().x + spaced(ui, "/00", small, SCREEN_DIM, 0.0).size().x;
     let kept = kept.max(READOUT_FIGURE);
     let figures = number.size().x + of.size().x;
-    let base = readout.center().y + number.size().y * 0.36;
+    // The figure stands at the middle of all the readout's room, the last line's too, so the
+    // lines beside it stand evenly about it.
+    let middle = readout.min.y + (readout.height() + NEXT_LINE) / 2.0;
+    let base = middle + number.size().y * 0.36;
     let (number_wide, of_tall) = (number.size().x, of.size().y);
-    ui.painter().galley(pos2(readout.min.x, readout.center().y - number.size().y / 2.0), number, TEXT);
+    ui.painter().galley(pos2(readout.min.x, middle - number.size().y / 2.0), number, TEXT);
     ui.painter().galley(pos2(readout.min.x + number_wide, base - of_tall + 1.0), of, SCREEN_DIM);
     let words = Rect::from_min_max(pos2(readout.min.x + figures.max(kept) + 10.0, readout.min.y), readout.max);
     // The second line is there only when there is something to say: that the slide's words are
@@ -6438,7 +6445,8 @@ fn preview_block(
         ),
         None => None,
     };
-    let first_y = if second.is_some() { words.center().y - 8.0 } else { words.center().y };
+    let has_second = second.is_some();
+    let first_y = if has_second { words.center().y - 8.0 } else { words.center().y };
     let painter = ui.painter().with_clip_rect(words);
     let label = fixed(12.0);
     // What shows, bright, then whose it is, dim: the slide's group and its song, or the
@@ -6498,16 +6506,23 @@ fn preview_block(
     }
     if let Some(second) = second {
         let line = spaced(ui, &second, label, SCREEN_DIM, 0.7);
-        painter.galley(pos2(words.min.x, words.center().y + 9.0 - line.size().y / 2.0), line, TEXT_FAINT);
+        painter.galley(pos2(words.min.x, first_y + READOUT_LINE - line.size().y / 2.0), line, TEXT_FAINT);
     }
-    // Under it, what Next will put on screen; for media by itself, its second line (there is no
-    // "Next:" then, but for a media playlist and a video set to go on).
+    // Under them, beside the figure, what Next will put on screen; for media by itself, its
+    // second line (there is no "Next:" then, but for a media playlist and a video set to go on).
+    // It stands one line under the first; with the second line there, one line under that, at
+    // the foot of its room.
     let under = match &media {
         Some(media) => media.second.clone(),
         None => state.next_line.clone(),
     };
     let under_room = Rect::from_min_size(pos2(readout.min.x, readout.max.y), vec2(readout.width(), NEXT_LINE));
-    next_line(ui, state, under_room, under.as_deref());
+    let under_y = if has_second { under_room.center().y } else { first_y + READOUT_LINE };
+    let under_line = Rect::from_min_max(
+        pos2(words.min.x, under_y - NEXT_LINE / 2.0),
+        pos2(readout.max.x, under_y + NEXT_LINE / 2.0),
+    );
+    next_line(ui, state, under_room, under_line, under.as_deref());
 
     let row = Rect::from_min_max(
         pos2(inner.min.x + 2.0, readout.max.y + NEXT_LINE + 6.0),
@@ -11518,6 +11533,23 @@ pub mod tests {
         // A slide on screen: its place, its group, and what Next brings.
         show.apply(Command::GoTo(sp_engine::SlideRef { presentation: 0, slide: 0 }));
         let slide = places(&show, &mut state, "01", "VERSE 1", "NEXT: CHORUS");
+        // The line that says what Next brings stands beside the figure, under the first line and
+        // from the same left edge, one line down: never under the figure.
+        let (figure, first, under) = slide;
+        assert!(first.x >= figure.x + READOUT_FIGURE, "the figure keeps its room: {slide:?}");
+        assert_eq!(under.x, first.x, "the last line starts where the first does: {slide:?}");
+        assert_eq!(under.y - first.y, READOUT_LINE, "and stands one line under it: {slide:?}");
+        // With a line between them (the words are hidden), the three stand one under the other,
+        // and the last is at the foot of the readout's room, so nothing under it moves.
+        show.apply(Command::HideWords);
+        let drawn = preview_placed(&show, &mut state);
+        let at = |words: &str| drawn.iter().find(|(drawn, _)| drawn == words).expect(words).1;
+        let (top, between, last) = (at("VERSE 1"), at("WORDS HIDDEN"), at("NEXT: CHORUS"));
+        assert_eq!((top.x, between.x, last.x), (first.x, first.x, first.x), "{drawn:?}");
+        assert_eq!(between.y - top.y, READOUT_LINE, "{drawn:?}");
+        assert!(last.y > between.y && last.y >= under.y, "{drawn:?}");
+        assert_eq!(at("01"), figure, "the figure stays where it is");
+        show.apply(Command::ShowAgain);
         // A video by itself.
         show.apply(Command::Clear(sp_engine::Layer::Slides));
         show.apply(Command::ShowMedia(0));
