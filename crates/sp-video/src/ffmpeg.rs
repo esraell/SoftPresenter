@@ -1357,9 +1357,15 @@ impl Direct {
             Ask::Pause => self.set_paused(true),
             Ask::Seek(to) => {
                 let to = to.max(0.0);
+                *seeks += 1;
+                // Where it already is: FFmpeg goes on, and the seek is made all the same (the
+                // thread tells the holder so). Starting FFmpeg there would only hold the pictures
+                // up while it starts.
+                if start.is_none() && self.lands_where_it_is(to) {
+                    return;
+                }
                 self.why.push(format!("a seek to {to:.3} s (it was at {:.3} s)", self.position()));
                 *start = Some(to);
-                *seeks += 1;
             }
             // Looping is part of how FFmpeg is started, so a change starts it again where it is;
             // one that has played to its end stays on its last picture (it is for the next end:
@@ -1415,6 +1421,16 @@ impl Direct {
 
     fn ended(&self) -> bool {
         self.run.as_ref().is_some_and(|run| run.ended.load(Ordering::Relaxed))
+    }
+
+    /// Whether a seek to `to` lands where the video is now (see [`within_a_picture`]): with a run
+    /// under way that hasn't ended, and no points of its own (a video between two points that
+    /// loops is sought back to its start each time round, which a short one may be near).
+    fn lands_where_it_is(&self, to: f64) -> bool {
+        self.run.is_some()
+            && !self.ended()
+            && self.range == crate::PlaybackRange::default()
+            && within_a_picture(to, self.position(), self.info.fps)
     }
 
     /// What FFmpeg is asked for, for the log: to decode on the graphics chip (where the codec
@@ -1484,6 +1500,12 @@ impl Direct {
             problem: run.problem.clone(),
         })
     }
+}
+
+/// Whether a time `to` is less than one picture's time from `at`, in a video of `fps` pictures a
+/// second: going there would show the picture shown now, or the next.
+fn within_a_picture(to: f64, at: f64, fps: f64) -> bool {
+    (to - at).abs() < 1.0 / fps.max(1.0)
 }
 
 /// How many starts of FFmpeg after a video's first the log says one by one: a video between two
@@ -1633,7 +1655,7 @@ fn play_on_this_thread(opening: Opening, asks: &Receiver<Ask>, told: &Mutex<Told
         told.info = Some(info);
         told.sound_output = direct.stream.is_some();
     });
-    let (mut start, mut seeks, mut starts) = (Some(0.0), 0u64, 0u32);
+    let (mut start, mut seeks, mut starts, mut told_seeks) = (Some(0.0), 0u64, 0u32, 0u64);
     let (mut said_opened, mut said_first, mut said_decoding) = (false, false, false);
     loop {
         // Everything asked so far is taken together, so FFmpeg is started once for all of it.
@@ -1673,6 +1695,7 @@ fn play_on_this_thread(opening: Opening, asks: &Receiver<Ask>, told: &Mutex<Told
                 )
             });
             said_opened = true;
+            told_seeks = seeks;
             tell(told, |told| {
                 told.run = direct.seen();
                 told.asked = direct.asked();
@@ -1684,6 +1707,11 @@ fn play_on_this_thread(opening: Opening, asks: &Receiver<Ask>, told: &Mutex<Told
                     told.problem.get_or_insert(problem);
                 }
             });
+        } else if seeks != told_seeks {
+            // A seek to where it already was, made without starting FFmpeg: the holder is told it
+            // is made, or it would take the video to be on its way there for good.
+            told_seeks = seeks;
+            tell(told, |told| told.seeks = seeks);
         }
         if let Some(note) = direct.note.take() {
             tell(told, |told| told.notes.push_back(note));
@@ -2551,6 +2579,67 @@ mod tests {
         let looped = seen.iter().find(|note| note.contains("(start 3)")).expect("the loop's start is said");
         assert!(looped.ends_with("for looping turned on"), "{looped}");
         assert_eq!(player.told(|told| told.starts), 3);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_time_less_than_a_picture_away_is_where_the_video_is() {
+        assert!(within_a_picture(1.0, 1.0, 25.0));
+        assert!(within_a_picture(1.0, 1.039, 25.0) && within_a_picture(1.039, 1.0, 25.0));
+        assert!(!within_a_picture(1.0, 1.041, 25.0));
+        assert!(within_a_picture(5.0, 5.9, 0.0), "no rate known: a second");
+        assert!(!within_a_picture(5.0, 6.1, 0.0));
+    }
+
+    /// A seek to where a video is doesn't start FFmpeg again, and leaves nothing waiting: the
+    /// video goes on from there and still plays to its end. Setting it not to loop, as it
+    /// already doesn't, starts nothing either. A seek elsewhere does start it again. Paused for
+    /// the seek, so where it is stays put however slowly this computer takes the ask.
+    #[test]
+    fn a_seek_to_where_the_video_is_goes_on_without_starting_ffmpeg_again() {
+        let Some((dir, path)) = grey_video("seek-where-it-is", 2) else { return };
+        let mut player = Player::open_with(&path, false, Arc::default(), None, Duration::ZERO).expect("opens");
+        player.set_volume(0.0);
+        player.play();
+        let began = Instant::now();
+        while !player.ready() && began.elapsed() < Duration::from_secs(20) {
+            std::thread::sleep(player.tick().min(Duration::from_millis(20)));
+        }
+        assert!(player.ready() && player.problem().is_none(), "{:?}", player.problem());
+        std::thread::sleep(Duration::from_millis(300));
+        player.pause();
+        let (paused, mut at) = (Instant::now(), player.position());
+        loop {
+            std::thread::sleep(Duration::from_millis(50));
+            let now = player.position();
+            if (now - at).abs() < 1e-9 || paused.elapsed() > Duration::from_secs(10) {
+                break;
+            }
+            at = now;
+        }
+        assert!(at > 0.2, "it played before the pause: at {at}");
+        player.seek(at);
+        player.set_looping(false);
+        let sought = Instant::now();
+        while player.told(|told| told.seeks) < 1 && sought.elapsed() < Duration::from_secs(10) {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        std::thread::sleep(Duration::from_millis(100));
+        assert_eq!(player.told(|told| (told.starts, told.seeks)), (1, 1), "the seek was made, and FFmpeg not started");
+        assert!((player.position() - at).abs() < 0.001, "still where it was: {} after {at}", player.position());
+        player.play();
+        let until = Instant::now();
+        while !player.ended() && until.elapsed() < Duration::from_secs(10) {
+            std::thread::sleep(player.tick().min(Duration::from_millis(20)));
+        }
+        assert!(player.ended(), "it went on and played to its end: at {}", player.position());
+        assert_eq!(player.told(|told| told.starts), 1);
+        player.seek(0.5);
+        let sought = Instant::now();
+        while player.told(|told| told.starts) < 2 && sought.elapsed() < Duration::from_secs(10) {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(player.told(|told| told.starts), 2, "a seek elsewhere starts FFmpeg there");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
