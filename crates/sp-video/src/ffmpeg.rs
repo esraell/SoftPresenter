@@ -984,6 +984,8 @@ struct Run {
     /// FFmpeg said it went on decoding without the graphics chip, and why (see
     /// [`fell_back_to_processor`]).
     fallback: Arc<Mutex<Option<String>>>,
+    /// The first line FFmpeg's pictures program said, if any (for the log, when it stops).
+    said: Arc<Mutex<String>>,
     problem: Arc<Mutex<Option<String>>>,
     children: Vec<Child>,
     threads: Vec<JoinHandle<()>>,
@@ -1028,6 +1030,9 @@ struct Direct {
     /// The kind of video the graphics chip's decoder failed on before this video gave any
     /// picture: remembered (see [`DECODER_FAILED`]) once FFmpeg's own decoder gives its first.
     fell_back: Option<DecoderKind>,
+    /// What asked for the start of FFmpeg still to be made, in the order asked, for the log
+    /// (see [`started_again_words`]).
+    why: Vec<String>,
     slot: Arc<Mutex<Slot>>,
     /// When the first picture of all came (see [`Player::ready`]).
     first: Arc<OnceLock<Instant>>,
@@ -1069,6 +1074,7 @@ impl Direct {
             hardware,
             note: None,
             fell_back: None,
+            why: Vec::new(),
             slot,
             first,
             pace,
@@ -1095,6 +1101,7 @@ impl Direct {
         let ran_out = Arc::new(AtomicBool::new(false));
         let hardware_failed = Arc::new(AtomicBool::new(false));
         let fallback: Arc<Mutex<Option<String>>> = Arc::default();
+        let first_error: Arc<Mutex<String>> = Arc::default();
         let problem = Arc::new(Mutex::new(None));
         let mut run = Run {
             from,
@@ -1104,6 +1111,7 @@ impl Direct {
             ran_out: ran_out.clone(),
             hardware_failed: hardware_failed.clone(),
             fallback: fallback.clone(),
+            said: first_error.clone(),
             problem: problem.clone(),
             children: Vec::new(),
             threads: Vec::new(),
@@ -1157,7 +1165,6 @@ impl Direct {
         // What FFmpeg says is read as it says it, keeping only the first line, and whether it
         // said it went on without the graphics chip: left unread, a video that keeps logging
         // errors would fill the pipe and stop FFmpeg, and the video.
-        let first_error: Arc<Mutex<String>> = Arc::default();
         let kept_error = first_error.clone();
         let drained = std::thread::spawn(move || {
             let mut errors = std::io::BufReader::new(errors);
@@ -1333,12 +1340,15 @@ impl Direct {
                 // One that has played to its end starts again from its beginning.
                 if self.ended() && start.is_none() {
                     *start = Some(0.0);
+                    self.why.push("Play after it had played to its end".to_owned());
                 }
                 self.set_paused(false);
             }
             Ask::Pause => self.set_paused(true),
             Ask::Seek(to) => {
-                *start = Some(to.max(0.0));
+                let to = to.max(0.0);
+                self.why.push(format!("a seek to {to:.3} s (it was at {:.3} s)", self.position()));
+                *start = Some(to);
                 *seeks += 1;
             }
             // Looping is part of how FFmpeg is started, so a change starts it again where it is;
@@ -1349,12 +1359,19 @@ impl Direct {
                     self.looping = looping;
                     if !self.ended() {
                         start.get_or_insert_with(|| self.position());
+                        self.why.push(format!("looping turned {}", if looping { "on" } else { "off" }));
                     }
                 }
             }
             Ask::Range(range) => {
                 if self.range.ends_at != range.ends_at {
                     start.get_or_insert_with(|| self.position());
+                    let point = |end: Option<f64>| end.map_or("none".to_owned(), |end| format!("{end:.3} s"));
+                    self.why.push(format!(
+                        "its end point moved from {} to {}",
+                        point(self.range.ends_at),
+                        point(range.ends_at)
+                    ));
                 }
                 self.range = range;
             }
@@ -1433,11 +1450,19 @@ impl Direct {
                 "FFmpeg couldn't decode {} on the graphics chip ({decoder}); it decodes on the processor instead",
                 shown_name(&self.path)
             ));
+            self.why.push(format!("the graphics chip's decoder ({decoder}) gave no picture"));
             return Some(from);
         }
         // A looping video FFmpeg couldn't start again by itself is started again from its
         // beginning here (one that gave no pictures at all is left with its problem said).
-        (self.looping && self.run.as_ref().is_some_and(|run| run.ran_out.load(Ordering::Relaxed))).then_some(0.0)
+        let run = self.run.as_ref().filter(|run| self.looping && run.ran_out.load(Ordering::Relaxed))?;
+        let said = run.said.lock().map(|said| said.clone()).unwrap_or_default();
+        self.why.push(if said.is_empty() {
+            "its pictures ran out while it loops (FFmpeg said nothing)".to_owned()
+        } else {
+            format!("its pictures ran out while it loops (FFmpeg's first words: {said})")
+        });
+        Some(0.0)
     }
 
     /// The run under way, as the holder of the player sees it.
@@ -1449,6 +1474,28 @@ impl Direct {
             problem: run.problem.clone(),
         })
     }
+}
+
+/// How many starts of FFmpeg after a video's first the log says one by one: a video between two
+/// points that loops starts FFmpeg again every time round.
+const STARTS_SAID: u32 = 20;
+
+/// The log's line for FFmpeg started again for the video `name`: its start `number` (the first,
+/// as it opened, is 1), `after` the video was asked for, from `from` seconds into it, and what
+/// asked for it (`why`, in the order asked; several asks taken together start FFmpeg once).
+/// `None` past the starts said one by one ([`STARTS_SAID`]); the last of those says so.
+fn started_again_words(name: &str, number: u32, after: Duration, from: f64, why: &[String]) -> Option<String> {
+    if !(2..=STARTS_SAID + 1).contains(&number) {
+        return None;
+    }
+    let why = if why.is_empty() { "nothing said why".to_owned() } else { why.join("; ") };
+    let last =
+        if number == STARTS_SAID + 1 { "; FFmpeg's later starts for this video aren't said one by one" } else { "" };
+    Some(format!(
+        "FFmpeg started again for {name} (start {number}), {:.2} s after the video was asked for, from {from:.3} s, \
+         for {why}{last}",
+        after.as_secs_f64()
+    ))
 }
 
 /// A time in a video of this length: within it, going round in one that loops.
@@ -1576,7 +1623,7 @@ fn play_on_this_thread(opening: Opening, asks: &Receiver<Ask>, told: &Mutex<Told
         told.info = Some(info);
         told.sound_output = direct.stream.is_some();
     });
-    let (mut start, mut seeks) = (Some(0.0), 0u64);
+    let (mut start, mut seeks, mut starts) = (Some(0.0), 0u64, 0u32);
     let (mut said_opened, mut said_first, mut said_decoding) = (false, false, false);
     loop {
         // Everything asked so far is taken together, so FFmpeg is started once for all of it.
@@ -1592,7 +1639,13 @@ fn play_on_this_thread(opening: Opening, asks: &Receiver<Ask>, told: &Mutex<Told
         }
         if let Some(from) = start.take() {
             let starting = Instant::now();
+            let why = std::mem::take(&mut direct.why);
             let started = direct.start_at(from);
+            starts += 1;
+            // Every start after the first is said, with what asked for it: one nobody can see
+            // the reason for holds the pictures up for as long as FFmpeg takes to start.
+            let from = direct.run.as_ref().map_or(from, |run| run.from);
+            let again = started_again_words(&shown_name(&path), starts, asked_at.elapsed(), from, &why);
             let note = (!said_opened).then(|| {
                 let ms = |time: Duration| format!("{:.0} ms", time.as_secs_f64() * 1000.0);
                 let held = if wait.is_zero() { String::new() } else { format!("{} held back to test, ", ms(waited)) };
@@ -1616,6 +1669,7 @@ fn play_on_this_thread(opening: Opening, asks: &Receiver<Ask>, told: &Mutex<Told
                 told.seeks = seeks;
                 told.starts += 1;
                 told.notes.extend(note);
+                told.notes.extend(again);
                 if let Err(problem) = started {
                     told.problem.get_or_insert(problem);
                 }
@@ -2412,6 +2466,61 @@ mod tests {
             std::thread::sleep(player.tick().min(Duration::from_millis(20)));
         }
         assert!(player.playing() && !player.ended(), "Play starts it again, and it goes round now");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Each start of FFmpeg after a video's first is said with what asked for it, all of what
+    /// was taken together, up to [`STARTS_SAID`] of them; the first, as it opens, isn't.
+    #[test]
+    fn a_start_of_ffmpeg_after_the_first_says_what_asked_for_it() {
+        let after = Duration::from_millis(1234);
+        assert_eq!(started_again_words("clip.mkv", 1, after, 0.0, &[]), None, "the open says itself");
+        let why = ["a seek to 1.500 s (it was at 0.533 s)".to_owned(), "looping turned on".to_owned()];
+        assert_eq!(
+            started_again_words("clip.mkv", 2, after, 1.5, &why).as_deref(),
+            Some(
+                "FFmpeg started again for clip.mkv (start 2), 1.23 s after the video was asked for, from 1.500 s, for \
+                 a seek to 1.500 s (it was at 0.533 s); looping turned on"
+            )
+        );
+        let last = started_again_words("clip.mkv", STARTS_SAID + 1, after, 0.0, &why[1..]).expect("said");
+        assert!(last.ends_with("for looping turned on; FFmpeg's later starts for this video aren't said one by one"));
+        assert_eq!(started_again_words("clip.mkv", STARTS_SAID + 2, after, 0.0, &why), None);
+        assert!(started_again_words("clip.mkv", 3, after, 0.0, &[]).expect("said").ends_with("for nothing said why"));
+    }
+
+    /// A playing video sought to another time, then set to loop, says each start of FFmpeg it
+    /// made and why; opening it, looping and playing at once is one start and says none.
+    #[test]
+    fn a_video_sought_and_set_to_loop_says_why_ffmpeg_started_again() {
+        let Some((dir, path)) = grey_video("started-again", 3) else { return };
+        let mut player = Player::open_with(&path, false, Arc::default(), None, Duration::ZERO).expect("opens");
+        player.set_volume(0.0);
+        player.play();
+        let mut notes = Vec::new();
+        let mut gather = |player: &mut Player, until: &dyn Fn(&[String]) -> bool| {
+            let began = Instant::now();
+            while !until(&notes) && began.elapsed() < Duration::from_secs(20) {
+                std::thread::sleep(player.tick().min(Duration::from_millis(20)));
+                notes.extend(std::iter::from_fn(|| player.take_note()));
+            }
+            notes.clone()
+        };
+        let seen =
+            gather(&mut player, &|notes: &[String]| notes.iter().any(|note| note.starts_with("the first picture")));
+        assert!(!seen.iter().any(|note| note.starts_with("FFmpeg started again")), "{seen:?}");
+        player.seek(1.5);
+        let again = |notes: &[String], n: u32| {
+            notes.iter().any(|note| note.starts_with(&format!("FFmpeg started again for grey.mkv (start {n})")))
+        };
+        let seen = gather(&mut player, &|notes: &[String]| again(notes, 2));
+        let sought = seen.iter().find(|note| note.contains("(start 2)")).expect("the seek's start is said");
+        assert!(sought.contains("from 1.500 s, for a seek to 1.500 s (it was at "), "{sought}");
+        player.set_looping(true);
+        let seen = gather(&mut player, &|notes: &[String]| again(notes, 3));
+        let looped = seen.iter().find(|note| note.contains("(start 3)")).expect("the loop's start is said");
+        assert!(looped.ends_with("for looping turned on"), "{looped}");
+        assert_eq!(player.told(|told| told.starts), 3);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
