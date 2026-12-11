@@ -321,6 +321,12 @@ may include a Canva sync (a new announcements video). Buttons can never do more 
   message or a prop, a timer's start, stop and reset, `macro run` (the macro's own steps,
   whatever they are), `announce`, the media and audio players and the video's controls, `group`,
   `hotkey`, the test patterns, a theme version used or put off).
+- **The video's controls, but not what is kept with its item:** `video play`, `pause`,
+  `restart`, `seek` and `mute` (a video's sound is its own while it plays and is never saved).
+  `video loop on|off` is refused, as `video end` and `media set … loop=` are: it sets the end kept
+  with the media item. With an NDI item on screen, `video mute on|off` is refused too, its sound
+  being kept with the item; this one is told apart by what is on screen, so the app refuses it
+  (`policy::refusal_on_screen`), not the server.
 - **The window's own show-running switches**, open by name though they are remembered:
   `continuous on|off`, which layout a stage screen shows (`stage layout`), and the audio
   player's `shuffle`, `through`, `loop` and `crossfade`. They are flipped during a service,
@@ -916,7 +922,7 @@ nothing).
 | Reading or writing the computer's files through the page | No path from a request is ever served; commands that name files or folders are refused for pages by their words, and again where each would open a file, whatever words got there (a title or name is then all words; the disk is never looked at for a page); pictures are found by id |
 | Reaching the computer's own web services | Pages can't put web pages on slides; and no web page on a slide (a page's, or a song pack's) can redirect, post or frame its way to plain http on this computer, only one opened at such an address itself (a test's) |
 | Sending the screens to anyone on the network | Pages can't turn on NDI output |
-| The computer's folders and user name | Absolute paths in replies and state are cut to file names; VoxLive's key is shown to pages only as `vxk_…`; Canva's switch-off steps (which name home folder places) aren't sent |
+| The computer's folders and user name | Absolute paths in replies and state are cut to file names; VoxLive's key is shown to pages only as `vxk_…`, and its screens without their ids (`voxlive screens`: a screen's live display address may be made of its id); Canva's switch-off steps (which name home folder places) aren't sent |
 | Somebody guessing at the password | Wrong passwords in the last hour, counted with wrong pairing codes, are shown in Settings, and from three on in the status line, in red |
 | The log | Readable by the user only (it names devices and addresses) |
 | Keys, sign-ins, the menu bar (Quit, Install Command Line Tool), Remote Control's own settings | Closed to pages |

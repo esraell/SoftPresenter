@@ -288,7 +288,10 @@ pub const BUTTONS_OPEN: &[(&str, &[&str])] = &[
     ("group", &["*"]),
     ("hotkey", &["*"]),
     ("continuous", &["on", "off"]),
-    ("video", &["play", "pause", "restart", "seek", "loop", "mute"]),
+    // `video loop` sets the end kept with the item, as `video end` and `media set … loop=` do;
+    // a video's sound is its own while it plays and kept nowhere (an NDI item's is kept with the
+    // item: `refusal_on_screen`).
+    ("video", &["play", "pause", "restart", "seek", "mute"]),
     ("test", &["bars", "colorbars", "colourbars", "grid", "white", "off"]),
     ("bibles", &[""]),
     ("settings", &[""]),
@@ -322,19 +325,31 @@ pub fn refusal(role: Role, args: &[String]) -> Option<String> {
     }
 }
 
+/// What `refusal` can't tell by the words alone, asked where the command is carried out: with an
+/// NDI item on screen, `video mute` sets the sound kept with that item (the window and the pages
+/// show it so), so a device paired to run the show may not send it then. `None` when it may.
+pub fn refusal_on_screen(role: Role, args: &[String], ndi_on_screen: bool) -> Option<String> {
+    let word = |at: usize| args.get(at).map(|w| w.to_lowercase()).unwrap_or_default();
+    let mutes = word(0) == "video" && word(1) == "mute";
+    (role == Role::Buttons && ndi_on_screen && mutes).then(|| buttons_refused(&args[..2].join(" ")))
+}
+
+/// What a device paired to run the show is told when a command is refused it, named by its words
+/// up to the one that makes it keep something.
+fn buttons_refused(command: &str) -> String {
+    tf(
+        "remote.refused.buttons",
+        "A device paired to run the show can't use {command}; pair it again with editing allowed.",
+        &[("command", &quoted(command))],
+    )
+}
+
 /// Of what Control lets by, what a device paired to run the show may not send: `None` when it
 /// may. The refusal names the command by its words, up to the one that makes it keep something.
 fn buttons_refusal(args: &[String]) -> Option<String> {
     let word = |at: usize| args.get(at).map(|w| w.to_lowercase()).unwrap_or_default();
     let (first, second) = (word(0), word(1));
-    let refuse = |words: usize| {
-        let command = args.iter().take(words).cloned().collect::<Vec<_>>().join(" ");
-        Some(tf(
-            "remote.refused.buttons",
-            "A device paired to run the show can't use {command}; pair it again with editing allowed.",
-            &[("command", &quoted(&command))],
-        ))
-    };
+    let refuse = |words: usize| Some(buttons_refused(&args[..words.min(args.len())].join(" ")));
     if BUTTONS_CLOSED.contains(&first.as_str()) {
         return refuse(1);
     }
@@ -1041,6 +1056,7 @@ mod tests {
         "media next",
         "video pause",
         "video seek 10",
+        "video mute on",
         "audio play",
         "audio volume 50",
         "message show Parking",
@@ -1122,6 +1138,7 @@ mod tests {
         "settings set continuous=on",
         "media delete 2 --yes",
         "media set 2 loop=on",
+        "video loop on",
         "bible rows KJV",
         "bible options verses=off",
         "stage frame L 1 x=1",
@@ -1204,10 +1221,44 @@ mod tests {
                  editing allowed."
             )
         );
+        assert_eq!(
+            english("Video LOOP off").as_deref(),
+            Some(
+                "A device paired to run the show can't use \u{201c}Video LOOP\u{201d}; pair it again with editing allowed."
+            )
+        );
         // Said in the window's language, and given back in English for the log.
         let spanish = with_language(Language::Spanish, || buttons("undo")).unwrap();
         assert_ne!(spanish, english("undo").unwrap());
         assert_eq!(english_of(&spanish), english("undo").unwrap());
+    }
+
+    /// The sound of an NDI item on screen is kept with the item, so `video mute` is refused to
+    /// Buttons then, however it is typed; a video's sound is kept nowhere, and Control keeps both.
+    #[test]
+    fn buttons_may_mute_a_video_but_not_an_ndi_item_on_screen() {
+        use crate::i18n::{Language, with_language};
+        let on_screen = |role, line: &str, ndi| {
+            with_language(Language::English, || {
+                refusal(role, &words(line)).or_else(|| refusal_on_screen(role, &words(line), ndi))
+            })
+        };
+        for line in ["video mute on", "video mute off", "VIDEO Mute on", "video mute"] {
+            assert_eq!(on_screen(Role::Buttons, line, false), None, "{line}: a video's sound");
+            assert_eq!(on_screen(Role::Control, line, true), None, "{line}: Control");
+            let refused = on_screen(Role::Buttons, line, true).unwrap_or_default();
+            let typed = line.split(' ').take(2).collect::<Vec<_>>().join(" ");
+            assert_eq!(
+                refused,
+                format!(
+                    "A device paired to run the show can't use \u{201c}{typed}\u{201d}; pair it again with editing allowed."
+                )
+            );
+        }
+        // What isn't the NDI item's sound runs the show as before, with an NDI item on screen.
+        for line in ["video pause", "video seek 10", "next", "media show 2", "clear media", "audio play"] {
+            assert_eq!(on_screen(Role::Buttons, line, true), None, "{line}");
+        }
     }
 
     /// A name typed after `playlist`, `slide` or `library` could be one of the words that make,

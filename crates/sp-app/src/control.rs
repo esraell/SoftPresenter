@@ -3111,11 +3111,27 @@ impl crate::App {
                         format!("{} ({}{page})", screen.label(), screen.kind())
                     })
                     .collect();
+                // A remote page isn't given VoxLive's id for a screen: the screen's live display
+                // address (a page that can start a paid translation) may be made of it and the
+                // church's name, as the tests' stand-in addresses are. Pages show and look at a
+                // screen by its number or name.
+                let outside = self.outside_call();
                 let data: Vec<serde_json::Value> = self
                     .voxlive
                     .screens
                     .iter()
-                    .map(|screen| serde_json::json!({"id": screen.id, "name": screen.name, "language": screen.language, "mode": screen.mode, "can_show": !screen.url.is_empty()}))
+                    .map(|screen| {
+                        let mut data = serde_json::json!({
+                            "name": screen.name,
+                            "language": screen.language,
+                            "mode": screen.mode,
+                            "can_show": !screen.url.is_empty(),
+                        });
+                        if !outside {
+                            data["id"] = serde_json::json!(screen.id);
+                        }
+                        data
+                    })
                     .collect();
                 let text = if lines.is_empty() { "(none found yet)".to_owned() } else { numbered(&lines) };
                 Ok(Reply::with(text, serde_json::json!(data)))

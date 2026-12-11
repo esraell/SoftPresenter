@@ -1277,8 +1277,12 @@ impl crate::App {
     pub(crate) fn remote_event(&mut self, el: &winit::event_loop::ActiveEventLoop, asked: ToApp) {
         match asked {
             ToApp::Command { caller, args, reply } => {
-                // The policy was checked by the server; checked again here, where it counts.
-                match policy::refusal(caller.role, &args) {
+                // The policy was checked by the server; checked again here, where it counts, and
+                // with what is on screen, which only the main thread knows.
+                let ndi_on_screen = self.live_ndi_item().is_some();
+                match policy::refusal(caller.role, &args)
+                    .or_else(|| policy::refusal_on_screen(caller.role, &args, ndi_on_screen))
+                {
                     Some(refused) => {
                         let _ = reply.send(Reply::failed(refused));
                     }

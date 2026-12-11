@@ -392,7 +392,7 @@ playlists use the picture time for NDI items, including any time set for the ind
 | `media set ITEM scaling=fit\|fill\|stretch loop=on\|off` | How an item fills the screen, and whether a video loops |
 | `media move ITEM earlier\|later` (or `left\|right`), `media move ITEM to N` | Moves an item one place in the bin's order, which All Media shows and `sp media` lists, or to a place by its number, as dragging its tile does. What is on screen stays on screen. The order is kept |
 | `media delete ITEM --yes` | Takes an item out of the bin (the file stays where it is) |
-| `video play\|pause\|restart`, `video seek SECONDS`, `video loop on\|off`, `video mute on\|off` | The video behind the words. Mute also controls the live NDI media item and saves its mute setting. |
+| `video play\|pause\|restart`, `video seek SECONDS`, `video loop on\|off`, `video mute on\|off` | The video behind the words. Mute also controls the live NDI media item and saves its mute setting. A program paired to run the show only (the Buttons role, [remote-api.md](remote-api.md#what-buttons-may-send)) is refused `video loop` and muting an NDI item, which are both saved |
 | `video status` | The playing video's end action and points and the level every video plays at (`volume`), plus its current place in JSON |
 | `video end stop\|clear\|loop\|next` | Keep the end action with the media item. The reply, and `video loop on\|off`'s, says what will happen at the end: "At the end: clear. The video is taken off." In a media playlist the playlist decides (the video plays to its end and the playlist goes on; as its only item it loops only set to LOOP), so it says the choice is kept for when the video plays by itself, and what the playlist will do. |
 | `video starts-at\|ends-at here\|SECONDS\|reset` | Keep or reset a playback point on the media item |
@@ -1316,7 +1316,7 @@ VoxLive screens.
 | Command | Does |
 |---|---|
 | `voxlive` | Whether VoxLive is connected (the key's first characters, VoxLive's handle for it) and how many screens it has, or in plain words why not; and how the last look save went, until that look is closed or the key changes (a save VoxLive couldn't be reached for, until VoxLive answers again) |
-| `voxlive screens` | The church's VoxLive screens: name, language, captions or Scripture (JSON: `id`, `name`, `language`, `mode`) |
+| `voxlive screens` | The church's VoxLive screens: name, language, captions or Scripture (JSON: `id`, `name`, `language`, `mode`, `can_show`; a remote page isn't given the `id`) |
 | `voxlive connect` | Connects with a key read from the standard input, never from an argument (an argument would stay in the shell's history): pipe it in or paste it. The key is checked in the background; `voxlive` then says how it went |
 | `voxlive show N\|NAME` | Puts that VoxLive screen's captions on the screens, in place of what is there, like clicking Show in the Translation tab. The card's key then reads On screen and clicking it takes the captions off. `go` and `next` move on as usual |
 | `voxlive look N\|NAME` | That screen's look: every setting VoxLive describes, with its value and its choices or range (JSON: the look's settings) |

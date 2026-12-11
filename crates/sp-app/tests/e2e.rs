@@ -6972,6 +6972,9 @@ mod remote {
 
     pub const COOKIE: &str = "__Host-sp_device";
 
+    /// A page's WebSocket to the copy.
+    pub type Socket = WebSocketStream<TlsStream<TcpStream>>;
+
     /// A page's connection to the copy, trusting only the certificate the copy made.
     pub struct Page {
         pub port: u16,
@@ -7115,6 +7118,29 @@ mod remote {
                 }
             }
             panic!("no {kind} came");
+        }
+
+        /// Sends a command with this id and gives its reply (`ok`, `text`, `data`), the beats and
+        /// changes that come before it passed over.
+        pub fn command(&self, socket: &mut Socket, id: u64, args: &[&str]) -> Value {
+            self.send(socket, serde_json::json!({"type": "command", "id": id, "args": args}));
+            for _ in 0..500 {
+                let message = self.receive(socket).unwrap_or_else(|code| panic!("closed ({code:?}) before {args:?}"));
+                if message["type"] == "reply" && message["id"] == id {
+                    return message["reply"].clone();
+                }
+            }
+            panic!("no reply to {args:?}");
+        }
+
+        /// A program paired with `code` (one `sp remote pair` opened), as a Companion module
+        /// pairs: its token.
+        pub fn pair(&self, code: &str, name: &str) -> String {
+            let body = serde_json::json!({"code": code, "name": name}).to_string();
+            let paired = self.http("POST", "/api/pair", &[("Content-Type", "application/json")], &body);
+            assert_eq!(paired.status, 200, "{}", paired.body);
+            let answer: Value = serde_json::from_str(&paired.body).expect("JSON");
+            answer["token"].as_str().expect("a token").to_owned()
         }
     }
 }
@@ -7551,6 +7577,172 @@ fn remote_pair_opens_a_code_a_program_pairs_with_until_it_is_closed() {
     copy.ok(&["remote", "forget", "all"]);
     assert_eq!(copy.ok(&["remote"]).data["devices"], serde_json::json!([]));
     assert_eq!(page.http("GET", "/", &[("Cookie", &editing_cookie)], "").status, 303, "its token is forgotten");
+    copy.ok(&["remote", "off"]);
+    copy.quit().assert_clean(&run);
+}
+
+/// Remote Control switched on, with two programs paired: one to run the show only (the Buttons
+/// role) and one with editing allowed (Control). The page's connection, and each one's socket.
+fn two_programs_paired(run: &Run, copy: &Copy<'_>) -> (remote::Page, remote::Socket, remote::Socket) {
+    const PASSWORD: &str = "a password for this test";
+    assert!(run.sp_with_input(&["remote", "password"], Some(PASSWORD)).ok);
+    let port = std::net::TcpListener::bind("127.0.0.1:0").expect("a free port").local_addr().expect("port").port();
+    copy.ok(&["remote", "port", &port.to_string()]);
+    copy.ok(&["remote", "on"]);
+    let certificate = std::fs::read(run.data.join("remote").join("cert.der")).expect("the certificate it made");
+    let page = remote::Page::new(port, certificate);
+    let code = |words: &[&str]| copy.ok(words).data["code"].as_str().expect("the code").to_owned();
+    let buttons = page.pair(&code(&["remote", "pair"]), "Companion on studio-pc");
+    let editing = page.pair(&code(&["remote", "pair", "--editing"]), "Stream Deck plugin on Windows");
+    let roles: Vec<Value> = copy.ok(&["remote"]).data["devices"].as_array().cloned().unwrap_or_default();
+    let mut roles: Vec<&str> = roles.iter().filter_map(|device| device["role"].as_str()).collect();
+    roles.sort_unstable();
+    assert_eq!(roles, ["buttons", "control"]);
+    let (buttons, editing) = (page.socket(&buttons), page.socket(&editing));
+    (page, buttons, editing)
+}
+
+/// The media bin's file, as the copy last wrote it, once it holds what `ready` looks for.
+fn media_file_once(run: &Run, what: &str, ready: impl Fn(&Value) -> bool) -> String {
+    let began = Instant::now();
+    loop {
+        let text = std::fs::read_to_string(run.data.join("media.json")).unwrap_or_default();
+        if serde_json::from_str::<Value>(&text).is_ok_and(|kept| ready(&kept)) {
+            return text;
+        }
+        assert!(
+            began.elapsed() < Duration::from_secs(15),
+            "the media bin's file never {what}: {text}{}",
+            run.context()
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+/// A device paired to run the show only (the Buttons role) keeps nothing. `video loop on|off`
+/// sets the end kept with the media item, so it is refused it, by its words, and the media bin's
+/// file is left as it was; from a device that may edit it is kept. Its `video mute` of a video is
+/// the video's while it plays (kept nowhere, by anyone). With an NDI item on screen, whose sound
+/// is kept with the item, its `video mute` is refused and changes nothing; from a device that may
+/// edit it is kept.
+#[test]
+fn a_device_paired_to_run_the_show_is_refused_the_video_loop_and_an_ndi_items_sound() {
+    let name = "a_device_paired_to_run_the_show_is_refused_the_video_loop_and_an_ndi_items_sound";
+    let Some(run) = Run::new(name) else { return };
+    let Some(video) = video_of_length(&run, name, "Short.mkv", 2) else { return };
+    // An NDI item in the bin, its source found.
+    std::fs::create_dir_all(&run.data).expect("the copy's data folder");
+    let camera = sp_model::Uuid::new_v4();
+    let saved = serde_json::json!({"entries": [], "ndi": [{"id": camera, "position": 0, "source": "PC (Lectern)"}]});
+    std::fs::write(run.data.join("media.json"), saved.to_string()).expect("the bin's file");
+    let copy = run.start(&[("SOFTPRESENTER_NDI_FOUND", "PC (Lectern)")]);
+    copy.ok(&["media", "add", &video.to_string_lossy()]);
+    let (page, mut buttons, mut editing) = two_programs_paired(&run, &copy);
+    let media_file = || std::fs::read_to_string(run.data.join("media.json")).unwrap_or_default();
+    let end_kept = |kept: &Value| {
+        let entries = kept["entries"].as_array().cloned().unwrap_or_default();
+        entries
+            .iter()
+            .find(|entry| entry["path"].as_str().is_some_and(|path| path.ends_with("Short.mkv")))
+            .map(|entry| entry["end_action"].clone())
+    };
+
+    // At the computer: shown, paused (so it can't end meanwhile), set to clear at its end.
+    copy.ok(&["media", "show", "Short"]);
+    copy.ok(&["video", "pause"]);
+    copy.ok(&["video", "end", "clear"]);
+    let before = media_file_once(&run, "kept CLEAR", |kept| end_kept(kept) == Some(Value::from("clear")));
+
+    // The device that runs the show only is refused the loop, in the role's words, and the end
+    // stays the one kept, the bin's file as it was.
+    for (id, word) in [(1, "on"), (2, "off")] {
+        let refused = page.command(&mut buttons, id, &["video", "loop", word]);
+        assert_eq!(refused["ok"], false, "{refused}");
+        assert_eq!(
+            refused["text"],
+            "A device paired to run the show can't use \u{201c}video loop\u{201d}; pair it again with editing allowed."
+        );
+    }
+    assert_eq!(copy.ok(&["video", "status"]).data["end_action"], "clear");
+    // Its sound, off and on: the video's while it plays, and nothing kept.
+    for (id, word) in [(3, "on"), (4, "off")] {
+        let muted = page.command(&mut buttons, id, &["video", "mute", word]);
+        assert_eq!(muted["ok"], true, "{muted}");
+    }
+    std::thread::sleep(Duration::from_secs(1));
+    assert_eq!(media_file(), before, "the bin's file, after the refused loop and the video's sound");
+
+    // From the device that may edit, the end is kept, as from `sp`.
+    let kept = page.command(&mut editing, 1, &["video", "loop", "on"]);
+    assert_eq!(
+        (kept["ok"].as_bool(), kept["text"].as_str()),
+        (Some(true), Some("At the end: loop. The video starts again.")),
+        "{kept}"
+    );
+    media_file_once(&run, "kept LOOP", |kept| end_kept(kept) == Some(Value::from("loop")));
+
+    // An NDI item on screen: its sound is kept with it, so the device that runs the show only
+    // can't change it, and nothing is written.
+    copy.ok(&["media", "show", "Lectern"]);
+    copy.wait_for("the NDI item on screen", Duration::from_secs(15), |status| {
+        status["media_ndi_source"] == "PC (Lectern)"
+    });
+    let muted = |kept: &Value| kept["ndi"][0]["muted"].as_bool().unwrap_or(false);
+    let before = media_file_once(&run, "held the NDI item, its sound on", |kept| !muted(kept));
+    for (id, word) in [(5, "on"), (6, "off")] {
+        let refused = page.command(&mut buttons, id, &["video", "mute", word]);
+        assert_eq!(refused["ok"], false, "{refused}");
+        assert_eq!(
+            refused["text"],
+            "A device paired to run the show can't use \u{201c}video mute\u{201d}; pair it again with editing allowed."
+        );
+    }
+    std::thread::sleep(Duration::from_secs(1));
+    assert_eq!(media_file(), before, "the bin's file, after the refused NDI mute");
+    let kept = page.command(&mut editing, 2, &["video", "mute", "on"]);
+    assert_eq!(kept["ok"], true, "{kept}");
+    media_file_once(&run, "kept the NDI item's sound off", muted);
+    copy.ok(&["remote", "off"]);
+    copy.quit().assert_clean(&run);
+}
+
+/// `voxlive screens` gives a remote page, and a device paired to run the show, each screen's name,
+/// language and kind, but not VoxLive's id for it (the screen's live display address may be made
+/// of it); `sp`, at the computer, still has it. Both show and look at a screen by its number or
+/// its name.
+#[test]
+fn voxlive_screens_give_a_remote_page_no_screen_id() {
+    let name = "voxlive_screens_give_a_remote_page_no_screen_id";
+    let Some(run) = Run::new(name) else { return };
+    let voxlive = VoxLiveStandIn::serve();
+    let copy = run.start(&[("SOFTPRESENTER_VOXLIVE_API", &voxlive.api())]);
+    let said = run.sp_with_input(&["voxlive", "connect"], Some("vxk_test_0123456789abcdef"));
+    assert!(said.ok, "{}{}", said.text, run.context());
+    let began = Instant::now();
+    while copy.ok(&["voxlive"]).data["screens"] != 1 {
+        assert!(began.elapsed() < Duration::from_secs(20), "VoxLive's screen wasn't found{}", run.context());
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let at_computer = copy.ok(&["voxlive", "screens"]).data;
+    assert_eq!((at_computer[0]["id"].as_str(), at_computer[0]["name"].as_str()), (Some("sp1"), Some("Spanish")));
+    let (page, mut buttons, mut editing) = two_programs_paired(&run, &copy);
+    for socket in [&mut buttons, &mut editing] {
+        let screens = page.command(socket, 1, &["voxlive", "screens"]);
+        assert_eq!(screens["ok"], true, "{screens}");
+        let screen = &screens["data"][0];
+        assert_eq!((screen["name"].as_str(), screen["language"].as_str()), (Some("Spanish"), Some("es")), "{screens}");
+        assert!(screen.get("id").is_none(), "the screen's id went to the page: {screens}");
+        assert!(!screens.to_string().contains("sp1"), "{screens}");
+        for (id, words) in [(2, ["voxlive", "look", "1"]), (3, ["voxlive", "look", "spanish"])] {
+            let looked = page.command(socket, id, &words);
+            assert_eq!(looked["ok"], true, "{words:?}: {looked}");
+        }
+        for (id, words) in [(4, ["voxlive", "show", "1"]), (5, ["voxlive", "show", "spanish"])] {
+            let shown = page.command(socket, id, &words);
+            assert_eq!(shown["text"], "On screen: VoxLive, Spanish \u{b7} ES.", "{words:?}: {shown}");
+            copy.ok(&["clear", "slide"]);
+        }
+    }
     copy.ok(&["remote", "off"]);
     copy.quit().assert_clean(&run);
 }
