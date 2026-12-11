@@ -2435,11 +2435,11 @@ fn median<T: std::marker::Copy + PartialOrd>(times: &[T]) -> T {
 }
 
 /// A command is answered at once: the time `sp` takes is its own start and the app's turn, never a
-/// wait for a timer or for the window's next drawing. With the timing switch set for the copy and
-/// for `sp` (`cli_timing`), each run says where its time went and the copy's log says the app's
-/// share of each command: printed here, and held to bounds far above what they are anywhere but on
-/// a computer that draws in software (where the main thread may be in the middle of a drawing of a
-/// second or more when a command comes).
+/// wait for a timer; in the app, at most a wait for the drawing the main thread is in. With the
+/// timing switch set for the copy and for `sp` (`cli_timing`), each run says where its time went
+/// and the copy's log says the app's share of each command: printed here, and held to bounds far
+/// above what they are anywhere but on a computer that draws in software (where the main thread
+/// may be in the middle of a drawing of a second or more when a command comes).
 #[test]
 fn sp_is_answered_at_once_and_says_where_its_time_went() {
     let name = "sp_is_answered_at_once_and_says_where_its_time_went";
@@ -2488,26 +2488,59 @@ fn sp_is_answered_at_once_and_says_where_its_time_went() {
     assert_eq!(app.len(), RUNS, "the copy's log says the app's share of each command{}", run.context());
     let (wall_median, wall_most) = (median(&walls), walls.iter().copied().max().unwrap_or_default());
     let (app_median, app_most) = (median(&app), app.iter().copied().fold(0.0, f64::max));
-    // And its parts: the wait for the main thread, and the main thread's own work.
-    let part = |read: fn(&str) -> Option<f64>| -> f64 {
-        let log = run.log();
-        let each: Vec<f64> = log
+    // And its parts, command by command in the log's order: the wait for the main thread, and the
+    // main thread's own work.
+    let parts = |words: &[&str], read: fn(&str) -> Option<f64>| -> Vec<f64> {
+        run.log()
             .lines()
-            .filter(|line| {
-                line.contains(r#"[control] timing of ["next"]"#) || line.contains(r#"[control] timing of ["previous"]"#)
-            })
+            .filter(|line| words.iter().any(|word| line.contains(&format!(r#"[control] timing of ["{word}"]"#))))
             .filter_map(read)
-            .collect();
-        if each.is_empty() { f64::NAN } else { median(&each) }
+            .collect()
     };
-    let waited = part(|line| ms_before(line, "later and carried it out"));
-    let carried = part(|line| line.split_once("carried it out in ")?.1.split(' ').next()?.parse().ok());
+    let waited_for = |line: &str| -> Option<f64> { ms_before(line, "later and carried it out") };
+    let carried_out =
+        |line: &str| -> Option<f64> { line.split_once("carried it out in ")?.1.split(' ').next()?.parse().ok() };
+    let waits = parts(&["next", "previous"], waited_for);
+    let works = parts(&["next", "previous"], carried_out);
+    let least = |times: &[f64]| times.iter().copied().fold(f64::INFINITY, f64::min);
     say(&format!(
         "{name}: {RUNS} runs of sp next and previous took {wall_median:?} each as the test saw them (the slowest \
          {wall_most:?}); in the app {app_median:.1} ms each from the request read to the reply written (the slowest \
-         {app_most:.1} ms), of which {waited:.1} ms waiting for the main thread and {carried:.1} ms its work (middle \
-         figures); the middle run's own line: {}",
+         {app_most:.1} ms), of which {:.1} ms waiting for the main thread (the least {:.1} ms) and {:.1} ms its work \
+         (middle figures); the middle run's own line: {}",
+        median(&waits),
+        least(&waits),
+        median(&works),
         lines[RUNS / 2]
+    ));
+    // `status` changes nothing, but every command asks for the window to be drawn again
+    // (`control`), and a command that comes while a drawing is going waits for its end. Asked
+    // again and again, then with a pause before each: the two waits printed side by side.
+    const ASKED: usize = 8;
+    let before = parts(&["status"], waited_for).len();
+    for at in 0..2 * ASKED {
+        if at >= ASKED {
+            std::thread::sleep(Duration::from_millis(300));
+        }
+        let (reply, _, _) = sp_timed(&run, &["status"]);
+        assert_eq!(reply["ok"], true, "sp status: {reply}{}", run.context());
+    }
+    let began = Instant::now();
+    while parts(&["status"], waited_for).len() < before + 2 * ASKED && began.elapsed() < Duration::from_secs(10) {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let status = parts(&["status"], waited_for);
+    assert_eq!(status.len(), before + 2 * ASKED, "the copy's log says each status's wait{}", run.context());
+    let (together, apart) = (&status[before..before + ASKED], &status[before + ASKED..]);
+    say(&format!(
+        "{name}: sp status waited for the main thread {:.1} ms (the least {:.1}, the most {:.1}) asked again and \
+         again, {:.1} ms (the least {:.1}, the most {:.1}) with 300 ms before each (middle figures)",
+        median(together),
+        least(together),
+        together.iter().copied().fold(0.0, f64::max),
+        median(apart),
+        least(apart),
+        apart.iter().copied().fold(0.0, f64::max),
     ));
     // However slow the computer, never the 15 seconds after which a command the app doesn't
     // answer is given up on, nor anything near.
@@ -2533,6 +2566,19 @@ fn sp_is_answered_at_once_and_says_where_its_time_went() {
     ));
     assert!(connected.len() >= 2, "the run asked about its job: {line}");
     assert!(connected[1] < 400.0, "the first look at the job came {} ms after the reply: {line}", connected[1]);
+    // The line can go to the end of a file instead, for a shell that makes each line on the
+    // standard error into something else (Windows PowerShell 5.1's 2>&1).
+    let timings = run.file("cli-timing.txt");
+    let mut command = run.program();
+    command.env("SOFTPRESENTER_TRACE_CLI", &timings).args(["status", "--json"]);
+    let (status, stdout, stderr, _) = run_to_end(command, None, COMMAND_WITHIN);
+    assert!(status.is_some_and(|status| status.success()), "sp status ended {status:?}: {stdout:?} {stderr:?}");
+    assert!(!stderr.contains("sp timing: "), "the line went to the standard error too: {stderr:?}");
+    let written = std::fs::read_to_string(&timings).unwrap_or_default();
+    assert!(
+        written.lines().any(|line| line.starts_with("sp timing: ") && line.contains("reply printed")),
+        "the file has no timing line: {written:?}"
+    );
     copy.quit().assert_clean(&run);
 }
 
