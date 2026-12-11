@@ -150,6 +150,7 @@ those it left alone (`[testing]`).
 | `SOFTPRESENTER_HIDE_PICTURE_APPS=1` | Behave as on a Mac where no app can open a presentation to draw it: a presentation to come in as pictures (any but a `.pptx`, or a `.pptx` chosen as pictures) is refused, and the notices say why |
 | `SOFTPRESENTER_VIDEO_COPY=1` | Videos the system plays reach the GPU as copies of their pixels, as on a computer where they can't go as the decoder's own memory (to compare the two ways) |
 | `SOFTPRESENTER_VIDEO_OPEN_SLOW=<ms>` | Every video FFmpeg plays takes that many milliseconds longer to open, before FFmpeg is asked what the video is, as on a computer where starting FFmpeg's programs is slow (a virus scanner reading them, a processor kept busy); on a Mac, so does reading the file of every video the system's player opens (an MP4 or MOV), as when macOS keeps it waiting on a question about the Documents folder nobody has answered: to see that the window, `sp` and the screens never wait for a video to open. `<ms>@<words>` holds back only a file whose name holds the words (a followed folder's new file that never starts, while the video before it plays). The log's `[video] opened …` line says how long was held back |
+| `SOFTPRESENTER_AUDIO_OPEN_SLOW=<ms>` | Every audio track takes that many milliseconds longer to open, on its own thread, as on a computer whose disk or virus scanner is slow: to see that the window and other commands go on while `audio play` (or `audio next`, `audio previous`) waits, as it always has, up to five seconds to say whether the track plays |
 | `SOFTPRESENTER_VIDEO_WAIT=<ms>` | The screens keep what they showed for at most that many milliseconds while a new video's first picture is still to come, instead of 10 seconds (`video_wait.rs`), and on a Mac the system's player gets as long to read a video's file before FFmpeg is asked instead: to see what happens at the limit without waiting ten seconds (the screens go on without it, the operator is told once, and a picture that comes later still goes on screen and takes the notice back) |
 | `SOFTPRESENTER_VIDEO_RGBA=1` | The video FFmpeg plays behind the words comes as RGBA pixels FFmpeg converts on the processor, as before, instead of as planes the GPU turns into colours (to compare the two ways, or go back with no new build) |
 | `SOFTPRESENTER_NDI_LOSE=<n>` or `<n>@<place>` | The next n NDI pictures somebody is watching for count as lost on their way back from the GPU (with a place, only that picture of each drawing: 1 is the first) |
@@ -208,10 +209,11 @@ process, and nextest gives each test a process of its own). One test alone:
 - **Switches it uses:** `SOFTPRESENTER_SLOW_WRITES` (the import), `SOFTPRESENTER_SLOW_REPLIES` (each
   reply to `sp` written late, to see `menu Quit` still answered), `SOFTPRESENTER_RELEASES_URL`
   (the updates stand-in), `SOFTPRESENTER_VIDEO_OPEN_SLOW` (a video slow to open, which must hold
-  up neither `sp` nor the window), `SOFTPRESENTER_VIDEO_WAIT` (the screens' wait for a video's
-  first picture, shortened), `SOFTPRESENTER_SLOW_DRAWING` (each drawing of the window held back,
-  so a change must reach a phone page without waiting for it, on every computer),
-  `SOFTPRESENTER_LANGUAGE=en`.
+  up neither `sp` nor the window), `SOFTPRESENTER_AUDIO_OPEN_SLOW` (a track slow to open, whose
+  `audio play` must hold up neither other commands nor the window), `SOFTPRESENTER_VIDEO_WAIT`
+  (the screens' wait for a video's first picture, shortened), `SOFTPRESENTER_SLOW_DRAWING` (each
+  drawing of the window held back, so a change must reach a phone page without waiting for it,
+  on every computer), `SOFTPRESENTER_LANGUAGE=en`.
 - **On another computer** (the Mac's Intel build on an Intel Mac, which this Mac can't run):
   build the tests without running them (`cargo test --release --target x86_64-apple-darwin -p
   sp-app --test e2e --no-run` prints the test program's path), copy that program and the app

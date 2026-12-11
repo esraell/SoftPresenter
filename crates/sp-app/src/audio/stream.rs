@@ -310,6 +310,10 @@ enum Decoder {
 }
 
 fn decode(path: &Path, name: &str, shared: &Shared, began: Instant) {
+    // Testing aid: SOFTPRESENTER_AUDIO_OPEN_SLOW=<ms> makes every track that much slower to
+    // open, here on its own thread, as a slow disk or a virus scanner reading the file does: to
+    // see that the window and other commands go on while `audio play` waits to say how it went.
+    std::thread::sleep(open_slow());
     if let Err(problem) = std::fs::File::open(path) {
         return shared.fail(not_opened(name, &problem));
     }
@@ -472,6 +476,17 @@ fn native(path: &Path) -> Result<rodio::Decoder<std::io::BufReader<std::fs::File
         builder = builder.with_hint(&ending.to_lowercase());
     }
     builder.build().map_err(|e| e.to_string())
+}
+
+/// How much slower `SOFTPRESENTER_AUDIO_OPEN_SLOW` makes each track to open (in a test copy;
+/// nothing without it).
+fn open_slow() -> Duration {
+    static SLOW: std::sync::OnceLock<Duration> = std::sync::OnceLock::new();
+    *SLOW.get_or_init(|| {
+        crate::testing_aids::var("SOFTPRESENTER_AUDIO_OPEN_SLOW")
+            .and_then(|ms| ms.trim().parse::<u64>().ok())
+            .map_or(Duration::ZERO, |ms| Duration::from_millis(ms.min(60_000)))
+    })
 }
 
 /// Says that a track's file can't be opened (it isn't there, say), in words for the operator.

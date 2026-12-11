@@ -122,21 +122,35 @@ impl crate::App {
                 self.mcp_call = false;
                 // What it took out goes in the history now, before any later change.
                 self.keep_removed();
-                // As for `sp`, reading isn't logged: a tool reads several times to find exactly
-                // what it names (before the person is even asked), and an assistant may look
-                // often. What reads is the policy's word, by the command's shape.
-                if kind != policy::Kind::Reads {
-                    let job = answer.data.get("job").and_then(serde_json::Value::as_u64).filter(|_| answer.ok);
-                    let line = match job {
-                        // A download goes on after the reply: started now, and how it ended
-                        // when it does (`finish_job`).
-                        Some(job) => self.mcp_jobs.started(job, &tool),
-                        None => format!("{tool}: {}", if answer.ok { "done" } else { "not done" }),
-                    };
-                    crate::applog::event("mcp", &line);
-                }
                 let changed = answer.ok && kind != policy::Kind::Reads;
-                let _ = reply.send(answer);
+                if let Some(track) = self.audio_reply_due.take() {
+                    // Its reply waits to hear whether the track it asked to play can be played,
+                    // held while the window goes on (`answer_audio`), and logged then.
+                    let logged = kind != policy::Kind::Reads;
+                    let send = move |answer: Reply| {
+                        if logged {
+                            let outcome = if answer.ok { "done" } else { "not done" };
+                            crate::applog::event("mcp", &format!("{tool}: {outcome}"));
+                        }
+                        let _ = reply.send(answer);
+                    };
+                    self.hold_audio_reply(track, answer, Box::new(send));
+                } else {
+                    // As for `sp`, reading isn't logged: a tool reads several times to find
+                    // exactly what it names (before the person is even asked), and an assistant
+                    // may look often. What reads is the policy's word, by the command's shape.
+                    if kind != policy::Kind::Reads {
+                        let job = answer.data.get("job").and_then(serde_json::Value::as_u64).filter(|_| answer.ok);
+                        let line = match job {
+                            // A download goes on after the reply: started now, and how it ended
+                            // when it does (`finish_job`).
+                            Some(job) => self.mcp_jobs.started(job, &tool),
+                            None => format!("{tool}: {}", if answer.ok { "done" } else { "not done" }),
+                        };
+                        crate::applog::event("mcp", &line);
+                    }
+                    let _ = reply.send(answer);
+                }
                 // A change reaches the screens now, not at the window's next redraw, and the
                 // remote pages now, not once the window has been drawn for it (`run_control`).
                 self.sync_screens(el);

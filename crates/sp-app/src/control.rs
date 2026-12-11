@@ -317,9 +317,18 @@ pub fn wait_for(args: &[String]) -> Option<Result<(Duration, Option<String>), St
     Some(Ok((Duration::from_secs_f64(seconds), since)))
 }
 
+/// Whether a command's reply may wait to hear whether a track can be played (`audio play`,
+/// `audio next`, `audio previous`; see `answer_audio`): the socket then answers it on a thread
+/// of its own, as it does a wait for a change.
+fn waits_for_audio(args: &[String]) -> bool {
+    let word = |at: usize| args.get(at).map(|word| word.to_lowercase());
+    word(0).as_deref() == Some("audio")
+        && matches!(word(1).as_deref(), Some("play" | "next" | "previous" | "prev" | "back"))
+}
+
 /// Reads one request from a connection, hands it to the app and writes back its reply. A wait
-/// for a change is answered on a thread of its own, so the commands after it are answered
-/// meanwhile.
+/// for a change, and a command whose reply waits to hear whether a track can be played, are
+/// answered on a thread of their own, so the commands after them are answered meanwhile.
 fn answer(stream: UnixStream, deliver: &Deliver) {
     let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
     let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
@@ -370,6 +379,28 @@ fn answer(stream: UnixStream, deliver: &Deliver) {
                     return;
                 }
             }
+            // A command whose reply waits to hear whether a track can be played is answered on a
+            // thread of its own too, while there is room (else here, as before), so the commands
+            // after it aren't held up behind it.
+            _ if waits_for_audio(&request.args) => {
+                let leaving = Leaving;
+                if WAITING.fetch_add(1, std::sync::atomic::Ordering::Relaxed) >= MOST_WAITING {
+                    drop(leaving);
+                    ask(deliver, request, Duration::from_secs(15))
+                } else {
+                    let deliver = deliver.clone();
+                    // A thread that can't be started drops the connection unanswered, and
+                    // `leaving` with it, as for a wait.
+                    let _ = std::thread::Builder::new().name("control-audio".to_owned()).spawn(move || {
+                        let _leaving = leaving;
+                        let (reply, unwritten) = ask(&deliver, request, Duration::from_secs(15));
+                        write_reply(&stream, reply);
+                        drop(stream);
+                        drop(unwritten);
+                    });
+                    return;
+                }
+            }
             _ => ask(deliver, request, Duration::from_secs(15)),
         },
     };
@@ -386,6 +417,54 @@ pub struct Waiter {
     since: String,
     until: std::time::Instant,
     seconds: f64,
+}
+
+/// How long a command's reply waits to hear whether the track it asked to play can be played
+/// (`audio play`, `audio next`, `audio previous`): past that, it says the track plays.
+pub const AUDIO_WAIT: Duration = Duration::from_secs(5);
+
+/// How often a reply held for a track looks again at whether it is heard.
+const AUDIO_LOOK_EVERY: Duration = Duration::from_millis(5);
+
+/// A reply held until the track a command asked to play is heard or can't be played, or
+/// [`AUDIO_WAIT`] is up (`answer_audio`, from `about_to_wait`), so the window goes on meanwhile.
+pub struct AudioReply {
+    track: sp_model::Uuid,
+    until: std::time::Instant,
+    /// The reply as the command made it, sent as it is unless the track can't be played.
+    reply: Reply,
+    /// Sends it, and says in the log how the command went, as for a reply sent at once.
+    send: Box<dyn FnOnce(Reply)>,
+}
+
+/// What becomes of a reply held for a track, from what the player says of the track now.
+#[derive(Debug, PartialEq, Eq)]
+enum AudioAnswer {
+    /// Sent as the command made it: the track is heard (its first frames are ready), the wait is
+    /// up, or it is no longer on its way (another track was asked for, or the audio stopped).
+    AsMade,
+    /// Refused, with why the track can't be played.
+    Refused(String),
+    /// Held on: the track is still opening.
+    Held,
+}
+
+/// [`AudioAnswer`] for a track the player says `outcome` of (`audio::Player::outcome`), still
+/// `on_its_way` or not, whose wait is up at `until`. With `all`, nothing is held on: the app is
+/// quitting, and each reply is sent with what is known.
+fn audio_answer(
+    outcome: Option<Result<(), String>>,
+    on_its_way: bool,
+    until: std::time::Instant,
+    now: std::time::Instant,
+    all: bool,
+) -> AudioAnswer {
+    match outcome {
+        Some(Ok(())) => AudioAnswer::AsMade,
+        Some(Err(problem)) => AudioAnswer::Refused(problem),
+        None if on_its_way && now < until && !all => AudioAnswer::Held,
+        None => AudioAnswer::AsMade,
+    }
 }
 
 /// The parts of a change token, in its order: what `status` says, the playlists, the library.
@@ -1641,6 +1720,7 @@ impl crate::App {
     pub(crate) fn control(&mut self, el: &ActiveEventLoop, args: &[String]) -> Reply {
         let held_before = self.held_songs.clone();
         self.last_job = None;
+        self.audio_reply_due = None;
         let word = args.first().map(|w| w.to_lowercase()).unwrap_or_default();
         let result = match word.as_str() {
             "" | "help" => Ok(Reply::done(HELP.trim_end())),
@@ -2236,6 +2316,42 @@ impl crate::App {
             }
         }
         self.waiting.iter().map(|waiter| waiter.until).min()
+    }
+
+    /// Holds the reply to a command that asked for a track to play until the track is heard or
+    /// can't be played (at most [`AUDIO_WAIT`]), for `answer_audio` to send: the window goes on
+    /// meanwhile (it waited here, up to the whole time, before).
+    pub(crate) fn hold_audio_reply(&mut self, track: sp_model::Uuid, reply: Reply, send: Box<dyn FnOnce(Reply)>) {
+        let until = std::time::Instant::now() + AUDIO_WAIT;
+        self.held_audio.push(AudioReply { track, until, reply, send });
+    }
+
+    /// Sends each reply held for a track that is heard, can't be played, is no longer on its way,
+    /// or whose wait is up, and says when to look again. With `all`, sends every one now with
+    /// what is known (the app is quitting).
+    pub(crate) fn answer_audio(&mut self, all: bool) -> Option<std::time::Instant> {
+        if self.held_audio.is_empty() {
+            return None;
+        }
+        let now = std::time::Instant::now();
+        let mut answered = Vec::new();
+        for held in std::mem::take(&mut self.held_audio) {
+            let outcome = self.player.outcome(held.track);
+            match audio_answer(outcome, self.player.on_its_way(held.track), held.until, now, all) {
+                AudioAnswer::Held => self.held_audio.push(held),
+                AudioAnswer::AsMade => answered.push((held.send, held.reply)),
+                AudioAnswer::Refused(problem) => answered.push((held.send, Reply::failed(problem))),
+            }
+        }
+        if !answered.is_empty() {
+            // What the player did is taken in first (the window tells of a track that can't be
+            // played, and `status` has what plays), as when the command waited for it.
+            self.tick_audio();
+            for (send, reply) in answered {
+                send(reply);
+            }
+        }
+        self.held_audio.iter().map(|held| held.until.min(now + AUDIO_LOOK_EVERY)).min()
     }
 
     /// Whether a `stage` command is one of the newer ones (message, layout).
@@ -4222,6 +4338,54 @@ fn setting_value(field: &serde_json::Value, key: &str, typed: &str) -> Result<se
 
 #[cfg(test)]
 mod tests {
+    /// A reply held for a track says what the command waited to say before: done once the track
+    /// is heard, refused with why once it can't be played, and done when nothing is known by the
+    /// end of the wait (as the old loop ended its five seconds); it is held only while the track
+    /// is still opening within the wait. A track no longer on its way (another asked for, or
+    /// Stop) and a quit answer at once with what is known.
+    #[test]
+    fn a_reply_held_for_a_track_says_what_became_of_it_and_waits_no_longer_than_before() {
+        use super::{AUDIO_WAIT, AudioAnswer, audio_answer};
+        let asked = std::time::Instant::now();
+        let until = asked + AUDIO_WAIT;
+        let soon = asked + std::time::Duration::from_millis(40);
+        let failed = || Some(Err("Tone.wav can't be played".to_owned()));
+        let refused = || AudioAnswer::Refused("Tone.wav can't be played".to_owned());
+        assert_eq!(audio_answer(None, true, until, soon, false), AudioAnswer::Held, "still opening");
+        assert_eq!(audio_answer(Some(Ok(())), true, until, soon, false), AudioAnswer::AsMade, "heard");
+        assert_eq!(audio_answer(Some(Ok(())), false, until, soon, false), AudioAnswer::AsMade, "heard, moved on");
+        for on_its_way in [true, false] {
+            assert_eq!(audio_answer(failed(), on_its_way, until, soon, false), refused());
+        }
+        // The wait's end: five seconds, as before, and not a moment longer.
+        assert_eq!(AUDIO_WAIT, std::time::Duration::from_secs(5));
+        let just_before = until - std::time::Duration::from_millis(1);
+        assert_eq!(audio_answer(None, true, until, just_before, false), AudioAnswer::Held);
+        assert_eq!(audio_answer(None, true, until, until, false), AudioAnswer::AsMade, "the wait is up");
+        assert_eq!(audio_answer(failed(), true, until, until, false), refused());
+        // Put aside for another track, or stopped: nothing more will be heard of it.
+        assert_eq!(audio_answer(None, false, until, soon, false), AudioAnswer::AsMade);
+        // Quitting: nothing is held on, and a failure known is still said.
+        assert_eq!(audio_answer(None, true, until, soon, true), AudioAnswer::AsMade);
+        assert_eq!(audio_answer(failed(), true, until, soon, true), refused());
+    }
+
+    /// The commands whose reply may wait for a track are the ones the socket answers on a thread
+    /// of their own; every other audio command is answered in its turn, as before.
+    #[test]
+    fn only_a_command_that_may_wait_for_a_track_is_answered_on_a_thread_of_its_own() {
+        let words = |line: &str| line.split(' ').map(str::to_owned).collect::<Vec<_>>();
+        let waits = ["audio play Tone", "Audio PLAY tone", "audio next", "audio previous", "audio prev", "audio back"];
+        for line in waits {
+            assert!(super::waits_for_audio(&words(line)), "{line}");
+        }
+        let in_turn =
+            ["audio", "audio stop", "audio pause", "audio seek 3", "audio add x.wav", "play audio", "status", ""];
+        for line in in_turn {
+            assert!(!super::waits_for_audio(&words(line)), "{line}");
+        }
+    }
+
     #[test]
     fn slide_web_logs_only_the_host_for_voxlive() {
         for (address, logged) in [

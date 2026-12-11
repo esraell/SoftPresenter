@@ -6972,6 +6972,101 @@ fn audio_is_added_played_moved_through_and_stopped() {
     assert!(saved.contains("Tone.wav"), "the audio playlist was saved: {saved}");
 }
 
+/// A track slow to open holds up neither the window nor other commands. `audio play` still waits
+/// to say whether the track plays, as it always has (done once it is heard, refused with why for
+/// one that can't be played), but on its own: `status` is answered meanwhile, and the window's
+/// thread is never busy for long. (It waited on the window's thread, up to five seconds, with
+/// every command and every drawing of the window waiting behind it.)
+#[test]
+fn a_track_slow_to_open_holds_up_neither_the_window_nor_other_commands() {
+    let name = "a_track_slow_to_open_holds_up_neither_the_window_nor_other_commands";
+    let Some(run) = Run::new(name) else { return };
+    let tone = run.file("Tone.wav");
+    write_wav(&tone, 30);
+    let broken = run.file("Broken.wav");
+    std::fs::write(&broken, b"RIFF, but not a sound at all").expect("the broken file");
+    // Testing aid: SOFTPRESENTER_AUDIO_OPEN_SLOW makes every track this slow to open.
+    const SLOW: Duration = Duration::from_millis(3000);
+    let copy = run.start(&[("SOFTPRESENTER_AUDIO_OPEN_SLOW", "3000")]);
+    copy.ok(&["audio", "add", &tone.to_string_lossy(), &broken.to_string_lossy()]);
+    // How long `sp` takes on this computer with nothing to wait for, and what counts as held up:
+    // far longer than that, and well short of the track's opening.
+    let usual = copy.ok(&["status"]).took;
+    let held_up = (usual * 10).clamp(Duration::from_millis(1500), SLOW / 2);
+    // Plays a track with `sp` on a thread of its own, asking `status` meanwhile: the reply, how
+    // many times `status` was answered while it waited, and the slowest of those.
+    let play = |track: &str| {
+        std::thread::scope(|scope| {
+            let playing = scope.spawn(|| copy.sp(&["audio", "play", track]));
+            let (mut asked, mut longest) = (0, Duration::ZERO);
+            while !playing.is_finished() {
+                let status = copy.ok(&["status"]);
+                asked += 1;
+                longest = longest.max(status.took);
+            }
+            (playing.join().expect("audio play"), asked, longest)
+        })
+    };
+    let (played, asked, longest) = play("tone");
+    if !played.ok && played.text.contains("sound output") {
+        say_skipped(name, &format!("this computer has no sound output ({})", played.text));
+        copy.quit().assert_clean(&run);
+        return;
+    }
+    say(&format!(
+        "{name}: audio play answered in {:?}; status answered {asked} times meanwhile, the slowest in {longest:?}",
+        played.took
+    ));
+    assert!(played.ok, "audio play tone was refused: {}{}", played.text, run.context());
+    assert_eq!(played.text, "Playing Tone.");
+    assert!(
+        played.took >= SLOW - Duration::from_millis(100),
+        "audio play answered after {:?}, before the track could have opened ({SLOW:?}){}",
+        played.took,
+        run.context()
+    );
+    assert!(
+        played.took < Duration::from_millis(4500),
+        "audio play answered after {:?}: at the five seconds' end, not once the track was heard{}",
+        played.took,
+        run.context()
+    );
+    assert!(asked >= 2, "status was answered {asked} times while the track opened{}", run.context());
+    assert!(
+        longest < held_up,
+        "a status waited {longest:?} while the track opened (usually {usual:?}){}",
+        run.context()
+    );
+    assert_eq!(copy.status()["audio"]["track"], "Tone");
+
+    // One that can't be played: refused with why, once that is known; what plays goes on.
+    let (refused, asked, longest) = play("broken");
+    assert!(!refused.ok, "audio play broken was done: {}{}", refused.text, run.context());
+    assert!(refused.text.contains("Broken"), "refused saying {:?}", refused.text);
+    assert!(
+        refused.took >= SLOW - Duration::from_millis(100),
+        "audio play broken answered after {:?}, before the track could have opened{}",
+        refused.took,
+        run.context()
+    );
+    assert!(asked >= 2, "status was answered {asked} times while the broken track opened{}", run.context());
+    assert!(longest < held_up, "a status waited {longest:?} while the broken track opened{}", run.context());
+    assert_eq!(copy.status()["audio"]["track"], "Tone", "what played goes on");
+    copy.ok(&["audio", "stop"]);
+    copy.quit().assert_clean(&run);
+    // From the first track asked for on, the window's thread was never busy for long with a
+    // command (as it was, "inside: a command from sp, …", for as long as the track took to open).
+    let log = run.log();
+    let after = log.find("[audio] play ").map_or("", |at| &log[at..]);
+    assert!(!after.is_empty(), "the log says a track was asked for{}", run.context());
+    let long: Vec<&str> = stalls(after)
+        .into_iter()
+        .filter(|(seconds, line)| *seconds >= 1.0 && line.contains("inside: a command"))
+        .map(|(_, line)| line)
+        .collect();
+    assert!(long.is_empty(), "the window's thread was held up while a track opened: {long:?}");
+}
+
 #[test]
 fn a_big_import_on_a_slow_disk_keeps_answering_and_quitting_keeps_every_song() {
     const SONGS: usize = 300;

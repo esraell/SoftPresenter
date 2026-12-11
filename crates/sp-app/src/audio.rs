@@ -544,6 +544,12 @@ impl Player {
         asked.stream.ready().then_some(Ok(()))
     }
 
+    /// Whether the track is the one asked for, still on its way to be heard: not yet heard, not
+    /// told it can't be played, and not put aside for another track or by Stop.
+    pub fn on_its_way(&self, track: Uuid) -> bool {
+        self.asked.as_ref().is_some_and(|asked| asked.track == track)
+    }
+
     /// Pauses, or goes on from where it was paused.
     pub fn toggle_pause(&mut self) {
         if let Some(out) = &self.out

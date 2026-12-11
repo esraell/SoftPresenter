@@ -575,6 +575,24 @@ fn seek_audio(player: &mut audio::Player, state: &HomeState, to: Duration) {
     player.seek(track, to);
 }
 
+/// Says in the log how a command from `sp` or a remote page (`from` names the page's device)
+/// went, unless it only reads (status, a list), which changes nothing worth a line: a page asking
+/// every second or two would fill the log with them.
+fn log_command(args: &[String], from: Option<&str>, ok: bool) {
+    if control::only_reads(args) {
+        return;
+    }
+    let outcome = if ok { "done" } else { "refused" };
+    match from {
+        Some(from) => {
+            // Counted for the anonymous reports: that a remote page did something.
+            reports::stats::bump(reports::stats::Count::RemoteActions);
+            applog::event("remote", &format!("{from}: {:?} -> {outcome}", control::shown_args(args)))
+        }
+        None => applog::event("control", &format!("{:?} -> {outcome}", control::shown_args(args))),
+    }
+}
+
 /// Whether a video loops: in a media playlist (`others`: whether it has other items to go on
 /// to) the playlist decides, as before there were end actions: it loops as it is set only as
 /// the playlist's one item; anywhere else its end action does.
@@ -3498,6 +3516,12 @@ struct App {
     _control: std::sync::Arc<std::sync::Mutex<Option<control::Listening>>>,
     /// `status --wait`s held until something changes or their time is up.
     waiting: Vec<control::Waiter>,
+    /// Replies to `audio play` (and `audio next`, `audio previous`) held until the track is
+    /// heard or can't be played (`answer_audio`), while the window goes on.
+    held_audio: Vec<control::AudioReply>,
+    /// Set while a command runs whose reply waits for that track (`audio_outcome`), for
+    /// `run_control` and `mcp_control` to hold it.
+    audio_reply_due: Option<Uuid>,
     /// AirPlay: the program that receives an iPhone's, iPad's or Mac's screen, while
     /// switched on.
     mirror: mirror::Mirror,
@@ -6589,23 +6613,22 @@ impl App {
             .then(|| Instant::now() + Duration::from_millis(100))
     }
 
-    /// Waits a moment (a few seconds at most) to hear whether a track asked for can be played:
-    /// the problem if it can't, said in the window too. For the command line and the remote,
-    /// which answer with it.
+    /// Whether a track asked for can be played, when that is known at once (no sound output, say):
+    /// the problem if it can't, said in the window too. Otherwise the command's reply waits to
+    /// hear it (`audio_reply_due`: held by `run_control` and `mcp_control`, sent by `answer_audio`,
+    /// after `control::AUDIO_WAIT` at most), while the window goes on. For the command line, the
+    /// remote and AI assistants, which answer with it.
     pub(crate) fn audio_outcome(&mut self, id: Uuid) -> Result<(), String> {
-        let began = Instant::now();
-        while began.elapsed() < Duration::from_secs(5) {
-            match self.player.outcome(id) {
-                Some(Ok(())) => break,
-                Some(Err(problem)) => {
-                    self.tick_audio();
-                    return Err(problem);
-                }
-                None => std::thread::sleep(Duration::from_millis(5)),
+        match self.player.outcome(id) {
+            Some(outcome) => {
+                self.tick_audio();
+                outcome
+            }
+            None => {
+                self.audio_reply_due = Some(id);
+                Ok(())
             }
         }
-        self.tick_audio();
-        Ok(())
     }
 
     /// Carries out the actions waiting to be done: a macro's, or a slide's.
@@ -6945,26 +6968,28 @@ impl App {
         el: &ActiveEventLoop,
         args: &[String],
         from: Option<&str>,
-        send: impl FnOnce(control::Reply),
+        send: impl FnOnce(control::Reply) + 'static,
     ) {
         let reply = self.control(el, args);
         // What it deleted goes in the history now, before any later change.
         self.keep_removed();
-        // A command that only reads (status, a list) changes nothing worth a line: a page
-        // asking every second or two would fill the log with them.
-        if !control::only_reads(args) {
-            let outcome = if reply.ok { "done" } else { "refused" };
-            match from {
-                Some(from) => {
-                    // Counted for the anonymous reports: that a remote page did something.
-                    reports::stats::bump(reports::stats::Count::RemoteActions);
-                    applog::event("remote", &format!("{from}: {:?} -> {outcome}", control::shown_args(args)))
-                }
-                None => applog::event("control", &format!("{:?} -> {outcome}", control::shown_args(args))),
+        let changed = reply.ok && !control::only_reads(args);
+        match self.audio_reply_due.take() {
+            // Its reply waits to hear whether the track it asked to play can be played, held
+            // while the window goes on (`answer_audio`), and the log says how it went then.
+            Some(track) => {
+                let (args, from) = (args.to_vec(), from.map(str::to_owned));
+                let send = move |reply: control::Reply| {
+                    log_command(&args, from.as_deref(), reply.ok);
+                    send(reply);
+                };
+                self.hold_audio_reply(track, reply, Box::new(send));
+            }
+            None => {
+                log_command(args, from, reply.ok);
+                send(reply);
             }
         }
-        let changed = reply.ok && !control::only_reads(args);
-        send(reply);
         // A screen changed from the command line reaches the screens now, not at the window's
         // next redraw (which an idle or hidden window may not have for a while).
         self.sync_screens(el);
@@ -15652,6 +15677,9 @@ impl App {
         if self.quitting.is_none() {
             self.begin_quit();
         }
+        // A reply held for a track asked to play is sent now, with what is known, rather than
+        // left unanswered as the app goes (the loop doesn't come round to `answer_audio` again).
+        self.answer_audio(true);
         // Every file handed to the library's writer is written before the app goes (a big import
         // on a slow disk can take minutes), here in the event loop, so the window still answers.
         // Said once, after a moment. A settings change since the quit began is handed over too.
@@ -16012,7 +16040,7 @@ impl ApplicationHandler<AppEvent> for App {
                 // (`answer_waiting`, from `about_to_wait`).
                 let Some(incoming) = self.hold_wait(incoming) else { return };
                 let control::Incoming { request, reply } = incoming;
-                self.run_control(el, &request.args, None, |answer| {
+                self.run_control(el, &request.args, None, move |answer| {
                     let _ = reply.send(answer);
                 });
                 return;
@@ -16863,6 +16891,8 @@ impl ApplicationHandler<AppEvent> for App {
         let retry_at = self.retries.next();
         // `status --wait`s held: answered now if anything changed, or their time is up.
         let waiting_at = self.answer_waiting();
+        // Replies held for a track asked to play: sent once it is heard or can't be played.
+        let audio_replies_at = self.answer_audio(false);
         // Remote Control: what Settings asked, the state for pages (when something has happened,
         // at most twenty times a second, only while one is connected) and the slides they asked
         // to see.
@@ -16907,6 +16937,7 @@ impl ApplicationHandler<AppEvent> for App {
             (cycle_at, "a media playlist"),
             (folders_at, "media folders"),
             (waiting_at, "status waits"),
+            (audio_replies_at, "audio replies"),
             (remote_at, "Remote Control"),
             (mirror_at, "phone screens"),
             (looked_at, "the displays"),
@@ -17580,6 +17611,8 @@ fn main() -> ExitCode {
         update_jobs: Vec::new(),
         ffmpeg_fetch: ffmpeg_fetch::Told::default(),
         waiting: Vec::new(),
+        held_audio: Vec::new(),
+        audio_reply_due: None,
         mirror: mirror::Mirror::open(quiet_run),
         keep_awake: keep_awake::KeepAwake::for_this_run(quiet_run),
         remote,
