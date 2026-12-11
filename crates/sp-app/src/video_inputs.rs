@@ -1,0 +1,1159 @@
+//! Video inputs: live pictures coming in over NDI, as media items. The Add Video Input tile
+//! after the strip's last tile; the window that chooses an input (one grid of cards, each with
+//! its live picture); an input's badge on its tile; and, while one is on the screens, its sound
+//! meter and its stats under the preview, in the playing video's two rows.
+//!
+//! Receiving from capture cards and USB devices isn't built, so every input here is an NDI
+//! source.
+
+use egui::{Align2, Color32, Rect, Sense, Stroke, StrokeKind, pos2, vec2};
+use sp_engine::Show;
+use sp_model::{Uuid, ndi_computer, ndi_short_name};
+
+use crate::home::{HomeState, MediaRequest, ThumbOf};
+use crate::i18n::{t, tf};
+use crate::icons::{self, Icon};
+use crate::kit;
+use crate::quick_help::Hint;
+use crate::studio::{
+    LINE, MEDIA_PICTURE, RADIUS, TEXT, TEXT_DIM, TEXT_FAINT, clicked_by_pointer, fixed, fixed_semibold, paint_spaced,
+    semibold, spaced, spaced_within,
+};
+
+/// The window that chooses an input, open: to add one to the strip, or (`item`) to choose the
+/// input of a tile that is there.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Choosing {
+    pub item: Option<Uuid>,
+}
+
+/// How wide the window is, edge to edge, and how tall: the same whatever is found.
+pub(crate) const WINDOW: egui::Vec2 = vec2(760.0, 500.0);
+/// The room inside the window's frame (`kit::sheet_frame`: 18 each side, 14 over, 16 under).
+const INSIDE: egui::Vec2 = vec2(WINDOW.x - 36.0, WINDOW.y - 30.0);
+const TITLE_ROW: f32 = 30.0;
+const AFTER_TITLE: f32 = 10.0;
+const FOOT_ROW: f32 = 34.0;
+const BEFORE_FOOT: f32 = 12.0;
+/// The body: the grid's room, between the title and the foot.
+const BODY: f32 = INSIDE.y - TITLE_ROW - AFTER_TITLE - BEFORE_FOOT - FOOT_ROW;
+/// A card, four across and 12 apart, 2 in from the frame's room on each side.
+pub(crate) const CARD: egui::Vec2 = vec2(171.0, 143.0);
+const CARD_APART: f32 = 12.0;
+const ACROSS: usize = 4;
+const BODY_SIDE: f32 = 2.0;
+const BODY_OVER: f32 = 8.0;
+/// Between the body's parts: the line about a lost input, the grid, the line about NDI.
+const PART_GAP: f32 = 14.0;
+const EMPTY_TALL: f32 = 300.0;
+
+/// What the window and a tile say of an item with no input chosen.
+pub(crate) fn none_chosen() -> &'static str {
+    t("inputs.none_chosen", "No input chosen")
+}
+
+/// "NDI · STREAM-PC": how an input comes in and from where.
+pub(crate) fn comes_from(source: &str) -> String {
+    match ndi_computer(source) {
+        Some(computer) => format!("NDI \u{b7} {computer}"),
+        None => "NDI".to_owned(),
+    }
+}
+
+/// The name a new tile gets from its input, and a tile whose name was never typed keeps
+/// getting: the source's own name ("Camera 1").
+pub(crate) fn name_of(source: &str) -> &str {
+    ndi_short_name(source)
+}
+
+/// The name of a tile after its input is changed to `new`: the new input's, if its name was
+/// still its old input's (or, with none chosen yet, the name such an item is made with);
+/// otherwise the name it was given.
+pub(crate) fn name_after_change(name: &str, old: Option<&str>, new: &str) -> String {
+    let was_its_inputs = match old {
+        Some(old) => name == name_of(old),
+        None => name == unset_name(),
+    };
+    if was_its_inputs { name_of(new).to_owned() } else { name.to_owned() }
+}
+
+/// The name of an item saved with no input chosen and no name of its own.
+pub(crate) fn unset_name() -> &'static str {
+    t("media.ndi.item", "NDI Source")
+}
+
+/// The window's title: adding, or choosing for the tile `named`.
+fn title(named: Option<&str>) -> String {
+    match named {
+        Some(name) => tf("inputs.window.for", "Choose the input for {name}", &[("name", &crate::i18n::quoted(name))]),
+        None => t("inputs.window.add", "Add a video input").to_owned(),
+    }
+}
+
+/// What a tile's badge says, and whether its lamp is lit (it has a picture).
+pub(crate) fn badge(view: &crate::ndi_in::NdiView, item: &sp_model::MediaItem) -> Option<(String, bool)> {
+    let settings = item.ndi.as_ref()?;
+    let dark = |words: &str| Some((words.to_owned(), false));
+    let Some(source) = item.ndi_source() else { return dark(none_chosen()) };
+    if view.not_installed() {
+        return dark(t("inputs.badge.not_installed", "NDI not installed"));
+    }
+    if view.finder_failure.is_some() {
+        return dark(t("inputs.badge.unusable", "NDI can\u{2019}t be used"));
+    }
+    let found = view.sources.iter().any(|name| name == source);
+    if view.is_stopped(source) || (view.looked && !found) {
+        return dark(t("inputs.badge.not_sending", "Not sending"));
+    }
+    if !view.looked && !found {
+        return dark(t("inputs.badge.looking", "Looking\u{2026}"));
+    }
+    let words = if settings.muted {
+        tf("inputs.badge.muted", "{how} \u{b7} muted", &[("how", "NDI")])
+    } else {
+        "NDI".to_owned()
+    };
+    Some((words, true))
+}
+
+/// Why a tile with a dark badge has no picture, and that it comes back by itself: its hover.
+pub(crate) fn dark_hint(view: &crate::ndi_in::NdiView, item: &sp_model::MediaItem) -> Option<&'static str> {
+    item.ndi.as_ref()?;
+    let Some(source) = item.ndi_source() else {
+        return Some(t("inputs.tile.none_chosen", "No input chosen. Click to choose one."));
+    };
+    if view.not_installed() {
+        return Some(t(
+            "inputs.tile.not_installed",
+            "NDI isn\u{2019}t installed on this computer. The tile shows its picture by itself once it is.",
+        ));
+    }
+    if view.finder_failure.is_some() {
+        return Some(t("inputs.tile.unusable", "NDI can\u{2019}t be used on this computer."));
+    }
+    let found = view.sources.iter().any(|name| name == source);
+    (view.is_stopped(source) || (view.looked && !found)).then(|| {
+        t(
+            "inputs.tile.not_sending",
+            "It isn\u{2019}t sending now. The tile shows it again by itself as soon as it is back.",
+        )
+    })
+}
+
+/// The badge at the bottom left of an input's tile, on a dark plate: its lamp (red, with its
+/// ring, while it has a picture; dark without) and what it says.
+pub(crate) fn paint_badge(painter: &egui::Painter, picture: Rect, words: &str, lit: bool) -> Rect {
+    let ink = if lit { Color32::WHITE } else { Color32::from_gray(0xc9) };
+    // The longest say ("NDI not installed") is set a size smaller, to stay on the picture.
+    let room = picture.width() - 12.0 - 23.0;
+    let galley = [10.0, 9.0, 8.0]
+        .map(|size| painter.layout_no_wrap(words.to_owned(), fixed(size), ink))
+        .into_iter()
+        .reduce(|chosen, smaller| if chosen.size().x <= room { chosen } else { smaller })
+        .expect("three sizes");
+    let size = vec2(6.0 + 6.0 + 5.0 + galley.size().x + 6.0, galley.size().y.max(12.0) + 4.0);
+    let plate = Rect::from_min_size(pos2(picture.min.x + 6.0, picture.max.y - 6.0 - size.y), size);
+    painter.rect_filled(plate, 5.0, Color32::from_black_alpha(199));
+    let lamp = pos2(plate.min.x + 9.0, plate.center().y);
+    if lit {
+        painter.circle_filled(lamp, 5.0, kit::HOT.gamma_multiply(0.25));
+        painter.circle_filled(lamp, 3.0, kit::HOT);
+    } else {
+        painter.circle_filled(lamp, 3.0, Color32::from_gray(0x0c));
+        painter.circle_stroke(lamp, 3.0, Stroke::new(1.0, Color32::from_white_alpha(20)));
+    }
+    painter.galley(pos2(plate.min.x + 17.0, plate.center().y - galley.size().y / 2.0), galley, ink);
+    plate
+}
+
+/// The tile whose name is being typed (Rename…), and whether the field has been given the
+/// keyboard yet.
+#[derive(Clone, Copy)]
+struct Renaming {
+    item: Uuid,
+    begun: bool,
+}
+
+fn rename_id() -> egui::Id {
+    egui::Id::unique("video input rename")
+}
+
+/// Starts typing a tile's name under its picture, all of it picked.
+pub(crate) fn rename(ctx: &egui::Context, item: Uuid) {
+    ctx.data_mut(|data| data.insert_temp(rename_id(), Renaming { item, begun: false }));
+}
+
+/// The field a tile's name is typed in, in its name's place, while it is being renamed:
+/// Return keeps the name, Escape leaves it. True while the field is there.
+pub(crate) fn rename_field(ui: &mut egui::Ui, state: &mut HomeState, item: &sp_model::MediaItem, label: Rect) -> bool {
+    let Some(renaming) = ui.data(|data| data.get_temp::<Renaming>(rename_id())).filter(|now| now.item == item.id)
+    else {
+        return false;
+    };
+    let id = rename_id().with(item.id);
+    if !renaming.begun {
+        kit::select_all(ui, id, &item.name);
+        ui.data_mut(|data| data.insert_temp(rename_id(), Renaming { begun: true, ..renaming }));
+    }
+    let field = Rect::from_center_size(label.center(), vec2(label.width(), 22.0));
+    let edited = kit::edit_field(ui, field, id, &item.name, t("media.name", "Name"));
+    if let Some(name) = edited.kept {
+        state.media_request = Some(MediaRequest::Rename(item.id, name));
+    }
+    let response = edited.response.hint(t(
+        "inputs.rename.field.hint",
+        "Type the tile\u{2019}s name; Return keeps it, Escape leaves it as it was",
+    ));
+    if renaming.begun && !response.has_focus() {
+        ui.data_mut(|data| data.remove::<Renaming>(rename_id()));
+    }
+    true
+}
+
+/// What the Add Video Input tile goes by.
+pub(crate) fn add_tile_id() -> egui::Id {
+    egui::Id::unique("media add input tile")
+}
+
+/// The Add Video Input tile, after the Add tile: the same frame with a camera drawn in it
+/// (22 × 18, 1.5 lines), and ADD VIDEO INPUT where a name goes. A click opens the window that
+/// chooses an input. It is there whether or not NDI is installed; it has no number, can't be
+/// dragged and isn't counted as media.
+pub(crate) fn add_tile(ui: &egui::Ui, state: &mut HomeState, tile: Rect) {
+    let response = ui.interact(tile, add_tile_id(), Sense::click_and_drag());
+    if response.gained_focus() && !ui.clip_rect().contains_rect(tile) {
+        response.scroll_to_me(None);
+    }
+    let hot = response.hovered() || response.has_focus();
+    let ink = if hot { TEXT } else { TEXT_FAINT };
+    let picture = Rect::from_min_size(tile.min, MEDIA_PICTURE);
+    let painter = ui.painter();
+    painter.rect_filled(picture, RADIUS, Color32::from_white_alpha(if hot { 15 } else { 6 }));
+    painter.rect_stroke(picture, RADIUS, Stroke::new(1.0, if hot { TEXT_FAINT } else { LINE }), StrokeKind::Inside);
+    // The camera, in a box 22 × 18: its body, and the lens at its right.
+    let at = picture.center() - vec2(11.0, 9.0);
+    let stroke = Stroke::new(1.5, ink);
+    let body = Rect::from_min_size(at + vec2(2.0, 4.0), vec2(12.0, 10.0));
+    painter.rect_stroke(body, 2.2, stroke, StrokeKind::Middle);
+    let lens = [vec2(14.0, 8.1), vec2(19.0, 5.4), vec2(19.0, 12.6), vec2(14.0, 9.9)].map(|point| at + point);
+    painter.add(egui::Shape::line(lens.to_vec(), stroke));
+    let words = t("inputs.add_tile", "Add Video Input");
+    let label = Rect::from_min_max(pos2(tile.min.x, picture.max.y + 6.0), tile.max);
+    let name = spaced_within(ui, &words.to_uppercase(), fixed(12.0), ink, 0.6, label.width());
+    painter.with_clip_rect(label).galley(pos2(label.min.x, label.center().y - name.size().y / 2.0), name, ink);
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, words));
+    let hint = t("inputs.add_tile.hint", "Add a live video input: a camera or computer sending over NDI.");
+    if response.hint(hint).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+        state.choosing_input = Some(Choosing { item: None });
+    }
+}
+
+/// How often the meter is read while it moves.
+pub(crate) const METER_EVERY: std::time::Duration = std::time::Duration::from_millis(66);
+
+/// What a card's live picture is kept under, among the window's thumbnails.
+pub(crate) fn card_key(source: &str) -> Uuid {
+    use std::hash::{Hash, Hasher};
+    let half = |salt: u8| {
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        (salt, "video input card", source).hash(&mut hasher);
+        u128::from(hasher.finish())
+    };
+    Uuid::from_u128(half(0) << 64 | half(1))
+}
+
+/// What a card of the window goes by.
+pub(crate) fn card_id(source: &str) -> egui::Id {
+    egui::Id::unique(("video input card", source))
+}
+
+/// The window's own name among the toolkit's windows.
+pub(crate) fn window_id() -> egui::Id {
+    egui::Id::unique("Add a video input")
+}
+
+/// The window that chooses an input, while it is open: its title and Close; one grid of the
+/// inputs found, four across, each a key with its live picture; and at the foot what it is
+/// doing, and Cancel. One click on a card adds it to the strip (or, opened for a tile, makes
+/// it that tile's input) and closes the window. The same size whatever is found.
+pub fn window(
+    ui: &mut egui::Ui,
+    show: &Show,
+    state: &mut HomeState,
+    thumb: &mut dyn FnMut(ThumbOf) -> Option<(egui::TextureId, bool)>,
+) {
+    // Testing aid: SOFTPRESENTER_CAPTURE_MEDIA_MENU=input opens this window once, for a
+    // capture; =input-change opens it for the strip's first video input; =input-stats opens
+    // the stats under the preview instead, for an input on the screens.
+    static OPENED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    let asked = crate::testing_aids::capture_var("SOFTPRESENTER_CAPTURE_MEDIA_MENU");
+    if asked.as_deref() == Some("input-stats") && !OPENED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+        state.input_stats_open = true;
+    }
+    if let Some(change) = asked.as_deref().and_then(|asked| match asked {
+        "input" => Some(false),
+        "input-change" => Some(true),
+        _ => None,
+    }) && !OPENED.swap(true, std::sync::atomic::Ordering::Relaxed)
+    {
+        let first = show.media().iter().find(|item| item.ndi.is_some()).map(|item| item.id);
+        state.choosing_input = Some(Choosing { item: first.filter(|_| change) });
+    }
+    let Some(choosing) = state.choosing_input else { return };
+    // The tile it chooses for; gone from the bin, the window goes too.
+    let item = choosing.item.map(|id| show.media().iter().find(|item| item.id == id));
+    let Some(item) = item.map_or(Some(None), |found| found.map(Some)) else {
+        state.choosing_input = None;
+        return;
+    };
+    let mut close = ui.input(|input| input.key_pressed(egui::Key::Escape));
+    let mut picked: Option<String> = None;
+    // The page behind is dimmed, and a click on it does nothing, as behind New Presentation.
+    kit::sheet(ui.ctx(), window_id(), vec2(0.0, -30.0), |ui| {
+        ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
+        ui.set_width(INSIDE.x);
+        let (row, _) = ui.allocate_exact_size(vec2(INSIDE.x, TITLE_ROW), Sense::hover());
+        kit::sheet_title(ui, row.left_center(), &title(item.map(|item| item.name.as_str())));
+        let key = Rect::from_min_size(row.right_top() - vec2(24.0, 0.0), vec2(30.0, 30.0));
+        let x = kit::sheet_close(ui, key, ui.scope_id().with("close"));
+        x.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, t("import.close", "Close")));
+        close |= x.hint(t("quickhelp.sheet.close", "Close this window.")).clicked();
+        ui.add_space(AFTER_TITLE);
+        let (body, _) = ui.allocate_exact_size(vec2(INSIDE.x, BODY), Sense::hover());
+        let mut body_ui = ui.new_child(egui::UiBuilder::new().max_rect(body.shrink2(vec2(BODY_SIDE, 0.0))));
+        body_ui.set_clip_rect(body.expand2(vec2(4.0, 0.0)).intersect(ui.clip_rect()));
+        let in_strip: Vec<&str> = show.media().iter().filter_map(sp_model::MediaItem::ndi_source).collect();
+        picked = window_body(&mut body_ui, state, (item, &in_strip), thumb);
+        ui.add_space(BEFORE_FOOT);
+        let (foot, _) = ui.allocate_exact_size(vec2(INSIDE.x, FOOT_ROW), Sense::hover());
+        if let Some(words) = foot_words(&state.ndi) {
+            let at = pos2(foot.min.x, foot.min.y + 16.0);
+            paint_spaced(ui, at, Align2::LEFT_CENTER, &words.to_uppercase(), fixed(10.0), TEXT_FAINT, 0.7);
+        }
+        let words = t("dialogs.new_song.cancel", "Cancel");
+        let wide = spaced(ui, &words.to_uppercase(), fixed_semibold(11.0), TEXT, 0.88).size().x + 32.0;
+        let key = Rect::from_min_size(pos2(foot.max.x - wide, foot.min.y), vec2(wide, 32.0));
+        let (cancel, face) = kit::key(ui, key, ui.scope_id().with("cancel"), &kit::Key::small());
+        let ink = TEXT;
+        paint_spaced(ui, face.center(), Align2::CENTER_CENTER, &words.to_uppercase(), fixed_semibold(11.0), ink, 0.88);
+        cancel.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, words));
+        close |=
+            cancel.hint(t("inputs.window.cancel.hint", "Close this window and leave the strip as it is.")).clicked();
+    });
+    close |= state.choosing_input.is_none();
+    if let Some(source) = picked {
+        state.media_request = Some(match choosing.item {
+            Some(id) => MediaRequest::NdiSource(id, source),
+            None => MediaRequest::AddInput(source),
+        });
+        close = true;
+    }
+    if close {
+        state.choosing_input = None;
+        ui.ctx().request_repaint();
+    }
+}
+
+/// What the foot says: nothing with no inputs (the middle says it), else that it is still
+/// looking, or that new inputs show by themselves.
+fn foot_words(view: &crate::ndi_in::NdiView) -> Option<&'static str> {
+    if view.sources.is_empty() {
+        None
+    } else if !view.looked {
+        Some(t("inputs.window.looking", "Still looking on the network\u{2026}"))
+    } else {
+        Some(t("inputs.window.foot", "New inputs show here by themselves"))
+    }
+}
+
+/// The window's body: the line about a tile's lost input, the grid (or, with nothing found,
+/// what that means), and the line about NDI not being installed. The source of a card clicked.
+fn window_body(
+    ui: &mut egui::Ui,
+    state: &mut HomeState,
+    (item, in_strip): (Option<&sp_model::MediaItem>, &[&str]),
+    thumb: &mut dyn FnMut(ThumbOf) -> Option<(egui::TextureId, bool)>,
+) -> Option<String> {
+    let room = ui.max_rect();
+    let mut top = room.min.y + BODY_OVER;
+    let now = item.and_then(sp_model::MediaItem::ndi_source);
+    // Its input is gone: said at the top.
+    if let (Some(item), Some(source)) = (item, now)
+        && !state.ndi.not_installed()
+        && (state.ndi.is_stopped(source) || (state.ndi.looked && !state.ndi.sources.iter().any(|name| name == source)))
+    {
+        let line = Rect::from_min_size(pos2(room.min.x, top), vec2(room.width(), 37.0));
+        quiet_plate(ui.painter(), line);
+        let mark = pos2(line.min.x + 20.0, line.center().y);
+        ui.painter().circle_filled(mark, 8.0, crate::studio::CARE);
+        ui.painter().text(mark, Align2::CENTER_CENTER, "!", fixed_semibold(9.0), Color32::from_gray(0x11));
+        let name = ui.painter().layout_no_wrap(item.name.clone(), semibold(13.0), TEXT);
+        let at = pos2(line.min.x + 38.0, line.center().y - name.size().y / 2.0);
+        let after = at.x + name.size().x;
+        ui.painter().galley(at, name, TEXT);
+        let rest = t(
+            "inputs.window.lost",
+            ": it isn\u{2019}t sending now. The tile shows it again as soon as it is back; or choose another.",
+        );
+        let rest = spaced_within(ui, rest, egui::FontId::proportional(13.0), TEXT_DIM, 0.0, line.max.x - 12.0 - after);
+        ui.painter().galley(pos2(after, line.center().y - rest.size().y / 2.0), rest, TEXT_DIM);
+        top = line.max.y + PART_GAP;
+    }
+    let sources = state.ndi.sources.clone();
+    let not_installed = state.ndi.not_installed();
+    let line_tall = if not_installed { 44.0 + PART_GAP } else { 0.0 };
+    let mut picked = None;
+    if sources.is_empty() {
+        let middle = Rect::from_min_size(pos2(room.min.x, top), vec2(room.width(), EMPTY_TALL));
+        let head = if not_installed || state.ndi.looked || state.ndi.finder_failure.is_some() {
+            t("inputs.window.none", "No video inputs yet")
+        } else {
+            t("inputs.window.none.looking", "Looking for video inputs\u{2026}")
+        };
+        let under =
+            t("inputs.window.none.under", "A camera or computer sending over NDI shows here as soon as it is there.");
+        let head = ui.painter().layout_no_wrap(head.to_owned(), semibold(15.0), TEXT);
+        // Each of its lines is centred, as the heading over it is.
+        let mut under =
+            egui::text::LayoutJob::simple(under.to_owned(), egui::FontId::proportional(13.0), TEXT_DIM, 400.0);
+        under.halign = egui::Align::Center;
+        let under = ui.painter().layout_job(under);
+        let tall = head.size().y + 8.0 + under.size().y;
+        let y = middle.center().y - tall / 2.0;
+        let after = y + head.size().y + 8.0;
+        ui.painter().galley(pos2(middle.center().x - head.size().x / 2.0, y), head, TEXT);
+        ui.painter().galley(pos2(middle.center().x, after), under, TEXT_DIM);
+        top = middle.max.y + PART_GAP;
+    } else {
+        // The grid: two rows show, more scroll.
+        let grid = Rect::from_min_max(pos2(room.min.x, top), pos2(room.max.x, room.max.y - line_tall));
+        let rows = sources.len().div_ceil(ACROSS);
+        let tall = rows as f32 * (CARD.y + CARD_APART) - CARD_APART + 4.0;
+        let mut grid_ui = ui.new_child(egui::UiBuilder::new().max_rect(grid));
+        let scroll = egui::scroll_area::ScrollSource::MOUSE_WHEEL | egui::scroll_area::ScrollSource::SCROLL_BAR;
+        egui::ScrollArea::vertical().id_salt("video inputs").scroll_source(scroll).auto_shrink([false, false]).show(
+            &mut grid_ui,
+            |ui| {
+                let (whole, _) = ui.allocate_exact_size(vec2(grid.width(), tall), Sense::hover());
+                for (place, source) in sources.iter().enumerate() {
+                    let at = vec2(
+                        (place % ACROSS) as f32 * (CARD.x + CARD_APART),
+                        (place / ACROSS) as f32 * (CARD.y + CARD_APART),
+                    );
+                    let rect = Rect::from_min_size(whole.min + at, CARD);
+                    let look = CardLook {
+                        in_use: now == Some(source.as_str()),
+                        in_strip: item.is_none() && in_strip.contains(&source.as_str()),
+                        no_signal: state.ndi.is_stopped(source),
+                        changing: item.is_some(),
+                    };
+                    let texture = if ui.is_rect_visible(rect) { thumb(ThumbOf::Input(source)) } else { None };
+                    if card(ui, rect, source, texture.map(|(texture, _)| texture), look) {
+                        picked = Some(source.clone());
+                    }
+                }
+            },
+        );
+        top = grid.max.y + PART_GAP;
+    }
+    if not_installed {
+        let line = Rect::from_min_size(pos2(room.min.x, top.min(room.max.y - 44.0 - 4.0)), vec2(room.width(), 44.0));
+        quiet_plate(ui.painter(), line);
+        let words = crate::ndi_download::install_key();
+        let wide =
+            ui.painter().layout_no_wrap(words.to_owned(), egui::FontId::proportional(12.5), TEXT).size().x + 24.0;
+        let key = Rect::from_min_size(pos2(line.max.x - 9.0 - wide, line.center().y - 14.0), vec2(wide, 26.0));
+        let (install, face) = kit::key(ui, key, ui.scope_id().with("install ndi"), &kit::Key::small());
+        ui.painter().text(face.center(), Align2::CENTER_CENTER, words, egui::FontId::proportional(12.5), TEXT);
+        install.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, words));
+        if install
+            .hint(t("inputs.window.install.hint", "Get NDI for this computer, so its sources show here."))
+            .clicked()
+        {
+            // The Install NDI window takes this one's place.
+            state.ndi_download.open(crate::ndi_download::Place::Home);
+            state.choosing_input = None;
+        }
+        let said = t(
+            "inputs.window.not_installed",
+            "NDI isn\u{2019}t installed, so cameras and computers on the network don\u{2019}t show here.",
+        );
+        let room = key.min.x - 14.0 - (line.min.x + 12.0);
+        let said = spaced_within(ui, said, egui::FontId::proportional(12.5), TEXT_DIM, 0.0, room);
+        ui.painter().galley(pos2(line.min.x + 12.0, line.center().y - said.size().y / 2.0), said, TEXT_DIM);
+    }
+    picked
+}
+
+/// The dark plate of a line in the window: about a lost input, or NDI not being installed.
+fn quiet_plate(painter: &egui::Painter, rect: Rect) {
+    painter.rect(rect, 9.0, Color32::from_gray(0x0e), Stroke::new(1.0, Color32::from_gray(0x22)), StrokeKind::Inside);
+}
+
+/// How a card is drawn, beyond its picture.
+#[derive(Clone, Copy, Debug, Default)]
+struct CardLook {
+    /// The tile the window chooses for shows this one: ringed in orange, with a tick.
+    in_use: bool,
+    /// A tile in the strip shows it already: a tick.
+    in_strip: bool,
+    /// It has stopped sending: dark, with NO SIGNAL.
+    no_signal: bool,
+    /// The window chooses for a tile (the hover says so).
+    changing: bool,
+}
+
+/// One input's card, a key: its live picture (16:9, dark with NO SIGNAL when it has none), its
+/// name beside its lamp, and how it comes in and from where. True when it is clicked.
+fn card(ui: &mut egui::Ui, rect: Rect, source: &str, texture: Option<egui::TextureId>, look: CardLook) -> bool {
+    let id = card_id(source);
+    let (response, face) = kit::key(ui, rect, id, &kit::Key::small().corner(10.0));
+    let live = texture.is_some() && !look.no_signal;
+    let painter = ui.painter();
+    if look.in_use {
+        painter.rect_stroke(face, 10.0, Stroke::new(2.0, kit::HOT), StrokeKind::Outside);
+    }
+    let wide = face.width() - 14.0;
+    let picture = Rect::from_min_size(face.min + vec2(7.0, 7.0), vec2(wide, (wide * 9.0 / 16.0).round()));
+    painter.rect_filled(picture, 6.0, Color32::from_gray(0x0c));
+    match texture.filter(|_| live) {
+        Some(texture) => {
+            egui::Image::from_texture((texture, picture.size())).corner_radius(6.0).paint_at(ui, picture);
+        }
+        None if look.no_signal => {
+            let words = t("inputs.card.no_signal", "No signal").to_uppercase();
+            paint_spaced(ui, picture.center(), Align2::CENTER_CENTER, &words, fixed(10.0), TEXT_FAINT, 0.7);
+        }
+        None => {}
+    }
+    let painter = ui.painter();
+    painter.rect_stroke(picture, 6.0, Stroke::new(1.0, Color32::from_white_alpha(18)), StrokeKind::Inside);
+    if look.in_use || look.in_strip {
+        let disc = pos2(picture.max.x - 15.0, picture.min.y + 15.0);
+        painter.circle_filled(disc, 9.0, Color32::from_black_alpha(199));
+        icons::paint(painter, Icon::Check, Rect::from_center_size(disc, vec2(10.0, 10.0)), Color32::WHITE);
+    }
+    // Its name beside its lamp, in the layer keys' type.
+    let y = picture.max.y + 15.0;
+    let lamp = pos2(face.min.x + 13.5, y);
+    if live {
+        kit::paint_lamp(painter, lamp, 7.0, kit::HOT, 1.0);
+    } else {
+        painter.circle_filled(lamp, 3.5, Color32::from_gray(0x0c));
+        painter.circle_stroke(lamp, 3.5, Stroke::new(1.0, Color32::from_white_alpha(20)));
+    }
+    let room = face.max.x - 7.0 - (face.min.x + 25.0);
+    let name = name_of(source);
+    let shown = spaced_within(ui, &name.to_uppercase(), fixed_semibold(11.5), TEXT, 0.8, room);
+    let cut = shown.elided;
+    ui.painter().galley(pos2(face.min.x + 25.0, y - shown.size().y / 2.0), shown, TEXT);
+    let from = spaced_within(ui, &comes_from(source), egui::FontId::proportional(11.5), TEXT_DIM, 0.0, room);
+    ui.painter().galley(pos2(face.min.x + 25.0, y + 16.0 - from.size().y / 2.0), from, TEXT_DIM);
+    let quoted = crate::i18n::quoted(name);
+    let mut hint = if look.changing {
+        tf("inputs.card.change.hint", "Show {name} in this tile.", &[("name", &quoted)])
+    } else {
+        tf("inputs.card.add.hint", "Add {name} to the media strip.", &[("name", &quoted)])
+    };
+    if look.in_use {
+        hint = t("inputs.card.in_use.hint", "This tile shows it now.").to_owned();
+    } else if look.in_strip {
+        hint.push(' ');
+        hint.push_str(t("inputs.card.in_strip.hint", "A tile in the strip shows it already."));
+    }
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name));
+    response.full_name_and_hint(hint, cut.then_some(source)).clicked()
+}
+
+/// A video input on the screens, as the rows under the preview show it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Live {
+    /// The media item on the Media layer.
+    pub item: Uuid,
+    /// Its source, as NDI names it.
+    pub source: String,
+    /// Its sound is off.
+    pub muted: bool,
+    pub signal: Signal,
+    /// When it went on the screens, and for how many whole seconds it has been (counted only
+    /// while the stats box shows it).
+    pub since: std::time::Instant,
+    pub seconds: u64,
+    pub stream: crate::ndi_in::Stream,
+    /// The meter's bars, each 0 to 1 along.
+    pub meter: crate::ndi_in::Meter,
+}
+
+/// Whether an input on the screens has a picture.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Signal {
+    Live,
+    /// Looked for, and not answering yet.
+    None,
+    /// It was sending and stopped, or NDI can't be used.
+    Gone,
+}
+
+impl Signal {
+    pub fn of(view: &crate::ndi_in::NdiView, source: &str, has_picture: bool) -> Signal {
+        if view.unavailable() || view.is_stopped(source) {
+            Signal::Gone
+        } else if has_picture {
+            Signal::Live
+        } else {
+            Signal::None
+        }
+    }
+}
+
+/// What the SOUND key says of itself for an input.
+pub(crate) fn sound_hint() -> &'static str {
+    t("inputs.sound.hint", "This input\u{2019}s sound, on or off")
+}
+
+/// How tall the stats box is: six rows (Source, Signal, On screen, Pictures, Sound, Volume)
+/// while the input has a picture; Source, Signal and Volume without.
+const STAT_ROW: f32 = 15.0;
+const STAT_GAP: f32 = 7.0;
+const STAT_PADDING: f32 = 9.0;
+const VOLUME_ROW: f32 = 20.0;
+
+/// The rows the box shows of `live`, each its caption and what it says. Rows the app can't
+/// fill are left out: no Network (NDI has no call that measures it), no Colour (a capture
+/// card's row), and nothing counted while there is no picture.
+pub(crate) fn stat_rows(live: &Live) -> Vec<(&'static str, String)> {
+    let mut rows = vec![(t("inputs.stats.source", "Source"), live.source.clone())];
+    let signal = match (live.signal, live.stream.size) {
+        (Signal::Live, Some((wide, tall))) => match live.stream.rate {
+            Some((n, d)) => tf(
+                "inputs.stats.signal.is",
+                "{wide} \u{d7} {tall} \u{b7} {rate} a second",
+                &[("wide", &wide.to_string()), ("tall", &tall.to_string()), ("rate", &rate_words(n, d))],
+            ),
+            None => format!("{wide} \u{d7} {tall}"),
+        },
+        (Signal::Live, None) => t("inputs.stats.signal.coming", "Its picture is coming").to_owned(),
+        (Signal::None, _) => t("inputs.stats.signal.none", "No picture yet").to_owned(),
+        (Signal::Gone, _) => t("inputs.stats.signal.gone", "It isn\u{2019}t sending now").to_owned(),
+    };
+    rows.push((t("inputs.stats.signal", "Signal"), signal));
+    if live.signal == Signal::Live {
+        let on = crate::audio::clock(std::time::Duration::from_secs(live.seconds));
+        rows.push((t("inputs.stats.on_screen", "On screen"), on));
+        if let Some((received, dropped)) = live.stream.pictures {
+            let said = tf(
+                "inputs.stats.pictures.are",
+                "{received} received \u{b7} {dropped} dropped",
+                &[("received", &received.to_string()), ("dropped", &dropped.to_string())],
+            );
+            rows.push((t("inputs.stats.pictures", "Pictures"), said));
+        }
+        if let Some((channels, rate)) = live.stream.sound {
+            let khz = f64::from(rate) / 1000.0;
+            let khz = if khz.fract() == 0.0 { format!("{khz:.0}") } else { format!("{khz:.1}") };
+            let said = crate::i18n::tn(
+                "inputs.stats.sound.is",
+                channels as u64,
+                "{n} channel \u{b7} {khz} kHz",
+                "{n} channels \u{b7} {khz} kHz",
+                &[("khz", &khz)],
+            );
+            rows.push((t("inputs.stats.sound", "Sound"), said));
+        }
+    }
+    rows
+}
+
+/// Pictures a second as it is said: "59.94", "30", "25".
+pub(crate) fn rate_words(n: u32, d: u32) -> String {
+    let rate = f64::from(n) / f64::from(d.max(1));
+    if (rate - rate.round()).abs() < 0.005 { format!("{rate:.0}") } else { format!("{rate:.2}") }
+}
+
+/// How tall the open stats box is for `live`.
+pub(crate) fn stats_height(live: &Live) -> f32 {
+    let rows = stat_rows(live).len() as f32;
+    2.0 * STAT_PADDING + rows * (STAT_ROW + STAT_GAP) + VOLUME_ROW
+}
+
+/// Where the meter's fixed colours change along a bar: green to 70%, amber to 90%, red past.
+pub(crate) const METER_STOPS: [f32; 2] = [0.7, 0.9];
+const METER_AMBER: Color32 = Color32::from_rgb(0xff, 0xc4, 0x00);
+
+/// The parts of a bar that show at a level (`to`, 0 to 1 along), left to right: each its
+/// start, its end and its colour. The colours belong to the scale: a level only uncovers them.
+pub(crate) fn meter_parts(to: f32) -> Vec<(f32, f32, Color32)> {
+    let to = to.clamp(0.0, 1.0);
+    [(0.0, METER_STOPS[0], kit::OK), (METER_STOPS[0], METER_STOPS[1], METER_AMBER), (METER_STOPS[1], 1.0, kit::HOT)]
+        .into_iter()
+        .filter(|(from, ..)| to > *from)
+        .map(|(from, until, colour)| (from, until.min(to), colour))
+        .collect()
+}
+
+/// The input's row under the preview: its sound meter (a bar a channel, left over right, each
+/// with its letter; dark while its sound is off or it has no picture), then the SOUND key.
+/// True when the key asked for the sound's other state.
+pub(crate) fn row(ui: &mut egui::Ui, live: &Live, row: Rect) -> bool {
+    let (sound, clicked) = crate::studio::media_sound_key(ui, row, live.muted, sound_hint());
+    let on = live.signal == Signal::Live && !live.muted;
+    let meter =
+        Rect::from_min_max(pos2(row.min.x + 2.0, row.min.y + 2.0), pos2(sound.min.x - 9.0 - 2.0, row.min.y + 28.0));
+    let painter = ui.painter();
+    for (at, letter) in ["L", "R"].into_iter().enumerate() {
+        let y = meter.center().y + if at == 0 { -5.0 } else { 5.0 };
+        let bar = Rect::from_min_max(pos2(meter.min.x + 12.0, y - 3.0), pos2(meter.max.x, y + 3.0));
+        let ink = if on { TEXT_DIM } else { TEXT_FAINT };
+        painter.text(pos2(meter.min.x, y), Align2::LEFT_CENTER, letter, fixed_semibold(8.0), ink);
+        painter.rect(
+            bar,
+            3.0,
+            Color32::from_gray(0x2e),
+            Stroke::new(1.0, Color32::from_gray(0x3a)),
+            StrokeKind::Inside,
+        );
+        if on {
+            let lit = painter.with_clip_rect(bar);
+            for (from, until, colour) in meter_parts(live.meter.bars[at]) {
+                let part = Rect::from_min_max(
+                    pos2(bar.min.x + bar.width() * from, bar.min.y),
+                    pos2(bar.min.x + bar.width() * until, bar.max.y),
+                );
+                let corner = egui::CornerRadius {
+                    nw: if from == 0.0 { 3 } else { 0 },
+                    sw: if from == 0.0 { 3 } else { 0 },
+                    ne: if until >= 1.0 { 3 } else { 0 },
+                    se: if until >= 1.0 { 3 } else { 0 },
+                };
+                lit.rect_filled(part, corner, colour);
+            }
+        }
+    }
+    let about = match (live.signal, live.muted) {
+        (Signal::Live, false) => t("inputs.meter.hint", "How loud its sound is now, left over right"),
+        (Signal::Live, true) => t("inputs.meter.off", "Its sound is off"),
+        _ => t("inputs.meter.none", "Nothing is coming in"),
+    };
+    ui.interact(meter, ui.scope_id().with("input meter"), Sense::hover()).status(about);
+    clicked
+}
+
+/// The bar under the input's row: its lamp and LIVE (No signal or Gone, with a dark lamp), how
+/// it comes in and from where, and at the right STATS or HIDE with its arrow. True on a click.
+pub(crate) fn handle(ui: &egui::Ui, live: &Live, row: Rect, open: bool) -> bool {
+    let id = egui::Id::unique("input stats");
+    let response = ui
+        .interact(row, id, Sense::click())
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .hint(t("inputs.stats.hint", "Show or hide what is known about this input\u{2019}s feed"));
+    let hovered = response.hovered();
+    let corner = egui::CornerRadius { nw: 8, ne: 8, sw: if open { 0 } else { 8 }, se: if open { 0 } else { 8 } };
+    let fill = if open || hovered { Color32::from_gray(0x1c) } else { Color32::from_gray(0x15) };
+    ui.painter().rect(row, corner, fill, Stroke::new(1.0, crate::studio::VIDEO_EDGE), StrokeKind::Inside);
+    let y = row.center().y;
+    let lit = (live.signal == Signal::Live).then_some(kit::HOT);
+    kit::lamp(ui, pos2(row.min.x + 12.0, y), 6.0, id, lit, kit::Pace::Lamp);
+    let font = fixed_semibold(9.5);
+    let state = match live.signal {
+        Signal::Live => t("inputs.live", "Live"),
+        Signal::None => t("inputs.no_signal", "No signal"),
+        Signal::Gone => t("inputs.gone", "Gone"),
+    };
+    let name = paint_spaced(
+        ui,
+        pos2(row.min.x + 23.0, y),
+        Align2::LEFT_CENTER,
+        &state.to_uppercase(),
+        font.clone(),
+        TEXT,
+        0.57,
+    );
+    let (words, icon) = if open {
+        (t("videocontrols.hide", "HIDE"), Icon::ChevronUp)
+    } else {
+        (t("inputs.stats", "Stats"), Icon::ChevronDown)
+    };
+    let ink = if hovered { TEXT } else { TEXT_DIM };
+    let arrow = Rect::from_min_size(pos2(row.max.x - 9.0 - 13.0, y - 6.5), vec2(13.0, 13.0));
+    icons::paint(ui.painter(), icon, arrow, ink);
+    let said = paint_spaced(
+        ui,
+        pos2(arrow.min.x - 8.0, y),
+        Align2::RIGHT_CENTER,
+        &words.to_uppercase(),
+        font.clone(),
+        ink,
+        0.57,
+    );
+    let dot =
+        paint_spaced(ui, pos2(name.max.x + 8.0, y), Align2::LEFT_CENTER, "\u{b7}", font.clone(), TEXT_FAINT, 0.57);
+    let room = said.min.x - 8.0 - (dot.max.x + 8.0);
+    let from = spaced_within(ui, &comes_from(&live.source).to_uppercase(), font, TEXT_FAINT, 0.57, room);
+    ui.painter().galley(pos2(dot.max.x + 8.0, y - from.size().y / 2.0), from, TEXT_FAINT);
+    clicked_by_pointer(&response)
+}
+
+/// The box under the input's bar: its rows of a caption and a value, then VOLUME, the level
+/// every video plays at (`level`). The level asked for, when the fader moved.
+pub(crate) fn stats(ui: &egui::Ui, live: &Live, level: u8, panel: Rect) -> Option<u8> {
+    let corner = egui::CornerRadius { nw: 0, ne: 0, sw: 8, se: 8 };
+    ui.painter().rect(
+        panel,
+        corner,
+        Color32::from_gray(16),
+        Stroke::new(1.0, crate::studio::VIDEO_EDGE),
+        StrokeKind::Inside,
+    );
+    let id = ui.scope_id().with("input stats box");
+    let inside = panel.shrink(STAT_PADDING);
+    let mut top = inside.min.y;
+    for (caption, value) in stat_rows(live) {
+        let row = Rect::from_min_size(pos2(inside.min.x, top), vec2(inside.width(), STAT_ROW));
+        let after = crate::studio::video_caption(ui, row, caption);
+        let field = row.with_min_x(after);
+        let said = spaced_within(ui, &value, fixed(11.5), TEXT, 0.0, field.width());
+        let cut = said.elided;
+        ui.painter().galley(pos2(field.min.x, field.center().y - said.size().y / 2.0), said, TEXT);
+        if cut {
+            ui.interact(row, id.with(caption), Sense::hover()).full_name(value);
+        }
+        top += STAT_ROW + STAT_GAP;
+    }
+    let row = Rect::from_min_size(pos2(inside.min.x, top), vec2(inside.width(), VOLUME_ROW));
+    let caption = crate::studio::video_caption_about(
+        ui,
+        row,
+        id,
+        t("videocontrols.volume", "VOLUME"),
+        t("settings.sound.video_level.hint", "How loud every video plays: one level for them all"),
+    );
+    crate::studio::video_volume(ui, level, live.muted, row.with_min_x(caption))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ndi_in::{Meter, NdiView, Stream, meter_place};
+
+    /// What a frame of the window drew: its frame, its words, and its dark discs (the ticks).
+    #[derive(Default)]
+    struct Drawn {
+        frame: Option<Rect>,
+        words: Vec<String>,
+        ticks: usize,
+    }
+
+    fn walk(shape: &egui::Shape, drawn: &mut Drawn) {
+        match shape {
+            egui::Shape::Rect(rect) if rect.fill == Color32::from_gray(0x15) && rect.rect.width() > 700.0 => {
+                drawn.frame = Some(rect.rect);
+            }
+            egui::Shape::Circle(circle) if circle.fill == Color32::from_black_alpha(199) && circle.radius == 9.0 => {
+                drawn.ticks += 1;
+            }
+            egui::Shape::Text(text) => drawn.words.push(text.galley.text().to_owned()),
+            egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| walk(shape, drawn)),
+            _ => {}
+        }
+    }
+
+    fn frame(ctx: &egui::Context, show: &Show, state: &mut HomeState, events: Vec<egui::Event>) -> Drawn {
+        let raw = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(1280.0, 800.0))),
+            events,
+            ..Default::default()
+        };
+        let output = ctx.run_ui(raw, |ui| window(ui, show, state, &mut |_| None));
+        let mut drawn = Drawn::default();
+        output.shapes.iter().for_each(|clipped| walk(&clipped.shape, &mut drawn));
+        output.drop_without_applying_deltas();
+        drawn
+    }
+
+    fn settled(ctx: &egui::Context, show: &Show, state: &mut HomeState) -> Drawn {
+        (0..3).map(|_| frame(ctx, show, state, Vec::new())).last().expect("three frames")
+    }
+
+    fn found(names: &[&str]) -> NdiView {
+        NdiView { sources: names.iter().map(|name| (*name).to_owned()).collect(), looked: true, ..NdiView::default() }
+    }
+
+    fn not_installed() -> NdiView {
+        // What `Inputs::sync` says without a runtime: nothing found, and why.
+        let mut inputs = crate::ndi_in::Inputs::default();
+        inputs.sync(&[], (None, None, None), true, false, &[], &[]).0
+    }
+
+    fn input(name: &str, source: Option<&str>) -> sp_model::MediaItem {
+        let settings = sp_model::NdiMedia { source: source.map(str::to_owned), muted: false };
+        sp_model::MediaItem::ndi(Uuid::new_v4(), name.to_owned(), settings)
+    }
+
+    fn open(view: NdiView, item: Option<Uuid>) -> HomeState {
+        HomeState { ndi: view, choosing_input: Some(Choosing { item }), ..HomeState::default() }
+    }
+
+    #[test]
+    fn the_window_is_the_same_size_with_many_sources_none_and_ndi_not_installed() {
+        crate::i18n::with_language(crate::i18n::Language::English, || {
+            let ctx = egui::Context::default();
+            crate::studio::apply_style(&ctx);
+            let show = Show::new(Vec::new());
+            let many: Vec<String> = (1..=11).map(|n| format!("STREAM-PC (Camera {n})")).collect();
+            let many: Vec<&str> = many.iter().map(String::as_str).collect();
+            let mut size = None;
+            for (what, view, says) in [
+                ("many", found(&many), "NEW INPUTS SHOW HERE BY THEMSELVES"),
+                ("one", found(&["STREAM-PC (Camera 1)"]), "CAMERA 1"),
+                ("none", found(&[]), "No video inputs yet"),
+                ("looking", NdiView::default(), "Looking for video inputs\u{2026}"),
+                ("not installed", not_installed(), "Install NDI\u{2026}"),
+            ] {
+                let mut state = open(view, None);
+                let drawn = settled(&ctx, &show, &mut state);
+                let frame = drawn.frame.unwrap_or_else(|| panic!("the window's frame, {what}"));
+                assert!(drawn.words.iter().any(|words| words == says), "{what} says {says:?}: {:?}", drawn.words);
+                assert!((frame.width() - WINDOW.x).abs() < 2.5, "{what}: {} wide", frame.width());
+                assert_eq!(*size.get_or_insert(frame.size()), frame.size(), "{what}");
+            }
+            // Opened for a tile whose input is gone, with the line that says so: the same size.
+            let mut show = Show::new(Vec::new());
+            let tile = input("Camera 1", Some("STREAM-PC (Camera 1)"));
+            let id = tile.id;
+            show.add_media(tile);
+            let mut state = open(found(&["STREAM-PC (Pulpit)"]), Some(id));
+            let drawn = settled(&ctx, &show, &mut state);
+            assert_eq!(size, drawn.frame.map(|frame| frame.size()));
+            assert!(
+                drawn.words.iter().any(|words| words == "CHOOSE THE INPUT FOR \u{201c}CAMERA 1\u{201d}"),
+                "{:?}",
+                drawn.words
+            );
+            assert!(drawn.words.iter().any(|words| words.starts_with(": it isn\u{2019}t sending now.")));
+        });
+    }
+
+    #[test]
+    fn one_click_on_a_card_adds_a_set_tile_named_after_the_source_and_closes_the_window() {
+        let ctx = egui::Context::default();
+        crate::studio::apply_style(&ctx);
+        let show = Show::new(Vec::new());
+        let mut state = open(found(&["STREAM-PC (Camera 1)", "LOBBY-MAC (Lobby Screen)"]), None);
+        settled(&ctx, &show, &mut state);
+        let card = ctx.read_response(card_id("LOBBY-MAC (Lobby Screen)")).expect("its card").rect;
+        assert!((card.width() - CARD.x).abs() < 0.01 && (card.height() - CARD.y - 2.0).abs() < 0.01, "{card:?}");
+        for events in crate::studio::tests::click_frames(card.center(), egui::PointerButton::Primary) {
+            frame(&ctx, &show, &mut state, events);
+        }
+        assert_eq!(state.media_request, Some(MediaRequest::AddInput("LOBBY-MAC (Lobby Screen)".to_owned())));
+        assert_eq!(state.choosing_input, None, "the window closed");
+        // The tile it makes has its input, and its input's own name.
+        let settings = sp_model::NdiMedia { source: Some("LOBBY-MAC (Lobby Screen)".to_owned()), muted: false };
+        assert_eq!(crate::media::NdiEntry::usual_name(&settings), "Lobby Screen");
+        // Cancel and Escape close it and ask for nothing.
+        let mut state = open(found(&["STREAM-PC (Camera 1)"]), None);
+        settled(&ctx, &show, &mut state);
+        let escape = egui::Event::Key {
+            key: egui::Key::Escape,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame(&ctx, &show, &mut state, vec![escape]);
+        assert_eq!((state.choosing_input, state.media_request.clone()), (None, None));
+    }
+
+    #[test]
+    fn a_source_already_in_the_strip_has_a_tick_and_a_tiles_own_is_the_one_changed() {
+        let ctx = egui::Context::default();
+        crate::studio::apply_style(&ctx);
+        let mut show = Show::new(Vec::new());
+        let tile = input("Camera 1", Some("STREAM-PC (Camera 1)"));
+        let id = tile.id;
+        show.add_media(tile);
+        let sources = ["STREAM-PC (Camera 1)", "STREAM-PC (Pulpit)"];
+        let mut state = open(found(&sources), None);
+        assert_eq!(settled(&ctx, &show, &mut state).ticks, 1, "one tick: Camera 1 is in the strip");
+        let mut state = open(found(&sources), None);
+        assert_eq!(settled(&ctx, &Show::new(Vec::new()), &mut state).ticks, 0, "none with an empty strip");
+        // Opened for the tile: its own input has the tick, and a click on another changes it.
+        let mut state = open(found(&sources), Some(id));
+        assert_eq!(settled(&ctx, &show, &mut state).ticks, 1);
+        let card = ctx.read_response(card_id("STREAM-PC (Pulpit)")).expect("its card").rect;
+        for events in crate::studio::tests::click_frames(card.center(), egui::PointerButton::Primary) {
+            frame(&ctx, &show, &mut state, events);
+        }
+        assert_eq!(state.media_request, Some(MediaRequest::NdiSource(id, "STREAM-PC (Pulpit)".to_owned())));
+        assert_eq!(state.choosing_input, None);
+    }
+
+    #[test]
+    fn change_input_renames_only_a_name_that_is_still_the_old_sources() {
+        crate::i18n::with_language(crate::i18n::Language::English, || {
+            let (old, new) = ("STREAM-PC (Camera 1)", "LOBBY-MAC (Lobby Screen)");
+            assert_eq!(name_after_change("Camera 1", Some(old), new), "Lobby Screen");
+            assert_eq!(name_after_change("Pulpit, wide", Some(old), new), "Pulpit, wide");
+            // With no input chosen yet, the name such an item was made with counts as unset.
+            assert_eq!(name_after_change("NDI Source", None, new), "Lobby Screen");
+            assert_eq!(name_after_change("Baptistry", None, new), "Baptistry");
+        });
+    }
+
+    #[test]
+    fn an_old_item_with_no_source_loads_and_its_tile_says_no_input_chosen() {
+        crate::i18n::with_language(crate::i18n::Language::English, || {
+            let id = Uuid::new_v4();
+            let text = serde_json::json!({"entries": [], "ndi": [{"id": id, "position": 0}]}).to_string();
+            let list: crate::media::List = serde_json::from_str(&text).expect("an older list reads");
+            let item = list.ndi[0].clone().item();
+            assert_eq!((item.id, item.name.as_str(), item.ndi_source()), (id, "NDI Source", None));
+            let view = found(&["STREAM-PC (Camera 1)"]);
+            assert_eq!(badge(&view, &item), Some(("No input chosen".to_owned(), false)));
+            assert_eq!(dark_hint(&view, &item), Some("No input chosen. Click to choose one."));
+            // Saved again it is as it was: no name of its own is written for it.
+            let again = crate::media::List::from_bin(std::slice::from_ref(&item), Vec::new(), &Default::default());
+            assert_eq!(again.ndi[0].name, None);
+            // A name typed for a tile is kept, and read back.
+            let named = sp_model::MediaItem { name: "Baptistry".to_owned(), ..item };
+            let kept = crate::media::List::from_bin(&[named], Vec::new(), &Default::default());
+            assert_eq!(kept.ndi[0].name.as_deref(), Some("Baptistry"));
+            assert_eq!(kept.ndi[0].clone().item().name, "Baptistry");
+        });
+    }
+
+    #[test]
+    fn a_tiles_badge_says_how_it_comes_in_or_why_it_has_no_picture() {
+        crate::i18n::with_language(crate::i18n::Language::English, || {
+            let source = "STREAM-PC (Camera 1)";
+            let mut item = input("Camera 1", Some(source));
+            let mut view = found(&[source]);
+            assert_eq!(badge(&view, &item), Some(("NDI".to_owned(), true)));
+            assert_eq!(dark_hint(&view, &item), None);
+            item.ndi.as_mut().expect("an input").muted = true;
+            assert_eq!(badge(&view, &item), Some(("NDI \u{b7} muted".to_owned(), true)));
+            view.stopped.push(source.to_owned());
+            assert_eq!(badge(&view, &item), Some(("Not sending".to_owned(), false)));
+            assert!(dark_hint(&view, &item).expect("says why").contains("again by itself"));
+            assert_eq!(badge(&not_installed(), &item), Some(("NDI not installed".to_owned(), false)));
+            // A picture or a video has no badge of this kind.
+            let picture = sp_model::MediaItem::new("Hills.jpg".to_owned(), "/media/Hills.jpg".into());
+            assert_eq!(badge(&view, &picture), None);
+        });
+    }
+
+    #[test]
+    fn the_meters_colour_stops_are_fixed_and_a_quiet_level_shows_only_green() {
+        // A quiet channel: a short green bar.
+        assert_eq!(meter_parts(0.3), [(0.0, 0.3, kit::OK)]);
+        // Louder: green to its stop, then as much amber as the level uncovers.
+        assert_eq!(meter_parts(0.8), [(0.0, 0.7, kit::OK), (0.7, 0.8, METER_AMBER)]);
+        // At the top: all three, each where it always is.
+        assert_eq!(meter_parts(1.0), [(0.0, 0.7, kit::OK), (0.7, 0.9, METER_AMBER), (0.9, 1.0, kit::HOT)]);
+        assert!(meter_parts(0.0).is_empty());
+        // The stops in decibels: amber from 18 below full scale, red from 6 below.
+        let level = |db: f32| 10f32.powf(db / 20.0);
+        assert!((meter_place(level(-18.0)) - METER_STOPS[0]).abs() < 0.001);
+        assert!((meter_place(level(-6.0)) - METER_STOPS[1]).abs() < 0.001);
+        assert_eq!(
+            (meter_place(0.0), meter_place(level(-70.0)), meter_place(1.0), meter_place(2.0)),
+            (0.0, 0.0, 1.0, 1.0)
+        );
+        // Each channel has its own level; a bar rises at once and falls back slowly.
+        let meter = Meter::default().after([level(-30.0), level(-3.0)], std::time::Duration::ZERO);
+        assert!((meter.bars[0] - 0.5).abs() < 0.001 && meter.bars[1] > 0.9, "{meter:?}");
+        let later = meter.after([0.0, 0.0], std::time::Duration::from_millis(100));
+        assert!(later.bars[0] < meter.bars[0] && later.bars[0] > 0.4, "{later:?}");
+        assert_eq!(meter.after([0.0, 0.0], std::time::Duration::from_secs(5)).bars, [0.0; 2]);
+    }
+
+    fn live(signal: Signal) -> Live {
+        Live {
+            item: Uuid::new_v4(),
+            source: "STREAM-PC (Camera 1)".to_owned(),
+            muted: false,
+            signal,
+            since: std::time::Instant::now(),
+            seconds: 63,
+            stream: Stream {
+                size: Some((1920, 1080)),
+                rate: Some((60000, 1001)),
+                pictures: Some((180, 0)),
+                sound: Some((2, 48000)),
+            },
+            meter: Meter::default(),
+        }
+    }
+
+    #[test]
+    fn the_stats_rows_the_app_fills_are_there_and_no_network_or_colour_row() {
+        crate::i18n::with_language(crate::i18n::Language::English, || {
+            let rows = stat_rows(&live(Signal::Live));
+            assert_eq!(
+                rows,
+                [
+                    ("Source", "STREAM-PC (Camera 1)".to_owned()),
+                    ("Signal", "1920 \u{d7} 1080 \u{b7} 59.94 a second".to_owned()),
+                    ("On screen", "1:03".to_owned()),
+                    ("Pictures", "180 received \u{b7} 0 dropped".to_owned()),
+                    ("Sound", "2 channels \u{b7} 48 kHz".to_owned()),
+                ]
+            );
+            assert!(!rows.iter().any(|(caption, _)| ["Network", "Colour"].contains(caption)));
+            // A row the stream hasn't filled is left out, not made up.
+            let bare = Live { stream: Stream::default(), ..live(Signal::Live) };
+            let captions: Vec<_> = stat_rows(&bare).into_iter().map(|(caption, _)| caption).collect();
+            assert_eq!(captions, ["Source", "Signal", "On screen"]);
+            // With no picture nothing is counted: where it comes from, and why there is none.
+            let gone = stat_rows(&live(Signal::Gone));
+            assert_eq!(gone.len(), 2);
+            assert_eq!(gone[1], ("Signal", "It isn\u{2019}t sending now".to_owned()));
+            assert_eq!(
+                (rate_words(30, 1), rate_words(30000, 1001), rate_words(25, 1)),
+                ("30".into(), "29.97".into(), "25".into())
+            );
+            // The box draws those rows and VOLUME, the one level for all video, under them.
+            let ctx = egui::Context::default();
+            crate::studio::apply_style(&ctx);
+            let now = live(Signal::Live);
+            let mut words = Drawn::default();
+            let output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                let panel = Rect::from_min_size(pos2(20.0, 20.0), vec2(316.0, stats_height(&now)));
+                stats(ui, &now, 80, panel);
+            });
+            output.shapes.iter().for_each(|clipped| walk(&clipped.shape, &mut words));
+            output.drop_without_applying_deltas();
+            for caption in ["SOURCE", "SIGNAL", "ON SCREEN", "PICTURES", "SOUND", "VOLUME"] {
+                assert!(words.words.iter().any(|said| said == caption), "{caption}: {:?}", words.words);
+            }
+            assert!(!words.words.iter().any(|said| said == "NETWORK" || said == "COLOUR"));
+        });
+    }
+
+    #[test]
+    fn the_handle_says_live_no_signal_or_gone_and_where_the_input_comes_from() {
+        crate::i18n::with_language(crate::i18n::Language::English, || {
+            let ctx = egui::Context::default();
+            crate::studio::apply_style(&ctx);
+            for (signal, says, open) in
+                [(Signal::Live, "LIVE", false), (Signal::None, "NO SIGNAL", false), (Signal::Gone, "GONE", true)]
+            {
+                let now = live(signal);
+                let mut drawn = Drawn::default();
+                let output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                    handle(ui, &now, Rect::from_min_size(pos2(20.0, 20.0), vec2(316.0, 26.0)), open);
+                });
+                output.shapes.iter().for_each(|clipped| walk(&clipped.shape, &mut drawn));
+                output.drop_without_applying_deltas();
+                for words in [says, "NDI \u{b7} STREAM-PC", if open { "HIDE" } else { "STATS" }] {
+                    assert!(drawn.words.iter().any(|said| said == words), "{words}: {:?}", drawn.words);
+                }
+            }
+            let view = found(&["STREAM-PC (Camera 1)"]);
+            assert_eq!(Signal::of(&view, "STREAM-PC (Camera 1)", true), Signal::Live);
+            assert_eq!(Signal::of(&view, "STREAM-PC (Camera 1)", false), Signal::None);
+            let stopped = NdiView { stopped: vec!["STREAM-PC (Camera 1)".to_owned()], ..view };
+            assert_eq!(Signal::of(&stopped, "STREAM-PC (Camera 1)", true), Signal::Gone);
+        });
+    }
+}

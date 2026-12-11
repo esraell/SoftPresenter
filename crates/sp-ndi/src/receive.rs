@@ -127,7 +127,12 @@ pub enum IncomingState {
 struct IncomingShared {
     state: Mutex<IncomingState>,
     stop: AtomicBool,
+    /// The pictures received and dropped, as NDI counts them, read about once a second.
+    pictures: Mutex<Option<(u64, u64)>>,
 }
+
+/// How often a receiver asks NDI for its counts of pictures.
+const COUNT_EVERY: Duration = Duration::from_millis(500);
 
 /// One source's pictures, received on a thread of its own while this is held. Dropping it lets
 /// the source go.
@@ -159,8 +164,11 @@ impl Incoming {
         mut on_video: impl FnMut(&Video<'_>) + Send + 'static,
         mut on_audio: Option<Box<runtime::OnAudio>>,
     ) -> Incoming {
-        let shared =
-            Arc::new(IncomingShared { state: Mutex::new(IncomingState::Starting), stop: AtomicBool::new(false) });
+        let shared = Arc::new(IncomingShared {
+            state: Mutex::new(IncomingState::Starting),
+            stop: AtomicBool::new(false),
+            pictures: Mutex::new(None),
+        });
         let own = Arc::clone(&shared);
         let source = source.to_owned();
         let set_state = move |own: &IncomingShared, now: IncomingState| {
@@ -177,7 +185,14 @@ impl Incoming {
                 Ok(receiver) => receiver,
                 Err(problem) => return set_state(&own, IncomingState::Failed(problem)),
             };
+            let mut counted = std::time::Instant::now();
             while !own.stop.load(Ordering::Relaxed) {
+                if counted.elapsed() >= COUNT_EVERY {
+                    counted = std::time::Instant::now();
+                    if let Ok(mut pictures) = own.pictures.lock() {
+                        *pictures = receiver.pictures();
+                    }
+                }
                 match receiver.capture(100, &mut on_video, on_audio.as_deref_mut()) {
                     runtime::Captured::Video => set_state(&own, IncomingState::Receiving),
                     runtime::Captured::Audio => {}
@@ -199,11 +214,17 @@ impl Incoming {
         self.shared.state.lock().map_or(IncomingState::Waiting, |state| state.clone())
     }
 
+    /// The pictures received and dropped since it connected, as NDI counts them; `None` until
+    /// it has counted, and with a runtime that doesn't count.
+    pub fn pictures(&self) -> Option<(u64, u64)> {
+        *self.shared.pictures.lock().ok()?
+    }
+
     /// One that receives nothing and starts nothing, not even NDI's runtime: for tests of what
     /// holds a receiver, on a computer whose network mustn't be touched.
     pub fn idle() -> Incoming {
         let state = Mutex::new(IncomingState::Starting);
-        Incoming { shared: Arc::new(IncomingShared { state, stop: AtomicBool::new(true) }) }
+        Incoming { shared: Arc::new(IncomingShared { state, stop: AtomicBool::new(true), pictures: Mutex::new(None) }) }
     }
 }
 

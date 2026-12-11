@@ -319,6 +319,16 @@ impl Show {
         Changes { media: self.live_media == Some(index), ..Changes::default() }
     }
 
+    /// Gives a media item another name. Returns whether it changed.
+    pub fn set_media_name(&mut self, id: Uuid, name: String) -> bool {
+        let Some(item) = self.media.iter_mut().find(|item| item.id == id) else { return false };
+        if item.name == name {
+            return false;
+        }
+        item.name = name;
+        true
+    }
+
     /// Saves the sound setting of one NDI media item. Returns whether it changed.
     pub fn set_media_ndi_muted(&mut self, id: Uuid, muted: bool) -> bool {
         let Some(ndi) = self.media.iter_mut().find(|item| item.id == id).and_then(|item| item.ndi.as_mut()) else {

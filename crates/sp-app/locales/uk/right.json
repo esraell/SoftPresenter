@@ -75,7 +75,5 @@
   "right.tab.audio": "Аудіо",
   "right.tab.numbered": "{tab}, з номерами",
   "right.video.play": "Відтворити",
-  "right.video.pause": "Пауза",
-  "right.video.muted": "Без звуку. Клацніть, щоб увімкнути звук",
-  "right.video.sound": "Звук увімкнено. Клацніть, щоб вимкнути звук"
+  "right.video.pause": "Пауза"
 }

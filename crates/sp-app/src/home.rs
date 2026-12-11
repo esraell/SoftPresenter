@@ -440,6 +440,14 @@ pub struct HomeState {
     pub media_unavailable: std::collections::HashMap<sp_model::Uuid, crate::media::Unavailable>,
     /// NDI items whose tiles can be seen in the strip.
     pub ndi_media_tiles: Vec<sp_model::Uuid>,
+    /// The window that chooses a video input, while it is open.
+    pub choosing_input: Option<crate::video_inputs::Choosing>,
+    /// The video input on the Media layer, for the rows under the preview.
+    pub input_live: Option<crate::video_inputs::Live>,
+    /// Its stats box is open under the preview: folded at first, then as it was left.
+    pub input_stats_open: bool,
+    /// A tile just added to the strip, which scrolls to it once.
+    pub media_scroll_to: Option<sp_model::Uuid>,
     /// The open media strip has NDI items, or an NDI source menu is open.
     pub ndi_media_discovery: bool,
     pub media_anchor: Option<usize>,
@@ -2243,6 +2251,9 @@ pub enum ThumbOf<'a> {
     InVersion(Option<usize>, &'a Slide, sp_model::Uuid),
     /// A media item, by its index in the show.
     Media(usize),
+    /// A video input's live picture, by its source's name: a card of the window that chooses
+    /// one.
+    Input(&'a str),
     /// A slide drawn with a theme of its own (a prop's, a stage layout's), kept under the
     /// slide's id; `true` draws it again first, for when what it shows has changed.
     Own(&'a Slide, &'a sp_model::Theme, bool),
@@ -2359,6 +2370,10 @@ impl Default for HomeState {
             unreadable_songs: Vec::new(),
             media_unavailable: std::collections::HashMap::new(),
             ndi_media_tiles: Vec::new(),
+            choosing_input: None,
+            input_live: None,
+            input_stats_open: false,
+            media_scroll_to: None,
             ndi_media_discovery: false,
             media_anchor: None,
             item_picks: ItemPicks::default(),
@@ -3262,6 +3277,7 @@ impl HomeState {
             || crate::end_look::over_the_operators_window(self)
             || self.alert_open()
             || self.new_song_sheet.is_some()
+            || self.choosing_input.is_some()
             || self.setup.is_some()
             || !self.bible.options.details.is_empty()
             || self.free_songbooks.open
@@ -3740,6 +3756,7 @@ fn home_view(
         && !state.settings_dialog_open()
         && !state.alert_open()
         && state.new_song_sheet.is_none()
+        && state.choosing_input.is_none()
         && state.setup.is_none()
         && !removing_screen(ui.ctx(), state)
         && ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
@@ -3798,6 +3815,8 @@ fn home_view(
         state.new_song_sheet = Some(NewSong { title, focus: true, ..NewSong::default() });
     }
     new_sheet::new_sheet(ui, state);
+    // The window that chooses a video input, from the Add Video Input tile or a tile's menu.
+    crate::video_inputs::window(ui, show, state, &mut *thumb);
     // The Free Songbooks window, from the File menu (its downloads go on when it is closed).
     if state.free_songbooks.open {
         crate::free_songbooks::window(ui.ctx(), &mut state.free_songbooks);
@@ -6610,9 +6629,12 @@ pub enum AudioRequest {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum MediaRequest {
     Choose,
-    AddNdi,
+    /// A tile for this video input (an NDI source, as NDI names it), added to the strip.
+    AddInput(String),
     NdiSource(sp_model::Uuid, String),
     NdiMute(sp_model::Uuid, bool),
+    /// The name typed for a video input's tile.
+    Rename(sp_model::Uuid, String),
     /// Locate…: choose where this item's file is now (by its id): one missing or that can't be
     /// read.
     Locate(sp_model::Uuid),
@@ -13792,7 +13814,7 @@ mod tests {
                             | ThumbOf::BibleSlide(_)
                             | ThumbOf::Layout(..) => slides += 1,
                             ThumbOf::Media(_) => media += 1,
-                            ThumbOf::Own(..) => {}
+                            ThumbOf::Own(..) | ThumbOf::Input(_) => {}
                         }
                         None
                     },
@@ -16648,7 +16670,7 @@ mod tests {
             let output = ctx.run_ui(input(None), |ui| {
                 home_ui(ui, &show, &mut state, &Theme::builtin(), &mut |_| None, Preview::default(), None);
             });
-            let reason = crate::studio::tests::place_of(&output, "Not found on the network");
+            let reason = crate::studio::tests::place_of(&output, "Not sending");
             output.drop_without_applying_deltas();
             assert!(state.media_tiles[0].contains(reason.expect("reason")));
             let tile = egui::Id::unique(("media tile", id));

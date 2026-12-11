@@ -120,6 +120,7 @@ mod timers;
 mod type_on_slide;
 mod updates;
 mod versions;
+mod video_inputs;
 mod video_wait;
 mod voxlive;
 mod whats_new;
@@ -2005,7 +2006,7 @@ fn show_key_command(
     show: &Show,
     f_keys: bool,
 ) -> Option<KeyPress> {
-    if state.new_song_sheet.is_some() || state.alert_open() {
+    if state.new_song_sheet.is_some() || state.choosing_input.is_some() || state.alert_open() {
         return None;
     }
     let press = held_down(show_key_press(key, &state.keys, show, f_keys)?, repeat);
@@ -2322,6 +2323,7 @@ fn find_key_is_free(state: &home::HomeState, ctx: &egui::Context) -> bool {
         && !state.key_sheet
         && state.edit_kind().is_none()
         && state.new_song_sheet.is_none()
+        && state.choosing_input.is_none()
         && !state.alert_open()
         && !egui::Popup::is_any_open(ctx)
 }
@@ -2338,6 +2340,7 @@ fn enter_key_is_free(state: &home::HomeState, ctx: &egui::Context) -> bool {
         && !window_over_the_window(state)
         && !popup_takes_show_keys(ctx)
         && state.new_song_sheet.is_none()
+        && state.choosing_input.is_none()
         && !state.alert_open()
 }
 
@@ -3577,6 +3580,13 @@ struct App {
     /// The NDI sources slides on screen or being edited show: finding and receiving them.
     ndi: ndi_in::Inputs,
     ndi_media_thumbnails: std::collections::HashMap<Uuid, sp_render::Picture>,
+    /// The live pictures of the cards in the window that chooses a video input, by source:
+    /// kept only while it is open.
+    ndi_card_pictures: std::collections::HashMap<String, sp_render::Picture>,
+    /// The video input on the Media layer and when it went on, and when its meter was last
+    /// read.
+    ndi_media_since: Option<(Uuid, Instant)>,
+    ndi_meter_at: Option<Instant>,
     /// `sp_render::ndi_changes` as the editor's picture was last drawn for it, and when.
     ndi_seen: u64,
     ndi_drawn: Option<Instant>,
@@ -5485,7 +5495,9 @@ impl App {
         let held = self.ndi_media_on_screens.as_deref().filter(|_| self.keeps_media());
         let next = self.next_in_media_cycle().and_then(MediaItem::ndi_source).map(str::to_owned);
         let Some(running) = self.running.as_mut() else { return ndi_in::Report::default() };
-        let mut choosing = running.home_state.ndi_media_discovery;
+        // The window that chooses a video input looks for sources, and shows each one's picture.
+        let cards = running.home_state.choosing_input.is_some();
+        let mut choosing = running.home_state.ndi_media_discovery || cards;
         if let Some(draft) = running.home_state.editing.as_ref() {
             ndi_in::wanted_in(&draft.slide.objects, &mut shown);
             choosing |= draft.selected_object().is_some_and(|o| matches!(o.kind, sp_model::ObjectKind::Ndi { .. }));
@@ -5497,6 +5509,7 @@ impl App {
             .filter(|item| running.home_state.ndi_media_tiles.contains(&item.id))
             .filter_map(|item| item.ndi_source().map(str::to_owned))
             .collect();
+        let previews = ndi_in::previews(previews, cards.then_some(running.home_state.ndi.sources.as_slice()));
         if std::mem::take(&mut running.home_state.ndi.look_again) {
             self.ndi.look_again();
         }
@@ -5540,6 +5553,80 @@ impl App {
             applog::event("ndi", &format!("no longer receiving {}", sp_model::ndi_short_name(source)));
         }
         report
+    }
+
+    /// Keeps the live pictures of the cards in the window that chooses a video input, while it
+    /// is open; closed, they are let go (their streams go in `sync_ndi`).
+    fn keep_input_cards(&mut self) {
+        let Some(running) = self.running.as_mut() else { return };
+        if running.home_state.choosing_input.is_none() {
+            for (source, _) in self.ndi_card_pictures.drain() {
+                running.thumbs.forget(video_inputs::card_key(&source), &mut running.egui_renderer);
+            }
+            return;
+        }
+        let view = &running.home_state.ndi;
+        self.ndi_card_pictures.retain(|source, _| view.sources.contains(source) && !view.is_stopped(source));
+        for source in &view.sources {
+            if let Some(new) = self.ndi.thumbnail(source).filter(|_| !view.is_stopped(source))
+                && self.ndi_card_pictures.get(source).is_none_or(|old| !old.same_as(&new))
+            {
+                self.ndi_card_pictures.insert(source.clone(), new);
+                running.home_window.request_redraw();
+            }
+        }
+    }
+
+    /// Keeps what the rows under the preview say of the video input on the Media layer: its
+    /// state, its meter, and, while its stats box is open, its stream's numbers. The window is
+    /// drawn again only when what it shows of them changed, and only while the preview is in
+    /// sight. True while the meter moves, which is looked at more often.
+    fn keep_input_live(&mut self, now: Instant) -> bool {
+        let on = self.live_ndi_item().and_then(|item| {
+            Some((item.id, item.ndi_source()?.to_owned(), item.ndi.as_ref().is_some_and(|ndi| ndi.muted)))
+        });
+        let Some(running) = self.running.as_mut() else { return false };
+        let Some((item, source, muted)) = on else {
+            self.ndi_media_since = None;
+            self.ndi_meter_at = None;
+            if running.home_state.input_live.take().is_some() {
+                running.home_window.request_redraw();
+            }
+            return false;
+        };
+        let since = match self.ndi_media_since {
+            Some((was, since)) if was == item => since,
+            _ => now,
+        };
+        self.ndi_media_since = Some((item, since));
+        let state = &running.home_state;
+        // Testing aid: in a capture run with SOFTPRESENTER_CAPTURE_MEDIA the window, which is
+        // never shown, counts as in sight, so the picture has the meter and the numbers.
+        let covered = running.home_occluded && !testing_aids::capture_set("SOFTPRESENTER_CAPTURE_MEDIA");
+        let in_sight = state.preview_painted && !covered;
+        let signal = video_inputs::Signal::of(&state.ndi, &source, self.ndi.ready_for_screens(&source));
+        let sounding = signal == video_inputs::Signal::Live && !muted;
+        let before = state.input_live.as_ref().filter(|live| live.item == item).map(|live| live.meter);
+        let meter = if sounding && in_sight {
+            let since_read = self.ndi_meter_at.map_or(Duration::ZERO, |at| now.saturating_duration_since(at));
+            self.ndi_meter_at = Some(now);
+            before.unwrap_or_default().after(self.ndi.take_peaks(&source), since_read)
+        } else {
+            self.ndi_meter_at = None;
+            ndi_in::Meter::default()
+        };
+        // The stream's numbers only while the box that shows them is open.
+        let open = state.input_stats_open && in_sight;
+        let stream = if open { self.ndi.stream(&source).unwrap_or_default() } else { ndi_in::Stream::default() };
+        let seconds = if open { now.saturating_duration_since(since).as_secs() } else { 0 };
+        let live = video_inputs::Live { item, source, muted, signal, since, seconds, stream, meter };
+        if state.input_live.as_ref() != Some(&live) {
+            running.home_state.input_live = Some(live);
+            if in_sight {
+                running.home_window.request_redraw();
+            }
+        }
+        sounding && in_sight
     }
 
     /// Keeps NDI sources going for the editor and the thumbnails: the sources whose first
@@ -5597,8 +5684,12 @@ impl App {
                 }
             }
         }
+        self.keep_input_cards();
+        let metering = self.keep_input_live(now);
         let receiving_at = if self.ndi_media_wait.keeps() || (editing && self.ndi.receiving_any()) {
             Some(now + Duration::from_millis(33))
+        } else if metering {
+            Some(now + video_inputs::METER_EVERY)
         } else if self.ndi.receiving_any() {
             Some(now + ndi_in::THUMBNAIL_EVERY)
         } else {
@@ -8416,12 +8507,14 @@ impl App {
                 let playlist = self.running.as_ref().and_then(|running| running.home_state.media_playlist_shown);
                 self.ask(dialogs::For::AddMedia { playlist }, dialogs::Window::Files(window));
             }
-            MediaRequest::AddNdi => {
+            MediaRequest::AddInput(source) => {
+                // Made already set: its input chosen, and named after it.
                 let item = media::NdiEntry {
                     id: Uuid::new_v4(),
                     position: self.show.media().len(),
-                    settings: sp_model::NdiMedia::default(),
+                    settings: sp_model::NdiMedia { source: Some(source), ..sp_model::NdiMedia::default() },
                     fit: sp_model::ImageFit::Fill,
+                    name: None,
                 }
                 .item();
                 if let Some(running) = self.running.as_mut() {
@@ -8434,6 +8527,9 @@ impl App {
                     } else {
                         state.media_playlist_shown = None;
                     }
+                    // The strip opens if it was hidden, and scrolls to the new tile.
+                    state.media_hidden = false;
+                    state.media_scroll_to = Some(item.id);
                     running.home_window.request_redraw();
                 }
                 self.show.add_media(item);
@@ -8441,9 +8537,28 @@ impl App {
                 self.remote_bin_changed();
             }
             MediaRequest::NdiMute(id, muted) => self.mute_ndi_media(id, muted),
+            MediaRequest::Rename(id, name) => {
+                let name = name.trim().to_owned();
+                // Left empty, the tile goes back to its input's own name.
+                let name = match self.show.media().iter().find(|item| item.id == id).and_then(|item| item.ndi.as_ref())
+                {
+                    Some(settings) if name.is_empty() => media::NdiEntry::usual_name(settings),
+                    Some(_) => name,
+                    None => return,
+                };
+                if self.show.set_media_name(id, name) {
+                    self.save_media_list();
+                    self.remote_bin_changed();
+                    if let Some(running) = self.running.as_mut() {
+                        running.home_window.request_redraw();
+                    }
+                }
+            }
             MediaRequest::NdiSource(id, source) => {
                 let Some(at) = self.show.media().iter().position(|item| item.id == id) else { return };
-                let name = sp_model::ndi_short_name(&source).to_owned();
+                // Its name follows the new input only if it was still the old input's.
+                let item = &self.show.media()[at];
+                let name = video_inputs::name_after_change(&item.name, item.ndi_source(), &source);
                 let changed = self.show.set_media_ndi_source(at, source, name);
                 self.ndi_media_thumbnails.remove(&id);
                 self.save_media_list();
@@ -13299,6 +13414,7 @@ impl App {
         };
         let (show, pictures) = (&self.show, &self.bin_pictures);
         let ndi_media_thumbnails = &self.ndi_media_thumbnails;
+        let ndi_card_pictures = &self.ndi_card_pictures;
         let (theme_arcs, main_theme) = (&self.theme_arcs, &self.theme);
         let (songs_theme, bible_theme): (&Theme, &Theme) = (&front_theme, &self.theme_for_bible);
         running.home_state.song_templates = template_names(songs_theme);
@@ -13370,6 +13486,11 @@ impl App {
                         thumbs.forget(slide.id, egui_renderer);
                     }
                     thumbs.get(gpu, egui_renderer, slide, None, own)
+                }
+                ThumbOf::Input(source) => {
+                    let picture = ndi_card_pictures.get(source)?;
+                    let id = video_inputs::card_key(source);
+                    thumbs.get_media(gpu, egui_renderer, id, picture, true, songs_theme).map(|texture| (texture, false))
                 }
                 ThumbOf::Media(index) => {
                     let item = show.media().get(index)?;
@@ -17304,6 +17425,9 @@ fn main() -> ExitCode {
         web_traced: None,
         ndi: ndi_in::Inputs::default(),
         ndi_media_thumbnails: std::collections::HashMap::new(),
+        ndi_card_pictures: std::collections::HashMap::new(),
+        ndi_media_since: None,
+        ndi_meter_at: None,
         ndi_seen: 0,
         ndi_drawn: None,
         voxlive,

@@ -173,22 +173,32 @@ fn cases() -> Vec<(String, Drawn)> {
         case(&format!("Show view, a media playlist shown, playing: {playing}"), home(&show, &mut state));
     }
     let mut state = HomeState::default();
-    case("Empty media bin Add NDI Source", home(&Show::new(show.presentations().to_vec()), &mut state));
+    case("Empty media bin Add Video Input", home(&Show::new(show.presentations().to_vec()), &mut state));
     let mut ndi_show = sample();
     let ndi_settings = sp_model::NdiMedia { source: Some("Network (Camera)".into()), muted: false };
-    let ndi = sp_model::MediaItem::ndi(sp_model::Uuid::new_v4(), "Camera".into(), ndi_settings.clone());
+    let ndi = sp_model::MediaItem::ndi(sp_model::Uuid::new_v4(), "Camera".into(), ndi_settings);
     ndi_show.add_media(ndi.clone());
     let mut state = HomeState::default();
     case("Missing NDI media tile", home(&ndi_show, &mut state));
     state.ndi.sources.push("Network (Other Camera)".into());
-    case(
-        "NDI media menus",
-        draw(vec2(800.0, 600.0), |ui| {
-            crate::studio::ndi_item_controls(ui, &mut state, &ndi, &ndi_settings);
-            crate::studio::ndi_source_choices(ui, &mut state, &ndi);
-            crate::studio::ndi_sound_control(ui, &sp_model::NdiMedia { muted: true, ..ndi_settings.clone() });
-        }),
-    );
+    // The window that chooses a video input: adding one, and changing a tile's.
+    state.choosing_input = Some(crate::video_inputs::Choosing { item: None });
+    case("Add a video input", home(&ndi_show, &mut state));
+    state.choosing_input = Some(crate::video_inputs::Choosing { item: Some(ndi.id) });
+    case("Choose the input for a tile", home(&ndi_show, &mut state));
+    // A video input on the screens: its meter, its SOUND key and its stats under the preview.
+    let mut state = HomeState { input_stats_open: true, ..HomeState::default() };
+    state.input_live = Some(crate::video_inputs::Live {
+        item: ndi.id,
+        source: "Network (Camera)".into(),
+        muted: false,
+        signal: crate::video_inputs::Signal::Live,
+        since: std::time::Instant::now(),
+        seconds: 3,
+        stream: crate::ndi_in::Stream::default(),
+        meter: crate::ndi_in::Meter::default(),
+    });
+    case("A video input on screen", home(&ndi_show, &mut state));
     // The left column listing a playlist.
     let mut state = HomeState { playlist_open: true, ..HomeState::default() };
     case("Show view, a playlist", home(&show, &mut state));

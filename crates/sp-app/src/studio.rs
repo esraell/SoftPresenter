@@ -6557,14 +6557,33 @@ fn preview_block(
         if let Some(asked) = asked {
             of.ask(state, asked);
         }
+    } else if let Some(live) = state.input_live.clone().filter(|_| state.test_pattern.is_none()) {
+        // A video input on the Media layer has the video's two rows: its sound meter and its
+        // SOUND key, then the bar its stats hang from.
+        let handle = Rect::from_min_size(pos2(row.min.x, row.max.y + VIDEO_GAP), vec2(row.width(), VIDEO_HANDLE));
+        let open = fold > 0.0;
+        if crate::video_inputs::row(ui, &live, row) {
+            state.media_request = Some(crate::home::MediaRequest::NdiMute(live.item, !live.muted));
+        }
+        if crate::video_inputs::handle(ui, &live, handle, open) {
+            state.input_stats_open = !state.input_stats_open;
+            ui.ctx().request_repaint();
+        }
+        if open {
+            let panel = Rect::from_min_size(handle.left_bottom(), vec2(handle.width(), fold - VIDEO_FOLD_BELOW));
+            if let Some(level) = crate::video_inputs::stats(ui, &live, state.video_level, panel) {
+                state.set_video_level(level);
+            }
+        }
     } else {
-        // An NDI item on the Media layer has its Sound key at the row's end, and a test pattern
-        // its line in the rest of the row: both at once while both are on.
+        // A test pattern has its line in the row; a video input on the Media layer under it
+        // keeps its SOUND key at the row's end.
         let mut rest = row;
         if let Some(item) = show.live_media().and_then(|at| show.media().get(at))
             && let Some(ndi) = item.ndi.as_ref()
         {
-            let (sound, clicked) = media_sound_key(ui, row, ndi.muted);
+            let hint = crate::video_inputs::sound_hint();
+            let (sound, clicked) = media_sound_key(ui, row, ndi.muted, hint);
             if clicked {
                 state.media_request = Some(crate::home::MediaRequest::NdiMute(item.id, !ndi.muted));
             }
@@ -6697,7 +6716,7 @@ const VIDEO_FOLD_HEIGHT: f32 = 2.0 * VIDEO_FOLD_PADDING
 /// The room under the box, inside the preview's black panel.
 const VIDEO_FOLD_BELOW: f32 = 2.0;
 /// The outline of the bar under the video's row and of the box that hangs from it.
-const VIDEO_EDGE: Color32 = Color32::from_rgb(0x26, 0x26, 0x26);
+pub(crate) const VIDEO_EDGE: Color32 = Color32::from_rgb(0x26, 0x26, 0x26);
 /// The edge the keys of the video's row stand on, on the preview's black.
 const VIDEO_KEY_EDGE: Color32 = Color32::from_rgb(0x1a, 0x1a, 0x1a);
 /// The lit part of a fader of the video's, and VOLUME's while the video's sound is off.
@@ -6712,8 +6731,14 @@ fn video_fold_height(video: &crate::home::VideoLive) -> f32 {
 
 /// How far the open box pushes what is under the preview down: the box, and the room under it.
 fn video_fold_room(state: &HomeState) -> f32 {
-    match row_video(state) {
-        Some((_, video)) if state.video_controls_open && !state.identify => video_fold_height(video) + VIDEO_FOLD_BELOW,
+    match (row_video(state), &state.input_live) {
+        (Some((_, video)), _) if state.video_controls_open && !state.identify => {
+            video_fold_height(video) + VIDEO_FOLD_BELOW
+        }
+        // A video input's stats box, in the same place.
+        (None, Some(live)) if state.input_stats_open && !state.identify && state.test_pattern.is_none() => {
+            crate::video_inputs::stats_height(live) + VIDEO_FOLD_BELOW
+        }
         _ => 0.0,
     }
 }
@@ -6826,7 +6851,7 @@ fn flex_widths(room: f32, gap: f32, shares: &[f32], least: &[f32]) -> Vec<f32> {
 
 /// A caption of the box, as the design sets them: capitals in the mono face, faint, in at least
 /// a fold's caption room ([`kit::CAPTION`]). Returns where what follows it starts, 6 after it.
-fn video_caption(ui: &egui::Ui, row: Rect, words: &str) -> f32 {
+pub(crate) fn video_caption(ui: &egui::Ui, row: Rect, words: &str) -> f32 {
     let caption = spaced(ui, &words.to_uppercase(), fixed_semibold(9.5), TEXT_FAINT, 0.57);
     let wide = caption.size().x.max(kit::CAPTION);
     ui.painter().galley(pos2(row.min.x, row.center().y - caption.size().y / 2.0), caption, TEXT_FAINT);
@@ -6834,7 +6859,7 @@ fn video_caption(ui: &egui::Ui, row: Rect, words: &str) -> f32 {
 }
 
 /// A caption of the box that says, under Quick Help, what its row is for (`about`).
-fn video_caption_about(ui: &egui::Ui, row: Rect, id: egui::Id, words: &str, about: &str) -> f32 {
+pub(crate) fn video_caption_about(ui: &egui::Ui, row: Rect, id: egui::Id, words: &str, about: &str) -> f32 {
     let after = video_caption(ui, row, words);
     ui.interact(row.with_max_x(after - 6.0), id.with(("caption", words)), Sense::hover()).status(about);
     after
@@ -6867,10 +6892,10 @@ fn media_sound_rect(ui: &egui::Ui, row: Rect) -> Rect {
     Rect::from_min_size(pos2(row.max.x - wide, row.min.y + 2.0), vec2(wide, 26.0))
 }
 
-/// The SOUND key at the right end of the preview's row, shared by a video and a live NDI item:
-/// latched with its green lamp lit while the sound plays. Returns where it is and whether a
-/// pointer's click asked for the other.
-fn media_sound_key(ui: &mut egui::Ui, row: Rect, muted: bool) -> (Rect, bool) {
+/// The SOUND key at the right end of the preview's row, shared by a video and a video input:
+/// latched with its green lamp lit while the sound plays; `hint` says whose sound. Returns
+/// where it is and whether a pointer's click asked for the other.
+pub(crate) fn media_sound_key(ui: &mut egui::Ui, row: Rect, muted: bool, hint: &str) -> (Rect, bool) {
     let sound = media_sound_rect(ui, row);
     let sound_id = ui.scope_id().with("video sound");
     let look = kit::Key { edge: VIDEO_KEY_EDGE, ..kit::Key::small() }.latched(!muted);
@@ -6879,7 +6904,6 @@ fn media_sound_key(ui: &mut egui::Ui, row: Rect, muted: bool) -> (Rect, bool) {
     kit::lamp(ui, pos2(face.min.x + 13.0, y), 6.0, sound_id, (!muted).then_some(kit::OK), kit::Pace::Lamp);
     let words = video_key_words(ui, t("videocontrols.sound", "SOUND"), TEXT);
     ui.painter().galley(pos2(face.min.x + 22.0, y - words.size().y / 2.0), words, TEXT);
-    let hint = t("videocontrols.sound.hint", "The video's sound, on or off");
     (sound, clicked_by_pointer(&response.hint(hint)))
 }
 
@@ -6900,7 +6924,8 @@ fn video_row(ui: &mut egui::Ui, video: &crate::home::VideoLive, row: Rect) -> Op
     icons::paint(ui.painter(), glyph, Rect::from_center_size(face.center(), egui::Vec2::splat(12.0)), TEXT);
     let mut asked = clicked_by_pointer(&play.hint(words)).then_some(VideoRequest::TogglePause);
 
-    let (_, clicked) = media_sound_key(ui, row, video.muted);
+    let hint = t("videocontrols.sound.hint", "The video's sound, on or off");
+    let (_, clicked) = media_sound_key(ui, row, video.muted, hint);
     if clicked {
         asked = Some(VideoRequest::Muted(!video.muted));
     }
@@ -7312,7 +7337,7 @@ fn settings_video_level(ui: &egui::Ui, level: u8, field: Rect, numbers: f32) -> 
 /// VOLUME in the box: the level for all video (`level`, 0 to 100) as a fader in `field`, with
 /// its numbers at the right. While the video's sound is off (`muted`) its lit part is dim, and
 /// it still moves. The level it was moved to.
-fn video_volume(ui: &egui::Ui, level: u8, muted: bool, field: Rect) -> Option<u8> {
+pub(crate) fn video_volume(ui: &egui::Ui, level: u8, muted: bool, field: Rect) -> Option<u8> {
     let volume = level.min(100);
     let numbers = spaced(ui, "100%", fixed(11.0), TEXT, 0.0).size().x.max(34.0);
     let bar = Rect::from_min_max(pos2(field.min.x + 4.0, field.min.y), pos2(field.max.x - numbers - 10.0, field.max.y));
@@ -7684,6 +7709,12 @@ pub fn show_media_item(show: &Show, state: &mut HomeState, index: usize, command
         state.notices.refuse(why.refusal(&item.name));
         return;
     }
+    // A video input with no input chosen has nothing to show: the click opens the window that
+    // chooses one.
+    if item.ndi.is_some() && item.ndi_source().is_none() {
+        state.choosing_input = Some(crate::video_inputs::Choosing { item: Some(item.id) });
+        return;
+    }
     if let Some(why) = state.ndi.media_reason(item) {
         state.notices.refuse(why);
         return;
@@ -7821,8 +7852,8 @@ pub fn media_strip(
                 |ui| {
                     let mut placed: Vec<(usize, Rect)> = Vec::new();
                     let columns = media_columns(ui.available_width());
-                    // The Add tile has the place after the last tile.
-                    let rows = (order.len() + 1).div_ceil(columns);
+                    // The two Add tiles have the places after the last tile.
+                    let rows = (order.len() + 2).div_ceil(columns);
                     // Room round the rows, so the ring of an item on screen or picked out is
                     // not cut off at the edges.
                     let tall = 6.0 + rows as f32 * MEDIA_ROW - (MEDIA_ROW - MEDIA_TILE.y);
@@ -7886,6 +7917,11 @@ pub fn media_strip(
                                     show_media_item(show, state, index, commands);
                                 }
                             }
+                            // A tile just added: the strip scrolls to it, once.
+                            if state.media_scroll_to == Some(item.id) {
+                                state.media_scroll_to = None;
+                                ui.scroll_to_rect(rect.expand(6.0), None);
+                            }
                             if !ui.is_rect_visible(rect) {
                                 continue;
                             }
@@ -7895,11 +7931,13 @@ pub fn media_strip(
                             // in place of its picture, in amber so a file gone before a service
                             // stands out, and Locate… to find its file.
                             let unavailable = state.media_unavailable.get(&item.id).copied();
-                            let ndi_status = state.ndi.media_tile_status(item);
+                            // A video input's badge, and whether it has a picture (its lamp).
+                            let badge = crate::video_inputs::badge(&state.ndi, item);
+                            let dark = badge.as_ref().is_some_and(|(_, lit)| !lit);
                             if item.ndi.is_some() {
                                 state.ndi_media_tiles.push(item.id);
                             }
-                            let texture = if unavailable.is_none() && ndi_status.is_none() { thumb(ThumbOf::Media(index)) } else { None };
+                            let texture = if unavailable.is_none() && !dark { thumb(ThumbOf::Media(index)) } else { None };
                             match (unavailable, texture) {
                                 (Some(why), _) => {
                                     ui.painter().text(
@@ -7931,22 +7969,12 @@ pub fn media_strip(
                                 (None, None) if item.ndi.is_none() => ui.ctx().request_repaint(),
                                 (None, None) => {}
                             }
-                            if let Some(why) = ndi_status {
-                                ui.painter().rect_filled(image, RADIUS, PANEL);
-                                let text = ui.painter().layout(
-                                    why.to_owned(), fixed(11.0), TEXT_DIM, image.width() - 12.0,
-                                );
-                                ui.painter().galley(
-                                    pos2(image.center().x - text.size().x / 2.0, image.center().y - text.size().y / 2.0),
-                                    text,
-                                    TEXT_DIM,
-                                );
-                            }
-                            if item.ndi.is_some() {
-                                let at = pos2(image.min.x + 6.0, image.min.y + 7.0);
-                                let chip = Rect::from_min_size(at, vec2(29.0, 16.0));
-                                ui.painter().rect_filled(chip, 4.0, Color32::from_black_alpha(178));
-                                ui.painter().text(chip.center(), Align2::CENTER_CENTER, t("media.ndi.mark", "NDI"), fixed(10.0), TEXT);
+                            // With no picture it is dimmed, and its badge says why.
+                            if let Some((words, lit)) = &badge {
+                                if !lit {
+                                    ui.painter().rect_filled(image, RADIUS, Color32::from_gray(0x0c));
+                                }
+                                crate::video_inputs::paint_badge(ui.painter(), image, words, *lit);
                             }
                             // A video says how long it is in its corner (and before that, in a
                             // media playlist's own view, the time it has of its own there); a
@@ -8000,11 +8028,14 @@ pub fn media_strip(
                                 if live { (fixed_semibold(12.0), TALLY) } else { (fixed(12.0), TEXT_DIM) };
                             let name = tile_name(ui.ctx(), &item.name, show.media(), label.width(), font, ink);
                             let cut = name.text().ends_with('\u{2026}');
-                            ui.painter().with_clip_rect(label).galley(
-                                pos2(label.min.x, label.center().y - name.size().y / 2.0),
-                                name,
-                                ink,
-                            );
+                            // While its name is typed (Rename…), the name is the field.
+                            if !crate::video_inputs::rename_field(ui, state, item, label) {
+                                ui.painter().with_clip_rect(label).galley(
+                                    pos2(label.min.x, label.center().y - name.size().y / 2.0),
+                                    name,
+                                    ink,
+                                );
+                            }
                             // The "more" button, on the picture: what a right-click opens.
                             let near = ui.rect_contains_pointer(rect);
                             let place = Rect::from_min_size(
@@ -8023,37 +8054,31 @@ pub fn media_strip(
                             {
                                 egui::Popup::open_id(ui.ctx(), egui::Popup::default_response_id(&more));
                             }
-                            // An input keeps the menu it had; a picture's or a video's is under
-                            // the design's three headings. Show, in it, is a click on the tile.
+                            // Its menu, under the design's three headings. Show, in it, is a
+                            // click on the tile.
                             let mut asked = false;
-                            if item.ndi.is_some() {
-                                egui::Popup::menu(&more).show(|ui| media_item_menu(ui, show, state, index, item));
-                            } else {
-                                let menu = |ui: &mut egui::Ui| crate::media_row::item_menu(ui, show, state, index, item);
-                                asked |= kit::menu(&more, menu).unwrap_or(false);
-                            }
-                            let hint = if item.ndi.is_some() {
-                                t("media.ndi.tile.hint", "Show this NDI source behind the words.")
+                            let menu = |ui: &mut egui::Ui| crate::media_row::item_menu(ui, show, state, index, item);
+                            asked |= kit::menu(&more, menu).unwrap_or(false);
+                            let chosen = item.ndi.is_none() || item.ndi_source().is_some();
+                            let hint = if !chosen {
+                                t("inputs.tile.none_chosen", "No input chosen. Click to choose one.")
+                            } else if item.ndi.is_some() {
+                                t("inputs.tile.hint", "Show this video input on the media layer, behind the words.")
                             } else {
                                 t("quickhelp.media.tile", "Show this picture or video on the media layer, behind the words.")
                             };
                             let response = response.full_name_and_hint(hint, cut.then_some(item.name.as_str()));
-                            // Why it can't be shown, always, on one that can't.
+                            // Why it can't be shown, always, on one that can't: an input with no
+                            // picture says that it comes back by itself.
                             let response = if let Some(why) = unavailable {
                                 response.greyed(why.refusal(&item.name))
-                            } else if let Some(why) = state.ndi.media_reason(item) {
+                            } else if let Some(why) = crate::video_inputs::dark_hint(&state.ndi, item).filter(|_| chosen) {
                                 response.greyed(why)
                             } else {
                                 response
                             };
-                            if item.ndi.is_some() {
-                                response.context_menu(|ui| {
-                                    media_item_menu(ui, show, state, index, item);
-                                });
-                            } else {
-                                let menu = |ui: &mut egui::Ui| crate::media_row::item_menu(ui, show, state, index, item);
-                                asked |= kit::context_menu(&response, menu).unwrap_or(false);
-                            }
+                            let menu = |ui: &mut egui::Ui| crate::media_row::item_menu(ui, show, state, index, item);
+                            asked |= kit::context_menu(&response, menu).unwrap_or(false);
                             if asked {
                                 show_media_item(show, state, index, commands);
                             }
@@ -8062,6 +8087,7 @@ pub fn media_strip(
                     // The Add tile stands where the next tile would, in a media playlist's own
                     // view too (what is chosen goes into the playlist shown).
                     crate::media_row::add_tile(ui, state, tile_rect(order.len()), add_hint);
+                    crate::video_inputs::add_tile(ui, state, tile_rect(order.len() + 1));
                     if crate::keys::Numbers::showing(&state.numbers, crate::keys::NumbersOf::Media) {
                         for (place, (_, rect)) in placed.iter().take(9).enumerate() {
                             crate::keys::number_badge(ui.painter(), *rect, place + 1);
@@ -8470,7 +8496,7 @@ fn empty_media_place(ui: &mut egui::Ui, show: &Show, state: &mut HomeState, add_
     let samples = crate::samples::offered(show.media());
     let words = t("media.samples", "Or use the sample backgrounds");
     let (apart, pad) = (10.0, 22.0);
-    let ndi_words = ndi_add_words();
+    let ndi_words = t("inputs.add_tile", "Add Video Input");
     let word_width = |label: &str| ui.painter().layout_no_wrap(label.to_owned(), semibold(13.0), TEXT).size().x;
     let samples_width = if samples { word_width(words) } else { 0.0 };
     let beside = word_width(ndi_words).max(samples_width) + 2.0 * pad + apart;
@@ -8522,11 +8548,11 @@ fn empty_media_place(ui: &mut egui::Ui, show: &Show, state: &mut HomeState, add_
     } else {
         (Rect::NOTHING, side)
     };
-    if labelled_button(ui, ndi_button, ui.scope_id().with("add ndi source"), ndi_words, None, false)
-        .hint(ndi_add_hint())
+    if labelled_button(ui, ndi_button, ui.scope_id().with("add video input"), ndi_words, None, false)
+        .hint(t("inputs.add_tile.hint", "Add a live video input: a camera or computer sending over NDI."))
         .clicked()
     {
-        state.media_request = Some(crate::home::MediaRequest::AddNdi);
+        state.choosing_input = Some(crate::video_inputs::Choosing { item: None });
     }
     if !samples {
         return;
@@ -8549,14 +8575,6 @@ fn empty_media_place(ui: &mut egui::Ui, show: &Show, state: &mut HomeState, add_
     }
 }
 
-fn ndi_add_words() -> &'static str {
-    t("media.ndi.add", "Add NDI Source")
-}
-
-fn ndi_add_hint() -> &'static str {
-    t("media.ndi.add.hint", "Add an item for a live NDI source from the network.")
-}
-
 /// Whether a media playlist has nothing to play: no item of it that is in the bin and on.
 pub(crate) fn nothing_on(playlist: &crate::media::Playlist, bin: &[sp_model::MediaItem]) -> bool {
     !playlist.files_on().any(|file| bin.iter().any(|item| &item.path == file))
@@ -8571,270 +8589,6 @@ fn playlist_has_nothing_on(state: &HomeState, bin: &[sp_model::MediaItem], id: s
 /// "5 Seconds", as the menus of a media playlist's times say it.
 pub(crate) fn seconds_words(seconds: u32) -> String {
     tf("media.seconds", "{n} Seconds", &[("n", &seconds.to_string())])
-}
-
-pub(crate) fn ndi_item_controls(
-    ui: &mut egui::Ui,
-    state: &mut HomeState,
-    item: &sp_model::MediaItem,
-    settings: &sp_model::NdiMedia,
-) {
-    ui.menu_button(t("inspector.row.source", "Source"), |ui| ndi_source_choices(ui, state, item))
-        .response
-        .hint(t("media.ndi.source.hint", "Choose which NDI source this item shows."));
-    if ndi_sound_control(ui, settings) {
-        state.media_request = Some(crate::home::MediaRequest::NdiMute(item.id, !settings.muted));
-        ui.close();
-    }
-}
-
-pub(crate) fn ndi_sound_control(ui: &mut egui::Ui, settings: &sp_model::NdiMedia) -> bool {
-    let sound = if settings.muted { t("media.ndi.unmute", "Unmute") } else { t("media.ndi.mute", "Mute") };
-    let hint = if settings.muted {
-        t("right.video.muted", "Muted. Click to play its sound")
-    } else {
-        t("right.video.sound", "Its sound plays. Click to mute")
-    };
-    ui.button(sound).hint(hint).clicked()
-}
-
-pub(crate) fn ndi_source_choices(ui: &mut egui::Ui, state: &mut HomeState, item: &sp_model::MediaItem) {
-    state.ndi_media_discovery = true;
-    let chosen = item.ndi_source();
-    let hint = t("media.ndi.source.pick.hint", "Use this source for this media item.");
-    for source in crate::ndi_in::source_choices(&state.ndi, chosen) {
-        let label = crate::ndi_in::menu_name(source);
-        if ui.add(egui::Button::selectable(chosen == Some(source), label)).hint(hint).clicked() {
-            state.media_request = Some(crate::home::MediaRequest::NdiSource(item.id, source.to_owned()));
-            ui.close();
-        }
-    }
-    if state.ndi.sources.is_empty() {
-        ui.label(t("inspector.ndi.none_found", "None found yet"));
-    }
-}
-
-/// A media item's right-click menu: how it fills the screen, whether a video loops, the media
-/// playlists it is in, and last Delete… (from the media bin, after asking); in a media
-/// playlist's own view, Remove from that playlist instead, at once.
-fn media_item_menu(ui: &mut egui::Ui, show: &Show, state: &mut HomeState, index: usize, item: &sp_model::MediaItem) {
-    use crate::home::MediaRequest;
-    if let Some(settings) = item.ndi.as_ref() {
-        ndi_item_controls(ui, state, item, settings);
-    }
-    // One missing, or that can't be read: Locate… first.
-    if state.media_unavailable.contains_key(&item.id)
-        && ui
-            .button(t("media.locate", "Locate\u{2026}"))
-            .hint(t(
-                "quickhelp.media.locate",
-                "Choose where this picture or video is now. The slides and playlists that show it go on showing it.",
-            ))
-            .clicked()
-    {
-        state.media_request = Some(MediaRequest::Locate(item.id));
-        ui.close();
-    }
-    ui.menu_button(t("media.scaling", "Scaling"), |ui| {
-        for (fit, name, hint) in [
-            (
-                sp_model::ImageFit::Fill,
-                t("media.scaling.fill", "Scale to Fill"),
-                t("media.scaling.fill.hint", "Fill the screen, cutting off what hangs over"),
-            ),
-            (
-                sp_model::ImageFit::Fit,
-                t("media.scaling.fit", "Scale to Fit"),
-                t("media.scaling.fit.hint", "Show all of it, with bars where its shape differs"),
-            ),
-            (
-                sp_model::ImageFit::Stretch,
-                t("media.scaling.stretch", "Stretch to Fill"),
-                t("media.scaling.stretch.hint", "Stretch it to the screen's shape"),
-            ),
-        ] {
-            if ui.add(egui::Button::selectable(item.fit == fit, name)).hint(hint).clicked() {
-                state.media_request = Some(MediaRequest::Look(index, fit, item.looping));
-                ui.close();
-            }
-        }
-    });
-    if crate::media::is_video(&item.path)
-        && ui
-            .add(egui::Button::selectable(item.looping, t("media.loop", "Loop")))
-            .hint(t("media.loop.hint", "Start again at the end; otherwise stay on the last picture"))
-            .clicked()
-    {
-        state.media_request = Some(MediaRequest::Look(index, item.fit, !item.looping));
-        ui.close();
-    }
-    if ui
-        .button(t("media.add_as_slide", "Add to Presentation as Slide"))
-        .hint(t(
-            "media.add_as_slide.hint",
-            "A slide that shows this when it goes on screen, after the presentation's chosen slide",
-        ))
-        .clicked()
-    {
-        state.media_request = Some(MediaRequest::AddAsSlide(index));
-        ui.close();
-    }
-    let front = state.services.front().name.clone();
-    if ui
-        .button(tf("media.add_to_playlist", "Add to Playlist {name}", &[("name", &crate::i18n::quoted(&front))]))
-        .hint(t(
-            "media.add_to_playlist.show",
-            "Put it in the running order of the playlist in front, to show it from there",
-        ))
-        .clicked()
-    {
-        state.services.add(crate::service::Item::Media { id: item.id, name: item.name.clone() });
-        ui.close();
-    }
-    if item.ndi.is_none() {
-        let hint = if crate::media::is_video(&item.path) {
-            t("media.announce_video.hint", "Over the slides, looping, until it is cleared")
-        } else {
-            t("media.announce_picture.hint", "Over the slides until it is cleared")
-        };
-        announce_button(ui, state, crate::announcements::Announce::Media(item.id), hint, None);
-    }
-    ui.menu_button(t("media.playlists", "Media Playlists"), |ui| {
-        if state.media_playlists.is_empty() {
-            ui.label(
-                egui::RichText::new(t(
-                    "mediarow.playlists.none.words",
-                    "No media playlists yet. Make one with New Media Playlist\u{2026}, in the menu of the key that says All Media.",
-                ))
-                .color(TEXT_DIM),
-            );
-        }
-        for playlist in state.media_playlists.iter_mut().filter(|p| item.ndi.is_none() || p.arranged_by_hand()) {
-            if ui.add(egui::Button::selectable(playlist.has(&item.path), playlist.name.as_str())).clicked() {
-                playlist.toggle(&item.path);
-                state.media_playlists_changed = true;
-            }
-        }
-    });
-    ui.separator();
-    // One place at a time, as a drag moves it: greyed at either end (and in a media playlist
-    // that follows a folder, whose order is the folder's).
-    let (left, right) = media_moves(show, state, index);
-    let why = media_order_fixed(state);
-    for (to, right, words) in
-        [(left, false, t("media.move_earlier", "Move Earlier")), (right, true, t("media.move_later", "Move Later"))]
-    {
-        let key = ui.add_enabled(to.is_some(), egui::Button::new(words));
-        // Greyed because the folder keeps the order: it says so, as other greyed controls do.
-        let key = match why {
-            Some(why) => key.reason(why),
-            None => key,
-        };
-        if key.clicked() {
-            move_media_one(state, show, index, right);
-            ui.close();
-        }
-    }
-    ui.separator();
-    // Every item picked out, when this is one of them.
-    let these = if state.picked_media.contains(&index) { state.picked_media.clone() } else { vec![index] };
-    let shown = state.media_playlist_shown.and_then(|id| state.media_playlists.iter().find(|p| p.id == id));
-    match shown {
-        Some(playlist) => {
-            let playlist = playlist.clone();
-            in_playlist_menu(ui, show, state, &playlist, &these, item);
-            let words = remove_words(&these, &playlist.name);
-            if !playlist.arranged_by_hand() {
-                ui.add_enabled(false, egui::Button::new(words)).reason(follows_a_folder());
-            } else if ui.button(words).hint(t("media.remove.hint", "Taken out of this media playlist only")).clicked() {
-                remove_from_media_playlist(show, state, &these);
-                ui.close();
-            }
-        }
-        None => {
-            if ui.button(t("media.delete", "Delete…")).clicked() {
-                state.confirm_delete_media = these;
-                ui.close();
-            }
-        }
-    }
-}
-
-/// What a tile's menu offers in a media playlist's own view for the item in that playlist (and
-/// every item picked out with it): Turn Off, or Turn On again, so the playlist passes over it
-/// when it plays without it being taken out; and, for a picture, Show For, how long the playlist
-/// shows it (the playlist's time, or one of its own).
-fn in_playlist_menu(
-    ui: &mut egui::Ui,
-    show: &Show,
-    state: &mut HomeState,
-    playlist: &crate::media::Playlist,
-    these: &[usize],
-    item: &sp_model::MediaItem,
-) {
-    let paths: Vec<std::path::PathBuf> =
-        these.iter().filter_map(|at| show.media().get(*at)).map(|item| item.path.clone()).collect();
-    let change = |state: &mut HomeState, change: &dyn Fn(&mut crate::media::Playlist, &std::path::Path) -> bool| {
-        let Some(playlist) = state.media_playlists.iter_mut().find(|have| have.id == playlist.id) else { return };
-        for path in &paths {
-            state.media_playlists_changed |= change(playlist, path);
-        }
-    };
-    let name = crate::i18n::quoted(&playlist.name);
-    let off = playlist.is_off(&item.path);
-    let words = if off {
-        tf("media.turn_on", "Turn On in {name}", &[("name", &name)])
-    } else {
-        tf("media.turn_off", "Turn Off in {name}", &[("name", &name)])
-    };
-    let hint = t("media.turn_off.hint", "Off, it stays in this playlist and is passed over when the playlist plays");
-    if ui.button(words).hint(hint).clicked() {
-        change(state, &|playlist, path| playlist.set_off(path, !off));
-        ui.close();
-    }
-    // Show For: a picture's time (the playlist's, or one of its own), and a video's (to its
-    // end, or a time after which the playlist goes on if the video's end hasn't come first).
-    // A time chosen is given to every item picked out that is of the clicked one's kind.
-    let video = crate::media::is_video(&item.path);
-    let own = playlist.own_seconds(&item.path);
-    let usual = playlist.seconds.unwrap_or(crate::media::PICTURE_SECONDS);
-    ui.menu_button(t("media.show_for", "Show For"), |ui| {
-        let unset = if video {
-            t("media.show_for.end", "To Its End").to_owned()
-        } else {
-            tf("media.show_for.playlist", "The Playlist\u{2019}s Time ({time})", &[("time", &seconds_words(usual))])
-        };
-        if ui.add(egui::Button::selectable(own.is_none(), unset)).clicked() {
-            change(state, &|playlist, path| {
-                crate::media::is_video(path) == video && playlist.set_own_seconds(path, None)
-            });
-            ui.close();
-        }
-        ui.separator();
-        for seconds in crate::media::PICTURE_TIMES {
-            if ui.add(egui::Button::selectable(own == Some(seconds), seconds_words(seconds))).clicked() {
-                change(state, &|playlist, path| {
-                    crate::media::is_video(path) == video && playlist.set_own_seconds(path, Some(seconds))
-                });
-                ui.close();
-            }
-        }
-        // Where the time counts, for someone who has just set one: not for an item clicked on
-        // its own, which stays up.
-        ui.separator();
-        let note = t("media.show_for.note", "Counts while the playlist plays");
-        ui.label(egui::RichText::new(note).size(11.5).color(TEXT_DIM));
-    })
-    .response
-    .hint(if video {
-        t(
-            "media.show_for.video.hint",
-            "How long this playlist shows this video when it plays: to its end, or a time after which the playlist goes on (at the video\u{2019}s end, if that comes first)",
-        )
-    } else {
-        t("media.show_for.hint", "How long this playlist shows this picture when it plays")
-    });
-    ui.separator();
 }
 
 /// Why nothing is taken out of, or moved in, a media playlist that follows a folder.
@@ -11476,7 +11230,7 @@ pub mod tests {
         frame(&mut state, vec![]).drop_without_applying_deltas();
         let output = frame(&mut state, vec![]);
         let add = ctx.read_response(add_tile_id()).expect("an Add tile after the media").rect;
-        let label = place_of(&output, &t("media.add_tile", "Add").to_uppercase()).expect("an Add label");
+        let label = place_of(&output, &t("inputs.add_media", "Add Media").to_uppercase()).expect("an Add label");
         output.drop_without_applying_deltas();
         assert_eq!(state.media_tiles.len(), show.media().len(), "it isn't counted as media");
         // It is a tile's size and stands beside the last: its frame is the picture's, 16 by 9,

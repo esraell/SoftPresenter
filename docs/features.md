@@ -1018,8 +1018,9 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   there, acting on its own player; NEXT there stops, as STOP does (its bar says Then stops), so
   the show behind the layer isn't moved
   (while the layer is over the slides it covers the media, so its keys come first; once a slide
-  has taken it off and only a lobby screen shows it, the media's video has them). A live NDI
-  item on the media layer has the SOUND key at the row's end. The rows' room is
+  has taken it off and only a lobby screen shows it, the media's video has them). A video input
+  on the media layer has its own two rows there: its sound meter and the SOUND key, and the
+  bar its stats hang from (with a test pattern on, only its SOUND key, at the row's end). The rows' room is
   always there, empty when nothing plays, so nothing under them moves. A tool
   tab that goes on below what shows fades out at
   its foot. A picture's or a video's
@@ -1071,20 +1072,58 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   nothing is moved or taken out of it there. The first key of the row over the media shows All Media or one
   media playlist, and makes (New Media Playlist…, shown at once with its name ready to type),
   renames and deletes them. ("Playlist" alone is the running order.)
-- **NDI sources in the media bin.** Choose Add NDI Source from the menu of the first key over the media (All Media),
-  or beside the empty bin’s file picker. Pick a network source under Source in the
-  item’s ⋯ menu. Each item keeps its own source and shows a light-stream thumbnail while its
-  tile is visible. Click the item to put its full-quality picture behind the words with the
+- **Video inputs in the media bin.** A video input is a live picture coming in over NDI: a camera
+  or a computer on the network. (Receiving from capture cards and USB devices isn't built.) After
+  the strip's last tile are two Add tiles: ADD MEDIA, which opens the file picker, and ADD VIDEO
+  INPUT, a camera drawn in the same frame, which opens the window that chooses an input; the
+  empty bin has an Add Video Input key beside its file picker. Neither tile has a number, can be
+  dragged, or counts as media.
+  - **The window** is 760 points wide and the same size whatever is found. The page behind it
+    is dimmed and takes no clicks, as behind New Presentation. It has one grid of the
+    inputs found, four across; more than two rows scroll. Each card is a key with the input's live
+    picture (its light stream, sampled four times a second), its name beside a lamp that is red
+    while it has a picture, and "NDI · " with its computer. A card whose input has stopped
+    sending is dark and says NO SIGNAL. A card already shown by a tile in the strip has a tick,
+    and can still be picked. One click on a card makes its tile, named after the input ("Camera
+    1"), scrolls the strip to it and closes the window. The cards' streams are received only
+    while the window is open. A stream that only a card or a tile shows has a picture taken
+    from it four times a second; one in a slide or on the Media layer has every picture taken. SoftPresenter's own NDI screens are not listed. With nothing found
+    it says "No video inputs yet" ("Looking for video inputs…" while it is still looking); without
+    NDI it says so, with the Install NDI… key. Close, Cancel and Escape close it.
+  - **An input's tile** shows its live picture while the tile is in sight. Its badge, at the bottom
+    left on a dark plate, has a red lamp and NDI, with "· muted" when its sound is off. With no
+    picture the tile is dark and the badge says why (Not sending, NDI not installed, Looking…),
+    and its hover says it comes back by itself. Its menu has, under This video input, Change
+    Input… (the same window, titled with the tile's name, the card in use ringed in orange; if
+    its input is gone a line at the top says so), Sound, Rename… (the name is typed under the
+    picture) and Scaling. A tile's name follows a changed input only while it is still the old
+    input's own name; a typed name is kept in `media.json`.
+  - **An item saved with no input chosen** (older versions made these) still loads, with the name
+    "NDI Source". Its tile is dark and says No input chosen; a click opens the window to choose
+    one, and puts nothing on screen. From a playlist, a macro or `sp` it is refused.
+  - Click a tile to put its full-quality picture behind the words with the
   media transition. The Media layer keeps what it was showing (a video plays on) until the
   first full-quality picture comes, for up to two seconds; the tile's light picture is never
   shown on the screens. A playing media playlist receives its next NDI source ahead, picture and
   sound, so it goes on without connecting again, and uses Each Picture or the item's Show For
-  time. Clear Media takes the source off. A tile says “Looking…” while discovery gets started
-  and can go on screen then. After discovery has had time, a source that is away is marked “Not
-  found on the network”. If the runtime is missing, the tile says NDI isn't installed. When a
+  time. Clear Media takes the source off. When a
   live source stops sending, its last picture holds for two seconds and fades, and the operator
   gets a notice. While only the media strip needs the sources found, the window looks for them
   once a second; four times a second while one is received.
+- **A video input on screen** has the playing video's two rows under the preview, in the room
+  that is always kept. The row is its sound meter and the SOUND key: a bar for the left channel
+  over one for the right, each with its letter. The colours belong to the scale: green to 70%
+  of a bar, amber to 90%, red past it, and a channel's level only uncovers its bar from the
+  left. The scale is decibels under full scale, from 60 under at the left end; amber starts 18
+  under and red 6 under. A bar rises at once and falls back slowly. The meter is dark while the
+  sound is off or there is no picture. Under it, the bar says LIVE with a red lamp (NO SIGNAL
+  or GONE with a dark one), then "NDI · " and the computer, then STATS or HIDE. Opened, it
+  shows Source (the full NDI name), Signal (the picture's size and how many a second, or why
+  there is none), On screen (how long, counting), Pictures (received and dropped, as NDI counts
+  them), Sound (channels and rate) and VOLUME, the one level for all video. A row the stream
+  hasn't filled is left out. The meter and the counting rows are read and drawn only while an
+  input is on screen and the preview is in sight; the stream's numbers only while the box is
+  open.
 - **An NDI item's sound.** The live item's sound plays by default and fades when the item
   leaves the screen. It starts once 35 ms of it has come, and starts again so after it runs
   dry, so a packet up to that late makes no gap; it keeps at most 200 ms waiting (more only for

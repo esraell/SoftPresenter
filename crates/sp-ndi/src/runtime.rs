@@ -217,6 +217,16 @@ type RecvCapture = unsafe extern "C" fn(*mut c_void, *mut VideoFrame, *mut Audio
 type RecvFreeVideo = unsafe extern "C" fn(*mut c_void, *const VideoFrame);
 type RecvFreeAudio = unsafe extern "C" fn(*mut c_void, *const AudioFrame);
 type RecvConnections = unsafe extern "C" fn(*mut c_void) -> c_int;
+type RecvPerformance = unsafe extern "C" fn(*mut c_void, *mut RecvCounts, *mut RecvCounts);
+
+/// `NDIlib_recv_performance_t`: how many frames of each kind, since the receiver was made.
+#[repr(C)]
+#[derive(Default)]
+struct RecvCounts {
+    video_frames: i64,
+    audio_frames: i64,
+    metadata_frames: i64,
+}
 
 /// The functions that find and receive sources. A runtime without them can still send.
 struct Receiving {
@@ -230,6 +240,8 @@ struct Receiving {
     recv_free_video: RecvFreeVideo,
     recv_connections: RecvConnections,
     recv_free_audio: Option<RecvFreeAudio>,
+    /// A runtime without it still receives; its pictures are not counted.
+    recv_performance: Option<RecvPerformance>,
 }
 
 type Initialize = unsafe extern "C" fn() -> bool;
@@ -518,6 +530,7 @@ fn open_at(path: &Path) -> Result<Runtime, String> {
                 recv_free_video: *library.get::<RecvFreeVideo>(b"NDIlib_recv_free_video_v2\0").ok()?,
                 recv_free_audio: library.get::<RecvFreeAudio>(b"NDIlib_recv_free_audio_v2\0").ok().map(|f| *f),
                 recv_connections: *library.get::<RecvConnections>(b"NDIlib_recv_get_no_connections\0").ok()?,
+                recv_performance: library.get::<RecvPerformance>(b"NDIlib_recv_get_performance\0").ok().map(|f| *f),
             })
         })()
     };
@@ -783,6 +796,9 @@ pub struct VideoRef<'a> {
     /// Rows of red, green, blue and a fourth byte: the alpha when `alpha`, else to be ignored.
     pub rows: &'a [u8],
     pub alpha: bool,
+    /// How many pictures a second the sender says it sends, as a fraction (`60000 / 1001`);
+    /// `None` when it says nothing usable.
+    pub rate: Option<(u32, u32)>,
 }
 
 /// Planar samples borrowed from the runtime for the duration of an audio callback.
@@ -903,6 +919,10 @@ impl Receiver {
                         bytes_per_row: stride,
                         rows,
                         alpha: frame.four_cc == FOUR_CC_RGBA,
+                        rate: match (u32::try_from(frame.frame_rate_n), u32::try_from(frame.frame_rate_d)) {
+                            (Ok(n), Ok(d)) if n > 0 && d > 0 => Some((n, d)),
+                            _ => None,
+                        },
                     });
                 }
                 // SAFETY: the frame was filled by this receiver's capture and is freed once.
@@ -924,6 +944,17 @@ impl Receiver {
             FRAME_ERROR => Captured::Error,
             _ => Captured::Nothing,
         }
+    }
+
+    /// How many pictures have come since this receiver was made, and how many of them NDI
+    /// dropped because they were not taken in time; `None` with a runtime that doesn't count.
+    pub fn pictures(&self) -> Option<(u64, u64)> {
+        let performance = self.runtime.receiving().ok()?.recv_performance?;
+        let (mut total, mut dropped) = (RecvCounts::default(), RecvCounts::default());
+        // SAFETY: the instance is a live receiver, and each pointer has room for one
+        // NDIlib_recv_performance_t, which the call only fills.
+        unsafe { performance(self.instance, &mut total, &mut dropped) };
+        Some((u64::try_from(total.video_frames).ok()?, u64::try_from(dropped.video_frames).ok()?))
     }
 
     /// How many senders this receiver is connected to (0 or 1): 0 while the source is away.

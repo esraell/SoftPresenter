@@ -615,14 +615,24 @@ pub struct NdiEntry {
     pub settings: sp_model::NdiMedia,
     #[serde(default = "filled")]
     pub fit: sp_model::ImageFit,
+    /// The name typed for its tile (Rename); without one it goes by its input's own name.
+    /// Older builds ignore it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
 }
 
 impl NdiEntry {
+    /// The name an input's tile has when none was typed for it: its source's own name, or,
+    /// with no input chosen, "NDI Source".
+    pub fn usual_name(settings: &sp_model::NdiMedia) -> String {
+        settings.source.as_deref().filter(|name| !name.is_empty()).map_or_else(
+            || crate::video_inputs::unset_name().to_owned(),
+            |source| crate::video_inputs::name_of(source).to_owned(),
+        )
+    }
+
     pub fn item(self) -> sp_model::MediaItem {
-        let name = self.settings.source.as_deref().filter(|name| !name.is_empty()).map_or_else(
-            || t("media.ndi.item", "NDI Source").to_owned(),
-            |source| sp_model::ndi_short_name(source).to_owned(),
-        );
+        let name = self.name.filter(|name| !name.trim().is_empty()).unwrap_or_else(|| Self::usual_name(&self.settings));
         sp_model::MediaItem { fit: self.fit, ..sp_model::MediaItem::ndi(self.id, name, self.settings) }
     }
 }
@@ -649,7 +659,8 @@ impl List {
         let mut list = Self { playlists, ..Self::default() };
         for (position, item) in bin.iter().enumerate() {
             if let Some(settings) = &item.ndi {
-                list.ndi.push(NdiEntry { id: item.id, position, fit: item.fit, settings: settings.clone() });
+                let name = (item.name != NdiEntry::usual_name(settings)).then(|| item.name.clone());
+                list.ndi.push(NdiEntry { id: item.id, position, fit: item.fit, settings: settings.clone(), name });
             } else {
                 list.entries.push(Entry {
                     id: item.id,

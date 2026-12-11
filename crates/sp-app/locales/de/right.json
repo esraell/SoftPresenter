@@ -73,7 +73,5 @@
   "right.tab.audio": "Audio",
   "right.tab.numbered": "{tab}, nummeriert",
   "right.video.play": "Abspielen",
-  "right.video.pause": "Pause",
-  "right.video.muted": "Stumm. Klicke, um den Ton einzuschalten",
-  "right.video.sound": "Ton an. Klicke zum Stummschalten"
+  "right.video.pause": "Pause"
 }

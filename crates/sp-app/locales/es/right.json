@@ -73,7 +73,5 @@
   "right.tab.audio": "Audio",
   "right.tab.numbered": "{tab}, con números",
   "right.video.play": "Reproducir",
-  "right.video.pause": "Pausa",
-  "right.video.muted": "Sin sonido. Haz clic para oír su sonido",
-  "right.video.sound": "Se oye su sonido. Haz clic para silenciarlo"
+  "right.video.pause": "Pausa"
 }

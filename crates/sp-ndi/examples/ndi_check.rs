@@ -7,6 +7,13 @@
 //!
 //! The number is how many seconds to run (120 if left out). It needs no NDI SDK, only the
 //! runtime that NDI Tools installs, as the app does.
+//!
+//! A second word names the source (for several at once, each run its own), and `tone` after
+//! it sends a steady tone too, the left channel 12 dB under full scale and the right 24, for
+//! looking at a receiver's meter (`quiet` in its place sends them at 30 and 40 dB under, and
+//! `loud` at 3 and 9):
+//!
+//!     cargo run -p sp-ndi --example ndi_check -- 60 "Camera 1" tone
 
 use std::sync::Arc;
 use std::sync::mpsc::{RecvTimeoutError, channel};
@@ -37,15 +44,42 @@ fn main() {
     let wake = move || {
         let _ = joined_tx.send(());
     };
-    let output = match NdiOutput::start_with_wake(NAME, sp_ndi::Rate::default(), wake, log) {
+    let name = std::env::args().nth(2).unwrap_or_else(|| NAME.to_owned());
+    let name = name.as_str();
+    // The left and the right channel's level, of full scale.
+    let tone = match std::env::args().nth(3).as_deref() {
+        Some("tone") => Some((0.25, 0.063)),
+        Some("quiet") => Some((0.0316, 0.01)),
+        Some("loud") => Some((0.708, 0.355)),
+        _ => None,
+    };
+    let output = match NdiOutput::start_with_wake(name, sp_ndi::Rate::default(), wake, log) {
         Ok(output) => output,
         Err(reason) => {
             eprintln!("{reason}");
             std::process::exit(1);
         }
     };
-    println!("Sending \"{NAME}\" for {seconds} seconds. Choose it in an NDI receiver on this computer.");
+    println!("Sending \"{name}\" for {seconds} seconds. Choose it in an NDI receiver on this computer.");
     let started = Instant::now();
+    if let Some((left_level, right_level)) = tone {
+        // A 440 Hz tone in blocks of a fiftieth of a second, handed over as each is due.
+        let sound = output.sound();
+        std::thread::spawn(move || {
+            let block = sp_ndi::SOUND_RATE as usize / 50;
+            let (mut sample, mut due) = (0u64, Instant::now());
+            while due.duration_since(started) < Duration::from_secs(seconds) {
+                let wave = |at: u64| (at as f32 * 440.0 * std::f32::consts::TAU / sp_ndi::SOUND_RATE as f32).sin();
+                let left = (0..block as u64).map(|n| left_level * wave(sample + n));
+                let right = (0..block as u64).map(|n| right_level * wave(sample + n));
+                let planar: Vec<f32> = left.chain(right).collect();
+                sound.play(&planar, std::time::SystemTime::now());
+                sample += block as u64;
+                due += Duration::from_millis(20);
+                std::thread::sleep(due.saturating_duration_since(Instant::now()));
+            }
+        });
+    }
     let at = || started.elapsed().as_secs();
     let mut tick: u64 = 0;
     let mut before: Option<u32> = None;

@@ -350,12 +350,6 @@ fn picker_menu(ui: &mut egui::Ui, show: &Show, state: &mut HomeState) {
         state.media_playlists.push(made);
         state.media_playlists_changed = true;
     }
-    if kit::menu_row(ui, Some(false), None, t("media.ndi.add", "Add NDI Source"))
-        .hint(t("media.ndi.add.hint", "Add an item for a live NDI source from the network."))
-        .clicked()
-    {
-        state.media_request = Some(MediaRequest::AddNdi);
-    }
     if let Some(at) = state.media_playlist_shown.and_then(|id| state.media_playlists.iter().position(|p| p.id == id)) {
         playlist_jobs(ui, show, state, at);
     }
@@ -661,7 +655,7 @@ pub(crate) fn add_tile(ui: &egui::Ui, state: &mut HomeState, tile: Rect, hint: &
     let stroke = Stroke::new(1.5, ink);
     painter.line_segment([middle - vec2(arm, 0.0), middle + vec2(arm, 0.0)], stroke);
     painter.line_segment([middle - vec2(0.0, arm), middle + vec2(0.0, arm)], stroke);
-    let words = t("media.add_tile", "Add");
+    let words = t("inputs.add_media", "Add Media");
     let name = spaced(ui, &words.to_uppercase(), fixed(12.0), ink, 0.6);
     let label = Rect::from_min_max(pos2(tile.min.x, picture.max.y + 6.0), tile.max);
     painter.galley(pos2(label.min.x, label.center().y - name.size().y / 2.0), name, ink);
@@ -717,7 +711,7 @@ pub(crate) fn end_choices() -> [(VideoEnd, &'static str); 4] {
 /// A picture's or a video's menu (its ⋯, or a right-click on its tile), under three headings:
 /// Put it on screen, Use it in, and This video or This picture; then moving it, what a media
 /// playlist's own view adds, and last Delete… (or, in a playlist's view, Remove from it).
-/// Returns whether Show was chosen. An input's menu is `studio::media_item_menu`.
+/// Returns whether Show was chosen. A video input has its own part, under This video input.
 pub(crate) fn item_menu(
     ui: &mut egui::Ui,
     show: &Show,
@@ -726,6 +720,7 @@ pub(crate) fn item_menu(
     item: &sp_model::MediaItem,
 ) -> bool {
     let video = crate::media::is_video(&item.path);
+    let input = item.ndi.as_ref();
     // One missing, or that can't be read: Locate… first.
     if state.media_unavailable.contains_key(&item.id) {
         if kit::menu_row(ui, Some(false), None, t("media.locate", "Locate\u{2026}"))
@@ -740,16 +735,21 @@ pub(crate) fn item_menu(
         kit::menu_line(ui);
     }
     kit::menu_heading(ui, t("mediarow.put_on_screen", "Put it on screen"));
-    let shown = clicked_by_pointer(
-        &kit::menu_row(ui, Some(false), None, t("mediarow.item.show", "Show"))
-            .hint(t("quickhelp.media.tile", "Show this picture or video on the media layer, behind the words.")),
-    );
-    let hint = if video {
-        t("media.announce_video.hint", "Over the slides, looping, until it is cleared")
-    } else {
-        t("media.announce_picture.hint", "Over the slides until it is cleared")
+    let show_hint = match input {
+        Some(_) => t("inputs.tile.hint", "Show this video input on the media layer, behind the words."),
+        None => t("quickhelp.media.tile", "Show this picture or video on the media layer, behind the words."),
     };
-    announce_row(ui, state, crate::announcements::Announce::Media(item.id), hint, None);
+    let shown =
+        clicked_by_pointer(&kit::menu_row(ui, Some(false), None, t("mediarow.item.show", "Show")).hint(show_hint));
+    // The Announcements layer takes pictures and videos, not a live input.
+    if input.is_none() {
+        let hint = if video {
+            t("media.announce_video.hint", "Over the slides, looping, until it is cleared")
+        } else {
+            t("media.announce_picture.hint", "Over the slides until it is cleared")
+        };
+        announce_row(ui, state, crate::announcements::Announce::Media(item.id), hint, None);
+    }
 
     kit::menu_heading(ui, t("mediarow.use_it_in", "Use it in"));
     let front = state.services.front().name.clone();
@@ -787,7 +787,8 @@ pub(crate) fn item_menu(
                 "Make one with New Media Playlist\u{2026}, in the menu of the key that says All Media",
             ));
         }
-        for playlist in state.media_playlists.iter_mut() {
+        // An input goes only into a playlist put together by hand: it is in no folder.
+        for playlist in state.media_playlists.iter_mut().filter(|p| input.is_none() || p.arranged_by_hand()) {
             let name = shown_name(&playlist.name).to_owned();
             if kit::menu_row(ui, Some(playlist.has(&item.path)), None, &name)
                 .hint(t("mediarow.in_playlist.hint", "Put it in this media playlist, or take it out"))
@@ -800,9 +801,34 @@ pub(crate) fn item_menu(
     });
     playlists.hint(t("mediarow.playlists.hint", "The media playlists this is in"));
 
-    let heading =
-        if video { t("mediarow.this_video", "This video") } else { t("mediarow.this_picture", "This picture") };
+    let heading = if input.is_some() {
+        t("inputs.this_input", "This video input")
+    } else if video {
+        t("mediarow.this_video", "This video")
+    } else {
+        t("mediarow.this_picture", "This picture")
+    };
     kit::menu_heading(ui, heading);
+    if let Some(settings) = input {
+        if kit::menu_row(ui, Some(false), None, t("inputs.change", "Change Input\u{2026}"))
+            .hint(t("inputs.change.hint", "Choose which camera or computer this tile shows"))
+            .clicked()
+        {
+            state.choosing_input = Some(crate::video_inputs::Choosing { item: Some(item.id) });
+        }
+        if kit::menu_row(ui, Some(!settings.muted), None, t("inputs.sound", "Sound"))
+            .hint(crate::video_inputs::sound_hint())
+            .clicked()
+        {
+            state.media_request = Some(MediaRequest::NdiMute(item.id, !settings.muted));
+        }
+        if kit::menu_row(ui, Some(false), None, t("inputs.rename", "Rename\u{2026}"))
+            .hint(t("inputs.rename.hint", "Type a name for this tile, under its picture"))
+            .clicked()
+        {
+            crate::video_inputs::rename(ui.ctx(), item.id);
+        }
+    }
     let (scaling, _) = kit::menu_sub(ui, true, t("media.scaling", "Scaling"), |ui| {
         for (fit, name, hint) in [
             (
