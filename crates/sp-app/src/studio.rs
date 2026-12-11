@@ -10730,7 +10730,9 @@ pub mod tests {
                 _ => {}
             }
         }
-        let ctx = egui::Context::default();
+        // In the window's own faces, which the app carries: the same on every computer, and the
+        // figure's width is the real one.
+        let ctx = styled();
         let block = Rect::from_min_size(pos2(10.0, 10.0), vec2(320.0, PREVIEW_HEIGHT + NEXT_LINE));
         let input = RawInput {
             screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(400.0, 700.0))),
