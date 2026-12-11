@@ -2931,6 +2931,102 @@ mod tests {
         assert!(sound.clock.elapsed().is_some());
     }
 
+    /// Measures, and checks nothing: how long a 1080p MP4's first picture takes from the moment
+    /// the video is asked for, over ten fresh copies each way: opened alone (FFmpeg must be asked
+    /// what it is first), opened after its still was taken (as the media bin takes one of each
+    /// video it lists), and opened a moment after its still was asked for (a video added and
+    /// shown at once). `cargo test -p sp-video the_first_picture_of_a_fresh -- --ignored
+    /// --nocapture`, on a computer with FFmpeg and libx264 or FFmpeg's own MPEG-4.
+    #[test]
+    #[ignore = "a measurement: it takes a minute and prints its numbers"]
+    fn the_first_picture_of_a_fresh_video_is_timed_three_ways() {
+        let Some(ffmpeg) = tool("ffmpeg") else {
+            crate::skipped("FFmpeg isn't on this computer: the first picture wasn't timed");
+            return;
+        };
+        let dir = std::env::temp_dir().join(format!("softpresenter-first-picture-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let made = dir.join("made.mp4");
+        let make = |codec: &[&str]| {
+            Command::new(&ffmpeg)
+                .args(["-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=s=1920x1080:r=30:d=6"])
+                .args(codec)
+                .args(["-pix_fmt", "yuv420p", "-g", "60"])
+                .arg(&made)
+                .status()
+                .is_ok_and(|status| status.success())
+        };
+        assert!(make(&["-c:v", "libx264", "-preset", "veryfast"]) || make(&["-c:v", "mpeg4", "-q:v", "4"]));
+        // (first picture, FFmpeg asked what it is, how the log said it was asked), in ms.
+        let open = |path: &Path| {
+            let mut player = Player::open_with(path, true, Arc::default(), HARDWARE, Duration::ZERO).expect("opens");
+            let asked = Instant::now();
+            while !player.ready() && asked.elapsed() < Duration::from_secs(30) {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            assert!(player.ready() && player.problem().is_none(), "{:?}", player.problem());
+            let came = asked.elapsed().as_secs_f64() * 1000.0;
+            std::thread::sleep(Duration::from_millis(120));
+            let _ = player.tick();
+            let notes: Vec<String> = std::iter::from_fn(|| player.take_note()).collect();
+            let note = notes.into_iter().find(|note| note.starts_with("opened ")).expect("the open is logged");
+            let (before, after) = note.split_once(" ms for FFmpeg to say what it is").expect("the probe's time");
+            let probe: f64 = before.rsplit(' ').next().and_then(|ms| ms.parse().ok()).expect("a number");
+            let how = match after {
+                after if after.starts_with(", ") => "asked",
+                after if after.starts_with(" (remembered)") => "remembered",
+                _ => "shared",
+            };
+            (came, probe, how)
+        };
+        let fresh = |way: &str, n: usize| {
+            let path = dir.join(format!("{way}-{n}.mp4"));
+            std::fs::copy(&made, &path).unwrap();
+            path
+        };
+        let said = |way: &str, mut runs: Vec<(f64, f64, &str)>| {
+            runs.sort_by(|a, b| a.0.total_cmp(&b.0));
+            let each: Vec<String> =
+                runs.iter().map(|(came, probe, how)| format!("{came:.0}/{probe:.0} {how}")).collect();
+            let mean = runs.iter().map(|run| run.0).sum::<f64>() / runs.len() as f64;
+            let middle = (runs[runs.len() / 2 - 1].0 + runs[runs.len() / 2].0) / 2.0;
+            println!(
+                "first picture, {way}: middle {middle:.0} ms, mean {mean:.0} ms, {:.0} to {:.0} ms (first picture/probe, \
+                 each: {})",
+                runs[0].0,
+                runs[runs.len() - 1].0,
+                each.join(", ")
+            );
+        };
+        const RUNS: usize = 10;
+        said("opened alone", (0..RUNS).map(|n| open(&fresh("alone", n))).collect());
+        said(
+            "opened after its still was taken",
+            (0..RUNS)
+                .map(|n| {
+                    let path = fresh("listed", n);
+                    still(&path, 512, 0.5).expect("its still");
+                    open(&path)
+                })
+                .collect(),
+        );
+        said(
+            "opened 20 ms after its still was asked for",
+            (0..RUNS)
+                .map(|n| {
+                    let path = fresh("together", n);
+                    let listed = path.clone();
+                    let listing = std::thread::spawn(move || still(&listed, 512, 0.5).map(|_| ()));
+                    std::thread::sleep(Duration::from_millis(20));
+                    let run = open(&path);
+                    listing.join().expect("the still's thread").expect("its still");
+                    run
+                })
+                .collect(),
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn the_clock_waits_to_start_and_stops_while_paused() {
         let clock = Clock::default();
