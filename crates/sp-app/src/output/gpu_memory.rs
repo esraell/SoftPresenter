@@ -10,20 +10,18 @@
 //! and again after a pass that was held: a block that came or went since is then said, with
 //! what is in them, beside the held pass's own line.
 //!
-//! Measured on that PC (11 Dec 2026, Intel UHD 770 through Vulkan): the screens' first block of
-//! 128 MB is nearly full once the painters are made, a video's first picture (8 MB) found no
-//! room in it in half the runs, and the first hand-over to the GPU's queue after the library
-//! took the next block then waited 0.1 to 0.55 s, the operator's window with it. Making the
-//! texture itself took a millisecond: the wait is the system's, when memory it has only
-//! promised is first used. So the next block is taken as the screens' thread starts, where a
-//! wait shows nowhere, used once, and kept by one small texture left in it
-//! ([`take_spare_block`]): what a service needs later (a video, a fade's two pictures, an NDI
-//! screen's) then finds room that is already there.
+//! Measured on that PC (11 Dec 2026, Intel UHD 770 through Vulkan), with the library's large
+//! blocks (128 MB, then 256 MB): the first block is nearly full once the painters are made, a
+//! video's first picture (8 MB) found no room in it in half the runs, the library took a 256 MB
+//! block, and the first hand-over to the GPU's queue after that waited 0.1 to 0.55 s, the
+//! operator's window with it. With its small blocks (8 to 64 MB, 4 to 32 MB) ten runs of ten
+//! had no such wait, blocks coming and going meanwhile, and the app held 60 MB less: so the
+//! small blocks are what the app asks for (`gpu_memory_hints`), and these lines stay, to show
+//! on a screen nobody has measured (4K, where one picture is 33 MB and gets a block to itself)
+//! whether a block that comes is ever waited for.
 //!
-//! A Mac's Metal has no such blocks: every texture is the system's own piece of memory, there
-//! is nothing to take ahead, and nothing is said or done.
+//! A Mac's Metal and OpenGL have no such blocks: nothing is said.
 
-use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use sp_render::wgpu;
@@ -102,10 +100,17 @@ fn change_words(before: &Blocks, ago: Duration, now: &Blocks) -> Option<String> 
     if before.sizes == now.sizes {
         return None;
     }
-    let what = match now.sizes.len().cmp(&before.sizes.len()) {
-        std::cmp::Ordering::Greater => "took more GPU memory from the system",
-        std::cmp::Ordering::Less => "gave GPU memory back to the system",
-        std::cmp::Ordering::Equal => "changed its blocks of GPU memory",
+    let (came, went) = (apart(&now.sizes, &before.sizes), apart(&before.sizes, &now.sizes));
+    let sizes = |blocks: &[u64]| -> String {
+        let each: Vec<String> = blocks.iter().map(|size| (size >> 20).to_string()).collect();
+        format!("{} of {} MB", if blocks.len() == 1 { "a block" } else { "blocks" }, each.join(" + "))
+    };
+    let what = match (came.is_empty(), went.is_empty()) {
+        (false, true) => format!("took more GPU memory from the system ({})", sizes(&came)),
+        (true, false) => format!("gave GPU memory back to the system ({})", sizes(&went)),
+        (false, false) => format!("changed its blocks of GPU memory ({} came, {} went)", sizes(&came), sizes(&went)),
+        // The same blocks in another order.
+        (true, true) => return None,
     };
     Some(format!(
         "The graphics library {what} in the last {:.1} s: {} before, now {}. Largest now: {}.",
@@ -114,6 +119,22 @@ fn change_words(before: &Blocks, ago: Duration, now: &Blocks) -> Option<String> 
         now.words(),
         now.largest_words()
     ))
+}
+
+/// The sizes in `these` that `those` has no block for, each block of `those` standing for one.
+fn apart(these: &[u64], those: &[u64]) -> Vec<u64> {
+    let mut left = those.to_vec();
+    these
+        .iter()
+        .copied()
+        .filter(|size| match left.iter().position(|other| other == size) {
+            Some(at) => {
+                left.swap_remove(at);
+                false
+            }
+            None => true,
+        })
+        .collect()
 }
 
 /// The blocks as last looked at, and when.
@@ -140,169 +161,9 @@ impl Watch {
     }
 }
 
-/// The side of a spare texture, in pixels: 512 x 512 at four bytes a pixel is 1 MB.
-const SPARE_SIDE: u32 = 512;
-/// At most this many spare textures are made looking for the end of the blocks there are: more
-/// than fill a block of the size the app asks for (128 MB, `gpu_memory_hints` in `main.rs`).
-const SPARES_AT_MOST: usize = 140;
-
-/// The texture that keeps the spare block, for as long as the app runs.
-static SPARE: Mutex<Option<wgpu::Texture>> = Mutex::new(None);
-
-/// Makes things one after another until one of them makes the count of blocks rise: that one
-/// lies in the new block. It is given back, with how many were made in all; the others, which
-/// filled the room left in the blocks before, are let go again, so that room is as it was.
-/// `None`, with all let go, when the blocks can't be counted or none came after `most` things.
-fn fill_to_a_new_block<T>(
-    mut blocks: impl FnMut() -> Option<usize>,
-    mut make: impl FnMut() -> T,
-    most: usize,
-) -> Option<(T, usize)> {
-    let before = blocks()?;
-    let mut made = Vec::new();
-    while made.len() < most {
-        made.push(make());
-        if blocks()? > before {
-            let count = made.len();
-            return made.pop().map(|last| (last, count));
-        }
-    }
-    None
-}
-
-/// The line for the log once the spare block was looked for.
-fn spare_words(taken: Option<(usize, Duration, Duration)>, now: Option<&Blocks>) -> String {
-    let now = now.map_or_else(|| "not known".to_owned(), Blocks::words);
-    match taken {
-        Some((made, making, using)) => format!(
-            "A spare block of GPU memory was taken as the screens' thread started, so that nothing waits for one \
-             later: {made} textures of 1 MB filled the room there was ({:.1} ms), and the first use of the new \
-             block took {:.1} ms. Now: {now}.",
-            making.as_secs_f64() * 1000.0,
-            using.as_secs_f64() * 1000.0
-        ),
-        None => format!("No spare block of GPU memory was taken as the screens' thread started. Now: {now}."),
-    }
-}
-
-/// Takes the graphics library's next block of GPU memory now, as the screens' thread starts,
-/// uses it once and keeps it for the whole run (see the module's page). Once in a run: the
-/// thread starting over finds it kept. A line for the log when something was done or tried;
-/// `None` where the graphics keep no blocks (Metal, OpenGL) or the block is kept already.
-pub(super) fn take_spare_block(device: &wgpu::Device, queue: &wgpu::Queue) -> Option<String> {
-    let mut kept = SPARE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    if kept.is_some() {
-        return None;
-    }
-    Blocks::read(device)?;
-    let making = Instant::now();
-    let found = fill_to_a_new_block(
-        || device.generate_allocator_report().map(|report| report.blocks.len()),
-        || {
-            device.create_texture(&wgpu::TextureDescriptor {
-                label: Some("sp-app spare GPU memory"),
-                size: wgpu::Extent3d { width: SPARE_SIDE, height: SPARE_SIDE, depth_or_array_layers: 1 },
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: wgpu::TextureFormat::Rgba8Unorm,
-                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-                view_formats: &[],
-            })
-        },
-        SPARES_AT_MOST,
-    );
-    let making = making.elapsed();
-    let taken = found.map(|(spare, made)| {
-        // The first use of the new block: the wait a video's first picture met is met here.
-        let using = Instant::now();
-        let side = SPARE_SIDE as usize;
-        queue.write_texture(
-            spare.as_image_copy(),
-            &vec![0u8; side * side * 4],
-            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(SPARE_SIDE * 4), rows_per_image: None },
-            spare.size(),
-        );
-        queue.submit([]);
-        let using = using.elapsed();
-        *kept = Some(spare);
-        (made, making, using)
-    });
-    // What the textures let go held is given back once the device looks.
-    let _ = device.poll(wgpu::PollType::Poll);
-    Some(spare_words(taken, Blocks::read(device).as_ref()))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// A stand-in for the library's blocks: things of one size fill the room left, and one that
-    /// finds none takes a new block.
-    struct Room {
-        free: usize,
-        blocks: usize,
-    }
-
-    #[test]
-    fn the_thing_that_made_the_new_block_is_kept_and_the_rest_let_go() {
-        let room = std::cell::RefCell::new(Room { free: 3, blocks: 3 });
-        let mut number = 0;
-        let found = fill_to_a_new_block(
-            || Some(room.borrow().blocks),
-            || {
-                let mut room = room.borrow_mut();
-                if room.free == 0 {
-                    room.blocks += 1;
-                    room.free = 255;
-                } else {
-                    room.free -= 1;
-                }
-                number += 1;
-                number
-            },
-            300,
-        );
-        // Three filled the room there was; the fourth lies in the new block.
-        assert_eq!(found, Some((4, 4)));
-    }
-
-    #[test]
-    fn nothing_is_kept_when_no_block_comes_or_the_blocks_cant_be_counted() {
-        let mut made = 0;
-        let found = fill_to_a_new_block(
-            || Some(2),
-            || {
-                made += 1;
-            },
-            10,
-        );
-        assert_eq!((found, made), (None, 10));
-        let mut made = 0;
-        let found = fill_to_a_new_block(
-            || None,
-            || {
-                made += 1;
-            },
-            10,
-        );
-        assert_eq!((found, made), (None, 0));
-    }
-
-    #[test]
-    fn the_spare_blocks_line_says_what_was_done() {
-        let now = Blocks::of(&report(&[128 * MB, 128 * MB], &[("a", 100 * MB), ("sp-app spare GPU memory", MB)]));
-        assert_eq!(
-            spare_words(Some((21, Duration::from_micros(3_400), Duration::from_millis(412))), Some(&now)),
-            "A spare block of GPU memory was taken as the screens' thread started, so that nothing waits for one \
-             later: 21 textures of 1 MB filled the room there was (3.4 ms), and the first use of the new block took \
-             412.0 ms. Now: 2 blocks of 128 + 128 MB (256 MB), 101.0 MB of it in use by 2 textures and buffers."
-        );
-        assert_eq!(
-            spare_words(None, None),
-            "No spare block of GPU memory was taken as the screens' thread started. Now: not known."
-        );
-    }
 
     const MB: u64 = 1024 * 1024;
 
@@ -354,7 +215,7 @@ mod tests {
         assert_eq!(
             change_words(&before, Duration::from_millis(1800), &more).as_deref(),
             Some(
-                "The graphics library took more GPU memory from the system in the last 1.8 s: 2 blocks of 128 + 64 \
+                "The graphics library took more GPU memory from the system (a block of 256 MB) in the last 1.8 s: 2 blocks of 128 + 64 \
                  MB (192 MB), 120.0 MB of it in use by 1 textures and buffers before, now 3 blocks of 128 + 64 + 256 \
                  MB (448 MB), 134.0 MB of it in use by 3 textures and buffers. Largest now: \"a\" 120.0 MB, \
                  \"video\" 8.0 MB, \"b\" 6.0 MB."
@@ -363,12 +224,27 @@ mod tests {
         // And one given back.
         let said = change_words(&more, Duration::from_secs(60), &before).unwrap_or_default();
         assert!(
-            said.starts_with("The graphics library gave GPU memory back to the system in the last 60.0 s"),
+            said.starts_with(
+                "The graphics library gave GPU memory back to the system (a block of 256 MB) in the last 60.0 s"
+            ),
             "{said}"
         );
         // Another block of the same count (one went as one came).
         let other = Blocks::of(&report(&[128 * MB, 128 * MB], &[("a", 120 * MB)]));
         let said = change_words(&before, Duration::from_secs(1), &other).unwrap_or_default();
-        assert!(said.starts_with("The graphics library changed its blocks of GPU memory"), "{said}");
+        assert!(
+            said.starts_with(
+                "The graphics library changed its blocks of GPU memory (a block of 128 MB came, a block of 64 MB \
+                 went) in the last 1.0 s"
+            ),
+            "{said}"
+        );
+        // As on the PC: of two 4 MB blocks one went and an 8 MB one came.
+        let small = |sizes: &[u64]| Blocks::of(&report(sizes, &[("a", MB)]));
+        let (was, is) = (small(&[8 * MB, 64 * MB, 4 * MB, 4 * MB]), small(&[8 * MB, 64 * MB, 8 * MB, 4 * MB]));
+        let said = change_words(&was, Duration::from_secs(55), &is).unwrap_or_default();
+        assert!(said.contains("(a block of 8 MB came, a block of 4 MB went) in the last 55.0 s"), "{said}");
+        // The same blocks in another order: nothing to say.
+        assert_eq!(change_words(&was, Duration::from_secs(1), &small(&[4 * MB, 8 * MB, 4 * MB, 64 * MB])), None);
     }
 }

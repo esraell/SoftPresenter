@@ -2781,38 +2781,41 @@ fn put_on_display(
     }
 }
 
-/// How the GPU device hands out memory. On
-/// DirectX 12 and Vulkan (Windows and Linux) wgpu places textures and buffers in blocks it
-/// reserves ahead: here 128 MB of the GPU's memory and 64 MB of memory the
-/// processor can reach at a time, one at least of each kind kept once made, whatever is in it, which on a
-/// PC whose graphics share the computer's memory all counts as the app's. (wgpu's own large
-/// blocks are 128 MB and then 256 MB, 64 and then 128: the first of each kind is the same
-/// size. The later ones are kept to the first's size because the screens' thread takes the
-/// second block of GPU memory as it starts and keeps it, see `output/gpu_memory.rs`, and half
-/// as much kept is room enough: a 1080p video, a fade's pictures, an NDI screen's.) wgpu's small blocks
-/// (8 to 64 MB and 4 to 32 MB) would hold less, but then a 4K screen's picture (33 MB) gets a
-/// block of its own each time it is made, as the two pictures of every fade are, on the screens'
-/// thread: so they are only tried, on a PC, before anything is decided. A Mac's Metal makes each
-/// texture and buffer on its own and takes no notice of either.
+/// How the GPU device hands out memory. On DirectX 12 and Vulkan (Windows and Linux) wgpu
+/// places textures and buffers in blocks it takes from the system as they are needed, each
+/// twice the size of the one before of its kind up to a largest size, and gives back all but
+/// one of a kind once empty. The app asks for wgpu's small blocks (`MemoryHints::MemoryUsage`):
+/// 8, 16, 32, then 64 MB of the GPU's memory, and 4, 8, 16, then 32 MB of memory the processor
+/// can reach. wgpu's large ones (`MemoryHints::Performance`: 128 then 256 MB, 64 then 128 MB)
+/// were the app's until 11 Dec 2026: on a PC whose graphics share the computer's memory the
+/// first 128 MB block was nearly full once the painters were made, a video's first picture
+/// then made the library take a 256 MB block in half the runs, and the first use of it held
+/// the screens and the operator's window for 0.1 to 1 s. With the small blocks ten runs of
+/// ten had no such wait and the app held 60 MB less (`output/gpu_memory.rs` has the log's
+/// lines that showed it). Anything larger than the block size of the moment gets a piece of
+/// memory of its own, taken and given back with it. Not measured: a 4K screen, whose pictures
+/// (33 MB) lie one to a 64 MB block. A Mac's Metal and OpenGL make each texture and buffer on
+/// their own and take no notice of either.
 fn gpu_memory_hints() -> wgpu::MemoryHints {
-    // Testing aid: SOFTPRESENTER_GPU_MEMORY=small asks for wgpu's small memory blocks, with no
-    // new build, to compare memory and the screens' timing on a PC.
-    match std::env::var("SOFTPRESENTER_GPU_MEMORY").as_deref() {
-        Ok("small") => wgpu::MemoryHints::MemoryUsage,
-        _ => wgpu::MemoryHints::Manual { suballocated_device_memory_block_size: GPU_MEMORY_BLOCK..GPU_MEMORY_BLOCK },
-    }
+    // Testing aid: SOFTPRESENTER_GPU_MEMORY=performance asks for wgpu's large memory blocks, as
+    // before, with no new build, to compare memory and the screens' timing on a PC.
+    gpu_memory_asked(std::env::var("SOFTPRESENTER_GPU_MEMORY").ok().as_deref())
 }
 
-/// The size of each block of GPU memory the graphics library takes (see `gpu_memory_hints`);
-/// its blocks of memory the processor can reach are half of it.
-const GPU_MEMORY_BLOCK: u64 = 128 << 20;
+/// The blocks for what SOFTPRESENTER_GPU_MEMORY says: the large ones for `performance`, the
+/// small ones for anything else (`small`, which was once the way to ask for them, too).
+fn gpu_memory_asked(asked: Option<&str>) -> wgpu::MemoryHints {
+    match asked.map(str::trim) {
+        Some(asked) if asked.eq_ignore_ascii_case("performance") => wgpu::MemoryHints::Performance,
+        _ => wgpu::MemoryHints::MemoryUsage,
+    }
+}
 
 /// How the GPU's memory is handed out, for the log's `[gpu]` line.
 fn memory_hints_words(hints: &wgpu::MemoryHints) -> String {
     match hints {
-        wgpu::MemoryHints::Manual { suballocated_device_memory_block_size: size } => {
-            format!("blocks of {} MB", size.start >> 20)
-        }
+        wgpu::MemoryHints::MemoryUsage => "small blocks (8 to 64 MB)".to_owned(),
+        wgpu::MemoryHints::Performance => "large blocks (128 to 256 MB)".to_owned(),
         other => format!("{other:?}"),
     }
 }
@@ -18374,6 +18377,17 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn small_blocks_are_asked_for_unless_the_switch_says_performance() {
+        assert!(matches!(gpu_memory_asked(None), wgpu::MemoryHints::MemoryUsage));
+        assert!(matches!(gpu_memory_asked(Some("small")), wgpu::MemoryHints::MemoryUsage));
+        assert!(matches!(gpu_memory_asked(Some("")), wgpu::MemoryHints::MemoryUsage));
+        assert!(matches!(gpu_memory_asked(Some("performance")), wgpu::MemoryHints::Performance));
+        assert!(matches!(gpu_memory_asked(Some(" Performance ")), wgpu::MemoryHints::Performance));
+        assert_eq!(memory_hints_words(&gpu_memory_asked(None)), "small blocks (8 to 64 MB)");
+        assert_eq!(memory_hints_words(&wgpu::MemoryHints::Performance), "large blocks (128 to 256 MB)");
+    }
 
     #[test]
     fn the_resize_aid_takes_two_widths_and_may_stay_running() {

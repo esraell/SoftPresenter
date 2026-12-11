@@ -3129,11 +3129,6 @@ fn screens_painter(device: &wgpu::Device, queue: &wgpu::Queue) -> Option<Painter
     if let Some(room) = crate::testing_aids::var("SOFTPRESENTER_OUTPUT_ROOM").as_deref().and_then(output_room) {
         painter.keep_scratch_at(Some(room));
     }
-    // With the painter and all it keeps made: the graphics library's next block of GPU memory
-    // is taken and used now, not at a video's first picture (see `output/gpu_memory.rs`).
-    if let Some(line) = gpu_memory::take_spare_block(device, queue) {
-        crate::applog::event("gpu", &line);
-    }
     Some(painter)
 }
 
