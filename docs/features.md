@@ -75,7 +75,7 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   action: under what was clicked, or under the preview's readout when it was a key. It never
   goes in the list (the log keeps it).
 - Songs shown as a grid of slides, a words-only view or a table (number, group, words, notes),
-  with a size slider. Click a slide, or use the [keys](../README.md#keys), to put it on the
+  in three sizes (View › Size, in the row over the media: Small, Medium and Large). Click a slide, or use the [keys](../README.md#keys), to put it on the
   audience screen. Set to A Double-Click (Settings › Keys' Show a slide with), a click on a slide
   of the song, passage or presentation on screen still puts it on, but a click on a slide of
   anything else only picks it for Enter, and a double-click (both clicks on that slide) puts it
@@ -249,7 +249,8 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   arrangement SONG chorus-after` does the same as the menu.
 - Nineteen transitions: Cut, Dissolve, Fade, Fade Black, Fade White, Push, Move In, Reveal,
   Fly In, Zoom In, Door, Flip, Swap, Wipe, Split, Blinds, Iris, Clock and Checkerboard, with
-  their direction and time (0 to 5 seconds), from Cut, Dissolve or Advanced. One is chosen for all slides from the bar under the slides; a song
+  their direction and time (0 to 5 seconds). One is chosen for all slides from Transitions, in
+  the row over the media (Cut, Dissolve, or Another… for every other kind and its time); a song
   (its right-click menu) and a slide can each have their own, and the media bin has its own for
   changing from one picture or video to the next. Whatever has none of its own goes on by the one
   chosen for all: a Bible passage, VoxLive's captions, a clear, an announcement, and a message, a
@@ -735,16 +736,31 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   is out of sight (another playlist, or the playlist in front while a library, the chooser or
   the Bible page is showing): "Added Harbour Lights to Evening.", "Added 2 presentations to Evening.".
   Files dropped together that are the same song go in once.
-- **The dock** under the slides stays put while they scroll: a bar with the transition for all
-  slides (Cut, Dissolve, or another from Advanced, in a switch of a fixed width), Continuous,
-  the theme version button once a theme has a version (see Theme versions), Undo and Redo,
-  the three views and the slide size, and under it the media strip ("Media",
-  the menu of media playlists, how one picture or video gives way to the next, a chevron that
-  folds the strip away, + to add some, then the pictures and videos with their names, each
+- **The media panel** under the slides stays put while they scroll. It starts with **one row
+  of keys**: the key that says which media the strip shows (**All Media**, or the chosen media
+  playlist's name; it is as wide as the longest of those names, so nothing beside it moves),
+  **Hide** (it says **Show** while the strip is hidden: the row stays, the tiles go), then at
+  the right **Undo** and **Redo**, **Transitions** and **View**. Transitions has three headed
+  parts, the choice in use of each ticked: *Slides go on with* (Cut, Dissolve, Another…, which
+  opens every other transition with its direction and time, and reads "Wipe, and Others…" while
+  another kind is in use), *Media goes on with* (Cut; Dissolve, 0.4 s; Dissolve, 1 s; Fade,
+  1 s: how one picture or video gives way to the next; a look kept from before that is none of
+  the four stays in force, with none ticked) and *At the end of a song, Next* (Goes On to the
+  Next Song, or Stays on the Last Slide: Continuous on and off). View has *Show the slides as*
+  (Pictures, Words Only, A Table) and *Size* (Small, Medium, Large: tiles at least 150, 210 or
+  280 wide, as many in a row as fit, never fewer than two; a size kept from before the steps
+  stays, and ticks the nearest). The theme version switch is no longer in the window: a version
+  still comes on with a playlist item set to it, and `sp version use` and `sp version off`
+  switch one by hand. Under the row is the media strip: the pictures and videos with their
+  names, each
   with ⋯ for its menu, a video with its length in a small dark chip at the lower right of its
-  picture ("0:36", or "1:02:09" from an hour on; a picture has nothing there, and the same chip
-  is on a video's tile in a playlist); the one showing is ringed in orange, and only orange
-  while it is also picked out). A tile drags to a new place in the strip, in All Media as in a
+  picture, after a play mark, and the repeat mark after it when the video starts again at its
+  end ("▶ 0:36", or "1:02:09" from an hour on; a picture has nothing there; a video's tile in a
+  playlist has the length alone); the one showing is ringed in orange, and only orange
+  while it is also picked out. After the last tile, in All Media and in a media playlist's view,
+  is the **Add tile**: an empty frame the size of a picture with a thin plus and ADD under it,
+  faint until the pointer is over it; a click opens the window for choosing pictures and
+  videos, it has no number and isn't counted or dragged. A tile drags to a new place in the strip, in All Media as in a
   media playlist put together by hand: the tile goes faint, an ink line shows the side of the
   tile it will land beside, no tile moves until it is let go, and what is on screen stays on
   screen with its ring. The tiles are in rows: each keeps its size (128 by 72 and its name, 10
@@ -753,7 +769,7 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   wheel or a swipe, with no scroll bar; its top edge is a grip (a short bar shows under the
   pointer) that gives it a row more or a row fewer when dragged, a whole row at a time, up to
   three rows and a half, remembered on this computer; it never shows more rows than leave the
-  slides about two rows' room (224) over the bar, so in a small window the grip offers fewer and
+  slides about two rows' room (224), so in a small window the grip offers fewer and
   a taller choice is shown as what fits (at 1100 by 700, two and a half). At a row's end the same place can be
   shown after the last tile of one row or before the first of the next: the ink line is on
   whichever tile the pointer is over, and the section scrolls while a tile is held near its
@@ -762,8 +778,9 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   playlist that follows a folder, where they say under the pointer "This playlist follows a
   folder; its order is the folder's."), and `sp media move` does the same. All Media's order is the bin's own, kept for the next start, and the one `sp media` and
   the phone list. The slides fade into the panel
-  just above it. In a narrow window the bar leaves out Undo and Redo, then Continuous, then
-  the size, rather than squeeze them (each is in the menu bar too). Add Slide is in a song's ⋯
+  just above it. In a narrow window the row leaves out Undo and Redo rather than squeeze them
+  (they are in the Edit menu too), and then the first key narrows, its name cut short with "…".
+  Add Slide is in a song's ⋯
   menu on its bar, and in the File menu.
 - **Media whose file isn't there.** An item the media bin had when SoftPresenter last closed
   whose file can't be read at the start is never taken out of the bin (nor out of its file, at
@@ -813,8 +830,8 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   opening an item only lines it up.
   ↑ and ↓ open the item above or below (passing over headers), and say so at either end;
   Enter puts the open item on screen from its first slide (with a library listed, the song
-  chosen). With Continuous on (in the bar
-  under the slides), Next at the end of a song goes on into the next song or **Bible
+  chosen). With Continuous on (Transitions › At the end of a song, Next: Goes On to the Next
+  Song), Next at the end of a song goes on into the next song or **Bible
   passage**, passing over headers, placeholders, pictures and videos, and Previous at a song's
   first slide goes back into the last slide of the one before; at either end of the playlist,
   or with Continuous off, nothing changes and nothing is said: reaching an end needs no notice (the
@@ -871,7 +888,7 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   **media playlists** (the announcement loop) and **placeholders** (a place kept for the sermon
   slides). A picture or video goes in from its right-click menu (Add to Playlist "Sunday"), by
   dragging it from the bin onto the items (between two, where the line shows) or onto a
-  playlist's name in the chooser; a media playlist from the menu beside MEDIA, or either from Add
+  playlist's name in the chooser; a media playlist from the menu of the first key over the media (All Media), or either from Add
   to playlist; a placeholder from Add to playlist, named as it is made. In the slide area each is a bar with one tile: clicking a picture
   or video's tile shows it, a media playlist's plays it round and round; opening one from the
   list only scrolls to it, changing nothing on the screens (Next, Space or Enter then shows
@@ -1005,9 +1022,14 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   item on the media layer has the SOUND key at the row's end. The rows' room is
   always there, empty when nothing plays, so nothing under them moves. A tool
   tab that goes on below what shows fades out at
-  its foot. An item's
-  right-click menu sets its Scaling (Scale to Fill, Scale to Fit, Stretch to Fill), whether a
-  video loops, and the media playlists it is in, and last Delete… (from the bin, after asking).
+  its foot. A picture's or a video's
+  menu (⋯, or a right-click) is under three headings. *Put it on screen*: Show, and Play on
+  Announcements Layer. *Use it in*: Add to Playlist “<the one in front>”, Add to “<the open
+  song>” as a Slide, and Media Playlists (the ones it is in, ticked). *This video* or *This
+  picture*: Scaling (Scale to Fill, Scale to Fit, Stretch to Fill) and, for a video, At the End
+  (Stop, Clear, Loop or Next, as under the playing video's CONTROLS: it is kept with the
+  video and takes effect at once where it is playing). Then Move Earlier and Move Later, and
+  last Delete… (from the bin, after asking). An NDI item's menu is as it was.
   A media playlist's own view shows its items in the order it plays them; there an item's menu
   has **Remove from “<playlist>”** (Remove 2 Items from … with several picked) in place of
   Delete…, and Delete does the same: taken out of that playlist only, at once, staying in the
@@ -1030,13 +1052,14 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   clicked that is of its kind, and in a playlist that follows a folder. A video's time is kept
   in `media.json` under a word of its own (`video_seconds`), so an older version reads the
   file and plays the video to its end. The
-  view has a line of its own under the heading: **Play**, which plays the playlist round and
-  round on the media layer, behind the words, always there, even for a playlist that last
-  played on the Announcements layer (the key is lit and says **Stop** while it does; greyed, with the
-  reason, while nothing in it is on), then **Each Picture: 8 s**, a menu that sets the
-  playlist's time for all its pictures, and, where there is room, "Goes round until you stop
-  it". The section is taller for the line only as far as the slides keep their least room;
-  in a shorter window the line takes its room from the tiles. While the playlist plays, on either layer, every picture's tile says the time it
+  playlist's own jobs are in the first key's menu while it is shown, under its name: **Play
+  This Playlist**, which plays it round and round on the media layer, behind the words, even
+  for a playlist that last played on the Announcements layer (**Stop This Playlist** while it
+  does; greyed, with the reason, while nothing in it is on), Play on Announcements Layer, Add
+  to Playlist, **Each Picture** (the playlist's time for all its pictures, 8 seconds until one
+  is chosen), **Rename** (typed in the key itself: Return keeps it, Escape leaves it), Follow
+  a Folder… or Stop Following the Folder, and Delete. The key says under the pointer which
+  folder a playlist follows. While the playlist plays, on either layer, every picture's tile says the time it
   gets. A picture clicked on its own stays up, whatever its time: only a playlist playing goes
   on by itself, so a picture put behind a song's words never changes mid-song. A change made while the playlist plays
   counts from its next step: an item switched off while it is on screen has its time first,
@@ -1045,11 +1068,11 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   build from before this reads the same file and plays every item for 8 seconds. Items are dragged into another order there, with the others
   picked out with them, an ink line showing where they go (dragged out of the strip they still
   go onto a slide). A playlist that follows a folder keeps the folder's files in name order, so
-  nothing is moved or taken out of it there. The menu beside MEDIA shows All Media or one
+  nothing is moved or taken out of it there. The first key of the row over the media shows All Media or one
   media playlist, and makes (New Media Playlist…, shown at once with its name ready to type),
   renames and deletes them. ("Playlist" alone is the running order.)
-- **NDI sources in the media bin.** Choose Add NDI Source from the menu beside MEDIA or
-  from +, or beside the empty bin’s file picker. Pick a network source under Source in the
+- **NDI sources in the media bin.** Choose Add NDI Source from the menu of the first key over the media (All Media),
+  or beside the empty bin’s file picker. Pick a network source under Source in the
   item’s ⋯ menu. Each item keeps its own source and shows a light-stream thumbnail while its
   tile is visible. Click the item to put its full-quality picture behind the words with the
   media transition. The Media layer keeps what it was showing (a video plays on) until the
@@ -1121,7 +1144,7 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
 - **Announcements layer**: anything that loops can play on it, over the slides and media and
   under props and messages, until it is cleared. **Play on Announcements Layer** is in the
   right-click (and ⋯) menu of a song, a picture or video in the media bin, a picture, video or
-  media playlist in a playlist, and in the menu beside MEDIA for the media playlist shown. A
+  media playlist in a playlist, and in the menu of the first key over the media (All Media) for the media playlist shown. A
   song's slides go round by themselves (each for its Go to Next time, or 8 seconds), dissolving
   from one to the next; a picture stays; a video loops (such as the church's one announcements
   video); a media playlist shows its pictures (each for its time: its own in the playlist, the
@@ -3888,7 +3911,7 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   wrong, or an idea? (Report or Request…), First-time setup (Set up SoftPresenter…, Settings
   stepping aside so the setup opens over the home window) and Licences…; a click on the
   readout under the preview goes to the slide on screen (opens its item and brings the slide
-  into view), and a group and song too long for it end in …, and show whole on hover. The media strip has its fold button (a chevron at the right of its heading).
+  into view), and a group and song too long for it end in …, and show whole on hover. The media strip is folded away with Hide, in the row over it.
 - **What's new.** Settings › About › What's new (and Help › What's New in SoftPresenter on a Mac,
   and `sp menu WhatsNew`) opens a window over Settings, 700 points wide, with the changes of the
   version running, then the earlier ones, from the changelog built into the program (nothing is

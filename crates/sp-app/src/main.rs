@@ -65,6 +65,7 @@ mod make_cli;
 mod mcp;
 mod media;
 mod media_readout;
+mod media_row;
 mod menubar;
 mod messages;
 mod mirror;
@@ -8496,6 +8497,17 @@ impl App {
                     self.refresh_output();
                 }
                 self.save_media_list();
+                if let Some(running) = self.running.as_mut() {
+                    running.home_window.request_redraw();
+                }
+            }
+            MediaRequest::AtEnd(id, end) => {
+                // Kept with the video, and in force at once where it is playing, as the
+                // playing video's own controls keep it.
+                if let Some(item) = self.show.media().iter().find(|item| item.id == id) {
+                    let settings = sp_model::VideoSettings { end_action: Some(end), ..item.video };
+                    self.keep_video_settings(id, settings);
+                }
                 if let Some(running) = self.running.as_mut() {
                     running.home_window.request_redraw();
                 }

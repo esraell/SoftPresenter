@@ -16,7 +16,7 @@ use egui::{
 use sp_engine::{Command, Layer, Show, SlideRef};
 
 use crate::editor::EditDraft;
-use crate::home::{HomeState, SlideView, ThumbOf, matches_filter};
+use crate::home::{HomeState, ThumbOf, matches_filter};
 use crate::i18n::{t, tf, tk, tn, ts};
 use crate::icons::{self, Icon};
 use crate::kit;
@@ -7556,15 +7556,24 @@ pub fn media_bin_height(rows: u8) -> f32 {
     f32::from(rows.clamp(*MEDIA_ROWS.start(), *MEDIA_ROWS.end())) * MEDIA_ROW + 44.0
 }
 
-/// How tall the media section is: its heading, then its tiles.
+/// The room over the media section's row of keys, under its tiles, and at its sides (the
+/// tiles keep 3 more inside that for their rings, so they and the keys start 20 from the edge,
+/// and 14 is under the tiles' own room).
+const MEDIA_ABOVE: f32 = 11.0;
+const MEDIA_UNDER: f32 = 11.0;
+const MEDIA_SIDE: f32 = 17.0;
+
+/// How tall the media section is: its row of keys, then its tiles.
 fn media_strip_height(rows: u8) -> f32 {
-    4.0 + 30.0 + 6.0 + media_bin_height(rows) + 14.0
+    MEDIA_ABOVE + crate::media_row::ROW + 6.0 + media_bin_height(rows) + MEDIA_UNDER
 }
 
-/// How tall the bar over the media section is (the transition, Continuous, the views).
-const DOCK_BAR: f32 = 49.0;
-/// The least room the slides keep over that bar, about two rows of them: the media section never
-/// shows more rows than leave it.
+/// How tall the media section is while it is hidden: its row of keys alone, with the room
+/// the design leaves under it.
+pub const MEDIA_FOLDED: f32 = MEDIA_ABOVE + crate::media_row::ROW + 9.0 + 14.0;
+
+/// The least room the slides keep over the media section, about two rows of them: the section
+/// never shows more rows than leave it.
 pub const MEDIA_SLIDES_KEEP: f32 = 224.0;
 
 /// The most whole rows the media section can show in a middle column `column` high and leave
@@ -7573,18 +7582,8 @@ pub const MEDIA_SLIDES_KEEP: f32 = 224.0;
 pub fn media_rows_that_fit(column: f32) -> u8 {
     MEDIA_ROWS
         .rev()
-        .find(|rows| column - media_strip_height(*rows) - GAP - DOCK_BAR >= MEDIA_SLIDES_KEEP)
+        .find(|rows| column - media_strip_height(*rows) - GAP >= MEDIA_SLIDES_KEEP)
         .unwrap_or(*MEDIA_ROWS.start())
-}
-
-/// How much taller the media section is for a media playlist's own line of keys
-/// ([`PLAYLIST_BAR`]) when it shows `rows` rows in a middle column `column` high: all of the
-/// line's height where the slides still keep their room over the bar ([`MEDIA_SLIDES_KEEP`],
-/// the least [`media_rows_that_fit`] leaves them), and otherwise only what leaves them that,
-/// down to nothing. The slides are never shorter for the line than they could already be.
-pub fn playlist_bar_room(column: f32, rows: u8) -> f32 {
-    let spare = column - media_strip_height(rows) - GAP - DOCK_BAR - MEDIA_SLIDES_KEEP;
-    spare.clamp(0.0, PLAYLIST_BAR)
 }
 
 /// How many tiles go in a row `width` wide (never none), each its own size, with the room
@@ -7602,336 +7601,6 @@ pub fn media_rows_dragged(rows: u8, up: f32) -> u8 {
 
 /// The ring round media items picked out to change several at once.
 const PICKED: Color32 = Color32::from_rgb(0x6a, 0xa5, 0xff);
-
-/// A thin upright line between two groups of controls in the bar under the slides.
-fn dock_divider(ui: &egui::Ui, x: f32, middle: f32) {
-    ui.painter().vline(x, egui::Rangef::new(middle - 10.0, middle + 10.0), Stroke::new(1.0, LINE));
-}
-
-/// The bar under the slides, the top of the dock: the transition for all slides (Cut,
-/// Dissolve, or another from Advanced), Continuous and, once a theme has a version, the button
-/// that switches the screens to one, Undo and Redo, the three ways to lay the slides out and
-/// their size. It is a shelf, a step darker than the panel, with a line along
-/// its top, and stays put while the slides scroll. In a narrow window Undo and Redo, then
-/// Continuous, then the size, are left out rather than squeezed (each is in the menu bar too).
-pub fn dock_bar(ui: &mut egui::Ui, state: &mut HomeState) {
-    use sp_model::TransitionKind as K;
-    let panel = egui::Panel::bottom("slide bar")
-        .resizable(false)
-        .show_separator_line(false)
-        .exact_size(DOCK_BAR)
-        .frame(Frame::new().fill(SHELF));
-    panel.show(ui, |ui| {
-        let bar = ui.max_rect();
-        ui.painter().hline(bar.x_range(), bar.min.y + 0.5, Stroke::new(1.0, LINE));
-        let middle = bar.min.y + 10.0 + 15.1;
-        let (left, right) = (bar.min.x + 20.0, bar.max.x - 20.0);
-        // What there is room for, the least needed first to go.
-        const VIEWS: f32 = 3.0 * 30.0 + 2.0 * 2.0 + 6.0;
-        const SLIDER: f32 = 86.0;
-        // Nothing here is as wide as English made it: each control is as wide as the longest of
-        // its words in the language that is set.
-        let font = FontId::proportional(12.0);
-        let cut_words = t("dock.cut", "Cut");
-        let dissolve_words = t("dock.dissolve", "Dissolve");
-        let advanced_words = t("dock.advanced", "Advanced");
-        let names: Vec<&str> = std::iter::once(advanced_words)
-            .chain(sp_model::TransitionKind::ALL.iter().map(|kind| transition_name(*kind)))
-            .collect();
-        let continuous_font = FontId::proportional(12.5);
-        let continuous_words = widest(ui, &[t("dock.continuous", "Continuous")], &continuous_font);
-        // Undo and Redo are icons, their keys in the tooltip, so no language widens them.
-        let undo = 30.0;
-        let versions = !state.versions.is_empty();
-        let room = right - left;
-        // Continuous is a switch an operator may need mid-service, so it is the last to go. The
-        // switch's third part is as wide as the longest transition name, so nothing beside it
-        // moves when another is chosen; in a narrow window it is as wide as the name it shows
-        // instead, and then, if Continuous still doesn't fit, everything takes slimmer padding.
-        let kind = state.transition.kind;
-        let other = !matches!(kind, K::Cut | K::Dissolve);
-        let shown = if other { transition_name(kind) } else { advanced_words };
-        let name_widths = (widest(ui, &names, &font), widest(ui, &[advanced_words, shown], &font));
-        let (cut_text, dissolve_text) = (widest(ui, &[cut_words], &font), widest(ui, &[dissolve_words], &font));
-        let fit = |tight: bool, full_third: bool| {
-            let (pad, third_pad, continuous_pad) = if tight { (14.0, 22.0, 26.0) } else { (22.0, 30.0, 36.0) };
-            let third = if full_third { name_widths.0 } else { name_widths.1 } + third_pad;
-            let continuous = continuous_words + continuous_pad;
-            let switch = 3.0 + cut_text + pad + 2.0 + dissolve_text + pad + 2.0 + third + 3.0;
-            (switch, cut_text + pad, dissolve_text + pad, third, continuous)
-        };
-        let needs = |(switch, _, _, _, continuous): (f32, f32, f32, f32, f32), undo_too: bool| {
-            switch
-                + 13.0
-                + continuous
-                + if versions { 8.0 + VERSION_BUTTON.x } else { 0.0 }
-                + if undo_too { 13.0 + 2.0 * undo + 8.0 } else { 0.0 }
-                + 12.0
-                + VIEWS
-        };
-        let chosen = [fit(false, true), fit(false, false), fit(true, false)]
-            .into_iter()
-            .find(|sizes| room >= needs(*sizes, false))
-            .unwrap_or(fit(true, false));
-        let (switch, cut_wide, dissolve_wide, third_wide, continuous_button) = chosen;
-        let tight = continuous_button < continuous_words + 36.0;
-        // Continuous, with the version button beside it once a theme has a version.
-        let continuous_wide: f32 = continuous_button + if versions { 8.0 + VERSION_BUTTON.x } else { 0.0 };
-        let with_continuous = room >= switch + 13.0 + continuous_wide + 12.0 + VIEWS;
-        let with_undo = room >= switch + 13.0 + continuous_wide + 13.0 + 2.0 * undo + 8.0 + 12.0 + VIEWS;
-        // The slide size goes first: only when everything else is there.
-        let with_slider = with_continuous
-            && with_undo
-            && room
-                >= switch
-                    + 12.0
-                    + VIEWS
-                    + 12.0
-                    + 60.0
-                    + if with_continuous { 13.0 + continuous_wide } else { 0.0 }
-                    + if with_undo { 13.0 + 2.0 * undo + 8.0 } else { 0.0 };
-        // The transition: one switch, its third part sized above.
-        let track = Rect::from_min_size(pos2(left, middle - 15.1), vec2(switch.min(room), 30.2));
-        ui.painter().rect_filled(track, 15.1, CARD);
-        let third = if other { transition_name(kind) } else { advanced_words };
-        let mut x = track.min.x + 3.0;
-        let mut more = None;
-        for (index, label, width, on, hint) in [
-            (0, cut_words, cut_wide, kind == K::Cut, t("dock.cut.hint", "Slides switch at once")),
-            (
-                1,
-                dissolve_words,
-                dissolve_wide,
-                kind == K::Dissolve,
-                t("dock.dissolve.hint", "Each slide fades into the next"),
-            ),
-            (2, third, third_wide, other, t("dock.advanced.hint", "Every other transition, and how long it takes")),
-        ] {
-            let cell = Rect::from_min_size(pos2(x, track.min.y + 3.0), vec2(width, 24.2));
-            x += width + 2.0;
-            // A little taller than it is drawn, so nothing to click is under 26 high.
-            let reach = cell.expand2(vec2(0.0, (LEAST_CLICK - cell.height()) / 2.0));
-            let response = ui.interact(reach, ui.scope_id().with(("transition", index)), Sense::click());
-            paint_pill(ui.painter(), cell, on, false);
-            let ink = if on || response.hovered() { TEXT } else { TEXT_DIM };
-            if index == 2 {
-                // The name, cut short if it is long, and the arrow that says it opens a list.
-                let (inset, arrow) = if tight { (8.0, 14.0) } else { (10.0, 20.0) };
-                let words =
-                    Rect::from_min_max(pos2(cell.min.x + inset, cell.min.y), pos2(cell.max.x - arrow, cell.max.y));
-                ui.painter().with_clip_rect(words).text(
-                    words.left_center(),
-                    Align2::LEFT_CENTER,
-                    label,
-                    FontId::proportional(12.0),
-                    ink,
-                );
-                ui.painter().text(
-                    pos2(cell.max.x - arrow + 8.0, cell.center().y),
-                    Align2::CENTER_CENTER,
-                    "\u{25be}",
-                    FontId::proportional(12.0),
-                    ink,
-                );
-            } else {
-                ui.painter().text(cell.center(), Align2::CENTER_CENTER, label, FontId::proportional(12.0), ink);
-            }
-            let response = response.hint(hint);
-            match index {
-                0 if response.clicked() => state.transition = sp_model::Transition::of(K::Cut),
-                1 if response.clicked() && kind != K::Dissolve => {
-                    state.transition = sp_model::Transition::of(K::Dissolve);
-                }
-                2 => more = Some(response),
-                _ => {}
-            }
-        }
-        if let Some(more) = more {
-            egui::Popup::from_toggle_button_response(&more)
-                .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-                .show(|ui| transition_picker(ui, &mut state.transition, "slides"));
-        }
-        let mut x = track.max.x;
-        if with_continuous {
-            dock_divider(ui, x + 6.5, middle);
-            x += 13.0;
-            let place = Rect::from_min_size(pos2(x, middle - 15.0), vec2(continuous_button, 30.0));
-            let button = labelled_button(
-                ui,
-                place,
-                ui.scope_id().with("continuous"),
-                t("dock.continuous", "Continuous"),
-                None,
-                state.continuous,
-            );
-            if button
-                .hint(t("dock.continuous.hint", "Next at the end of a presentation goes on to the next one"))
-                .clicked()
-            {
-                state.continuous = !state.continuous;
-            }
-            x += continuous_button;
-            if versions {
-                version_switch_button(ui, state, Rect::from_min_size(pos2(x + 8.0, middle - 15.0), VERSION_BUTTON));
-                x += 8.0 + VERSION_BUTTON.x;
-            }
-        }
-        if with_undo {
-            use crate::menubar::Action;
-            dock_divider(ui, x + 6.5, middle);
-            x += 13.0;
-            let hints = [
-                crate::keys::hint(t("dock.undo.hint", "Undo"), "Z", false),
-                crate::keys::hint(t("dock.redo.hint", "Redo"), "Z", true),
-            ];
-            for ((icon, action), hint) in
-                [(Icon::Undo, Action::Undo), (Icon::Redo, Action::Redo)].into_iter().zip(&hints)
-            {
-                // Greyed when the history in force has nothing to take back, saying so.
-                let redo = action == Action::Redo;
-                let enabled = state.can_undo(redo);
-                let place = Rect::from_min_size(pos2(x, middle - 15.0), vec2(undo, 30.0));
-                let button = icon_key(ui, place, ui.scope_id().with(("undo", redo)), icon, 15.0, enabled);
-                let why = crate::home::nothing_to(redo);
-                if button.hint_or_greyed(hint.as_str(), (!enabled).then_some(why)).clicked() {
-                    state.menu_asked = Some(action);
-                }
-                x += undo + 8.0;
-            }
-        }
-        // From the right: the slide size, then the three views.
-        let mut edge = right;
-        if with_slider {
-            let wide = SLIDER.min(edge - x - 12.0 - VIEWS - 12.0).max(60.0);
-            let place = Rect::from_min_size(pos2(edge - wide, middle - 10.0), vec2(wide, 20.0));
-            // Further right is bigger, so fewer slides fit across.
-            let mut size = 7 - state.columns.clamp(2, 7);
-            let slider = ui
-                .scope_builder(
-                    egui::UiBuilder::new().max_rect(place).layout(Layout::left_to_right(Align::Center)),
-                    |ui| {
-                        ui.spacing_mut().slider_width = wide;
-                        ui.add(egui::Slider::new(&mut size, 0..=5).show_value(false))
-                    },
-                )
-                .inner;
-            if slider.hint(t("dock.size", "Slide size")).changed() {
-                state.columns = 7 - size;
-            }
-            edge -= wide + 12.0;
-        }
-        let views = Rect::from_min_size(pos2(edge - VIEWS, middle - 15.1), vec2(VIEWS, 30.2));
-        ui.painter().rect_filled(views, 15.1, CARD);
-        for (index, (view, icon, hint)) in [
-            (SlideView::Grid, Icon::Grid, t("dock.view.grid", "Grid")),
-            (SlideView::Easy, Icon::Rows, t("dock.view.words", "Words Only")),
-            (SlideView::Table, Icon::Table, t("dock.view.table", "Table")),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let cell =
-                Rect::from_min_size(pos2(views.min.x + 3.0 + 32.0 * index as f32, views.min.y + 3.0), vec2(30.0, 24.2));
-            let reach = cell.expand2(vec2(0.0, (LEAST_CLICK - cell.height()) / 2.0));
-            let response = ui.interact(reach, ui.scope_id().with(("slide view", index)), Sense::click());
-            let on = state.slide_view == view;
-            paint_pill(ui.painter(), cell, on, false);
-            let ink = if on || response.hovered() { TEXT } else { TEXT_DIM };
-            icons::paint(ui.painter(), icon, Rect::from_center_size(cell.center(), vec2(13.0, 13.0)), ink);
-            if response.hint(hint).clicked() {
-                state.slide_view = view;
-            }
-        }
-    });
-}
-
-/// The size of the button beside Continuous that switches the screens to a theme version.
-const VERSION_BUTTON: egui::Vec2 = vec2(40.0, 30.0);
-
-/// The button beside Continuous that switches every screen whose theme has a version to it, by
-/// hand: the theme icon and an arrow, lit while a version is on (its tooltip names it). Its
-/// menu: the usual look or each version, Keep It Until Switched Back, and Make or Change
-/// Versions… (Edit › Themes).
-fn version_switch_button(ui: &mut egui::Ui, state: &mut HomeState, place: Rect) {
-    use crate::versions::Ask;
-    let on = state.version_switch.on;
-    let name = on.and_then(|on| state.versions.iter().find(|version| version.id == on.version)).map(|v| v.name.clone());
-    let response = ui.interact(place, ui.scope_id().with("theme version"), Sense::click());
-    let open = egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&response));
-    let fill = match (name.is_some(), response.hovered() || open) {
-        (true, _) => KEY_LIT,
-        (false, true) => BUTTON_HOVER,
-        (false, false) => BUTTON,
-    };
-    ui.painter().rect_filled(place, 9.0, fill);
-    let start = place.center().x - (13.0 + 4.0 + 7.0) / 2.0;
-    let icon = Rect::from_min_size(pos2(start, place.center().y - 6.5), egui::Vec2::splat(13.0));
-    icons::paint(ui.painter(), Icon::Theme, icon, if name.is_some() { TALLY } else { TEXT });
-    let arrow = pos2(icon.max.x + 4.0 + 3.5, place.center().y);
-    ui.painter().text(arrow, Align2::CENTER_CENTER, "\u{25be}", FontId::proportional(12.5), TEXT_FAINT);
-    let example = state.versions.first().map(|version| version.name.clone()).unwrap_or_default();
-    let now = match &name {
-        Some(name) => tf("dock.version.is_on", "the {name} version is on", &[("name", name)]),
-        None => t("dock.version.usual", "the usual look").to_owned(),
-    };
-    let hint = tf(
-        "dock.version.hint",
-        "Theme version: {now}. Choose a version, such as {example}, for every screen whose theme has it",
-        &[("now", &now), ("example", &example)],
-    );
-    let response = response.hint(hint);
-    egui::Popup::menu(&response).show(|ui| {
-        crate::live_tabs::menu_heading(ui, t("dock.version.show_in", "Show the screens in"));
-        let keep = on.is_some_and(|on| on.keep);
-        let mut asked = None;
-        if ui.add(egui::Button::selectable(on.is_none(), t("dock.version.the_usual", "The usual look"))).clicked() {
-            asked = Some(Ask::Use { version: None, keep: false });
-        }
-        for version in &state.versions {
-            let chosen = on.is_some_and(|on| on.version == version.id);
-            let words = tf("dock.version.the", "The {name} version", &[("name", &version.name)]);
-            if ui.add(egui::Button::selectable(chosen, words)).clicked() {
-                asked = Some(Ask::Use { version: Some(version.id), keep });
-            }
-        }
-        ui.separator();
-        let kept = ui
-            .add_enabled(
-                on.is_some(),
-                egui::Button::selectable(keep, t("dock.version.keep", "Keep It Until Switched Back")),
-            )
-            .hint(t("dock.version.keep.hint", "The version stays on when the next item goes on screen"));
-        if kept.clicked() {
-            asked = Some(Ask::Keep(!keep));
-        }
-        if ui
-            .button(t("dock.version.make", "Make or Change Versions\u{2026}"))
-            .hint(t("dock.version.make.hint", "Edit \u{203a} Themes"))
-            .clicked()
-        {
-            state.menu_asked = Some(crate::menubar::Action::ThemesView);
-            ui.close();
-        }
-        if let Some(asked) = asked {
-            state.version_asks.push(asked);
-            ui.close();
-        }
-    });
-}
-
-/// A small round label that opens a menu: its words and an arrow, on a pill a step lighter
-/// than the shelf.
-fn menu_pill(ui: &egui::Ui, id: &str, left: f32, middle: f32, words: &str, right_aligned: bool) -> egui::Response {
-    let galley = spaced(ui, &format!("{words} \u{25be}"), fixed_semibold(11.0), TEXT_DIM, 0.7);
-    let size = vec2(galley.size().x + 18.0, 21.0);
-    let min = pos2(if right_aligned { left - size.x } else { left }, middle - size.y / 2.0);
-    let pill = Rect::from_min_size(min, size);
-    let response = ui.interact(pill.expand2(vec2(0.0, 2.5)), ui.scope_id().with(id), Sense::click());
-    let open = egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&response));
-    ui.painter().rect_filled(pill, 10.5, if response.hovered() || open { BUTTON } else { CARD });
-    ui.painter().galley(pos2(pill.min.x + 9.0, middle - galley.size().y / 2.0), galley, TEXT_DIM);
-    response
-}
 
 /// A video's length on its picture (`picture`, a tile in the media strip or a playlist), in the
 /// lower right corner: small fixed-width figures, white on a dark plate, so the picture keeps its
@@ -8034,9 +7703,9 @@ pub fn play_media_playlist(state: &mut HomeState, id: sp_model::Uuid) {
     }
 }
 
-/// The media strip, the foot of the dock: "Media", the menu that shows all media or one media
-/// playlist, how one picture or video gives way to the next, the button that adds some, then
-/// the pictures and videos with their names. The one showing is ringed in orange.
+/// The media section, the foot of the middle column: its one row of keys (`media_row`), then
+/// the pictures, videos and inputs with their names, and after the last the Add tile. The one
+/// showing is ringed in orange. Hidden, it is its row of keys alone.
 pub fn media_strip(
     ui: &mut egui::Ui,
     show: &Show,
@@ -8044,30 +7713,20 @@ pub fn media_strip(
     thumb: &mut dyn FnMut(ThumbOf) -> Option<(TextureId, bool)>,
     commands: &mut Vec<Command>,
 ) {
-    // Folded down (with its chevron, or from the View menu) to a slim bar that opens it again;
-    // opened by itself while a file is being dropped.
+    // Hidden (with its key, or from the View menu), it is the row alone; opened by itself
+    // while a file is being dropped.
     let folded = state.media_hidden && !crate::file_drop::media_coming(state);
     let empty = show.media().is_empty();
     state.ndi_media_discovery |= !folded && show.media().iter().any(|item| item.ndi.is_some());
     // As many rows as were chosen, but never more than leave the slides their room in this
     // window: a choice the window can't afford is shown as what fits, and comes back in a taller
     // window.
-    // A media playlist's own view has a line of its own keys under the heading (Play, and its
-    // pictures' time): the section is that much taller for it, so the tiles keep their room,
-    // as far as the slides keep theirs (`playlist_bar_room`); in a window with less, the line
-    // takes the rest from the part of the next row of tiles that shows.
-    let playlist_at = state
-        .media_playlist_shown
-        .and_then(|id| state.media_playlists.iter().position(|playlist| playlist.id == id))
-        .filter(|_| !folded && !empty);
-    let bar = if playlist_at.is_some() { PLAYLIST_BAR } else { 0.0 };
     let column = ui.available_height();
-    state.media_rows_fit = media_rows_that_fit(column - bar);
+    state.media_rows_fit = media_rows_that_fit(column);
     let rows = state.media_rows.min(state.media_rows_fit);
-    let taller = if playlist_at.is_some() { playlist_bar_room(column, rows) } else { 0.0 };
-    let height = if folded { 30.0 } else { media_strip_height(rows) + taller } + GAP;
-    let margin =
-        if folded { egui::Margin::symmetric(20, 0) } else { egui::Margin { left: 20, right: 20, top: 4, bottom: 14 } };
+    let height = if folded { MEDIA_FOLDED } else { media_strip_height(rows) } + GAP;
+    let side = MEDIA_SIDE as i8;
+    let margin = egui::Margin { left: side, right: side, top: MEDIA_ABOVE as i8, bottom: MEDIA_UNDER as i8 };
     // The foot of the middle column: its lower corners are the column's.
     let corner = RADIUS_PANEL as u8;
     let frame = Frame::new()
@@ -8079,7 +7738,11 @@ pub fn media_strip(
         egui::Panel::bottom("media bin").resizable(false).show_separator_line(false).exact_size(height).frame(frame);
     panel.show(ui, |ui| {
         ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
-        let area = ui.max_rect().expand2(vec2(20.0, 4.0));
+        let inner = ui.max_rect();
+        let area = Rect::from_min_max(
+            inner.min - vec2(MEDIA_SIDE, MEDIA_ABOVE),
+            inner.max + vec2(MEDIA_SIDE, MEDIA_UNDER),
+        );
         if crate::file_drop::media_coming(state) {
             crate::file_drop::offer(
                 ui,
@@ -8090,64 +7753,12 @@ pub fn media_strip(
         if !folded {
             media_grip(ui, state, area);
         }
-        let (head, _) = ui.allocate_exact_size(vec2(ui.available_width(), 30.0), Sense::hover());
-        let middle = head.center().y;
-        let label = cap(ui, pos2(head.min.x, middle), Align2::LEFT_CENTER, t("media.title", "Media"), TEXT_DIM);
-        // Holding the modifier: the key that numbers the pictures and videos, after the label.
-        let mut label = label;
-        if crate::keys::tags_shown(state) {
-            let words = tf("media.key_tag", "{key} then 1\u{2013}9", &[("key", &crate::keys::media_key())]);
-            let wide = crate::keys::tag_width(ui.painter(), &words);
-            let tag = crate::keys::tag(ui.painter(), label.max.x + 8.0 + wide, middle, &words);
-            label.max.x = tag.max.x;
-        }
+        // The row of keys, which starts where the tiles do: they keep 3 for their rings.
+        let (head, _) = ui.allocate_exact_size(vec2(ui.available_width(), crate::media_row::ROW), Sense::hover());
+        crate::media_row::row(ui, show, state, head.shrink2(vec2(3.0, 0.0)), folded);
         if folded {
-            let count = show.media().len();
-            let words = match count {
-                0 => String::new(),
-                n => tn("media.items", n as u64, "{n} item", "{n} items", &[]),
-            };
-            ui.painter().text(pos2(label.max.x + 12.0, middle), Align2::LEFT_CENTER, words, fixed(11.0), TEXT_FAINT);
-            let place = Rect::from_center_size(pos2(head.max.x - 15.0, middle), egui::Vec2::splat(ICON_BUTTON));
-            let open = icon_button(ui, place, ui.scope_id().with("unfold media"), Icon::ChevronUp, 1.0, false);
-            if open.hint(t("media.unfold", "Show the media strip")).clicked() {
-                state.media_hidden = false;
-            }
             return;
         }
-        // From the right: the button that adds pictures and videos, the one that folds the
-        // strip away, and how one picture or video gives way to the next.
-        let place = Rect::from_center_size(pos2(head.max.x - 15.0, middle), egui::Vec2::splat(30.0));
-        let add = icon_button(ui, place, ui.scope_id().with("add media"), Icon::Plus, 1.0, false);
-        let add = add.hint(t("media.add_menu.hint", "Add pictures, videos or an NDI source to the media bin."));
-        egui::Popup::menu(&add).show(|ui| {
-            if ui.button(t("notices.dialog.add_media", "Add Pictures and Videos"))
-                .hint(t("media.add", "Add pictures or videos")).clicked()
-            {
-                state.media_request = Some(crate::home::MediaRequest::Choose);
-                ui.close();
-            }
-            add_ndi_source(ui, state);
-        });
-        let place = place.translate(vec2(-32.0, 0.0));
-        let fold = icon_button(ui, place, ui.scope_id().with("fold media"), Icon::ChevronDown, 0.6, false);
-        if fold.hint(t("media.fold", "Hide the media strip")).clicked() {
-            state.media_hidden = true;
-        }
-        let transition = menu_pill(
-            ui,
-            "media transition",
-            place.min.x - 8.0,
-            middle,
-            &transition_chip(state.media_transition),
-            true,
-        )
-        .hint(t("media.transition.hint", "How one picture or video gives way to the next"));
-        egui::Popup::from_toggle_button_response(&transition)
-            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-            .show(|ui| transition_picker(ui, &mut state.media_transition, "media"));
-        // From the left: the menu of media playlists.
-        media_playlist_picker(ui, show, state, label.max.x + 12.0, middle);
         ui.add_space(6.0);
         let add_hint = t("media.empty", "Click or drag pictures and videos here to add them");
         // Nothing in it yet: a big place to click, or to drop files on, and beside it a smaller
@@ -8156,9 +7767,6 @@ pub fn media_strip(
             empty_media_place(ui, show, state, add_hint);
         }
         if !empty {
-            if let Some(at) = playlist_at {
-                playlist_bar(ui, show, state, at);
-            }
             let image_size = MEDIA_PICTURE;
             // The strip the items sit in: a drag that starts between them draws a box, and
             // picks out every item it touches, as in the Finder; a click there picks nothing.
@@ -8197,7 +7805,6 @@ pub fn media_strip(
                 Some(playlist) => crate::media::playlist_places(&playlist.files, show.media()),
                 None => (0..show.media().len()).collect(),
             };
-            let offers_add = shown.is_none();
             let reorders = shown.as_ref().is_none_or(crate::media::Playlist::arranged_by_hand);
             // While the playlist shown plays (on either layer), every picture's tile says its time.
             let playing = shown.as_ref().is_some_and(|playlist| {
@@ -8214,7 +7821,8 @@ pub fn media_strip(
                 |ui| {
                     let mut placed: Vec<(usize, Rect)> = Vec::new();
                     let columns = media_columns(ui.available_width());
-                    let rows = (order.len() + usize::from(offers_add)).div_ceil(columns);
+                    // The Add tile has the place after the last tile.
+                    let rows = (order.len() + 1).div_ceil(columns);
                     // Room round the rows, so the ring of an item on screen or picked out is
                     // not cut off at the edges.
                     let tall = 6.0 + rows as f32 * MEDIA_ROW - (MEDIA_ROW - MEDIA_TILE.y);
@@ -8356,7 +7964,8 @@ pub fn media_strip(
                             if countdown.is_none()
                                 && let Some(words) = video_chip(state.media_lengths.get(&item.id).copied(), own)
                             {
-                                corner_chip(ui.painter(), image, words, false);
+                                let loops = crate::media_row::video_end(item) == sp_model::VideoEnd::Loop;
+                                crate::media_row::video_badge(ui.painter(), image, &words, loops);
                             }
                             // In a media playlist's own view: one switched off in it is dimmed
                             // and says so, and a picture with a time of its own says it.
@@ -8414,7 +8023,15 @@ pub fn media_strip(
                             {
                                 egui::Popup::open_id(ui.ctx(), egui::Popup::default_response_id(&more));
                             }
-                            egui::Popup::menu(&more).show(|ui| media_item_menu(ui, show, state, index, item));
+                            // An input keeps the menu it had; a picture's or a video's is under
+                            // the design's three headings. Show, in it, is a click on the tile.
+                            let mut asked = false;
+                            if item.ndi.is_some() {
+                                egui::Popup::menu(&more).show(|ui| media_item_menu(ui, show, state, index, item));
+                            } else {
+                                let menu = |ui: &mut egui::Ui| crate::media_row::item_menu(ui, show, state, index, item);
+                                asked |= kit::menu(&more, menu).unwrap_or(false);
+                            }
                             let hint = if item.ndi.is_some() {
                                 t("media.ndi.tile.hint", "Show this NDI source behind the words.")
                             } else {
@@ -8429,17 +8046,22 @@ pub fn media_strip(
                             } else {
                                 response
                             };
-                            response.context_menu(|ui| {
-                                media_item_menu(ui, show, state, index, item);
-                            });
+                            if item.ndi.is_some() {
+                                response.context_menu(|ui| {
+                                    media_item_menu(ui, show, state, index, item);
+                                });
+                            } else {
+                                let menu = |ui: &mut egui::Ui| crate::media_row::item_menu(ui, show, state, index, item);
+                                asked |= kit::context_menu(&response, menu).unwrap_or(false);
+                            }
+                            if asked {
+                                show_media_item(show, state, index, commands);
+                            }
                         }
                     }
-                    if offers_add {
-                        // The Add tile is a picture's size and stands where the next one's
-                        // picture would: it has no name under it.
-                        let place = Rect::from_min_size(tile_rect(order.len()).min, MEDIA_PICTURE);
-                        media_add_tile(ui, state, place, add_hint);
-                    }
+                    // The Add tile stands where the next tile would, in a media playlist's own
+                    // view too (what is chosen goes into the playlist shown).
+                    crate::media_row::add_tile(ui, state, tile_rect(order.len()), add_hint);
                     if crate::keys::Numbers::showing(&state.numbers, crate::keys::NumbersOf::Media) {
                         for (place, (_, rect)) in placed.iter().take(9).enumerate() {
                             crate::keys::number_badge(ui.painter(), *rect, place + 1);
@@ -8720,15 +8342,6 @@ pub fn direction_name(direction: sp_model::Direction) -> &'static str {
     }
 }
 
-/// The media strip's chip for how one picture or video gives way to the next: "Dissolve: 1.0s".
-fn transition_chip(look: sp_model::Transition) -> String {
-    tf(
-        "media.transition",
-        "{kind}: {seconds}s",
-        &[("kind", transition_name(look.kind)), ("seconds", &crate::i18n::number(f64::from(look.seconds), 1))],
-    )
-}
-
 /// The choice in a Transition menu that follows what is set above it, naming what that is:
 /// "Usual (Dissolve, 0.4 s)", or "Usual (Cut)".
 pub fn usual_transition(look: sp_model::Transition) -> String {
@@ -8826,10 +8439,6 @@ pub(crate) fn samples_button_id() -> egui::Id {
     egui::Id::unique("use the sample backgrounds")
 }
 
-pub(crate) fn media_add_tile_id() -> egui::Id {
-    egui::Id::unique("media add tile")
-}
-
 /// The outline (with corners of `radius`), hint and file picker shared by both places to add
 /// media.
 fn add_media_place(
@@ -8850,22 +8459,6 @@ fn add_media_place(
         state.media_request = Some(crate::home::MediaRequest::Choose);
     }
     (painter, if hot { TEXT } else { TEXT_DIM })
-}
-
-/// The Add tile after the last item of All Media, in `place`: a picture's size and corners,
-/// with a dashed edge, a plus and "Add".
-fn media_add_tile(ui: &egui::Ui, state: &mut HomeState, place: Rect, hint: &'static str) {
-    // Catch drags here so they don't start a selection box on the bin's background.
-    let response = ui.interact(place, media_add_tile_id(), Sense::click_and_drag());
-    if response.gained_focus() && !ui.clip_rect().contains_rect(place) {
-        response.scroll_to_me(None);
-    }
-    let label = t("media.add_tile", "Add");
-    let (painter, ink) = add_media_place(ui, state, response, RADIUS, label, hint);
-    let middle = place.center();
-    let icon = Rect::from_center_size(middle - vec2(0.0, 9.0), egui::Vec2::splat(24.0));
-    icons::paint(&painter, Icon::Plus, icon, ink);
-    painter.text(middle + vec2(0.0, 14.0), Align2::CENTER_CENTER, label, semibold(13.0), ink);
 }
 
 /// The empty media bin: a big place to click for the file picker (or to drop files on), and beside
@@ -8956,28 +8549,6 @@ fn empty_media_place(ui: &mut egui::Ui, show: &Show, state: &mut HomeState, add_
     }
 }
 
-/// The menu beside MEDIA: all media or one media playlist, a new playlist, and renaming or
-/// deleting the one shown.
-fn media_playlist_picker(ui: &egui::Ui, show: &Show, state: &mut HomeState, left: f32, middle: f32) -> Rect {
-    let shown = state.media_playlist_shown.and_then(|id| state.media_playlists.iter().find(|p| p.id == id));
-    if shown.is_none() {
-        state.media_playlist_shown = None;
-    }
-    let label = shown.map_or_else(|| t("media.all", "All Media").to_owned(), |playlist| playlist.name.clone());
-    let picker =
-        menu_pill(ui, "media source", left, middle, &label, false).hint(t("media.choose", "Choose a media playlist"));
-    let place = picker.rect;
-    // Testing aid: SOFTPRESENTER_CAPTURE_MEDIA_MENU=1 opens this menu once, for a capture.
-    static MENU_OPENED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-    if crate::testing_aids::capture_set("SOFTPRESENTER_CAPTURE_MEDIA_MENU")
-        && !MENU_OPENED.swap(true, std::sync::atomic::Ordering::Relaxed)
-    {
-        egui::Popup::open_id(ui.ctx(), egui::Popup::default_response_id(&picker));
-    }
-    media_playlist_menu(show, state, &picker);
-    place
-}
-
 fn ndi_add_words() -> &'static str {
     t("media.ndi.add", "Add NDI Source")
 }
@@ -8986,172 +8557,8 @@ fn ndi_add_hint() -> &'static str {
     t("media.ndi.add.hint", "Add an item for a live NDI source from the network.")
 }
 
-pub(crate) fn add_ndi_source(ui: &mut egui::Ui, state: &mut HomeState) {
-    if ui.button(ndi_add_words()).hint(ndi_add_hint()).clicked() {
-        state.media_request = Some(crate::home::MediaRequest::AddNdi);
-        ui.close();
-    }
-}
-
-/// What the menu beside MEDIA offers.
-fn media_playlist_menu(show: &Show, state: &mut HomeState, picker: &egui::Response) {
-    egui::Popup::from_toggle_button_response(picker)
-        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-        .show(|ui| {
-            ui.set_min_width(200.0);
-            if ui
-                .add(egui::Button::selectable(state.media_playlist_shown.is_none(), t("media.all", "All Media")))
-                .clicked()
-            {
-                state.media_playlist_shown = None;
-                ui.close();
-            }
-            for playlist in &state.media_playlists {
-                let on = state.media_playlist_shown == Some(playlist.id);
-                let name = if playlist.name.trim().is_empty() {
-                    t("left.untitled", "Untitled")
-                } else {
-                    playlist.name.as_str()
-                };
-                if ui.add(egui::Button::selectable(on, name)).clicked() {
-                    state.media_playlist_shown = Some(playlist.id);
-                    ui.close();
-                }
-            }
-            ui.separator();
-            add_ndi_source(ui, state);
-            // A new one is shown, with its name ready to type in the Name field under.
-            let name_field = egui::Id::unique("media playlist name");
-            let ask_name = egui::Id::unique("media playlist name asked");
-            if ui
-                .button(t("media.new_playlist", "New Media Playlist\u{2026}"))
-                .hint(t("media.new_playlist.hint", "Add media to it from an item's right-click menu"))
-                .clicked()
-            {
-                let made = crate::media::Playlist::new(crate::media::new_playlist_name(&state.media_playlists));
-                state.media_playlist_shown = Some(made.id);
-                state.media_playlists.push(made);
-                state.media_playlists_changed = true;
-                ui.data_mut(|data| data.insert_temp(ask_name, true));
-            }
-            // Only while one of the seven isn't in the bin.
-            if crate::samples::offered(show.media())
-                && ui
-                    .button(t("media.add_samples", "Add the Sample Backgrounds"))
-                    .hint(t(
-                        "media.samples.hint",
-                        "Seven pictures and a video to put behind the words, in a media playlist of their own",
-                    ))
-                    .clicked()
-            {
-                state.media_request = Some(crate::home::MediaRequest::AddSamples);
-                ui.close();
-            }
-            if let Some(at) =
-                state.media_playlist_shown.and_then(|id| state.media_playlists.iter().position(|p| p.id == id))
-            {
-                let id = state.media_playlists[at].id;
-                ui.separator();
-                let front = state.services.front().name.clone();
-                if ui
-                    .button(tf(
-                        "media.add_to_playlist",
-                        "Add to Playlist {name}",
-                        &[("name", &crate::i18n::quoted(&front))],
-                    ))
-                    .hint(t(
-                        "media.add_to_playlist.play",
-                        "Put it in the running order of the playlist in front, to play it from there",
-                    ))
-                    .clicked()
-                {
-                    let name = state.media_playlists[at].name.clone();
-                    state.services.add(crate::service::Item::MediaPlaylist { id, name });
-                    ui.close();
-                }
-                // Over the slides, round and round; greyed, with the reason, while it has nothing
-                // in it to play. (Play on the media layer, and its pictures' time, are in its
-                // view's own line: `playlist_bar`.)
-                let empty = nothing_on(&state.media_playlists[at], show.media());
-                announce_button(
-                    ui,
-                    state,
-                    crate::announcements::Announce::MediaPlaylist(id),
-                    t(
-                        "media.announce_playlist.hint",
-                        "Its pictures and videos in turn over the slides, round and round, until it is cleared",
-                    ),
-                    empty.then_some(nothing_to_play()),
-                );
-                // A folder it follows: what is in the folder is in the playlist.
-                match state.media_playlists[at].folder.clone() {
-                    Some(folder) => {
-                        ui.label(
-                            egui::RichText::new(tf(
-                                "media.follows",
-                                "Follows {folder}",
-                                &[("folder", &folder.display().to_string())],
-                            ))
-                            .size(11.5)
-                            .color(TEXT_DIM),
-                        );
-                        if ui.button(t("media.unfollow", "Stop Following the Folder")).clicked() {
-                            state.media_request = Some(crate::home::MediaRequest::WatchFolder(id, false));
-                            ui.close();
-                        }
-                    }
-                    None => {
-                        if ui
-                            .button(t("media.follow", "Follow a Folder…"))
-                            .hint(t(
-                                "media.follow.hint",
-                                "The pictures and videos in a folder join this playlist as they come and change",
-                            ))
-                            .clicked()
-                        {
-                            state.media_request = Some(crate::home::MediaRequest::WatchFolder(id, true));
-                            ui.close();
-                        }
-                    }
-                }
-                ui.separator();
-                ui.horizontal(|ui| {
-                    ui.label(egui::RichText::new(t("media.name", "Name")).color(TEXT_DIM));
-                    let field = ui.add(
-                        egui::TextEdit::singleline(&mut state.media_playlists[at].name)
-                            .id(name_field)
-                            .desired_width(140.0),
-                    );
-                    state.media_playlists_changed |= field.changed();
-                    // Just made: the name takes the keyboard, all of it picked so typing replaces it.
-                    if ui.data_mut(|data| data.remove_temp::<bool>(ask_name)).unwrap_or(false) {
-                        field.request_focus();
-                        if let Some(mut edit) = egui::text_edit::TextEditState::load(ui.ctx(), name_field) {
-                            let all = state.media_playlists[at].name.chars().count();
-                            edit.cursor.set_char_range(Some(egui::text::CCursorRange::two(
-                                egui::text::CCursor::new(0),
-                                egui::text::CCursor::new(all),
-                            )));
-                            edit.store(ui.ctx(), name_field);
-                        }
-                    }
-                });
-                if ui
-                    .button(t("media.delete_playlist", "Delete Playlist"))
-                    .hint(t("media.delete_playlist.hint", "The media stays in All Media"))
-                    .clicked()
-                {
-                    state.media_playlists.remove(at);
-                    state.media_playlist_shown = None;
-                    state.media_playlists_changed = true;
-                    ui.close();
-                }
-            }
-        });
-}
-
 /// Whether a media playlist has nothing to play: no item of it that is in the bin and on.
-fn nothing_on(playlist: &crate::media::Playlist, bin: &[sp_model::MediaItem]) -> bool {
+pub(crate) fn nothing_on(playlist: &crate::media::Playlist, bin: &[sp_model::MediaItem]) -> bool {
     !playlist.files_on().any(|file| bin.iter().any(|item| &item.path == file))
 }
 
@@ -9162,121 +8569,8 @@ fn playlist_has_nothing_on(state: &HomeState, bin: &[sp_model::MediaItem], id: s
 }
 
 /// "5 Seconds", as the menus of a media playlist's times say it.
-fn seconds_words(seconds: u32) -> String {
+pub(crate) fn seconds_words(seconds: u32) -> String {
     tf("media.seconds", "{n} Seconds", &[("n", &seconds.to_string())])
-}
-
-/// How tall the line of a media playlist's own keys is, with the room under it.
-pub const PLAYLIST_BAR: f32 = 32.0;
-
-/// The line of its own a media playlist's view has under the section's heading: Play, which
-/// plays it round and round on the media layer (Stop, lit, while it does), then how long it
-/// shows each picture, a menu of times, and where there is room a few faint words on what Play
-/// does. `at` is the playlist's place among the media playlists.
-fn playlist_bar(ui: &mut egui::Ui, show: &Show, state: &mut HomeState, at: usize) {
-    let (bar, _) = ui.allocate_exact_size(vec2(ui.available_width(), PLAYLIST_BAR), Sense::hover());
-    // The keys line up with the tiles under them, which keep 3 points for their rings.
-    let (left, middle) = (bar.min.x + 3.0, bar.min.y + 12.0);
-    let id = state.media_playlists[at].id;
-    let empty = nothing_on(&state.media_playlists[at], show.media());
-    let key = media_playlist_play_key(ui, state, id, empty, pos2(left, middle));
-    let pill = each_picture_pill(ui, state, at, key.max.x + 8.0, middle);
-    let words = t("media.playlist.round", "Goes round until you stop it");
-    let said = ui.painter().layout_no_wrap(words.to_owned(), FontId::proportional(11.5), TEXT_FAINT);
-    let from = pill.max.x + 12.0;
-    if from + said.size().x <= bar.max.x {
-        ui.painter().galley(pos2(from, middle - said.size().y / 2.0), said, TEXT_FAINT);
-    }
-}
-
-/// How long the media playlist shown shows each picture when it plays, in its view's own line:
-/// a pill named with the time it has (8 seconds until one is chosen) that opens the menu of
-/// times. A picture or video with a time of its own (its own menu's Show For) keeps that.
-fn each_picture_pill(ui: &mut egui::Ui, state: &mut HomeState, at: usize, left: f32, middle: f32) -> Rect {
-    let now = state.media_playlists[at].seconds.unwrap_or(crate::media::PICTURE_SECONDS);
-    let name = tf("media.each_picture", "Each Picture: {time}", &[("time", &seconds_chip(now))]);
-    let pill = menu_pill(ui, "media each picture", left, middle, &name, false).hint(t(
-        "media.each_picture.hint",
-        "How long this playlist shows each picture while it plays; a picture with a time of its own (Show For, in its menu) keeps that, and a video plays to its end unless it has a time of its own",
-    ));
-    egui::Popup::menu(&pill).show(|ui| {
-        for seconds in crate::media::PICTURE_TIMES {
-            if ui.add(egui::Button::selectable(seconds == now, seconds_words(seconds))).clicked() {
-                // The usual time is kept as no time at all, as a playlist never given one.
-                let chosen = (seconds != crate::media::PICTURE_SECONDS).then_some(seconds);
-                state.media_playlists_changed |= state.media_playlists[at].seconds != chosen;
-                state.media_playlists[at].seconds = chosen;
-                ui.close();
-            }
-        }
-    });
-    pill.rect
-}
-
-/// What the Play key of a media playlist's own line goes by.
-fn media_playlist_play_id(ui: &egui::Ui) -> egui::Id {
-    ui.scope_id().with("play media playlist")
-}
-
-/// Play, in a media playlist's own line: plays it on the media layer, behind the words, item
-/// after item, round and round: always there, whatever the playlist was last played on (a click
-/// on one of its tiles may go to the Announcements layer; this key never does, so a slide's
-/// words are never covered by pressing it; Play on Announcements Layer is in the menu beside
-/// MEDIA). While it plays there the key is lit and says Stop, which stops it going round (what
-/// is on screen stays). Greyed, with the reason, while it has nothing in it to play. One width
-/// whichever it says, its left edge at `at.x` and its middle at `at.y`.
-fn media_playlist_play_key(
-    ui: &egui::Ui,
-    state: &mut HomeState,
-    id: sp_model::Uuid,
-    empty: bool,
-    at: egui::Pos2,
-) -> Rect {
-    const TALL: f32 = 24.0;
-    const MARK: f32 = 9.0;
-    let playing = state.media_playing == Some(id);
-    let (play, stop) = (t("media.playlist.play", "Play"), t("media.playlist.stop", "Stop"));
-    let font = FontId::proportional(12.5);
-    let wide = flat_button_width(ui, &[play, stop], &font, 12.0) + MARK + 7.0;
-    let rect = Rect::from_min_size(pos2(at.x, at.y - TALL / 2.0), vec2(wide, TALL));
-    let enabled = playing || !empty;
-    let sense = if enabled { Sense::click() } else { Sense::hover() };
-    let response = ui.interact(rect, media_playlist_play_id(ui), sense);
-    let painter = ui.painter();
-    let ink = if enabled { TEXT } else { TEXT_FAINT };
-    if playing {
-        painter.rect_filled(rect, RADIUS, mixed(TALLY, BUTTON, if response.hovered() { 0.5 } else { 0.4 }));
-        painter.rect_stroke(rect, RADIUS, Stroke::new(1.0, TALLY), StrokeKind::Inside);
-    } else if enabled {
-        paint_flat(painter, rect, RADIUS, Flat::Plain, response.hovered());
-    } else {
-        painter.rect_filled(rect, RADIUS, BUTTON.gamma_multiply(0.5));
-    }
-    let words = painter.layout_no_wrap(if playing { stop } else { play }.to_owned(), font, ink);
-    let left = rect.center().x - (MARK + 7.0 + words.size().x) / 2.0;
-    let mark = Rect::from_min_size(pos2(left, rect.center().y - MARK / 2.0), egui::Vec2::splat(MARK));
-    if playing {
-        painter.rect_filled(mark.shrink(0.5), 1.5, ink);
-    } else {
-        icons::paint(painter, Icon::Play, mark.expand(1.5), ink);
-    }
-    painter.galley(pos2(mark.max.x + 7.0, rect.center().y - words.size().y / 2.0), words, ink);
-    let response = if playing {
-        response.hint(t("media.playlist.stop.hint", "Stop going round: what is on screen stays up"))
-    } else {
-        response.hint_or_greyed(
-            t(
-                "media.play_playlist.hint",
-                "Plays it behind the words, on the media layer: its pictures (each for its time) and videos (to their end, or for a time of their own) in turn, round and round",
-            ),
-            empty.then_some(nothing_to_play()),
-        )
-    };
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, if playing { stop } else { play }));
-    if clicked_by_pointer(&response) {
-        state.media_request = Some(crate::home::MediaRequest::PlayPlaylist((!playing).then_some(id)));
-    }
-    rect
 }
 
 pub(crate) fn ndi_item_controls(
@@ -9409,8 +8703,8 @@ fn media_item_menu(ui: &mut egui::Ui, show: &Show, state: &mut HomeState, index:
         if state.media_playlists.is_empty() {
             ui.label(
                 egui::RichText::new(t(
-                    "media.playlists.none",
-                    "No media playlists yet. Make one from the menu beside MEDIA.",
+                    "mediarow.playlists.none.words",
+                    "No media playlists yet. Make one with New Media Playlist\u{2026}, in the menu of the key that says All Media.",
                 ))
                 .color(TEXT_DIM),
             );
@@ -9544,13 +8838,13 @@ fn in_playlist_menu(
 }
 
 /// Why nothing is taken out of, or moved in, a media playlist that follows a folder.
-fn follows_a_folder() -> &'static str {
+pub(crate) fn follows_a_folder() -> &'static str {
     t("media.follows_a_folder", "It follows a folder: what is in the folder is in it, by name")
 }
 
 /// What taking items out of a media playlist is called: "Remove from “Loop”", or with several
 /// "Remove 2 Items from “Loop”".
-fn remove_words(these: &[usize], playlist: &str) -> String {
+pub(crate) fn remove_words(these: &[usize], playlist: &str) -> String {
     let name = crate::i18n::quoted(playlist);
     match these.len() {
         1 => tf("media.remove", "Remove from {name}", &[("name", &name)]),
@@ -11899,58 +11193,397 @@ pub mod tests {
         names
     }
 
-    /// A media playlist's own view has a line of its own under the heading: Play, then its
-    /// pictures' time, in every language side by side and inside a strip as narrow as the
-    /// smallest window's, over the tiles. All Media has no such line, and its tiles are that
-    /// much higher. While the playlist plays the key says Stop.
-    #[test]
-    fn a_media_playlists_view_has_play_and_its_pictures_time_on_a_line_of_its_own() {
-        use crate::i18n::Language;
-        for language in [Language::English, Language::Spanish, Language::Russian, Language::Ukrainian, Language::German]
-        {
-            crate::i18n::with_language(language, || {
-                let (show, mut state) = strip_with_a_playlist(&["c.png", "a.png"]);
-                let id = state.media_playlists[0].id;
-                let (play, stop) = (t("media.playlist.play", "Play"), t("media.playlist.stop", "Stop"));
-                let time = tf("media.each_picture", "Each Picture: {time}", &[("time", &seconds_chip(8))]);
-                let find = |words: &[(String, Rect)], said: &str| {
-                    words
-                        .iter()
-                        .find(|(text, _)| text == said || text.strip_suffix(" \u{25be}") == Some(said))
-                        .map(|w| w.1)
-                };
-                // As narrow as the middle column of the smallest window (1100 wide), and wider.
-                for wide in [456.0, 1280.0] {
-                    let words = words_in_strip(&show, &mut state, wide);
-                    let key = find(&words, play).unwrap_or_else(|| panic!("{language:?}: no {play} at {wide}"));
-                    let pill = find(&words, &time).unwrap_or_else(|| panic!("{language:?}: no {time} at {wide}"));
-                    assert!(key.max.x < pill.min.x, "{language:?} at {wide}: {play} and {time} overlap");
-                    assert!(pill.max.x <= wide - 20.0, "{language:?} at {wide}: {time} passes the strip's edge");
-                    assert!((key.center().y - pill.center().y).abs() < 3.0, "{language:?}: on one line");
-                    let tile = find(&words, "C").expect("the first tile's name");
-                    // A tile's name is under its picture, which is 72 high.
-                    assert!(key.max.y < tile.min.y - 80.0, "{language:?}: the line is over the tiles");
-                }
-                // Playing on the media layer, the key says Stop.
-                let tiles = find(&words_in_strip(&show, &mut state, 1280.0), "C").expect("a tile").min.y;
-                state.media_playing = Some(id);
-                let words = words_in_strip(&show, &mut state, 1280.0);
-                assert!(
-                    find(&words, stop).is_some() && find(&words, play).is_none(),
-                    "{language:?}: Stop while it plays"
-                );
-                // All Media has no line, and is that much less tall.
-                state.media_playing = None;
-                state.media_playlist_shown = None;
-                let words = words_in_strip(&show, &mut state, 1280.0);
-                assert!(
-                    find(&words, play).is_none() && find(&words, &time).is_none(),
-                    "{language:?}: All Media has none"
-                );
-                let all = find(&words, "C").expect("a tile").min.y;
-                assert!((all - tiles).abs() < 0.01, "{language:?}: the tiles keep their room: {all} {tiles}");
-            });
+    /// The media section drawn frame after frame in one window `wide` wide, for the tests of
+    /// its row of keys and their menus.
+    struct Strip {
+        ctx: egui::Context,
+        show: Show,
+        wide: f32,
+        clock: f64,
+    }
+
+    impl Strip {
+        fn new(show: Show, wide: f32) -> Strip {
+            Strip { ctx: styled(), show, wide, clock: 0.0 }
         }
+
+        /// One frame with these events: every piece of words it drew, with its room, top to
+        /// bottom, and the commands it asked for.
+        fn frame(&mut self, state: &mut HomeState, events: Vec<Event>) -> (Vec<(String, Rect)>, Vec<Command>) {
+            fn walk(shape: &egui::Shape, into: &mut Vec<(String, Rect)>) {
+                match shape {
+                    egui::Shape::Text(text) => {
+                        into.push((text.galley.text().to_owned(), Rect::from_min_size(text.pos, text.galley.size())))
+                    }
+                    egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| walk(shape, into)),
+                    _ => {}
+                }
+            }
+            self.clock += 0.1;
+            let input = RawInput {
+                screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(self.wide, 800.0))),
+                time: Some(self.clock),
+                events,
+                ..RawInput::default()
+            };
+            let mut commands = Vec::new();
+            let output = self.ctx.run_ui(input, |ui| media_strip(ui, &self.show, state, &mut |_| None, &mut commands));
+            let mut words = Vec::new();
+            output.shapes.iter().for_each(|clipped| walk(&clipped.shape, &mut words));
+            output.drop_without_applying_deltas();
+            (words, commands)
+        }
+
+        /// A click at `at` with `button`, and what the frame after it drew.
+        fn click(&mut self, state: &mut HomeState, at: egui::Pos2, button: PointerButton) -> Vec<(String, Rect)> {
+            let mut commands = Vec::new();
+            for events in click_frames(at, button) {
+                commands.extend(self.frame(state, events).1);
+            }
+            assert!(commands.is_empty(), "nothing goes on screen: {}", commands.len());
+            self.frame(state, vec![]).0
+        }
+
+        /// Where a key of the row was drawn last.
+        fn key(&self, key: crate::media_row::RowKey) -> Option<Rect> {
+            self.ctx.read_response(crate::media_row::key_id(key)).map(|response| response.rect)
+        }
+
+        /// Opens the menu of a key of the row, and gives its lines, top to bottom.
+        fn menu(&mut self, state: &mut HomeState, key: crate::media_row::RowKey) -> Vec<(String, Rect)> {
+            self.frame(state, vec![]);
+            let before = self.frame(state, vec![]).0;
+            let at = self.key(key).expect("the key").center();
+            let mut lines: Vec<(String, Rect)> = self.click(state, at, PointerButton::Primary);
+            // What the window had already is not the menu's.
+            lines.retain(|line| !before.contains(line));
+            lines.sort_by(|a, b| a.1.min.y.total_cmp(&b.1.min.y));
+            lines
+        }
+
+        /// Clicks the line `said` of the menu that is open.
+        fn choose(&mut self, state: &mut HomeState, lines: &[(String, Rect)], said: &str) {
+            let at = lines.iter().rev().find(|(text, _)| text == said).unwrap_or_else(|| panic!("no {said}")).1;
+            self.click(state, at.center(), PointerButton::Primary);
+        }
+    }
+
+    fn said(lines: &[(String, Rect)]) -> Vec<&str> {
+        lines.iter().map(|(text, _)| text.as_str()).collect()
+    }
+
+    /// The row over the media is one line, in the design's order, at the middle column's width
+    /// in a window 1280 wide and in the smallest (1100): which media, Hide, Undo and Redo where
+    /// there is room for them, Transitions and View; no key over another or past the section's
+    /// edge. Nothing in it moves when a playlist is chosen or the strip is hidden.
+    #[test]
+    fn the_row_over_the_media_is_one_line_and_nothing_in_it_moves() {
+        use crate::media_row::RowKey as K;
+        crate::i18n::with_language(crate::i18n::Language::English, || {
+            for wide in [456.0, 636.0] {
+                let (show, mut state) = strip_with_a_playlist(&["c.png", "a.png"]);
+                let playlist = state.media_playlist_shown.take();
+                let mut strip = Strip::new(show, wide);
+                let keys = |strip: &mut Strip, state: &mut HomeState| {
+                    strip.frame(state, vec![]);
+                    strip.frame(state, vec![]);
+                    [K::Picker, K::Fold, K::Undo, K::Redo, K::Transitions, K::View].map(|key| strip.key(key))
+                };
+                // Where a key is from side to side, and how tall: the panel is shorter hidden.
+                let across =
+                    |keys: &[Option<Rect>; 6]| keys.map(|key| key.map(|key| (key.min.x, key.max.x, key.height())));
+                let all = keys(&mut strip, &mut state);
+                let there: Vec<Rect> = all.iter().flatten().copied().collect();
+                for pair in there.windows(2) {
+                    assert!(pair[0].max.x + 7.9 <= pair[1].min.x, "at {wide}: in order, 8 apart: {pair:?}");
+                    assert!((pair[0].center().y - pair[1].center().y).abs() < 1.6, "at {wide}: on one line: {pair:?}");
+                }
+                assert!(there[0].min.x >= 19.9 && there[there.len() - 1].max.x <= wide - 19.9, "at {wide}: {there:?}");
+                // Which media, Hide, Transitions and View are always there; Undo and Redo are
+                // the first to go, both or neither.
+                for at in [0, 1, 4, 5] {
+                    assert!(all[at].is_some(), "at {wide}: key {at}");
+                }
+                assert_eq!(all[2].is_some(), all[3].is_some());
+                assert!(wide < 600.0 || all[2].is_some(), "Undo and Redo have room in a window 1280 wide");
+                // A playlist chosen, and the strip hidden: every key is where it was, as wide.
+                state.media_playlist_shown = playlist;
+                assert_eq!(keys(&mut strip, &mut state), all, "at {wide}: a playlist chosen");
+                state.media_hidden = true;
+                assert_eq!(across(&keys(&mut strip, &mut state)), across(&all), "at {wide}: hidden");
+                // Hidden, the key says Show and the tiles are gone; the row stays.
+                let words = strip.frame(&mut state, vec![]).0;
+                assert!(said(&words).contains(&"Show") && !said(&words).contains(&"Hide"));
+                assert!(!said(&words).contains(&"A") && !said(&words).contains(&"ADD"));
+                let at = strip.key(K::Fold).expect("Show").center();
+                strip.click(&mut state, at, PointerButton::Primary);
+                assert!(!state.media_hidden, "Show opens it again");
+            }
+        });
+    }
+
+    /// The first key's menu: All Media and each media playlist, New Media Playlist…, and while
+    /// a playlist is shown its own jobs under its name. Play This Playlist asks for it to play
+    /// on the media layer, never over the words; with nothing in it to play the line takes no
+    /// click.
+    #[test]
+    fn the_first_keys_menu_has_the_playlists_and_the_shown_ones_jobs() {
+        use crate::home::MediaRequest;
+        use crate::media_row::RowKey as K;
+        crate::i18n::with_language(crate::i18n::Language::English, || {
+            let (show, mut state) = strip_with_a_playlist(&["a.png", "b.png"]);
+            let id = state.media_playlists[0].id;
+            let mut strip = Strip::new(show, 1280.0);
+            let lines = strip.menu(&mut state, K::Picker);
+            let wanted = [
+                "All Media",
+                "Loop",
+                "New Media Playlist\u{2026}",
+                "\u{201c}LOOP\u{201d}",
+                "Play This Playlist",
+                "Play on Announcements Layer",
+                "Rename",
+                "Follow a Folder\u{2026}",
+                "Delete",
+            ];
+            let mut from = 0;
+            for line in wanted {
+                let at = said(&lines)[from..].iter().position(|text| *text == line);
+                from += at.unwrap_or_else(|| panic!("no {line} after line {from} of {:?}", said(&lines))) + 1;
+            }
+            strip.choose(&mut state, &lines, "Play This Playlist");
+            assert_eq!(state.media_request.take(), Some(MediaRequest::PlayPlaylist(Some(id))));
+            assert_eq!((state.announcement_click.take(), state.announcement_request.take()), (None, None));
+            // While it plays the line stops it.
+            state.media_playing = Some(id);
+            let lines = strip.menu(&mut state, K::Picker);
+            assert!(!said(&lines).contains(&"Play This Playlist"));
+            strip.choose(&mut state, &lines, "Stop This Playlist");
+            assert_eq!(state.media_request.take(), Some(MediaRequest::PlayPlaylist(None)));
+            // Every item off: nothing to play, and the line takes no click.
+            state.media_playing = None;
+            for file in ["a.png", "b.png"] {
+                state.media_playlists[0].set_off(std::path::Path::new(file), true);
+            }
+            let lines = strip.menu(&mut state, K::Picker);
+            strip.choose(&mut state, &lines, "Play This Playlist");
+            assert_eq!(state.media_request, None, "greyed: nothing in it to play");
+            strip.frame(&mut state, vec![key(egui::Key::Escape)]);
+            // All Media shows everything, and then the menu has no playlist's jobs.
+            let lines = strip.menu(&mut state, K::Picker);
+            strip.choose(&mut state, &lines, "All Media");
+            assert_eq!(state.media_playlist_shown, None);
+            let lines = strip.menu(&mut state, K::Picker);
+            assert!(!said(&lines).contains(&"Rename") && !said(&lines).contains(&"Play This Playlist"));
+            // A new playlist is shown, with its name ready to type over in the key.
+            strip.choose(&mut state, &lines, "New Media Playlist\u{2026}");
+            assert_eq!(state.media_playlists.len(), 2);
+            assert_eq!(state.media_playlist_shown, Some(state.media_playlists[1].id));
+            strip.frame(&mut state, vec![]);
+            let typed = vec![Event::Text("Walk-in".to_owned())];
+            strip.frame(&mut state, typed);
+            strip.frame(&mut state, vec![key(egui::Key::Enter)]);
+            strip.frame(&mut state, vec![]);
+            assert_eq!(state.media_playlists[1].name, "Walk-in", "typed over the name it was given");
+            assert!(strip.key(K::Picker).is_some(), "the key is a key again");
+        });
+    }
+
+    /// The Transitions menu has its three headed parts, and Continuous is reached from it; the
+    /// View menu has the three ways to draw the slides and the three sizes.
+    #[test]
+    fn the_transitions_and_view_menus_have_their_headed_parts() {
+        use crate::media_row::RowKey as K;
+        crate::i18n::with_language(crate::i18n::Language::English, || {
+            let (show, mut state) = strip_with_a_playlist(&["a.png"]);
+            let mut strip = Strip::new(show, 1280.0);
+            let lines = strip.menu(&mut state, K::Transitions);
+            assert_eq!(
+                said(&lines),
+                [
+                    "SLIDES GO ON WITH",
+                    "Cut",
+                    "Dissolve",
+                    "Another\u{2026}",
+                    "MEDIA GOES ON WITH",
+                    "Cut",
+                    "Dissolve, 0.4 s",
+                    "Dissolve, 1 s",
+                    "Fade, 1 s",
+                    "AT THE END OF A SONG, NEXT",
+                    "Goes On to the Next Song",
+                    "Stays on the Last Slide",
+                ]
+            );
+            assert!(!state.continuous);
+            strip.choose(&mut state, &lines, "Goes On to the Next Song");
+            assert!(state.continuous, "Continuous, from Transitions");
+            let lines = strip.menu(&mut state, K::Transitions);
+            strip.choose(&mut state, &lines, "Stays on the Last Slide");
+            assert!(!state.continuous);
+            let lines = strip.menu(&mut state, K::Transitions);
+            strip.choose(&mut state, &lines, "Fade, 1 s");
+            assert_eq!(
+                (state.media_transition.kind, state.media_transition.seconds),
+                (sp_model::TransitionKind::Fade, 1.0)
+            );
+            // Another kind in use for the slides is named on the third line.
+            state.transition = sp_model::Transition::of(sp_model::TransitionKind::Wipe);
+            let lines = strip.menu(&mut state, K::Transitions);
+            assert!(said(&lines).contains(&"Wipe, and Others\u{2026}"), "{:?}", said(&lines));
+            // The first Cut is the slides': it leaves the media's as it is.
+            let cut = lines.iter().find(|(text, _)| text == "Cut").expect("Cut").1.center();
+            strip.click(&mut state, cut, PointerButton::Primary);
+            assert_eq!(state.transition.kind, sp_model::TransitionKind::Cut);
+            assert_eq!(state.media_transition.kind, sp_model::TransitionKind::Fade);
+
+            let lines = strip.menu(&mut state, K::View);
+            assert_eq!(
+                said(&lines),
+                ["SHOW THE SLIDES AS", "Pictures", "Words Only", "A Table", "SIZE", "Small", "Medium", "Large"]
+            );
+            strip.choose(&mut state, &lines, "A Table");
+            assert_eq!(state.slide_view, crate::home::SlideView::Table);
+            for (words, size) in [("Small", 150), ("Medium", 210), ("Large", 280)] {
+                let lines = strip.menu(&mut state, K::View);
+                strip.choose(&mut state, &lines, words);
+                assert_eq!(state.slide_size, Some(size));
+            }
+        });
+    }
+
+    /// The Add tile stands after the strip's last tile, in a media playlist's own view too:
+    /// a frame as big as a picture with "ADD" under it where a name goes. A click, or Return on
+    /// it, opens the file picker; it isn't counted as media, has no menu, and a drag from it
+    /// moves and picks nothing.
+    #[test]
+    fn the_add_media_tile_follows_the_last_item_and_opens_the_file_picker() {
+        use crate::home::MediaRequest;
+        use crate::media_row::add_tile_id;
+
+        let (show, mut state) = strip_with_a_playlist(&["b.png"]);
+        let playlist = state.media_playlist_shown.take();
+        state.picked_media = vec![1];
+        state.media_anchor = Some(1);
+        let ctx = styled();
+        let frame = |state: &mut HomeState, events| {
+            drawn(&ctx, events, |ui| {
+                let mut commands = Vec::new();
+                media_strip(ui, &show, state, &mut |_| None, &mut commands);
+                assert!(commands.is_empty(), "the Add tile never shows media");
+            })
+        };
+        frame(&mut state, vec![]).drop_without_applying_deltas();
+        let output = frame(&mut state, vec![]);
+        let add = ctx.read_response(add_tile_id()).expect("an Add tile after the media").rect;
+        let label = place_of(&output, &t("media.add_tile", "Add").to_uppercase()).expect("an Add label");
+        output.drop_without_applying_deltas();
+        assert_eq!(state.media_tiles.len(), show.media().len(), "it isn't counted as media");
+        // It is a tile's size and stands beside the last: its frame is the picture's, 16 by 9,
+        // and its word is under that, where the last tile's name is.
+        let last = *state.media_tiles.last().expect("a media tile");
+        let beside = last.translate(vec2(MEDIA_TILE.x + MEDIA_TILE_APART, 0.0));
+        assert!((add.min - beside.min).length() < 0.01 && (add.max - beside.max).length() < 0.01, "{add:?}");
+        assert!(add.contains(label) && label.y > add.min.y + MEDIA_PICTURE.y, "{label:?} in {add:?}");
+
+        let at = add.min + MEDIA_PICTURE / 2.0;
+        for events in [vec![Event::PointerMoved(at)], vec![press(at, true)], vec![press(at, false)]] {
+            frame(&mut state, events).drop_without_applying_deltas();
+        }
+        assert_eq!(state.media_request.take(), Some(MediaRequest::Choose));
+        ctx.memory_mut(|memory| memory.request_focus(add_tile_id()));
+        frame(&mut state, vec![key(egui::Key::Enter)]).drop_without_applying_deltas();
+        assert_eq!(state.media_request.take(), Some(MediaRequest::Choose));
+
+        let to = state.media_tiles[0].center();
+        for events in [vec![press(at, true)], vec![Event::PointerMoved(to)], vec![press(to, false)]] {
+            frame(&mut state, events).drop_without_applying_deltas();
+        }
+        assert!(state.media_request.is_none() && state.sweep.is_none());
+        assert_eq!(state.picked_media, [1]);
+        assert_eq!(state.media_anchor, Some(1));
+
+        // In a media playlist's own view it follows that playlist's last tile.
+        state.media_playlist_shown = playlist;
+        state.picked_media.clear();
+        for _ in 0..2 {
+            frame(&mut state, vec![]).drop_without_applying_deltas();
+        }
+        let add = ctx.read_response(add_tile_id()).expect("an Add tile in a playlist's view").rect;
+        assert_eq!(state.media_tiles.len(), 1);
+        let beside = state.media_tiles[0].translate(vec2(MEDIA_TILE.x + MEDIA_TILE_APART, 0.0));
+        assert!((add.min - beside.min).length() < 0.01, "{add:?}");
+    }
+
+    /// A picture's menu is under the design's three headings, and a video's has At the End
+    /// under This video; Show, in it, puts the item on screen as a click on its tile does.
+    #[test]
+    fn a_tiles_menu_is_under_three_headings_and_a_videos_has_at_the_end() {
+        crate::i18n::with_language(crate::i18n::Language::English, || {
+            let (mut show, mut state) = strip_with_a_playlist(&["a.png"]);
+            show.add_media(sp_model::MediaItem::new("d.mp4".into(), "d.mp4".into()));
+            state.media_playlist_shown = None;
+            let mut strip = Strip::new(show, 1280.0);
+            strip.frame(&mut state, vec![]);
+            let before = strip.frame(&mut state, vec![]).0;
+            let tiles = state.media_tiles.clone();
+            let menu = |strip: &mut Strip, state: &mut HomeState, tile: Rect| {
+                let mut lines = strip.click(state, tile.min + MEDIA_PICTURE / 2.0, PointerButton::Secondary);
+                lines.retain(|line| !before.contains(line));
+                lines.sort_by(|a, b| a.1.min.y.total_cmp(&b.1.min.y));
+                lines
+            };
+            let lines = menu(&mut strip, &mut state, tiles[0]);
+            let front = format!("Add to Playlist \u{201c}{}\u{201d}", state.services.front().name);
+            assert_eq!(
+                said(&lines),
+                [
+                    "PUT IT ON SCREEN",
+                    "Show",
+                    "Play on Announcements Layer",
+                    "USE IT IN",
+                    front.as_str(),
+                    "Add to \u{201c}Song\u{201d} as a Slide",
+                    "Media Playlists",
+                    "THIS PICTURE",
+                    "Scaling",
+                    "Move Earlier",
+                    "Move Later",
+                    "Delete\u{2026}",
+                ]
+            );
+            strip.frame(&mut state, vec![key(egui::Key::Escape)]);
+            let lines = menu(&mut strip, &mut state, tiles[3]);
+            let heading = said(&lines).iter().position(|text| *text == "THIS VIDEO").expect("This video");
+            assert_eq!(said(&lines)[heading + 1..heading + 3], ["Scaling", "At the End"]);
+            assert!(!said(&lines).contains(&"Loop"), "Loop is At the End \u{203a} Loop");
+            // Show puts it on screen.
+            let at = lines.iter().find(|(text, _)| text == "Show").expect("Show").1.center();
+            let mut commands = Vec::new();
+            for events in click_frames(at, PointerButton::Primary) {
+                commands.extend(strip.frame(&mut state, events).1);
+            }
+            assert!(matches!(commands.as_slice(), [Command::ShowMedia(3)]), "{}", commands.len());
+        });
+    }
+
+    /// At the End offers the four choices of the playing video's controls, in their order.
+    #[test]
+    fn at_the_end_offers_the_four_choices_of_the_video_controls() {
+        use sp_model::VideoEnd as E;
+        crate::i18n::with_language(crate::i18n::Language::English, || {
+            let choices = crate::media_row::end_choices();
+            assert_eq!(choices.map(|(end, _)| end), [E::Stop, E::Clear, E::Loop, E::Next]);
+            assert_eq!(
+                choices.map(|(_, words)| words),
+                [
+                    "Stop: stay on the last picture",
+                    "Clear: take the video off the screen",
+                    "Loop: start again from the beginning",
+                    "Next: go to the next item",
+                ]
+            );
+        });
     }
 
     /// In a media playlist's own view a picture with a time of its own always says it, and
@@ -12008,72 +11641,6 @@ pub mod tests {
         state.media_playing = None;
         assert!(!has_countdown(&mut state));
         assert!(state.media_countdown_wake.is_none());
-    }
-
-    /// The Play key of a media playlist's line asks for it to play, and Stop for it to stop;
-    /// with nothing in it to play (every item off) the key takes no click.
-    #[test]
-    fn the_play_key_of_a_media_playlists_line_plays_it_and_stops_it() {
-        use crate::home::MediaRequest;
-        crate::i18n::with_language(crate::i18n::Language::English, || {
-            let (show, mut state) = strip_with_a_playlist(&["a.png", "b.png"]);
-            let id = state.media_playlists[0].id;
-            let ctx = egui::Context::default();
-            let mut clock = 0.0;
-            let mut frame = |state: &mut HomeState, events: Vec<Event>| {
-                clock += 0.1;
-                let input = RawInput {
-                    screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1280.0, 800.0))),
-                    time: Some(clock),
-                    events,
-                    ..RawInput::default()
-                };
-                ctx.run_ui(input, |ui| media_strip(ui, &show, state, &mut |_| None, &mut Vec::new()))
-                    .drop_without_applying_deltas();
-            };
-            let at = |state: &mut HomeState, said: &str| {
-                words_in_strip(&show, state, 1280.0).into_iter().find(|(text, _)| text == said).expect(said).1.center()
-            };
-            let mut click = |state: &mut HomeState, at: egui::Pos2| {
-                let press = |pressed| Event::PointerButton {
-                    pos: at,
-                    button: egui::PointerButton::Primary,
-                    pressed,
-                    modifiers: egui::Modifiers::NONE,
-                };
-                frame(state, vec![]);
-                for events in [vec![Event::PointerMoved(at)], vec![press(true)], vec![press(false)], vec![]] {
-                    frame(state, events);
-                }
-            };
-            let play = at(&mut state, "Play");
-            click(&mut state, play);
-            assert_eq!(state.media_request.take(), Some(MediaRequest::PlayPlaylist(Some(id))));
-            state.media_playing = Some(id);
-            let stop = at(&mut state, "Stop");
-            click(&mut state, stop);
-            assert_eq!(state.media_request.take(), Some(MediaRequest::PlayPlaylist(None)));
-            // A playlist that belongs to the announcements (it played there last, or plays there
-            // now) still plays behind the words from this key, never over them: the key says
-            // Play, and asks for the media layer.
-            state.media_playing = None;
-            state.announced_last = Some(crate::announcements::Announce::MediaPlaylist(id));
-            for live in [None, Some((crate::announcements::Announce::MediaPlaylist(id), "Loop".to_owned()))] {
-                state.announcement_live = live;
-                let play = at(&mut state, "Play");
-                click(&mut state, play);
-                assert_eq!(state.media_request.take(), Some(MediaRequest::PlayPlaylist(Some(id))));
-                assert_eq!((state.announcement_click.take(), state.announcement_request.take()), (None, None));
-            }
-            (state.announced_last, state.announcement_live) = (None, None);
-            // Every item off: nothing to play, and the key takes no click.
-            for file in ["a.png", "b.png"] {
-                state.media_playlists[0].set_off(std::path::Path::new(file), true);
-            }
-            let play = at(&mut state, "Play");
-            click(&mut state, play);
-            assert_eq!(state.media_request, None, "greyed: nothing in it to play");
-        });
     }
 
     #[test]
@@ -12145,66 +11712,6 @@ pub mod tests {
             let ink: f32 = drawn.iter().map(|ends| ends[0].distance(ends[1])).sum();
             assert!((ink - round * dash / (dash + gap)).abs() < 0.5, "{ink} drawn of {round}");
         }
-    }
-
-    #[test]
-    fn the_add_media_tile_follows_the_last_item_and_opens_the_file_picker() {
-        use crate::home::MediaRequest;
-
-        let (show, mut state) = strip_with_a_playlist(&["b.png"]);
-        let playlist = state.media_playlist_shown.take();
-        state.picked_media = vec![1];
-        state.media_anchor = Some(1);
-        let ctx = styled();
-        let frame = |state: &mut HomeState, events| {
-            drawn(&ctx, events, |ui| {
-                let mut commands = Vec::new();
-                media_strip(ui, &show, state, &mut |_| None, &mut commands);
-                assert!(commands.is_empty(), "the Add tile never shows media");
-            })
-        };
-        frame(&mut state, vec![]).drop_without_applying_deltas();
-        let output = frame(&mut state, vec![]);
-        let add = ctx.read_response(media_add_tile_id()).expect("an Add tile after the media").rect;
-        let label = place_of(&output, t("media.add_tile", "Add")).expect("an Add label");
-        assert!(add.contains(label) && label.y > add.center().y);
-        output.drop_without_applying_deltas();
-        assert_eq!(state.media_tiles.len(), show.media().len());
-        // It is as big as the picture of the tile before it (16 by 9), and stands beside it.
-        let last = Rect::from_min_size(state.media_tiles.last().expect("a media tile").min, MEDIA_PICTURE);
-        let beside = last.translate(vec2(MEDIA_TILE.x + MEDIA_TILE_APART, 0.0));
-        assert!((add.min - beside.min).length() < 0.01 && (add.max - beside.max).length() < 0.01, "{add:?}");
-        assert!((add.width() * 9.0 - add.height() * 16.0).abs() < 0.01, "16 by 9: {add:?}");
-
-        let at = add.center();
-        for events in [vec![Event::PointerMoved(at)], vec![press(at, true)], vec![press(at, false)]] {
-            frame(&mut state, events).drop_without_applying_deltas();
-        }
-        assert_eq!(state.media_request.take(), Some(MediaRequest::Choose));
-        ctx.memory_mut(|memory| memory.request_focus(media_add_tile_id()));
-        frame(&mut state, vec![key(egui::Key::Enter)]).drop_without_applying_deltas();
-        assert_eq!(state.media_request.take(), Some(MediaRequest::Choose));
-
-        let to = state.media_tiles[0].center();
-        for events in [vec![press(at, true)], vec![Event::PointerMoved(to)], vec![press(to, false)]] {
-            frame(&mut state, events).drop_without_applying_deltas();
-        }
-        assert!(state.media_request.is_none() && state.sweep.is_none());
-        assert_eq!(state.picked_media, [1]);
-        assert_eq!(state.media_anchor, Some(1));
-
-        state.media_hidden = true;
-        let output = frame(&mut state, vec![]);
-        let count = tn("media.items", show.media().len() as u64, "{n} item", "{n} items", &[]);
-        assert!(place_of(&output, &count).is_some(), "the count only includes media items");
-        output.drop_without_applying_deltas();
-
-        state.media_hidden = false;
-        state.media_playlist_shown = playlist;
-        for _ in 0..2 {
-            frame(&mut state, vec![]).drop_without_applying_deltas();
-        }
-        assert!(ctx.read_response(media_add_tile_id()).is_none());
     }
 
     #[test]
@@ -13308,43 +12815,6 @@ pub mod tests {
             |state, _| state.announcement_request.is_none(),
             |state, _| state.announcement_request == Some(None),
         );
-    }
-
-    #[test]
-    fn media_playlist_play_and_stop_ignore_enter_and_space_when_focused() {
-        use crate::home::MediaRequest;
-        let ctx = egui::Context::default();
-        let mut state = HomeState::default();
-        let id = sp_model::Uuid::new_v4();
-        let drawn = std::cell::Cell::new(None);
-        let menu = |state: &mut HomeState, events: Vec<Event>, time: f64| {
-            let raw = RawInput {
-                screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(400.0, 300.0))),
-                time: Some(time),
-                events,
-                ..RawInput::default()
-            };
-            let output = ctx.run_ui(raw, |ui| {
-                drawn.set(Some(media_playlist_play_id(ui)));
-                media_playlist_play_key(ui, state, id, false, pos2(20.0, 40.0));
-            });
-            output.drop_without_applying_deltas();
-            Vec::new()
-        };
-        menu(&mut state, vec![], 0.1);
-        let button = drawn.get().expect("the play button was drawn");
-        for (playing, request) in [(None, Some(id)), (Some(id), None)] {
-            state.media_playing = playing;
-            state.media_request = None;
-            pressed_only_by_the_pointer(
-                &ctx,
-                &mut state,
-                button,
-                menu,
-                |state, _| state.media_request.is_none(),
-                |state, _| state.media_request == Some(MediaRequest::PlayPlaylist(request)),
-            );
-        }
     }
 
     #[test]

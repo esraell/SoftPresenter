@@ -184,7 +184,6 @@ fn cases() -> Vec<(String, Drawn)> {
     case(
         "NDI media menus",
         draw(vec2(800.0, 600.0), |ui| {
-            crate::studio::add_ndi_source(ui, &mut state);
             crate::studio::ndi_item_controls(ui, &mut state, &ndi, &ndi_settings);
             crate::studio::ndi_source_choices(ui, &mut state, &ndi);
             crate::studio::ndi_sound_control(ui, &sp_model::NdiMedia { muted: true, ..ndi_settings.clone() });

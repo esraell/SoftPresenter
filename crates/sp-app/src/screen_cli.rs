@@ -739,7 +739,11 @@ impl crate::App {
                     let columns =
                         value.parse::<usize>().ok().filter(|c| (1..=12).contains(c)).ok_or("columns is 1 to 12.")?;
                     said.push(format!("{columns} slides across"));
-                    changes.push(Box::new(move |state| state.columns = columns));
+                    // So many across, whatever size View › Size had chosen.
+                    changes.push(Box::new(move |state| {
+                        state.columns = columns;
+                        state.slide_size = None;
+                    }));
                 }
                 // As Settings › Language: the app's own words, now (remote pages are
                 // sent the change, in their words too).

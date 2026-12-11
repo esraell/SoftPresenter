@@ -1021,6 +1021,10 @@ pub struct Prefs {
     pub media_transition: Option<sp_model::Transition>,
     /// How many slides fit across the grid, and the view: `grid`, `easy` or `table`.
     pub columns: usize,
+    /// The slide tiles' width chosen in View › Size; without one, `columns` says how many go
+    /// across.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub slide_size: Option<u16>,
     pub slide_view: String,
     /// From before screens were listed: the name the screen was sent under over NDI, and
     /// whether it was on. Read once, to make that screen; no longer written.
@@ -1167,6 +1171,7 @@ impl Default for Prefs {
             transition: None,
             media_transition: None,
             columns: 4,
+            slide_size: None,
             slide_view: "grid".to_owned(),
             ndi_name: "SoftPresenter Audience".to_owned(),
             ndi_on: false,

@@ -73,9 +73,19 @@ pub struct Grid {
     pub width: f32,
 }
 
+/// How many slide tiles go across a row `across` wide (the width between the scroll's edges):
+/// with a size chosen in View › Size, as many as fit at that width (each is then stretched to
+/// fill the row, so none is narrower than was chosen, while two fit); without one, as many as
+/// the settings say.
+pub fn tiles_across(state: &HomeState, across: f32) -> usize {
+    let Some(size) = state.slide_size else { return state.columns };
+    let inner = (across - 2.0 * INSET).max(40.0);
+    (((inner + GAP_X) / (f32::from(size) + GAP_X)).floor() as usize).clamp(2, 7)
+}
+
 impl Grid {
-    /// `across` is the width between the scroll's edges; `wanted` how many tiles the slider
-    /// asks for in a row (2 to 7). Fewer stand in a row when the room is narrow, so no tile
+    /// `across` is the width between the scroll's edges; `wanted` how many tiles are asked
+    /// for in a row (2 to 7: [`tiles_across`]). Fewer stand in a row when the room is narrow, so no tile
     /// is too small to read.
     pub fn new(view: SlideView, across: f32, wanted: usize) -> Grid {
         let inner = (across - 2.0 * INSET).max(40.0);
@@ -1024,7 +1034,8 @@ pub fn slide_scroll(
         .auto_shrink([false, false]);
     let room = ui.available_rect_before_wrap();
     let across = (room.width() - 2.0 * EDGE).max(60.0);
-    let grid = Grid::new(view, across, state.columns);
+    let grid = Grid::new(view, across, tiles_across(state, across));
+    state.slide_tile_wide = grid.tile.x;
     let columns = ListColumns::new(view, room.left() + EDGE, across);
     let shapes: Vec<Shape> = decks.iter().map(|deck| shape_of(ui, state, deck, &grid, &columns)).collect();
     let (places, total) = lay_out(&shapes, &grid);
@@ -3195,9 +3206,6 @@ pub fn slide_area(
             reflow_editor(ui, &song.title, state);
             return;
         }
-        // The bar under the slides: the transition, Continuous, Undo and Redo, the slide view
-        // and the slide size.
-        crate::studio::dock_bar(ui, state);
         // Operator notes: the notes of the slide on screen, or of the one picked out.
         if state.show_notes {
             let at = show.live().or(state.selected_slide).or(show.cursor());
@@ -3262,7 +3270,7 @@ pub fn found_grid(
     egui::ScrollArea::vertical().id_salt("bible found slides").auto_shrink([false, false]).show(ui, |ui| {
         let origin = ui.max_rect().min;
         let across = (ui.available_width() - 2.0 * EDGE).max(60.0);
-        let grid = Grid::new(SlideView::Grid, across, state.columns);
+        let grid = Grid::new(SlideView::Grid, across, tiles_across(state, across));
         let left = origin.x + EDGE + INSET;
         let head = crate::bible_page::FOUND_HEAD;
         let tile = vec2(grid.tile.x, grid.tile.y + FOUND_WORDS);
@@ -4486,31 +4494,19 @@ mod tests {
         assert!(state.bible.go_live.is_none());
     }
 
-    /// How far Redo is from Undo in the bar.
-    const UNDO_STEP: f32 = 70.0;
-
     #[test]
-    fn the_bar_under_the_slides_switches_continuous_and_asks_for_undo() {
+    fn undo_and_redo_in_the_row_over_the_media_ask_for_them_and_are_greyed_with_nothing_to_take_back() {
+        use crate::media_row::{RowKey, key_id};
         let (show, mut state) = playlist(&[("Alpha", 2)]);
         let (ctx, mut time) = (egui::Context::default(), 0.0);
         run(&ctx, &show, &mut state, Vec::new(), &mut time);
-        // The bar is over the media strip, at the foot of the middle column, which starts
-        // after the left column. In it: the transition switch, a line, Continuous, a line,
-        // Undo and Redo.
-        // (The media section under it shows a row and a half, which is that much more than the
-        // one row of 100 the 151 was counted for.)
-        let rows = crate::studio::media_bin_height(1) - 100.0;
-        let middle = 800.0 - crate::studio::GAP - 151.0 - rows - 49.0 + 25.0;
-        let left = crate::studio::LEFT_WIDTH + 2.0 * crate::studio::GAP + 20.0;
-        let continuous = pos2(left + 210.7 + 13.0 + 47.0, middle);
-        let asked = click(&ctx, &show, &mut state, continuous, &mut time);
-        assert!(state.continuous, "Continuous is switched on");
+        // The row is in the media panel, at the foot of the middle column.
+        let place = |key: RowKey| ctx.read_response(key_id(key)).expect("the key is in the row").rect.center();
+        let (undo, redo) = (place(RowKey::Undo), place(RowKey::Redo));
+        assert!(undo.x > crate::studio::LEFT_WIDTH && undo.x < redo.x && (undo.y - redo.y).abs() < 0.01);
+        // With nothing to undo the key is greyed and asks for nothing.
+        let asked = click(&ctx, &show, &mut state, undo, &mut time);
         assert!(asked.is_empty(), "{asked:?}");
-        click(&ctx, &show, &mut state, continuous, &mut time);
-        assert!(!state.continuous, "and off again");
-        let undo = continuous + vec2(47.0 + 13.0 + 29.0, 0.0);
-        // With nothing to undo the button is greyed and asks for nothing.
-        click(&ctx, &show, &mut state, undo, &mut time);
         assert_eq!(state.menu_asked, None, "greyed: nothing to undo");
         state.show_history = (true, false);
         run(&ctx, &show, &mut state, Vec::new(), &mut time);
@@ -4518,12 +4514,12 @@ mod tests {
         assert_eq!(state.menu_asked, Some(crate::menubar::Action::Undo));
         state.menu_asked = None;
         // Redo, next to it, is still greyed.
-        click(&ctx, &show, &mut state, undo + vec2(UNDO_STEP, 0.0), &mut time);
+        click(&ctx, &show, &mut state, redo, &mut time);
         assert_eq!(state.menu_asked, None, "greyed: nothing to redo");
-        // The transition: Cut is the first part of the switch.
-        assert_ne!(state.transition.kind, sp_model::TransitionKind::Cut);
-        click(&ctx, &show, &mut state, pos2(left + 20.0, middle), &mut time);
-        assert_eq!(state.transition.kind, sp_model::TransitionKind::Cut);
+        state.show_history = (true, true);
+        run(&ctx, &show, &mut state, Vec::new(), &mut time);
+        click(&ctx, &show, &mut state, redo, &mut time);
+        assert_eq!(state.menu_asked, Some(crate::menubar::Action::Redo));
         assert!(show.live().is_none());
     }
 

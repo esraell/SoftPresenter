@@ -1230,6 +1230,73 @@ pub fn menu_line(ui: &mut egui::Ui) {
     ui.painter().hline(rect.x_range(), rect.center().y + 0.5, Stroke::new(1.0, light(0.05)));
 }
 
+/// A row of a [`menu`] that can't be chosen now (Move Earlier on the first tile): its words
+/// faint, nothing under the pointer, no click. `ticks` keeps the room for a tick at its left.
+/// The caller says why (`quick_help::Hint::greyed`).
+pub fn menu_row_greyed(ui: &mut egui::Ui, ticks: bool, words: &str) -> egui::Response {
+    let galley = ui.painter().layout_no_wrap(words.to_owned(), FontId::proportional(13.0), TEXT_FAINT);
+    let before = if ticks { 26.0 } else { 10.0 };
+    let wide = before + galley.size().x + 14.0;
+    let wide = if ui.is_sizing_pass() { wide } else { wide.max(ui.available_width()) };
+    let (rect, response) = ui.allocate_exact_size(vec2(wide, 28.0), Sense::hover());
+    ui.painter().galley(pos2(rect.min.x + before, rect.center().y - galley.size().y / 2.0), galley, TEXT_FAINT);
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::MenuItem, false, words));
+    response
+}
+
+/// How tall a [`menu_heading`] is.
+pub const MENU_HEADING: f32 = 20.0;
+
+/// A small heading over a group of a [`menu`]'s rows ("Slides go on with"): faint capitals in
+/// the fixed-width face, nearer the rows under it than those over it. Nothing to click.
+pub fn menu_heading(ui: &mut egui::Ui, words: &str) {
+    let said = words.to_uppercase();
+    let galley = spaced(ui, &said, fixed_semibold(9.5), TEXT_FAINT, 0.665);
+    let wide = 8.0 + galley.size().x + 14.0;
+    let wide = if ui.is_sizing_pass() { wide } else { wide.max(ui.available_width()) };
+    let (rect, response) = ui.allocate_exact_size(vec2(wide, MENU_HEADING), Sense::hover());
+    let at = pos2(rect.min.x + 8.0, rect.min.y + 6.0 + (12.0 - galley.size().y) / 2.0);
+    ui.painter().galley(at, galley, TEXT_FAINT);
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &said));
+}
+
+/// A row of a [`menu`] that opens another menu beside it (Scaling, At the End): as a
+/// [`menu_row`], with a small arrow at its right. `ticks` keeps the room for a tick at its
+/// left, as the rows of a menu of choices do. The menu it opens is a plate too, and its rows
+/// are [`menu_row`]s. Returns the row's response, and what `contents` returned while it is open.
+pub fn menu_sub<R>(
+    ui: &mut egui::Ui,
+    ticks: bool,
+    words: &str,
+    contents: impl FnOnce(&mut egui::Ui) -> R,
+) -> (egui::Response, Option<R>) {
+    use egui::containers::menu::{MenuConfig, SubMenu};
+    let galley = ui.painter().layout_no_wrap(words.to_owned(), FontId::proportional(13.0), TEXT);
+    let before = if ticks { 26.0 } else { 10.0 };
+    let wide = before + galley.size().x + 14.0 + 18.0;
+    let wide = if ui.is_sizing_pass() { wide } else { wide.max(ui.available_width()) };
+    let (rect, response) = ui.allocate_exact_size(vec2(wide, 28.0), Sense::click());
+    // Under the words, which are drawn once it is known whether its menu is open.
+    let ground = ui.painter().add(Shape::Noop);
+    let config = MenuConfig::new().style(|style: &mut egui::Style| {
+        egui::containers::menu::menu_style(style);
+        style.visuals.window_fill = MENU;
+        style.visuals.window_stroke = Stroke::new(1.0, Color32::BLACK);
+        style.visuals.menu_corner_radius = round(10.0);
+        style.spacing.menu_margin = egui::Margin::same(5);
+    });
+    let shown = SubMenu::new().config(config).show(ui, &response, |ui| menu_body(ui, contents));
+    let painter = ui.painter();
+    if response.hovered() || response.has_focus() || shown.is_some() {
+        painter.set(ground, Shape::rect_filled(rect, 6.0, SEL));
+    }
+    painter.galley(pos2(rect.min.x + before, rect.center().y - galley.size().y / 2.0), galley, TEXT);
+    let arrow = Rect::from_center_size(pos2(rect.max.x - 13.0, rect.center().y), vec2(11.0, 11.0));
+    icons::paint(painter, Icon::ChevronRight, arrow, TEXT_DIM);
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::MenuItem, response.enabled(), words));
+    (response, shown.map(|shown| shown.inner))
+}
+
 // ───────────────────────────── fields ─────────────────────────────
 
 /// A field to type in, whose text the caller keeps while it is typed (a message to show, a

@@ -266,6 +266,13 @@ pub struct HomeState {
     /// How slides are laid out, and how many fit across the grid (2 to 7).
     pub slide_view: SlideView,
     pub columns: usize,
+    /// The slide tiles' width chosen in View › Size (see `media_row::SLIDE_SIZES`): as many
+    /// stand in a row as fit at that width, each stretched to fill it. None until one is
+    /// chosen, and then `columns` says how many go across, as a list from before says it.
+    pub slide_size: Option<u16>,
+    /// How wide the slide tiles were last drawn: with no size chosen, View › Size ticks the
+    /// step nearest to it.
+    pub slide_tile_wide: f32,
     /// The slide picked out without being shown, by a right-click.
     pub selected_slide: Option<SlideRef>,
     /// Whether one slide fades into the next, and over how many seconds.
@@ -2246,6 +2253,8 @@ impl Default for HomeState {
         HomeState {
             slide_view: SlideView::Grid,
             columns: 4,
+            slide_size: None,
+            slide_tile_wide: 0.0,
             selected_slide: None,
             transition: sp_model::Transition::default(),
             media_transition: sp_model::Transition::default(),
@@ -3338,6 +3347,7 @@ impl HomeState {
             transition: Some(self.transition),
             media_transition: Some(self.media_transition),
             columns: self.columns,
+            slide_size: self.slide_size,
             slide_view: match self.slide_view {
                 SlideView::Grid => "grid",
                 SlideView::Easy => "easy",
@@ -3404,6 +3414,7 @@ impl HomeState {
         });
         self.media_transition = prefs.media_transition.unwrap_or_default();
         self.columns = prefs.columns.clamp(2, 7);
+        self.slide_size = prefs.slide_size;
         self.slide_view = match prefs.slide_view.as_str() {
             "easy" => SlideView::Easy,
             "table" => SlideView::Table,
@@ -6616,6 +6627,8 @@ pub enum MediaRequest {
     AddAsSlide(usize),
     /// How an item fills the screen, and whether a video loops.
     Look(usize, sp_model::ImageFit, bool),
+    /// What a video (by its id) does at its end, wherever it plays.
+    AtEnd(sp_model::Uuid, sp_model::VideoEnd),
     /// Play a media playlist item after item on the media layer, or stop (`None`).
     PlayPlaylist(Option<sp_model::Uuid>),
     /// Choose a folder for a media playlist to follow, or stop following one (`false`).
@@ -16140,8 +16153,9 @@ mod tests {
     }
 
     #[test]
-    fn the_add_tile_is_as_big_as_a_picture_whatever_the_bin_shows() {
-        use crate::studio::{MEDIA_PICTURE, MEDIA_ROW, MEDIA_TILE, media_add_tile_id};
+    fn the_add_tile_is_as_big_as_a_tile_whatever_the_bin_shows() {
+        use crate::media_row::add_tile_id;
+        use crate::studio::{MEDIA_PICTURE, MEDIA_ROW, MEDIA_TILE};
         // One, two and three and a half rows, in windows that hold different numbers in a row,
         // with the Add tile beside the last picture and starting a row of its own.
         for chosen in crate::studio::MEDIA_ROWS {
@@ -16157,13 +16171,13 @@ mod tests {
                     let (mut run, mut state) =
                         (MediaRun::sized(wide, high), HomeState { media_rows: chosen, ..HomeState::default() });
                     run.settle(&show, &mut state);
-                    let add = run.ctx.read_response(media_add_tile_id()).expect("an Add tile").rect;
+                    let add = run.ctx.read_response(add_tile_id()).expect("an Add tile").rect;
                     let said = format!("{count} pictures, {chosen} rows, {wide} by {high}");
                     let pictures: Vec<Rect> =
                         state.media_tiles.iter().map(|tile| Rect::from_min_size(tile.min, MEDIA_PICTURE)).collect();
                     assert_eq!(pictures.len(), count, "{said}");
-                    assert!((add.size() - pictures[0].size()).length() < 0.01, "as big as a picture: {said}");
-                    assert!((add.width() * 9.0 - add.height() * 16.0).abs() < 0.01, "16 by 9: {said}");
+                    // A tile's size: its frame is a picture's, and its word is where a name is.
+                    assert!((add.size() - MEDIA_TILE).length() < 0.01, "as big as a tile: {said}");
                     let (first, last) = (pictures[0], pictures[count - 1]);
                     let place = if count % columns == 0 {
                         pos2(first.min.x, last.min.y + MEDIA_ROW)
@@ -16216,7 +16230,7 @@ mod tests {
             // kept round the rows.
             let past = rows[0][columns - 1].max.x + 10.0 + MEDIA_TILE.x;
             assert!(past > section.max.x - 40.0, "another tile would have fitted in a row at {wide}");
-            assert_eq!(columns, crate::studio::media_columns(section.width() - 40.0));
+            assert_eq!(columns, crate::studio::media_columns(section.width() - 34.0));
             columns_seen.push(columns);
         }
         assert!(columns_seen[1] < columns_seen[0] && columns_seen[0] < columns_seen[2], "{columns_seen:?}");
@@ -16301,8 +16315,8 @@ mod tests {
         assert_eq!(media_rows_that_fit(three - MEDIA_ROW - 1.0), 1);
         assert_eq!((media_rows_that_fit(0.0), media_rows_that_fit(9000.0)), (1, 3));
         let show = show_with_pictures(60);
-        // Where the slides' room ends and the bar over the media section begins: the section's
-        // top edge, less the bar. The slides' room starts under the song's title bar.
+        // Where the slides' room ends: the section's top edge. The slides' room starts under
+        // the song's title bar.
         let rows_and_room = |high: f32, chosen: u8| {
             let (mut run, mut state) =
                 (MediaRun::sized(1100.0, high), HomeState { media_rows: chosen, ..HomeState::default() });
@@ -16315,7 +16329,7 @@ mod tests {
         // Three and a half chosen: a tall window shows them, a 700-high one shows what leaves
         // the slides their room, and a small one a row and a half. The choice itself is kept.
         let mut last = 4;
-        for high in [1000.0, 800.0, 700.0, 620.0, 520.0] {
+        for high in [1000.0, 800.0, 700.0, 690.0, 620.0, 520.0] {
             let (shown, whole, kept, top) = rows_and_room(high, 3);
             assert_eq!(kept, 3, "the choice is kept at {high}");
             assert_eq!(usize::from(shown), whole, "as many whole rows in sight as it says at {high}");
@@ -16324,18 +16338,18 @@ mod tests {
             let (_, _, _, top_at_one) = rows_and_room(high, 1);
             assert!((top_at_one - top - f32::from(shown - 1) * MEDIA_ROW).abs() < 0.01, "at {high}");
             // More than a row and a half is shown only where the slides keep their room over the
-            // bar (which is 49 high, and the slides start below the window's top).
+            // section (the slides start below the window's top).
             if shown > 1 {
-                assert!(top - 49.0 >= MEDIA_SLIDES_KEEP, "{shown} rows at {high} leave the slides {}", top - 49.0);
+                assert!(top >= MEDIA_SLIDES_KEEP, "{shown} rows at {high} leave the slides {top}");
             }
             last = shown;
         }
         assert_eq!(rows_and_room(1000.0, 3).0, 3);
-        assert_eq!(rows_and_room(700.0, 3).0, 2, "at 1100 by 700, two and a half is what fits");
+        assert_eq!(rows_and_room(690.0, 3).0, 2, "at 1100 by 690, two and a half is what fits");
         assert_eq!(rows_and_room(520.0, 3).0, 1);
-        // The grip doesn't offer rows the window can't afford: dragged far up in the 700-high
+        // The grip doesn't offer rows the window can't afford: dragged far up in the 690-high
         // window it gives two and a half, and the choice is that.
-        let (mut run, mut state) = (MediaRun::sized(1100.0, 700.0), HomeState::default());
+        let (mut run, mut state) = (MediaRun::sized(1100.0, 690.0), HomeState::default());
         run.settle(&show, &mut state);
         let grip = state.media_grip_place.expect("the grip").center();
         run.drag(&show, &mut state, grip, grip - vec2(0.0, 5.0 * MEDIA_ROW), 1, true);
@@ -16348,63 +16362,6 @@ mod tests {
         let grip = state.media_grip_place.expect("the grip").center();
         tall.drag(&show, &mut state, grip, grip - vec2(0.0, 5.0 * MEDIA_ROW), 1, true);
         assert_eq!(state.media_rows, 3);
-    }
-
-    /// A media playlist's own view is taller than All Media by its line of keys only where the
-    /// slides keep their least room over the bar; in a shorter window the section's top edge
-    /// stays where All Media has it (the line takes its room from the tiles), so the slides
-    /// are never shorter for it than they are with All Media. At 1100 by 700 it has all its room.
-    #[test]
-    fn a_media_playlists_line_never_takes_the_slides_below_their_least_room() {
-        use crate::studio::{MEDIA_SLIDES_KEEP, PLAYLIST_BAR, playlist_bar_room};
-        assert_eq!(playlist_bar_room(9000.0, 1), PLAYLIST_BAR);
-        assert_eq!(playlist_bar_room(0.0, 1), 0.0);
-        let show = show_with_pictures(60);
-        let mut playlist = crate::media::Playlist::new("Loop".to_owned());
-        playlist.files = show.media().iter().map(|item| item.path.clone()).collect();
-        let top = |high: f32, shown: bool| {
-            let mut state = HomeState {
-                media_playlist_shown: shown.then_some(playlist.id),
-                media_playlists: vec![playlist.clone()],
-                ..HomeState::default()
-            };
-            let mut run = MediaRun::sized(1100.0, high);
-            run.settle(&show, &mut state);
-            (state.media_grip_place.expect("the grip").min.y, state.media_rows.min(state.media_rows_fit))
-        };
-        // Where the section's top edge is when the line has all its room, part of it, none.
-        let (mut whole, mut part, mut none) = (Vec::new(), Vec::new(), Vec::new());
-        for high in (480..=1000).rev().step_by(10).map(|high| high as f32) {
-            let ((all, all_rows), (list, rows)) = (top(high, false), top(high, true));
-            if rows != all_rows {
-                // A row fewer than All Media, to make room for the line: never taller than it.
-                assert!(rows < all_rows && list >= all - 0.01, "{rows} rows against {all_rows} at {high}");
-                continue;
-            }
-            // The same rows shown: the playlist's section is taller by the line, or by less.
-            let taller = all - list;
-            assert!((-0.01..=PLAYLIST_BAR + 0.01).contains(&taller), "{taller} taller at {high}");
-            if taller > PLAYLIST_BAR - 0.01 {
-                whole.push(list);
-            } else if taller > 0.01 {
-                part.push(list);
-            } else {
-                none.push(list);
-            }
-        }
-        assert!(!whole.is_empty() && !part.is_empty() && !none.is_empty(), "the scan saw every case");
-        // With part of its room, the top edge is where the slides have exactly their least
-        // room: the same place at every such height. With all of it the edge is no higher than
-        // that (the slides have at least their least room), and with none it is lower (the
-        // slides had less than that already, with All Media too, and lose nothing more).
-        let least = part[0];
-        assert!(part.iter().all(|top| (top - least).abs() < 0.01), "{part:?}");
-        assert!(whole.iter().all(|top| *top >= least - 0.01), "the slides keep their room: {whole:?} {least}");
-        assert!(none.iter().all(|top| *top <= least + 0.01), "{none:?} {least}");
-        assert!(least - 49.0 >= MEDIA_SLIDES_KEEP, "{least}");
-        // The smallest window has room for the whole line.
-        let ((all, _), (list, _)) = (top(700.0, false), top(700.0, true));
-        assert!((all - list - PLAYLIST_BAR).abs() < 0.01, "at 1100 by 700 the line has its room: {}", all - list);
     }
 
     #[test]
