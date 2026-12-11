@@ -13413,6 +13413,12 @@ impl App {
             if shown && !was_shown && newest != seen {
                 home_window.request_redraw_for(|| repaints::Why::LivePreview);
             }
+            // The screens' thread draws a stage screen's picture only while the window shows
+            // the preview: shown again, it is asked for again (the picture there was is shown
+            // until it comes).
+            if shown && !was_shown && running.stage_preview_live {
+                output.send(OutputMsg::PreviewScreen(running.preview_from_screens));
+            }
         }
         repaints::painted(times);
 

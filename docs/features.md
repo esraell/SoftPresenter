@@ -1607,12 +1607,18 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   preview then shows what that one screen shows, drawn as it draws it (its own theme, layers and
   colour, or a stage screen's own layout), and the readout's second line says "Looking at"
   its name; a screen switched off or whose display is not connected says so over the picture.
-  Audience or Stage goes back. The screens' thread draws the same one preview picture as
-  before, for the screen chosen, so nothing it does costs more. The readout no longer names
-  the video playing (the row under it has the video's keys).
-- **The preview moves as the screens do**: while its picture is in view (not in the Edit view,
-  nor with the window covered or minimised), the window is drawn for each picture the screens'
-  thread draws for it, a playing video's too: about thirty a second at most. Looking at the
+  Audience or Stage goes back. For an audience screen the screens' thread draws the same one
+  preview picture as before, for the screen chosen. For a stage screen it draws a second one
+  beside the audience's (which the phone pages go on being sent), and only while the window
+  shows the preview: two small pictures for each drawing of the preview then, one otherwise.
+  The readout no longer names the video playing (the row under it has the video's keys).
+- **The preview moves as the screens do**: while its picture is in view, the window is drawn
+  for each picture the screens' thread draws for it, a playing video's too: about thirty a
+  second, forty at most. Not in view, the window is left asleep: in the Edit view on every
+  system; minimised on macOS, Windows and X11; covered by other windows on macOS and X11 only.
+  Windows and Wayland don't say when a window is covered, and Wayland doesn't say when it is
+  minimised, so there the window goes on being drawn for the preview behind what covers it
+  while a video plays. Looking at the
   stage, the picture is a stage screen's own (the one looked at, or the first), drawn by the
   screens' thread as that screen draws it, so a video in a picture of the audience screen on
   its layout plays there, and a fade shows as on the stage; with no stage screen, or with the

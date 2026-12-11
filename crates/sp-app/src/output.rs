@@ -433,8 +433,9 @@ pub enum OutputMsg {
     /// The operator's live preview looks at one screen, drawn as that screen draws it (an
     /// audience screen with its own theme and layers; a stage screen with its layout, the time
     /// and its pictures of other screens, as the people on stage see it), or with `None` at
-    /// what the room sees. Only the preview is drawn again: it is the same one picture, drawn
-    /// for another screen.
+    /// what the room sees. Only the preview is drawn again. A stage screen's picture is drawn
+    /// beside the audience's (see [`LivePreview`]), and only while the window shows the
+    /// preview: the window asks for the same stage screen again when it shows it again.
     PreviewScreen(Option<Uuid>),
     /// How a screen's window is to draw its X now (see `close_button`), or `None` for no X. Only
     /// that window is shown again, with the picture it has: nothing is painted, and nothing
@@ -966,6 +967,31 @@ fn video_drawing(steady: bool, second: bool, audience: bool) -> Which {
 /// the preview looks at a stage screen (`stage`), which shows the time as they do.
 fn preview_follows(which: Which, shows_video: bool, stage: bool) -> bool {
     which == Which::All || which.takes(shows_video, stage)
+}
+
+/// Which of the live preview's two pictures a drawing of it draws: the audience's (the phone
+/// pages' too) and that of the stage screen the operator's preview looks at, each asked for
+/// with `audience` and `stage`.
+///
+/// A playing video's pictures are drawn at most every [`LIVE_PREVIEW_EVERY`]: a drawing that
+/// isn't for a new picture (`new_picture`) is left out when the last was drawn less than that
+/// ago (`since_last`, with `plays_video`). The stage screen's picture drawn for the time on it
+/// (`for_time`) passes that: left out, with a video of fifty or sixty pictures a second, the
+/// preview's clock kept the second before until the next one.
+///
+/// The stage screen's picture is for the operator's window alone, so it is drawn only while
+/// the window shows the preview (`shown`: not in the Edit view, minimised or covered). The
+/// audience's is drawn whether or not it does, for the phone pages.
+struct PreviewAsk {
+    new_picture: bool,
+    audience: bool,
+    stage: bool,
+    for_time: bool,
+}
+
+fn preview_parts(ask: &PreviewAsk, plays_video: bool, since_last: Duration, shown: bool) -> (bool, bool) {
+    let too_soon = !ask.new_picture && plays_video && since_last < LIVE_PREVIEW_EVERY;
+    (ask.audience && !too_soon, ask.stage && shown && (ask.for_time || !too_soon))
 }
 
 /// Whether two screens show the same picture at the same size: one screen, or two that both
@@ -3484,7 +3510,11 @@ fn serve(output: &mut Output, rx: &Receiver<OutputMsg>) {
                     }
                 }
                 OutputMsg::PreviewScreen(screen) => {
-                    if output.preview_screen != screen {
+                    // A stage screen asked for again: the window shows the preview again (it
+                    // was in the Edit view, minimised or covered), and that screen's picture,
+                    // not drawn meanwhile, is drawn now.
+                    let again = screen.is_some_and(|id| output.is_stage(id));
+                    if output.preview_screen != screen || again {
                         output.preview_screen = screen;
                         preview_again = true;
                     }
@@ -3516,7 +3546,8 @@ fn serve(output: &mut Output, rx: &Receiver<OutputMsg>) {
             let frame = output.frame.clone();
             output.preview_fade = None;
             output.preview_shown = None;
-            output.draw_live_preview(&frame, true, true, true);
+            let ask = PreviewAsk { new_picture: true, audience: true, stage: true, for_time: true };
+            output.draw_live_preview(&frame, ask);
         }
         if nothing_else {
             // Only the NDI pictures are drawn, and only if the change of count asks for it.
@@ -5038,16 +5069,16 @@ impl Output {
     /// preview goes on showing what they would show, the video playing (the window says over
     /// it that they are off): the operator sees what goes up when they are switched on again.
     ///
-    /// `audience` and `stage` say which of the two pictures the drawing is for: the audience's
-    /// (the phone pages' too), and that of the stage screen the operator's preview looks at,
-    /// if it looks at one (`draw_stage_preview`).
-    fn draw_live_preview(&mut self, frame: &Frame, new_picture: bool, audience: bool, stage: bool) {
+    /// `ask` says which of the two pictures the drawing is for: the audience's (the phone
+    /// pages' too), and that of the stage screen the operator's preview looks at, if it looks
+    /// at one (`draw_stage_preview`); see `preview_parts` for which are drawn.
+    fn draw_live_preview(&mut self, frame: &Frame, ask: PreviewAsk) {
         if self.preview_targets.len() < 2 {
             return;
         }
-        if !new_picture && self.plays_video() && self.previewed_at.elapsed() < LIVE_PREVIEW_EVERY {
-            return;
-        }
+        let new_picture = ask.new_picture;
+        let shown = self.live_preview.shown_in_window.load(std::sync::atomic::Ordering::Acquire);
+        let (audience, stage) = preview_parts(&ask, self.plays_video(), self.previewed_at.elapsed(), shown);
         if stage {
             self.draw_stage_preview(frame);
         }
@@ -5312,7 +5343,9 @@ impl Output {
             .filter(|id| self.is_stage(*id))
             .is_some_and(|id| preview_follows(which, self.drawing_motion().shows_video(id) || off_plays, true));
         if audience || stage {
-            self.draw_live_preview(&frame, new_picture, audience, stage);
+            // (A drawing that draws the stage screens for the time is for the time here too.)
+            let for_time = which != Which::Moving;
+            self.draw_live_preview(&frame, PreviewAsk { new_picture, audience, stage, for_time });
         }
         if fading || ndi_fading {
             self.fade_step();
@@ -5671,9 +5704,13 @@ impl Output {
     }
 
     /// True while the operator's live preview looks at a stage screen, with the stage screens
-    /// on: it shows the time, as they do, whether or not one of them is shown anywhere.
+    /// on, and the window shows the preview: it shows the time, as they do, whether or not one
+    /// of them is shown anywhere.
     fn stage_preview_ticks(&self) -> bool {
-        self.stage_on && self.previews_stage() && self.preview_targets.len() >= 4
+        self.stage_on
+            && self.previews_stage()
+            && self.preview_targets.len() >= 4
+            && self.live_preview.shown_in_window.load(std::sync::atomic::Ordering::Acquire)
     }
 
     /// True when an audience screen shows the time or a timer: in a message, or in linked text.
@@ -5985,7 +6022,8 @@ impl Output {
         }
         // So does the operator's preview, while it looks at a stage screen.
         if preview_follows(Which::Stage, false, self.previews_stage()) {
-            self.draw_live_preview(&frame, false, false, true);
+            let ask = PreviewAsk { new_picture: false, audience: false, stage: true, for_time: true };
+            self.draw_live_preview(&frame, ask);
         }
         self.end_round();
     }
@@ -6101,7 +6139,8 @@ impl Output {
         if preview_following {
             // Every step, the last one too: never left out for coming soon after a video's.
             let frame = self.frame.clone();
-            self.draw_live_preview(&frame, true, false, true);
+            let ask = PreviewAsk { new_picture: true, audience: false, stage: true, for_time: false };
+            self.draw_live_preview(&frame, ask);
         }
         self.step_live_preview(Some(amount));
         // NDI pictures that have come back from the GPU are handed over at every step, and the
@@ -9012,6 +9051,54 @@ mod tests {
         // A second begins: a stage screen's preview shows the time, an audience screen's stays.
         assert!(preview_follows(Which::MovingAndStage, false, true) && preview_follows(Which::Stage, false, true));
         assert!(!preview_follows(Which::MovingAndStage, false, false) && !preview_follows(Which::Stage, true, false));
+    }
+
+    /// The stage screen's picture in the live preview is the operator's window's alone: it is
+    /// drawn only while the window shows the preview. The audience's, which the phone pages
+    /// are sent, is drawn either way. (Both were, in the Edit view and with the window
+    /// minimised or covered too: two preview pictures for each of a video's.)
+    #[test]
+    fn the_stage_preview_is_drawn_only_while_the_window_shows_the_preview() {
+        let long = Duration::from_secs(1);
+        let ask = |new_picture, audience, stage, for_time| PreviewAsk { new_picture, audience, stage, for_time };
+        for (new_picture, for_time) in [(true, false), (false, false), (false, true), (true, true)] {
+            for plays_video in [false, true] {
+                // Not shown: the audience's picture only.
+                let both = ask(new_picture, true, true, for_time);
+                assert_eq!(preview_parts(&both, plays_video, long, false), (true, false));
+                // Shown: both.
+                assert_eq!(preview_parts(&both, plays_video, long, true), (true, true));
+                // A drawing for the stage screen alone (the time, a fade's step) draws nothing.
+                let stage = ask(new_picture, false, true, for_time);
+                assert_eq!(preview_parts(&stage, plays_video, long, false), (false, false));
+                assert_eq!(preview_parts(&stage, plays_video, long, true), (false, true));
+                // And nothing is drawn that wasn't asked for.
+                let audience = ask(new_picture, true, false, for_time);
+                assert_eq!(preview_parts(&audience, plays_video, long, true), (true, false));
+            }
+        }
+    }
+
+    /// A video's pictures are drawn in the preview at most every `LIVE_PREVIEW_EVERY`; the
+    /// stage screen's picture drawn for a new second passes that, so the preview's clock never
+    /// keeps the second before. (With sixty pictures a second, the drawing for the second came
+    /// 16 ms after a video's, and was left out about every other time.)
+    #[test]
+    fn the_stage_previews_time_is_drawn_however_soon_after_a_videos_picture() {
+        let ask = |new_picture, audience, stage, for_time| PreviewAsk { new_picture, audience, stage, for_time };
+        let soon = Duration::from_millis(16);
+        assert!(soon < LIVE_PREVIEW_EVERY);
+        // A video's next picture, 16 ms after the last drawn: neither picture is drawn.
+        assert_eq!(preview_parts(&ask(false, true, true, false), true, soon, true), (false, false));
+        // The second begins with that picture: the stage's is drawn, the audience's is not.
+        assert_eq!(preview_parts(&ask(false, true, true, true), true, soon, true), (false, true));
+        assert_eq!(preview_parts(&ask(false, false, true, true), true, soon, true), (false, true));
+        // Not while the window doesn't show the preview.
+        assert_eq!(preview_parts(&ask(false, true, true, true), true, soon, false), (false, false));
+        // Late enough, a new picture, or no video: as asked.
+        assert_eq!(preview_parts(&ask(false, true, true, false), true, LIVE_PREVIEW_EVERY, true), (true, true));
+        assert_eq!(preview_parts(&ask(true, true, true, false), true, soon, true), (true, true));
+        assert_eq!(preview_parts(&ask(false, true, true, false), false, soon, true), (true, true));
     }
 
     #[test]
