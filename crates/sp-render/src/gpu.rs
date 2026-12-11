@@ -1034,4 +1034,27 @@ mod tests {
             assert!(early_stages_on_processor(&named(intel_mac, kind, Backend::Metal)), "{intel_mac}");
         }
     }
+
+    #[test]
+    fn windows_starts_vulkan_and_directx_and_leaves_opengl_for_later() {
+        use vello::util::backends_to_start;
+        use wgpu::Backends;
+        // Windows, nothing asked for: OpenGL is not started with the others, and is what is
+        // started if they give no device.
+        assert_eq!(backends_to_start(true, false, None), (Backends::VULKAN | Backends::DX12, Backends::GL));
+        // A WGPU_BACKEND left empty by the shell asks for nothing.
+        assert_eq!(
+            backends_to_start(true, false, Some(Backends::empty())),
+            (Backends::VULKAN | Backends::DX12, Backends::GL)
+        );
+        // The person's own choice is wgpu's to carry out, as before: what WGPU_BACKEND names,
+        // or every backend when only an adapter or a power preference was named (the adapter
+        // named may be an OpenGL one). Nothing is left for later.
+        assert_eq!(backends_to_start(true, true, Some(Backends::GL)), (Backends::GL, Backends::empty()));
+        assert_eq!(backends_to_start(true, true, Some(Backends::DX12)), (Backends::DX12, Backends::empty()));
+        assert_eq!(backends_to_start(true, true, None), (Backends::default(), Backends::empty()));
+        // A Mac and Linux are as they were.
+        assert_eq!(backends_to_start(false, false, None), (Backends::default(), Backends::empty()));
+        assert_eq!(backends_to_start(false, true, Some(Backends::VULKAN)), (Backends::VULKAN, Backends::empty()));
+    }
 }

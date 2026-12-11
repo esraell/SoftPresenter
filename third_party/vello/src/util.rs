@@ -25,6 +25,57 @@ pub struct RenderContext {
     /// SoftPresenter: when the adapters to make a device from had last been listed (or wgpu had
     /// made its own choice of one), for the app's log of how long each step of its start took.
     pub adapters_listed: Option<std::time::Instant>,
+    /// SoftPresenter: the backends not started with the instance, to be started only if the
+    /// ones that were give no device (see `backends_to_start` and `start_later_backends`).
+    later_backends: wgpu::Backends,
+}
+
+/// SoftPresenter: the environment variables with which a person chooses the graphics
+/// themselves. With any of them set, the instance and the choice of adapter are wgpu's own.
+const ASKED_BY: [&str; 3] = ["WGPU_BACKEND", "WGPU_ADAPTER_NAME", "WGPU_POWER_PREF"];
+
+/// SoftPresenter: true when the person chose the graphics themselves (`ASKED_BY`).
+fn asked_by_env() -> bool {
+    ASKED_BY
+        .iter()
+        .any(|name| std::env::var_os(name).is_some_and(|value| !value.is_empty()))
+}
+
+/// SoftPresenter: the backends an instance is made with, and those left for later, started
+/// only if the first give no device. On Windows, Vulkan and DirectX 12 come first and OpenGL
+/// later: making an instance with OpenGL loads `opengl32.dll` and makes a WGL context at every
+/// start, on PCs that then draw through Vulkan. Everywhere else, and wherever the person chose
+/// the graphics themselves (`asked`: any of `WGPU_BACKEND`, `WGPU_ADAPTER_NAME`,
+/// `WGPU_POWER_PREF`), all of wgpu's own (`from_env`: what `WGPU_BACKEND` names, or every
+/// backend) are started at once and nothing is left for later, as before.
+pub fn backends_to_start(
+    windows: bool,
+    asked: bool,
+    from_env: Option<wgpu::Backends>,
+) -> (wgpu::Backends, wgpu::Backends) {
+    if windows && !asked {
+        (
+            wgpu::Backends::VULKAN | wgpu::Backends::DX12,
+            wgpu::Backends::GL,
+        )
+    } else {
+        (from_env.unwrap_or_default(), wgpu::Backends::empty())
+    }
+}
+
+/// SoftPresenter: an instance with these backends, and wgpu's own flags and options.
+fn instance_with(backends: wgpu::Backends) -> Instance {
+    let flags = wgpu::InstanceFlags::from_build_config().with_env();
+    let memory_budget_thresholds = wgpu::MemoryBudgetThresholds::default();
+    let backend_options = wgpu::BackendOptions::from_env_or_default();
+    Instance::new(wgpu::InstanceDescriptor {
+        // TODO: consider allowing users to pass display handle when constructing a RenderContext
+        display: None,
+        backends,
+        flags,
+        memory_budget_thresholds,
+        backend_options,
+    })
 }
 
 pub struct DeviceHandle {
@@ -39,19 +90,26 @@ impl RenderContext {
         reason = "Creating a wgpu Instance is something which should only be done rarely"
     )]
     pub fn new() -> Self {
-        let backends = wgpu::Backends::from_env().unwrap_or_default();
-        let flags = wgpu::InstanceFlags::from_build_config().with_env();
-        let memory_budget_thresholds = wgpu::MemoryBudgetThresholds::default();
-        let backend_options = wgpu::BackendOptions::from_env_or_default();
-        let instance = Instance::new(wgpu::InstanceDescriptor {
-            // TODO: consider allowing users to pass display handle when constructing a RenderContext
-            display: None,
-            backends,
-            flags,
-            memory_budget_thresholds,
-            backend_options,
-        });
-        Self::with_instance(instance)
+        // SoftPresenter: not every backend is started (`backends_to_start`).
+        let (backends, later) =
+            backends_to_start(cfg!(windows), asked_by_env(), wgpu::Backends::from_env());
+        let mut context = Self::with_instance(instance_with(backends));
+        context.later_backends = later;
+        context
+    }
+
+    /// SoftPresenter: starts the backends left for later (`backends_to_start`) in place of the
+    /// ones the instance was made with, when those gave no device. True when there were any:
+    /// `instance` is then a new one, so a surface made from the one before must be made again
+    /// from it before a device is asked for again. False when a device has been made, or
+    /// nothing was left: nothing is changed then. `refused` keeps what was said before.
+    pub fn start_later_backends(&mut self) -> bool {
+        if self.later_backends.is_empty() || !self.devices.is_empty() {
+            return false;
+        }
+        let backends = std::mem::replace(&mut self.later_backends, wgpu::Backends::empty());
+        self.instance = instance_with(backends);
+        true
     }
 
     /// SoftPresenter: a context on an instance made elsewhere, with no device yet.
@@ -62,6 +120,7 @@ impl RenderContext {
             memory_hints: wgpu::MemoryHints::default(),
             refused: Vec::new(),
             adapters_listed: None,
+            later_backends: wgpu::Backends::empty(),
         }
     }
 
@@ -170,7 +229,14 @@ impl RenderContext {
             None => (!self.devices.is_empty()).then_some(0),
         };
         if compatible.is_none() {
-            return self.new_device(compatible_surface).await;
+            let made = self.new_device(compatible_surface).await;
+            // SoftPresenter: with no window to draw to, the backends left for later are tried
+            // here. With one, its surface belongs to the instance: the caller starts them
+            // (`start_later_backends`), makes the surface again and asks again.
+            if made.is_none() && compatible_surface.is_none() && self.start_later_backends() {
+                return self.new_device(None).await;
+            }
+            return made;
         }
         compatible
     }
@@ -195,12 +261,11 @@ impl RenderContext {
     /// integrated one, then the others, then one that runs on the processor; and within a kind
     /// Vulkan, then DirectX 12, then OpenGL. On an Intel UHD 770 the same tests took 30 seconds
     /// through Vulkan and 235 through DirectX 12 in the signed-in user's session (20 and 72 in a
-    /// service session).
+    /// service session). OpenGL's adapters are listed only once its backend has been started,
+    /// which is after Vulkan and DirectX 12 gave no device (`backends_to_start`).
     async fn adapters_to_try(&self, compatible_surface: Option<&Surface<'_>>) -> Vec<Adapter> {
         use wgpu::{Backend, DeviceType};
-        let asked = ["WGPU_BACKEND", "WGPU_ADAPTER_NAME", "WGPU_POWER_PREF"]
-            .iter()
-            .any(|name| std::env::var_os(name).is_some_and(|value| !value.is_empty()));
+        let asked = asked_by_env();
         // Only Windows lists graphics in an order that cannot be relied on (Vulkan, DirectX 12
         // and OpenGL for one chip); a Mac and Linux keep wgpu's own choice.
         if asked || !cfg!(windows) {

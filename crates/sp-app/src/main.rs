@@ -3872,12 +3872,28 @@ impl App {
         let mut context = RenderContext::new();
         start_steps::mark("graphics instance made");
         context.memory_hints = gpu_memory_hints();
-        let home_surface = context
+        let mut home_surface = context
             .instance
             .create_surface(home_window.clone())
             .map_err(|e| format!("Could not draw to the home window: {e}"))?;
         let making = Instant::now();
-        let Some(device_id) = pollster::block_on(context.device(Some(&home_surface))) else {
+        let mut device_id = pollster::block_on(context.device(Some(&home_surface)));
+        // On Windows only Vulkan and DirectX 12 are started with the app; OpenGL is started
+        // when neither gave a device (a PC whose graphics have neither). The window's surface
+        // belongs to the instance, so it is made again from the new one.
+        if device_id.is_none() && context.start_later_backends() {
+            let why = if context.refused.is_empty() { "none listed".to_owned() } else { context.refused.join("; ") };
+            // Not under "gpu": the first line there names the graphics chosen, and is read so.
+            applog::event("graphics", &format!("Vulkan and DirectX 12 gave no graphics device ({why}): trying OpenGL"));
+            match context.instance.create_surface(home_window.clone()) {
+                Ok(surface) => {
+                    home_surface = surface;
+                    device_id = pollster::block_on(context.device(Some(&home_surface)));
+                }
+                Err(e) => context.refused.push(format!("OpenGL: {e}")),
+            }
+        }
+        let Some(device_id) = device_id else {
             // Why, for the log: the graphics that were tried, and what each said (its
             // compiler refusing a shader the graphics library builds for itself, say).
             let why = if context.refused.is_empty() {

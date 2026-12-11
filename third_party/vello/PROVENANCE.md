@@ -147,6 +147,12 @@ Everything is marked `SoftPresenter:` in the source. Removed from the published 
   field: when the adapters had been listed, for the app's log of how long each step of its
   start took. `RenderContext::with_instance` makes a context on an instance made elsewhere
   (the tests' own, on Linux), so that a new field is filled in one place.
+  On Windows the instance is made with Vulkan and DirectX 12 only, unless one of those three
+  variables is set (`backends_to_start`): upstream starts every backend, and starting OpenGL
+  loads `opengl32.dll` and makes a WGL context at every start. OpenGL is started, in a new
+  instance that takes the first one's place, only when the first gave no device: by
+  `device(None)` itself, and by the caller (`start_later_backends`) where there is a window,
+  whose surface must be made again from the new instance.
 - **`src/lib.rs`, stages on the processor (`RendererOptions::use_cpu`):** Vello can run every
   stage but the last on the processor, "useful for debugging". SoftPresenter draws that way on
   Windows' software graphics (WARP, "Microsoft Basic Render Driver"), whose compiler faults
