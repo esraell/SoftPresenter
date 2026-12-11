@@ -2432,12 +2432,7 @@ pub fn even_switch(
         let on = chosen == Some(index);
         paint_pill(ui.painter(), cell, on, false);
         let ink = if on || response.hovered() { TEXT } else { TEXT_DIM };
-        let words = spaced_within(ui, label, font.clone(), ink, 0.0, cell.width() - 4.0);
-        let at = Align2::CENTER_CENTER.anchor_size(cell.center(), words.size()).min;
-        if words.elided {
-            response = response.full_name(*label);
-        }
-        ui.painter().galley(at, words, ink);
+        ui.painter().text(cell.center(), Align2::CENTER_CENTER, *label, font.clone(), ink);
         if let Some(hint) = hints.get(index) {
             response = response.hint(*hint);
         }

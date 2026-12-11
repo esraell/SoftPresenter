@@ -9,7 +9,6 @@ use sp_model::Uuid;
 
 use super::{HomeState, NewSong};
 use crate::i18n::t;
-use crate::icons::Icon;
 use crate::kept::ListKind;
 use crate::kit::{self, ChoiceLook, Key, Pace};
 use crate::quick_help::Hint;
@@ -43,7 +42,7 @@ impl NewSong {
         }
     }
 
-    fn choose_theme(&mut self, theme: Option<Uuid>) {
+    pub(crate) fn choose_theme(&mut self, theme: Option<Uuid>) {
         self.theme = theme;
         self.theme_set = true;
     }
@@ -52,11 +51,11 @@ impl NewSong {
 impl NewStart {
     pub const ALL: [NewStart; 3] = [NewStart::Words, NewStart::Blank, NewStart::Files];
 
-    /// The start a word names (a capture run's `SOFTPRESENTER_NEW_SONG=blank`); words for any
-    /// other.
+    /// The start a word names (a capture run's `SOFTPRESENTER_NEW_SONG=blank`, or
+    /// `=blank-theme` for blank slides with Main Theme picked by hand); words for any other.
     pub fn named(name: &str) -> NewStart {
         match name {
-            "blank" => NewStart::Blank,
+            "blank" | "blank-theme" => NewStart::Blank,
             "files" => NewStart::Files,
             _ => NewStart::Words,
         }
@@ -92,6 +91,24 @@ const WORDS_TALL: f32 = 128.0;
 const CARD_TALL: f32 = 96.0;
 const FOOT_KEY: f32 = 96.0;
 const FOOT_TALL: f32 = 32.0;
+/// The room down the window, as the design has it: from the title row to the name, from the
+/// name to Start with, from there to the cards, from the cards to the part under them, and
+/// from that to the keys at the foot.
+const AFTER_TITLE: f32 = 14.0;
+const AFTER_NAME: f32 = 26.0;
+const AFTER_START: f32 = 18.0;
+const AFTER_CARDS: f32 = 24.0;
+const AFTER_UNDER: f32 = 18.0;
+/// How far what is under the cards may reach past its part before it scrolls: a song's three
+/// rows end 2 below it, in the design too, in the room before the keys at the foot.
+const UNDER_SPARE: f32 = 4.0;
+/// A note's line (11 pt at the design's 1.45), and the Template switch (a 16.2 line, 4 round
+/// its words and 3 round its pills).
+const NOTE_LINE: f32 = 15.95;
+const SWITCH_TALL: f32 = 30.2;
+/// The words' line in their well (13 pt at 1.5), and the room round them there.
+const WORDS_LINE: f32 = 19.5;
+const WORDS_PAD: egui::Vec2 = vec2(12.0, 10.0);
 
 /// The templates a blank slide can be drawn with, in the theme chosen: its own, Blank first,
 /// without the one for Bible slides.
@@ -144,7 +161,7 @@ pub fn new_sheet(ui: &mut egui::Ui, state: &mut HomeState) {
             if sheet_title_row(ui) {
                 decided = Some(false);
             }
-            ui.add_space(14.0);
+            ui.add_space(AFTER_TITLE);
             let from_files = sheet.start == NewStart::Files;
             rows(ui, "new name", |ui| {
                 row_name(ui, t("dialogs.new.name", "Name"));
@@ -167,9 +184,9 @@ pub fn new_sheet(ui: &mut egui::Ui, state: &mut HomeState) {
                 }
                 ui.end_row();
             });
-            ui.add_space(16.0);
+            ui.add_space(AFTER_NAME);
             ui.label(caption(t("dialogs.new.start", "Start with")));
-            ui.add_space(8.0);
+            ui.add_space(AFTER_START);
             // Three cards of one size: the one chosen is ringed.
             let wide = (WIDE - 2.0 * BETWEEN) / 3.0;
             let (row, _) = ui.allocate_exact_size(vec2(WIDE, CARD_TALL), Sense::hover());
@@ -202,24 +219,24 @@ pub fn new_sheet(ui: &mut egui::Ui, state: &mut HomeState) {
                     ui.ctx().request_repaint();
                 }
             }
-            ui.add_space(14.0);
+            ui.add_space(AFTER_CARDS);
             let (under, _) = ui.allocate_exact_size(vec2(WIDE, UNDER), Sense::hover());
+            let reach = under.with_max_y(under.max.y + UNDER_SPARE);
             let mut body = ui.new_child(
-                egui::UiBuilder::new().id_salt("new start body").max_rect(under).layout(Layout::top_down(Align::Min)),
+                egui::UiBuilder::new().id_salt("new start body").max_rect(reach).layout(Layout::top_down(Align::Min)),
             );
-            body.set_clip_rect(body.clip_rect().intersect(under));
-            egui::ScrollArea::vertical().max_height(UNDER).auto_shrink([false, false]).show(
-                &mut body,
-                |ui| match sheet.start {
+            body.set_clip_rect(body.clip_rect().intersect(reach));
+            egui::ScrollArea::vertical().max_height(reach.height()).auto_shrink([false, false]).show(&mut body, |ui| {
+                match sheet.start {
                     NewStart::Words => words_start(ui, sheet, &choices),
                     NewStart::Blank => blank_start(ui, sheet, &choices, templates),
                     NewStart::Files => {
                         rows(ui, "new files", |ui| theme_row(ui, sheet, &choices));
                         files = files_start(ui);
                     }
-                },
-            );
-            ui.add_space(18.0);
+                }
+            });
+            ui.add_space(AFTER_UNDER);
             if let Some(create) = footer(ui, sheet) {
                 decided = Some(create);
             }
@@ -273,7 +290,12 @@ pub(crate) fn playlist_listed(state: &HomeState) -> Option<crate::PlaylistSpot> 
 
 /// A row's name, in the grid under the cards.
 fn row_name(ui: &mut egui::Ui, name: &str) {
-    let (rect, _) = ui.allocate_exact_size(vec2(LABEL, FIELD_TALL), Sense::hover());
+    row_name_tall(ui, name, FIELD_TALL);
+}
+
+/// The name of a row `tall` high (the Template switch's is lower than a field's).
+fn row_name_tall(ui: &mut egui::Ui, name: &str, tall: f32) {
+    let (rect, _) = ui.allocate_exact_size(vec2(LABEL, tall), Sense::hover());
     paint_spaced(
         ui,
         rect.left_center(),
@@ -285,8 +307,28 @@ fn row_name(ui: &mut egui::Ui, name: &str) {
     );
 }
 
+/// A note under a part: 11 pt in the design's line, wrapped to the window.
+fn note(ui: &mut egui::Ui, words: &str) {
+    let mut job = egui::text::LayoutJob::default();
+    job.wrap.max_width = WIDE;
+    let format = egui::TextFormat {
+        font_id: FontId::proportional(11.0),
+        line_height: Some(NOTE_LINE),
+        color: TEXT_DIM,
+        ..Default::default()
+    };
+    job.append(words, 0.0, format);
+    ui.label(job);
+}
+
 fn caption(name: &str) -> egui::RichText {
     egui::RichText::new(name.to_uppercase()).font(fixed_semibold(10.0)).color(TEXT_DIM).extra_letter_spacing(0.9)
+}
+
+/// What a field says while it is empty, in the faint ink. Laid out here, because the text box
+/// gives a hint handed to it as plain words its style's ink instead.
+fn faint_words(words: &str) -> egui::text::LayoutJob {
+    egui::text::LayoutJob::simple_singleline(words.to_owned(), FontId::proportional(13.0), TEXT_FAINT)
 }
 
 fn text_field(ui: &mut egui::Ui, salt: &str, text: &mut String, faint: &str) -> egui::Response {
@@ -298,7 +340,7 @@ fn text_field(ui: &mut egui::Ui, salt: &str, text: &mut String, faint: &str) -> 
     field.add(
         egui::TextEdit::singleline(text)
             .id(id)
-            .hint_text(egui::RichText::new(faint).color(TEXT_FAINT))
+            .hint_text(faint_words(faint))
             .desired_width(inner.width())
             .min_size(inner.size())
             .margin(egui::Margin::ZERO)
@@ -356,16 +398,26 @@ fn words_start(ui: &mut egui::Ui, sheet: &mut NewSong, choices: &[(Option<Uuid>,
     egui::ScrollArea::vertical().max_height(inside.height()).auto_shrink([false, false]).show(&mut well, |ui| {
         let example =
             t("dialogs.new_song.words.example", "[Verse 1]\nThe first slide's lines\n\nThe next slide\n\n[Chorus]\n…");
-        let mut layout = |ui: &egui::Ui, text: &dyn egui::TextBuffer, width: f32| {
+        // The words and the example said while there are none: one face, one line.
+        let lines = |text: &str, ink: Color32, width: f32| {
             let mut job = egui::text::LayoutJob::default();
             job.wrap.max_width = width;
-            job.append(
-                text.as_str(),
-                0.0,
-                egui::TextFormat { font_id: fixed(13.0), color: TEXT, line_height: Some(19.5), ..Default::default() },
-            );
-            ui.fonts_mut(|fonts| fonts.layout_job(job))
+            let format = egui::TextFormat {
+                font_id: fixed(13.0),
+                color: ink,
+                line_height: Some(WORDS_LINE),
+                ..Default::default()
+            };
+            job.append(text, 0.0, format);
+            job
         };
+        let mut layout = |ui: &egui::Ui, text: &dyn egui::TextBuffer, width: f32| {
+            ui.fonts_mut(|fonts| fonts.layout_job(lines(text.as_str(), TEXT, width)))
+        };
+        // The room round the words is the frame's: the text box takes no margin of its own once
+        // it is given a frame. A hint laid out here keeps its own ink (the text box gives any
+        // other its style's).
+        let pad = WORDS_PAD - vec2(1.0, 1.0);
         ui.add(
             egui::TextEdit::multiline(&mut sheet.words)
                 .id(id)
@@ -373,11 +425,10 @@ fn words_start(ui: &mut egui::Ui, sheet: &mut NewSong, choices: &[(Option<Uuid>,
                 .desired_rows(7)
                 .desired_width(f32::INFINITY)
                 .min_size(vec2(0.0, inside.height()))
-                .margin(egui::Margin::symmetric(11, 9))
-                .frame(egui::Frame::new())
+                .frame(egui::Frame::new().inner_margin(egui::Margin::symmetric(pad.x as i8, pad.y as i8)))
                 .background_color(Color32::TRANSPARENT)
                 .layouter(&mut layout)
-                .hint_text(egui::RichText::new(example).font(fixed(13.0)).color(TEXT_FAINT)),
+                .hint_text(lines(example, TEXT_FAINT, f32::INFINITY)),
         )
         .hint(t(
             "quickhelp.new_song.words",
@@ -385,13 +436,12 @@ fn words_start(ui: &mut egui::Ui, sheet: &mut NewSong, choices: &[(Option<Uuid>,
         ));
     });
     ui.add_space(8.0);
-    ui.label(
-        egui::RichText::new(t(
+    note(
+        ui,
+        t(
             "dialogs.new_song.syntax",
             "A line in square brackets starts a group; a blank line starts a new slide; -- before a line starts its translation.",
-        ))
-        .size(11.0)
-        .color(TEXT_DIM),
+        ),
     );
     ui.add_space(12.0);
     let has_words = !sheet.words.trim().is_empty();
@@ -427,11 +477,12 @@ fn blank_start(
         let templates = templates(sheet.theme);
         let chosen = sheet.template.and_then(|id| templates.iter().position(|(have, _)| *have == id)).unwrap_or(0);
         if templates.len() > 1 {
-            row_name(ui, t("dialogs.new.template", "Template"));
             let names: Vec<&str> = templates.iter().map(|(_, name)| name.as_str()).collect();
             let font = FontId::proportional(12.0);
-            if names.len() <= 4 {
-                let (track, _) = ui.allocate_exact_size(vec2(FIELD, FIELD_TALL), Sense::hover());
+            let switch = names.len() <= 4;
+            row_name_tall(ui, t("dialogs.new.template", "Template"), if switch { SWITCH_TALL } else { FIELD_TALL });
+            if switch {
+                let (track, _) = ui.allocate_exact_size(vec2(FIELD, SWITCH_TALL), Sense::hover());
                 let hints = vec![hint; names.len()];
                 if let Some(at) =
                     crate::studio::even_switch(ui, "new template", track, &names, &hints, Some(chosen), font)
@@ -452,13 +503,9 @@ fn blank_start(
         }
     });
     ui.add_space(12.0);
-    ui.label(
-        egui::RichText::new(t(
-            "dialogs.new.blank.more",
-            "It starts with one slide. Add more, and what goes on them, in the Edit view.",
-        ))
-        .size(11.0)
-        .color(TEXT_DIM),
+    note(
+        ui,
+        t("dialogs.new.blank.more", "It starts with one slide. Add more, and what goes on them, in the Edit view."),
     );
 }
 
@@ -494,13 +541,12 @@ fn files_start(ui: &mut egui::Ui) -> Option<SlidesChoice> {
         }
     }
     ui.add_space(12.0);
-    ui.label(
-        egui::RichText::new(t(
+    note(
+        ui,
+        t(
             "dialogs.new.files.more",
             "Either opens a window to choose the files in. A name typed above is used when one presentation is made.",
-        ))
-        .size(11.0)
-        .color(TEXT_DIM),
+        ),
     );
     chosen
 }
@@ -516,7 +562,8 @@ fn card_in(ui: &egui::Ui, rect: Rect, title: &str, line: &str, selected: Option<
     if selected == Some(true) {
         painter.rect_stroke(face, look.corner, Stroke::new(2.0, TEXT), StrokeKind::Inside);
     }
-    let mut title_at = face.min + vec2(14.0, 19.0);
+    // 12 above the name's 13 pt line, and 7 between it and the words under it.
+    let mut title_at = face.min + vec2(14.0, 18.5);
     if let Some(on) = selected {
         kit::lamp(ui, title_at + vec2(3.5, 0.0), 7.0, id, on.then_some(kit::HOT), Pace::Lamp);
         title_at.x += 15.0;
@@ -535,7 +582,7 @@ fn card_in(ui: &egui::Ui, rect: Rect, title: &str, line: &str, selected: Option<
         },
     );
     let words = ui.fonts_mut(|fonts| fonts.layout_job(line_job));
-    painter.with_clip_rect(face.shrink(1.0)).galley(face.min + vec2(14.0, 33.0), words, TEXT_DIM);
+    painter.with_clip_rect(face.shrink(1.0)).galley(face.min + vec2(14.0, 32.0), words, TEXT_DIM);
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, title));
     response.hint(hint).clicked()
 }
@@ -544,7 +591,7 @@ fn sheet_title_row(ui: &mut egui::Ui) -> bool {
     let (row, _) = ui.allocate_exact_size(vec2(WIDE, 30.0), Sense::hover());
     kit::sheet_title(ui, row.left_center(), t("dialogs.new", "New Presentation"));
     let close = Rect::from_min_size(row.right_top() - vec2(24.0, 0.0), vec2(30.0, 30.0));
-    let response = kit::mark_key(ui, close, ui.scope_id().with("close"), Icon::Close, 11.0, false);
+    let response = kit::sheet_close(ui, close, ui.scope_id().with("close"));
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, t("import.close", "Close")));
     response.hint(t("quickhelp.sheet.close", "Close this window.")).clicked()
 }
@@ -713,13 +760,192 @@ mod tests {
                 assert!(
                     drawn.cards.iter().any(|rect| rect.size() == vec2(96.0, 32.0) && rect.contains(text_at("CANCEL")))
                 );
-                let under_top = start_cards[0].max.y + 14.0;
+                let under_top = start_cards[0].max.y + 24.0;
                 let cancel = drawn.cards.iter().find(|rect| rect.contains(text_at("CANCEL"))).expect("Cancel key");
                 assert!((cancel.min.y - 18.0 - under_top - 284.0).abs() < 0.01);
                 if start == NewStart::Words {
                     assert!(drawn.wells.iter().any(|well| well.size() == vec2(600.0, 128.0)));
                 }
             }
+        });
+    }
+
+    /// Every rectangle and every run of words the window draws, with where the words may show.
+    #[derive(Default)]
+    struct Parts {
+        rects: Vec<(Rect, Color32)>,
+        words: Vec<(String, Rect, Rect)>,
+    }
+
+    impl Parts {
+        fn walk(&mut self, shape: &egui::Shape, clip: Rect) {
+            match shape {
+                egui::Shape::Rect(rect) => self.rects.push((rect.rect, rect.fill)),
+                egui::Shape::Text(text) => {
+                    let place = Rect::from_min_size(text.pos, text.galley.size());
+                    self.words.push((text.galley.text().to_owned(), place, clip));
+                }
+                egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| self.walk(shape, clip)),
+                _ => {}
+            }
+        }
+
+        fn rect(&self, fill: Color32, size: egui::Vec2) -> Rect {
+            let close = |rect: &Rect| (rect.size() - size).abs().max_elem() < 0.05;
+            let found = self.rects.iter().find(|(rect, colour)| *colour == fill && close(rect));
+            found.unwrap_or_else(|| panic!("a {fill:?} part of {size:?}")).0
+        }
+
+        fn said(&self, words: &str) -> Rect {
+            self.words.iter().find(|(said, ..)| said.starts_with(words)).unwrap_or_else(|| panic!("{words} is drawn")).1
+        }
+    }
+
+    /// The window drawn with `sheet` in it, once it has settled, and its frame's dark face.
+    fn parts_of(sheet: NewSong) -> (Parts, Rect) {
+        let ctx = egui::Context::default();
+        crate::studio::apply_style(&ctx);
+        let (two, one) = (Uuid::new_v4(), Uuid::new_v4());
+        let mut state = HomeState {
+            new_song_sheet: Some(sheet),
+            template_names: vec![vec![(two, "Two languages".to_owned()), (one, "One language".to_owned())]],
+            ..HomeState::default()
+        };
+        let mut parts = Parts::default();
+        for _ in 0..4 {
+            let raw = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(1440.0, 900.0))),
+                ..Default::default()
+            };
+            let output = ctx.run_ui(raw, |ui| new_sheet(ui, &mut state));
+            parts = Parts::default();
+            output.shapes.iter().for_each(|clipped| parts.walk(&clipped.shape, clipped.clip_rect));
+            output.drop_without_applying_deltas();
+        }
+        let frame = parts.rects.iter().find(|(_, fill)| *fill == Color32::from_gray(0x15)).expect("the dark window").0;
+        // The face is inside the frame's 1 pt line.
+        (parts, frame.shrink(1.0))
+    }
+
+    /// The design's places, down the window (README 6d, the prototype's `.dk-sheet` and `.np-*`):
+    /// a face 636 × 618 for every start, the title row from 14, the name from 58, Start with at
+    /// 118, the cards from 148, the part under them from 268 and the keys from 570, 16 above the
+    /// foot. Measured from the face's corner; no width of any words is asked.
+    #[test]
+    fn the_window_keeps_the_designs_places_for_every_start() {
+        crate::i18n::with_language(crate::i18n::Language::English, || {
+            let near = |a: f32, b: f32| (a - b).abs() < 0.05;
+            for (start, by_hand) in
+                [(NewStart::Words, false), (NewStart::Blank, false), (NewStart::Blank, true), (NewStart::Files, false)]
+            {
+                let mut sheet = NewSong { title: "Example".to_owned(), ..Default::default() };
+                sheet.choose_start(start);
+                if by_hand {
+                    sheet.choose_theme(None);
+                }
+                let (parts, face) = parts_of(sheet);
+                let at = |rect: Rect| rect.min - face.min;
+                let middle = |rect: Rect| rect.center().y - face.min.y;
+                assert_eq!(face.size(), vec2(636.0, 618.0), "{start:?}");
+                // The title, and the close key 12 from the right.
+                assert!(near(at(parts.said("NEW PRESENTATION")).x, 18.0));
+                assert!(near(middle(parts.said("NEW PRESENTATION")), 29.0));
+                // The name: its row's name at the left, its field 452 wide from 166.
+                assert!(near(middle(parts.said("NAME")), 75.0));
+                let name = parts.rect(kit::SOCKET, vec2(452.0, 34.0));
+                assert_eq!(at(name), vec2(166.0, 58.0));
+                assert!(near(middle(parts.said("START WITH")), 124.0), "{}", middle(parts.said("START WITH")));
+                // The three cards: 96 tall from 148, the names 18.5 down beside their lamps, the
+                // lines 32 down.
+                let name_of = |words: &str| parts.said(words);
+                let card = parts
+                    .rects
+                    .iter()
+                    .map(|(rect, _)| *rect)
+                    .find(|rect| near(rect.height(), 96.0) && rect.contains(name_of("WORDS").center()))
+                    .expect("the Words card");
+                assert_eq!(at(card), vec2(18.0, 148.0));
+                assert!(near(name_of("WORDS").center().y - card.min.y, 18.5));
+                assert!(near(name_of("WORDS").min.x - card.min.x, 29.0));
+                assert_eq!(name_of("Type or paste them").min - card.min, vec2(14.0, 32.0));
+                // The keys at the foot, 16 above the face's foot, whatever is under the cards.
+                let cancel = parts.said("CANCEL");
+                assert!(near(middle(cancel), 586.0), "{start:?}: {}", middle(cancel));
+                let theme = parts.said("THEME");
+                match (start, by_hand) {
+                    (NewStart::Words, _) => {
+                        let well = parts.rect(kit::SOCKET, vec2(600.0, 128.0));
+                        assert_eq!(at(well), vec2(18.0, 268.0));
+                        // The example, 12 in and 10 down, a 19.5 line apart.
+                        let (_, example, _) =
+                            parts.words.iter().find(|(said, ..)| said.starts_with("[Verse 1]")).expect("the example");
+                        assert_eq!(example.min - well.min, WORDS_PAD);
+                        assert!((example.height() / 7.0 - WORDS_LINE).abs() <= 0.5, "{}", example.height());
+                        // The note 8 under the well in its line, and the Theme row 12 under that.
+                        let note = parts.said("A line in square brackets");
+                        assert!(near(note.min.y - well.max.y, 8.0));
+                        assert!((note.height() - NOTE_LINE).abs() <= 0.5, "{}", note.height());
+                        assert!((middle(theme) - (431.95 + 17.0)).abs() <= 0.5, "{}", middle(theme));
+                    }
+                    (NewStart::Blank, false) => {
+                        assert!(near(middle(theme), 285.0));
+                        assert!(!parts.words.iter().any(|(said, ..)| said == "TEMPLATE"));
+                        assert!(near(parts.said("It starts with one slide").min.y - face.min.y, 314.0));
+                    }
+                    (NewStart::Blank, true) => {
+                        // The switch: 30.2 tall, 10 under the Theme row, its name level with it.
+                        let track = parts.rects.iter().map(|(rect, _)| *rect).find(|rect| {
+                            near(rect.width(), 452.0)
+                                && rect.min.y > name.max.y + 200.0
+                                && near(rect.min.y - face.min.y, 312.0)
+                        });
+                        let track = track.expect("the Template switch");
+                        assert!(near(track.height(), SWITCH_TALL), "{}", track.height());
+                        assert!(near(parts.said("TEMPLATE").center().y, track.center().y));
+                        assert!(near(parts.said("It starts with one slide").min.y - track.max.y, 12.0));
+                    }
+                    _ => {
+                        assert!(near(middle(theme), 285.0));
+                        let pictures = parts.said("PICTURES AS SLIDES");
+                        let file_card = parts
+                            .rects
+                            .iter()
+                            .map(|(rect, _)| *rect)
+                            .find(|rect| near(rect.height(), 96.0) && rect.contains(pictures.center()))
+                            .expect("the Pictures card");
+                        assert_eq!(at(file_card), vec2(18.0, 314.0));
+                        assert_eq!(file_card.width(), 296.0);
+                        assert!(near(pictures.min.x - file_card.min.x, 14.0));
+                        assert!(near(parts.said("Either opens a window").min.y - file_card.max.y, 12.0));
+                    }
+                }
+            }
+        });
+    }
+
+    /// With words there are three rows under the note. They end 2 below their part, as in the
+    /// design, and are drawn whole: nothing is cut and nothing scrolls.
+    #[test]
+    fn a_songs_details_are_drawn_whole_under_the_words() {
+        crate::i18n::with_language(crate::i18n::Language::English, || {
+            let sheet = NewSong { title: "Example".to_owned(), words: "A line".to_owned(), ..Default::default() };
+            let (parts, face) = parts_of(sheet);
+            let fields: Vec<Rect> = parts
+                .rects
+                .iter()
+                .filter(|(rect, fill)| *fill == kit::SOCKET && rect.size() == vec2(452.0, 34.0))
+                .map(|(rect, _)| *rect)
+                .collect();
+            // The name, the theme, the author and the CCLI song number.
+            assert_eq!(fields.len(), 4);
+            let last = fields.iter().map(|rect| rect.max.y).fold(f32::MIN, f32::max) - face.min.y;
+            assert!((268.0 + 284.0..=268.0 + 284.0 + UNDER_SPARE).contains(&last), "{last}");
+            let (_, ccli, clip) =
+                parts.words.iter().find(|(said, ..)| said == "CCLI SONG NUMBER").expect("the CCLI row's name");
+            assert!(clip.max.y >= last + face.min.y, "the last field is inside what may show");
+            assert!(clip.contains_rect(*ccli));
+            // The keys stay where they are for every start.
+            assert!((parts.said("CANCEL").center().y - face.min.y - 586.0).abs() < 0.05);
         });
     }
 }

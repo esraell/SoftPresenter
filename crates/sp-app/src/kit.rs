@@ -389,12 +389,12 @@ pub fn window(painter: &egui::Painter, rect: Rect, corner: f32) {
     painter.hline(inner, rect.min.y + 0.5, Stroke::new(1.0, Color32::BLACK));
 }
 
-/// The dark module for a dashboard sheet.
+/// The dark module for a dashboard sheet: its corners are 18 inside the 1 pt line round it.
 pub fn sheet_frame() -> egui::Frame {
     egui::Frame::new()
         .fill(Color32::from_gray(0x15))
         .stroke(Stroke::new(1.0, Color32::from_gray(0x2a)))
-        .corner_radius(18.0)
+        .corner_radius(19.0)
         .inner_margin(egui::Margin { left: 18, right: 18, top: 14, bottom: 16 })
         .shadow(egui::Shadow { offset: [0, 30], blur: 80, spread: 0, color: Color32::from_black_alpha(153) })
 }
@@ -402,6 +402,18 @@ pub fn sheet_frame() -> egui::Frame {
 /// The title of a dashboard sheet, in the column headings' type.
 pub fn sheet_title(ui: &egui::Ui, at: egui::Pos2, title: &str) {
     paint_spaced(ui, at, Align2::LEFT_CENTER, &title.to_uppercase(), fixed_semibold(11.0), TEXT_DIM, 1.1);
+}
+
+/// The key that closes a dashboard sheet, in `rect` (30 × 30): a small key with the design's
+/// mark on it, 7 across in a 1.6 pt line.
+pub fn sheet_close(ui: &egui::Ui, rect: Rect, id: egui::Id) -> egui::Response {
+    let (response, face) = key(ui, rect, id, &Key::small());
+    let (centre, pen) = (face.center(), Stroke::new(1.6, TEXT));
+    for across in [1.0, -1.0] {
+        let reach = vec2(3.5 * across, 3.5);
+        ui.painter().line_segment([centre - reach, centre + reach], pen);
+    }
+    response
 }
 
 /// The inset field used in dashboard sheets, with a light rim while it has the keyboard.

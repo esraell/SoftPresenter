@@ -13812,7 +13812,8 @@ impl App {
                 commands.push(Command::GoTo(at));
             }
             // Testing aid: as if Command-N had been pressed; SOFTPRESENTER_NEW_SONG=blank or
-            // =files with that start chosen in the window, =song with a song's words typed in it.
+            // =files with that start chosen in the window, =song with a song's words typed in it,
+            // =blank-theme with blank slides chosen and then Main Theme picked by hand.
             if running.frames == GO_LIVE_AT + 2 && std::env::var_os("SOFTPRESENTER_NEW_SONG").is_some() {
                 running.home_state.new_song = true;
             }
@@ -13821,6 +13822,9 @@ impl App {
                 && let Some(sheet) = running.home_state.new_song_sheet.as_mut()
             {
                 sheet.choose_start(home::NewStart::named(&start));
+                if start == "blank-theme" {
+                    sheet.choose_theme(None);
+                }
                 if start == "song" {
                     sheet.words = "[Verse 1]\nMorning comes over the hills\nand the valley wakes\n\n[Chorus]\nSing, all the earth".to_owned();
                 }
