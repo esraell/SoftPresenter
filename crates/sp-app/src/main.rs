@@ -3753,6 +3753,22 @@ struct App {
 }
 
 impl App {
+    /// On Windows, shows the operator's window, which was made hidden (see `start`): its first
+    /// picture is drawn into it first, here and now, so that it appears with the app in it. It
+    /// is shown whether or not that drawing reached it (a surface whose set-up was lost, say):
+    /// then the drawing asked for below fills it a moment later. Nothing to do elsewhere.
+    fn show_home_window(&mut self, el: &ActiveEventLoop) {
+        if !cfg!(windows) {
+            return;
+        }
+        let Some(id) = self.running.as_ref().map(|running| running.home_window.id()) else { return };
+        self.window_event(el, id, WindowEvent::RedrawRequested);
+        if let Some(running) = self.running.as_ref() {
+            running.home_window.set_visible(true);
+            running.home_window.request_redraw();
+        }
+    }
+
     fn start(&mut self, el: &ActiveEventLoop) -> Result<Option<Running>, String> {
         // Keep an output window separate from the operator's window on macOS.
         #[cfg(target_os = "macos")]
@@ -3829,6 +3845,13 @@ impl App {
         } else {
             home_attrs
         };
+        // On Windows the window is made hidden and shown with its first picture, once the start
+        // is done (`show_home_window`): shown at once, it stood empty and would not move or
+        // answer for as long as the graphics and the painters took to set up on this thread,
+        // seconds on a first start. Windows shows a window made this way without taking the
+        // keyboard where a quiet run asked for that. Other systems are as they were: there the
+        // wait is short, and a hidden window may be given no picture to draw into.
+        let home_attrs = home_attrs.with_visible(!cfg!(windows));
         let home_window =
             Arc::new(el.create_window(home_attrs).map_err(|e| format!("Could not open the home window: {e}"))?);
         start_steps::mark("window made");
@@ -15909,6 +15932,8 @@ impl ApplicationHandler<AppEvent> for App {
                 }
                 // Followed folders are read (a macro run at the start may play one's media).
                 self.check_folders(true);
+                start_steps::mark("start finished");
+                self.show_home_window(el);
             }
             // Nothing was started (a question answered, or a start that failed): there is nothing
             // for `exiting` to save or stop, and the run isn't one that ended.
