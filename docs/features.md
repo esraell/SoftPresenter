@@ -969,7 +969,9 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   place of any FFmpeg the system has. FFmpeg decodes on the graphics chip where the codec
   allows: the Mac's video hardware, or Direct3D 11's video decoder on Windows; a video it can't
   decode that way (no graphics driver, say) plays with FFmpeg's own decoder on the processor,
-  and the log says so. A video FFmpeg plays behind the words comes as the decoder's own two
+  and the log says so; once FFmpeg's own decoder has given its first picture, later videos (and
+  stills) of the same codec and size go to the processor at once while the app runs, and the
+  log says why. A video FFmpeg plays behind the words comes as the decoder's own two
   planes (brightness, and colour at a quarter of the pixels), which the GPU turns into colours,
   in the standard and range the video names (BT.601 and limited range where it names none, as
   FFmpeg takes it): the processor no longer converts every pixel, and a third of the bytes cross

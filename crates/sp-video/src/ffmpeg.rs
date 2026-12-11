@@ -152,6 +152,133 @@ pub struct Info {
     /// How its pictures stand for colours, when they can go to the GPU as their own planes
     /// (see [`colours_of`]).
     pub colours: Option<Colours>,
+    /// How its pictures are coded, as far as the graphics chip's decoders go.
+    pub codec: Codec,
+}
+
+/// How a video's pictures are coded, as far as the graphics chip's decoders go: each codec
+/// FFmpeg (9.0.2, as `scripts/build-ffmpeg.sh` builds it) can decode on the chip through
+/// Direct3D 11 on Windows or the Mac's video hardware (its `libavcodec/hwaccels.h`), and the
+/// rest.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Codec {
+    H264,
+    Hevc,
+    Vp9,
+    Av1,
+    Mpeg1,
+    Mpeg2,
+    Mpeg4,
+    H263,
+    Vc1,
+    Wmv3,
+    ProRes,
+    ProResRaw,
+    Other,
+}
+
+impl Codec {
+    /// The codec of FFmpeg's name for it (ffprobe's `codec_name`).
+    fn named(name: &str) -> Codec {
+        match name {
+            "h264" => Codec::H264,
+            "hevc" => Codec::Hevc,
+            "vp9" => Codec::Vp9,
+            "av1" => Codec::Av1,
+            "mpeg1video" => Codec::Mpeg1,
+            "mpeg2video" => Codec::Mpeg2,
+            "mpeg4" => Codec::Mpeg4,
+            "h263" => Codec::H263,
+            "vc1" => Codec::Vc1,
+            "wmv3" => Codec::Wmv3,
+            "prores" => Codec::ProRes,
+            "prores_raw" => Codec::ProResRaw,
+            _ => Codec::Other,
+        }
+    }
+
+    /// FFmpeg's name for it; "other codec" for the rest.
+    fn name(self) -> &'static str {
+        match self {
+            Codec::H264 => "h264",
+            Codec::Hevc => "hevc",
+            Codec::Vp9 => "vp9",
+            Codec::Av1 => "av1",
+            Codec::Mpeg1 => "mpeg1video",
+            Codec::Mpeg2 => "mpeg2video",
+            Codec::Mpeg4 => "mpeg4",
+            Codec::H263 => "h263",
+            Codec::Vc1 => "vc1",
+            Codec::Wmv3 => "wmv3",
+            Codec::ProRes => "prores",
+            Codec::ProResRaw => "prores_raw",
+            Codec::Other => "other codec",
+        }
+    }
+}
+
+/// What a video is, as far as the graphics chip's decoder goes, for remembering that the
+/// decoder couldn't take one ([`decoder_failed_before`]): the decoder asked for, the codec, and
+/// its size (up to 1080p, up to 4K, larger), which chips' decoders differ on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct DecoderKind {
+    decoder: &'static str,
+    codec: Codec,
+    size: u8,
+}
+
+impl DecoderKind {
+    fn of(decoder: &'static str, info: &Info) -> DecoderKind {
+        let pixels = u64::from(info.width) * u64::from(info.height);
+        let size = if pixels <= 1920 * 1088 {
+            0
+        } else if pixels <= 4096 * 2304 {
+            1
+        } else {
+            2
+        };
+        DecoderKind { decoder, codec: info.codec, size }
+    }
+
+    /// Its size, for the log.
+    fn size_words(self) -> &'static str {
+        match self.size {
+            0 => "up to 1080p",
+            1 => "up to 4K",
+            _ => "larger than 4K",
+        }
+    }
+}
+
+/// The most kinds remembered: a few decoders, codecs and sizes.
+const DECODER_FAILURES: usize = 64;
+
+/// The kinds of video the graphics chip's decoder couldn't take on this computer, for the life
+/// of the program (never written down): FFmpeg stopped before its first picture with the
+/// decoder asked for, and then gave pictures with its own. The next video of the same kind is
+/// asked for without the decoder at once, rather than paying for the failed start again.
+static DECODER_FAILED: Mutex<Vec<DecoderKind>> = Mutex::new(Vec::new());
+
+/// Whether the decoder couldn't take a video of this kind before (see [`DECODER_FAILED`]).
+fn decoder_failed_before(memory: &Mutex<Vec<DecoderKind>>, kind: DecoderKind) -> bool {
+    memory.lock().unwrap_or_else(PoisonError::into_inner).contains(&kind)
+}
+
+/// Remembers that the decoder couldn't take a video of this kind (the first kinds are kept).
+fn remember_decoder_failed(memory: &Mutex<Vec<DecoderKind>>, kind: DecoderKind) {
+    let mut failed = memory.lock().unwrap_or_else(PoisonError::into_inner);
+    if !failed.contains(&kind) && failed.len() < DECODER_FAILURES {
+        failed.push(kind);
+    }
+}
+
+/// The graphics chip's decoder to ask FFmpeg for a video of this kind: `hardware`, unless it
+/// couldn't take one of the same kind before; then `None`, with the kind.
+fn decoder_for(hardware: Option<&'static str>, info: &Info) -> (Option<&'static str>, Option<DecoderKind>) {
+    match hardware.map(|decoder| DecoderKind::of(decoder, info)) {
+        Some(kind) if decoder_failed_before(&DECODER_FAILED, kind) => (None, Some(kind)),
+        _ => (hardware, None),
+    }
 }
 
 /// How a video's pictures stand for colours, when they can go to the GPU as their own planes:
@@ -205,7 +332,8 @@ fn info_from(json: &serde_json::Value) -> Option<Info> {
     let duration = json["format"]["duration"].as_str().and_then(|text| text.parse::<f64>().ok());
     let sound = streams.iter().any(|stream| stream["codec_type"] == "audio");
     let colours = colours_of(video);
-    (width > 0 && height > 0).then_some(Info { width, height, fps, duration, sound, colours })
+    let codec = Codec::named(video["codec_name"].as_str().unwrap_or(""));
+    (width > 0 && height > 0).then_some(Info { width, height, fps, duration, sound, colours, codec })
 }
 
 /// FFmpeg or ffprobe, to be started without a console window. SoftPresenter is a window
@@ -480,6 +608,11 @@ fn fitted(info: &Info, max_w: u32, max_h: u32) -> (u32, u32) {
 /// A still from a video, about `at` seconds in (sooner in a short video), no larger than
 /// `max_side` on its longer side.
 pub fn still(path: &Path, max_side: u32, at: f64) -> Result<Frame, String> {
+    still_with(path, max_side, at, HARDWARE)
+}
+
+/// [`still`], asking FFmpeg to decode with `hardware` first.
+fn still_with(path: &Path, max_side: u32, at: f64, hardware: Option<&'static str>) -> Result<Frame, String> {
     let (info, _) = probe_remembered(path)?;
     let ffmpeg = tool("ffmpeg").ok_or_else(|| missing(path))?;
     let (w, h) = fitted(&info, max_side, max_side);
@@ -487,7 +620,9 @@ pub fn still(path: &Path, max_side: u32, at: f64) -> Result<Frame, String> {
     // As for playing: the graphics chip's decoder where the codec allows (and FFmpeg's own
     // decoder where it doesn't). AV1, which FFmpeg alone decodes only through the hardware,
     // needs it. One that can't be set up gets nothing, and the picture is asked for again
-    // without it.
+    // without it; if that gives the picture, videos of this kind are asked for without it from
+    // then on (see [`DECODER_FAILED`]).
+    let (hardware, _) = decoder_for(hardware, &info);
     let read = |hardware: Option<&str>| {
         let mut command = quiet(&ffmpeg);
         command.args(["-nostdin", "-hide_banner", "-loglevel", "error"]);
@@ -505,9 +640,14 @@ pub fn still(path: &Path, max_side: u32, at: f64) -> Result<Frame, String> {
             .map_err(|e| format!("{}: FFmpeg could not be started ({e}).", shown_name(path)))
     };
     let wanted = (w as usize) * (h as usize) * 4;
-    let mut out = read(HARDWARE)?;
-    if out.stdout.len() != wanted && HARDWARE.is_some() {
+    let mut out = read(hardware)?;
+    if out.stdout.len() != wanted
+        && let Some(decoder) = hardware
+    {
         out = read(None)?;
+        if out.stdout.len() == wanted {
+            remember_decoder_failed(&DECODER_FAILED, DecoderKind::of(decoder, &info));
+        }
     }
     if out.stdout.len() != wanted {
         return Err(format!("{}: FFmpeg could not read a picture from this video.", shown_name(path)));
@@ -802,6 +942,9 @@ struct Direct {
     hardware: Option<&'static str>,
     /// Something to say in the log once, such as that the graphics chip couldn't decode it.
     note: Option<String>,
+    /// The kind of video the graphics chip's decoder failed on before this video gave any
+    /// picture: remembered (see [`DECODER_FAILED`]) once FFmpeg's own decoder gives its first.
+    fell_back: Option<DecoderKind>,
     slot: Arc<Mutex<Slot>>,
     /// When the first picture of all came (see [`Player::ready`]).
     first: Arc<OnceLock<Instant>>,
@@ -842,6 +985,7 @@ impl Direct {
             volume: 1.0,
             hardware,
             note: None,
+            fell_back: None,
             slot,
             first,
             pace,
@@ -1177,6 +1321,11 @@ impl Direct {
         if let Some(run) = self.run.as_ref().filter(|run| run.hardware_failed.load(Ordering::Relaxed)) {
             let from = run.from;
             let decoder = self.hardware.take().unwrap_or_default();
+            // Only a video that has given no picture with the chip's decoder: one that has (a
+            // seek since) shows the decoder works for its kind.
+            if self.first.get().is_none() {
+                self.fell_back = Some(DecoderKind::of(decoder, &self.info));
+            }
             self.note = Some(format!(
                 "FFmpeg couldn't decode {} on the graphics chip ({decoder}); it decodes on the processor instead",
                 shown_name(&self.path)
@@ -1307,7 +1456,18 @@ fn play_on_this_thread(opening: Opening, asks: &Receiver<Ask>, told: &Mutex<Told
         }
     };
     let probed = asked_at.elapsed();
+    let (hardware, failed_before) = decoder_for(hardware, &info);
     let mut direct = Direct::new(&path, info, planes, hardware, (slot, first, pace));
+    if let Some(kind) = failed_before {
+        direct.note = Some(format!(
+            "{} is decoded on the processor: the graphics chip ({}) couldn't decode an earlier video of its kind \
+             ({}, {}) since the app started",
+            shown_name(&path),
+            kind.decoder,
+            kind.codec.name(),
+            kind.size_words()
+        ));
+    }
     let sound_opened = asked_at.elapsed();
     tell(told, |told| {
         told.info = Some(info);
@@ -1360,6 +1520,12 @@ fn play_on_this_thread(opening: Opening, asks: &Receiver<Ask>, told: &Mutex<Told
         }
         if let Some(note) = direct.note.take() {
             tell(told, |told| told.notes.push_back(note));
+        }
+        // The chip's decoder failed, and FFmpeg's own has given the video's first picture: it was
+        // the decoder, not the file.
+        if let Some(kind) = direct.fell_back.filter(|_| direct.first.get().is_some()) {
+            direct.fell_back = None;
+            remember_decoder_failed(&DECODER_FAILED, kind);
         }
         if !said_first && let Some(came) = direct.first.get() {
             said_first = true;
@@ -1703,7 +1869,7 @@ mod tests {
         assert_eq!(rate("0/0"), None);
         let json: serde_json::Value = serde_json::json!({
             "streams": [
-                {"codec_type": "video", "width": 3840, "height": 2160, "avg_frame_rate": "0/0", "r_frame_rate": "25/1"},
+                {"codec_type": "video", "codec_name": "hevc", "width": 3840, "height": 2160, "avg_frame_rate": "0/0", "r_frame_rate": "25/1"},
                 {"codec_type": "audio"}
             ],
             "format": {"duration": "12.5"}
@@ -1711,7 +1877,15 @@ mod tests {
         let info = info_from(&json).unwrap();
         assert_eq!(
             info,
-            Info { width: 3840, height: 2160, fps: 25.0, duration: Some(12.5), sound: true, colours: None }
+            Info {
+                width: 3840,
+                height: 2160,
+                fps: 25.0,
+                duration: Some(12.5),
+                sound: true,
+                colours: None,
+                codec: Codec::Hevc
+            }
         );
         assert_eq!(fitted(&info, MAX_W, MAX_H), (1920, 1080));
         // A tall video fits the box by its height, with even sides.
@@ -1791,7 +1965,8 @@ mod tests {
 
     /// A video FFmpeg can't decode with the graphics chip asked for (here a decoder that doesn't
     /// exist, as when the chip's can't be set up) is played all the same, with FFmpeg's own
-    /// decoder, and the log is told once.
+    /// decoder, and the log is told once. Its kind is remembered: the next video of that kind is
+    /// asked for without the decoder at once, FFmpeg started once, and the log says why.
     #[test]
     fn a_run_whose_hardware_decoder_fails_is_asked_for_again_without_it() {
         let Some(ffmpeg) = tool("ffmpeg") else {
@@ -1816,11 +1991,91 @@ mod tests {
             picture = player.frames().next();
         }
         notes.extend(std::iter::from_fn(|| player.take_note()));
-        let _ = std::fs::remove_dir_all(&dir);
         assert!(picture.is_some(), "a picture came with FFmpeg's own decoder");
         assert_eq!(player.problem(), None);
         assert!(notes.iter().any(|note| note.contains("no-such-decoder")), "the log was told: {notes:?}");
         assert!(player.asked().starts_with("decoding on the processor;"), "{}", player.asked());
+        assert_eq!(player.told(|told| told.starts), 2, "asked with the decoder, then without");
+        // Remembered by the player's thread once FFmpeg's own decoder gave the first picture.
+        let kind = DecoderKind { decoder: "no-such-decoder", codec: Codec::Other, size: 0 };
+        while !decoder_failed_before(&DECODER_FAILED, kind) && started.elapsed() < Duration::from_secs(10) {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(decoder_failed_before(&DECODER_FAILED, kind), "the kind is remembered");
+        drop(player);
+        let mut next = Player::open_with(&path, false, Arc::default(), Some("no-such-decoder"), Duration::ZERO)
+            .expect("FFmpeg opens the video");
+        let (began, mut notes) = (Instant::now(), Vec::new());
+        while began.elapsed() < Duration::from_secs(10) && !next.ready() {
+            std::thread::sleep(next.tick().min(Duration::from_millis(20)));
+            notes.extend(next.take_note());
+        }
+        std::thread::sleep(Duration::from_millis(100));
+        notes.extend(std::iter::from_fn(|| next.take_note()));
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(next.ready() && next.problem().is_none(), "{:?}", next.problem());
+        assert_eq!(next.told(|told| told.starts), 1, "FFmpeg started once, without the decoder");
+        assert!(next.asked().starts_with("decoding on the processor;"), "{}", next.asked());
+        assert!(
+            notes
+                .iter()
+                .any(|note| note.contains("couldn't decode an earlier video of its kind (other codec, up to 1080p)")),
+            "{notes:?}"
+        );
+    }
+
+    /// Which videos are of one kind for the graphics chip's decoder, and what is remembered of
+    /// them: only what was put there, by decoder, codec and size, and no more than the bound.
+    #[test]
+    fn the_decoders_failures_are_remembered_by_decoder_codec_and_size() {
+        let info = |width: u32, height: u32, codec: &str| Info {
+            width,
+            height,
+            fps: 30.0,
+            duration: None,
+            sound: false,
+            colours: None,
+            codec: Codec::named(codec),
+        };
+        let hd = DecoderKind::of("d3d11va", &info(1920, 1080, "h264"));
+        assert_eq!(hd, DecoderKind { decoder: "d3d11va", codec: Codec::H264, size: 0 });
+        assert_eq!(DecoderKind::of("d3d11va", &info(1080, 1920, "h264")).size, 0, "upright, the same size");
+        assert_eq!(DecoderKind::of("d3d11va", &info(3840, 2160, "hevc")).size, 1);
+        assert_eq!(DecoderKind::of("d3d11va", &info(4096, 2160, "hevc")).size, 1);
+        assert_eq!(DecoderKind::of("d3d11va", &info(7680, 4320, "hevc")).size, 2);
+        assert_eq!(DecoderKind::of("d3d11va", &info(640, 360, "vp8")).codec, Codec::Other);
+        let memory = Mutex::new(Vec::new());
+        assert!(!decoder_failed_before(&memory, hd));
+        remember_decoder_failed(&memory, hd);
+        remember_decoder_failed(&memory, hd);
+        assert!(decoder_failed_before(&memory, hd));
+        assert_eq!(memory.lock().unwrap().len(), 1, "once");
+        for other in [
+            DecoderKind { size: 1, ..hd },
+            DecoderKind { codec: Codec::Hevc, ..hd },
+            DecoderKind { decoder: "videotoolbox", ..hd },
+        ] {
+            assert!(!decoder_failed_before(&memory, other), "{other:?} is another kind");
+        }
+        for size in 0..=255u8 {
+            remember_decoder_failed(&memory, DecoderKind { codec: Codec::Other, size, ..hd });
+        }
+        assert_eq!(memory.lock().unwrap().len(), DECODER_FAILURES, "the bound holds");
+        assert!(decoder_failed_before(&memory, hd), "the first kept stay");
+    }
+
+    /// A still the graphics chip's decoder gives nothing for is taken with FFmpeg's own, and the
+    /// kind remembered for the stills and videos after.
+    #[test]
+    fn a_still_the_decoder_fails_on_is_taken_without_it_and_remembered() {
+        let Some((dir, path)) = grey_video("still-fallback", 1) else { return };
+        let kind = DecoderKind { decoder: "no-such-still-decoder", codec: Codec::Other, size: 0 };
+        assert!(!decoder_failed_before(&DECODER_FAILED, kind));
+        let frame = still_with(&path, 32, 0.5, Some("no-such-still-decoder")).expect("a still");
+        assert_eq!((frame.width, frame.height), (32, 18));
+        assert!(decoder_failed_before(&DECODER_FAILED, kind), "remembered");
+        assert!(still_with(&path, 32, 0.5, Some("no-such-still-decoder")).is_ok());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// A short grey video FFmpeg plays, in a folder of the test's own; `None` (said) on a
