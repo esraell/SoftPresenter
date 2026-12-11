@@ -219,6 +219,21 @@ pub fn machine_text(key: &str, name: &str) -> Option<String> {
     }
 }
 
+/// A text value under the signed-in user's own part of the registry (`HKEY_CURRENT_USER`), such
+/// as how they write the time (`Control Panel\International`, `sTimeFormat`): read at once, with
+/// no program started. None where there is no such value, and on other systems.
+pub fn user_text(key: &str, name: &str) -> Option<String> {
+    #[cfg(windows)]
+    {
+        windows::user_text(key, name)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (key, name);
+        None
+    }
+}
+
 /// Whether `folder` is on the signed-in user's own PATH (false where it can't be read, and on
 /// other systems).
 pub fn on_user_path(folder: &str) -> bool {

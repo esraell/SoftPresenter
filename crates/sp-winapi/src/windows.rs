@@ -28,7 +28,7 @@ use windows_sys::Win32::System::Console::{
 };
 use windows_sys::Win32::System::Ole::{OleInitialize, OleUninitialize};
 use windows_sys::Win32::System::Registry::{
-    HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, REG_EXPAND_SZ, RRF_NOEXPAND, RRF_RT_REG_EXPAND_SZ, RRF_RT_REG_SZ,
+    HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, REG_EXPAND_SZ, RRF_NOEXPAND, RRF_RT_REG_EXPAND_SZ, RRF_RT_REG_SZ,
     RegGetValueW, RegSetKeyValueW,
 };
 use windows_sys::Win32::System::Shutdown::{ShutdownBlockReasonCreate, ShutdownBlockReasonDestroy};
@@ -138,9 +138,10 @@ fn user_path() -> Result<String, String> {
     Err("the PATH kept changing while it was read".to_owned())
 }
 
-/// A text value under the computer's own part of the registry (`HKEY_LOCAL_MACHINE`), which
-/// only an administrator can write; none where there is no such value, or it isn't plain text.
-pub fn machine_text(key: &str, name: &str) -> Option<String> {
+/// A value under `root`, read whole as wide characters (with the NULs Windows ends text with), if
+/// it is of a kind `kinds` allows (`RRF_RT_…`); none where there is no such value, or it is of
+/// another kind.
+fn registry_value(root: HKEY, key: &str, name: &str, kinds: u32) -> Option<Vec<u16>> {
     let (key, name) = (wide(key), wide(name));
     let mut room = 0u32;
     // The value may grow between asking its size and reading it: then ask again.
@@ -150,29 +151,38 @@ pub fn machine_text(key: &str, name: &str) -> Option<String> {
         // SAFETY: the key and value names are NUL-terminated and live through the call; `data`
         // has room for `bytes` bytes, which the call is told and writes no more than.
         let status = unsafe {
-            RegGetValueW(
-                HKEY_LOCAL_MACHINE,
-                key.as_ptr(),
-                name.as_ptr(),
-                RRF_RT_REG_SZ,
-                null_mut(),
-                data.as_mut_ptr().cast(),
-                &mut bytes,
-            )
+            RegGetValueW(root, key.as_ptr(), name.as_ptr(), kinds, null_mut(), data.as_mut_ptr().cast(), &mut bytes)
         };
         match status {
             ERROR_SUCCESS => {
                 data.truncate(bytes as usize / 2);
-                while data.last() == Some(&0) {
-                    data.pop();
-                }
-                return Some(String::from_utf16_lossy(&data));
+                return Some(data);
             }
             ERROR_MORE_DATA => room = bytes,
             _ => return None,
         }
     }
     None
+}
+
+/// A text value's wide characters as text, without the NULs Windows ends it with.
+fn text_of(mut data: Vec<u16>) -> String {
+    while data.last() == Some(&0) {
+        data.pop();
+    }
+    String::from_utf16_lossy(&data)
+}
+
+/// A text value under the computer's own part of the registry (`HKEY_LOCAL_MACHINE`), which
+/// only an administrator can write; none where there is no such value, or it isn't plain text.
+pub fn machine_text(key: &str, name: &str) -> Option<String> {
+    registry_value(HKEY_LOCAL_MACHINE, key, name, RRF_RT_REG_SZ).map(text_of)
+}
+
+/// A text value under the signed-in user's own part of the registry (`HKEY_CURRENT_USER`); none
+/// where there is no such value, or it isn't plain text.
+pub fn user_text(key: &str, name: &str) -> Option<String> {
+    registry_value(HKEY_CURRENT_USER, key, name, RRF_RT_REG_SZ).map(text_of)
 }
 
 pub fn add_to_user_path(folder: &str) -> Result<bool, String> {

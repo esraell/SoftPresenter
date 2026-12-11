@@ -2,7 +2,8 @@
 //! 12-hour or a 24-hour clock, with which words for morning and afternoon, and where they go.
 //!
 //! The computer's own setting is read, not only its language's habit. Reading it means running
-//! one of the system's small programs, so it is done on a thread of its own: once at startup,
+//! one of the system's small programs on a Mac and on Linux (on Windows, a read of the user's
+//! settings, with no program started), so it is done on a thread of its own: once at startup,
 //! then at most every ten minutes, and when the window comes to the front again. The
 //! clock is drawn with what was last read; nothing waits for the reading.
 
@@ -244,25 +245,20 @@ pub fn on_a_mac(force_24: bool, force_12: bool, written: Option<TimeForm>) -> Ti
     form
 }
 
-/// Windows' way of writing the time, from what `reg query` prints of the user's
-/// `Control Panel\International` key: `sTimeFormat` (a picture such as `h:mm:ss tt` or
-/// `HH:mm:ss`), with `s1159` and `s2359` for the words; without a picture, the older `iTime`
-/// (0 for a 12-hour clock) and `iTLZero`. `None` when neither is there.
+/// Windows' way of writing the time, from the user's `Control Panel\International` settings
+/// (`value` gives each by its name, as the registry holds it): `sTimeFormat` (a picture such as
+/// `h:mm:ss tt` or `HH:mm:ss`), with `s1159` and `s2359` for the words; without a picture, the
+/// older `iTime` (0 for a 12-hour clock) and `iTLZero`. `None` when neither is there.
 #[cfg(any(test, target_os = "windows"))]
-pub fn on_windows(printed: &str) -> Option<TimeForm> {
-    let value = |name: &str| {
-        printed.lines().find_map(|line| {
-            let mut words = line.split_whitespace();
-            (words.next()? == name && words.next()?.starts_with("REG_")).then(|| {
-                let at = line.find("REG_").unwrap_or(0);
-                line[at..].split_once(char::is_whitespace).map_or("", |(_, value)| value).trim().to_owned()
-            })
-        })
-    };
+pub fn on_windows(value: impl Fn(&str) -> Option<String>) -> Option<TimeForm> {
+    let value = |name: &str| value(name).map(|value| value.trim().to_owned());
     let usual = TimeForm::default();
-    // A word that came through whole; one in letters the program could not print is left out.
+    // A word in plain letters (ASCII); others are left out, as when these settings were read
+    // through `reg query`, which could print no others whole: the clock stays as it was.
     let word = |name: &str, otherwise: &str| {
-        value(name).filter(|word| !word.is_empty() && !word.contains(['\u{fffd}', '?'])).unwrap_or(otherwise.to_owned())
+        value(name)
+            .filter(|word| !word.is_empty() && word.is_ascii() && !word.contains('?'))
+            .unwrap_or(otherwise.to_owned())
     };
     let (am, pm) = (word("s1159", &usual.am), word("s2359", &usual.pm));
     if let Some(picture) = value("sTimeFormat").filter(|picture| picture.contains(['h', 'H'])) {
@@ -334,6 +330,7 @@ pub fn from_locale(printed: &str) -> Option<TimeForm> {
 }
 
 /// What a small program of the system's prints, or `None` when it can't be run or fails.
+#[cfg(not(target_os = "windows"))]
 fn printed(mut command: std::process::Command) -> Option<String> {
     let output = command.stdin(std::process::Stdio::null()).stderr(std::process::Stdio::null()).output().ok()?;
     output.status.success().then(|| String::from_utf8_lossy(&output.stdout).into_owned())
@@ -373,12 +370,10 @@ fn read_system() -> Option<TimeForm> {
 
 #[cfg(target_os = "windows")]
 fn read_system() -> Option<TimeForm> {
-    use std::os::windows::process::CommandExt;
-    // Run without a console window flashing up.
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    let mut command = std::process::Command::new("reg");
-    command.args(["query", r"HKCU\Control Panel\International"]).creation_flags(CREATE_NO_WINDOW);
-    on_windows(&printed(command)?)
+    // Read straight from the user's settings (RegGetValueW on HKEY_CURRENT_USER, through
+    // sp-winapi), the values `reg query HKCU\Control Panel\International` printed before: no
+    // program is started, so none can flash up or be held by a virus scanner.
+    on_windows(|name| sp_winapi::user_text(r"Control Panel\International", name))
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
@@ -514,29 +509,47 @@ mod tests {
         assert!(on_a_mac(false, true, None).twelve);
     }
 
+    /// The user's `Control Panel\International` values, as the registry holds them (what
+    /// `RegGetValueW` gives), by name.
+    fn registry(values: &[(&'static str, &'static str)]) -> impl Fn(&str) -> Option<String> {
+        let values = values.to_vec();
+        move |name| values.iter().find(|(held, _)| *held == name).map(|(_, value)| (*value).to_owned())
+    }
+
     #[test]
     fn windows_time_picture_says_which_clock() {
-        let printed = "\r\nHKEY_CURRENT_USER\\Control Panel\\International\r\n    iTime    REG_SZ    0\r\n    \
-                       s1159    REG_SZ    AM\r\n    s2359    REG_SZ    PM\r\n    sTime    REG_SZ    :\r\n    \
-                       sTimeFormat    REG_SZ    h:mm:ss tt\r\n    sShortTime    REG_SZ    h:mm tt\r\n";
-        let american = on_windows(printed).expect("read");
+        // As a US English Windows holds them.
+        let american = on_windows(registry(&[
+            ("iTime", "0"),
+            ("s1159", "AM"),
+            ("s2359", "PM"),
+            ("sTime", ":"),
+            ("sTimeFormat", "h:mm:ss tt"),
+            ("sShortTime", "h:mm tt"),
+        ]))
+        .expect("read");
         assert!(american.twelve && !american.pad_hour && !american.marker_first);
         assert_eq!(american.figures(15, 4, 5), "3:04:05");
-        let day = on_windows("    sTimeFormat    REG_SZ    HH:mm:ss\r\n    s1159    REG_SZ    \r\n").expect("read");
+        let day = on_windows(registry(&[("sTimeFormat", "HH:mm:ss"), ("s1159", "")])).expect("read");
         assert!(!day.twelve && day.pad_hour);
         assert_eq!(day.am, "AM", "an empty word is replaced");
-        let before =
-            on_windows("    sTimeFormat    REG_SZ    tt hh.mm.ss\n    s1159    REG_SZ    vorm.\n").expect("read");
+        let before = on_windows(registry(&[("sTimeFormat", "tt hh.mm.ss"), ("s1159", "vorm.")])).expect("read");
         assert!(before.twelve && before.pad_hour && before.marker_first);
         assert_eq!((before.separator.as_str(), before.am.as_str()), (".", "vorm."));
         // Quoted words in the picture are not the picture.
-        let quoted = on_windows("    sTimeFormat    REG_SZ    'the hour' H:mm:ss\n").expect("read");
+        let quoted = on_windows(registry(&[("sTimeFormat", "'the hour' H:mm:ss")])).expect("read");
         assert!(!quoted.twelve && !quoted.pad_hour);
         // Without a picture, the older values.
-        let older = on_windows("    iTime    REG_SZ    0\n    iTLZero    REG_SZ    0\n").expect("read");
+        let older = on_windows(registry(&[("iTime", "0"), ("iTLZero", "0")])).expect("read");
         assert!(older.twelve && !older.pad_hour);
-        assert!(!on_windows("    iTime    REG_SZ    1\n").expect("read").twelve);
-        assert_eq!(on_windows("ERROR: The system was unable to find the specified registry key or value.\n"), None);
+        assert!(!on_windows(registry(&[("iTime", "1")])).expect("read").twelve);
+        assert_eq!(on_windows(registry(&[])), None, "nothing there");
+        // Words in other letters (a Korean Windows' 오전 and 오후) stay the usual ones, as when
+        // `reg query` could not print them.
+        let korean =
+            on_windows(registry(&[("sTimeFormat", "tt h:mm:ss"), ("s1159", "오전"), ("s2359", "오후")])).expect("read");
+        assert!(korean.twelve && korean.marker_first);
+        assert_eq!((korean.am.as_str(), korean.pm.as_str()), ("AM", "PM"));
     }
 
     #[test]
