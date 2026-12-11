@@ -28,6 +28,10 @@ pub struct RenderContext {
     /// SoftPresenter: the backends not started with the instance, to be started only if the
     /// ones that were give no device (see `backends_to_start` and `start_later_backends`).
     later_backends: wgpu::Backends,
+    /// SoftPresenter: every adapter the choice was made among, in the order they were to be
+    /// tried, each with whether it can draw to the window asked for (one that can't is never
+    /// tried): for the app's log. Where the choice is wgpu's own, only the one it chose.
+    pub listed: Vec<(wgpu::AdapterInfo, bool)>,
 }
 
 /// SoftPresenter: the environment variables with which a person chooses the graphics
@@ -35,7 +39,7 @@ pub struct RenderContext {
 const ASKED_BY: [&str; 3] = ["WGPU_BACKEND", "WGPU_ADAPTER_NAME", "WGPU_POWER_PREF"];
 
 /// SoftPresenter: true when the person chose the graphics themselves (`ASKED_BY`).
-fn asked_by_env() -> bool {
+pub fn asked_by_env() -> bool {
     ASKED_BY
         .iter()
         .any(|name| std::env::var_os(name).is_some_and(|value| !value.is_empty()))
@@ -158,6 +162,7 @@ impl RenderContext {
             refused: Vec::new(),
             adapters_listed: None,
             later_backends: wgpu::Backends::empty(),
+            listed: Vec::new(),
         }
     }
 
@@ -301,31 +306,45 @@ impl RenderContext {
     /// through Vulkan and 235 through DirectX 12 in the signed-in user's session (20 and 72 in a
     /// service session). OpenGL's adapters are listed only once its backend has been started,
     /// which is after Vulkan and DirectX 12 gave no device (`backends_to_start`).
-    async fn adapters_to_try(&self, compatible_surface: Option<&Surface<'_>>) -> Vec<Adapter> {
+    async fn adapters_to_try(&mut self, compatible_surface: Option<&Surface<'_>>) -> Vec<Adapter> {
         let asked = asked_by_env();
         // Only Windows lists graphics in an order that cannot be relied on (Vulkan, DirectX 12
         // and OpenGL for one chip); a Mac and Linux keep wgpu's own choice.
         if asked || !cfg!(windows) {
-            return wgpu::util::initialize_adapter_from_env_or_default(
+            let chosen: Vec<Adapter> = wgpu::util::initialize_adapter_from_env_or_default(
                 &self.instance,
                 compatible_surface,
             )
             .await
             .into_iter()
             .collect();
+            self.listed
+                .extend(chosen.iter().map(|adapter| (adapter.get_info(), true)));
+            return chosen;
         }
-        let mut adapters: Vec<Adapter> = self
+        let mut adapters: Vec<(Adapter, bool)> = self
             .instance
             .enumerate_adapters(wgpu::Backends::all())
             .await
             .into_iter()
-            .filter(|adapter| compatible_surface.is_none_or(|s| adapter.is_surface_supported(s)))
+            .map(|adapter| {
+                let draws = compatible_surface.is_none_or(|s| adapter.is_surface_supported(s));
+                (adapter, draws)
+            })
             .collect();
-        adapters.sort_by_key(|adapter| {
+        adapters.sort_by_key(|(adapter, _)| {
             let info = adapter.get_info();
             adapter_order(info.device_type, info.backend)
         });
+        self.listed.extend(
+            adapters
+                .iter()
+                .map(|(adapter, draws)| (adapter.get_info(), *draws)),
+        );
         adapters
+            .into_iter()
+            .filter_map(|(adapter, draws)| draws.then_some(adapter))
+            .collect()
     }
 
     /// Makes a device from this adapter and keeps it, or `None` if the adapter can't make one.

@@ -439,9 +439,154 @@ fn race_aid_loses() -> bool {
     RACE_LOST.try_update(Ordering::Relaxed, Ordering::Relaxed, |lost| (lost < asked).then_some(lost + 1)).is_ok()
 }
 
+/// What `PresentMode::AutoVsync`, which every window asks for, becomes on a surface that offers
+/// these modes: the graphics library takes the first of FifoRelaxed and Fifo that is offered
+/// (wgpu-core 30, `device/surface_config.rs`, `validate_surface_configuration`), and does not
+/// say which it took. `None` where neither is offered (the library says every surface offers
+/// Fifo).
+pub(crate) fn auto_vsync_becomes(offered: &[wgpu::PresentMode]) -> Option<wgpu::PresentMode> {
+    [wgpu::PresentMode::FifoRelaxed, wgpu::PresentMode::Fifo].into_iter().find(|mode| offered.contains(mode))
+}
+
+/// The log's line for the present modes a window's surface offers, and the one it is given.
+pub(crate) fn present_modes_words(whose: &str, offered: &[wgpu::PresentMode]) -> String {
+    let modes = offered.iter().map(|mode| format!("{mode:?}")).collect::<Vec<_>>().join(", ");
+    let becomes = match auto_vsync_becomes(offered) {
+        Some(mode) => format!("{mode:?}"),
+        None => "nothing the surface offers".to_owned(),
+    };
+    format!(
+        "{whose}: the surface offers the present modes [{modes}]; AutoVsync is asked for, which works out to {becomes}"
+    )
+}
+
+/// An adapter as the log names it among those listed.
+pub(crate) struct Listed<'a> {
+    pub name: &'a str,
+    pub backend: wgpu::Backend,
+    pub kind: wgpu::DeviceType,
+    /// Whether it can draw to the operator's window: one that can't is never tried.
+    pub draws: bool,
+}
+
+/// The log's line for the adapters the graphics were chosen among, in the order they were to be
+/// tried, with the one chosen marked (`chosen`: its place in `listed`). `all` is false where
+/// the graphics library made its own choice and the others were never listed (a Mac, Linux,
+/// and any system when the person chose with `WGPU_BACKEND` and the like).
+pub(crate) fn adapters_words(listed: &[Listed<'_>], chosen: Option<usize>, all: bool) -> String {
+    let each = listed
+        .iter()
+        .enumerate()
+        .map(|(at, adapter)| {
+            let mark = if chosen == Some(at) {
+                " <- chosen"
+            } else if !adapter.draws {
+                " (can't draw to the window)"
+            } else {
+                ""
+            };
+            format!("{}. {} ({:?}, {:?}){mark}", at + 1, adapter.name, adapter.backend, adapter.kind)
+        })
+        .collect::<Vec<_>>()
+        .join("; ");
+    if all {
+        format!("adapters listed, in the order tried: {each}")
+    } else {
+        format!("the graphics library's own choice, the others not listed: {each}")
+    }
+}
+
+/// True for graphics that work every picture out on the processor: any the graphics library
+/// says are (`DeviceType::Cpu`), and those known by their names where OpenGL, which cannot
+/// say, shows them as another kind (Windows' software graphics, Mesa's, SwiftShader).
+pub(crate) fn software_graphics(name: &str, kind: wgpu::DeviceType) -> bool {
+    let name = name.to_ascii_lowercase();
+    kind == wgpu::DeviceType::Cpu
+        || ["basic render driver", "llvmpipe", "softpipe", "swiftshader"].iter().any(|known| name.contains(known))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn auto_vsync_becomes_relaxed_vsync_wherever_it_is_offered() {
+        use wgpu::PresentMode::{Fifo, FifoRelaxed, Immediate, Mailbox};
+        // Vulkan on a driver that offers the relaxed mode: that is what the windows get.
+        assert_eq!(auto_vsync_becomes(&[Fifo, FifoRelaxed, Mailbox, Immediate]), Some(FifoRelaxed));
+        // DirectX 12 and Metal have no relaxed mode.
+        assert_eq!(auto_vsync_becomes(&[Mailbox, Fifo, Immediate]), Some(Fifo));
+        assert_eq!(auto_vsync_becomes(&[Fifo]), Some(Fifo));
+        assert_eq!(auto_vsync_becomes(&[Immediate]), None);
+        assert_eq!(
+            present_modes_words("the operator's window", &[Fifo, FifoRelaxed, Immediate]),
+            "the operator's window: the surface offers the present modes [Fifo, FifoRelaxed, Immediate]; AutoVsync \
+             is asked for, which works out to FifoRelaxed"
+        );
+        assert_eq!(
+            present_modes_words("Main", &[]),
+            "Main: the surface offers the present modes []; AutoVsync is asked for, which works out to nothing the \
+             surface offers"
+        );
+    }
+
+    #[test]
+    fn the_adapters_listed_are_said_in_order_with_the_one_chosen_marked() {
+        use wgpu::{Backend, DeviceType};
+        let listed = [
+            Listed {
+                name: "NVIDIA GeForce GT 710",
+                backend: Backend::Vulkan,
+                kind: DeviceType::DiscreteGpu,
+                draws: false,
+            },
+            Listed {
+                name: "Intel(R) UHD Graphics 770",
+                backend: Backend::Vulkan,
+                kind: DeviceType::IntegratedGpu,
+                draws: true,
+            },
+            Listed {
+                name: "Intel(R) UHD Graphics 770",
+                backend: Backend::Dx12,
+                kind: DeviceType::IntegratedGpu,
+                draws: true,
+            },
+            Listed {
+                name: "Microsoft Basic Render Driver",
+                backend: Backend::Dx12,
+                kind: DeviceType::Cpu,
+                draws: true,
+            },
+        ];
+        assert_eq!(
+            adapters_words(&listed, Some(1), true),
+            "adapters listed, in the order tried: 1. NVIDIA GeForce GT 710 (Vulkan, DiscreteGpu) (can't draw to the \
+             window); 2. Intel(R) UHD Graphics 770 (Vulkan, IntegratedGpu) <- chosen; 3. Intel(R) UHD Graphics 770 \
+             (Dx12, IntegratedGpu); 4. Microsoft Basic Render Driver (Dx12, Cpu)"
+        );
+        assert_eq!(
+            adapters_words(&listed[1..2], Some(0), false),
+            "the graphics library's own choice, the others not listed: 1. Intel(R) UHD Graphics 770 (Vulkan, \
+             IntegratedGpu) <- chosen"
+        );
+        assert_eq!(adapters_words(&[], None, true), "adapters listed, in the order tried: ");
+    }
+
+    #[test]
+    fn software_graphics_are_known_by_kind_and_by_name() {
+        use wgpu::DeviceType;
+        assert!(software_graphics("Microsoft Basic Render Driver", DeviceType::Cpu));
+        assert!(software_graphics("Some Future Device", DeviceType::Cpu));
+        // OpenGL can't say: these come out as another kind.
+        assert!(software_graphics("D3D12 (Microsoft Basic Render Driver)", DeviceType::Other));
+        assert!(software_graphics("llvmpipe (LLVM 15.0.7, 256 bits)", DeviceType::Other));
+        assert!(software_graphics("softpipe", DeviceType::Other));
+        assert!(software_graphics("SwiftShader Device (Subzero)", DeviceType::Other));
+        assert!(!software_graphics("Intel(R) UHD Graphics 770", DeviceType::IntegratedGpu));
+        assert!(!software_graphics("AMD Radeon R9 M395", DeviceType::DiscreteGpu));
+        assert!(!software_graphics("Apple M4 Pro", DeviceType::IntegratedGpu));
+    }
 
     fn config(w: u32, h: u32) -> wgpu::SurfaceConfiguration {
         wgpu::SurfaceConfiguration {

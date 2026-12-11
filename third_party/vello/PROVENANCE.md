@@ -155,6 +155,8 @@ Everything is marked `SoftPresenter:` in the source. Removed from the published 
   instance that takes the first one's place, only when the first gave no device: by
   `device(None)` itself, and by the caller (`start_later_backends`) where there is a window,
   whose surface must be made again from the new instance.
+  A `listed` field keeps every adapter the choice was made among, in the order tried, with
+  whether it can draw to the window asked for: SoftPresenter's log says them.
 - **`src/lib.rs`, stages on the processor (`RendererOptions::use_cpu`):** Vello can run every
   stage but the last on the processor, "useful for debugging". SoftPresenter draws that way on
   Windows' software graphics (WARP, "Microsoft Basic Render Driver"), whose compiler faults

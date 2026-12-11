@@ -2528,9 +2528,21 @@ fn opens_find(key: &Key) -> bool {
     matches!(key, Key::Character(typed) if typed == "/")
 }
 
-fn surface_format(surface: &wgpu::Surface<'_>, adapter: &wgpu::Adapter) -> Result<wgpu::TextureFormat, String> {
-    surface
-        .get_capabilities(adapter)
+/// The colour format a window's surface is drawn in: one of the two the app draws to.
+///
+/// The log is told the present modes the surface offers and which of them the window is given
+/// (`surface_setup::present_modes_words`), under the name `whose`: the graphics library does not
+/// say which it took, and a tester's PC is the only place its driver's answer can be read. The
+/// operator's window's line goes under `gpu`; a screen's, which names the screen, under
+/// `output`, where the screens' lines already name them.
+fn surface_format(
+    surface: &wgpu::Surface<'_>,
+    adapter: &wgpu::Adapter,
+    (area, whose): (&str, &str),
+) -> Result<wgpu::TextureFormat, String> {
+    let offered = surface.get_capabilities(adapter);
+    applog::event(area, &surface_setup::present_modes_words(whose, &offered.present_modes));
+    offered
         .formats
         .into_iter()
         .find(|f| matches!(f, wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Rgba8Unorm))
@@ -2788,7 +2800,7 @@ fn add_surface(
             return false;
         }
     };
-    let format = match surface_format(&surface, context.devices[device_id].adapter()) {
+    let format = match surface_format(&surface, context.devices[device_id].adapter(), ("output", &screen.name)) {
         Ok(format) => format,
         Err(e) => {
             notices.lasting_trouble(e);
@@ -3939,6 +3951,35 @@ impl App {
                 context.memory_hints
             ),
         );
+        // For a tester's log, after the line above (which is read as it is): every adapter the
+        // choice was made among, and plainly when what was chosen is software graphics.
+        let listed: Vec<surface_setup::Listed<'_>> = context
+            .listed
+            .iter()
+            .map(|(info, draws)| surface_setup::Listed {
+                name: &info.name,
+                backend: info.backend,
+                kind: info.device_type,
+                draws: *draws,
+            })
+            .collect();
+        let chosen_at = context.listed.iter().position(|(info, draws)| {
+            *draws
+                && (info.name.as_str(), info.backend, info.device_type, info.vendor, info.device)
+                    == (chosen.name.as_str(), chosen.backend, chosen.device_type, chosen.vendor, chosen.device)
+        });
+        let all = cfg!(windows) && !sp_render::vello::util::asked_by_env();
+        applog::event("gpu", &surface_setup::adapters_words(&listed, chosen_at, all));
+        if surface_setup::software_graphics(&chosen.name, chosen.device_type) {
+            applog::event(
+                "gpu",
+                &format!(
+                    "This computer draws with software graphics ({}): no graphics card or chip does the drawing, \
+                     so everything is slower",
+                    chosen.name
+                ),
+            );
+        }
         reports::gpu_chosen(&chosen);
         let gpu = Gpu { device: handle.device.clone(), queue: handle.queue.clone() };
         // By default a graphics error ends the program; in a service it is better to say so and carry on.
@@ -3958,7 +3999,7 @@ impl App {
                 );
             }
         });
-        let home_format = surface_format(&home_surface, handle.adapter())?;
+        let home_format = surface_format(&home_surface, handle.adapter(), ("gpu", "the operator's window"))?;
 
         let waker: Option<output::Waker> = self.waker.clone().map(|proxy| {
             let proxy = std::sync::Mutex::new(proxy);

@@ -807,6 +807,25 @@ fn starts_answers_and_quits_cleanly() {
     let gpu = gpu.unwrap_or_else(|| panic!("the log names the graphics it drew with{}", run.context()));
     // Said in the output, so a CI run shows what it drew with (WARP, Mesa's lavapipe…).
     say(&format!("the copy drew with {gpu}"));
+    // After that line, for a tester's log: the adapters the choice was made among with the one
+    // chosen marked, and the present modes the window's surface offers with the one it is given.
+    let after_gpu = |words: &str| {
+        quitted
+            .log
+            .lines()
+            .find_map(|line| line.split_once("[gpu] ").map(|(_, said)| said).filter(|said| said.contains(words)))
+    };
+    let listed = after_gpu("<- chosen").unwrap_or_else(|| panic!("the log marks the adapter chosen{}", run.context()));
+    say(&format!("the copy's log: {listed}"));
+    let modes = after_gpu("the operator's window: the surface offers the present modes")
+        .unwrap_or_else(|| panic!("the log says the window's present modes{}", run.context()));
+    assert!(modes.contains("which works out to Fifo"), "a vsync mode is worked out: {modes}{}", run.context());
+    say(&format!("the copy's log: {modes}"));
+    // Said only by a copy whose window was shown a picture (a covered one may never be).
+    match quitted.log.lines().find_map(|line| line.split_once("[start] steps after the window: ")) {
+        Some((_, steps)) => say(&format!("the copy's steps after the window: {steps}")),
+        None => say("the copy's window was shown no picture: its steps after the window were not said"),
+    }
     // With the copy gone, sp says so (exit code 1) and starts nothing.
     run.sp(&["status"]).ok.then(|| panic!("a copy still answers after quitting{}", run.context()));
 }
