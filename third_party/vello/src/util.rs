@@ -22,6 +22,9 @@ pub struct RenderContext {
     /// SoftPresenter: each adapter that was tried and couldn't make a device, by name, with
     /// what the graphics library said (see `new_device_on`): upstream lets the reason go.
     pub refused: Vec<String>,
+    /// SoftPresenter: when the adapters to make a device from had last been listed (or wgpu had
+    /// made its own choice of one), for the app's log of how long each step of its start took.
+    pub adapters_listed: Option<std::time::Instant>,
 }
 
 pub struct DeviceHandle {
@@ -48,11 +51,17 @@ impl RenderContext {
             memory_budget_thresholds,
             backend_options,
         });
+        Self::with_instance(instance)
+    }
+
+    /// SoftPresenter: a context on an instance made elsewhere, with no device yet.
+    pub fn with_instance(instance: Instance) -> Self {
         Self {
             instance,
             devices: Vec::new(),
             memory_hints: wgpu::MemoryHints::default(),
             refused: Vec::new(),
+            adapters_listed: None,
         }
     }
 
@@ -168,7 +177,9 @@ impl RenderContext {
 
     /// Creates a compatible device handle id.
     async fn new_device(&mut self, compatible_surface: Option<&Surface<'_>>) -> Option<usize> {
-        for adapter in self.adapters_to_try(compatible_surface).await {
+        let adapters = self.adapters_to_try(compatible_surface).await;
+        self.adapters_listed = Some(std::time::Instant::now());
+        for adapter in adapters {
             if let Some(id) = self.new_device_on(adapter).await {
                 return Some(id);
             }

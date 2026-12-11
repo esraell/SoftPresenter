@@ -3139,6 +3139,7 @@ fn paint_ui(
         gpu.queue.present(frame);
         lap(&mut times.present);
         repaints::presented();
+        start_steps::first_frame();
         surface_setup::race_aid_drew(screen.size_in_pixels);
     } else if hand_over || !full.textures_delta.set.is_empty() {
         // No frame to draw into (the window is hidden or covered). The interface's data for
@@ -3867,7 +3868,9 @@ impl App {
 
         let mut clock = clock::SystemClock::default();
         clock.form(false);
+        start_steps::mark("window placed");
         let mut context = RenderContext::new();
+        start_steps::mark("graphics instance made");
         context.memory_hints = gpu_memory_hints();
         let home_surface = context
             .instance
@@ -3891,6 +3894,10 @@ impl App {
             self.no_graphics = Some(failure);
             return Err(words);
         };
+        if let Some(listed) = context.adapters_listed {
+            start_steps::mark_at("adapters listed", listed);
+        }
+        start_steps::mark("device made");
         let handle = &context.devices[device_id];
         // Which graphics the app drew with, for the log of a computer that draws slowly: and
         // whether the painters take the early stages of every picture off them
@@ -3947,6 +3954,7 @@ impl App {
             wake
         });
         let output = OutputHandle::spawn(gpu.device.clone(), gpu.queue.clone(), self.theme.clone(), waker)?;
+        start_steps::mark("screens' thread started");
 
         let size = home_window.inner_size();
         // Testing aid: SOFTPRESENTER_SURFACE_RACE (see `surface_setup::race_aid_asked`).
@@ -3967,6 +3975,7 @@ impl App {
         let home_set_up = surface_setup::SetUp::new(home_config, longest_side, Instant::now(), |config| {
             surface_setup::set_up(&gpu.device, &home_surface, config)
         });
+        start_steps::mark("window's surface configured");
 
         let egui_ctx = egui::Context::default();
         studio::apply_style(&egui_ctx);
@@ -3981,6 +3990,7 @@ impl App {
         );
         let mut egui_renderer =
             egui_wgpu::Renderer::new(&gpu.device, home_format, egui_wgpu::RendererOptions::default());
+        start_steps::mark("window's painter ready");
         // A GPU whose compiler won't take the painter's shaders: said now, by the pipeline's
         // name, where it would otherwise only show as pictures never drawn.
         let mut thumbs = match Thumbs::new(&gpu.device, &gpu.queue) {
@@ -3996,7 +4006,9 @@ impl App {
                 return Err(words);
             }
         };
+        start_steps::mark("thumbnails' painter ready");
         let (preview, _) = thumbs.preview(&gpu, &mut egui_renderer, &Layers::default(), &self.theme);
+        start_steps::mark("first preview painted");
         // The live preview: two small textures the output thread draws the audience picture
         // into, turn about, for the Program preview to show what the screens show, and two more
         // for the picture of a stage screen it looks at (see `output::LivePreview`).
@@ -4013,6 +4025,7 @@ impl App {
         output.send(OutputMsg::PreviewTargets(live_textures.clone()));
 
         let (services, unread) = service::load();
+        start_steps::mark("playlists read");
         // To set beside what the last run wrote (`finish_saves`).
         applog::event("saving", &format!("playlists read at start: {}", services.for_log()));
         self.unread.extend(unread);
@@ -15795,6 +15808,7 @@ impl ApplicationHandler<AppEvent> for App {
                         let _ = waker.send_event(AppEvent::Tidied(said));
                     }
                 });
+                start_steps::mark("settings read");
                 running.home_window.request_redraw();
                 self.running = Some(running);
                 self.prefs_settle_until = Some(Instant::now() + Duration::from_secs(1));
@@ -16875,25 +16889,78 @@ fn graphics_error(error: &str) {
 /// start on someone's computer shows where the time went.
 mod start_steps {
     use std::sync::Mutex;
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::time::Instant;
 
-    static STEPS: Mutex<Vec<(&'static str, Instant)>> = Mutex::new(Vec::new());
+    /// The steps so far, and how many of them the log has been told.
+    static STEPS: Mutex<(Vec<(&'static str, Instant)>, usize)> = Mutex::new((Vec::new(), 0));
 
     /// Notes that a step has just finished.
     pub fn mark(step: &'static str) {
+        mark_at(step, Instant::now());
+    }
+
+    /// Notes a step that finished at a moment noted elsewhere (inside the graphics' set-up, which
+    /// lists the adapters and makes the device in one call).
+    pub fn mark_at(step: &'static str, at: Instant) {
         if let Ok(mut steps) = STEPS.lock() {
-            steps.push((step, Instant::now()));
+            steps.0.push((step, at));
         }
     }
 
-    /// Each step with how long it took after the one before, in milliseconds.
+    /// Each step not said yet with how long it took after the one before, in milliseconds.
     pub fn said() -> String {
-        let Ok(steps) = STEPS.lock() else { return String::new() };
+        let Ok(mut steps) = STEPS.lock() else { return String::new() };
+        let from = steps.1.saturating_sub(1);
+        steps.1 = steps.0.len();
+        words(&steps.0[from..])
+    }
+
+    /// The steps after the first, each with how long it took after the one before.
+    fn words(steps: &[(&'static str, Instant)]) -> String {
         steps
             .windows(2)
             .map(|pair| format!("{} {} ms", pair[1].0, pair[1].1.duration_since(pair[0].1).as_millis()))
             .collect::<Vec<_>>()
             .join(", ")
+    }
+
+    /// The first picture has just been shown in a window: the log is told the steps since the
+    /// window was made (the graphics, the painters, the settings, that picture), once. A copy
+    /// whose window is never shown a picture never says them.
+    pub fn first_frame() {
+        static SAID: AtomicBool = AtomicBool::new(false);
+        if SAID.swap(true, Ordering::Relaxed) {
+            return;
+        }
+        mark("first frame drawn");
+        crate::applog::event("start", &format!("steps after the window: {}", said()));
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use std::time::Duration;
+
+        #[test]
+        fn each_step_is_said_with_the_time_since_the_one_before() {
+            let start = Instant::now();
+            let at = |ms: u64| start + Duration::from_millis(ms);
+            let steps = [("window made", at(0)), ("graphics instance made", at(310)), ("device made", at(1525))];
+            assert_eq!(words(&steps), "graphics instance made 310 ms, device made 1215 ms");
+            assert_eq!(words(&steps[..1]), "");
+            assert_eq!(words(&[]), "");
+        }
+
+        #[test]
+        fn a_step_noted_out_of_turn_never_takes_time_away() {
+            // A moment noted elsewhere that turns out earlier than the step before it counts as
+            // no time, not as a time before the start.
+            let start = Instant::now();
+            let steps =
+                [("a", start + Duration::from_millis(20)), ("b", start), ("c", start + Duration::from_millis(50))];
+            assert_eq!(words(&steps), "b 0 ms, c 50 ms");
+        }
     }
 }
 

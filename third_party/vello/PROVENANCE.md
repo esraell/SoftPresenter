@@ -143,7 +143,10 @@ Everything is marked `SoftPresenter:` in the source. Removed from the published 
   another, which the devices it makes are asked for with (so SoftPresenter can try smaller
   memory blocks on DirectX 12 and Vulkan). It also has a `refused` field: each adapter that
   was tried and could not make a device, by name, with what wgpu said, which upstream lets go
-  (SoftPresenter's log says it when no device could be made).
+  (SoftPresenter's log says it when no device could be made), and an `adapters_listed`
+  field: when the adapters had been listed, for the app's log of how long each step of its
+  start took. `RenderContext::with_instance` makes a context on an instance made elsewhere
+  (the tests' own, on Linux), so that a new field is filled in one place.
 - **`src/lib.rs`, stages on the processor (`RendererOptions::use_cpu`):** Vello can run every
   stage but the last on the processor, "useful for debugging". SoftPresenter draws that way on
   Windows' software graphics (WARP, "Microsoft Basic Render Driver"), whose compiler faults

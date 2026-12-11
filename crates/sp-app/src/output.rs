@@ -2974,8 +2974,14 @@ fn restarts_over_words() -> String {
 /// The screens' painter, readied for video: made as the thread starts, and again each time it
 /// starts over (see `Output::start_again`). `None`, with the log told, where it can't be made.
 fn screens_painter(device: &wgpu::Device, queue: &wgpu::Queue) -> Option<Painter> {
+    // How long the painter's shaders took to build, on this thread, beside the window's own
+    // start (the log's "steps after the window" line): said each time the painter is made.
+    let making = Instant::now();
     let mut painter = match Painter::new(device) {
-        Ok(painter) => painter,
+        Ok(painter) => {
+            crate::applog::event("output", &format!("The screens' painter was made in {:?}", making.elapsed()));
+            painter
+        }
         Err(e) => {
             crate::applog::problem("output", &format!("The screens cannot draw on this computer: {e}"));
             return None;
