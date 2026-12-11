@@ -964,19 +964,22 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   on the Announcements layer, are still copied).
   In the preview block, a video on screen has its row under the slide's number and name: Play
   or Pause; a groove with a fader cap to click or drag through (the time a click goes to shows
-  over it), hatched before the video's start point and after its end point; the time left,
-  amber in the last 30 seconds and orange in the last 10 unless it loops; and SOUND, its lamp
-  lit while the sound plays. Its name is the second line of the readout. Under the row, the
-  VIDEO bar has a lamp, green while it plays, what happens at the end (Then stops, Then clears,
-  Loops or Then next; nothing while a media playlist runs it) and CONTROLS, which opens a box
-  under it and moves the layer keys down by its height, in six rows: FILE, its name; GONE and
+  over it; from the press the cap is under the pointer and follows it, and the video goes where
+  it is let go), hatched before the video's start point and after its end point; the time left,
+  amber in the last 30 seconds and orange in the last 10 while it plays, unless it loops; and
+  SOUND, its lamp lit while the sound plays. Its name is the second line of the readout. Under
+  the row, the VIDEO bar has a lamp, green while it plays, what happens at the end (THEN STOPS,
+  THEN CLEARS, LOOPS or THEN NEXT; nothing while a media playlist runs it) and CONTROLS, which
+  opens a box under it and moves the layer keys down by its height, in six rows (five while a
+  media playlist runs it, without AT THE END): FILE, its name; GONE and
   LENGTH, counted from the start point to the end point; AT THE END (STOP, CLEAR, LOOP, or NEXT,
   which does what the Next key would do as the video ends and takes the video off: with a song's
   slide over the video, the song goes on to its next slide; with the video's own item of the
   playlist open, the key would only show the video again, so it is taken off and not played
   again), done once as the video reaches its end, so one chosen after it has ended is for its
   next end; JUMP (START, −10 S, −1 S, +1 S, +10 S, never past the points); VOLUME, one level for
-  every video on the media and Announcements layers, the same as the Video sound row of
+  every video on the media and Announcements layers (dimmed while the video's sound is off, and
+  it still moves), the same as the Video sound row of
   Settings › Sound's Routing card (its lamp lit while a video plays, and the level, which can be
   set there with no video playing), and kept with the app's settings, so the next video plays at it
   too (a level a media list from before kept with one video is passed over); and, on one row,

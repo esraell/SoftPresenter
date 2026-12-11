@@ -419,6 +419,18 @@ pub fn cap(painter: &egui::Painter, cell: Rect) {
     painter.add(top_light(cell, corner, 0.14));
 }
 
+/// A fader's cap (the playing video's place in it and its level), 12 × 18 in `cell`: a face
+/// from `#6a6a6a` to `#474747` with corners of 4, a strong highlight on its top edge and a dark
+/// line along its foot, standing on a black edge 2 deep.
+pub fn fader_cap(painter: &egui::Painter, cell: Rect) {
+    let corner = round(4.0);
+    painter.rect_filled(cell.translate(vec2(0.0, 2.0)), corner, Color32::BLACK);
+    painter.extend(graded(cell, corner, [Color32::from_gray(0x6a), Color32::from_gray(0x47)]));
+    painter.add(top_light(cell, corner, 0.3));
+    let foot = cell.with_min_y(cell.max.y - 1.0).intersect(painter.clip_rect());
+    painter.with_clip_rect(foot).rect_filled(cell, corner, Color32::from_black_alpha(128));
+}
+
 // ───────────────────────────── lamps ─────────────────────────────
 
 /// A lamp `size` across (6 on a card or a tab key, 7 on a layer key or in the top bar) centred
