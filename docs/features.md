@@ -3282,7 +3282,7 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   Press the Settings key again, or Escape with no field or menu active, to return to the
   previous view. Each section’s row ends in how
   its page stands in the fixed-width face, with a green light when something is on: **The room**
-  (Screens, "3 of 4 on"; AirPlay, On or Off), **On screen** (Slides, with the transition
+  (Screens, "3 of 4 on"; AirPlay, On or Off; Sound), **On screen** (Slides, with the transition
   for all slides; Groups, each group's colour, name, key and how many slides use it; Language,
   Auto or the language chosen), **Connect** (Integrations, "1
   connected"; AI assistants, Off, Can prepare or Runs screens; Phone remote, Off or how many
