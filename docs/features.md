@@ -928,8 +928,10 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   full-size picture is read when the item goes on screen (a few hundredths of a second, its
   small copy standing in meanwhile), or before, for the next item of a media playlist playing
   and the media of the slide Next would show, and only the last few are kept, so a big bin
-  costs little memory. At the start the window opens at once and the bin fills in as its
-  pictures are read; a file that is gone or can't be read leaves the bin.
+  costs little memory. At the start the window does not wait for the bin, which fills in as its
+  pictures are read (on Windows the window appears with its first picture in it, once the
+  graphics are set up, not empty before that); a file that is gone or can't be read leaves the
+  bin.
   Pictures can be PNG, JPEG, WebP, GIF, BMP, and on the Mac also HEIC (iPhone photos), TIFF,
   Photoshop, AVIF and JPEG 2000. A picture is never held at its full size: the bin's small copy
   is 960 pixels on its longer side, and a picture for the screens is 2560, or 3840 once a 4K
