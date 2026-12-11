@@ -7085,6 +7085,27 @@ mod remote {
             })
         }
 
+        /// The next picture of the live preview the server sends (a JPEG), if one comes in
+        /// time.
+        pub fn receive_preview(
+            &self,
+            socket: &mut WebSocketStream<TlsStream<TcpStream>>,
+            within: Duration,
+        ) -> Option<Vec<u8>> {
+            self.runtime.block_on(async {
+                let until = tokio::time::Instant::now() + within;
+                loop {
+                    match tokio::time::timeout_at(until, socket.next()).await {
+                        Ok(Some(Ok(Message::Binary(bytes)))) if bytes.first() == Some(&1) => {
+                            return Some(bytes[1..].to_vec());
+                        }
+                        Ok(Some(Ok(Message::Close(_)) | Err(_)) | None) | Err(_) => return None,
+                        Ok(Some(Ok(_))) => {}
+                    }
+                }
+            })
+        }
+
         /// The next message of this type (beats and changes in between passed over).
         pub fn receive_type(&self, socket: &mut WebSocketStream<TlsStream<TcpStream>>, kind: &str) -> Value {
             for _ in 0..200 {
@@ -8146,6 +8167,127 @@ fn the_stage_preview_plays_the_video_a_stage_screen_shows() {
             panic!("the stage preview didn't follow the video, after one retry: {reason}{}", retry.context());
         }
     }
+}
+
+/// The phone pages' live preview while the operator's Program preview looks at the stage: it
+/// is the audience's picture still, the one there was and the next one shown. (The stage
+/// screen's picture was drawn into the textures the phone pages read, so they showed the stage
+/// for as long as the operator looked at it.)
+#[test]
+fn the_phone_pages_live_preview_stays_the_audiences_while_the_operator_looks_at_the_stage() {
+    let name = "the_phone_pages_live_preview_stays_the_audiences_while_the_operator_looks_at_the_stage";
+    let Some(run) = Run::new(name) else { return };
+    if let Err(reason) = phone_preview_attempt(&run) {
+        say(&format!("{name}: {reason}; retrying once with a fresh quiet copy"));
+        let retry = run.beside();
+        if let Err(reason) = phone_preview_attempt(&retry) {
+            panic!("the phone pages' preview couldn't be checked, after one retry: {reason}{}", retry.context());
+        }
+    }
+}
+
+fn phone_preview_attempt(run: &Run) -> Result<(), String> {
+    const PASSWORD: &str = "a password for this test";
+    let copy = run.start(&[("SOFTPRESENTER_TRACE_PREVIEW", "1"), ("SOFTPRESENTER_PREVIEW", "stage")]);
+    // A stage screen with its usual layout (words and the time on black, no picture of the
+    // audience screen), and a red picture on the audience screens.
+    copy.ok(&["screen", "add", "stage", "Band"]);
+    let (red, blue) = (run.root.join("Phone Red.png"), run.root.join("Phone Blue.png"));
+    write_png(&red, [255, 0, 0]);
+    write_png(&blue, [0, 0, 255]);
+    copy.ok(&["media", "add", &red.to_string_lossy()]);
+    copy.ok(&["media", "add", &blue.to_string_lossy()]);
+    copy.ok(&["media", "show", "Phone Red"]);
+    // The operator's preview looks at the stage screen (said whether or not the window is in
+    // view), and that screen has been drawn for it a few times more (it shows the time).
+    let looks_at_stage = || {
+        let said = std::fs::read_to_string(&copy.err).unwrap_or_default();
+        said.lines().filter_map(|line| line.strip_prefix("preview asks the screens for ")).next_back()
+            == Some("a stage screen")
+    };
+    let began = Instant::now();
+    while !looks_at_stage() {
+        if began.elapsed() > Duration::from_secs(30) {
+            copy.quit().assert_clean(run);
+            return Err("the operator's preview never looked at the stage screen".to_owned());
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    std::thread::sleep(Duration::from_millis(2500));
+    // A page signs in and watches the live preview.
+    assert!(run.sp_with_input(&["remote", "password"], Some(PASSWORD)).ok);
+    let port = std::net::TcpListener::bind("127.0.0.1:0").expect("a free port").local_addr().expect("port").port();
+    copy.ok(&["remote", "port", &port.to_string()]);
+    copy.ok(&["remote", "on"]);
+    let certificate = std::fs::read(run.data.join("remote").join("cert.der")).expect("the certificate it made");
+    let page = remote::Page::new(port, certificate);
+    let body = serde_json::json!({ "password": PASSWORD }).to_string();
+    let signed = page.http(
+        "POST",
+        "/api/login",
+        &[
+            ("Origin", &page.origin()),
+            ("Content-Type", "application/json"),
+            ("User-Agent", "Mozilla/5.0 (iPhone) Safari/604.1"),
+        ],
+        &body,
+    );
+    assert_eq!(signed.status, 200, "{}", signed.body);
+    let cookie = signed.header("set-cookie").expect("a cookie").to_owned();
+    let token = cookie
+        .strip_prefix(&format!("{}=", remote::COOKIE))
+        .and_then(|rest| rest.split(';').next())
+        .expect("the device's token")
+        .to_owned();
+    let mut socket = page.socket(&token);
+    page.send(&mut socket, serde_json::json!({"type": "hello", "preview": true}));
+    // The middle of a picture it is sent: its colour.
+    let colour = |jpeg: &[u8]| {
+        let picture = image::load_from_memory(jpeg).expect("a picture of the live preview").to_rgb8();
+        let (w, h) = picture.dimensions();
+        let mut sum = [0u64; 3];
+        for y in h / 4..h * 3 / 4 {
+            for x in w / 4..w * 3 / 4 {
+                for (sum, part) in sum.iter_mut().zip(picture.get_pixel(x, y).0) {
+                    *sum += u64::from(part);
+                }
+            }
+        }
+        let pixels = u64::from((h * 3 / 4 - h / 4) * (w * 3 / 4 - w / 4)).max(1);
+        sum.map(|sum| (sum / pixels) as u8)
+    };
+    // The picture there is now: the audience's red one, not the stage screen's black.
+    let first = page.receive_preview(&mut socket, Duration::from_secs(20)).map(|jpeg| colour(&jpeg));
+    assert!(
+        matches!(first, Some([r, g, b]) if r > 150 && g < 90 && b < 90),
+        "the phone page was sent {first:?} while the operator's preview looked at the stage, not the audience's \
+         red picture{}",
+        run.context()
+    );
+    // The next one on the audience screens comes too: the pictures end on blue.
+    copy.ok(&["media", "show", "Phone Blue"]);
+    let began = Instant::now();
+    let mut sent: Vec<[u8; 3]> = Vec::new();
+    while began.elapsed() < Duration::from_secs(20)
+        && !matches!(sent.last(), Some([r, g, b]) if *r < 90 && *g < 90 && *b > 150)
+    {
+        match page.receive_preview(&mut socket, Duration::from_secs(5)) {
+            Some(jpeg) => sent.push(colour(&jpeg)),
+            None => break,
+        }
+    }
+    assert!(
+        matches!(sent.last(), Some([r, g, b]) if *r < 90 && *g < 90 && *b > 150),
+        "the phone page was sent {sent:?} after the audience screens went to a blue picture{}",
+        run.context()
+    );
+    // The stage's pictures were among none of them: every one is the red, the blue, or the
+    // fade from one to the other, never the stage's black with green in its words.
+    assert!(sent.iter().all(|[r, g, b]| *g < 90 && u16::from(*r) + u16::from(*b) > 100), "{sent:?}");
+    // And the operator's preview looked at the stage to the end.
+    assert!(looks_at_stage(), "the preview went back to the audience's{}", run.context());
+    copy.quit().assert_clean(run);
+    Ok(())
 }
 
 /// What a copy started with `SOFTPRESENTER_TRACE_PREVIEW` said, each second its window was

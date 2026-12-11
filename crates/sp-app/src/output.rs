@@ -1334,18 +1334,22 @@ enum NdiEntry {
 type NdiStatuses = Arc<Mutex<Vec<(Uuid, NdiEntry)>>>;
 
 /// The operator's Program preview is what the screens show: the output thread draws the
-/// picture of the screen looked at (the audience's, or a stage screen's) again, small, into two
-/// alternating textures and records the newest texture and its picture number. The operator's
-/// window shows the texture directly. Remote Control can read it back from the GPU on its own
-/// thread for phone pages.
+/// audience's picture again, small, into two alternating textures and records the newest
+/// texture and its picture number. The operator's window shows the texture directly. Remote
+/// Control can read it back from the GPU on its own thread for phone pages.
+///
+/// While the operator's preview looks at a stage screen, that screen's picture is drawn into a
+/// second pair of textures, with a count of its own, for the window alone: the first pair goes
+/// on holding the audience's picture, so the phone pages' live preview never becomes the
+/// stage's because of what the operator chose to look at.
 #[derive(Default)]
 pub struct LivePreview {
     front: std::sync::atomic::AtomicUsize,
     drawn: std::sync::atomic::AtomicU64,
-    /// Whether the newest picture is a stage screen's (see `OutputMsg::PreviewScreen`), so the
-    /// window never shows the audience's picture as the stage's, or the other way, for the
-    /// moment between asking for the other and its first picture.
-    of_stage: std::sync::atomic::AtomicBool,
+    /// The same for the stage screen's pictures: which of its two textures holds the newest,
+    /// and how many have been drawn.
+    stage_front: std::sync::atomic::AtomicUsize,
+    stage_drawn: std::sync::atomic::AtomicU64,
     /// Whether the operator's window shows the preview these pictures are for: its picture is
     /// in view, and the window isn't covered, minimised or left undrawn.
     shown_in_window: std::sync::atomic::AtomicBool,
@@ -1382,9 +1386,12 @@ impl LivePreview {
         (self.front.load(Acquire), self.drawn.load(Acquire))
     }
 
-    /// Whether the newest picture is a stage screen's.
-    pub fn newest_is_stage(&self) -> bool {
-        self.of_stage.load(std::sync::atomic::Ordering::Acquire)
+    /// The same for the pictures of the stage screen the operator's preview looks at: which
+    /// of their two textures (the targets after the audience's two) holds the newest, and how
+    /// many have been drawn.
+    pub fn newest_stage(&self) -> (usize, u64) {
+        use std::sync::atomic::Ordering::Acquire;
+        (self.stage_front.load(Acquire), self.stage_drawn.load(Acquire))
     }
 
     pub fn listen_for_remote_preview(&self, listener: PreviewListener) {
@@ -1393,19 +1400,31 @@ impl LivePreview {
         }
     }
 
-    /// A new picture was painted into the texture `back` (a stage screen's, with `stage`): it
-    /// is the newest now. Gives its number, and whether the operator's window is to be woken to
-    /// show it: while the window shows the preview, for every picture, whatever made it (a
-    /// video's next picture as much as a new slide), so the preview moves as the screens do;
-    /// once, until the window says it has woken (`woken`), so pictures that come faster than
-    /// the window draws never queue up wake-ups. A window that doesn't show the preview is
-    /// left asleep.
-    fn painted(&self, back: usize, stage: bool) -> (u64, bool) {
+    /// A new picture was painted into the texture `back` of its pair (the stage screen's pair,
+    /// with `stage`): it is that pair's newest now. Remote Control is told of the audience's,
+    /// and never of a stage screen's. Gives the picture's number, and whether the operator's
+    /// window is to be woken to show it: while the window shows the preview, for every
+    /// picture, whatever made it (a video's next picture as much as a new slide), so the
+    /// preview moves as the screens do; once, until the window says it has woken (`woken`), so
+    /// pictures that come faster than the window draws never queue up wake-ups. A window that
+    /// doesn't show the preview is left asleep, and so is one that looks at the other picture
+    /// (`shown` false): at the stage while the audience's is drawn for the phone pages.
+    fn painted(&self, back: usize, stage: bool, shown: bool) -> (u64, bool) {
         use std::sync::atomic::Ordering::{AcqRel, Acquire, Release};
-        self.of_stage.store(stage, Release);
-        self.front.store(back, Release);
-        let drawn = self.drawn.fetch_add(1, AcqRel) + 1;
-        let wake = self.shown_in_window.load(Acquire) && !self.wake_pending.swap(true, AcqRel);
+        let drawn = if stage {
+            self.stage_front.store(back, Release);
+            self.stage_drawn.fetch_add(1, AcqRel) + 1
+        } else {
+            self.front.store(back, Release);
+            let drawn = self.drawn.fetch_add(1, AcqRel) + 1;
+            if let Ok(remote) = self.remote_preview.lock()
+                && let Some(notify) = remote.as_ref()
+            {
+                notify(drawn);
+            }
+            drawn
+        };
+        let wake = shown && self.shown_in_window.load(Acquire) && !self.wake_pending.swap(true, AcqRel);
         (drawn, wake)
     }
 
@@ -1705,10 +1724,11 @@ impl OutputHandle {
         self.live_preview.woken();
     }
 
-    /// Whether the newest live preview picture is a stage screen's (the window asked for one
-    /// with `OutputMsg::PreviewScreen`), not the audience's.
-    pub fn live_preview_is_stage(&self) -> bool {
-        self.live_preview.newest_is_stage()
+    /// Which of the stage screen's two preview textures (the targets after the audience's
+    /// two) holds its newest picture, and how many have been drawn: the picture of the stage
+    /// screen the window asked for with `OutputMsg::PreviewScreen`.
+    pub fn live_stage_preview(&self) -> (usize, u64) {
+        self.live_preview.newest_stage()
     }
 
     /// Whether the window was already listening for preview events.
@@ -3496,7 +3516,7 @@ fn serve(output: &mut Output, rx: &Receiver<OutputMsg>) {
             let frame = output.frame.clone();
             output.preview_fade = None;
             output.preview_shown = None;
-            output.draw_live_preview(&frame, true);
+            output.draw_live_preview(&frame, true, true, true);
         }
         if nothing_else {
             // Only the NDI pictures are drawn, and only if the change of count asks for it.
@@ -5017,11 +5037,21 @@ impl Output {
     /// times a second. While the audience screens are switched off, which leaves them black, the
     /// preview goes on showing what they would show, the video playing (the window says over
     /// it that they are off): the operator sees what goes up when they are switched on again.
-    fn draw_live_preview(&mut self, frame: &Frame, new_picture: bool) {
+    ///
+    /// `audience` and `stage` say which of the two pictures the drawing is for: the audience's
+    /// (the phone pages' too), and that of the stage screen the operator's preview looks at,
+    /// if it looks at one (`draw_stage_preview`).
+    fn draw_live_preview(&mut self, frame: &Frame, new_picture: bool, audience: bool, stage: bool) {
         if self.preview_targets.len() < 2 {
             return;
         }
         if !new_picture && self.plays_video() && self.previewed_at.elapsed() < LIVE_PREVIEW_EVERY {
+            return;
+        }
+        if stage {
+            self.draw_stage_preview(frame);
+        }
+        if !audience {
             return;
         }
         let as_if_on;
@@ -5032,7 +5062,7 @@ impl Output {
             &as_if_on
         };
         let (w, h) = self.preview_size();
-        let scene = self.scene_for(self.preview_screen.unwrap_or(Uuid::nil()), frame, w, h);
+        let scene = self.scene_for(self.preview_audience(), frame, w, h);
         // A video's new picture during a fade: the fade goes on, towards the newer picture.
         if !new_picture && let Some(fade) = self.preview_fade.take() {
             // (Nothing is cached while a video plays, so this fade draws both pictures again.)
@@ -5041,9 +5071,8 @@ impl Output {
         }
         let before = self.preview_fade.take().map(|fade| fade.to).or_else(|| self.preview_shown.take());
         match before {
-            // (A stage screen changes at once, and so does the preview of one.)
-            Some(from) if new_picture && self.fading.is_some() && !self.previews_stage() => {
-                let looking = self.preview_screen.unwrap_or(Uuid::nil());
+            Some(from) if new_picture && self.fading.is_some() => {
+                let looking = self.preview_audience();
                 let sides = Sides { from: &from, painted: None, to: &scene };
                 let cache = self.cache_sides(For::Preview, self.see_through(looking).is_some(), sides, w, h);
                 self.preview_fade = Some(Fade { from, to: scene, cache });
@@ -5085,20 +5114,28 @@ impl Output {
     /// Paints a picture into the back texture and tells Remote Control and the operator's window
     /// when they are listening for new pictures. Returns true when the picture was painted.
     fn paint_live_preview(&mut self, draw: Draw<'_>) -> bool {
-        use std::sync::atomic::Ordering::Acquire;
+        self.paint_preview_of(draw, false)
+    }
+
+    /// The same, into the audience's pair of textures, or with `stage` into the pair after it,
+    /// which holds the picture of the stage screen the operator's preview looks at.
+    fn paint_preview_of(&mut self, draw: Draw<'_>, stage: bool) -> bool {
         self.previewed_at = Instant::now();
         if self.round.slow {
             self.preview_state.skipped();
             return false;
         }
         let (w, h) = self.preview_size();
-        let back = 1 - self.live_preview.front.load(Acquire).min(1);
-        let view = self.preview_targets[back].create_view(&wgpu::TextureViewDescriptor::default());
+        let (front, first) =
+            if stage { (self.live_preview.newest_stage().0, 2) } else { (self.live_preview.newest().0, 0) };
+        let back = 1 - front.min(1);
+        let Some(target) = self.preview_targets.get(first + back).cloned() else { return false };
+        let view = target.create_view(&wgpu::TextureViewDescriptor::default());
         let painted = match draw {
             Draw::Scene(scene) => self.paint(scene, &view, w, h, false, For::Preview),
             Draw::Blend(from, to, weights) => {
                 let blending = Instant::now();
-                let drawn = self.blend.draw(&self.device, &self.queue, from, to, weights, &self.preview_targets[back]);
+                let drawn = self.blend.draw(&self.device, &self.queue, from, to, weights, &target);
                 self.held.since(Part::Paint, For::Preview, blending);
                 if drawn {
                     Ok(())
@@ -5112,13 +5149,7 @@ impl Output {
             return false;
         }
         self.preview_state.painted();
-        let stage = self.previews_stage();
-        let (drawn, wake) = self.live_preview.painted(back, stage);
-        if let Ok(remote) = self.live_preview.remote_preview.lock()
-            && let Some(notify) = remote.as_ref()
-        {
-            notify(drawn);
-        }
+        let (_, wake) = self.live_preview.painted(back, stage, stage == self.previews_stage());
         // Whatever moved (a video, a build, scrolling words, a timer), the window that shows
         // the preview is woken for each picture of it (see `LivePreview::painted`).
         if wake && let Some(wake) = &self.waker {
@@ -5132,6 +5163,33 @@ impl Output {
     /// Whether the live preview looks at a stage screen (see `OutputMsg::PreviewScreen`).
     fn previews_stage(&self) -> bool {
         self.preview_screen.is_some_and(|id| self.is_stage(id))
+    }
+
+    /// The screen the audience's preview picture is drawn for: the audience screen looked at,
+    /// or what the room sees (nil), which it also is while a stage screen is looked at.
+    fn preview_audience(&self) -> Uuid {
+        self.preview_screen.filter(|id| !self.is_stage(*id)).unwrap_or(Uuid::nil())
+    }
+
+    /// Draws the stage screen the operator's preview looks at, as that screen is drawn, into
+    /// its own pair of preview textures (see [`LivePreview`]); nothing when it looks at none.
+    /// A stage screen changes at once, and so does the preview of one: no fade of its own (a
+    /// picture of a fading screen in its layout shows the fade, step by step).
+    fn draw_stage_preview(&mut self, frame: &Frame) {
+        let Some(id) = self.preview_screen.filter(|id| self.is_stage(*id)) else { return };
+        if self.preview_targets.len() < 4 {
+            return;
+        }
+        let as_if_on;
+        let frame = if frame.enabled {
+            frame
+        } else {
+            as_if_on = Frame { enabled: true, ..frame.clone() };
+            &as_if_on
+        };
+        let (w, h) = self.preview_size();
+        let scene = self.scene_for(id, frame, w, h);
+        self.paint_preview_of(Draw::Scene(&scene), true);
     }
 
     /// Whether a drawing of the screens starts a fade in a window, from what the window shows
@@ -5246,10 +5304,15 @@ impl Output {
         self.windows_behind = None;
         // The preview follows, fading if the screens do.
         // (With the audience screens off no screen shows the video, and the preview still does.)
-        let looking = self.preview_screen.unwrap_or(Uuid::nil());
-        let shows_video = self.drawing_motion().shows_video(looking) || (!frame.enabled && self.plays_video());
-        if preview_follows(which, shows_video, self.is_stage(looking)) {
-            self.draw_live_preview(&frame, new_picture);
+        let off_plays = !frame.enabled && self.plays_video();
+        let audience =
+            preview_follows(which, self.drawing_motion().shows_video(self.preview_audience()) || off_plays, false);
+        let stage = self
+            .preview_screen
+            .filter(|id| self.is_stage(*id))
+            .is_some_and(|id| preview_follows(which, self.drawing_motion().shows_video(id) || off_plays, true));
+        if audience || stage {
+            self.draw_live_preview(&frame, new_picture, audience, stage);
         }
         if fading || ndi_fading {
             self.fade_step();
@@ -5610,7 +5673,7 @@ impl Output {
     /// True while the operator's live preview looks at a stage screen, with the stage screens
     /// on: it shows the time, as they do, whether or not one of them is shown anywhere.
     fn stage_preview_ticks(&self) -> bool {
-        self.stage_on && self.previews_stage() && self.preview_targets.len() >= 2
+        self.stage_on && self.previews_stage() && self.preview_targets.len() >= 4
     }
 
     /// True when an audience screen shows the time or a timer: in a message, or in linked text.
@@ -5922,7 +5985,7 @@ impl Output {
         }
         // So does the operator's preview, while it looks at a stage screen.
         if preview_follows(Which::Stage, false, self.previews_stage()) {
-            self.draw_live_preview(&frame, false);
+            self.draw_live_preview(&frame, false, false, true);
         }
         self.end_round();
     }
@@ -6038,7 +6101,7 @@ impl Output {
         if preview_following {
             // Every step, the last one too: never left out for coming soon after a video's.
             let frame = self.frame.clone();
-            self.draw_live_preview(&frame, true);
+            self.draw_live_preview(&frame, true, false, true);
         }
         self.step_live_preview(Some(amount));
         // NDI pictures that have come back from the GPU are handed over at every step, and the
@@ -6258,7 +6321,7 @@ impl Output {
         }
         if self.preview_fade.is_some() {
             let (w, h) = self.preview_size();
-            let fresh = self.scene_for(self.preview_screen.unwrap_or(Uuid::nil()), &frame, w, h);
+            let fresh = self.scene_for(self.preview_audience(), &frame, w, h);
             if let Some(fade) = self.preview_fade.as_mut() {
                 fade.cache = None;
                 fade.to = fresh;
@@ -8878,14 +8941,14 @@ mod tests {
         // The window doesn't show the preview (covered, minimised, the Edit view): never woken,
         // though the pictures are drawn and counted (the phone pages are sent them).
         for n in 1..=3 {
-            assert_eq!(preview.painted(n % 2, false), (n as u64, false));
+            assert_eq!(preview.painted(n % 2, false, true), (n as u64, false));
         }
         // It shows it: thirty pictures of a video, each shown before the next comes, are
         // thirty wake-ups, and each is the newest picture when the window looks.
         preview.shown_in_window.store(true, Release);
         let mut wakes = 0;
         for n in 4..=33 {
-            let (drawn, wake) = preview.painted(n % 2, false);
+            let (drawn, wake) = preview.painted(n % 2, false, true);
             assert_eq!(drawn, n as u64);
             wakes += u32::from(wake);
             preview.woken();
@@ -8893,14 +8956,47 @@ mod tests {
         }
         assert_eq!(wakes, 30, "a wake-up for each picture");
         // Pictures that come faster than the window wakes ask once, until it has woken.
-        assert!(preview.painted(0, false).1);
-        assert!(!preview.painted(1, false).1 && !preview.painted(0, false).1);
+        assert!(preview.painted(0, false, true).1);
+        assert!(!preview.painted(1, false, true).1 && !preview.painted(0, false, true).1);
         preview.woken();
-        assert!(preview.painted(1, false).1);
-        // The picture says whose it is: the audience's, or a stage screen's.
-        assert!(!preview.newest_is_stage());
-        preview.painted(0, true);
-        assert!(preview.newest_is_stage());
+        assert!(preview.painted(1, false, true).1);
+    }
+
+    /// The phone pages' live preview is the audience's picture whatever the operator's preview
+    /// looks at: a stage screen's pictures go into a pair of textures of their own, with a
+    /// count of their own, and Remote Control is never told of one.
+    #[test]
+    fn the_phone_pages_preview_stays_the_audiences_while_the_operator_looks_at_the_stage() {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        let preview = LivePreview::default();
+        let told = Arc::new(Mutex::new(Vec::new()));
+        let keep = told.clone();
+        preview.listen_for_remote_preview(Arc::new(move |drawn| keep.lock().unwrap().push(drawn)));
+        preview.shown_in_window.store(true, Ordering::Release);
+        // The audience's picture: the phone pages are told, and read the texture it names.
+        assert_eq!(preview.painted(1, false, true), (1, true));
+        assert_eq!(preview.newest(), (1, 1));
+        assert_eq!(*told.lock().unwrap(), [1]);
+        preview.woken();
+        // The operator looks at the stage, a video playing in it: ten pictures of the stage
+        // screen, each waking the window. What the phone pages read hasn't moved, and they were
+        // told of none.
+        let wakes = AtomicU64::new(0);
+        for n in 1..=10 {
+            let (drawn, wake) = preview.painted(n % 2, true, true);
+            assert_eq!(drawn, n as u64);
+            wakes.fetch_add(u64::from(wake), Ordering::Relaxed);
+            preview.woken();
+            assert_eq!(preview.newest_stage(), (n % 2, n as u64));
+            assert_eq!(preview.newest(), (1, 1), "the audience's picture is still the newest of its pair");
+        }
+        assert_eq!(wakes.load(Ordering::Relaxed), 10);
+        assert_eq!(*told.lock().unwrap(), [1], "Remote Control was told of a stage screen's picture");
+        // The audience's next picture, drawn meanwhile for the phone pages, is theirs, and the
+        // window, which shows the stage's, isn't woken for it.
+        assert_eq!(preview.painted(0, false, false), (2, false));
+        assert_eq!(*told.lock().unwrap(), [1, 2]);
+        assert_eq!(preview.newest_stage(), (0, 10));
     }
 
     /// The preview of a stage screen is drawn again whenever the stage screens are: for a new

@@ -3242,6 +3242,9 @@ struct Running {
     /// `preview_from_screens`), and whether the stage's picture in the preview is that one.
     preview_from_screens: Option<Uuid>,
     stage_preview_live: bool,
+    /// How many pictures of a stage screen the output thread had drawn for the preview when it
+    /// was last asked for another screen's: the window shows only one drawn since.
+    stage_preview_asked_at: u64,
     stage_preview_at: Instant,
     home_state: HomeState,
     next_repaint: Option<Instant>,
@@ -3964,10 +3967,11 @@ impl App {
         };
         let (preview, _) = thumbs.preview(&gpu, &mut egui_renderer, &Layers::default(), &self.theme);
         // The live preview: two small textures the output thread draws the audience picture
-        // into, turn about, for the Program preview to show what the screens show.
+        // into, turn about, for the Program preview to show what the screens show, and two more
+        // for the picture of a stage screen it looks at (see `output::LivePreview`).
         let (live_w, live_h) = output::LIVE_PREVIEW_SIZE;
         let live_textures: Vec<wgpu::Texture> =
-            (0..2).map(|_| sp_render::target_texture(&gpu.device, live_w, live_h)).collect();
+            (0..4).map(|_| sp_render::target_texture(&gpu.device, live_w, live_h)).collect();
         let live_preview_ids: Vec<egui::TextureId> = live_textures
             .iter()
             .map(|texture| {
@@ -4043,6 +4047,7 @@ impl App {
             preview_screen_shown: None,
             preview_from_screens: None,
             stage_preview_live: false,
+            stage_preview_asked_at: 0,
             stage_preview_at: Instant::now(),
             home_state: HomeState {
                 clock,
@@ -13074,7 +13079,7 @@ impl App {
             return;
         }
         let textures: Vec<wgpu::Texture> =
-            (0..2).map(|_| sp_render::target_texture(&running.gpu.device, w, h)).collect();
+            (0..4).map(|_| sp_render::target_texture(&running.gpu.device, w, h)).collect();
         let ids: Vec<egui::TextureId> = textures
             .iter()
             .map(|texture| {
@@ -13242,17 +13247,21 @@ impl App {
         // A screen that could not draw what is live still shows the picture before it.
         let undrawn = running.output.as_ref().and_then(OutputHandle::undrawn);
         // The stage's picture is the screens' too, while they draw the stage screen looked at
-        // (`preview_from_screens`); the newest picture says whose it is, so the audience's is
-        // never shown as the stage's, or the other way, while the first of the other is on its
-        // way: the window's own picture is, as at the start.
-        let live_is_stage = running.output.as_ref().is_some_and(OutputHandle::live_preview_is_stage);
-        let preview = match live.and_then(|(front, _)| live_ids.get(front)) {
-            Some(texture)
-                if live_is_stage == running.home_state.preview_stage
-                    && (!running.home_state.preview_stage || running.stage_preview_live) =>
-            {
-                home::Preview { now: Some(*texture), before: None, amount: 1.0, undrawn }
-            }
+        // (`preview_from_screens`): in a pair of textures of its own, after the audience's two,
+        // which the phone pages go on reading. Until the first picture drawn since it was
+        // asked for is there, the window's own picture is shown, as at the start.
+        let live_stage = running
+            .output
+            .as_ref()
+            .map(OutputHandle::live_stage_preview)
+            .filter(|(_, drawn)| running.stage_preview_live && *drawn > running.stage_preview_asked_at);
+        let shown = if running.home_state.preview_stage {
+            live_stage.and_then(|(front, _)| live_ids.get(2 + front))
+        } else {
+            live.and_then(|(front, _)| live_ids.get(front))
+        };
+        let preview = match shown {
+            Some(texture) => home::Preview { now: Some(*texture), before: None, amount: 1.0, undrawn },
             _ => home::Preview { now: running.preview, before: running.preview_before, amount, undrawn },
         };
         let (show, pictures) = (&self.show, &self.bin_pictures);
@@ -13396,7 +13405,12 @@ impl App {
             let was_shown = output.show_preview_in_window(shown);
             // On returning to the preview, a frame may have arrived between picking the
             // texture for this drawing and subscribing to new pictures.
-            if shown && !was_shown && output.live_preview().1 != live.map_or(0, |(_, drawn)| drawn) {
+            let (newest, seen) = if home_state.preview_stage {
+                (output.live_stage_preview().1, live_stage.map_or(0, |(_, drawn)| drawn))
+            } else {
+                (output.live_preview().1, live.map_or(0, |(_, drawn)| drawn))
+            };
+            if shown && !was_shown && newest != seen {
                 home_window.request_redraw_for(|| repaints::Why::LivePreview);
             }
         }
@@ -14549,7 +14563,15 @@ impl App {
         if running.preview_from_screens != from_screens {
             running.preview_from_screens = from_screens;
             if let Some(output) = &running.output {
+                // A stage screen's picture drawn before now is of another moment, or screen.
+                running.stage_preview_asked_at = output.live_stage_preview().1;
                 output.send(OutputMsg::PreviewScreen(from_screens));
+                // Testing aid: say whose picture the screens' thread is asked to draw for the
+                // window's preview, as it changes (a covered window is woken for none of them).
+                if std::env::var_os("SOFTPRESENTER_TRACE_PREVIEW").is_some() {
+                    let of = if running.stage_preview_live { "a stage screen" } else { "the audience" };
+                    eprintln!("preview asks the screens for {of}");
+                }
             }
             running.home_window.request_redraw();
         }
@@ -15866,8 +15888,11 @@ impl ApplicationHandler<AppEvent> for App {
                     if let Ok(mut since) = since.lock()
                         && since.elapsed() >= Duration::from_secs(1)
                     {
-                        let (_, drawn) = output.live_preview();
-                        let of = if output.live_preview_is_stage() { "a stage screen" } else { "the audience" };
+                        let (drawn, of) = if running.stage_preview_live {
+                            (output.live_stage_preview().1, "a stage screen")
+                        } else {
+                            (output.live_preview().1, "the audience")
+                        };
                         eprintln!(
                             "preview wakes {count} in {:.1}s, {drawn} drawn, the newest of {of}",
                             since.elapsed().as_secs_f32()

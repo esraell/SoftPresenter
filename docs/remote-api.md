@@ -540,10 +540,12 @@ A message the server can't read gets `{"type": "error", "text": "…"}` (in the 
 With `"preview": true` in the hello (or `{"type": "preview", "on": true}` later; `false` stops
 it), the page is sent what the audience sees as **binary messages**: one byte saying what it is,
 then the picture. Byte `1` is the live preview: a 640 × 360 JPEG. It is the picture the
-operator's own Program preview shows, read back on the server's own thread, so it costs the
-screens nothing; sent when it changes, at most ten a second (a playing video, a fade), only the
-newest (a slow page skips pictures rather than falling behind), and nothing while nobody
-watches.
+operator's own Program preview shows of the audience screens, read back on the server's own
+thread, so it costs the screens nothing. It stays the audience's while the operator's preview
+looks at the stage, and while the audience screens are switched off it is what they would
+show (a video plays on in it). It is sent when it changes, at most ten a second (a playing
+video, a fade), only the newest (a slow page skips pictures rather than falling behind), and
+nothing while nobody watches.
 
     socket.binaryType = "blob";
     // on a Blob message: first byte 1 → URL.createObjectURL(blob.slice(1, blob.size, "image/jpeg"))

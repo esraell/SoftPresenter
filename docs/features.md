@@ -1616,7 +1616,8 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   stage screens or that screen off, the window draws the layout itself, and a video in it
   stands on its first picture. While the audience screens are switched off they are black, and
   the preview goes on showing what they would show, a video playing, under the words that say
-  they are off. Remote Control's live preview is the same picture.
+  they are off. Remote Control's live preview is the audience's picture whatever the preview
+  looks at: a stage screen's picture is drawn for the window alone, beside it.
 - **The right column**, in the Service and Bible views: the preview block, six layer keys
   (Media, Slide, Announce, Props, Messages, Audio: each is lit while its layer shows, and
   pressing it clears that layer alone), Clear All (orange while anything shows, grey when
@@ -3666,8 +3667,10 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   the window among it. Times are sent as times of day (when a
   timer started, when a video would have been at its start), never as a ticking count.
   Pictures of slides are drawn by the window's own painter when a page asks for one, and kept
-  while the slide looks the same; the live preview is the window's own Program preview, read
-  back at most ten times a second and only while a page watches it.
+  while the slide looks the same; the live preview is the picture the window's Program preview
+  shows of the audience screens (theirs still while the operator's preview looks at the stage,
+  and what they would show while they are switched off), read back at most ten times a second
+  and only while a page watches it.
 - **Secure**: HTTPS only, with a certificate made on this computer the first time it is
   switched on, for 396 days, naming the computer's own name on the network
   (`church-mac.local`) and `localhost`, never its address, and made again a month before it runs
