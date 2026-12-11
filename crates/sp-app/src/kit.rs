@@ -31,6 +31,7 @@
 //!
 //! [`sample_page`] draws one of each, for a picture (`SOFTPRESENTER_LIVE_TAB=kit`).
 
+use egui::epaint::{BandPoint, BandShape};
 use egui::{Align2, Color32, CornerRadius, FontId, Rect, Sense, Shape, Stroke, StrokeKind, pos2, vec2};
 
 use crate::icons::{self, Icon};
@@ -572,6 +573,9 @@ pub fn key(ui: &egui::Ui, rect: Rect, id: egui::Id, look: &Key) -> (egui::Respon
     (response, face)
 }
 
+/// How strong a greyed key is drawn: the design's `opacity: .4`.
+const GREYED: f32 = 0.4;
+
 /// Draws a key whose press and hover are known (see [`key`]). Returns where its face is.
 pub fn paint_key(ui: &egui::Ui, rect: Rect, id: egui::Id, look: &Key, down: bool, hovered: bool) -> Rect {
     let pressed = pressed_amount(ui.ctx(), id, down && look.enabled);
@@ -580,27 +584,108 @@ pub fn paint_key(ui: &egui::Ui, rect: Rect, id: egui::Id, look: &Key, down: bool
     let offset = (look.held + (look.travel - look.held).max(0.0) * pressed).min(look.depth);
     let face = rect.translate(vec2(0.0, offset));
     let corner = round(look.corner);
-    let faded = |colour: Color32| if look.enabled { colour } else { colour.gamma_multiply(0.4) };
+    let faded = |colour: Color32| if look.enabled { colour } else { colour.gamma_multiply(GREYED) };
     let painter = ui.painter();
-    if look.shadow {
-        let under = rect.translate(vec2(0.0, look.depth + 1.5)).expand2(vec2(0.5, 0.0));
-        painter.rect_filled(under, corner, Color32::from_black_alpha(70));
+    let fill = faded(if hovered && look.enabled { look.hover } else { look.fill });
+    let shadow = faded(Color32::from_black_alpha(70));
+    let see_through = !look.enabled || painter.opacity() < 1.0;
+    if !see_through {
+        if look.shadow {
+            let under = rect.translate(vec2(0.0, look.depth + 1.5)).expand2(vec2(0.5, 0.0));
+            painter.rect_filled(under, corner, shadow);
+        }
+        // The edge it stands on: what shows of it under the face.
+        let edge = Rect::from_min_max(pos2(rect.min.x, face.min.y + look.corner), rect.max + vec2(0.0, look.depth));
+        painter.rect_filled(edge, CornerRadius { nw: 0, ne: 0, ..corner }, look.edge);
+        painter.rect_filled(face, corner, fill);
+    } else {
+        // See-through: greyed, or in a part of the window drawn faded. Each part is faded by
+        // itself, so an edge under the face would show through it as a line across the key.
+        // The design fades the key as one picture (CSS `opacity`): here the face, and only
+        // what shows of the edge and the shadow below it, side by side and never on one another.
+        let columns = |rect: Rect| columns(rect, f32::from(corner.sw));
+        // What shows below an outline, `deep`: along its level foot, and round its corners only
+        // where it is at least a pixel and a half thick. Where the outline curves up toward a
+        // key's sides the strip under it grows thinner than the blending along its edges, which
+        // would lay it on itself: a dark tick.
+        let pixel = 1.0 / painter.pixels_per_point();
+        let below = |rect: Rect, deep: f32, colour: Color32| {
+            let points = columns(rect)
+                .into_iter()
+                .filter(|column| column.level > 0.999 || deep * column.level >= 1.5 * pixel)
+                .map(|column| BandPoint::new(column.x, column.foot..=column.foot + deep));
+            Shape::Band(BandShape::filled(points.collect(), colour))
+        };
+        if look.shadow {
+            painter.add(below(rect.translate(vec2(0.0, look.depth)), 1.5, shadow));
+        }
+        let showing = rect.max.y + look.depth - face.max.y;
+        if showing > 0.0 {
+            painter.add(below(face, showing, faded(look.edge)));
+        }
+        let points = columns(face).into_iter().map(|column| BandPoint::new(column.x, column.top..=column.foot));
+        painter.add(Shape::Band(BandShape::filled(points.collect(), fill)));
     }
-    // The edge it stands on: what shows of it under the face.
-    let edge = Rect::from_min_max(pos2(rect.min.x, face.min.y + look.corner), rect.max + vec2(0.0, look.depth));
-    painter.rect_filled(edge, CornerRadius { nw: 0, ne: 0, ..corner }, faded(look.edge));
-    painter.rect_filled(face, corner, faded(if hovered && look.enabled { look.hover } else { look.fill }));
+    // A ring inside the face. A see-through face is drawn where it falls, between the screen's
+    // pixels too, and so is its ring, so it stays on the face's rim.
+    let ring = |rect: Rect, stroke: Stroke| {
+        let ring = egui::epaint::RectShape::stroke(rect, corner, stroke, StrokeKind::Inside);
+        painter.add(if see_through { ring.with_round_to_pixels(false) } else { ring });
+    };
     if let Some(glow) = look.glow {
         // A glow from inside: two soft rings, stronger toward the rim.
-        painter.rect_stroke(face.shrink(1.0), corner, Stroke::new(4.0, glow.gamma_multiply(0.05)), StrokeKind::Inside);
-        painter.rect_stroke(face.shrink(1.0), corner, Stroke::new(9.0, glow.gamma_multiply(0.04)), StrokeKind::Inside);
+        let glow = |strength: f32| faded(glow.gamma_multiply(strength));
+        ring(face.shrink(1.0), Stroke::new(4.0, glow(0.05)));
+        ring(face.shrink(1.0), Stroke::new(9.0, glow(0.04)));
     }
     if look.held > 0.0 {
-        painter.rect_stroke(face, corner, Stroke::new(1.0, light(0.1)), StrokeKind::Inside);
+        ring(face, Stroke::new(1.0, faded(light(0.1))));
     } else {
         painter.add(top_light(face, corner, if look.enabled { look.top_light } else { 0.0 }));
     }
     face
+}
+
+/// A column of a rounded rectangle ([`columns`]): where it is across, its top and its foot, and
+/// how level the outline is there, from 0 (straight down, at a side) to 1 (across, at the foot).
+#[derive(Clone, Copy)]
+struct Column {
+    x: f32,
+    top: f32,
+    foot: f32,
+    level: f32,
+}
+
+/// `rect` with its corners rounded `corner` (its lower ones', the same all round on a key), as
+/// columns from left to right, at the points its corners are drawn through. Two bands
+/// ([`BandShape`]) made from the same columns meet along the outline they share without lying
+/// on one another.
+fn columns(rect: Rect, corner: f32) -> Vec<Column> {
+    let radius = corner.min(rect.width() / 2.0).min(rect.height() / 2.0).max(0.0);
+    let mut columns: Vec<Column> = Vec::with_capacity(20);
+    let mut add = |x: f32, level: f32| {
+        // Each a little further across than the last: a column across nothing is no column.
+        if columns.last().is_none_or(|last| x > last.x + 0.01) {
+            let rise = radius * level;
+            columns.push(Column { x, top: rect.min.y + radius - rise, foot: rect.max.y - radius + rise, level });
+        }
+    };
+    // Round the left corners from the side in, then the right ones from inside out. Square
+    // corners are level from side to side.
+    if radius <= 0.25 {
+        add(rect.min.x, 1.0);
+        add(rect.max.x, 1.0);
+        return columns;
+    }
+    for step in 0..=8 {
+        let angle = std::f32::consts::FRAC_PI_2 * step as f32 / 8.0;
+        add(rect.min.x + radius - radius * angle.cos(), angle.sin());
+    }
+    for step in (0..=8).rev() {
+        let angle = std::f32::consts::FRAC_PI_2 * step as f32 / 8.0;
+        add(rect.max.x - radius + radius * angle.cos(), angle.sin());
+    }
+    columns
 }
 
 /// A small key with words on it (Show, Hide, Run, Take off), in `rect`. `on` holds it down as
@@ -622,8 +707,26 @@ pub fn word_key_width(ui: &egui::Ui, wordings: &[&str]) -> f32 {
 /// A small key with a mark on it (play, pause, reset, +), in `rect`; `dim` draws the mark a
 /// little dimmer until the pointer is over it.
 pub fn mark_key(ui: &egui::Ui, rect: Rect, id: egui::Id, icon: Icon, glyph: f32, dim: bool) -> egui::Response {
-    let (response, face) = key(ui, rect, id, &Key::small());
-    let ink = if dim && !response.hovered() { TEXT_DIM } else { TEXT };
+    mark_key_enabled(ui, rect, id, icon, glyph, dim, true)
+}
+
+/// A [`mark_key`] that is greyed while it is not `enabled`, as a greyed [`word_key`] is: drawn
+/// at 40%, its mark faint, and taking no clicks.
+pub fn mark_key_enabled(
+    ui: &egui::Ui,
+    rect: Rect,
+    id: egui::Id,
+    icon: Icon,
+    glyph: f32,
+    dim: bool,
+    enabled: bool,
+) -> egui::Response {
+    let (response, face) = key(ui, rect, id, &Key::small().enabled(enabled));
+    let ink = match (enabled, dim && !response.hovered()) {
+        (false, _) => TEXT_FAINT,
+        (true, true) => TEXT_DIM,
+        (true, false) => TEXT,
+    };
     icons::paint(ui.painter(), icon, Rect::from_center_size(face.center(), egui::Vec2::splat(glyph)), ink);
     response
 }
@@ -1885,6 +1988,150 @@ mod tests {
             }), "{words} is drawn in {ink:?}");
         }
         output.drop_without_applying_deltas();
+    }
+
+    /// The colour at `at` once `primitives` are drawn on `under`, as the GPU blends them:
+    /// every triangle over the point, its vertices' premultiplied colours mixed where it lies.
+    fn colour_at(primitives: &[egui::ClippedPrimitive], at: egui::Pos2, under: Color32) -> [f32; 3] {
+        let mut colour = [under.r(), under.g(), under.b()].map(f32::from);
+        for primitive in primitives {
+            let egui::epaint::Primitive::Mesh(mesh) = &primitive.primitive else { continue };
+            if !primitive.clip_rect.contains(at) {
+                continue;
+            }
+            for triangle in mesh.indices.as_chunks::<3>().0 {
+                let [a, b, c] = triangle.map(|index| &mesh.vertices[index as usize]);
+                let area = |p: egui::Pos2, q: egui::Pos2, r: egui::Pos2| (q - p).x * (r - p).y - (q - p).y * (r - p).x;
+                let whole = area(a.pos, b.pos, c.pos);
+                let weights =
+                    [area(at, b.pos, c.pos), area(a.pos, at, c.pos), area(a.pos, b.pos, at)].map(|part| part / whole);
+                if whole.abs() < 1e-6 || weights.iter().any(|weight| *weight < 0.0) {
+                    continue;
+                }
+                let part = |channel: usize| {
+                    weights[0] * f32::from(a.color.to_array()[channel])
+                        + weights[1] * f32::from(b.color.to_array()[channel])
+                        + weights[2] * f32::from(c.color.to_array()[channel])
+                };
+                let cover = part(3) / 255.0;
+                for (channel, value) in colour.iter_mut().enumerate() {
+                    *value = part(channel) + *value * (1.0 - cover);
+                }
+            }
+        }
+        colour
+    }
+
+    /// `colour` at `strength` (premultiplied, as the kit fades it) on `under`.
+    fn faded_on(colour: Color32, strength: f32, under: Color32) -> [f32; 3] {
+        let over = colour.gamma_multiply(strength);
+        let cover = f32::from(over.a()) / 255.0;
+        [(over.r(), under.r()), (over.g(), under.g()), (over.b(), under.b())]
+            .map(|(over, under)| f32::from(over) + f32::from(under) * (1.0 - cover))
+    }
+
+    #[test]
+    fn a_greyed_key_is_faded_as_one_with_nothing_across_its_face() {
+        // The owner, 10 December: greyed Show and Take off had "a line through the buttons".
+        // The edge each key stands on was drawn under the whole face, from a corner's depth
+        // down, and showed through the faded face. The design fades the whole key as one
+        // (`opacity: .4`): its face one colour from top to foot, the edge only below it.
+        let under = PLATE[0];
+        // Drawn afresh at each scale: what is left out at a key's sides depends on the pixel.
+        for scale in [1.0, 1.25, 1.5, 1.75, 2.0, 2.5, 3.5] {
+            let ctx = egui::Context::default();
+            let mut input = egui::RawInput::default();
+            input.viewports.entry(egui::ViewportId::ROOT).or_default().native_pixels_per_point = Some(scale);
+            let mut faces = Vec::new();
+            let output = ctx.run_ui(input, |ui| {
+                assert_eq!(ui.painter().pixels_per_point(), scale);
+                let at = |row: f32, size: egui::Vec2| Rect::from_min_size(pos2(10.0, 20.0 + row * 60.0), size);
+                // Take off with nothing up (its words are in the middle, away from where it is looked at).
+                let rect = at(0.0, vec2(160.0, FIELD));
+                let key = word_key(ui, rect, egui::Id::unique("greyed take off"), "Take off", false, false);
+                assert!(!key.sense.senses_click(), "a greyed key takes no clicks");
+                faces.push(("a word key", rect, KEY, Color32::BLACK, GREYED));
+                // A latching key in use, greyed.
+                let look = Key::small().latched(true).enabled(false);
+                let face =
+                    paint_key(ui, at(1.0, vec2(90.0, 26.0)), egui::Id::unique("greyed held"), &look, false, false);
+                faces.push(("a held key", face, SEL, Color32::BLACK, GREYED));
+                // A slider's cap, 1 deep (the audio player's, with nothing to play).
+                let look = Key { depth: 1.0, travel: 0.0, ..Key::small().corner(3.0).coloured(KEY_HI, Color32::BLACK) };
+                let face = paint_key(
+                    ui,
+                    at(2.0, vec2(12.0, 18.0)),
+                    egui::Id::unique("greyed cap"),
+                    &look.enabled(false),
+                    false,
+                    false,
+                );
+                faces.push(("a slider's cap", face, KEY_HI, Color32::BLACK, GREYED));
+                // A layer key, with its shadow.
+                let face = paint_key(
+                    ui,
+                    at(3.0, vec2(110.0, 40.0)),
+                    egui::Id::unique("greyed layer"),
+                    &Key::layer().enabled(false),
+                    false,
+                    false,
+                );
+                faces.push(("a layer key", face, KEY, KEY_EDGE, GREYED));
+                // The audio player's previous, play and next, with nothing to play.
+                let rect = at(4.0, vec2(40.0, 32.0));
+                let key = mark_key_enabled(ui, rect, egui::Id::unique("greyed mark"), Icon::Play, 12.0, false, false);
+                assert!(!key.sense.senses_click(), "a greyed key takes no clicks");
+                faces.push(("a mark key", rect, KEY, Color32::BLACK, GREYED));
+                // Any key drawn where the window greys everything itself.
+                let rect = at(5.0, vec2(40.0, 32.0));
+                let greyed = ui.new_child(egui::UiBuilder::new().max_rect(rect).disabled());
+                paint_key(&greyed, rect, egui::Id::unique("key in a greyed place"), &Key::small(), false, false);
+                faces.push(("a key in a greyed place", rect, KEY, Color32::BLACK, greyed.visuals().disabled_alpha()));
+            });
+            let shapes = output.shapes.clone();
+            output.drop_without_applying_deltas();
+            let primitives = ctx.tessellate(shapes, scale);
+            for (what, face, fill, edge, strength) in &faces {
+                // Down the face, left of anything written on it, clear of its rim and corners.
+                let x = face.min.x + 6.31_f32.min(face.width() / 2.0) + 0.07;
+                let expected = faded_on(*fill, *strength, under);
+                let mut y = face.min.y + 2.13;
+                while y < face.max.y - 2.0 {
+                    let seen = colour_at(&primitives, pos2(x, y), under);
+                    let off =
+                        seen.iter().zip(expected).map(|(seen, expected)| (seen - expected).abs()).fold(0.0, f32::max);
+                    assert!(
+                        off <= 1.0,
+                        "{what} at {scale}x, {:.1} below its top: {seen:?}, not {expected:?}",
+                        y - face.min.y
+                    );
+                    y += 0.5;
+                }
+                // Under the face, the edge it stands on (1 deep or more), faded the same: looked at
+                // just off the line where its blending ends, so no triangle is counted twice.
+                let seen = colour_at(&primitives, pos2(face.center().x + 0.07, face.max.y + 0.501), under);
+                let expected = faded_on(*edge, *strength, under);
+                let off = seen.iter().zip(expected).map(|(seen, expected)| (seen - expected).abs()).fold(0.0, f32::max);
+                assert!(off <= 1.5, "{what}'s edge at {scale}x: {seen:?}, not {expected:?}");
+                // Round its lower corners, nothing lies on anything else: nowhere darker than
+                // its edge, the darkest part of it.
+                for (side, inward) in [(face.min.x, 1.0), (face.max.x, -1.0)] {
+                    for across in 0..40_u8 {
+                        for down in 0..40_u8 {
+                            let x = side + inward * (f32::from(across) * 0.33 - 1.0);
+                            let y = face.max.y - 10.0 + f32::from(down) * 0.37;
+                            let seen = colour_at(&primitives, pos2(x, y), under);
+                            assert!(
+                                seen[0] >= expected[0] - 1.0,
+                                "{what} at {scale}x is darker than its edge at {:.2}, {:.2} from its lower corner: {seen:?}",
+                                x - side,
+                                y - face.max.y
+                            );
+                        }
+                    }
+                }
+            }
+        }
     }
 
     #[test]

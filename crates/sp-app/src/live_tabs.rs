@@ -2460,20 +2460,9 @@ fn drag_line(
     (at, response)
 }
 
-/// A momentary transport mark. The kit's mark key follows the enabled state of its UI.
-fn transport_mark(
-    ui: &mut egui::Ui,
-    rect: Rect,
-    id: egui::Id,
-    icon: Icon,
-    glyph: f32,
-    enabled: bool,
-) -> egui::Response {
-    let mut layer = egui::UiBuilder::new().max_rect(rect);
-    if !enabled {
-        layer = layer.disabled();
-    }
-    kit::mark_key(&ui.new_child(layer), rect, id, icon, glyph, false)
+/// A momentary transport mark, greyed as −15 and +15 are while it has nothing to do.
+fn transport_mark(ui: &egui::Ui, rect: Rect, id: egui::Id, icon: Icon, glyph: f32, enabled: bool) -> egui::Response {
+    kit::mark_key_enabled(ui, rect, id, icon, glyph, false, enabled)
 }
 
 enum TrackAsk {
