@@ -448,15 +448,17 @@ pub(crate) fn auto_vsync_becomes(offered: &[wgpu::PresentMode]) -> Option<wgpu::
     [wgpu::PresentMode::FifoRelaxed, wgpu::PresentMode::Fifo].into_iter().find(|mode| offered.contains(mode))
 }
 
-/// The log's line for the present modes a window's surface offers, and the one it is given.
-pub(crate) fn present_modes_words(whose: &str, offered: &[wgpu::PresentMode]) -> String {
+/// The log's line for the present modes a window's surface offers, and the one it is given, at
+/// the size the surface is set up for.
+pub(crate) fn present_modes_words(whose: &str, offered: &[wgpu::PresentMode], (w, h): (u32, u32)) -> String {
     let modes = offered.iter().map(|mode| format!("{mode:?}")).collect::<Vec<_>>().join(", ");
     let becomes = match auto_vsync_becomes(offered) {
         Some(mode) => format!("{mode:?}"),
         None => "nothing the surface offers".to_owned(),
     };
     format!(
-        "{whose}: the surface offers the present modes [{modes}]; AutoVsync is asked for, which works out to {becomes}"
+        "{whose}: the surface offers the present modes [{modes}]; AutoVsync is asked for, which works out to \
+         {becomes}; the window is {w} x {h}"
     )
 }
 
@@ -467,6 +469,51 @@ pub(crate) struct Listed<'a> {
     pub kind: wgpu::DeviceType,
     /// Whether it can draw to the operator's window: one that can't is never tried.
     pub draws: bool,
+    /// Its driver's name and what the driver says of itself (its version), either empty where
+    /// the backend doesn't say.
+    pub driver: &'a str,
+    pub driver_info: &'a str,
+    /// The maker's and the chip's numbers (PCI ids): two PCs whose adapters have one name can
+    /// have different chips, and different drivers.
+    pub vendor: u32,
+    pub device: u32,
+}
+
+/// The most of an error's text the log's line for software graphics carries.
+const WHY_LONGEST: usize = 300;
+
+/// Why no real graphics drew, for the log's line about software graphics, where it is known:
+/// none was listed, those listed can't draw to the window, or each was refused a device
+/// (`refused`: what each said, cut to `WHY_LONGEST` characters in all). `None` where the
+/// graphics library made the choice itself (`all` false): the others were never listed.
+pub(crate) fn why_software(listed: &[Listed<'_>], refused: &[String], all: bool) -> Option<String> {
+    if !all {
+        return None;
+    }
+    let real = listed.iter().filter(|adapter| !software_graphics(adapter.name, adapter.kind));
+    let (real, drawing) = (real.clone().count(), real.filter(|adapter| adapter.draws).count());
+    Some(if real == 0 {
+        "no other graphics adapter was listed".to_owned()
+    } else if drawing == 0 {
+        format!("none of the {real} other adapters listed can draw to the window")
+    } else if refused.is_empty() {
+        format!("{drawing} other adapters could draw to the window, and none said why it made no device")
+    } else {
+        let said = refused.join("; ");
+        let said = said.split_whitespace().collect::<Vec<_>>().join(" ");
+        let cut: String = said.chars().take(WHY_LONGEST).collect();
+        let more = if cut.len() < said.len() { "…" } else { "" };
+        format!("the other adapters were refused a device: {cut}{more}")
+    })
+}
+
+/// The log's line when the graphics chosen are software graphics.
+pub(crate) fn software_words(name: &str, why: Option<&str>) -> String {
+    let why = why.map(|why| format!(". Why: {why}")).unwrap_or_default();
+    format!(
+        "This computer draws with software graphics ({name}): no graphics card or chip does the drawing, so \
+         everything is slower{why}"
+    )
 }
 
 /// The log's line for the adapters the graphics were chosen among, in the order they were to be
@@ -485,7 +532,21 @@ pub(crate) fn adapters_words(listed: &[Listed<'_>], chosen: Option<usize>, all: 
             } else {
                 ""
             };
-            format!("{}. {} ({:?}, {:?}){mark}", at + 1, adapter.name, adapter.backend, adapter.kind)
+            let driver = [adapter.driver.trim(), adapter.driver_info.trim()]
+                .into_iter()
+                .filter(|said| !said.is_empty())
+                .collect::<Vec<_>>()
+                .join(" ");
+            let driver = if driver.is_empty() { "no driver named".to_owned() } else { format!("driver {driver}") };
+            format!(
+                "{}. {} ({:?}, {:?}, {driver}, ids {:04x}:{:04x}){mark}",
+                at + 1,
+                adapter.name,
+                adapter.backend,
+                adapter.kind,
+                adapter.vendor,
+                adapter.device
+            )
         })
         .collect::<Vec<_>>()
         .join("; ");
@@ -517,58 +578,104 @@ mod tests {
         assert_eq!(auto_vsync_becomes(&[Fifo]), Some(Fifo));
         assert_eq!(auto_vsync_becomes(&[Immediate]), None);
         assert_eq!(
-            present_modes_words("the operator's window", &[Fifo, FifoRelaxed, Immediate]),
+            present_modes_words("the operator's window", &[Fifo, FifoRelaxed, Immediate], (1440, 900)),
             "the operator's window: the surface offers the present modes [Fifo, FifoRelaxed, Immediate]; AutoVsync \
-             is asked for, which works out to FifoRelaxed"
+             is asked for, which works out to FifoRelaxed; the window is 1440 x 900"
         );
         assert_eq!(
-            present_modes_words("Main", &[]),
-            "Main: the surface offers the present modes []; AutoVsync is asked for, which works out to nothing the \
-             surface offers"
+            present_modes_words("the window of \"Main\"", &[], (1920, 1080)),
+            "the window of \"Main\": the surface offers the present modes []; AutoVsync is asked for, which works out to nothing the \
+             surface offers; the window is 1920 x 1080"
         );
+    }
+
+    fn listed<'a>(name: &'a str, backend: wgpu::Backend, kind: wgpu::DeviceType, draws: bool) -> Listed<'a> {
+        Listed { name, backend, kind, draws, driver: "", driver_info: "", vendor: 0, device: 0 }
     }
 
     #[test]
     fn the_adapters_listed_are_said_in_order_with_the_one_chosen_marked() {
         use wgpu::{Backend, DeviceType};
-        let listed = [
+        let uhd = |backend, driver, driver_info| Listed {
+            driver,
+            driver_info,
+            vendor: 0x8086,
+            device: 0x4680,
+            ..listed("Intel(R) UHD Graphics 770", backend, DeviceType::IntegratedGpu, true)
+        };
+        let all = [
             Listed {
-                name: "NVIDIA GeForce GT 710",
-                backend: Backend::Vulkan,
-                kind: DeviceType::DiscreteGpu,
-                draws: false,
+                vendor: 0x10de,
+                device: 0x128b,
+                ..listed("NVIDIA GeForce GT 710", Backend::Vulkan, DeviceType::DiscreteGpu, false)
             },
+            uhd(Backend::Vulkan, "Intel Corporation", "101.5590"),
+            uhd(Backend::Dx12, " 32.0.101.5590", ""),
             Listed {
-                name: "Intel(R) UHD Graphics 770",
-                backend: Backend::Vulkan,
-                kind: DeviceType::IntegratedGpu,
-                draws: true,
-            },
-            Listed {
-                name: "Intel(R) UHD Graphics 770",
-                backend: Backend::Dx12,
-                kind: DeviceType::IntegratedGpu,
-                draws: true,
-            },
-            Listed {
-                name: "Microsoft Basic Render Driver",
-                backend: Backend::Dx12,
-                kind: DeviceType::Cpu,
-                draws: true,
+                vendor: 0x1414,
+                device: 0x8c,
+                ..listed("Microsoft Basic Render Driver", Backend::Dx12, DeviceType::Cpu, true)
             },
         ];
         assert_eq!(
-            adapters_words(&listed, Some(1), true),
-            "adapters listed, in the order tried: 1. NVIDIA GeForce GT 710 (Vulkan, DiscreteGpu) (can't draw to the \
-             window); 2. Intel(R) UHD Graphics 770 (Vulkan, IntegratedGpu) <- chosen; 3. Intel(R) UHD Graphics 770 \
-             (Dx12, IntegratedGpu); 4. Microsoft Basic Render Driver (Dx12, Cpu)"
+            adapters_words(&all, Some(1), true),
+            "adapters listed, in the order tried: 1. NVIDIA GeForce GT 710 (Vulkan, DiscreteGpu, no driver named, \
+             ids 10de:128b) (can't draw to the window); 2. Intel(R) UHD Graphics 770 (Vulkan, IntegratedGpu, driver \
+             Intel Corporation 101.5590, ids 8086:4680) <- chosen; 3. Intel(R) UHD Graphics 770 (Dx12, \
+             IntegratedGpu, driver 32.0.101.5590, ids 8086:4680); 4. Microsoft Basic Render Driver (Dx12, Cpu, no \
+             driver named, ids 1414:008c)"
         );
         assert_eq!(
-            adapters_words(&listed[1..2], Some(0), false),
+            adapters_words(&all[1..2], Some(0), false),
             "the graphics library's own choice, the others not listed: 1. Intel(R) UHD Graphics 770 (Vulkan, \
-             IntegratedGpu) <- chosen"
+             IntegratedGpu, driver Intel Corporation 101.5590, ids 8086:4680) <- chosen"
         );
         assert_eq!(adapters_words(&[], None, true), "adapters listed, in the order tried: ");
+    }
+
+    #[test]
+    fn the_software_graphics_line_says_why_no_real_graphics_drew_where_that_is_known() {
+        use wgpu::{Backend, DeviceType};
+        let warp = || listed("Microsoft Basic Render Driver", Backend::Dx12, DeviceType::Cpu, true);
+        // Nothing else was listed (a virtual machine, a PC with no graphics driver).
+        assert_eq!(why_software(&[warp()], &[], true).as_deref(), Some("no other graphics adapter was listed"));
+        // Software graphics under another name through OpenGL are not "other graphics".
+        let through_opengl = listed("D3D12 (Microsoft Basic Render Driver)", Backend::Gl, DeviceType::Other, true);
+        assert_eq!(
+            why_software(&[warp(), through_opengl], &[], true).as_deref(),
+            Some("no other graphics adapter was listed")
+        );
+        let hd = |draws| listed("Intel(R) HD Graphics 4000", Backend::Gl, DeviceType::IntegratedGpu, draws);
+        assert_eq!(
+            why_software(&[hd(false), warp()], &[], true).as_deref(),
+            Some("none of the 1 other adapters listed can draw to the window")
+        );
+        // Refused: what each said, on one line.
+        let refused = ["Intel(R) HD Graphics 4000: Limit 'max_compute_workgroups_per_dimension'\n value 65535 is better than allowed 0".to_owned()];
+        assert_eq!(
+            why_software(&[hd(true), warp()], &refused, true).as_deref(),
+            Some(
+                "the other adapters were refused a device: Intel(R) HD Graphics 4000: Limit \
+                 'max_compute_workgroups_per_dimension' value 65535 is better than allowed 0"
+            )
+        );
+        // A long error is cut.
+        let long = ["x".repeat(1000)];
+        let said = why_software(&[hd(true), warp()], &long, true).unwrap();
+        assert!(said.ends_with(&format!("{}…", "x".repeat(WHY_LONGEST))), "{said}");
+        assert!(why_software(&[hd(true), warp()], &[], true).unwrap().contains("none said why"));
+        // The graphics library's own choice: the others were never listed, so nothing is known.
+        assert_eq!(why_software(&[warp()], &refused, false), None);
+        assert_eq!(
+            software_words("llvmpipe", None),
+            "This computer draws with software graphics (llvmpipe): no graphics card or chip does the drawing, so \
+             everything is slower"
+        );
+        assert_eq!(
+            software_words("Microsoft Basic Render Driver", Some("no other graphics adapter was listed")),
+            "This computer draws with software graphics (Microsoft Basic Render Driver): no graphics card or chip \
+             does the drawing, so everything is slower. Why: no other graphics adapter was listed"
+        );
     }
 
     #[test]

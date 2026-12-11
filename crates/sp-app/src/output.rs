@@ -398,6 +398,9 @@ pub enum OutputMsg {
     AddSurface {
         id: Uuid,
         name: String,
+        /// The graphics adapter the app draws with, of which a surface's present modes are
+        /// asked when a window changes size (see `Output::resize`).
+        adapter: wgpu::Adapter,
         surface: wgpu::Surface<'static>,
         format: wgpu::TextureFormat,
         w: u32,
@@ -2565,6 +2568,10 @@ struct Output {
     /// whether the log has said so. Does nothing on other systems.
     fine_timer: sp_winapi::FineTimer,
     fine_timer_said: bool,
+    /// The graphics adapter, once a window has come with it, and when the present modes of a
+    /// window that changed size were last said (see `resize`).
+    adapter: Option<wgpu::Adapter>,
+    present_modes_said: Vec<(Uuid, crate::applog::Sparing)>,
     /// The live preview: what the window is told, the two textures drawn into, and when the
     /// last was drawn.
     live_preview: Arc<LivePreview>,
@@ -3129,6 +3136,8 @@ impl Output {
             held: Held::new(Instant::now()),
             fine_timer: sp_winapi::FineTimer::new(),
             fine_timer_said: false,
+            adapter: None,
+            present_modes_said: Vec::new(),
             live_preview,
             waker,
             preview_targets: Vec::new(),
@@ -3437,8 +3446,9 @@ fn serve(output: &mut Output, rx: &Receiver<OutputMsg>) {
                     output.look = going.look;
                     output.frame = frame;
                 }
-                OutputMsg::AddSurface { id, name, surface, format, w, h } => {
+                OutputMsg::AddSurface { id, name, adapter, surface, format, w, h } => {
                     let setting_up = Instant::now();
+                    output.adapter = Some(adapter);
                     output.add_surface(id, name, surface, format, w, h);
                     output.held.since(Part::Setup, For::Window(id), setting_up);
                 }
@@ -4118,6 +4128,7 @@ impl Output {
         fresh.pretend_slow = self.pretend_slow.take();
         fresh.pretend_panic = std::mem::take(&mut self.pretend_panic);
         fresh.started = self.started;
+        fresh.adapter = self.adapter.take();
         // The windows: each surface as it is, with the thread that asks for its pictures.
         for (window, (blitter, close_mark, texture)) in std::mem::take(&mut self.targets).into_iter().zip(made) {
             let Target { id, name, next, config, passed_over, passed_over_said, close, .. } = window;
@@ -4165,6 +4176,27 @@ impl Output {
         }
         target.config.width = w;
         target.config.height = h;
+        // For a tester's log: the present modes the surface offers at its new size (another
+        // display, say), and the one the window is given, as said when the window opened. For
+        // each screen at most once a second, for a window being dragged larger, and not while
+        // a picture asked for is still to come, when asking the surface anything may wait for
+        // it (such a change of size is then not said).
+        if !target.next.waiting()
+            && let Some(adapter) = &self.adapter
+        {
+            let at = match self.present_modes_said.iter().position(|(screen, _)| *screen == id) {
+                Some(at) => at,
+                None => {
+                    self.present_modes_said.push((id, crate::applog::Sparing::new(Duration::from_secs(1))));
+                    self.present_modes_said.len() - 1
+                }
+            };
+            if self.present_modes_said[at].1.told(Instant::now()).is_some() {
+                let offered = target.next.surface().get_capabilities(adapter).present_modes;
+                let whose = format!("the window of \"{}\"", target.name);
+                crate::applog::event("output", &crate::surface_setup::present_modes_words(&whose, &offered, (w, h)));
+            }
+        }
         // Not while a picture asked for is still to come: setting the surface up would wait for
         // it. It is set up before the next picture is shown, once that one has come.
         target.configured = !target.next.waiting() && configure(&self.device, target.next.surface(), &target.config);

@@ -2539,9 +2539,10 @@ fn surface_format(
     surface: &wgpu::Surface<'_>,
     adapter: &wgpu::Adapter,
     (area, whose): (&str, &str),
+    size: (u32, u32),
 ) -> Result<wgpu::TextureFormat, String> {
     let offered = surface.get_capabilities(adapter);
-    applog::event(area, &surface_setup::present_modes_words(whose, &offered.present_modes));
+    applog::event(area, &surface_setup::present_modes_words(whose, &offered.present_modes, size));
     offered
         .formats
         .into_iter()
@@ -2800,15 +2801,19 @@ fn add_surface(
             return false;
         }
     };
-    let format = match surface_format(&surface, context.devices[device_id].adapter(), ("output", &screen.name)) {
+    let size = window.inner_size();
+    let adapter = context.devices[device_id].adapter();
+    // Named as the screens' other lines in the log name a window.
+    let whose = format!("the window of \"{}\"", screen.name);
+    let format = match surface_format(&surface, adapter, ("output", &whose), (size.width, size.height)) {
         Ok(format) => format,
         Err(e) => {
             notices.lasting_trouble(e);
             return false;
         }
     };
-    let size = window.inner_size();
     output.send(OutputMsg::AddSurface {
+        adapter: adapter.clone(),
         id: screen.id,
         name: screen.name.clone(),
         surface,
@@ -3979,6 +3984,10 @@ impl App {
                 backend: info.backend,
                 kind: info.device_type,
                 draws: *draws,
+                driver: &info.driver,
+                driver_info: &info.driver_info,
+                vendor: info.vendor,
+                device: info.device,
             })
             .collect();
         let chosen_at = context.listed.iter().position(|(info, draws)| {
@@ -3989,14 +3998,8 @@ impl App {
         let all = cfg!(windows) && !sp_render::vello::util::asked_by_env();
         applog::event("gpu", &surface_setup::adapters_words(&listed, chosen_at, all));
         if surface_setup::software_graphics(&chosen.name, chosen.device_type) {
-            applog::event(
-                "gpu",
-                &format!(
-                    "This computer draws with software graphics ({}): no graphics card or chip does the drawing, \
-                     so everything is slower",
-                    chosen.name
-                ),
-            );
+            let why = surface_setup::why_software(&listed, &context.refused, all);
+            applog::event("gpu", &surface_setup::software_words(&chosen.name, why.as_deref()));
         }
         reports::gpu_chosen(&chosen);
         let gpu = Gpu { device: handle.device.clone(), queue: handle.queue.clone() };
@@ -4017,7 +4020,15 @@ impl App {
                 );
             }
         });
-        let home_format = surface_format(&home_surface, handle.adapter(), ("gpu", "the operator's window"))?;
+        let home_format = {
+            let size = home_window.inner_size();
+            surface_format(
+                &home_surface,
+                handle.adapter(),
+                ("gpu", "the operator's window"),
+                (size.width, size.height),
+            )?
+        };
 
         let waker: Option<output::Waker> = self.waker.clone().map(|proxy| {
             let proxy = std::sync::Mutex::new(proxy);

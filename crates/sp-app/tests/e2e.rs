@@ -4775,6 +4775,12 @@ fn the_screens_start_again_after_a_panic(name: &'static str, place: &str, dissol
         "the window, the NDI source and the DeckLink output were all kept{}",
         run.context()
     );
+    // Said when the window opened, for a tester's log: the present modes its surface offers.
+    assert!(
+        log.contains("[output] the window of \"Room\": the surface offers the present modes ["),
+        "the log says the present modes of the screen's window{}",
+        run.context()
+    );
     // How many windows had their next picture in hand at the panic (taken from the window
     // system and not shown), as the log says: with `present` it is the room's window's, where
     // the window system gives a quiet copy's window pictures (it gives a covered window none, and
