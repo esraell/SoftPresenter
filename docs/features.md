@@ -3056,7 +3056,9 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   Once a minute while it plays, and for the part
   of a minute it played as it stops, a `[video]` line says how its pictures reached the screens:
   how many its time playing called for, how many FFmpeg decoded, how many the screens showed,
-  dropped (never taken, a newer one there first), repeated (one left up for more than its time
+  dropped (never taken, a newer one there first), with FFmpeg never taken at a start (replaced
+  by a newer one before the screens had taken any picture since FFmpeg started, as the video
+  opens or FFmpeg starts again: not in dropped), repeated (one left up for more than its time
   because the next wasn't taken yet) and late (taken more than a picture's time after it was
   due), and the longest gap between two. A pause, a seek, a loop going round and the next file
   taking over count as none of these. Whatever reports on the app can take the same counts, in

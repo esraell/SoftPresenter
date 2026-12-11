@@ -502,7 +502,8 @@ The video behind the words writes a `[video]` line each minute while it plays, a
 part of a minute it played as it stops (`sp-video`, `pace.rs`, counted where the screens take
 each picture from the player, whichever engine plays it): the pictures its time playing called
 for at its own rate, FFmpeg's decoded, those shown, dropped (a newer one there before the screens
-looked), repeated (a picture's time over one that the picture before stayed up, the next not yet
+looked), FFmpeg's never taken at a start (replaced before the screens had taken any picture since
+FFmpeg started; not in dropped), repeated (a picture's time over one that the picture before stayed up, the next not yet
 taken) and late (taken more than a picture's time after it was due), and the longest gap. On a
 Mac the system's player says each picture's time; FFmpeg's pictures carry theirs from its clock,
 which follows the sound when there is sound.

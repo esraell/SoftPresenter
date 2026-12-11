@@ -8,6 +8,9 @@
 //! - it is **shown**;
 //! - pictures of the video between it and the one taken before were never taken: **dropped**
 //!   (a newer one was there first, so the screens didn't look in time);
+//! - pictures FFmpeg gave that a newer one replaced before the screens had taken any of their
+//!   run (as the video starts, or FFmpeg starts again) were never taken either, and no picture
+//!   taken before them counts them as dropped: **never taken at a start**;
 //! - taken more than one picture's time after it was due, it is **late** (the decoder or the
 //!   screens fell behind);
 //! - taken more than one and a half pictures' times after the one before, the picture before was
@@ -36,6 +39,9 @@ pub struct PaceMinute {
     pub decoded: Option<u64>,
     pub shown: u64,
     pub dropped: u64,
+    /// Pictures FFmpeg gave that a newer one replaced before the screens had taken any picture
+    /// of their run: not in `dropped`, which counts only between two pictures taken.
+    pub never_taken_at_start: u64,
     pub repeated: u64,
     pub late: u64,
     /// The longest time between two pictures taken while it played.
@@ -46,14 +52,17 @@ impl PaceMinute {
     /// The log's words for it, for the video of this name.
     pub fn words(&self, name: &str) -> String {
         let decoded = self.decoded.map_or(String::new(), |decoded| format!("{decoded} decoded, "));
+        // Only FFmpeg gives pictures before they are taken: the system's player's line is as it was.
+        let at_start =
+            self.decoded.map_or(String::new(), |_| format!("{} never taken at a start, ", self.never_taken_at_start));
         let gap = if self.longest_gap.is_zero() {
             String::new()
         } else {
             format!(", longest gap {:.1} ms", self.longest_gap.as_secs_f64() * 1000.0)
         };
         format!(
-            "{name} at {} fps, in the {:.0} s it played: {} pictures expected, {decoded}{} shown, {} dropped, {} \
-             repeated, {} late{gap}",
+            "{name} at {} fps, in the {:.0} s it played: {} pictures expected, {decoded}{} shown, {} dropped, \
+             {at_start}{} repeated, {} late{gap}",
             fps_words(self.fps),
             self.played.as_secs_f64(),
             self.expected,
@@ -75,6 +84,7 @@ impl PaceMinute {
         };
         self.shown += other.shown;
         self.dropped += other.dropped;
+        self.never_taken_at_start += other.never_taken_at_start;
         self.repeated += other.repeated;
         self.late += other.late;
         self.longest_gap = self.longest_gap.max(other.longest_gap);
@@ -130,6 +140,16 @@ impl Pace {
     pub(crate) fn decoded(&self) {
         let mut counts = self.counts();
         *counts.minute.decoded.get_or_insert(0) += 1;
+    }
+
+    /// FFmpeg's newest picture replaced one the screens never took. Counted here only while no
+    /// picture of this run has been taken: after one has, the next picture taken counts it as
+    /// dropped. Called with the picture's slot held, so no picture is taken in between.
+    pub(crate) fn replaced_untaken(&self) {
+        let mut counts = self.counts();
+        if counts.last.is_none() {
+            counts.minute.never_taken_at_start += 1;
+        }
     }
 
     /// The screens have taken a picture: `at` is its time in the video, in seconds, and `due` when
@@ -303,6 +323,48 @@ mod tests {
         let minute = pace.take_at(true, at(4000)).expect("it played");
         assert_eq!(minute.played, Duration::from_secs(2));
         assert_eq!((minute.expected, minute.shown, minute.dropped, minute.repeated, minute.late), (50, 5, 0, 0, 0));
+    }
+
+    /// As a video starts, FFmpeg's first pictures can come faster than the screens take them:
+    /// those replaced before the screens took any of their run are never taken at a start; one
+    /// replaced after is dropped, counted once. FFmpeg's line says the first; the system's
+    /// player's line is as it was.
+    #[test]
+    fn pictures_replaced_before_the_first_is_taken_are_never_taken_at_a_start_not_dropped() {
+        let pace = pace(25.0);
+        let start = Instant::now();
+        let at = |ms: u64| start + Duration::from_millis(ms);
+        pace.tick_now(true, start);
+        // Four pictures come together and three are replaced before the screens look.
+        for _ in 0..4 {
+            pace.decoded();
+        }
+        for _ in 0..3 {
+            pace.replaced_untaken();
+        }
+        pace.taken_now(0.12, at(10), at(10));
+        // Then one replaced between two taken: dropped, when the next is taken.
+        pace.decoded();
+        pace.replaced_untaken();
+        pace.decoded();
+        pace.taken_now(0.2, at(50), at(50));
+        // FFmpeg started again: the run is broken, and one replaced before the next taken is
+        // never taken at a start again.
+        pace.break_run();
+        pace.decoded();
+        pace.replaced_untaken();
+        pace.decoded();
+        pace.taken_now(0.32, at(200), at(200));
+        let mut minute = pace.take_at(true, at(240)).expect("it played");
+        assert_eq!((minute.shown, minute.dropped, minute.never_taken_at_start), (3, 1, 4));
+        assert_eq!(minute.decoded, Some(8));
+        assert!(
+            minute.words("clip.mkv").contains(" 8 decoded, 3 shown, 1 dropped, 4 never taken at a start, 0 repeated, "),
+            "{}",
+            minute.words("clip.mkv")
+        );
+        minute.decoded = None;
+        assert!(minute.words("clip.mkv").contains(" 3 shown, 1 dropped, 0 repeated, "), "{}", minute.words("clip.mkv"));
     }
 
     #[test]

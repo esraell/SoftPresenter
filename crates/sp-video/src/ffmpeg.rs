@@ -892,15 +892,20 @@ struct Slot {
     /// its room since: its size, its colours if it is planes, and its time in the video (see
     /// `again`).
     lent: Option<(u32, u32, Option<Colours>, f64)>,
+    /// The picture in `frame` is the last one lent, made the newest again (see `again`): one
+    /// the screens have had already.
+    lent_again: bool,
 }
 
 impl Slot {
-    /// Puts the newest picture in, keeping the room of one never taken to fill again.
-    fn put(&mut self, frame: Decoded) {
-        if let Some(missed) = self.frame.replace(frame) {
-            self.spare = Some(missed.bytes);
-            self.lent = None;
-        }
+    /// Puts the newest picture in, keeping the room of one never taken to fill again. True when
+    /// it replaced one the screens never had.
+    fn put(&mut self, frame: Decoded) -> bool {
+        let lent_again = std::mem::take(&mut self.lent_again);
+        let Some(missed) = self.frame.replace(frame) else { return false };
+        self.spare = Some(missed.bytes);
+        self.lent = None;
+        !lent_again
     }
 
     /// Makes the last picture lent the newest again, if no later one has come and its room has
@@ -912,6 +917,7 @@ impl Slot {
             && let Some(bytes) = self.spare.take()
         {
             self.frame = Some(Decoded { width, height, bytes, planes, at, due: now });
+            self.lent_again = true;
         }
     }
 
@@ -1261,8 +1267,12 @@ impl Direct {
                 let late = clock_v.elapsed().map_or(0.0, |now| (now - due).max(0.0));
                 let due_at = Instant::now().checked_sub(Duration::from_secs_f64(late)).unwrap_or_else(Instant::now);
                 pace.decoded();
-                if let Ok(mut slot) = slot.lock() {
-                    slot.put(Decoded { width: w, height: h, bytes, planes, at: from + due, due: due_at });
+                // One the screens never took is counted with the slot held, so none is taken
+                // between the two (nothing takes the pace's lock and then the slot's).
+                if let Ok(mut slot) = slot.lock()
+                    && slot.put(Decoded { width: w, height: h, bytes, planes, at: from + due, due: due_at })
+                {
+                    pace.replaced_untaken();
                 }
                 let _ = first.set(Instant::now());
             }
@@ -1984,6 +1994,26 @@ mod tests {
         assert!(player.ready());
         assert_eq!(player.tick(), Duration::from_millis(200), "back to the engine's interval");
         drop(going);
+    }
+
+    /// A picture put in counts as replacing one never taken only over one the screens never
+    /// had: not into an empty slot, nor over one lent before and made the newest again (a
+    /// paused video's).
+    #[test]
+    fn only_a_picture_the_screens_never_had_counts_as_replaced_untaken() {
+        let frames = Frames { slot: Arc::default(), pace: Arc::default() };
+        let put = |at: f64| {
+            let picture = Decoded { width: 2, height: 1, bytes: vec![0; 8], planes: None, at, due: Instant::now() };
+            frames.slot.lock().unwrap().put(picture)
+        };
+        assert!(!put(0.0), "into an empty slot");
+        assert!(put(0.1), "over one never taken");
+        assert!(frames.next_with(|_| ()).is_some());
+        assert!(!put(0.2), "the last was taken");
+        assert!(frames.next_with(|_| ()).is_some());
+        frames.lend_again();
+        assert!(!put(0.3), "over one lent before, made the newest again");
+        assert!(put(0.4), "over one never taken");
     }
 
     #[test]

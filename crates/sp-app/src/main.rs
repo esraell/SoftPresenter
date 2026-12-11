@@ -238,8 +238,8 @@ fn file_name(path: &std::path::Path) -> String {
 }
 
 /// Says in the log how the video behind the words has reached the screens (pictures expected,
-/// shown, dropped, repeated and late; see `sp_video::PaceMinute`): once a minute while it plays,
-/// and for the part of a minute it played as it stops (`stopping`).
+/// shown, dropped, never taken at a start, repeated and late; see `sp_video::PaceMinute`): once
+/// a minute while it plays, and for the part of a minute it played as it stops (`stopping`).
 fn say_video_pace(player: &mut sp_video::Player, stopping: bool) {
     if let Some(minute) = player.take_pace(stopping) {
         applog::event("video", &minute.words(&file_name(player.path())));
