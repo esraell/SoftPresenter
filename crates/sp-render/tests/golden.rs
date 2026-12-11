@@ -2924,6 +2924,203 @@ fn a_slide_kept_in_a_texture_over_a_changing_picture_matches_the_slide_drawn_who
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
+/// A picture of a video, for the tests of slides kept over one: a ramp and squares, lighter by
+/// `shade`.
+fn video_rows(w: u32, h: u32, shade: u8) -> Vec<u8> {
+    let mut rgba = Vec::with_capacity((w * h * 4) as usize);
+    for y in 0..h {
+        for x in 0..w {
+            let bright = (((x * 255 / w) as u8) / 2).saturating_add(shade);
+            let stripe = if (x / 30 + y / 30) % 2 == 0 { 40 } else { 0 };
+            rgba.extend_from_slice(&[bright, bright.saturating_sub(stripe), 255 - bright, 255]);
+        }
+    }
+    rgba
+}
+
+/// A fade between two slides over a playing video, drawn as the app draws it (the video's
+/// newest picture painted, then the two slides' textures blended over it in one pass:
+/// `FadeBlend::draw_over`), is the fade drawn from the two slides whole, for every kind that is
+/// a sum of its two pictures, at many points, with the video's picture changing at each: within
+/// a level or two between the ends, and at the ends the old and the new slide over the video as
+/// a screen at rest draws them. With the renderer's early stages on the GPU and on the
+/// processor (an Intel Mac's way).
+#[test]
+fn a_fade_blended_over_a_changing_picture_matches_the_fade_drawn_from_the_slides() {
+    use sp_model::{Direction, TransitionKind};
+    let (w, h) = (960, 540);
+    let (device, queue) = gpu();
+    let blend = sp_render::FadeBlend::new(device);
+    let theme = outlined_theme();
+    let first = slide("Glory to God in the highest", Some("Слава Богу в вышних"));
+    let second = slide("And on earth peace", Some("И на земле мир"));
+    let mut report = String::new();
+    let mut failures = Vec::new();
+    for on_processor in [false, true] {
+        let mut painter = if on_processor {
+            Painter::with_early_stages_on_processor(device).expect("painter")
+        } else {
+            Painter::new(device).expect("painter")
+        };
+        let mut fonts = Fonts::bundled_only();
+        let moving = painter.moving_picture(device, w, h, sp_render::PixelOrder::Rgba).expect("moving picture");
+        let video = moving.picture();
+        let (old_layers, new_layers) = (layers_of(&video, &first), layers_of(&video, &second));
+        let from = sp_render::build_layers(&mut fonts, &old_layers, &theme, w, h).scene;
+        let to = sp_render::build_layers(&mut fonts, &new_layers, &theme, w, h).scene;
+        // The part below the two slides is one drawing, which is what lets a step draw it once.
+        assert_eq!(
+            sp_render::under_of(&old_layers, &theme, w, h),
+            sp_render::under_of(&new_layers, &theme, w, h),
+            "two slides over one video have the same lower part"
+        );
+        let old_parts = sp_render::build_layer_parts(&mut fonts, &old_layers, &theme, w, h);
+        let new_parts = sp_render::build_layer_parts(&mut fonts, &new_layers, &theme, w, h);
+        let kept_old = painter.cache_split(device, queue, old_parts.under, &old_parts.over, w, h).expect("cache");
+        let kept_new = painter.cache_split(device, queue, new_parts.under, &new_parts.over, w, h).expect("cache");
+        let texture = target_texture(device, w, h);
+        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let kinds =
+            [TransitionKind::Dissolve, TransitionKind::Fade, TransitionKind::FadeBlack, TransitionKind::FadeWhite];
+        for kind in kinds {
+            for step in 0..=10u8 {
+                let amount = f32::from(step) / 10.0;
+                // The video moves on at every step.
+                assert!(painter.show_rows(queue, &moving, &video_rows(w, h, step * 20), (w * 4) as usize));
+                let whole = sp_render::transition(kind, Direction::FromLeft, &from, &to, amount, w, h);
+                let want = paint_to_pixels(&mut painter, &whole, w, h);
+                let weights = sp_render::blend_weights(kind, amount).expect("a sum of the two");
+                let under = kept_new.under().expect("a slide kept over a part drawn live");
+                painter.paint(device, queue, under, &view, w, h).expect("paint");
+                assert!(blend.fits_over(&kept_old, &kept_new, &texture));
+                assert!(blend.draw_over(device, queue, &kept_old, &kept_new, weights, &texture));
+                let got = read_pixels(device, queue, &texture).expect("read back");
+                let (mean, worst, far) = compare(&want, &got, 2);
+                report.push_str(&format!(
+                    "processor {on_processor} {kind:?} {amount}: mean {mean:.4} worst {worst} off by more than 2: {far}\n"
+                ));
+                // The renderer rounds to a whole level after each layer, the pass once: one level off
+                // at most (seen: a mean of 0.24 for Fade, whose two layers each round, and 0.013 for the rest).
+                if mean > 0.5 || worst > 1 || far > 0 {
+                    failures.push(format!(
+                        "processor {on_processor} {kind:?} at {amount}: mean {mean:.4} worst {worst} far {far}"
+                    ));
+                }
+                // The ends are the two slides over the video as a screen at rest draws them (the
+                // slide's texture laid over the video's picture by the renderer).
+                let at_rest = match (step, kind) {
+                    (
+                        0,
+                        TransitionKind::Dissolve
+                        | TransitionKind::Fade
+                        | TransitionKind::FadeBlack
+                        | TransitionKind::FadeWhite,
+                    ) => Some(&kept_old),
+                    (10, _) => Some(&kept_new),
+                    _ => None,
+                };
+                if let Some(side) = at_rest {
+                    let rest = paint_to_pixels(&mut painter, side.scene(), w, h);
+                    let (mean, worst, _) = compare(&rest, &got, 1);
+                    report.push_str(&format!("  against the slide at rest: mean {mean:.4} worst {worst}\n"));
+                    if mean > 0.02 || worst > 1 {
+                        failures.push(format!(
+                            "processor {on_processor} {kind:?} at {amount} against the slide at rest: mean {mean:.4} worst {worst}"
+                        ));
+                    }
+                }
+            }
+        }
+        // The pass refuses whole pictures and another size, and the plain blend refuses these.
+        let whole_side = painter.cache_whole(device, queue, &to, w, h).expect("cache");
+        let weights = sp_render::blend_weights(TransitionKind::Dissolve, 0.5).expect("weights");
+        assert!(!blend.draw_over(device, queue, &whole_side, &kept_new, weights, &texture));
+        assert!(!blend.draw_over(device, queue, &kept_old, &kept_new, weights, &target_texture(device, w / 2, h / 2)));
+        assert!(!blend.draw(device, queue, &kept_old, &kept_new, weights, &texture));
+    }
+    eprintln!("{report}");
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// Not a check: times one step of a Dissolve between two slides over a video at 1920 by 1080,
+/// with the renderer's early stages on the processor (an Intel Mac's way, here on this
+/// computer's processor) and on the GPU: drawn from the slides as the app drew it (the old
+/// slide from its texture over the video, the new one whole), and as it draws it now (the
+/// video's picture painted, the two slides' textures blended over it). Each picture is read
+/// back. Run it by name.
+#[test]
+#[ignore = "a timing, not a check: run with --ignored --nocapture"]
+fn fade_step_over_video_cost() {
+    use sp_model::{Direction, TransitionKind};
+    use std::time::Instant;
+    let (w, h) = (1920, 1080);
+    let (device, queue) = gpu();
+    let blend = sp_render::FadeBlend::new(device);
+    let theme = outlined_theme();
+    let first =
+        slide("Glory to God in the highest, and on earth peace to people of good will", Some("Слава Богу в вышних"));
+    let second =
+        slide("We praise you, we bless you, we adore you, we glorify you", Some("Хвалим Тебя, благословляем Тебя"));
+    for on_processor in [true, false] {
+        let mut painter = if on_processor {
+            Painter::with_early_stages_on_processor(device).expect("painter")
+        } else {
+            Painter::new(device).expect("painter")
+        };
+        let mut fonts = Fonts::bundled_only();
+        let moving = painter.moving_picture(device, w, h, sp_render::PixelOrder::Rgba).expect("moving picture");
+        let video = moving.picture();
+        let (old_layers, new_layers) = (layers_of(&video, &first), layers_of(&video, &second));
+        let to = sp_render::build_layers(&mut fonts, &new_layers, &theme, w, h).scene;
+        let old_parts = sp_render::build_layer_parts(&mut fonts, &old_layers, &theme, w, h);
+        let new_parts = sp_render::build_layer_parts(&mut fonts, &new_layers, &theme, w, h);
+        let kept_old = painter.cache_split(device, queue, old_parts.under, &old_parts.over, w, h).expect("cache");
+        let kept_new = painter.cache_split(device, queue, new_parts.under, &new_parts.over, w, h).expect("cache");
+        let rows = video_rows(w, h, 40);
+        let texture = target_texture(device, w, h);
+        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let steps = 40;
+        let mut time = |label: &str, step: &mut dyn FnMut(&mut Painter, f32)| {
+            for at in 0..4 {
+                painter.show_rows(queue, &moving, &rows, (w * 4) as usize);
+                step(&mut painter, at as f32 / steps as f32);
+            }
+            read_pixels(device, queue, &texture).expect("read back");
+            let began = Instant::now();
+            for at in 0..steps {
+                painter.show_rows(queue, &moving, &rows, (w * 4) as usize);
+                step(&mut painter, at as f32 / steps as f32);
+            }
+            read_pixels(device, queue, &texture).expect("read back");
+            eprintln!(
+                "early stages on the {}: {label}: {:.2} ms a step",
+                if on_processor { "processor" } else { "GPU" },
+                began.elapsed().as_secs_f64() * 1000.0 / steps as f64
+            );
+        };
+        time("from the slides (the new one whole)         ", &mut |painter, amount| {
+            let scene = sp_render::transition(
+                TransitionKind::Dissolve,
+                Direction::FromLeft,
+                kept_old.scene(),
+                &to,
+                amount,
+                w,
+                h,
+            );
+            painter.paint(device, queue, &scene, &view, w, h).expect("paint");
+        });
+        time("the two slides' textures over the video     ", &mut |painter, amount| {
+            let weights = sp_render::blend_weights(TransitionKind::Dissolve, amount).expect("weights");
+            painter.paint(device, queue, kept_new.under().expect("split"), &view, w, h).expect("paint");
+            assert!(blend.draw_over(device, queue, &kept_old, &kept_new, weights, &texture));
+        });
+        time("a slide at rest over the video (for scale)  ", &mut |painter, _| {
+            painter.paint(device, queue, kept_new.scene(), &view, w, h).expect("paint");
+        });
+    }
+}
+
 /// Not a check: times one picture of a video behind a slide at 1920 by 1080, drawn whole (as each
 /// picture of the video was) and from the slide's texture laid over the video's. Run it by name.
 #[test]

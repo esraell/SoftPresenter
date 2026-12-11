@@ -7,6 +7,14 @@
 //! The sums are the renderer's own for those transitions, taken in the same (non-linear) colour
 //! values it blends in, and with the same ends: nothing but the old picture at 0 and the new
 //! one at 1.
+//!
+//! Two slides kept over a playing video ([`Painter::cache_split`](crate::Painter::cache_split):
+//! each slide's own part on clear, the video drawn live below) fade the same way, in one pass
+//! over the video's picture ([`FadeBlend::draw_over`]). A step of such a fade is
+//! `from * (video under old slide) + to * (video under new slide) + plus`, and a slide `S` with
+//! alpha `s` over the video `V` is `S * s + V * (1 - s)`, so the step is the video times
+//! `from * (1 - a) + to * (1 - b)` plus `from * A * a + to * B * b + plus`: what the pass adds
+//! to the video's picture already in the target, with nothing of either slide drawn again.
 
 use sp_model::TransitionKind;
 use vello::wgpu;
@@ -69,12 +77,26 @@ fn mix_pictures(@builtin(position) place: vec4<f32>) -> @location(0) vec4<f32> {
     let after = textureLoad(to_picture, at, 0).rgb;
     return vec4<f32>(before * mixing.weights.x + after * mixing.weights.y + mixing.plus.rgb, 1.0);
 }
+
+// Two slides on clear (straight alpha) over the picture the target already holds: the colour
+// to add, and with it how much of that picture to take away (the target keeps `1 - alpha`).
+@fragment
+fn mix_over(@builtin(position) place: vec4<f32>) -> @location(0) vec4<f32> {
+    let at = vec2<i32>(place.xy);
+    let before = textureLoad(from_picture, at, 0);
+    let after = textureLoad(to_picture, at, 0);
+    let below = mixing.weights.x * (1.0 - before.a) + mixing.weights.y * (1.0 - after.a);
+    let slides = before.rgb * (before.a * mixing.weights.x) + after.rgb * (after.a * mixing.weights.y);
+    return vec4<f32>(slides + mixing.plus.rgb, 1.0 - clamp(below, 0.0, 1.0));
+}
 ";
 
 /// Draws a fade step from two cached sides into a texture of the same size and of the format
 /// [`target_texture`](crate::target_texture) makes. One for each thread that draws.
 pub struct FadeBlend {
     pipeline: wgpu::RenderPipeline,
+    /// The same over the picture the target holds (see [`FadeBlend::draw_over`]).
+    over: wgpu::RenderPipeline,
     layout: wgpu::BindGroupLayout,
     uniform: wgpu::Buffer,
 }
@@ -116,38 +138,44 @@ impl FadeBlend {
             label: Some("sp-render fade blend"),
             source: wgpu::ShaderSource::Wgsl(SHADER.into()),
         });
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("sp-render fade blend"),
-            layout: Some(&pipeline_layout),
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some("whole"),
-                compilation_options: wgpu::PipelineCompilationOptions::default(),
-                buffers: &[],
-            },
-            primitive: wgpu::PrimitiveState::default(),
-            depth_stencil: None,
-            multisample: wgpu::MultisampleState::default(),
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some("mix_pictures"),
-                compilation_options: wgpu::PipelineCompilationOptions::default(),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: wgpu::TextureFormat::Rgba8Unorm,
-                    blend: None,
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-            }),
-            multiview_mask: None,
-            cache: None,
-        });
+        let pipeline_of = |entry_point: &'static str, blend: Option<wgpu::BlendState>| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("sp-render fade blend"),
+                layout: Some(&pipeline_layout),
+                vertex: wgpu::VertexState {
+                    module: &shader,
+                    entry_point: Some("whole"),
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                    buffers: &[],
+                },
+                primitive: wgpu::PrimitiveState::default(),
+                depth_stencil: None,
+                multisample: wgpu::MultisampleState::default(),
+                fragment: Some(wgpu::FragmentState {
+                    module: &shader,
+                    entry_point: Some(entry_point),
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format: wgpu::TextureFormat::Rgba8Unorm,
+                        blend,
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                }),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+        let pipeline = pipeline_of("mix_pictures", None);
+        // What the pass gives is added to the target's picture, less the share of it the pass
+        // says the slides cover.
+        let over = pipeline_of("mix_over", Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING));
         let uniform = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("sp-render fade blend"),
             size: 32,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        FadeBlend { pipeline, layout, uniform }
+        FadeBlend { pipeline, over, layout, uniform }
     }
 
     /// Draws `weights` of the two sides into `target` (a view of a texture made by
@@ -166,6 +194,51 @@ impl FadeBlend {
         if from.is_split() || to.is_split() || from.size() != size || to.size() != size {
             return false;
         }
+        self.pass(device, queue, &self.pipeline, wgpu::LoadOp::Clear(wgpu::Color::BLACK), (from, to), weights, target);
+        true
+    }
+
+    /// True when [`FadeBlend::draw_over`] can draw these two sides into `target`: both are
+    /// slides kept over a part drawn live ([`Painter::cache_split`](crate::Painter::cache_split)),
+    /// of the target's size.
+    pub fn fits_over(&self, from: &CachedSide, to: &CachedSide, target: &wgpu::Texture) -> bool {
+        let size = (target.width(), target.height());
+        from.is_split() && to.is_split() && from.size() == size && to.size() == size
+    }
+
+    /// Draws `weights` of two slides kept over a part drawn live (a playing video's picture)
+    /// into `target`, over what it holds: the caller has just painted that lower part into it,
+    /// whole and solid ([`CachedSide::under`], the same for both sides), and this adds the two
+    /// slides' own parts and takes away the share of the lower part they cover. The result is
+    /// the same sum [`FadeBlend::draw`] makes of the two whole pictures, with the lower part as
+    /// it is now. Submits it. False, with nothing drawn, when [`FadeBlend::fits_over`] is.
+    pub fn draw_over(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        from: &CachedSide,
+        to: &CachedSide,
+        weights: Weights,
+        target: &wgpu::Texture,
+    ) -> bool {
+        if !self.fits_over(from, to, target) {
+            return false;
+        }
+        self.pass(device, queue, &self.over, wgpu::LoadOp::Load, (from, to), weights, target);
+        true
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn pass(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        pipeline: &wgpu::RenderPipeline,
+        load: wgpu::LoadOp<wgpu::Color>,
+        (from, to): (&CachedSide, &CachedSide),
+        weights: Weights,
+        target: &wgpu::Texture,
+    ) {
         let words = [weights.from, weights.to, 0.0, 0.0, weights.plus[0], weights.plus[1], weights.plus[2], 0.0];
         let bytes: Vec<u8> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
         queue.write_buffer(&self.uniform, 0, &bytes);
@@ -188,17 +261,14 @@ impl FadeBlend {
                     view: &view,
                     depth_slice: None,
                     resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
-                        store: wgpu::StoreOp::Store,
-                    },
+                    ops: wgpu::Operations { load, store: wgpu::StoreOp::Store },
                 })],
                 depth_stencil_attachment: None,
                 timestamp_writes: None,
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
-            pass.set_pipeline(&self.pipeline);
+            pass.set_pipeline(pipeline);
             pass.set_bind_group(0, &bind_group, &[]);
             pass.draw(0..3, 0..1);
         }
@@ -207,6 +277,5 @@ impl FadeBlend {
         // finished with (the textures of fades that are over, and each step's own bindings);
         // a step that never calls it would leave all that held until something else did.
         let _ = device.poll(wgpu::PollType::Poll);
-        true
     }
 }

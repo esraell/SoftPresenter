@@ -110,6 +110,49 @@ pub fn build_under(layers: &Layers, theme: &Theme, target_w: u32, target_h: u32)
     scene
 }
 
+/// What the lower part of a picture ([`Parts::under`]) is drawn from, for a target of a size:
+/// two pictures with the same answer have the same lower part, whatever their slides. A fade
+/// between two slides kept over a playing video draws that part once for both
+/// ([`FadeBlend::draw_over`](crate::FadeBlend::draw_over)), which is right only then.
+#[derive(Clone, Debug, PartialEq)]
+pub struct UnderOf {
+    size: (u32, u32),
+    backdrop: Option<Rgba>,
+    /// The theme's colour, where it is drawn under the media.
+    colour: Option<Rgba>,
+    ndi: Option<String>,
+    /// The media's picture, by the name of its pixels (a moving picture keeps one name), and
+    /// how it is fitted.
+    media: Option<(u64, ImageFit)>,
+    /// The theme's own picture, shown while there is no media.
+    theme_picture: Option<String>,
+}
+
+/// What [`build_under`] draws these layers' lower part from.
+pub fn under_of(layers: &Layers, theme: &Theme, target_w: u32, target_h: u32) -> UnderOf {
+    let themed = themed_slide(layers, theme).is_some();
+    let ndi = layers.ndi_media.map(str::to_owned);
+    // (The NDI media takes the place of both pictures.)
+    let media = layers.media.filter(|_| ndi.is_none()).map(|picture| (picture.image.data.id(), layers.media_fit));
+    let theme_picture = theme.background_picture.clone().filter(|_| themed && ndi.is_none() && layers.media.is_none());
+    UnderOf {
+        size: (target_w, target_h),
+        backdrop: layers.backdrop,
+        colour: theme.background.filter(|_| themed),
+        ndi,
+        media,
+        theme_picture,
+    }
+}
+
+/// The slide whose theme's background colour and picture are drawn under it, if they are.
+fn themed_slide<'a>(layers: &Layers<'a>, theme: &Theme) -> Option<&'a Slide> {
+    layers.slide.filter(|slide| {
+        (theme.background.is_some() || theme.background_picture.is_some())
+            && theme.template_for(slide).is_none_or(|template| !template.free_form)
+    })
+}
+
 /// What the Edit view draws behind the slide it is editing, in place of the black a screen has
 /// there: one colour, or a checker of two in squares `square` slide units a side. It shows only
 /// where the slide is see-through or plain black: a theme's own background colour (other than
@@ -188,10 +231,7 @@ fn paint_theme_and_media(
     let (x, y, w, _) = fit_rect(target_w, target_h);
     let to_target = Affine::translate((x, y)) * Affine::scale(w / f64::from(SLIDE_WIDTH));
 
-    let themed_slide = layers.slide.filter(|slide| {
-        (theme.background.is_some() || theme.background_picture.is_some())
-            && theme.template_for(slide).is_none_or(|template| !template.free_form)
-    });
+    let themed_slide = themed_slide(layers, theme);
 
     // The theme's background colour fills the slide, under the media.
     if let (Some(background), Some(_), true) = (theme.background, themed_slide, colour) {
@@ -2438,6 +2478,55 @@ mod tests {
 
     use super::*;
     use sp_model::Role;
+
+    /// Two slides over the same video have the same lower part, so a fade between them may
+    /// draw it once for both; anything that changes that part gives another answer.
+    #[test]
+    fn the_lower_part_is_the_same_for_two_slides_over_one_video_and_no_other() {
+        let theme = Theme::builtin();
+        let video = Picture::from_rgba(2, 2, vec![255; 16]).expect("picture");
+        let other = Picture::from_rgba(2, 2, vec![255; 16]).expect("picture");
+        let (first, second) = (slide("We lift our voices", None), slide("To the King of kings", None));
+        fn of<'a>(media: Option<&'a Picture>, words: &'a Slide, change: &dyn Fn(&mut Layers<'a>)) -> Layers<'a> {
+            let mut layers = Layers { media_fit: ImageFit::Fill, media, slide: Some(words), ..Layers::default() };
+            change(&mut layers);
+            layers
+        }
+        let same = |_: &mut Layers| {};
+        let base = under_of(&of(Some(&video), &first, &same), &theme, 1920, 1080);
+        assert_eq!(base, under_of(&of(Some(&video), &second, &same), &theme, 1920, 1080), "another slide");
+        assert_eq!(base, under_of(&of(Some(&video), &first, &|l| l.time = 3.0), &theme, 1920, 1080));
+        // Another picture (even one that looks the same), no picture, another fit, backdrop or size.
+        assert_ne!(base, under_of(&of(Some(&other), &first, &same), &theme, 1920, 1080));
+        assert_ne!(base, under_of(&of(None, &first, &same), &theme, 1920, 1080));
+        assert_ne!(base, under_of(&of(Some(&video), &first, &|l| l.media_fit = ImageFit::Fit), &theme, 1920, 1080));
+        let grey = Rgba { r: 9, g: 9, b: 9, a: 255 };
+        assert_ne!(base, under_of(&of(Some(&video), &first, &|l| l.backdrop = Some(grey)), &theme, 1920, 1080));
+        assert_ne!(base, under_of(&of(Some(&video), &first, &same), &theme, 1280, 720));
+        assert_ne!(base, under_of(&of(Some(&video), &first, &|l| l.ndi_media = Some("cam")), &theme, 1920, 1080));
+        // A theme with a background colour of its own draws it under the media.
+        let mut coloured = Theme::builtin();
+        coloured.background = Some(Rgba { r: 0, g: 0, b: 90, a: 255 });
+        let with_colour = under_of(&of(Some(&video), &first, &same), &coloured, 1920, 1080);
+        if themed_slide(&of(Some(&video), &first, &same), &coloured).is_some() {
+            assert_ne!(base, with_colour);
+        }
+        // The theme's own picture counts only while there is no media.
+        let mut pictured = Theme::builtin();
+        pictured.background = None;
+        pictured.background_picture = Some("hills.jpg".to_owned());
+        let plain = Theme { background: None, ..Theme::builtin() };
+        assert_eq!(
+            under_of(&of(Some(&video), &first, &same), &pictured, 1920, 1080),
+            under_of(&of(Some(&video), &first, &same), &plain, 1920, 1080)
+        );
+        if themed_slide(&of(None, &first, &same), &pictured).is_some() {
+            assert_ne!(
+                under_of(&of(None, &first, &same), &pictured, 1920, 1080),
+                under_of(&of(None, &first, &same), &plain, 1920, 1080)
+            );
+        }
+    }
 
     #[test]
     fn the_editors_backdrop_shows_only_through_no_background_or_plain_black() {

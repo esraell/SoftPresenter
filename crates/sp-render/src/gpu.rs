@@ -843,6 +843,12 @@ impl CachedSide {
         self.under.is_some()
     }
 
+    /// The part drawn live below the picture of a side cached in two parts: what
+    /// [`FadeBlend::draw_over`](crate::FadeBlend::draw_over) is drawn over.
+    pub fn under(&self) -> Option<&Scene> {
+        self.under.as_ref()
+    }
+
     /// Puts a newer lower part under the picture of a side cached in two parts (a playing
     /// video's picture that was copied, not sent into its texture). Does nothing for another.
     pub fn set_under(&mut self, under: Scene) {
@@ -863,8 +869,9 @@ impl CachedSide {
         (self.picture.picture.width(), self.picture.picture.height())
     }
 
-    /// A view of the side's texture, for [`FadeBlend`](crate::FadeBlend). Only a whole side (not
-    /// a split one, whose texture is clear where the picture below shows) is a picture by itself.
+    /// A view of the side's texture, for [`FadeBlend`](crate::FadeBlend). Only a whole side is a
+    /// picture by itself; a split one's texture is clear where the picture below shows, with
+    /// each pixel's colour as it is and how solid it is beside it (straight alpha).
     pub(crate) fn view(&self) -> wgpu::TextureView {
         self.picture.texture.create_view(&wgpu::TextureViewDescriptor::default())
     }
