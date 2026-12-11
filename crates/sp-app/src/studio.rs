@@ -914,8 +914,10 @@ fn optical_size(cut: &Cut) -> f32 {
 
 /// Every cut of the two faces, with the weight the design gives it (`weight`) and how much
 /// lighter its font entry is set (`lighter`). The fixed-width face is drawn thinner, weight for
-/// weight, than the one the design was first drawn with, so the design's two heavy cuts of it
-/// are each a step up (700 and 800 where a page asks for 600 and 700).
+/// weight, than the one the design was first drawn with, so its heavy cut is a step up (700
+/// where a page asks for 600). The layer keys, lamp keys and the readout's first line keep a
+/// family of their own (`fixed bold`), at the same weight as the tab keys: the owner's choice
+/// (11 December 2026) between the design's table (a step heavier) and its pictures (the same).
 ///
 /// The entries are set a step lighter than the design's weights because the toolkit draws light
 /// letters on dark heavier than a web page does: it brightens the edges of each letter (its
@@ -995,7 +997,7 @@ const CUTS: [Cut; 9] = [
         family: || FontFamily::Name(FIXED_BOLD.into()),
         entry: "fixed bold",
         face: Face::Fixed,
-        weight: 800.0,
+        weight: 700.0,
         lighter: 100.0,
         behind: "interface bold",
     },
@@ -11937,7 +11939,7 @@ pub mod tests {
             (fixed(13.0), Face::Fixed, 400.0),
             (fixed_medium(13.0), Face::Fixed, 500.0),
             (fixed_semibold(13.0), Face::Fixed, 700.0),
-            (fixed_bold(13.0), Face::Fixed, 800.0),
+            (fixed_bold(13.0), Face::Fixed, 700.0),
         ];
         assert_eq!(asked.len(), CUTS.len(), "a family the table lacks, or one no helper asks for");
         let fonts = font_definitions(None, None, None);
