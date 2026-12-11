@@ -731,6 +731,23 @@ pub fn timer_resolution() -> Option<crate::TimerResolution> {
     (status >= 0 && now > 0).then(|| crate::TimerResolution::from_100ns(now, finest, coarsest))
 }
 
+/// Asks for a tick every millisecond for this program, until `timer_period_end`. Whether
+/// Windows agreed.
+pub fn timer_period_begin() -> bool {
+    // TIMERR_NOERROR, which windows-sys keeps with the multimedia part this crate doesn't
+    // otherwise need.
+    const TIMERR_NOERROR: u32 = 0;
+    // SAFETY: timeBeginPeriod takes a number of milliseconds and no memory of ours.
+    unsafe { windows_sys::Win32::Media::timeBeginPeriod(1) == TIMERR_NOERROR }
+}
+
+/// Takes back one `timer_period_begin` that Windows agreed to.
+pub fn timer_period_end() {
+    // SAFETY: timeEndPeriod takes the number of milliseconds a timeBeginPeriod asked for, and
+    // no memory of ours; `crate::FineTimer` calls it once for each that was agreed to.
+    unsafe { windows_sys::Win32::Media::timeEndPeriod(1) };
+}
+
 pub fn keep_display_on(reason: &str) -> Result<DisplayKeptOn, String> {
     use windows_sys::Win32::System::Power::{
         PowerCreateRequest, PowerRequestDisplayRequired, PowerRequestSystemRequired, PowerSetRequest,

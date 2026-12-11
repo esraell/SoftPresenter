@@ -453,6 +453,61 @@ pub fn timer_resolution() -> Option<TimerResolution> {
     }
 }
 
+/// Windows' timer made fine (a tick every millisecond, `timeBeginPeriod(1)`) for this program
+/// while raised, so that a wait of a few milliseconds ends when it should, not on the next of
+/// the 15.6 ms ticks. Lowered again (`timeEndPeriod(1)`) by [`FineTimer::lower`] or when
+/// dropped, once for each time it was raised; one that Windows refused is not asked for again
+/// and is never lowered. On every other system it does nothing and is never raised.
+#[derive(Debug, Default)]
+pub struct FineTimer {
+    raised: bool,
+    refused: bool,
+}
+
+impl FineTimer {
+    pub const fn new() -> FineTimer {
+        FineTimer { raised: false, refused: false }
+    }
+
+    /// Raises it unless it is raised (or was refused). Whether it is raised now.
+    pub fn raise(&mut self) -> bool {
+        if !self.raised && !self.refused {
+            self.raised = Self::begin();
+            self.refused = !self.raised;
+        }
+        self.raised
+    }
+
+    /// Lowers it if it is raised.
+    pub fn lower(&mut self) {
+        if std::mem::take(&mut self.raised) {
+            #[cfg(windows)]
+            windows::timer_period_end();
+        }
+    }
+
+    pub fn raised(&self) -> bool {
+        self.raised
+    }
+
+    fn begin() -> bool {
+        #[cfg(windows)]
+        {
+            windows::timer_period_begin()
+        }
+        #[cfg(not(windows))]
+        {
+            false
+        }
+    }
+}
+
+impl Drop for FineTimer {
+    fn drop(&mut self) {
+        self.lower();
+    }
+}
+
 /// Who owns a file or folder and who may open it, read and set with Windows' own security
 /// calls, and the user this program runs as: what keeps the control socket's folder to one
 /// user. Access lists go in and out written down as Windows writes them (SDDL); what they mean
@@ -599,6 +654,21 @@ mod tests {
         );
         // Only Windows has such a timer to read.
         assert_eq!(super::timer_resolution().is_some(), cfg!(windows));
+    }
+
+    /// Off Windows there is no such timer: never raised, nothing asked. On Windows it is raised
+    /// once, lowered once, and can be raised again.
+    #[test]
+    fn the_fine_timer_is_raised_and_lowered_in_pairs() {
+        let mut timer = super::FineTimer::new();
+        assert!(!timer.raised());
+        assert_eq!(timer.raise(), cfg!(windows));
+        assert_eq!(timer.raise(), cfg!(windows), "raised already: not asked for again");
+        assert_eq!(timer.raised(), cfg!(windows));
+        timer.lower();
+        timer.lower();
+        assert!(!timer.raised());
+        assert_eq!(timer.raise(), cfg!(windows));
     }
 
     #[cfg(windows)]

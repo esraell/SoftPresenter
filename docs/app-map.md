@@ -487,7 +487,10 @@ The per-minute `[output]` line adds the longest pass, how many passes were over 
 none), how late the thread woke when that was 50 ms or more, and, when any of its waits with a
 time limit ended by the limit (no message came), how late those ended: "N timed waits ended
 X ms late on average, Y ms at most, N over 4 ms" (`held.rs`, `Overshoot`). On Windows such a
-wait ends on a tick of the system's clock, 15.6 ms apart unless the program asks for finer. At start the log says
+wait ends on a tick of the system's clock, 15.6 ms apart unless the program asks for finer, so
+the thread raises the timer to 1 ms (`sp_winapi::FineTimer`) before a wait shorter than 16 ms
+(the looks at a playing video and at NDI pictures on their way back) and lets it go before any
+other wait; the log says so the first time, with where the timer stood. At start the log says
 (`[start]`) how Windows' timer stands and that Windows was asked never to slow the program
 down or coarsen its timers while another program is in front (`sp_winapi::never_throttled`).
 Its "N NDI" is how many NDI

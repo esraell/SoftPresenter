@@ -27,6 +27,36 @@ const VIDEO_POLL: Duration = Duration::from_millis(8);
 /// screen) is looked at: a picture after it starts again is at most this late.
 const VIDEO_IDLE_POLL: Duration = Duration::from_millis(50);
 
+/// On Windows a wait with a time limit ends on a tick of the system's clock, 15.6 ms apart
+/// unless the program asks for finer: a wait shorter than a tick (the looks at a playing video
+/// and at NDI pictures on their way back from the GPU) needs the timer raised to end when it
+/// should. Longer ones, and the rest until the next message, leave it as the system has it.
+const FINE_TIMER_BELOW: Duration = Duration::from_millis(16);
+
+/// Whether the wait the screens' thread is about to take, of at most `most` (`None`: until a
+/// message comes), needs Windows' timer raised (see [`FINE_TIMER_BELOW`]).
+fn wants_fine_timer(most: Option<Duration>) -> bool {
+    most.is_some_and(|most| most < FINE_TIMER_BELOW)
+}
+
+/// The line for the log the first time Windows' timer is asked to be raised: whether it was,
+/// and where the timer stood before (what the minutes before it were timed by).
+fn fine_timer_words(raised: bool, before: Option<sp_winapi::TimerResolution>) -> String {
+    let before = before.map_or_else(|| "not known".to_owned(), |timer| timer.words());
+    if raised {
+        format!(
+            "Windows' timer is raised to 1 ms while the screens' thread waits less than {} ms at a time (a playing \
+             video, NDI pictures on their way back from the GPU), and let go when it rests. Before: {before}.",
+            FINE_TIMER_BELOW.as_millis()
+        )
+    } else {
+        format!(
+            "Windows would not raise its timer to 1 ms for the screens' thread's short waits; they may end up to a \
+             tick late. The timer: {before}."
+        )
+    }
+}
+
 /// A video picture that takes this long to hand to the GPU says in the log where the time went.
 const SLOW_VIDEO_COPY: Duration = Duration::from_millis(100);
 
@@ -2531,6 +2561,10 @@ struct Output {
     /// Where the pass under way spends its time, written to the log when it is held up (see
     /// `output/held.rs`).
     held: Held,
+    /// Windows' timer, raised while the thread's waits are short (see `fine_timer_for`), and
+    /// whether the log has said so. Does nothing on other systems.
+    fine_timer: sp_winapi::FineTimer,
+    fine_timer_said: bool,
     /// The live preview: what the window is told, the two textures drawn into, and when the
     /// last was drawn.
     live_preview: Arc<LivePreview>,
@@ -2817,6 +2851,8 @@ fn run(
 /// go of what the window takes away (a screen hidden or switched off, a source or an output
 /// stopped), and stops the sources when the app closes; nothing is drawn.
 fn hold(output: &mut Output, rx: &Receiver<OutputMsg>) {
+    // Nothing is drawn or waited for briefly any more: Windows' timer is let go.
+    output.fine_timer.lower();
     output.live_preview.stopped.store(true, std::sync::atomic::Ordering::Release);
     if let Some(wake) = &output.waker {
         wake();
@@ -3085,6 +3121,8 @@ impl Output {
             video_pictures: 0,
             ticked_second: 0,
             held: Held::new(Instant::now()),
+            fine_timer: sp_winapi::FineTimer::new(),
+            fine_timer_said: false,
             live_preview,
             waker,
             preview_targets: Vec::new(),
@@ -3804,6 +3842,7 @@ impl Output {
     /// each wait ended that no message ended.
     fn idle_for(&mut self, most: Duration, rx: &Receiver<OutputMsg>) -> Result<OutputMsg, RecvTimeoutError> {
         self.end_pass();
+        self.fine_timer_for(Some(most));
         let asked = Instant::now();
         let got = rx.recv_timeout(most);
         let now = Instant::now();
@@ -3820,9 +3859,29 @@ impl Output {
     /// of the next.
     fn rest(&mut self, rx: &Receiver<OutputMsg>) -> Result<OutputMsg, std::sync::mpsc::RecvError> {
         self.end_pass();
+        self.fine_timer_for(None);
         let got = rx.recv();
         self.held.begin(Instant::now(), self.totals());
         got
+    }
+
+    /// On Windows, raises the system's timer for this program before a wait shorter than its
+    /// tick and lets it go before any other (`wants_fine_timer`), so it is raised only while a
+    /// video plays or NDI pictures are on their way back, never while the screens rest. Said
+    /// in the log the first time, with where the timer stood. Nothing on other systems.
+    fn fine_timer_for(&mut self, most: Option<Duration>) {
+        if !cfg!(windows) {
+            return;
+        }
+        if !wants_fine_timer(most) {
+            self.fine_timer.lower();
+        } else if !self.fine_timer.raised() {
+            let before = if self.fine_timer_said { None } else { sp_winapi::timer_resolution() };
+            let raised = self.fine_timer.raise();
+            if !std::mem::replace(&mut self.fine_timer_said, true) {
+                crate::applog::event("output", &fine_timer_words(raised, before));
+            }
+        }
     }
 
     /// What a step was for, in words for the log.
@@ -6792,6 +6851,33 @@ fn capture_wanted() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn windows_timer_is_raised_only_for_waits_shorter_than_its_tick() {
+        let ms = Duration::from_millis;
+        // The looks at a playing video and at NDI pictures on their way back.
+        assert!(wants_fine_timer(Some(VIDEO_POLL)));
+        assert!(wants_fine_timer(Some(ms(2))));
+        assert!(wants_fine_timer(Some(Duration::ZERO)));
+        // A video that gives no pictures, the GPU looked at again, a second's wait for the
+        // time on a stage screen, and the rest until a message comes: left as the system has it.
+        assert!(!wants_fine_timer(Some(VIDEO_IDLE_POLL)));
+        assert!(!wants_fine_timer(Some(GPU_LOOK_AGAIN)));
+        assert!(!wants_fine_timer(Some(ms(16))));
+        assert!(!wants_fine_timer(Some(ms(1005))));
+        assert!(!wants_fine_timer(None));
+    }
+
+    #[test]
+    fn the_first_raise_of_windows_timer_says_where_it_stood() {
+        let before = sp_winapi::TimerResolution::from_100ns(156_250, 5_000, 156_250);
+        let raised = fine_timer_words(true, Some(before));
+        assert!(raised.starts_with("Windows' timer is raised to 1 ms while the screens' thread waits less than 16 ms"));
+        assert!(raised.ends_with("Before: 15.6 ms (it can be 0.5 ms to 15.6 ms)."), "{raised}");
+        let refused = fine_timer_words(false, None);
+        assert!(refused.starts_with("Windows would not raise its timer"), "{refused}");
+        assert!(refused.ends_with("The timer: not known."), "{refused}");
+    }
 
     /// The frame the app sends the screens for the show as it stands, as `App::refresh_output`
     /// makes it (the parts these tests look at), with `transition` for the slide's own.

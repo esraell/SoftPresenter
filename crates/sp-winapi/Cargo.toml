@@ -19,8 +19,9 @@ license.workspace = true
 # ending the session (a log-off, a restart, a shut-down), so the app saves first, and telling
 # Windows why the app keeps it waiting while it does, and asking Windows to keep the display on
 # while the screens are on (a power request), asking Windows never to slow the program down or
-# coarsen its timers while another program is in front, and reading how fine Windows' timer is.
-# windows-sys is already in the build (winit and others use it); this adds no crate.
+# coarsen its timers while another program is in front, reading how fine Windows' timer is, and
+# making it fine while the screens' thread waits a few milliseconds at a time. windows-sys is
+# already in the build (winit and others use it); this adds no crate.
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = [
     "Win32_Devices_Display",
@@ -28,6 +29,7 @@ windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
     "Win32_Globalization",
     "Win32_Graphics_Gdi",
+    "Win32_Media",
     "Win32_Security",
     "Win32_Security_Authorization",
     "Win32_Security_Credentials",
