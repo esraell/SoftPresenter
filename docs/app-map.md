@@ -506,7 +506,9 @@ looked), FFmpeg's never taken at a start (replaced before the screens had taken 
 FFmpeg started; not in dropped), repeated (a picture's time over one that the picture before stayed up, the next not yet
 taken) and late (taken more than a picture's time after it was due), and the longest gap. On a
 Mac the system's player says each picture's time; FFmpeg's pictures carry theirs from its clock,
-which follows the sound when there is sound.
+which follows the sound when there is sound. Each time FFmpeg starts, its sound waits, silent,
+until its first picture is put out for the screens (two seconds at most), so the clock starts with
+that picture (`sound_may_start` in `ffmpeg.rs`).
 
 With `SOFTPRESENTER_LOG_REPAINTS=1` (or a file `log-repaints` in the data folder), `repaints.rs`
 writes two `[repaints]` lines a minute: the operator window's drawings, where each one's time

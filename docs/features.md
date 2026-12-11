@@ -994,7 +994,11 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   once, and `sp media show` answers at once. What FFmpeg said a video is, is remembered while
   the app runs (256 files, each by its path, length and time of change; never written down): a
   video played again, its still and its length ask FFmpeg's `ffprobe` once until the file
-  changes. Until the first picture of a video behind the words
+  changes. Each time FFmpeg starts (as a video opens, after a seek, or going round between two
+  points), the video's sound waits, silent, for its first picture, two seconds at most: the clock
+  both go by starts with that picture put out for the screens, so the pictures after it each wait
+  for their time instead of going out together, most of them never shown. Until the first
+  picture of a video behind the words
   has come, the screens keep what they showed, the video that played before still playing; then
   they go to the new one by the media's transition. They keep it for ten seconds at most: a
   video whose first picture hasn't come by then is named in the notices (on a Mac, which may be

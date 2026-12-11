@@ -735,8 +735,10 @@ fn still_with(path: &Path, max_side: u32, at: f64, hardware: Option<&'static str
     Ok(Frame { width: w, height: h, rgba: out.stdout })
 }
 
-/// The time a run of the video has played for: started by the first sound played (or, with no
-/// sound, the first picture ready), stopped while paused.
+/// The time a run of the video has played for: started by the first sound played, which waits
+/// for the run's first picture (see [`sound_may_start`]), or, with no sound, by the first
+/// picture ready; stopped while paused. The sound and the pictures both go by it, so its zero
+/// is the same instant for both.
 #[derive(Default)]
 struct Clock {
     state: Mutex<ClockState>,
@@ -799,10 +801,38 @@ struct Sound {
     room: Condvar,
     done: AtomicBool,
     clock: Arc<Clock>,
+    /// The run's first picture is out (put where the screens take it).
+    picture_out: Arc<AtomicBool>,
+    /// When the run was started, for how long its sound has waited for that picture.
+    began: Instant,
 }
 
-/// What the sound output plays: the decoded sound, as it comes. It starts the clock with its
-/// first sample, and plays silence for a moment if FFmpeg falls behind.
+impl Sound {
+    /// Whether the run's sound may start now (see [`sound_may_start`]).
+    fn may_start(&self) -> bool {
+        sound_may_start(self.picture_out.load(Ordering::Acquire), self.began.elapsed())
+    }
+}
+
+/// How long a run's sound waits for its first picture at most (see [`sound_may_start`]).
+const SOUND_WAITS_FOR_PICTURE: Duration = Duration::from_secs(2);
+
+/// Whether a run of FFmpeg may start playing its sound, and so its clock: once its first
+/// picture is out, so the clock starts with that picture on the screens and the next pictures
+/// each wait for their time. (With the sound first, the clock was 110 to 200 ms on when the
+/// first picture came, on a tester's PC: the pictures due meanwhile went out together, and
+/// most were never shown.) Or, as before, without the picture, once it has waited
+/// [`SOUND_WAITS_FOR_PICTURE`]: for pictures that are slow to come, or never come (a run whose
+/// pictures fail is replaced, or said to fail, sooner). Long enough for a first picture after a
+/// start or a seek (about 250 ms on that PC), short enough that a video whose pictures don't
+/// come is silent no longer than that.
+fn sound_may_start(picture_out: bool, waited: Duration) -> bool {
+    picture_out || waited >= SOUND_WAITS_FOR_PICTURE
+}
+
+/// What the sound output plays: the decoded sound, as it comes. It plays silence and takes
+/// nothing until the run's first picture is out (see [`sound_may_start`]), then starts the clock
+/// with its first sample, and plays silence for a moment if FFmpeg falls behind.
 struct SoundSource {
     sound: Arc<Sound>,
     taken: VecDeque<f32>,
@@ -822,6 +852,9 @@ impl Iterator for SoundSource {
     type Item = f32;
 
     fn next(&mut self) -> Option<f32> {
+        if !self.started && !self.sound.may_start() {
+            return Some(0.0);
+        }
         if self.taken.is_empty()
             && let Ok(mut waiting) = self.sound.waiting.lock()
         {
@@ -1202,6 +1235,9 @@ impl Direct {
         let (clock_v, stop_v, ended_v) = (clock.clone(), stop.clone(), ended.clone());
         let on_hardware = self.hardware.is_some();
         let first = self.first.clone();
+        // The run's first picture is out: its sound may start (see `sound_may_start`).
+        let (picture_out, began) = (Arc::new(AtomicBool::new(false)), Instant::now());
+        let picture_out_v = picture_out.clone();
         run.threads.push(std::thread::spawn(move || {
             let mut shown: u64 = 0;
             loop {
@@ -1242,8 +1278,8 @@ impl Direct {
                     clock_v.start();
                 }
                 // Each picture waits for its time on the clock. The first is put out at once, before
-                // the clock starts (with the sound, once it is played): a paused video shows it,
-                // and one lined up to follow another has it ready when it takes over.
+                // the clock starts (with the sound, which waits for this picture): a paused video
+                // shows it, and one lined up to follow another has it ready when it takes over.
                 let due = shown as f64 / fps;
                 shown += 1;
                 loop {
@@ -1274,6 +1310,9 @@ impl Direct {
                 {
                     pace.replaced_untaken();
                 }
+                if shown == 1 {
+                    picture_out_v.store(true, Ordering::Release);
+                }
                 let _ = first.set(Instant::now());
             }
         }));
@@ -1293,6 +1332,8 @@ impl Direct {
                 room: Condvar::new(),
                 done: AtomicBool::new(false),
                 clock: clock.clone(),
+                picture_out,
+                began,
             });
             let reader = sound.clone();
             let stop_a = stop.clone();
@@ -2847,6 +2888,47 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         assert!(position > 1.0 && position < 2.0, "{position} s");
         assert_eq!(player.problem(), None);
+    }
+
+    #[test]
+    fn a_runs_sound_waits_for_its_first_picture_but_not_for_ever() {
+        assert!(!sound_may_start(false, Duration::ZERO));
+        assert!(!sound_may_start(false, SOUND_WAITS_FOR_PICTURE - Duration::from_millis(1)));
+        assert!(sound_may_start(true, Duration::ZERO), "the picture is out");
+        assert!(sound_may_start(false, SOUND_WAITS_FOR_PICTURE), "waited long enough without it");
+    }
+
+    /// The sound a run plays while its first picture is still to come is silence: nothing is
+    /// taken from what FFmpeg has decoded, and the clock doesn't start. Once the picture is out,
+    /// the first sample decoded is the first played, and it starts the clock. Without the
+    /// picture, the same once the wait is over.
+    #[test]
+    fn held_sound_takes_nothing_and_starts_no_clock_until_the_first_picture_is_out() {
+        let source = |began: Instant| {
+            let sound = Arc::new(Sound {
+                waiting: Mutex::new(VecDeque::from(vec![0.25, -0.25, 0.5, -0.5])),
+                room: Condvar::new(),
+                done: AtomicBool::new(false),
+                clock: Arc::default(),
+                picture_out: Arc::default(),
+                began,
+            });
+            (SoundSource { sound: sound.clone(), taken: VecDeque::new(), started: false, played: 0 }, sound)
+        };
+        let (mut held, sound) = source(Instant::now());
+        for _ in 0..2000 {
+            assert_eq!(held.next(), Some(0.0));
+        }
+        assert_eq!(sound.clock.elapsed(), None, "no clock yet");
+        assert_eq!(sound.waiting.lock().unwrap().len(), 4, "nothing taken");
+        sound.picture_out.store(true, Ordering::Release);
+        assert_eq!(held.next(), Some(0.25), "the first decoded is the first played");
+        assert!(sound.clock.elapsed().is_some(), "and starts the clock");
+        assert_eq!((held.next(), held.next(), held.next()), (Some(-0.25), Some(0.5), Some(-0.5)));
+        let long_ago = Instant::now().checked_sub(SOUND_WAITS_FOR_PICTURE).expect("the clock goes back that far");
+        let (mut waited, sound) = source(long_ago);
+        assert_eq!(waited.next(), Some(0.25), "no picture, but the wait is over");
+        assert!(sound.clock.elapsed().is_some());
     }
 
     #[test]
