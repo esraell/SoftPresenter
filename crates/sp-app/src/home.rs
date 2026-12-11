@@ -3123,6 +3123,11 @@ impl HomeState {
     /// `/`, Command-F or Find in the menu: the find box takes the keyboard, empty; or, with a
     /// search left open after a drop gave the keys back, with its words still there.
     pub fn open_find(&mut self) {
+        // Not under New Presentation: the page behind it is dimmed and takes nothing, and the
+        // find box asking for the keyboard there would take it from the window's own fields.
+        if self.new_song_sheet.is_some() {
+            return;
+        }
         self.close_settings();
         if !self.search_resting || self.library_search.is_none() {
             self.library_search = Some((String::new(), 0));

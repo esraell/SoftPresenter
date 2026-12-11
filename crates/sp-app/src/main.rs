@@ -21907,6 +21907,18 @@ mod tests {
                     home_key_goes(&keyboard.state, &keyboard.ctx, &keyboard.show, &us(&Key::Named(key)), false, true);
                 assert_eq!(goes, KeyGoes::Window, "{key:?} is the window\u{2019}s");
             }
+            // Find (Command-F, the menu bar's) opens nothing behind it, and the name keeps the keyboard.
+            use winit::keyboard::ModifiersState;
+            let held = if cfg!(target_os = "macos") { ModifiersState::SUPER } else { ModifiersState::CONTROL };
+            keyboard.press_key(Pressed { held, ..Pressed::from(Key::Character("f".into())) }, false);
+            keyboard.draw();
+            keyboard.state.open_find();
+            keyboard.draw();
+            assert!(keyboard.state.library_search.is_none(), "no search opens under the window");
+            let name = said(&keyboard, "New Presentation").center();
+            keyboard.click(name);
+            keyboard.draw();
+            assert!(keyboard.ctx.text_edit_focused(), "the window\u{2019}s name takes the keyboard");
             // Escape closes it, and the page takes a click again.
             keyboard.press(Key::Named(NamedKey::Escape));
             keyboard.draw();
