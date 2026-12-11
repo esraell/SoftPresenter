@@ -3063,7 +3063,10 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   library holds and the largest things in them, the first time they are looked at (when a video
   starts or stops, once a minute, and after a pass of the screens' thread that was held), and
   again whenever a block has come or gone since the last look. A screen's window that says it
-  has no size (minimised) is said too.
+  has no size (minimised) is said too. On those graphics the blocks are 128 MB each, and the
+  screens' thread takes the second one as it starts, uses it once and keeps it (a `[gpu]` line
+  says how long that took): a PC whose graphics share the computer's memory held the screens
+  and the window for up to a second when the block was first needed at a video's first picture.
   Once a minute while it plays, and for the part
   of a minute it played as it stops, a `[video]` line says how its pictures reached the screens:
   how many its time playing called for, how many FFmpeg decoded, how many the screens showed,

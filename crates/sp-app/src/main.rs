@@ -2762,11 +2762,15 @@ fn put_on_display(
     }
 }
 
-/// How the GPU device hands out memory: wgpu's own way unless a test asks for another. On
+/// How the GPU device hands out memory. On
 /// DirectX 12 and Vulkan (Windows and Linux) wgpu places textures and buffers in blocks it
-/// reserves ahead: by default 128 to 256 MB of the GPU's memory and 64 to 128 MB of memory the
-/// processor can reach, one at least of each kind kept once made, whatever is in it, which on a
-/// PC whose graphics share the computer's memory all counts as the app's. wgpu's small blocks
+/// reserves ahead: here 128 MB of the GPU's memory and 64 MB of memory the
+/// processor can reach at a time, one at least of each kind kept once made, whatever is in it, which on a
+/// PC whose graphics share the computer's memory all counts as the app's. (wgpu's own large
+/// blocks are 128 MB and then 256 MB, 64 and then 128: the first of each kind is the same
+/// size. The later ones are kept to the first's size because the screens' thread takes the
+/// second block of GPU memory as it starts and keeps it, see `output/gpu_memory.rs`, and half
+/// as much kept is room enough: a 1080p video, a fade's pictures, an NDI screen's.) wgpu's small blocks
 /// (8 to 64 MB and 4 to 32 MB) would hold less, but then a 4K screen's picture (33 MB) gets a
 /// block of its own each time it is made, as the two pictures of every fade are, on the screens'
 /// thread: so they are only tried, on a PC, before anything is decided. A Mac's Metal makes each
@@ -2776,7 +2780,21 @@ fn gpu_memory_hints() -> wgpu::MemoryHints {
     // new build, to compare memory and the screens' timing on a PC.
     match std::env::var("SOFTPRESENTER_GPU_MEMORY").as_deref() {
         Ok("small") => wgpu::MemoryHints::MemoryUsage,
-        _ => wgpu::MemoryHints::Performance,
+        _ => wgpu::MemoryHints::Manual { suballocated_device_memory_block_size: GPU_MEMORY_BLOCK..GPU_MEMORY_BLOCK },
+    }
+}
+
+/// The size of each block of GPU memory the graphics library takes (see `gpu_memory_hints`);
+/// its blocks of memory the processor can reach are half of it.
+const GPU_MEMORY_BLOCK: u64 = 128 << 20;
+
+/// How the GPU's memory is handed out, for the log's `[gpu]` line.
+fn memory_hints_words(hints: &wgpu::MemoryHints) -> String {
+    match hints {
+        wgpu::MemoryHints::Manual { suballocated_device_memory_block_size: size } => {
+            format!("blocks of {} MB", size.start >> 20)
+        }
+        other => format!("{other:?}"),
     }
 }
 
@@ -3965,13 +3983,13 @@ impl App {
         applog::event(
             "gpu",
             &format!(
-                "{} ({:?}, {:?}, driver {} {}; memory {:?}{stages})",
+                "{} ({:?}, {:?}, driver {} {}; memory {}{stages})",
                 chosen.name,
                 chosen.backend,
                 chosen.device_type,
                 chosen.driver,
                 chosen.driver_info,
-                context.memory_hints
+                memory_hints_words(&context.memory_hints)
             ),
         );
         // For a tester's log, after the line above (which is read as it is): every adapter the
