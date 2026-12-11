@@ -63,6 +63,43 @@ pub fn backends_to_start(
     }
 }
 
+/// SoftPresenter: where an adapter of this kind, reached through this backend, comes among the
+/// adapters to try (the smallest first; the sort keeps the system's order between equals):
+///
+/// 1. One that runs on the processor (`DeviceType::Cpu`: Windows' software graphics, Mesa's)
+///    comes after every other, whatever its backend.
+/// 2. One reached through OpenGL comes after every other that is left, whatever its kind:
+///    OpenGL does not say what kind an adapter is, so the kind is a guess from its name
+///    (software graphics shown through it can come out as `Other`, even as `IntegratedGpu`).
+///    Such an adapter still comes before DirectX 12's own software graphics, which say what
+///    they are: what keeps it behind them is `backends_to_start`, which does not start OpenGL
+///    while DirectX 12 gives a device.
+/// 3. Then by kind, as before: a discrete GPU, an integrated one, a virtual one, the others.
+///    Nothing here knows how fast a card is: an old discrete card is still tried before a
+///    newer integrated chip.
+/// 4. Then by backend, as before: Metal, Vulkan, DirectX 12, OpenGL (the measurements are with
+///    `adapters_to_try`).
+pub fn adapter_order(kind: wgpu::DeviceType, backend: wgpu::Backend) -> (u8, u8, u8, u8) {
+    use wgpu::{Backend, DeviceType};
+    let on_processor = u8::from(kind == DeviceType::Cpu);
+    let through_opengl = u8::from(backend == Backend::Gl);
+    let kind = match kind {
+        DeviceType::DiscreteGpu => 0,
+        DeviceType::IntegratedGpu => 1,
+        DeviceType::VirtualGpu => 2,
+        DeviceType::Other => 3,
+        DeviceType::Cpu => 4,
+    };
+    let backend = match backend {
+        Backend::Metal => 0,
+        Backend::Vulkan => 1,
+        Backend::Dx12 => 2,
+        Backend::Gl => 3,
+        _ => 4,
+    };
+    (on_processor, through_opengl, kind, backend)
+}
+
 /// SoftPresenter: an instance with these backends, and wgpu's own flags and options.
 fn instance_with(backends: wgpu::Backends) -> Instance {
     let flags = wgpu::InstanceFlags::from_build_config().with_env();
@@ -257,14 +294,14 @@ impl RenderContext {
     /// one before it can't make one. wgpu's own choice is kept on a Mac and on Linux, and
     /// everywhere when the person asks for something themselves (`WGPU_BACKEND`,
     /// `WGPU_ADAPTER_NAME` or `WGPU_POWER_PREF`). On Windows the choice is made here, so that it
-    /// is never left to the order the system lists its graphics in: a discrete GPU, then an
-    /// integrated one, then the others, then one that runs on the processor; and within a kind
-    /// Vulkan, then DirectX 12, then OpenGL. On an Intel UHD 770 the same tests took 30 seconds
+    /// is never left to the order the system lists its graphics in (`adapter_order`): a discrete
+    /// GPU, then an integrated one, then the others, each of those through Vulkan or DirectX 12
+    /// before any through OpenGL, then one that runs on the processor; and within a kind
+    /// Vulkan, then DirectX 12. On an Intel UHD 770 the same tests took 30 seconds
     /// through Vulkan and 235 through DirectX 12 in the signed-in user's session (20 and 72 in a
     /// service session). OpenGL's adapters are listed only once its backend has been started,
     /// which is after Vulkan and DirectX 12 gave no device (`backends_to_start`).
     async fn adapters_to_try(&self, compatible_surface: Option<&Surface<'_>>) -> Vec<Adapter> {
-        use wgpu::{Backend, DeviceType};
         let asked = asked_by_env();
         // Only Windows lists graphics in an order that cannot be relied on (Vulkan, DirectX 12
         // and OpenGL for one chip); a Mac and Linux keep wgpu's own choice.
@@ -286,21 +323,7 @@ impl RenderContext {
             .collect();
         adapters.sort_by_key(|adapter| {
             let info = adapter.get_info();
-            let kind = match info.device_type {
-                DeviceType::DiscreteGpu => 0,
-                DeviceType::IntegratedGpu => 1,
-                DeviceType::VirtualGpu => 2,
-                DeviceType::Other => 3,
-                DeviceType::Cpu => 4,
-            };
-            let backend = match info.backend {
-                Backend::Metal => 0,
-                Backend::Vulkan => 1,
-                Backend::Dx12 => 2,
-                Backend::Gl => 3,
-                _ => 4,
-            };
-            (kind, backend)
+            adapter_order(info.device_type, info.backend)
         });
         adapters
     }

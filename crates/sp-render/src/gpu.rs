@@ -1057,4 +1057,52 @@ mod tests {
         assert_eq!(backends_to_start(false, false, None), (Backends::default(), Backends::empty()));
         assert_eq!(backends_to_start(false, true, Some(Backends::VULKAN)), (Backends::VULKAN, Backends::empty()));
     }
+
+    #[test]
+    fn a_real_gpu_through_vulkan_or_directx_is_tried_before_opengl_and_the_processor_last() {
+        use vello::util::adapter_order;
+        // Every pair a system can list, best first: the order the adapters are tried in.
+        let wanted = [
+            (DeviceType::DiscreteGpu, Backend::Vulkan),
+            (DeviceType::DiscreteGpu, Backend::Dx12),
+            (DeviceType::IntegratedGpu, Backend::Vulkan),
+            (DeviceType::IntegratedGpu, Backend::Dx12),
+            (DeviceType::VirtualGpu, Backend::Vulkan),
+            (DeviceType::VirtualGpu, Backend::Dx12),
+            (DeviceType::Other, Backend::Vulkan),
+            (DeviceType::Other, Backend::Dx12),
+            // OpenGL guesses the kind from a name: none of its guesses comes before an adapter
+            // Vulkan or DirectX 12 vouches for.
+            (DeviceType::DiscreteGpu, Backend::Gl),
+            (DeviceType::IntegratedGpu, Backend::Gl),
+            (DeviceType::VirtualGpu, Backend::Gl),
+            (DeviceType::Other, Backend::Gl),
+            // Graphics worked out on the processor are the last resort, through any backend.
+            (DeviceType::Cpu, Backend::Vulkan),
+            (DeviceType::Cpu, Backend::Dx12),
+            (DeviceType::Cpu, Backend::Gl),
+        ];
+        let mut listed = wanted.to_vec();
+        listed.reverse();
+        listed.sort_by_key(|(kind, backend)| adapter_order(*kind, *backend));
+        assert_eq!(listed, wanted);
+        let before =
+            |a: (DeviceType, Backend), b: (DeviceType, Backend)| adapter_order(a.0, a.1) < adapter_order(b.0, b.1);
+        // What was wrong before: an OpenGL adapter of a "better" kind came before a Vulkan or
+        // a DirectX 12 one. (Software graphics that OpenGL calls `Other` still come before
+        // DirectX 12's own, which says it runs on the processor: what keeps them behind it is
+        // that OpenGL is not started while DirectX 12 gives a device.)
+        assert!(before((DeviceType::IntegratedGpu, Backend::Vulkan), (DeviceType::DiscreteGpu, Backend::Gl)));
+        assert!(before((DeviceType::Other, Backend::Dx12), (DeviceType::IntegratedGpu, Backend::Gl)));
+        // Kept as it was: a discrete card before an integrated chip, and Vulkan before
+        // DirectX 12 for the same chip.
+        assert!(before((DeviceType::DiscreteGpu, Backend::Dx12), (DeviceType::IntegratedGpu, Backend::Vulkan)));
+        assert!(before((DeviceType::IntegratedGpu, Backend::Vulkan), (DeviceType::IntegratedGpu, Backend::Dx12)));
+        // Every pair has its own place, so the order never rests on how the system listed them.
+        for (i, a) in wanted.iter().enumerate() {
+            for b in &wanted[i + 1..] {
+                assert!(before(*a, *b), "{a:?} before {b:?}");
+            }
+        }
+    }
 }

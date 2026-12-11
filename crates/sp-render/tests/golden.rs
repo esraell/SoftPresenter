@@ -2400,16 +2400,20 @@ fn a_see_through_transition_cross_fades_clear_and_solid_truly() {
 }
 
 /// The graphics are chosen by the app, not left to the order a system lists them in: of the
-/// adapters there are, one of the best kind (a discrete GPU, then an integrated one), and on
-/// Windows the Vulkan one before the DirectX 12 one of the same chip, which was about eighty
-/// times slower to start in a service session and eight in the signed-in user's, on an Intel
-/// UHD 770. Left alone when the person asked for a backend or an adapter themselves.
+/// adapters there are, the one that comes first in the renderer's own order
+/// (`vello::util::adapter_order`: a real GPU through Vulkan or DirectX 12 before any through
+/// OpenGL, one that runs on the processor last), and on Windows the Vulkan one before the
+/// DirectX 12 one of the same chip, which was about eighty times slower to start in a service
+/// session and eight in the signed-in user's, on an Intel UHD 770. Left alone when the person
+/// asked for a backend or an adapter themselves.
 #[test]
 fn the_graphics_are_chosen_deliberately() {
+    use sp_render::vello::util::adapter_order;
     if ["WGPU_BACKEND", "WGPU_ADAPTER_NAME", "WGPU_POWER_PREF"].iter().any(|name| std::env::var_os(name).is_some()) {
         return;
     }
     let cx = context();
+    // The adapters of the backends the context started (on Windows, not OpenGL's).
     let adapters = pollster::block_on(cx.instance.enumerate_adapters(wgpu::Backends::all()));
     let chosen = cx.devices[0].adapter().get_info();
     eprintln!("chosen: {} ({:?}, {:?})", chosen.name, chosen.backend, chosen.device_type);
@@ -2417,23 +2421,19 @@ fn the_graphics_are_chosen_deliberately() {
         let info = adapter.get_info();
         eprintln!("  there is {} ({:?}, {:?})", info.name, info.backend, info.device_type);
     }
-    let kind = |info: &wgpu::AdapterInfo| match info.device_type {
-        wgpu::DeviceType::DiscreteGpu => 0,
-        wgpu::DeviceType::IntegratedGpu => 1,
-        wgpu::DeviceType::VirtualGpu => 2,
-        wgpu::DeviceType::Other => 3,
-        wgpu::DeviceType::Cpu => 4,
-    };
-    let best = adapters.iter().map(|adapter| kind(&adapter.get_info())).min().expect("an adapter");
-    assert_eq!(kind(&chosen), best, "an adapter of the best kind is chosen");
+    let processor = |info: &wgpu::AdapterInfo| info.device_type == wgpu::DeviceType::Cpu;
+    let kind = |info: &wgpu::AdapterInfo| adapter_order(info.device_type, wgpu::Backend::Vulkan);
     if cfg!(windows) {
-        let has_vulkan = adapters.iter().any(|adapter| {
-            let info = adapter.get_info();
-            kind(&info) == best && info.backend == wgpu::Backend::Vulkan
-        });
-        if has_vulkan {
-            assert_eq!(chosen.backend, wgpu::Backend::Vulkan, "Vulkan is chosen before DirectX 12");
-        }
+        let order = |info: &wgpu::AdapterInfo| adapter_order(info.device_type, info.backend);
+        let best = adapters.iter().map(|adapter| order(&adapter.get_info())).min().expect("an adapter");
+        assert_eq!(order(&chosen), best, "the adapter that comes first in the renderer's order is chosen");
+    } else {
+        // wgpu's own choice: of the best kind there is, whatever it is reached through.
+        let best = adapters.iter().map(|adapter| kind(&adapter.get_info())).min().expect("an adapter");
+        assert_eq!(kind(&chosen), best, "an adapter of the best kind is chosen");
+    }
+    if adapters.iter().any(|adapter| !processor(&adapter.get_info())) {
+        assert!(!processor(&chosen), "graphics worked out on the processor are the last resort");
     }
 }
 

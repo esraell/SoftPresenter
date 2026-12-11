@@ -136,9 +136,11 @@ Everything is marked `SoftPresenter:` in the source. Removed from the published 
 - **`src/util.rs`:** `RenderContext` asks the GPU for its largest storage buffer sizes (up to
   1 GiB) in place of the default 128 MiB, so that a heavy frame's buffers are allowed. On
   Windows it also chooses the adapter itself, unless `WGPU_BACKEND`, `WGPU_ADAPTER_NAME` or
-  `WGPU_POWER_PREF` is set: the best kind (a discrete GPU, then an integrated one, the
-  others, one that runs on the processor), and within a kind Vulkan, then DirectX 12, then
-  OpenGL, trying the next adapter if one cannot make a device. Elsewhere wgpu's own choice
+  `WGPU_POWER_PREF` is set, in the order `adapter_order` gives: a discrete GPU, then an
+  integrated one, then the others, each through Vulkan or DirectX 12 before any through
+  OpenGL (which guesses an adapter's kind from its name), then one that runs on the
+  processor, whatever it is reached through; and within a kind Vulkan, then DirectX 12,
+  trying the next adapter if one cannot make a device. Elsewhere wgpu's own choice
   is kept. `RenderContext` has a `memory_hints` field, wgpu's default unless the caller sets
   another, which the devices it makes are asked for with (so SoftPresenter can try smaller
   memory blocks on DirectX 12 and Vulkan). It also has a `refused` field: each adapter that
