@@ -197,6 +197,31 @@ impl Codec {
         }
     }
 
+    /// Whether FFmpeg 9.0.2 can decode it on the graphics chip through `decoder` (its
+    /// `libavcodec/hwaccels.h`); `None` for a decoder not named there.
+    fn on_chip(self, decoder: &str) -> Option<bool> {
+        match decoder {
+            "d3d11va" => Some(matches!(
+                self,
+                Codec::H264 | Codec::Hevc | Codec::Vp9 | Codec::Av1 | Codec::Mpeg2 | Codec::Vc1 | Codec::Wmv3
+            )),
+            "videotoolbox" => Some(matches!(
+                self,
+                Codec::H264
+                    | Codec::Hevc
+                    | Codec::Vp9
+                    | Codec::Av1
+                    | Codec::Mpeg1
+                    | Codec::Mpeg2
+                    | Codec::Mpeg4
+                    | Codec::H263
+                    | Codec::ProRes
+                    | Codec::ProResRaw
+            )),
+            _ => None,
+        }
+    }
+
     /// FFmpeg's name for it; "other codec" for the rest.
     fn name(self) -> &'static str {
         match self {
@@ -349,6 +374,61 @@ fn quiet(program: impl AsRef<std::ffi::OsStr>) -> Command {
         command.creation_flags(CREATE_NO_WINDOW);
     }
     command
+}
+
+/// Who wrote a line of FFmpeg's (`h264 @ 0000020a5c4e8a40`, from `[h264 @ 0000020a5c4e8a40] …`)
+/// and what it said.
+fn speaker(line: &str) -> (Option<&str>, &str) {
+    let line = line.trim();
+    if let Some(rest) = line.strip_prefix('[')
+        && let Some((who, said)) = rest.split_once("] ")
+        && who.contains(" @ ")
+    {
+        return (Some(who), said.trim());
+    }
+    (None, line)
+}
+
+/// Whether a line FFmpeg wrote (at `-loglevel error`) says it went on decoding a video without
+/// the graphics chip, and why. FFmpeg 9.0.2 writes "Failed setup for format d3d11: hwaccel
+/// initialisation returned error." (`libavcodec/decode.c`) when the chip's decoder can't take
+/// the video, and goes on with its own decoder in the same program; the chip decoder's own
+/// reason, when it gave one at that level ("Failed to create D3D11VA video decoder"), is the
+/// line before, written by the same decoder. Each part is cut to 160 letters.
+fn fell_back_to_processor(previous: &str, line: &str) -> Option<String> {
+    let (who, said) = speaker(line);
+    if !said.contains("Failed setup for format") {
+        return None;
+    }
+    let cut = |text: &str| text.chars().take(160).collect::<String>();
+    match speaker(previous) {
+        (Some(before), why) if Some(before) == who && !why.is_empty() => Some(format!("{}; {}", cut(why), cut(said))),
+        _ => Some(cut(said)),
+    }
+}
+
+/// What the log says of how a video was decoded, a moment after its first picture came with the
+/// graphics chip's decoder asked for: on the processor, as FFmpeg has no decoder on the chip for
+/// its codec through `decoder`; on the processor, as FFmpeg said it went on without the chip
+/// (`fallback`, why); or neither. FFmpeg says nothing when it decodes on the processor a video
+/// whose decoder doesn't offer the chip's format for that video (`get_format` in
+/// `fftools/ffmpeg_dec.c` then takes the first of its own), so the last says what was asked and
+/// what FFmpeg reported, not that the chip decoded it.
+fn decoding_words(name: &str, decoder: &str, codec: Codec, fallback: Option<&str>) -> String {
+    match (codec.on_chip(decoder), fallback) {
+        (Some(false), _) => {
+            let named = if codec == Codec::Other { String::new() } else { format!(" ({})", codec.name()) };
+            format!("{name} is decoded on the processor: FFmpeg has no {decoder} decoder for its codec{named}")
+        }
+        (_, Some(why)) => format!(
+            "{name} is decoded on the processor: FFmpeg couldn't use the graphics chip ({decoder}) for it and said: \
+             {why}"
+        ),
+        (_, None) => format!(
+            "{name}: decoding was asked of the graphics chip ({decoder}), and FFmpeg reported no fallback to the \
+             processor"
+        ),
+    }
 }
 
 /// What a video is: its size, frame rate, length and whether it has sound. Runs ffprobe every
@@ -901,6 +981,9 @@ struct Run {
     /// FFmpeg stopped before its first picture, asked to decode on the graphics chip: most
     /// likely the chip's decoder couldn't be set up, so the player asks again without it.
     hardware_failed: Arc<AtomicBool>,
+    /// FFmpeg said it went on decoding without the graphics chip, and why (see
+    /// [`fell_back_to_processor`]).
+    fallback: Arc<Mutex<Option<String>>>,
     problem: Arc<Mutex<Option<String>>>,
     children: Vec<Child>,
     threads: Vec<JoinHandle<()>>,
@@ -1011,6 +1094,7 @@ impl Direct {
         let ended = Arc::new(AtomicBool::new(false));
         let ran_out = Arc::new(AtomicBool::new(false));
         let hardware_failed = Arc::new(AtomicBool::new(false));
+        let fallback: Arc<Mutex<Option<String>>> = Arc::default();
         let problem = Arc::new(Mutex::new(None));
         let mut run = Run {
             from,
@@ -1019,6 +1103,7 @@ impl Direct {
             ended: ended.clone(),
             ran_out: ran_out.clone(),
             hardware_failed: hardware_failed.clone(),
+            fallback: fallback.clone(),
             problem: problem.clone(),
             children: Vec::new(),
             threads: Vec::new(),
@@ -1069,13 +1154,14 @@ impl Direct {
             return Err("FFmpeg could not be started.".to_owned());
         };
         run.children.push(child);
-        // What FFmpeg says is read as it says it, keeping only the first line: left unread, a
-        // video that keeps logging errors would fill the pipe and stop FFmpeg, and the video.
+        // What FFmpeg says is read as it says it, keeping only the first line, and whether it
+        // said it went on without the graphics chip: left unread, a video that keeps logging
+        // errors would fill the pipe and stop FFmpeg, and the video.
         let first_error: Arc<Mutex<String>> = Arc::default();
         let kept_error = first_error.clone();
         let drained = std::thread::spawn(move || {
             let mut errors = std::io::BufReader::new(errors);
-            let mut line = Vec::new();
+            let (mut line, mut previous) = (Vec::new(), String::new());
             while std::io::BufRead::read_until(&mut errors, b'\n', &mut line).is_ok_and(|read| read > 0) {
                 let said = String::from_utf8_lossy(&line);
                 if let Ok(mut first) = kept_error.lock()
@@ -1083,6 +1169,15 @@ impl Direct {
                     && !said.trim().is_empty()
                 {
                     *first = said.trim().chars().take(300).collect();
+                }
+                if !said.trim().is_empty() {
+                    if let Some(why) = fell_back_to_processor(&previous, &said)
+                        && let Ok(mut kept) = fallback.lock()
+                    {
+                        kept.get_or_insert(why);
+                    }
+                    previous.clear();
+                    previous.push_str(said.trim());
                 }
                 line.clear();
             }
@@ -1313,6 +1408,14 @@ impl Direct {
         format!("{decoding}; {pictures}")
     }
 
+    /// How its pictures are decoded, for the log, when the graphics chip's decoder was asked for
+    /// (see [`decoding_words`]); `None` when it wasn't.
+    fn decoding(&self) -> Option<String> {
+        let decoder = self.hardware?;
+        let fallback = self.run.as_ref().and_then(|run| run.fallback.lock().ok().and_then(|said| said.clone()));
+        Some(decoding_words(&shown_name(&self.path), decoder, self.info.codec, fallback.as_deref()))
+    }
+
     /// FFmpeg loops by itself; this says where it must be started again all the same, if it
     /// must.
     fn start_again_from(&mut self) -> Option<f64> {
@@ -1474,7 +1577,7 @@ fn play_on_this_thread(opening: Opening, asks: &Receiver<Ask>, told: &Mutex<Told
         told.sound_output = direct.stream.is_some();
     });
     let (mut start, mut seeks) = (Some(0.0), 0u64);
-    let (mut said_opened, mut said_first) = (false, false);
+    let (mut said_opened, mut said_first, mut said_decoding) = (false, false, false);
     loop {
         // Everything asked so far is taken together, so FFmpeg is started once for all of it.
         loop {
@@ -1535,6 +1638,14 @@ fn play_on_this_thread(opening: Opening, asks: &Receiver<Ask>, told: &Mutex<Told
                 came.saturating_duration_since(asked_at).as_secs_f64() * 1000.0
             );
             tell(told, |told| told.notes.push_back(note));
+        }
+        // How it is decoded, once, a moment after its first picture: what FFmpeg says of falling
+        // back to the processor comes before the picture, but is read on another thread.
+        if !said_decoding && direct.first.get().is_some_and(|came| came.elapsed() >= Duration::from_millis(200)) {
+            said_decoding = true;
+            if let Some(note) = direct.decoding() {
+                tell(told, |told| told.notes.push_back(note));
+            }
         }
         match asks.recv_timeout(Duration::from_millis(50)) {
             Ok(ask) => direct.take(ask, &mut start, &mut seeks),
@@ -2022,6 +2133,106 @@ mod tests {
                 .any(|note| note.contains("couldn't decode an earlier video of its kind (other codec, up to 1080p)")),
             "{notes:?}"
         );
+    }
+
+    /// What FFmpeg 9.0.2 writes when the chip's decoder can't take a video and it goes on with
+    /// its own (libavcodec/decode.c, and dxva2.c's reason before it) is read as falling back,
+    /// with the reason; anything else is not.
+    #[test]
+    fn ffmpeg_saying_it_went_on_without_the_chip_is_read_with_its_reason() {
+        let failed = "[hevc @ 000001d6f1a2c340] Failed setup for format d3d11: hwaccel initialisation returned error.";
+        let reason = "[hevc @ 000001d6f1a2c340] Failed to create D3D11VA video decoder";
+        assert_eq!(speaker(reason), (Some("hevc @ 000001d6f1a2c340"), "Failed to create D3D11VA video decoder"));
+        assert_eq!(speaker("  Conversion failed!\r\n"), (None, "Conversion failed!"));
+        assert_eq!(speaker("[out#0] nothing"), (None, "[out#0] nothing"), "no ' @ ': not a decoder's");
+        assert_eq!(
+            fell_back_to_processor(reason, failed).as_deref(),
+            Some(
+                "Failed to create D3D11VA video decoder; Failed setup for format d3d11: hwaccel initialisation \
+                 returned error."
+            )
+        );
+        // The line before from someone else is not its reason.
+        let other = "[matroska,webm @ 000001d6f19e0b40] Read error";
+        assert_eq!(
+            fell_back_to_processor(other, failed).as_deref(),
+            Some("Failed setup for format d3d11: hwaccel initialisation returned error.")
+        );
+        assert_eq!(
+            fell_back_to_processor("", failed).as_deref(),
+            Some("Failed setup for format d3d11: hwaccel initialisation returned error.")
+        );
+        // Errors that aren't a fall back.
+        for line in [reason, other, "[h264 @ 0x7f8] corrupted macroblock 3 7 (total_coeff=-1)", ""] {
+            assert_eq!(fell_back_to_processor("", line), None, "{line}");
+        }
+        // A long reason is cut.
+        let long = format!("[h264 @ 1] {}", "x".repeat(400));
+        let said = fell_back_to_processor(&long, "[h264 @ 1] Failed setup for format d3d11: x").unwrap();
+        assert_eq!(said.chars().count(), 160 + 2 + "Failed setup for format d3d11: x".len());
+    }
+
+    /// The log's line for how a video was decoded with the chip's decoder asked for.
+    #[test]
+    fn how_a_video_was_decoded_is_said_as_ffmpeg_showed_it() {
+        assert_eq!(
+            decoding_words("Clip.webm", "d3d11va", Codec::named("vp8"), None),
+            "Clip.webm is decoded on the processor: FFmpeg has no d3d11va decoder for its codec"
+        );
+        assert_eq!(
+            decoding_words("Talk.mov", "d3d11va", Codec::named("prores"), Some("ignored")),
+            "Talk.mov is decoded on the processor: FFmpeg has no d3d11va decoder for its codec (prores)"
+        );
+        assert_eq!(
+            decoding_words("Song.mp4", "d3d11va", Codec::named("hevc"), Some("Failed setup for format d3d11: x")),
+            "Song.mp4 is decoded on the processor: FFmpeg couldn't use the graphics chip (d3d11va) for it and said: \
+             Failed setup for format d3d11: x"
+        );
+        assert_eq!(
+            decoding_words("Song.mp4", "d3d11va", Codec::named("h264"), None),
+            "Song.mp4: decoding was asked of the graphics chip (d3d11va), and FFmpeg reported no fallback to the \
+             processor"
+        );
+        // ProRes is on a Mac's chip; a decoder FFmpeg's list doesn't name isn't judged.
+        assert_eq!(Codec::ProRes.on_chip("videotoolbox"), Some(true));
+        assert_eq!(Codec::Vc1.on_chip("videotoolbox"), Some(false));
+        assert_eq!(Codec::Av1.on_chip("d3d11va"), Some(true));
+        assert_eq!(Codec::Other.on_chip("no-such-decoder"), None);
+        assert!(decoding_words("A.mkv", "no-such-decoder", Codec::Other, None).contains("reported no fallback"));
+    }
+
+    /// The log says how a video FFmpeg plays was decoded, once, with the chip's decoder asked
+    /// for: here (a lossless grey video, whose codec no chip decodes) on the processor, or, where
+    /// the chip's decoder can't be set up at all, the fall back is said instead.
+    #[test]
+    fn the_log_says_once_how_a_video_was_decoded() {
+        let Some(decoder) = HARDWARE else {
+            crate::skipped("no graphics chip decoder is asked for on this system: the decoding line wasn't checked");
+            return;
+        };
+        let Some((dir, path)) = grey_video("decoding-line", 1) else { return };
+        let mut player = Player::open_with(&path, false, Arc::default(), HARDWARE, Duration::ZERO).expect("opens");
+        let (began, mut notes) = (Instant::now(), Vec::new());
+        let said =
+            |notes: &[String]| notes.iter().any(|note| note.contains("decoded") || note.contains("couldn't decode"));
+        while began.elapsed() < Duration::from_secs(10) && !said(&notes) {
+            std::thread::sleep(player.tick().min(Duration::from_millis(20)));
+            notes.extend(player.take_note());
+        }
+        std::thread::sleep(Duration::from_millis(400));
+        notes.extend(std::iter::from_fn(|| player.take_note()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let line = format!("grey.mkv is decoded on the processor: FFmpeg has no {decoder} decoder for its codec");
+        let decoding: Vec<&String> = notes
+            .iter()
+            .filter(|note| note.contains("is decoded on the processor: FFmpeg") || note.contains("decoding was asked"))
+            .collect();
+        if notes.iter().any(|note| note.contains("couldn't decode")) {
+            // The chip's decoder couldn't be set up (or did not before): that is what is said.
+            assert!(decoding.is_empty(), "{notes:?}");
+        } else {
+            assert_eq!(decoding, [&line], "said once: {notes:?}");
+        }
     }
 
     /// Which videos are of one kind for the graphics chip's decoder, and what is remembered of

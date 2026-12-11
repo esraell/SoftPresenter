@@ -971,7 +971,11 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   decode that way (no graphics driver, say) plays with FFmpeg's own decoder on the processor,
   and the log says so; once FFmpeg's own decoder has given its first picture, later videos (and
   stills) of the same codec and size go to the processor at once while the app runs, and the
-  log says why. A video FFmpeg plays behind the words comes as the decoder's own two
+  log says why. A moment after each video's first picture, the log says how FFmpeg decoded it,
+  as far as FFmpeg shows it: on the processor, as FFmpeg has no decoder on the chip for its
+  codec; on the processor, as FFmpeg said the chip's decoder couldn't take it (with FFmpeg's
+  words); or that the chip was asked and FFmpeg reported no fallback (FFmpeg doesn't report
+  every video it decodes on the processor). A video FFmpeg plays behind the words comes as the decoder's own two
   planes (brightness, and colour at a quarter of the pixels), which the GPU turns into colours,
   in the standard and range the video names (BT.601 and limited range where it names none, as
   FFmpeg takes it): the processor no longer converts every pixel, and a third of the bytes cross
