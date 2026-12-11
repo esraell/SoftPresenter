@@ -105,8 +105,9 @@ fn menu_key_wide(words: f32) -> f32 {
     10.0 + words + 6.0 + 13.0 + 7.0
 }
 
+/// The face of the row's keys: ordinary words on a key, as the kit's word keys and menu keys.
 fn key_font() -> FontId {
-    FontId::proportional(12.5)
+    crate::studio::medium(12.5)
 }
 
 fn all_media() -> &'static str {

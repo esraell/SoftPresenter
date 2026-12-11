@@ -460,11 +460,10 @@ fn window_body(
         let line = Rect::from_min_size(pos2(room.min.x, top.min(room.max.y - 44.0 - 4.0)), vec2(room.width(), 44.0));
         quiet_plate(ui.painter(), line);
         let words = crate::ndi_download::install_key();
-        let wide =
-            ui.painter().layout_no_wrap(words.to_owned(), egui::FontId::proportional(12.5), TEXT).size().x + 24.0;
+        let wide = ui.painter().layout_no_wrap(words.to_owned(), crate::studio::medium(12.5), TEXT).size().x + 24.0;
         let key = Rect::from_min_size(pos2(line.max.x - 9.0 - wide, line.center().y - 14.0), vec2(wide, 26.0));
         let (install, face) = kit::key(ui, key, ui.scope_id().with("install ndi"), &kit::Key::small());
-        ui.painter().text(face.center(), Align2::CENTER_CENTER, words, egui::FontId::proportional(12.5), TEXT);
+        ui.painter().text(face.center(), Align2::CENTER_CENTER, words, crate::studio::medium(12.5), TEXT);
         install.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, words));
         if install
             .hint(t("inputs.window.install.hint", "Get NDI for this computer, so its sources show here."))
@@ -544,7 +543,7 @@ fn card(ui: &mut egui::Ui, rect: Rect, source: &str, texture: Option<egui::Textu
     }
     let room = face.max.x - 7.0 - (face.min.x + 25.0);
     let name = name_of(source);
-    let shown = spaced_within(ui, &name.to_uppercase(), fixed_semibold(11.5), TEXT, 0.8, room);
+    let shown = spaced_within(ui, &name.to_uppercase(), crate::studio::fixed_bold(11.5), TEXT, 0.8, room);
     let cut = shown.elided;
     ui.painter().galley(pos2(face.min.x + 25.0, y - shown.size().y / 2.0), shown, TEXT);
     let from = spaced_within(ui, &comes_from(source), egui::FontId::proportional(11.5), TEXT_DIM, 0.0, room);

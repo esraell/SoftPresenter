@@ -562,7 +562,15 @@ fn card_in(ui: &egui::Ui, rect: Rect, title: &str, line: &str, selected: Option<
         kit::lamp(ui, title_at + vec2(3.5, 0.0), 7.0, id, on.then_some(kit::HOT), Pace::Lamp);
         title_at.x += 15.0;
     }
-    paint_spaced(ui, title_at, Align2::LEFT_CENTER, &title.to_uppercase(), fixed_semibold(11.5), TEXT, 0.805);
+    paint_spaced(
+        ui,
+        title_at,
+        Align2::LEFT_CENTER,
+        &title.to_uppercase(),
+        crate::studio::fixed_bold(11.5),
+        TEXT,
+        0.805,
+    );
     let mut line_job = egui::text::LayoutJob::default();
     line_job.wrap.max_width = face.width() - 28.0;
     line_job.append(
