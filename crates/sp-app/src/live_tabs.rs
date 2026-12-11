@@ -2424,39 +2424,53 @@ fn macro_steps(
         .or(asked)
 }
 
-/// A fader for the Audio tab's place in the track and its level. Returns the pointer's
-/// fraction while it is pressed or dragged, and its final fraction on release.
+/// A line to drag, for the Audio tab's place in the track and its level, as the design's ranges
+/// there: a groove 6 deep, lit as far as the cap and dark beyond, cut in, with a hairline of
+/// light under it, and a fader's cap that stands between its ends. Pressed on the groove, the
+/// cap goes to the pointer; pressed on the cap, it stays until the pointer moves. One that can't
+/// be used (`enabled` false) is seen through at .4 over `ground`, as the design's `:disabled`.
+/// The fraction the pointer puts it at, from the press to the frame it is let go in, and its
+/// response.
 fn drag_line(
     ui: &egui::Ui,
     rect: Rect,
     id: egui::Id,
     fraction: f32,
-    fill: Color32,
     enabled: bool,
+    ground: Color32,
 ) -> (Option<f32>, egui::Response) {
     let sense = if enabled { Sense::click_and_drag() } else { Sense::hover() };
     let response = ui.interact(rect, id, sense);
-    let held = response.is_pointer_button_down_on() || response.dragged();
-    let at = (held || response.clicked() || response.drag_stopped())
-        .then(|| response.interact_pointer_pos())
-        .flatten()
-        .map(|pointer| ((pointer.x - rect.min.x) / rect.width()).clamp(0.0, 1.0));
-    let shown = at.unwrap_or(fraction).clamp(0.0, 1.0);
-    let painter = ui.painter();
-    let fade = if enabled { 1.0 } else { 0.4 };
-    let groove = Rect::from_center_size(rect.center(), vec2(rect.width(), 4.0));
-    painter.rect_filled(groove, 2.0, kit::SOCKET);
-    let x = groove.min.x + groove.width() * shown;
-    if shown > 0.0 {
-        painter.rect_filled(groove.with_max_x(x), 2.0, fill.gamma_multiply(fade));
-    }
-    let cap = Rect::from_center_size(pos2(x, groove.center().y), vec2(12.0, 18.0));
-    let look = kit::Key {
-        depth: 1.0,
-        travel: 0.0,
-        ..kit::Key::small().corner(3.0).coloured(kit::KEY_HI, Color32::BLACK).enabled(enabled)
+    let was = fraction.clamp(0.0, 1.0);
+    let groove = Rect::from_center_size(rect.center(), vec2(rect.width(), 6.0));
+    let cap_at = |fraction| {
+        let x = kit::fader_x(groove, fraction, kit::FADER_CAP);
+        Rect::from_center_size(pos2(x, groove.center().y), vec2(kit::FADER_CAP, 18.0))
     };
-    kit::paint_key(ui, cap, id.with("cap"), &look, false, false);
+    let at = if enabled {
+        kit::fader_pointer(ui, &response, cap_at(was)).map(|x| kit::fader_fraction(rect, x, kit::FADER_CAP))
+    } else {
+        None
+    };
+    if enabled && (response.hovered() || response.is_pointer_button_down_on()) {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    let shown = at.unwrap_or(was);
+    let opacity = if enabled { 1.0 } else { 0.4 };
+    let tone = |colour| kit::seen_through(colour, ground, opacity);
+    let painter = ui.painter();
+    // On whole pixels, as a browser draws a range's groove.
+    let groove = egui::emath::GuiRounding::round_to_pixels(groove, painter.pixels_per_point());
+    // The design's `0 1px 0 rgba(255,255,255,.06)`, under the groove's foot.
+    painter.rect_filled(groove.translate(vec2(0.0, 1.0)), 3.0, tone(Color32::from_white_alpha(15)));
+    painter.rect_filled(groove, 3.0, tone(Color32::from_gray(0x07)));
+    let lit = groove.with_max_x(groove.min.x + groove.width() * shown).intersect(painter.clip_rect());
+    if lit.is_positive() {
+        painter.with_clip_rect(lit).rect_filled(groove, 3.0, tone(TEXT_DIM));
+    }
+    // Cut in: `inset 0 1px 2px rgba(0,0,0,.9)`.
+    kit::groove_shade(painter, groove, 3.0, tone(Color32::from_black_alpha(230)));
+    kit::fader_cap(painter, cap_at(shown), &kit::FaderCap::AUDIO.seen_through(ground, opacity));
     (at, response)
 }
 
@@ -2622,6 +2636,14 @@ fn audio_tab(ui: &mut egui::Ui, state: &mut HomeState) {
     // The player: what plays and how far in, its keys, its level, and how tracks follow on.
     let mut request: Option<AudioRequest> = None;
     let background = ui.painter().add(egui::Shape::Noop);
+    // What is under a line that can't be used, seen through it: the plate where it was drawn.
+    let plate_id = egui::Id::unique("audio plate");
+    let plate_was: Option<Rect> = ui.data(|data| data.get_temp(plate_id));
+    let ground_at = |y: f32| {
+        plate_was.map_or(kit::PLATE[0], |plate| {
+            kit::mixed(kit::PLATE[1], kit::PLATE[0], (y - plate.min.y) / plate.height().max(1.0))
+        })
+    };
     let plate = egui::Frame::new().inner_margin(12.0).show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.spacing_mut().item_spacing.y = 12.0;
@@ -2649,7 +2671,7 @@ fn audio_tab(ui: &mut egui::Ui, state: &mut HomeState) {
             .map_or(0.0, |length| (playing.position.as_secs_f32() / length.as_secs_f32().max(0.001)).clamp(0.0, 1.0));
         let line = Rect::from_min_max(pos2(seek.min.x + 52.0, seek.min.y), pos2(seek.max.x - 52.0, seek.max.y));
         let (dragged, response) =
-            drag_line(ui, line, egui::Id::unique("audio seek"), fraction, TEXT_DIM, length.is_some());
+            drag_line(ui, line, egui::Id::unique("audio seek"), fraction, length.is_some(), ground_at(line.center().y));
         let shown = match (dragged, length) {
             (Some(at), Some(length)) => length.mul_f32(at),
             _ => playing.position,
@@ -2775,7 +2797,8 @@ fn audio_tab(ui: &mut egui::Ui, state: &mut HomeState) {
             pos2(level_row.min.x + 36.0, level_row.center().y - 11.0),
             pos2(level_row.max.x - 52.0, level_row.center().y + 11.0),
         );
-        let (moved, response) = drag_line(ui, line, egui::Id::unique("audio level"), level / LOUDEST, TEXT, true);
+        let (moved, response) =
+            drag_line(ui, line, egui::Id::unique("audio level"), level / LOUDEST, true, ground_at(line.center().y));
         if let Some(at) = moved {
             let level = (at * LOUDEST * 100.0).round() / 100.0;
             if level != state.audio_volume || muted_from.is_some() {
@@ -2797,6 +2820,7 @@ fn audio_tab(ui: &mut egui::Ui, state: &mut HomeState) {
         audio_modes(ui, state);
     });
     ui.painter().set(background, kit::plate_shape(plate.response.rect, 10.0, false));
+    ui.data_mut(|data| data.insert_temp(plate_id, plate.response.rect));
     if playing.track.is_some() {
         ready_now = playing.track;
     }
@@ -3828,10 +3852,11 @@ mod tests {
         }
     }
 
-    /// Where along what was drawn under `id` a share `along` of its width is, at its middle.
+    /// Where the cap of the line drawn under `id` stands for a share `along` of it (between the
+    /// line's ends, as a range keeps its thumb), at its middle.
     fn along(ctx: &egui::Context, id: egui::Id, along: f32) -> egui::Pos2 {
         let rect = ctx.read_response(id).expect("drawn").rect;
-        pos2(rect.min.x + rect.width() * along, rect.center().y)
+        pos2(kit::fader_x(rect, along, kit::FADER_CAP), rect.center().y)
     }
 
     /// Presses at `from`, drags to `to` in a few steps, and lets go there, as the pointer would.
@@ -3997,6 +4022,36 @@ mod tests {
         let Some(AudioRequest::Volume(volume)) = state.audio_request else { panic!("{:?}", state.audio_request) };
         assert!((volume - 1.35).abs() < 0.02, "{volume}");
         assert_eq!(state.audio_volume, volume);
+    }
+
+    /// As a range's thumb: a click on the level's cap leaves it where it is; pressed on the
+    /// cap and moved, the cap's middle goes under the pointer.
+    #[test]
+    fn a_press_on_the_levels_cap_moves_it_only_when_the_pointer_moves() {
+        let show = show();
+        let mut state = HomeState { live_tab: 5, audio_volume: 0.75, ..HomeState::default() };
+        let ctx = egui::Context::default();
+        frame(&ctx, &show, &mut state, vec![], 0.0);
+        let level = egui::Id::unique("audio level");
+        // Half way: 75% of the line's 150%.
+        let on_cap = along(&ctx, level, 0.5) + vec2(4.0, 0.0);
+        drag(&ctx, &show, &mut state, on_cap, on_cap);
+        assert!(state.audio_request.is_none(), "{:?}", state.audio_request);
+        assert_eq!(state.audio_volume, 0.75);
+        // Nor a tap: pressed and let go in one frame.
+        let button = |pressed| Event::PointerButton {
+            pos: on_cap,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        frame(&ctx, &show, &mut state, vec![Event::PointerMoved(on_cap)], next(&ctx));
+        frame(&ctx, &show, &mut state, vec![button(true), button(false)], next(&ctx));
+        frame(&ctx, &show, &mut state, vec![], next(&ctx));
+        assert!(state.audio_request.is_none(), "{:?}", state.audio_request);
+        drag(&ctx, &show, &mut state, on_cap, along(&ctx, level, 0.8));
+        let Some(AudioRequest::Volume(volume)) = state.audio_request else { panic!("{:?}", state.audio_request) };
+        assert!((volume - 1.2).abs() < 0.005, "{volume}");
     }
 
     #[test]

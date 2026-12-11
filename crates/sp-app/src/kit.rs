@@ -419,16 +419,188 @@ pub fn cap(painter: &egui::Painter, cell: Rect) {
     painter.add(top_light(cell, corner, 0.14));
 }
 
-/// A fader's cap (the playing video's place in it and its level), 12 × 18 in `cell`: a face
-/// from `#6a6a6a` to `#474747` with corners of 4, a strong highlight on its top edge and a dark
-/// line along its foot, standing on a black edge 2 deep.
-pub fn fader_cap(painter: &egui::Painter, cell: Rect) {
-    let corner = round(4.0);
-    painter.rect_filled(cell.translate(vec2(0.0, 2.0)), corner, Color32::BLACK);
-    painter.extend(graded(cell, corner, [Color32::from_gray(0x6a), Color32::from_gray(0x47)]));
-    painter.add(top_light(cell, corner, 0.3));
-    let foot = cell.with_min_y(cell.max.y - 1.0).intersect(painter.clip_rect());
-    painter.with_clip_rect(foot).rect_filled(cell, corner, Color32::from_black_alpha(128));
+// ───────────────────────────── faders ─────────────────────────────
+
+/// How wide a fader's cap is. It stands between the groove's ends, as a range keeps its thumb.
+pub const FADER_CAP: f32 = 12.0;
+
+/// A fader's cap as the design draws a range's thumb (12 × 18, corners of 4): a face from
+/// `face[0]` at its head to `face[1]` at its foot, `light` along its top edge (`inset 0 1px 0`),
+/// `foot` along its foot (`inset 0 -7px 0 -6px`), standing on `edge` 2 deep (`0 2px 0`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FaderCap {
+    pub face: [Color32; 2],
+    pub light: Color32,
+    pub foot: Color32,
+    pub edge: Color32,
+}
+
+impl FaderCap {
+    /// The playing video's faders: `#6a6a6a` to `#474747`, its top edge lit at .3.
+    pub const VIDEO: FaderCap = FaderCap {
+        face: [Color32::from_gray(0x6a), Color32::from_gray(0x47)],
+        light: Color32::from_rgba_premultiplied(77, 77, 77, 77),
+        foot: Color32::from_black_alpha(128),
+        edge: Color32::BLACK,
+    };
+    /// The Audio tab's: `#5a5a5a` to `#3c3c3c`, lit at .25.
+    pub const AUDIO: FaderCap = FaderCap {
+        face: [Color32::from_gray(0x5a), Color32::from_gray(0x3c)],
+        light: Color32::from_rgba_premultiplied(64, 64, 64, 64),
+        ..FaderCap::VIDEO
+    };
+
+    /// The cap seen through at `opacity` over `ground`, as the design shows a range that can't be
+    /// used (`opacity: .4`).
+    pub fn seen_through(self, ground: Color32, opacity: f32) -> FaderCap {
+        let tone = |colour| seen_through(colour, ground, opacity);
+        FaderCap { face: self.face.map(tone), light: tone(self.light), foot: tone(self.foot), edge: tone(self.edge) }
+    }
+}
+
+/// `colour`, its own alpha kept, as it comes out when what it is part of is seen at `opacity`
+/// over `ground`: drawn over each other, such colours give what the whole would, seen through.
+pub fn seen_through(colour: Color32, ground: Color32, opacity: f32) -> Color32 {
+    let alpha = f32::from(colour.a()) / 255.0;
+    let tone = |own: u8, under: u8| {
+        (f32::from(under) * (1.0 - opacity) * alpha + f32::from(own) * opacity).round().clamp(0.0, 255.0) as u8
+    };
+    Color32::from_rgba_premultiplied(
+        tone(colour.r(), ground.r()),
+        tone(colour.g(), ground.g()),
+        tone(colour.b(), ground.b()),
+        colour.a(),
+    )
+}
+
+/// A fader's cap in `cell` (12 × 18), as `look` has it, on whole pixels of the display as a
+/// browser draws a range's thumb: its edges sharp wherever it stands.
+pub fn fader_cap(painter: &egui::Painter, cell: Rect, look: &FaderCap) {
+    use egui::emath::GuiRounding as _;
+    const CORNER: f32 = 4.0;
+    let pixels = painter.pixels_per_point();
+    let cell = Rect::from_min_size(cell.min.round_to_pixels(pixels), cell.size());
+    // Each part with its corners exactly 4 round (a plain rect fill rounds them a little more).
+    let part = |rect: Rect, colours: [Color32; 2]| graded_exactly(rect, cell, CORNER, colours, pixels);
+    painter.add(part(cell.translate(vec2(0.0, 2.0)), [look.edge; 2]));
+    painter.add(part(cell, look.face));
+    // The light shows where the face would leave its place moved 1 down: over its head as far
+    // down as its corners go, lit, and the face again 1 lower.
+    let head = painter.clip_rect().intersect(cell.with_max_y(cell.min.y + CORNER));
+    if head.is_positive() {
+        let lit = painter.with_clip_rect(head);
+        lit.add(part(cell, [look.light; 2]));
+        lit.add(part(cell.translate(vec2(0.0, 1.0)), look.face));
+    }
+    let foot = painter.clip_rect().intersect(cell.with_min_y(cell.max.y - 1.0));
+    if foot.is_positive() {
+        painter.with_clip_rect(foot).add(part(cell, [look.foot; 2]));
+    }
+}
+
+/// `rect` with corners of exactly `corner`, filled from `top` to `bottom` down `ground` (where
+/// the colours are counted from: `rect` may be `ground` moved; one colour may be seen through),
+/// with the toolkit's soft edge half a pixel either side of its outline and no edge in another
+/// colour round it.
+fn graded_exactly(rect: Rect, ground: Rect, corner: f32, [top, bottom]: [Color32; 2], pixels_per_point: f32) -> Shape {
+    use std::f32::consts::{FRAC_PI_2, PI};
+    let colour_at =
+        |y: f32| if top == bottom { top } else { mixed(bottom, top, (y - ground.min.y) / ground.height().max(1.0)) };
+    let half = 0.5 / pixels_per_point.max(0.1);
+    let radius = corner.min(rect.width() / 2.0).min(rect.height() / 2.0);
+    let corners = [
+        (pos2(rect.min.x + radius, rect.min.y + radius), PI),
+        (pos2(rect.max.x - radius, rect.min.y + radius), 1.5 * PI),
+        (pos2(rect.max.x - radius, rect.max.y - radius), 0.0),
+        (pos2(rect.min.x + radius, rect.max.y - radius), FRAC_PI_2),
+    ];
+    let mut mesh = egui::Mesh::default();
+    mesh.colored_vertex(rect.center(), colour_at(rect.center().y));
+    for (centre, from) in corners {
+        for step in 0..=8 {
+            let angle = from + FRAC_PI_2 * step as f32 / 8.0;
+            let out = vec2(angle.cos(), angle.sin());
+            let edge = centre + radius * out;
+            let inside = edge - out * half;
+            mesh.colored_vertex(inside, colour_at(inside.y));
+            mesh.colored_vertex(edge + out * half, Color32::TRANSPARENT);
+        }
+    }
+    let count = (mesh.vertices.len() as u32 - 1) / 2;
+    for at in 0..count {
+        let next = (at + 1) % count;
+        let (inside, outside, next_inside, next_outside) = (1 + 2 * at, 2 + 2 * at, 1 + 2 * next, 2 + 2 * next);
+        mesh.add_triangle(0, inside, next_inside);
+        mesh.add_triangle(inside, outside, next_outside);
+        mesh.add_triangle(inside, next_outside, next_inside);
+    }
+    Shape::mesh(mesh)
+}
+
+/// The shade inside a groove cut in, as the design's `inset 0 1px 2px` in `shade` (black at its
+/// strength): dark under the top edge and fading over 2 points, and a little over the foot.
+/// Drawn over `groove` (corners of `corner`) a row of the display's pixels at a time.
+pub fn groove_shade(painter: &egui::Painter, groove: Rect, corner: f32, shade: Color32) {
+    let pixels = painter.pixels_per_point().max(0.1);
+    let (first, last) = ((groove.min.y * pixels).floor() as i32, (groove.max.y * pixels).ceil() as i32);
+    for row in first..last {
+        let (top, bottom) = (row as f32 / pixels, (row + 1) as f32 / pixels);
+        // The blur (1 point either way) about the groove's edges moved 1 down, at the row's middle.
+        let depth = ((top + bottom) / 2.0 - groove.min.y).clamp(0.0, groove.height());
+        let part = normal_below(1.0 - depth) + normal_below(depth - groove.height() - 1.0);
+        let band = painter.clip_rect().intersect(Rect::from_x_y_ranges(groove.x_range(), top..=bottom));
+        if part >= 0.004 && band.is_positive() {
+            painter.with_clip_rect(band).rect_filled(groove, corner, shade.gamma_multiply(part.min(1.0)));
+        }
+    }
+}
+
+/// How much of a normal spread of 1 lies below `x`.
+fn normal_below(x: f32) -> f32 {
+    // erf by Abramowitz and Stegun 7.1.26, to within 1.5e-7.
+    let z = x.abs() / std::f32::consts::SQRT_2;
+    let t = 1.0 / (1.0 + 0.327_591 * z);
+    let poly = ((((1.061_405 * t - 1.453_152) * t + 1.421_414) * t - 0.284_497) * t + 0.254_83) * t;
+    let erf = 1.0 - poly * (-z * z).exp();
+    0.5 * (1.0 + erf.copysign(x))
+}
+
+/// Where a fader's cap (`cap` wide) stands for `fraction` along `groove`: between its ends.
+pub fn fader_x(groove: Rect, fraction: f32, cap: f32) -> f32 {
+    groove.min.x + cap / 2.0 + fraction.clamp(0.0, 1.0) * (groove.width() - cap).max(0.0)
+}
+
+/// How far along `bar` the pointer at `x` puts a fader's cap (`cap` wide), from 0 to 1.
+pub fn fader_fraction(bar: Rect, x: f32, cap: f32) -> f32 {
+    ((x - bar.min.x - cap / 2.0) / (bar.width() - cap).max(1.0)).clamp(0.0, 1.0)
+}
+
+/// Where a fader's cap goes for the pointer, as a range's thumb does: pressed on the groove, its
+/// middle goes to the pointer at once; pressed on the cap itself (`cap`, where it stands), it
+/// stays until the pointer moves, and then its middle follows the pointer. The pointer's x while
+/// it moves the cap, from the press to the frame it is let go in; None otherwise, and when it is
+/// let go on the cap without having moved.
+pub fn fader_pointer(ui: &egui::Ui, response: &egui::Response, cap: Rect) -> Option<f32> {
+    let still = response.id.with("pressed on its cap");
+    let kept: Option<egui::Pos2> = ui.data(|data| data.get_temp(still));
+    let at = response.interact_pointer_pos();
+    let pressed = response.is_pointer_button_down_on();
+    let (just_pressed, origin, let_go) =
+        ui.input(|input| (input.pointer.any_pressed(), input.pointer.press_origin(), input.pointer.any_released()));
+    let stays = match (at, kept) {
+        (Some(at), Some(there)) => at == there,
+        // Pressed on the cap and not moved in the same frame, or pressed and let go on it in one
+        // frame (a quick tap).
+        (Some(at), None) => just_pressed && cap.contains(at) && if pressed { origin == Some(at) } else { let_go },
+        (None, _) => false,
+    };
+    ui.data_mut(|data| match at.filter(|_| stays && pressed) {
+        Some(at) => {
+            data.insert_temp(still, at);
+        }
+        None => data.remove::<egui::Pos2>(still),
+    });
+    at.filter(|_| !stays).map(|at| at.x)
 }
 
 // ───────────────────────────── lamps ─────────────────────────────

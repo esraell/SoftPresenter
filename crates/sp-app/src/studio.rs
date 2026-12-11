@@ -6608,8 +6608,6 @@ const VIDEO_FOLD_BELOW: f32 = 2.0;
 const VIDEO_EDGE: Color32 = Color32::from_rgb(0x26, 0x26, 0x26);
 /// The edge the keys of the video's row stand on, on the preview's black.
 const VIDEO_KEY_EDGE: Color32 = Color32::from_rgb(0x1a, 0x1a, 0x1a);
-/// A fader's cap is this wide, and stays between its groove's ends.
-const FADER_CAP: f32 = 12.0;
 /// The lit part of a fader of the video's, and VOLUME's while the video's sound is off.
 const FADER_LIT: Color32 = Color32::from_rgb(0xc4, 0xc4, 0xbe);
 const FADER_LIT_OFF: Color32 = Color32::from_rgb(0x5a, 0x5a, 0x57);
@@ -7203,15 +7201,17 @@ fn settings_video_level(ui: &egui::Ui, level: u8, field: Rect, numbers: f32) -> 
     let interact = ui
         .interact(bar, ui.scope_id().with("video volume"), Sense::click_and_drag())
         .hint(t("settings.sound.video_level.hint", "How loud every video plays: one level for them all"));
-    // From the press to the release the level is where the pointer is, as a range's thumb.
-    let shown = interact
-        .interact_pointer_pos()
-        .map_or(f32::from(volume) / 100.0, |pointer| fader_fraction(bar, pointer.x, CAP));
+    let was = f32::from(volume) / 100.0;
+    let cap = Rect::from_center_size(pos2(kit::fader_x(bar, was, CAP), bar.center().y), egui::Vec2::splat(CAP));
+    let shown = kit::fader_pointer(ui, &interact, cap).map_or(was, |x| kit::fader_fraction(bar, x, CAP));
+    if interact.hovered() || interact.is_pointer_button_down_on() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
     let groove = Rect::from_center_size(bar.center(), vec2(bar.width(), 5.0));
     let painter = ui.painter();
     painter.rect_filled(groove, 2.5, kit::KEY_HI);
     painter.rect_filled(groove.with_max_x(groove.min.x + groove.width() * shown), 2.5, TEXT);
-    painter.circle_filled(pos2(fader_x(groove, shown, CAP), groove.center().y), CAP / 2.0, TEXT);
+    painter.circle_filled(pos2(kit::fader_x(groove, shown, CAP), groove.center().y), CAP / 2.0, TEXT);
     let now = (shown * 100.0).round() as u8;
     painter.text(field.right_center(), Align2::RIGHT_CENTER, format!("{now}%"), fixed(12.0), TEXT_DIM);
     (now != volume).then_some(now)
@@ -7227,10 +7227,9 @@ fn video_volume(ui: &egui::Ui, level: u8, muted: bool, field: Rect) -> Option<u8
     let interact = ui
         .interact(bar, ui.scope_id().with("video volume"), Sense::click_and_drag())
         .hint(t("settings.sound.video_level.hint", "How loud every video plays: one level for them all"));
-    // From the press to the release the level is where the pointer is, as a range's thumb.
-    let shown = interact
-        .interact_pointer_pos()
-        .map_or(f32::from(volume) / 100.0, |pointer| fader_fraction(bar, pointer.x, FADER_CAP));
+    let was = f32::from(volume) / 100.0;
+    let shown = kit::fader_pointer(ui, &interact, video_fader_cap(bar, was))
+        .map_or(was, |x| kit::fader_fraction(bar, x, kit::FADER_CAP));
     paint_video_fader(ui, bar, shown, (0.0, 1.0), if muted { FADER_LIT_OFF } else { FADER_LIT });
     let now = (shown * 100.0).round() as u8;
     ui.painter().text(field.right_center(), Align2::RIGHT_CENTER, format!("{now}%"), fixed(11.0), TEXT_DIM);
@@ -7294,15 +7293,12 @@ fn video_points(
     asked
 }
 
-/// Where a fader's cap (`cap` wide) stands for `fraction` along `groove`: between its ends, as
-/// a range keeps its thumb.
-fn fader_x(groove: Rect, fraction: f32, cap: f32) -> f32 {
-    groove.min.x + cap / 2.0 + fraction.clamp(0.0, 1.0) * (groove.width() - cap).max(0.0)
-}
-
-/// How far along `bar` the pointer at `x` puts a fader's cap (`cap` wide), from 0 to 1.
-fn fader_fraction(bar: Rect, x: f32, cap: f32) -> f32 {
-    ((x - bar.min.x - cap / 2.0) / (bar.width() - cap).max(1.0)).clamp(0.0, 1.0)
+/// Where the cap of a fader of the video's in `bar` stands for `fraction`.
+fn video_fader_cap(bar: Rect, fraction: f32) -> Rect {
+    Rect::from_center_size(
+        pos2(kit::fader_x(bar, fraction, kit::FADER_CAP), bar.center().y),
+        vec2(kit::FADER_CAP, 18.0),
+    )
 }
 
 /// What of the convex `outline` is on the side of a line where `side` is 0 or more.
@@ -7333,12 +7329,16 @@ fn distinct(mut outline: Vec<egui::Pos2>) -> Vec<egui::Pos2> {
 
 /// A fader of the video's, as the design draws them: a groove 6 deep in a ring, lit (`lit`)
 /// from its start to `fraction`, hatched outside `points` (where the video starts and ends, as
-/// parts of the whole), shaded along its top edge as if cut in, and its cap.
+/// parts of the whole), shaded inside as if cut in, and its cap.
 fn paint_video_fader(ui: &egui::Ui, bar: Rect, fraction: f32, (from, to): (f32, f32), lit: Color32) {
     // The stripes run up to the right, 3 across and 3 apart, counted from the groove's top left.
     const STRIPE: f32 = 3.0 * std::f32::consts::SQRT_2;
-    let groove = Rect::from_center_size(bar.center(), vec2(bar.width(), 6.0));
     let painter = ui.painter();
+    // On whole pixels, as a browser draws a range's groove.
+    let groove = egui::emath::GuiRounding::round_to_pixels(
+        Rect::from_center_size(bar.center(), vec2(bar.width(), 6.0)),
+        painter.pixels_per_point(),
+    );
     // The groove's shape, filled in `colour` as far as `part` of it shows.
     let fill = |part: Rect, colour: Color32| {
         let part = part.intersect(groove);
@@ -7380,21 +7380,17 @@ fn paint_video_fader(ui: &egui::Ui, bar: Rect, fraction: f32, (from, to): (f32, 
         }
     }
     fill(groove.with_max_x(along(fraction)), lit);
-    // Its top edge in shadow, as if cut in.
-    for (row, shade) in [(0.0, 158), (1.0, 85), (2.0, 23)] {
-        let top = groove.min.y + row;
-        fill(Rect::from_x_y_ranges(groove.x_range(), top..=top + 1.0), Color32::from_black_alpha(shade));
-    }
-    let x = fader_x(groove, fraction, FADER_CAP);
-    kit::fader_cap(painter, Rect::from_center_size(pos2(x, groove.center().y), vec2(FADER_CAP, 18.0)));
+    // Cut in: the design's `inset 0 1px 2px rgba(0,0,0,.8)`.
+    kit::groove_shade(painter, groove, 3.0, Color32::from_black_alpha(204));
+    kit::fader_cap(painter, video_fader_cap(bar, fraction), &kit::FaderCap::VIDEO);
 }
 
 /// The place in the video, as the design's groove (a range): from the moment it is pressed its
-/// cap is where the pointer is, and follows the pointer until it is let go, drawn from the
-/// pointer and not from where the player last said it was; the video goes there as the pointer
-/// moves (where the player can follow a scrub) and where it is let go. After that the cap is
-/// where the player is. The wheel does nothing here, as on a range. Returns the place shown,
-/// and what was asked.
+/// cap is where the pointer is (pressed on the cap itself, from when the pointer first moves),
+/// and follows the pointer until it is let go, drawn from the pointer and not from where the
+/// player last said it was; the video goes there as the pointer moves (where the player can
+/// follow a scrub) and where it is let go. After that the cap is where the player is. The wheel
+/// does nothing here, as on a range. Returns the place shown, and what was asked.
 fn video_bar(ui: &mut egui::Ui, video: &crate::home::VideoLive, bar: Rect) -> (f64, Option<crate::home::VideoRequest>) {
     use crate::home::VideoRequest;
     let length = video.duration.filter(|length| *length > 0.0);
@@ -7402,7 +7398,10 @@ fn video_bar(ui: &mut egui::Ui, video: &crate::home::VideoLive, bar: Rect) -> (f
     let response = ui
         .interact(bar, id, Sense::click_and_drag())
         .hint(t("videocontrols.bar.hint", "Move to another place in the video"));
-    let seconds_at = |x: f32, length: f64| video.clamp(f64::from(fader_fraction(bar, x, FADER_CAP)) * length);
+    let seconds_at = |x: f32, length: f64| video.clamp(f64::from(kit::fader_fraction(bar, x, kit::FADER_CAP)) * length);
+    let (start, end) = video.bounds();
+    let fraction = |seconds: f64| length.map_or(0.0, |length| (seconds / length) as f32);
+    let player = video.clamp(video.position);
     // Where it is held, and in which frame, kept from frame to frame: let go of with no click or
     // drag said for it (held still for long, with nothing drawn in between), it still goes
     // there. Only when it is let go in the frame after one it was drawn held in, though: with
@@ -7415,7 +7414,9 @@ fn video_bar(ui: &mut egui::Ui, video: &crate::home::VideoLive, bar: Rect) -> (f
     let let_go = ui.input(|input| input.pointer.any_released());
     let pressed = response.is_pointer_button_down_on();
     // Some from the press to the frame it is let go in (a click or the end of a drag).
-    let pointed = length.zip(response.interact_pointer_pos()).map(|(length, at)| seconds_at(at.x, length));
+    let pointed = length
+        .zip(kit::fader_pointer(ui, &response, video_fader_cap(bar, fraction(player))))
+        .map(|(length, x)| seconds_at(x, length));
     let asked = match pointed {
         Some(to) if pressed => (held.map(|(at, _)| at) != Some(to)).then_some(VideoRequest::Scrub(to)),
         Some(to) => Some(VideoRequest::Seek(to)),
@@ -7427,22 +7428,18 @@ fn video_bar(ui: &mut egui::Ui, video: &crate::home::VideoLive, bar: Rect) -> (f
         }
         None => data.remove::<(f64, u64)>(held_id),
     });
-    let shown = pointed.unwrap_or_else(|| video.clamp(video.position));
-    let (start, end) = video.bounds();
-    let fraction = |seconds: f64| length.map_or(0.0, |length| (seconds / length) as f32);
+    let shown = pointed.unwrap_or(player);
     paint_video_fader(ui, bar, fraction(shown), (fraction(start), end.map_or(1.0, fraction)), FADER_LIT);
+    // The pointer stays an arrow over it, as over the design's range.
     if let Some(length) = length
-        && (response.hovered() || pressed)
+        && let Some(hover) = response.hover_pos().filter(|_| !pressed)
     {
-        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-        if let Some(hover) = response.hover_pos().filter(|_| !pressed) {
-            let tip = video_clock(seconds_at(hover.x, length) - start);
-            let at = pos2(hover.x.clamp(bar.min.x + 16.0, bar.max.x - 16.0), bar.min.y - 9.0);
-            let galley = ui.painter().layout_no_wrap(tip, FontId::proportional(11.0), TEXT);
-            let pill = Rect::from_center_size(at, galley.size() + vec2(10.0, 4.0));
-            ui.painter().rect_filled(pill, 4.0, Color32::from_black_alpha(200));
-            ui.painter().galley(pill.min + vec2(5.0, 2.0), galley, TEXT);
-        }
+        let tip = video_clock(seconds_at(hover.x, length) - start);
+        let at = pos2(hover.x.clamp(bar.min.x + 16.0, bar.max.x - 16.0), bar.min.y - 9.0);
+        let galley = ui.painter().layout_no_wrap(tip, FontId::proportional(11.0), TEXT);
+        let pill = Rect::from_center_size(at, galley.size() + vec2(10.0, 4.0));
+        ui.painter().rect_filled(pill, 4.0, Color32::from_black_alpha(200));
+        ui.painter().galley(pill.min + vec2(5.0, 2.0), galley, TEXT);
     }
     (shown, asked)
 }
@@ -10904,7 +10901,7 @@ pub mod tests {
 
     /// Where the groove puts `fraction` of the way along it: its cap stays between its ends.
     fn on_the_groove(bar: Rect, fraction: f32) -> egui::Pos2 {
-        pos2(bar.min.x + FADER_CAP / 2.0 + fraction * (bar.width() - FADER_CAP), bar.center().y)
+        pos2(kit::fader_x(bar, fraction, kit::FADER_CAP), bar.center().y)
     }
 
     fn seek_near(asked: Option<crate::home::VideoRequest>, to: f64) -> bool {
@@ -10961,7 +10958,7 @@ pub mod tests {
         let bar = video_place(&video, "video bar");
         let ctx = egui::Context::default();
         // One frame at `time`: what it asked, and where the cap was drawn (its black edge, the
-        // one 12 × 18 black shape).
+        // one 12 × 18 black shape, with its soft edge half a pixel round it).
         let frame = |video: &crate::home::VideoLive, events: Vec<Event>, time: f64| {
             let input = RawInput {
                 screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(400.0, 300.0))),
@@ -10975,8 +10972,11 @@ pub mod tests {
                 .shapes
                 .iter()
                 .filter_map(|clipped| match &clipped.shape {
-                    egui::Shape::Rect(edge) if edge.fill == Color32::BLACK && edge.rect.size() == vec2(12.0, 18.0) => {
-                        Some(edge.rect.center().x)
+                    egui::Shape::Mesh(edge)
+                        if edge.vertices.first().is_some_and(|middle| middle.color == Color32::BLACK)
+                            && (edge.calc_bounds().size() - vec2(13.0, 19.0)).length() < 0.01 =>
+                    {
+                        Some(edge.vertices[0].pos.x)
                     }
                     _ => None,
                 })
@@ -10985,7 +10985,8 @@ pub mod tests {
             assert_eq!(caps.len(), 1, "one cap: {caps:?}");
             (asked, caps[0])
         };
-        let near = |x: f32, at: egui::Pos2| (x - at.x).abs() < 0.01;
+        // To the nearest pixel: the cap is drawn on whole pixels.
+        let near = |x: f32, at: egui::Pos2| (x - at.x).abs() <= 0.5;
         let player = on_the_groove(bar, 0.2);
         let there = on_the_groove(bar, 0.7);
         let a_little_on = there + vec2(2.0, 0.0);
@@ -11029,6 +11030,55 @@ pub mod tests {
         };
         let (asked, cap) = frame(&video, vec![wheel], 3.1);
         assert!(asked.is_none() && near(cap, a_little_on), "{asked:?} {cap}");
+    }
+
+    /// As a range's thumb: pressed on the cap itself, a fader of the video's stays where it is
+    /// until the pointer moves, and a click there asks nothing; moved, the cap's middle goes
+    /// under the pointer, and the video or its level goes there.
+    #[test]
+    fn a_press_on_a_video_faders_cap_moves_it_only_when_the_pointer_moves() {
+        use crate::home::VideoRequest;
+        let video = crate::home::VideoLive {
+            position: 20.0,
+            duration: Some(100.0),
+            looping: false,
+            end_action: sp_model::VideoEnd::Stop,
+            ..announced_video("Walk-in")
+        };
+        let drag = |from: egui::Pos2, to: egui::Pos2| {
+            let frames = [
+                vec![Event::PointerMoved(from)],
+                vec![press(from, true)],
+                vec![Event::PointerMoved(to)],
+                vec![press(to, false)],
+                vec![],
+            ];
+            video_frames(&video, &frames)
+        };
+        // A tap: pressed and let go in one frame.
+        let tap = |at: egui::Pos2| {
+            video_frames(&video, &[vec![Event::PointerMoved(at)], vec![press(at, true), press(at, false)], vec![]])
+        };
+        let bar = video_place(&video, "video bar");
+        let on_cap = on_the_groove(bar, 0.2) + vec2(4.0, 0.0);
+        assert_eq!(video_click(&video, on_cap), None, "a click on the cap asks nothing");
+        assert!(tap(on_cap).iter().all(Option::is_none), "nor a tap");
+        let moved = on_cap + vec2(10.0, 0.0);
+        let asked = drag(on_cap, moved);
+        assert_eq!(asked[1], None, "pressed on the cap, it stays: {asked:?}");
+        let to = f64::from(kit::fader_fraction(bar, moved.x, kit::FADER_CAP)) * 100.0;
+        assert!(matches!(asked[2], Some(VideoRequest::Scrub(at)) if (at - to).abs() < 0.05), "{asked:?}");
+        assert!(seek_near(asked[3], to), "{asked:?}");
+        // VOLUME, at 100: its cap at the groove's end.
+        let volume = video_place(&video, "video volume");
+        let on_cap = pos2(kit::fader_x(volume, 1.0, kit::FADER_CAP) - 4.0, volume.center().y);
+        assert_eq!(video_click(&video, on_cap), None, "a click on the cap asks nothing");
+        assert!(tap(on_cap).iter().all(Option::is_none), "nor a tap");
+        let moved = on_cap - vec2(20.0, 0.0);
+        let level = (kit::fader_fraction(volume, moved.x, kit::FADER_CAP) * 100.0).round() as u8;
+        let asked = drag(on_cap, moved);
+        assert_eq!(asked[1], None, "pressed on the cap, it stays: {asked:?}");
+        assert_eq!(asked[2], Some(VideoRequest::Volume(level)), "{asked:?}");
     }
 
     /// The groove held, then its row gone (the video ended with CLEAR or NEXT, cleared from a
