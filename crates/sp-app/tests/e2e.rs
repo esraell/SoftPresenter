@@ -2513,10 +2513,16 @@ fn sp_is_answered_at_once_and_says_where_its_time_went() {
         median(&works),
         lines[RUNS / 2]
     ));
-    // `status` changes nothing, but every command asks for the window to be drawn again
-    // (`control`), and a command that comes while a drawing is going waits for its end. Asked
-    // again and again, then with a pause before each: the two waits printed side by side.
+    // A command that comes while the window is being drawn waits for the drawing's end, as next
+    // and previous do above while their slides dissolve. `status` changes nothing and asks for no
+    // drawing (`redraws_after`): asked again and again, it waits no longer than with a pause
+    // before each. The two waits printed side by side (on the mini-server, when every command
+    // asked for a drawing: 0.1 ms in the middle one after another, the most 5.3 ms; now the most
+    // 0.2 ms).
     const ASKED: usize = 8;
+    // First the drawings after next and previous, their slides' dissolves, are let end: right
+    // after them, status waited 6.4 to 8.2 ms in the middle one after another, whichever rule.
+    std::thread::sleep(Duration::from_millis(1500));
     let before = parts(&["status"], waited_for).len();
     for at in 0..2 * ASKED {
         if at >= ASKED {

@@ -1000,6 +1000,25 @@ pub fn only_reads(args: &[String]) -> bool {
     }
 }
 
+/// Whether a command asks for the operator's window to be drawn again once it is done: every
+/// command does, a new one too, but those that change nothing the window shows. Each of those is
+/// carried out by a part of the app that only reads (`&self`): the help, `status` (a wait for a
+/// change too, answered from it), a job's progress, the lists, a search, and what the computer
+/// has (displays, DeckLink cards). A drawing asked for by one of them would show nothing new, and
+/// a command that came while it went on would wait for its end: a script asking `status` again
+/// and again waited, for each, for the drawing the one before asked for.
+pub(crate) fn redraws_after(args: &[String]) -> bool {
+    let word = |at: usize| args.get(at).map(|word| word.to_lowercase()).unwrap_or_default();
+    match word(0).as_str() {
+        "" | "help" | "status" | "job" | "playlists" | "libraries" | "songbooks" | "themes" | "screens" | "timers"
+        | "messages" | "props" | "macros" | "search" | "bibles" | "groups" | "displays" | "decklink" => false,
+        // `songs` lists (`ctl_songs`); `songs find` looks for songs (a job the window shows), and
+        // `songs report` saves one.
+        "songs" => matches!(word(1).as_str(), "find" | "report"),
+        _ => true,
+    }
+}
+
 /// A command's words as the log shows them: the key given to `voxlive connect`, the client ID
 /// and secret given to `canva connect`, the code given to `timelychurch connect` and the
 /// password given to `remote password` are left out, and a VoxLive live display's address
@@ -1977,7 +1996,10 @@ impl crate::App {
             "reports" => crate::reports::ctl(args),
             other => Err(format!("SoftPresenter doesn't know the command \u{201c}{other}\u{201d}. See: sp help")),
         };
-        if let Some(running) = self.running.as_ref() {
+        // A command that changes nothing the window shows doesn't have it drawn again for nothing.
+        if redraws_after(args)
+            && let Some(running) = self.running.as_ref()
+        {
             running.home_window.request_redraw();
         }
         // A change that couldn't be saved, because the song's file changed outside the app, is
@@ -4684,6 +4706,105 @@ mod tests {
         let none = super::job_reply(9, None, "run-a");
         assert_eq!((none.ok, none.text.as_str()), (false, "There is no job 9."));
         assert_eq!(none.data, serde_json::json!({"job": 9, "run": "run-a"}));
+    }
+
+    /// Every command, and whether it has the operator's window drawn again once it is done: all
+    /// but those that change nothing the window shows (each carried out by a part of the app that
+    /// takes `&self`). A command not listed here fails this test; until it is decided, it redraws.
+    #[test]
+    fn only_a_command_that_changes_nothing_shown_leaves_the_window_as_it_is() {
+        let words = |line: &str| line.split(' ').map(str::to_owned).collect::<Vec<_>>();
+        let each: &[(&str, bool)] = &[
+            ("help", false),
+            ("status", false),
+            ("songs", false),
+            ("slides", true),
+            ("slide", true),
+            ("playlists", false),
+            ("libraries", false),
+            ("library", true),
+            ("playlist", true),
+            ("media", true),
+            ("media-playlist", true),
+            ("voxlive", true),
+            ("canva", true),
+            ("timelychurch", true),
+            ("themes", false),
+            ("screens", false),
+            ("timers", false),
+            ("messages", false),
+            ("props", false),
+            ("macros", false),
+            ("audio", true),
+            ("next", true),
+            ("previous", true),
+            ("prev", true),
+            ("back", true),
+            ("first", true),
+            ("last", true),
+            ("go", true),
+            ("select", true),
+            ("clear", true),
+            ("audience", true),
+            ("stage", true),
+            ("identify", true),
+            ("view", true),
+            ("message", true),
+            ("prop", true),
+            ("timer", true),
+            ("macro", true),
+            ("announce", true),
+            ("bible", true),
+            ("song", true),
+            ("undo", true),
+            ("redo", true),
+            ("job", false),
+            ("search", false),
+            ("group", true),
+            ("hotkey", true),
+            ("continuous", true),
+            ("video", true),
+            ("test", true),
+            ("bibles", false),
+            ("screen", true),
+            ("settings", true),
+            ("groups", false),
+            ("displays", false),
+            ("decklink", false),
+            ("theme", true),
+            ("version", true),
+            ("menu", true),
+            ("front", true),
+            ("remote", true),
+            ("mirror", true),
+            ("notices", true),
+            ("reports", true),
+            ("catalog", true),
+            ("songbooks", false),
+            ("songbook", true),
+            ("update", true),
+        ];
+        for word in super::COMMANDS {
+            assert!(each.iter().any(|(listed, _)| listed == word), "\"{word}\" isn't decided here");
+        }
+        for (line, redraws) in each {
+            assert_eq!(super::redraws_after(&words(line)), *redraws, "{line}");
+        }
+        // The shapes that tell: with more words, in capitals, and none.
+        for (line, redraws) in [
+            ("", false),
+            ("Status --wait 5 --since abc", false),
+            ("job 3", false),
+            ("search amazing grace", false),
+            ("songs find", true),
+            ("songs FIND --import 1", true),
+            ("songs report 2026-01-01 2026-12-31", true),
+            ("next --aim 2", true),
+            ("media", true),
+            ("a-command-not-made-yet", true),
+        ] {
+            assert_eq!(super::redraws_after(&words(line)), redraws, "{line:?}");
+        }
     }
 
     /// Every first word the app carries out a command for starts a command when typed after
