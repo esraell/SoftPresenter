@@ -39,8 +39,10 @@ fn list_locales() {
     std::fs::write(out.join("locales.rs"), text).expect("write locales.rs");
 }
 
-/// The program's manifest: version 6 of the common controls, and nothing else (the window
-/// library sets the program's DPI awareness itself, as it starts).
+/// The program's manifest: version 6 of the common controls, and that the program is made for
+/// Windows 10 and 11 (one id names both), so that Windows answers it as it is, not as the
+/// Windows 8 it shows a program that names no system. Nothing else: the window library sets the
+/// program's DPI awareness itself, as it starts.
 const MANIFEST: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
   <dependency>
@@ -48,6 +50,11 @@ const MANIFEST: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?
       <assemblyIdentity type="win32" name="Microsoft.Windows.Common-Controls" version="6.0.0.0" processorArchitecture="*" publicKeyToken="6595b64144ccf1df" language="*"/>
     </dependentAssembly>
   </dependency>
+  <compatibility xmlns="urn:schemas-microsoft-com:compatibility.v1">
+    <application>
+      <supportedOS Id="{8e0f7a12-bfb3-4fe8-b9a5-48fd50a15a9a}"/>
+    </application>
+  </compatibility>
 </assembly>
 "#;
 
