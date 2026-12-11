@@ -656,9 +656,23 @@ fade as a `Fade`: the two scenes, and, when the fade is cached, a texture of eac
   and the last step is the real new scene, painted as before.
 - **Drawn from the slides, as before:** every other kind (those that move or scale a picture would
   sample the texture between its texels); a see-through screen; a fade while a video, an NDI picture
-  or a video box is on screen (they move during it); one the GPU was too slow for, or too heavy; and
-  the operator's live preview, which is small. `SOFTPRESENTER_FADE_CACHE=0` (or a file
-  `fade-cache-off` in the data folder) chooses this for everything.
+  or a video box is on screen (they move during it), but for the one below; and one the GPU was too
+  slow for, or too heavy. `SOFTPRESENTER_FADE_CACHE=0` (or a file `fade-cache-off` in the data
+  folder) chooses this for everything.
+- **From one slide to the next over the same playing video** (`Output::sides_over_video`): the kinds
+  that are a plain sum (Dissolve, Fade, Fade Black, Fade White) keep each slide's own part in a
+  texture on clear (`Painter::cache_split`; the old slide's is the one kept over the video already,
+  see the next point) and each step paints the video's newest picture with the renderer and blends
+  the two textures over it in one pass (`FadeBlend::draw_over`, `Output::paint_over_video`). Nothing
+  of either slide is laid out or drawn again, and neither texture goes into the renderer's own
+  texture of pictures. The windows, the live preview and the NDI and DeckLink pictures that are no
+  window's all fade so; when the fade ends, the new slide's texture is the one kept over the video.
+  It holds one more texture of the place's size (four bytes a pixel) for as long as the fade lasts.
+  Drawn from the slides instead: a video that starts, stops or changes with the slide; two slides
+  whose part below the words differs (`sp_render::under_of`: another backdrop or theme colour); the
+  first drawing over a video (no slide kept yet); the kinds that clip or move; and whatever the next
+  point leaves out. The fade's log line ends "from textures of the two slides, over the video's
+  pictures".
 - **A slide over a playing video** (`Output::steady_scene`): the screens used to lay out and draw the
   whole picture again for every picture of the video. Now, once only the video is moving (the
   drawing `draw_video` asks for with `moving_only`), the part above the media (`sp_render::build_layer_parts`:

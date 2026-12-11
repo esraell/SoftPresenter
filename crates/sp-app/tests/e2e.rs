@@ -4080,6 +4080,111 @@ fn a_30_fps_video_goes_out_evenly_from_an_ndi_screen_that_sends_59_94_a_second()
     assert!(skipped <= 3, "{skipped} of {sent} pictures were passed over\n{}{}", timing(), run.context());
 }
 
+/// Slides changed over a playing video dissolve from textures of the two slides laid over the
+/// video's pictures, in the window, the live preview and an NDI picture that is no window's:
+/// the fade's line in the log says so for each change from one of the song's slides to the next.
+/// (The song's first slide coming on over the bare video may be drawn either way: a theme with a
+/// colour of its own draws it under the video, which the bare video had not.) With the way back (SOFTPRESENTER_FADE_CACHE=0) the same fades are
+/// drawn from the slides, as they were. Nothing goes wrong in the log either way.
+#[test]
+fn slides_changed_over_a_playing_video_dissolve_from_their_textures() {
+    let name = "slides_changed_over_a_playing_video_dissolve_from_their_textures";
+    let Some(run) = Run::new(name) else { return };
+    let Some(ffmpeg) = sp_video::ffmpeg_program() else {
+        say_skipped(name, "FFmpeg isn't on this computer");
+        return;
+    };
+    // Forty seconds of a moving test picture at 30 a second, which FFmpeg plays on every system.
+    let video = run.file("Moving.mkv");
+    let made = Command::new(ffmpeg)
+        .args(["-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=s=320x180:r=30:d=40", "-c:v", "ffv1"])
+        .arg(&video)
+        .stdin(Stdio::null())
+        .status();
+    if !made.is_ok_and(|status| status.success()) {
+        say_skipped(name, "this computer's FFmpeg can't make a test video");
+        return;
+    }
+    let words = song_text(&[
+        ("Verse 1", "Morning light on the hill"),
+        ("Verse 2", "We walk the quiet road"),
+        ("Verse 3", "Evening comes with gentle rain"),
+        ("Verse 4", "Night falls soft on the town"),
+    ]);
+    let file = run.file("Hill Road.txt");
+    std::fs::write(&file, words).expect("the song's file");
+    const OVER: &str = "from textures of the two slides, over the video's pictures";
+    for (way_back, first) in [(false, true), (true, false)] {
+        let mut switches = vec![("SOFTPRESENTER_PRETEND_NDI", "2")];
+        if way_back {
+            switches.push(("SOFTPRESENTER_FADE_CACHE", "0"));
+        }
+        let copy = run.start(&switches);
+        if first {
+            if draws_in_software(&copy) {
+                say_skipped(name, "this computer draws in software, too slowly for a fade's pictures");
+                copy.quit().assert_clean(&run);
+                return;
+            }
+            copy.ok(&["song", "import", &file.to_string_lossy()]);
+            copy.ok(&["media", "add", &video.to_string_lossy()]);
+            copy.ok(&["screen", "add", "audience", "Stream", "on", "ndi", "Over video"]);
+        }
+        copy.ok(&["settings", "set", "transition=dissolve:1"]);
+        copy.ok(&["media", "show", "Moving.mkv"]);
+        // The video's pictures come, and the screens draw them.
+        std::thread::sleep(Duration::from_millis(2500));
+        copy.ok(&["go", "Hill Road"]);
+        std::thread::sleep(Duration::from_millis(2500));
+        for _ in 0..3 {
+            copy.ok(&["next"]);
+            std::thread::sleep(Duration::from_millis(2500));
+        }
+        let quitted = copy.quit();
+        quitted.assert_clean(&run);
+        // (This start's part of the log: a copy started again in the same folder writes on.)
+        let log = quitted.log.rsplit("[start] SoftPresenter").next().unwrap_or_default();
+        let after_next = log.split_once("[control] [\"next\"]").map_or("", |(_, after)| after);
+        let fades: Vec<&str> = after_next.lines().filter(|line| line.contains(" fade of ")).collect();
+        say(&format!("fades over a video{}:\n{}", if way_back { ", the way back" } else { "" }, fades.join("\n")));
+        // The slide over the video is drawn once into a texture for each place that shows it,
+        // the live preview's among them (its size is the smallest); with the way back, for none.
+        let kept: Vec<&str> = log
+            .lines()
+            .filter_map(|line| {
+                line.split_once("is drawn once into a texture (")?.1.split_once(')').map(|(size, _)| size)
+            })
+            .collect();
+        say(&format!("slides kept in textures over the video, by size: {kept:?}"));
+        if way_back {
+            assert!(kept.is_empty(), "the way back kept a slide in a texture: {kept:?}{}", run.context());
+        } else {
+            let mut sizes = kept.clone();
+            sizes.sort_unstable();
+            sizes.dedup();
+            assert!(sizes.len() >= 3, "the window, NDI and the live preview each keep one: {kept:?}{}", run.context());
+        }
+        // (A fade cut short by the next slide says nothing; a busy computer may lose one.)
+        assert!(fades.len() >= 2, "too few fades ended whole: {fades:?}{}", run.context());
+        for fade in &fades {
+            if way_back {
+                assert!(
+                    fade.ends_with("from the slides") || fade.contains("from the slides; "),
+                    "{fade}{}",
+                    run.context()
+                );
+            } else {
+                assert!(
+                    fade.contains(OVER),
+                    "a fade over the video was not drawn from textures: {fade}{}",
+                    run.context()
+                );
+                assert!(fade.contains(" of its pictures went to NDI"), "{fade}{}", run.context());
+            }
+        }
+    }
+}
+
 /// A screen's window uncovered while a fade is under way (another window going from over it, as
 /// over a quiet copy's, behind everything, on a computer running other tests) lets the fade go on
 /// to its end, in the windows and on NDI. It used to have every screen drawn again at once, which

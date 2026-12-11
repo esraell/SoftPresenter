@@ -257,9 +257,11 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   prop or the copyright line put over a slide (not by the song's own, then). Hiding the words and
   showing them again, and the end of a song's mark, dissolve whatever is chosen. Dissolve, Fade, Fade Black, Fade White, Wipe,
   Split, Blinds, Iris, Clock and Checkerboard on an ordinary screen draw each slide once and then only
-  blend the two (far less work for the graphics card, so a slow one keeps up); the others, and any fade
-  over a playing video, redraw both slides at each step. A slide over a playing video is drawn once and the
-  video's pictures laid under it, rather than the slide drawn again for each picture.
+  blend the two (far less work for the graphics card, so a slow one keeps up); the others redraw both
+  slides at each step. A slide over a playing video is drawn once and the
+  video's pictures laid under it, rather than the slide drawn again for each picture; a Dissolve, Fade,
+  Fade Black or Fade White from one slide to the next over the same video blends the two slides over
+  the video's pictures, which go on moving, and the other kinds over a video redraw both slides at each step.
 - A song is one kind of **presentation**: one with words to sing, or with a song's details (an
   author or CCLI number, an arrangement, the catalog it came from). Slides made from pictures, a
   PDF or a presentation file, and blank slides, are presentations too, kept and listed with the
@@ -2934,8 +2936,8 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   picture of the video, or at the screen's own frame rate when nothing else moves, whatever pace the room's
   screens draw it at. A window that shows the same picture at 1920 × 1080 has each step copied
   back as it painted it, so the fade is not drawn twice; otherwise the fade is drawn for NDI
-  as for a window (the two slides once each into textures and then blended, or from the slides
-  while a video moves). Stage screens still change at once. The screen editor in Settings › Screens and `sp screens`
+  as for a window (the two slides once each into textures and then blended, over the video's
+  pictures while one plays behind them, or from the slides where a window's would be). Stage screens still change at once. The screen editor in Settings › Screens and `sp screens`
   say how many receivers each NDI screen has, or that nobody is watching. The number is NDI's
   own (NDI's monitor app, for one, counts as two receivers); with an NDI too old to count
   them, the screen is drawn and sent all the time.

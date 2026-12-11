@@ -1960,10 +1960,24 @@ impl VoxliveFree {
 /// is cached, a texture of each (see `Output::cache_sides`). A cached fade draws each slide once
 /// and then only blends the two textures, with the same `transition` as one that is not cached,
 /// which draws both slides again at every step.
+///
+/// A fade between two slides over the same playing video keeps them another way (`over`, see
+/// `Output::sides_over_video`): each slide's own part in a texture, blended over each of the
+/// video's pictures, which goes on moving below.
 struct Fade {
     from: vello::Scene,
     to: vello::Scene,
     cache: Option<(sp_render::CachedSide, sp_render::CachedSide)>,
+    over: Option<OverVideo>,
+}
+
+/// The two slides of a fade over a playing video, each kept in a texture above the video.
+struct OverVideo {
+    /// The slide the fade starts from: the one the screen drew over each picture of the video
+    /// until now (`Output::steady_scene`), or the one a fade cut short was going to.
+    from: sp_render::CachedSide,
+    /// The slide it goes to, drawn once, which is kept over the video when the fade has ended.
+    to: Steady,
 }
 
 /// The two pictures a fade goes between, for `Output::cache_sides`: the scenes, and the texture
@@ -1981,13 +1995,18 @@ struct Steady {
     /// The picture of the video that the part below the slide was made with.
     video: Picture,
     side: sp_render::CachedSide,
+    /// What the part below the slide is drawn from: a fade to another slide draws it once for
+    /// both only when the other's is the same.
+    under: sp_render::UnderOf,
 }
 
-/// What a window is shown: a scene painted by the renderer, or the plain blend of the two sides of
-/// a cached fade (`sp_render::FadeBlend`).
+/// What a window is shown: a scene painted by the renderer, the plain blend of the two sides of
+/// a cached fade (`sp_render::FadeBlend`), or that blend of two slides kept over a playing video,
+/// laid over the video's newest picture (`Output::paint_over_video`).
 enum Draw<'a> {
     Scene(&'a vello::Scene),
     Blend(&'a sp_render::CachedSide, &'a sp_render::CachedSide, sp_render::Weights),
+    Over(&'a sp_render::CachedSide, &'a sp_render::CachedSide, sp_render::Weights),
 }
 
 impl Fade {
@@ -2002,7 +2021,26 @@ impl Fade {
         Some((from, to, sp_render::blend_weights(look.kind, amount)?))
     }
 
-    /// The picture `amount` of the way through the fade, as a scene to paint.
+    /// A step of the fade as one pass over textures, when it can be drawn so: two slides kept
+    /// over a playing video, or two whole pictures whose kind of fade is a plain sum of them.
+    fn plain(&self, look: sp_model::Transition, amount: f32) -> Option<Draw<'_>> {
+        if let Some(over) = &self.over {
+            let weights = sp_render::blend_weights(look.kind, amount)?;
+            return Some(Draw::Over(&over.from, &over.to.side, weights));
+        }
+        self.blend(look, amount).map(|(from, to, weights)| Draw::Blend(from, to, weights))
+    }
+
+    /// The end of a fade between two slides kept over a playing video: the new slide alone over
+    /// the video, whatever kind the fade was.
+    fn over_ended(&self) -> Option<Draw<'_>> {
+        let over = self.over.as_ref()?;
+        Some(Draw::Over(&over.from, &over.to.side, sp_render::Weights { from: 0.0, to: 1.0, plus: [0.0; 3] }))
+    }
+
+    /// The picture `amount` of the way through the fade, as a scene to paint. (Two slides kept
+    /// over a video are not drawn from their textures here: the renderer would have to hold
+    /// both, each as large as the screen, in its own texture of pictures.)
     fn mixed(&self, look: sp_model::Transition, amount: f32, w: u32, h: u32) -> vello::Scene {
         match &self.cache {
             Some((from, to)) => {
@@ -2034,13 +2072,54 @@ struct Behind {
 }
 
 /// What a fade drew, for the log line it ends with: when it began, its steps in the windows,
-/// whether any window's were from textures, and how many drawings went to NDI and DeckLink.
+/// whether any window's were from textures (and whether from two slides kept over a playing
+/// video), and how many drawings went to NDI and DeckLink.
 #[derive(Clone, Copy)]
 struct FadeDrawn {
     since: Instant,
     steps: u32,
     cached: bool,
+    over: bool,
     sent: u32,
+}
+
+/// How a fade was drawn, for the log line it ends with.
+fn fade_road_words(cached: bool, over: bool) -> &'static str {
+    match (over, cached) {
+        (true, _) => "from textures of the two slides, over the video's pictures",
+        (false, true) => "from textures of the two slides",
+        (false, false) => "from the slides",
+    }
+}
+
+/// What decides whether a fade between two slides over a playing video is drawn from textures
+/// of the two slides (`Output::sides_over_video`).
+#[derive(Clone, Copy)]
+struct OverVideoRoad {
+    /// The switch is on (`fade_cache_wanted`).
+    switch: bool,
+    /// The GPU was too slow with a picture of this drawing.
+    slow: bool,
+    kind: sp_model::TransitionKind,
+    /// The screen shows a slide over the video and nothing else that moves (`steady_allowed`).
+    allowed: bool,
+    /// The slide shown until now is kept in a texture for this screen at this size.
+    kept_here: bool,
+    /// The video playing is the one that slide was kept over.
+    same_video: bool,
+}
+
+/// True when such a fade is drawn from textures: only the kinds that are a plain sum of their
+/// two pictures (the rest are drawn from the slides, as before), from a slide already kept over
+/// this same video for this screen. A video that starts, stops or changes with the slide, and
+/// anything else moving on the screen, leaves the fade drawn from the slides.
+fn fades_over_video(road: OverVideoRoad) -> bool {
+    road.switch
+        && !road.slow
+        && sp_render::blend_weights(road.kind, 0.5).is_some()
+        && road.allowed
+        && road.kept_here
+        && road.same_video
 }
 
 struct Target {
@@ -2427,6 +2506,9 @@ struct Output {
     fade_cache: bool,
     /// The slides kept in textures over a playing video, for the screens that show one.
     steady: Vec<Steady>,
+    /// Those kept until the whole drawing under way began: a fade to the next slide starts from
+    /// one (`sides_over_video`). Empty outside a whole drawing.
+    steady_before: Vec<Steady>,
     /// What the fade under way has drawn so far, for the log line each fade ends with.
     fade_drawn: Option<FadeDrawn>,
     /// A screen's window was uncovered, or a picture or a font was read, while a fade was under
@@ -3126,6 +3208,7 @@ impl Output {
             started_again: false,
             fade_cache: fade_cache_wanted(),
             steady: Vec::new(),
+            steady_before: Vec::new(),
             fade_drawn: None,
             draw_when_faded: false,
             blend: sp_render::FadeBlend::new(&device),
@@ -4510,10 +4593,14 @@ impl Output {
     /// behind it by each of the video's pictures (see `steady_scene`): an ordinary audience
     /// screen with a video playing behind a slide that nothing else moves on.
     fn steady_wanted(&self, id: Uuid, frame: &Frame) -> bool {
-        self.fade_cache
-            && !self.round.slow
-            && self.fading.is_none()
-            && frame.enabled
+        self.fade_cache && !self.round.slow && self.fading.is_none() && self.steady_allowed(id, frame)
+    }
+
+    /// What `steady_wanted` asks of the screen and of what is shown, whatever the switch, the
+    /// GPU and a fade say: a fade between two slides over the video asks the same
+    /// (`sides_over_video`).
+    fn steady_allowed(&self, id: Uuid, frame: &Frame) -> bool {
+        frame.enabled
             && frame.video.is_some()
             && self.video_picture.is_some()
             && frame.slide_video.is_empty()
@@ -4546,30 +4633,139 @@ impl Output {
             if !self.steady[at].video.same_as(&picture) {
                 // The video was given another picture to draw (its texture was made again, or its
                 // pictures are copies): the part below the slide is made again.
-                let under = self.show_with(id, frame, |_, layers, theme| sp_render::build_under(layers, theme, w, h));
+                let (under, of) = self.show_with(id, frame, |_, layers, theme| {
+                    (sp_render::build_under(layers, theme, w, h), sp_render::under_of(layers, theme, w, h))
+                });
                 let entry = &mut self.steady[at];
                 entry.side.set_under(under);
                 entry.video = picture;
+                entry.under = of;
             }
             return Some(self.steady[at].side.scene().clone());
         }
-        let building = self.held.scene_begins();
-        let parts =
-            self.show_with(id, frame, |fonts, layers, theme| sp_render::build_layer_parts(fonts, layers, theme, w, h));
-        self.held.scene_built(building, For::Screen(id));
-        let sp_render::Parts { under, over, .. } = parts;
-        let side = self.cache_with(For::Screen(id), |painter, device, queue| {
-            painter.cache_split(device, queue, under, &over, w, h)
-        })?;
-        let scene = side.scene().clone();
+        let kept = self.split_side(For::Screen(id), id, frame, w, h)?;
+        let scene = kept.side.scene().clone();
         crate::applog::event(
             "output",
             &format!(
                 "The slide over the playing video is drawn once into a texture ({w} x {h}); each picture of the video is laid under it"
             ),
         );
-        self.steady.push(Steady { id, size: (w, h), video: picture, side });
+        self.steady.push(kept);
         Some(scene)
+    }
+
+    /// What a screen shows now in two parts: the slide drawn once on clear into a texture, to lie
+    /// over the part below it (the playing video), which is drawn live. Only for a screen
+    /// `steady_allowed` passes, whose whole picture is those two parts. `None` with no picture
+    /// of the video yet, or when the GPU could not draw the slide into a texture.
+    fn split_side(&mut self, what: For, id: Uuid, frame: &Frame, w: u32, h: u32) -> Option<Steady> {
+        let video = self.video_picture.clone()?;
+        let building = self.held.scene_begins();
+        let (parts, under) = self.show_with(id, frame, |fonts, layers, theme| {
+            (sp_render::build_layer_parts(fonts, layers, theme, w, h), sp_render::under_of(layers, theme, w, h))
+        });
+        self.held.scene_built(building, For::Screen(id));
+        let sp_render::Parts { under: below, over, .. } = parts;
+        let side =
+            self.cache_with(what, |painter, device, queue| painter.cache_split(device, queue, below, &over, w, h))?;
+        Some(Steady { id, size: (w, h), video, side, under })
+    }
+
+    /// Takes the slide a screen kept over the playing video until the whole drawing under way,
+    /// for a fade to the next slide to start from.
+    fn take_steady_before(&mut self, id: Uuid, w: u32, h: u32) -> Option<Steady> {
+        let at = self.steady_before.iter().position(|steady| steady.id == id && steady.size == (w, h))?;
+        Some(self.steady_before.swap_remove(at))
+    }
+
+    /// The two sides of a fade from one slide to the next over the same playing video: `from` is
+    /// the slide shown until now, already in a texture above the video (`take_steady_before`, or
+    /// the side a fade cut short was going to), and the new slide is drawn once into another.
+    /// The video goes on moving under both: each step of the fade paints its newest picture and
+    /// blends the two textures over it in one pass (`paint_over_video`), with nothing of either
+    /// slide laid out or drawn again. Without this each step drew the new slide whole (and the
+    /// live preview both), which on an Intel Mac, where the processor runs the renderer's early
+    /// stages, held a Dissolve to about 22 pictures a second.
+    ///
+    /// `None` when the fade is drawn as before (`fades_over_video` says which are not), when
+    /// the part below the two slides is not the same drawing (another backdrop or theme colour
+    /// where the video leaves it showing), or when the GPU could not draw the new slide into a
+    /// texture.
+    ///
+    /// What it holds on the GPU: for each place that fades (a window, the live preview, an NDI
+    /// picture that is no window's), the new slide's texture, four bytes a pixel of the place,
+    /// beside the old slide's, which was held already. The old one goes when the fade ends and
+    /// the new one stays as the slide kept over the video, so at rest nothing more is held than
+    /// before. Neither goes into the renderer's own texture of pictures during the fade.
+    fn sides_over_video(
+        &mut self,
+        what: For,
+        id: Uuid,
+        frame: &Frame,
+        from: Option<Steady>,
+        w: u32,
+        h: u32,
+    ) -> Option<OverVideo> {
+        let from = from?;
+        let road = OverVideoRoad {
+            switch: self.fade_cache,
+            slow: self.round.slow,
+            kind: self.look.kind,
+            allowed: self.steady_allowed(id, frame) && !self.scrolling() && !self.building(),
+            kept_here: from.id == id && from.size == (w, h),
+            same_video: self.video_picture.as_ref().is_some_and(|video| from.video.same_as(video)),
+        };
+        if !fades_over_video(road) {
+            return None;
+        }
+        self.caching_fade = true;
+        self.panic_aid(PanicPlace::FadeCache);
+        let to = self.split_side(what, id, frame, w, h);
+        self.caching_fade = false;
+        let to = to?;
+        (to.under == from.under).then(|| OverVideo { from: from.side, to })
+    }
+
+    /// Whether a fade's two slides kept over the video still stand as a new picture of it
+    /// comes: the video draws the same picture (new pixels go into it), and the screen still
+    /// shows nothing else that moves. Otherwise the fade goes on drawn from the slides.
+    fn over_holds(&self, over: &OverVideo, frame: &Frame) -> bool {
+        self.video_picture.as_ref().is_some_and(|video| over.to.video.same_as(video))
+            && self.steady_allowed(over.to.id, frame)
+    }
+
+    /// Keeps the slide a fade over a playing video ended at as the slide drawn over each of the
+    /// video's pictures from now on (`steady_scene`), so it is not drawn into a texture again.
+    fn keep_steady(&mut self, kept: Steady) {
+        if !self.steady.iter().any(|steady| steady.id == kept.id && steady.size == kept.size) {
+            self.steady.push(kept);
+        }
+    }
+
+    /// Draws a step of a fade between two slides kept over a playing video into `target`: the
+    /// part below them (the video's newest picture) is painted by the renderer, and the two
+    /// slides' textures are blended over it in one pass (`sp_render::FadeBlend::draw_over`).
+    fn paint_over_video(
+        &mut self,
+        from: &sp_render::CachedSide,
+        to: &sp_render::CachedSide,
+        weights: sp_render::Weights,
+        target: &wgpu::Texture,
+        what: For,
+    ) -> Result<(), sp_render::PaintError> {
+        let (w, h) = (target.width(), target.height());
+        let Some(under) = to.under().filter(|_| self.blend.fits_over(from, to, target)) else {
+            return Err(sp_render::PaintError::Failed(
+                "the fade's pictures are not the size of what they are drawn into".to_owned(),
+            ));
+        };
+        let view = target.create_view(&wgpu::TextureViewDescriptor::default());
+        self.paint(under, &view, w, h, false, what)?;
+        let blending = Instant::now();
+        self.blend.draw_over(&self.device, &self.queue, from, to, weights, target);
+        self.held.since(Part::Paint, what, blending);
+        Ok(())
     }
 
     /// True while the wash over identified screens is still breathing, so they are drawn at
@@ -5209,20 +5405,36 @@ impl Output {
         };
         let (w, h) = self.preview_size();
         let looking = self.preview_audience();
-        let steady = if whole { None } else { self.steady_scene(looking, frame, w, h) };
-        let scene = steady.unwrap_or_else(|| self.scene_for(looking, frame, w, h));
         // A video's new picture during a fade: the fade goes on, towards the newer picture.
-        if !new_picture && let Some(fade) = self.preview_fade.take() {
-            // (Nothing is cached while a video plays, so this fade draws both pictures again.)
-            self.preview_fade = Some(Fade { from: fade.from, to: scene, cache: None });
+        if !new_picture && let Some(mut fade) = self.preview_fade.take() {
+            // Two slides kept over the video stay as they are, the video moving under them.
+            // Any other fade draws both pictures again, the newer one made with this picture.
+            let holds = !whole && fade.over.as_ref().is_some_and(|over| self.over_holds(over, frame));
+            if !holds {
+                fade.to = self.scene_for(looking, frame, w, h);
+                fade.cache = None;
+                fade.over = None;
+            }
+            self.preview_fade = Some(fade);
             return self.step_live_preview(None);
         }
-        let before = self.preview_fade.take().map(|fade| fade.to).or_else(|| self.preview_shown.take());
+        let steady = if whole { None } else { self.steady_scene(looking, frame, w, h) };
+        let scene = steady.unwrap_or_else(|| self.scene_for(looking, frame, w, h));
+        let (before, kept) = match self.preview_fade.take() {
+            Some(fade) => (Some(fade.to), fade.over.map(|over| over.to)),
+            None => (self.preview_shown.take(), None),
+        };
         match before {
             Some(from) if new_picture && self.fading.is_some() => {
-                let sides = Sides { from: &from, painted: None, to: &scene };
-                let cache = self.cache_sides(For::Preview, self.see_through(looking).is_some(), sides, w, h);
-                self.preview_fade = Some(Fade { from, to: scene, cache });
+                let kept = kept.or_else(|| self.take_steady_before(looking, w, h));
+                let over = self.sides_over_video(For::Preview, looking, frame, kept, w, h);
+                let cache = if over.is_some() {
+                    None
+                } else {
+                    let sides = Sides { from: &from, painted: None, to: &scene };
+                    self.cache_sides(For::Preview, self.see_through(looking).is_some(), sides, w, h)
+                };
+                self.preview_fade = Some(Fade { from, to: scene, cache, over });
                 self.step_live_preview(Some(0.0));
             }
             // A picture that was not painted is not the one the preview shows.
@@ -5240,15 +5452,23 @@ impl Output {
         let amount =
             amount.unwrap_or_else(|| self.fading.map_or(1.0, |(started, look)| fade_amount(started, look.duration())));
         if amount >= 1.0 {
-            let Fade { from, to, .. } = fade;
-            let painted = self.paint_live_preview(Draw::Scene(&to));
+            // (Two slides kept over a video end on the new one's texture over the video, which
+            // is then the slide kept there: the slide is not drawn again.)
+            let painted = match fade.over_ended() {
+                Some(ended) => self.paint_live_preview(ended),
+                None => self.paint_live_preview(Draw::Scene(&fade.to)),
+            };
+            let Fade { from, to, over, .. } = fade;
+            if painted && let Some(over) = over {
+                self.keep_steady(over.to);
+            }
             self.preview_shown = Some(if painted { to } else { from });
             return;
         }
         let (w, h) = self.preview_size();
         let look = self.fading.map_or(sp_model::Transition::default(), |(_, look)| look);
-        if let Some((from, to, weights)) = fade.blend(look, amount) {
-            self.paint_live_preview(Draw::Blend(from, to, weights));
+        if let Some(plain) = fade.plain(look, amount) {
+            self.paint_live_preview(plain);
         } else {
             let mixing = Instant::now();
             let mixed = fade.mixed(look, amount, w, h);
@@ -5290,6 +5510,7 @@ impl Output {
                     Err(sp_render::PaintError::Failed("the fade's pictures are not the preview's size".to_owned()))
                 }
             }
+            Draw::Over(from, to, weights) => self.paint_over_video(from, to, weights, &target, For::Preview),
         };
         if let Err(e) = painted {
             self.preview_state.failed(&e);
@@ -5372,8 +5593,9 @@ impl Output {
         // A whole drawing is made for anything that could change a slide: the slides kept over
         // a video are made again from what is shown now. It is the drawing a window uncovered
         // during a fade was owed, too.
+        // (Those kept until now are what a fade to the next slide starts from.)
         if which == Which::All {
-            self.steady.clear();
+            self.steady_before = std::mem::take(&mut self.steady);
             self.draw_when_faded = false;
         }
         // How far a fade already under way has got, before the clock is started again.
@@ -5425,16 +5647,27 @@ impl Output {
             // was painted (a picture that could not be painted left it as it was, and so did
             // one that reached no window), and a cached fade starts from a copy of it.
             let painted = (target.fade.is_none() && target.shown.is_some()).then(|| target.texture.clone());
-            let before = match target.fade.take() {
-                Some(fade) => Some(fade_start(fade.from, fade.to, amount.unwrap_or(1.0), new_picture)),
-                None => target.shown.take(),
+            // (A fade over a video cut short by a new picture hands on the slide it was going to,
+            // in its texture, as the side the next fade starts from.)
+            let (before, kept) = match target.fade.take() {
+                Some(fade) => {
+                    let kept = fade.over.filter(|_| new_picture).map(|over| over.to);
+                    (Some(fade_start(fade.from, fade.to, amount.unwrap_or(1.0), new_picture)), kept)
+                }
+                None => (target.shown.take(), None),
             };
             match before {
                 Some(from) if fades => {
                     let see_through = self.see_through(id).is_some();
-                    let sides = Sides { from: &from, painted: painted.as_ref(), to: &scene };
-                    let cache = self.cache_sides(For::Window(id), see_through, sides, w, h);
-                    self.targets[index].fade = Some(Fade { from, to: scene, cache });
+                    let kept = kept.or_else(|| self.take_steady_before(id, w, h));
+                    let over = self.sides_over_video(For::Window(id), id, &frame, kept, w, h);
+                    let cache = if over.is_some() {
+                        None
+                    } else {
+                        let sides = Sides { from: &from, painted: painted.as_ref(), to: &scene };
+                        self.cache_sides(For::Window(id), see_through, sides, w, h)
+                    };
+                    self.targets[index].fade = Some(Fade { from, to: scene, cache, over });
                     fading = true;
                 }
                 // A picture that could not be painted was never shown: the next fade starts
@@ -5463,6 +5696,8 @@ impl Output {
             let for_time = which != Which::Moving;
             self.draw_live_preview(&frame, PreviewAsk { new_picture, audience, stage, for_time }, which == Which::All);
         }
+        // The slides kept before this drawing that no fade took are let go.
+        self.steady_before.clear();
         if fading || ndi_fading {
             self.fade_step();
         }
@@ -5969,8 +6204,12 @@ impl Output {
     /// The two sides are drawn once into textures when nothing moves on them (`cache_sides`),
     /// unless a window of NDI's size shows the same picture: its steps are copied back instead.
     fn begin_ndi_fades(&mut self, frame: &Frame, new_picture: bool, amount: Option<f32>) -> bool {
+        // (A fade over a video cut short by a new picture hands on the slide it was going to, in
+        // its texture, as a window's does.)
+        let mut handed_on = Vec::new();
         for NdiFade { of, fade, .. } in std::mem::take(&mut self.ndi_fades) {
-            let Fade { from, to, .. } = fade;
+            let Fade { from, to, over, .. } = fade;
+            handed_on.extend(over.filter(|_| new_picture).map(|over| over.to));
             self.ndi_shown.retain(|(have, _)| *have != of);
             self.ndi_shown.push((of, fade_start(from, to, amount.unwrap_or(1.0), new_picture)));
         }
@@ -5990,13 +6229,23 @@ impl Output {
             let (_, from) = self.ndi_shown.swap_remove(at);
             let to = self.scene_for(of, frame, w, h);
             let in_a_window = (0..self.targets.len()).any(|index| self.window_is_ndi_picture(index, of));
-            let cache = if in_a_window {
+            // Two slides kept over a playing video fade as a window's do (`sides_over_video`).
+            // (A window's own slide of this size and screen is left for the window's fade.)
+            let over = if in_a_window {
+                None
+            } else {
+                let kept = (handed_on.iter().position(|kept: &Steady| kept.id == of))
+                    .map(|at| handed_on.swap_remove(at))
+                    .or_else(|| self.take_steady_before(of, w, h));
+                self.sides_over_video(For::Ndi(of), of, frame, kept, w, h)
+            };
+            let cache = if in_a_window || over.is_some() {
                 None
             } else {
                 let sides = Sides { from: &from, painted: None, to: &to };
                 self.cache_sides(For::Ndi(of), self.see_through(of).is_some(), sides, w, h)
             };
-            self.ndi_fades.push(NdiFade { of, fade: Fade { from, to, cache }, built: self.video_moves });
+            self.ndi_fades.push(NdiFade { of, fade: Fade { from, to, cache, over }, built: self.video_moves });
         }
         !self.ndi_fades.is_empty()
     }
@@ -6014,18 +6263,33 @@ impl Output {
         let of = self.ndi_fades[at].of;
         let see_through = self.see_through(of).is_some();
         if self.ndi_fades[at].built != self.video_moves {
-            let fresh = self.scene_for(of, frame, w, h);
             let moves = self.video_moves;
-            let fading = &mut self.ndi_fades[at];
-            // The sides are cached only while nothing moves.
-            fading.fade.cache = None;
-            fading.fade.to = fresh;
-            fading.built = moves;
+            // Two slides kept over the video stay as they are, the video moving under them.
+            let holds = self.ndi_fades[at].fade.over.as_ref().is_some_and(|over| self.over_holds(over, frame));
+            if holds {
+                self.ndi_fades[at].built = moves;
+            } else {
+                let fresh = self.scene_for(of, frame, w, h);
+                let fading = &mut self.ndi_fades[at];
+                // The sides are cached whole only while nothing moves.
+                fading.fade.cache = None;
+                fading.fade.over = None;
+                fading.fade.to = fresh;
+                fading.built = moves;
+            }
         }
         let (amount, look) = match self.fading {
             Some((started, look)) => (fade_amount(started, look.duration()), look),
             None => (1.0, self.look),
         };
+        if let Some(over) = self.ndi_fades[at].fade.over.take() {
+            // (At its end, the new slide alone over the video, whatever kind the fade was.)
+            let ended = sp_render::Weights { from: 0.0, to: 1.0, plus: [0.0; 3] };
+            let weights = sp_render::blend_weights(look.kind, amount).filter(|_| amount < 1.0).unwrap_or(ended);
+            let painted = self.paint_over_video(&over.from, &over.to.side, weights, target, For::Ndi(of));
+            self.ndi_fades[at].fade.over = Some(over);
+            return painted;
+        }
         let mixing = Instant::now();
         let fade = &self.ndi_fades[at].fade;
         let scene = if amount >= 1.0 {
@@ -6094,6 +6358,10 @@ impl Output {
         for NdiFade { of, fade, .. } in std::mem::take(&mut self.ndi_fades) {
             self.ndi_shown.retain(|(have, _)| *have != of);
             self.ndi_shown.push((of, fade.to));
+            // The slide it went to, kept over a video, is the one drawn over it from now on.
+            if let Some(over) = fade.over {
+                self.keep_steady(over.to);
+            }
         }
         let now = Instant::now();
         if !whole {
@@ -6159,14 +6427,18 @@ impl Output {
         let amount = fade_amount(started, look.duration());
         let cached = self.targets.iter().any(|target| target.fade.as_ref().is_some_and(|fade| fade.cache.is_some()))
             || self.ndi_fades.iter().any(|fading| fading.fade.cache.is_some());
+        let over = self.targets.iter().any(|target| target.fade.as_ref().is_some_and(|fade| fade.over.is_some()))
+            || self.ndi_fades.iter().any(|fading| fading.fade.over.is_some());
         let mut drawn = self.fade_drawn.filter(|drawn| drawn.since == started).unwrap_or(FadeDrawn {
             since: started,
             steps: 0,
             cached: false,
+            over: false,
             sent: 0,
         });
         drawn.steps += 1;
         drawn.cached |= cached;
+        drawn.over |= over;
         self.fade_drawn = Some(drawn);
         // A video playing behind the new slide keeps moving through the fade: each new picture
         // of it builds the picture being faded to again.
@@ -6178,12 +6450,18 @@ impl Output {
                     let target = &self.targets[index];
                     (target.id, target.config.width, target.config.height)
                 };
-                if self.targets[index].fade.is_some() {
+                // Two slides kept over the video stay as they are: its new picture is painted
+                // under them by the step below, and nothing of either slide is drawn again.
+                let holds = (self.targets[index].fade.as_ref().and_then(|fade| fade.over.as_ref()))
+                    .is_some_and(|over| self.over_holds(over, &frame));
+                if self.targets[index].fade.is_some() && !holds {
                     let fresh = self.scene_for(id, &frame, w, h);
                     if let Some(fade) = self.targets[index].fade.as_mut() {
-                        // A video came after the fade began (the sides are cached only while
-                        // nothing moves): it draws both slides again at each step, as before.
+                        // A video came after the fade began (the sides are cached whole only
+                        // while nothing moves): it draws both slides again at each step, as
+                        // before.
                         fade.cache = None;
+                        fade.over = None;
                         fade.to = fresh;
                     }
                 }
@@ -6210,12 +6488,23 @@ impl Output {
                 // window keeps the one the fade started from, for the next fade to start from.
                 // (The textures of a cached fade go with it.)
                 let id = self.targets[index].id;
-                let whole = if self.see_through(id).is_some() { None } else { fade.blend(look, 1.0) };
+                //
+                // Two slides kept over a playing video end the same way: the new one's texture
+                // over the video's picture, and that texture is then the slide kept over the
+                // video (`steady_scene`), which used to be drawn into one a second time.
+                let whole = if self.see_through(id).is_some() {
+                    None
+                } else {
+                    fade.over_ended().or_else(|| fade.plain(look, 1.0))
+                };
                 let painted = match whole {
-                    Some((from, to, weights)) => self.present_draw(index, Draw::Blend(from, to, weights)),
+                    Some(whole) => self.present_draw(index, whole),
                     None => self.present(index, &fade.to),
                 };
-                let Fade { from, to, .. } = fade;
+                let Fade { from, to, over, .. } = fade;
+                if painted && let Some(over) = over {
+                    self.keep_steady(over.to);
+                }
                 stepped.extend(painted.then_some(index));
                 self.targets[index].shown = Some(if painted { to } else { from });
             } else {
@@ -6224,9 +6513,11 @@ impl Output {
                 // On a see-through screen, a true cross-fade (see `see_through_transition`).
                 // A cached fade that is a plain sum of its two pictures is one pass over their
                 // textures; any other is drawn by the renderer (from the textures if cached).
-                let plain = if self.see_through(id).is_some() { None } else { fade.blend(look, amount) };
-                let painted = if let Some((from, to, weights)) = plain {
-                    self.present_draw(index, Draw::Blend(from, to, weights))
+                // Two slides kept over a playing video are one pass over theirs, on the video's
+                // newest picture.
+                let plain = if self.see_through(id).is_some() { None } else { fade.plain(look, amount) };
+                let painted = if let Some(plain) = plain {
+                    self.present_draw(index, plain)
                 } else {
                     let mixing = Instant::now();
                     let scene = if self.see_through(id).is_some() {
@@ -6281,7 +6572,7 @@ impl Output {
                         look.kind.name(),
                         drawn.steps,
                         drawn.steps as f32 / seconds,
-                        if drawn.cached { "from textures of the two slides" } else { "from the slides" }
+                        fade_road_words(drawn.cached, drawn.over)
                     ),
                 );
             }
@@ -6390,6 +6681,10 @@ impl Output {
                     Err(sp_render::PaintError::Failed("the fade's pictures are not this window's size".to_owned()))
                 }
             }
+            Draw::Over(from, to, weights) => {
+                let texture = self.targets[index].texture.clone();
+                self.paint_over_video(from, to, weights, &texture, For::Window(id))
+            }
         };
         let until = self.windows_until();
         // Testing aid: SOFTPRESENTER_OUTPUT_PANIC's `present` (see `PretendPanic`).
@@ -6464,6 +6759,7 @@ impl Output {
             let fresh = self.scene_for(id, &frame, w, h);
             if let Some(fade) = self.targets[index].fade.as_mut() {
                 fade.cache = None;
+                fade.over = None;
                 fade.to = fresh;
             }
         }
@@ -6472,6 +6768,7 @@ impl Output {
             let fresh = self.scene_for(self.ndi_fades[at].of, &frame, w, h);
             let fade = &mut self.ndi_fades[at].fade;
             fade.cache = None;
+            fade.over = None;
             fade.to = fresh;
         }
         if self.preview_fade.is_some() {
@@ -6479,6 +6776,7 @@ impl Output {
             let fresh = self.scene_for(self.preview_audience(), &frame, w, h);
             if let Some(fade) = self.preview_fade.as_mut() {
                 fade.cache = None;
+                fade.over = None;
                 fade.to = fresh;
             }
         }
@@ -9096,6 +9394,49 @@ mod tests {
         assert!(Which::All.takes(words_only.0, words_only.1));
         // Only the stage screens' own sources are told the time may have changed.
         assert!(NdiChange::Stage.touches(true) && !NdiChange::Stage.touches(false));
+    }
+
+    /// A fade between two slides over a playing video is drawn from textures of the two only
+    /// where it is the same picture as the fade drawn from the slides: a kind that is a plain
+    /// sum of its two pictures, on a screen that shows a slide over the video and nothing else
+    /// that moves, from a slide already kept over that same video for that screen.
+    #[test]
+    fn a_fade_over_a_video_is_drawn_from_textures_only_where_that_is_the_same_picture() {
+        use sp_model::TransitionKind as K;
+        let road = OverVideoRoad {
+            switch: true,
+            slow: false,
+            kind: K::Dissolve,
+            allowed: true,
+            kept_here: true,
+            same_video: true,
+        };
+        for kind in [K::Dissolve, K::Fade, K::FadeBlack, K::FadeWhite] {
+            assert!(fades_over_video(OverVideoRoad { kind, ..road }), "{kind:?}");
+        }
+        // The kinds that clip or move a picture are drawn from the slides over a video, as before.
+        for kind in [K::Cut, K::Wipe, K::Push, K::Iris, K::Split, K::Clock, K::Blinds, K::Checkerboard, K::Flip] {
+            assert!(!fades_over_video(OverVideoRoad { kind, ..road }), "{kind:?}");
+        }
+        // The way back (SOFTPRESENTER_FADE_CACHE=0), and a GPU that was too slow in this drawing.
+        assert!(!fades_over_video(OverVideoRoad { switch: false, ..road }));
+        assert!(!fades_over_video(OverVideoRoad { slow: true, ..road }));
+        // A see-through screen, a stage screen, a key, a video in a box, the screens off.
+        assert!(!fades_over_video(OverVideoRoad { allowed: false, ..road }));
+        // No slide kept for this screen at this size (the first drawing over the video).
+        assert!(!fades_over_video(OverVideoRoad { kept_here: false, ..road }));
+        // The video started, stopped or changed with the slide.
+        assert!(!fades_over_video(OverVideoRoad { same_video: false, ..road }));
+    }
+
+    /// The fade's log line says which way it was drawn; the words for a fade with no video
+    /// stay as they were, and those over a video begin with them.
+    #[test]
+    fn a_fades_log_line_says_how_it_was_drawn() {
+        assert_eq!(fade_road_words(false, false), "from the slides");
+        assert_eq!(fade_road_words(true, false), "from textures of the two slides");
+        assert_eq!(fade_road_words(false, true), "from textures of the two slides, over the video's pictures");
+        assert!(fade_road_words(true, true).starts_with(fade_road_words(true, false)));
     }
 
     #[test]
