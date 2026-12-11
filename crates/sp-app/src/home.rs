@@ -15738,6 +15738,84 @@ mod tests {
     /// - On a slide's middle: that slide's picture ringed in ink, 3 points, with its label.
     /// - In the room after the last slide: the bar after the last slide; it becomes the last.
     #[test]
+    fn a_slides_lamp_is_lit_in_its_groups_colour_and_turns_red_as_the_slide_goes_on_screen() {
+        use crate::kit;
+        use crate::studio::{KEY_EDGE, TALLY};
+        let blue = Rgba { r: 0x3b, g: 0x82, b: 0xf6, a: 255 };
+        let mut song = parse_song_text("Song", "Slide 0\n\nSlide 1\n\nSlide 2\n");
+        // A group for each slide.
+        let slides = std::mem::take(&mut song.groups).into_iter().flat_map(|group| group.slides);
+        song.groups = slides
+            .map(|slide| sp_model::Group {
+                id: sp_model::Uuid::new_v4(),
+                name: "Verse".into(),
+                color: blue,
+                slides: vec![slide],
+            })
+            .collect();
+        assert_eq!(song.groups.len(), 3);
+        // The second slide is in no group.
+        song.groups[1].name.clear();
+        let mut show = Show::new(vec![Arc::new(song)]);
+        let mut state = HomeState::default();
+        assert!(state.transition.duration() > 0.0, "the usual transition is no cut");
+        let mut run = MediaRun::new(1280.0);
+        run.settle(&show, &mut state);
+        let tiles: Vec<Rect> = state.slide_rects.iter().map(|(_, rect)| *rect).collect();
+        assert_eq!(tiles.len(), 3);
+        // The discs drawn in a tile's strip, without the small dots of its "more" button: (how
+        // wide, the colour), the widest first.
+        let discs = |run: &MediaRun, tile: Rect| {
+            let strip = Rect::from_min_max(pos2(tile.min.x, tile.max.y - 28.0), tile.max);
+            let mut found: Vec<(f32, Color32)> = run
+                .drawn
+                .iter()
+                .filter_map(|shape| match shape {
+                    egui::Shape::Circle(disc) if strip.contains(disc.center) && disc.radius >= 3.0 => {
+                        Some((disc.radius * 2.0, disc.fill))
+                    }
+                    _ => None,
+                })
+                .collect();
+            found.sort_by(|a, b| b.0.total_cmp(&a.0));
+            found
+        };
+        let blue = color32(blue);
+        // In a group: 7 across in its colour, with a ring and a glow round it.
+        let lit = |colour: Color32, light: f32| {
+            vec![
+                (17.0, colour.gamma_multiply(0.10 * light)),
+                (12.0, colour.gamma_multiply(0.26 * light)),
+                (7.0, colour),
+            ]
+        };
+        assert_eq!(discs(&run, tiles[0]), lit(blue, kit::SLIDE_LAMP_OWN));
+        assert_eq!(discs(&run, tiles[2]), lit(blue, kit::SLIDE_LAMP_OWN));
+        // In no group: dark, nothing round it.
+        assert_eq!(discs(&run, tiles[1]), vec![(7.0, KEY_EDGE)]);
+        // The first slide goes on screen: its lamp is on its way to red while the screens are on
+        // their way to the slide, then it is a lit layer key's lamp.
+        show.apply(Command::GoTo(SlideRef { presentation: 0, slide: 0 }));
+        run.frame(&show, &mut state, Vec::new());
+        run.frame(&show, &mut state, Vec::new());
+        let on_the_way = discs(&run, tiles[0]);
+        let lamp = on_the_way.last().expect("the lamp").1;
+        assert!(lamp != blue && lamp != TALLY, "between its group's colour and red: {lamp:?}");
+        for _ in 0..50 {
+            run.frame(&show, &mut state, Vec::new());
+        }
+        assert_eq!(discs(&run, tiles[0]), lit(TALLY, 1.0));
+        assert_eq!(discs(&run, tiles[2]), lit(blue, kit::SLIDE_LAMP_OWN), "the others stay as they were");
+        // It leaves the screen: back to its group's colour.
+        show.apply(Command::GoTo(SlideRef { presentation: 0, slide: 2 }));
+        for _ in 0..50 {
+            run.frame(&show, &mut state, Vec::new());
+        }
+        assert_eq!(discs(&run, tiles[0]), lit(blue, kit::SLIDE_LAMP_OWN));
+        assert_eq!(discs(&run, tiles[2]), lit(TALLY, 1.0));
+    }
+
+    #[test]
     fn media_carried_over_the_tiles_shows_one_bar_or_rings_the_slide_it_goes_behind() {
         use crate::studio::TEXT;
         let mut show = show(3);

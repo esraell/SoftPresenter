@@ -2161,8 +2161,10 @@ pub fn list_picture(
     );
     let mut start = drawn.max.x + 7.0;
     if let Some(dot) = look.dot {
-        ui.painter().circle_filled(pos2(start + 4.0, middle), 4.0, dot);
-        start += 8.0 + 7.0;
+        // As wide as a slide's lamp in the Show view, with the same room at its sides.
+        let room = kit::SLIDE_LAMP_ROOM;
+        ui.painter().circle_filled(pos2(start + room + kit::SLIDE_LAMP / 2.0, middle), kit::SLIDE_LAMP / 2.0, dot);
+        start += room + kit::SLIDE_LAMP + room + 7.0;
     }
     let right = picture.max.x - 3.0;
     // Only a strip in sight is measured (a name too long is measured once for each letter cut).
@@ -2542,6 +2544,55 @@ impl RowShape {
     }
 }
 
+/// How wide and high the mark of a row's kind is, at its right.
+const KIND_MARK: f32 = 16.0;
+
+/// The mark of a service list's row, by what the row is: none for a song.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RowKind {
+    Song,
+    Passage,
+    Video,
+    Picture,
+    MediaPlaylist,
+    Place,
+}
+
+fn kind_mark(kind: RowKind) -> Option<Icon> {
+    match kind {
+        RowKind::Song => None,
+        RowKind::Passage => Some(Icon::KindPassage),
+        RowKind::Video => Some(Icon::KindVideo),
+        RowKind::Picture => Some(Icon::KindPicture),
+        RowKind::MediaPlaylist => Some(Icon::KindPlaylist),
+        RowKind::Place => Some(Icon::KindPlace),
+    }
+}
+
+/// What a kind's mark says when the pointer rests on it (nothing for a mark of another list).
+fn kind_words(mark: Icon) -> &'static str {
+    match mark {
+        Icon::KindPassage => t("left.mark.passage", "A Bible passage"),
+        Icon::KindVideo => t("left.mark.video", "A video"),
+        Icon::KindPicture => t("left.mark.picture", "A picture"),
+        Icon::KindPlaylist => t("left.mark.media_playlist", "A media playlist, played in turn"),
+        Icon::KindPlace => t("left.mark.place", "An empty place"),
+        _ => "",
+    }
+}
+
+/// The colour of a row's kind mark: the dim ink, the full ink on the open row and on the row on
+/// screen, and fainter when what the row names has gone.
+fn kind_ink(look: &ListRow) -> Color32 {
+    if look.chosen || look.live {
+        TEXT
+    } else if look.faint && look.icon != Some(Icon::KindPlace) {
+        TEXT_DIM.gamma_multiply(0.45)
+    } else {
+        TEXT_DIM
+    }
+}
+
 /// Lays out a row's words for a row `width` wide: the room for the title is what is left between
 /// the number at the left, and the "more" button and the kind's mark, the dot or the count at
 /// the right.
@@ -2676,8 +2727,10 @@ fn list_row(ui: &mut egui::Ui, look: &ListRow) -> (egui::Response, Rect) {
     if look.live && look.number.is_none() {
         paint_tally(ui.painter(), pos2(right - 4.0, row.center().y));
     } else if let Some(icon) = look.icon {
-        let mark = Rect::from_center_size(pos2(right - 7.0, row.center().y), vec2(14.0, 14.0));
-        icons::paint(ui.painter(), icon, mark, TEXT_FAINT);
+        let mark = Rect::from_center_size(pos2(right - KIND_MARK / 2.0, row.center().y), egui::Vec2::splat(KIND_MARK));
+        icons::paint(ui.painter(), icon, mark, kind_ink(look));
+        // Only hovering: a click on the mark is still a click on the row.
+        ui.interact(mark, response.id.with("kind"), Sense::hover()).status(kind_words(icon));
     } else if let Some(count) = look.count.filter(|count| *count > 0) {
         ui.painter().text(
             pos2(right, row.center().y),
@@ -5614,7 +5667,7 @@ fn playlist_items(ui: &mut egui::Ui, show: &Show, state: &mut HomeState, command
                 Item::Song { .. } => {
                     let live = Some(index) == slide_live;
                     (
-                        None,
+                        kind_mark(RowKind::Song),
                         song.is_none(),
                         live,
                         t("left.item.gone.song", "This presentation is not open in the library"),
@@ -5622,29 +5675,29 @@ fn playlist_items(ui: &mut egui::Ui, show: &Show, state: &mut HomeState, command
                 }
                 Item::Passage(_) => {
                     let live = Some(index) == slide_live;
-                    (Some(Icon::Book), false, live, "")
+                    (kind_mark(RowKind::Passage), false, live, "")
                 }
                 Item::Media { id, .. } => {
                     let found = show.media().iter().position(|media| media.id == *id);
                     let video = found.is_some_and(|at| crate::media::is_video(&show.media()[at].path));
-                    let icon = if video { Icon::Film } else { Icon::Picture };
+                    let icon = kind_mark(if video { RowKind::Video } else { RowKind::Picture });
                     let live =
                         found.is_some() && found == show.live_media() || crate::announcements::shows_item(state, *id);
                     let gone = t("left.item.gone.media", "This picture or video is no longer in the media bin");
-                    (Some(icon), found.is_none(), live, gone)
+                    (icon, found.is_none(), live, gone)
                 }
                 Item::MediaPlaylist { id, .. } => {
                     let found = state.media_playlists.iter().any(|playlist| playlist.id == *id);
                     let live = state.media_playing == Some(*id) || crate::announcements::plays_playlist(state, *id);
                     (
-                        Some(Icon::Loop),
+                        kind_mark(RowKind::MediaPlaylist),
                         !found,
                         live,
                         t("left.item.gone.media_playlist", "This media playlist has been deleted"),
                     )
                 }
                 // Not missing, but faint: a place kept for something to come.
-                Item::Placeholder { .. } => (Some(Icon::Target), true, false, ""),
+                Item::Placeholder { .. } => (kind_mark(RowKind::Place), true, false, ""),
                 Item::Header { .. } => continue,
             };
             let chosen = state.services.chosen == Some(index);
@@ -12431,6 +12484,38 @@ pub mod tests {
         let passage = ListRow { icon: Some(Icon::Book), ..item_look("Psalm 23") };
         assert_eq!(row_shape(&ctx, &item_look("Blessed Assurance"), ROW_WIDTH).room, 142.0);
         assert_eq!(row_shape(&ctx, &passage, ROW_WIDTH).room, 120.0);
+    }
+
+    #[test]
+    fn each_kind_of_row_has_its_mark_and_a_song_has_none() {
+        assert_eq!(kind_mark(RowKind::Song), None);
+        let kinds = [
+            (RowKind::Passage, Icon::KindPassage, "A Bible passage"),
+            (RowKind::Video, Icon::KindVideo, "A video"),
+            (RowKind::Picture, Icon::KindPicture, "A picture"),
+            (RowKind::MediaPlaylist, Icon::KindPlaylist, "A media playlist, played in turn"),
+            (RowKind::Place, Icon::KindPlace, "An empty place"),
+        ];
+        for (kind, mark, words) in kinds {
+            assert_eq!(kind_mark(kind), Some(mark));
+            // Each says what it is when the pointer rests on it.
+            assert_eq!(kind_words(mark), words);
+        }
+        assert_eq!(kind_words(Icon::Book), "", "a mark of another list says nothing here");
+    }
+
+    #[test]
+    fn a_kinds_mark_is_dim_and_in_full_ink_on_the_open_row_and_the_row_on_screen() {
+        let video = || ListRow { icon: Some(Icon::KindVideo), ..item_look("Welcome") };
+        assert_eq!(kind_ink(&video()), TEXT_DIM);
+        assert_eq!(kind_ink(&ListRow { chosen: true, ..video() }), TEXT);
+        assert_eq!(kind_ink(&ListRow { live: true, ..video() }), TEXT);
+        // What the row names has gone: fainter. An empty place is faint by its words alone.
+        assert_eq!(kind_ink(&ListRow { faint: true, ..video() }), TEXT_DIM.gamma_multiply(0.45));
+        let place = ListRow { icon: Some(Icon::KindPlace), faint: true, ..item_look("Sermon") };
+        assert_eq!(kind_ink(&place), TEXT_DIM);
+        // The mark is 16 across, and the room for the title is what it was.
+        assert_eq!(KIND_MARK, 16.0);
     }
 
     #[test]

@@ -262,8 +262,7 @@ fn system_reduces_motion() -> bool {
 /// window opens. Asks for the window to be drawn again only while the value is moving.
 pub fn glide(ctx: &egui::Context, id: egui::Id, to: f32, lasts: f32, ease: Ease) -> f32 {
     let now = ctx.input(|input| input.time);
-    // A length that is no number counts as none: the value is there at once.
-    let lasts = if reduce_motion() || !lasts.is_finite() { 0.0 } else { lasts };
+    let lasts = glide_lasts(lasts, reduce_motion());
     let kept: Option<Glide> = ctx.data(|data| data.get_temp(id));
     let next = kept.unwrap_or_else(|| Glide::resting(to)).toward(now, to, lasts, ease);
     if kept != Some(next) {
@@ -273,6 +272,12 @@ pub fn glide(ctx: &egui::Context, id: egui::Id, to: f32, lasts: f32, ease: Ease)
         ctx.request_repaint();
     }
     next.at(now)
+}
+
+/// How long a glide asked to last `lasts` seconds takes: no time at all with reduce motion, or
+/// for a length that is no number.
+fn glide_lasts(lasts: f32, reduce: bool) -> f32 {
+    if reduce || !lasts.is_finite() { 0.0 } else { lasts }
 }
 
 /// How lit the thing kept under `id` is now, from 0 (dark) to 1, as it follows `lit` at `pace`.
@@ -672,12 +677,42 @@ pub fn lamp(ui: &egui::Ui, centre: egui::Pos2, size: f32, id: egui::Id, lit: Opt
 
 /// A lamp `amount` lit (0 to 1) in `colour`, for one whose amount is kept elsewhere.
 pub fn paint_lamp(painter: &egui::Painter, centre: egui::Pos2, size: f32, colour: Color32, amount: f32) {
-    let radius = size / 2.0;
+    paint_halo(painter, centre, size, colour, amount);
+    painter.circle_filled(centre, size / 2.0, mixed(colour, SOCKET, amount));
+}
+
+/// The light round a lamp `size` across: its ring and its glow, `amount` strong (0 to 1).
+fn paint_halo(painter: &egui::Painter, centre: egui::Pos2, size: f32, colour: Color32, amount: f32) {
     if amount > 0.0 {
+        let radius = size / 2.0;
         painter.circle_filled(centre, radius + 5.0, colour.gamma_multiply(0.10 * amount));
         painter.circle_filled(centre, radius + 2.5, colour.gamma_multiply(0.26 * amount));
     }
-    painter.circle_filled(centre, radius, mixed(colour, SOCKET, amount));
+}
+
+/// How wide a slide's lamp is, in its strip between the number and the name.
+pub const SLIDE_LAMP: f32 = 7.0;
+/// The room at each side of a slide's lamp.
+pub const SLIDE_LAMP_ROOM: f32 = 2.0;
+/// How strong the light round a slide's lamp in its group's colour is, beside a lit layer key's
+/// (a ring at 22% for the key's 25%).
+pub const SLIDE_LAMP_OWN: f32 = 0.88;
+
+/// The colour of a slide's lamp and how strong the light round it is: `own` is its group's
+/// colour (none for a slide in no group, whose lamp is dark with no light round it), and `live`
+/// how far the slide is on screen (0 to 1), where the lamp is a lit layer key's.
+pub fn slide_lamp_look(own: Option<Color32>, live: f32) -> (Color32, f32) {
+    let live = live.clamp(0.0, 1.0);
+    let colour = mixed(HOT, own.unwrap_or(KEY_EDGE), live);
+    let resting = if own.is_some() { SLIDE_LAMP_OWN } else { 0.0 };
+    (colour, resting + (1.0 - resting) * live)
+}
+
+/// A slide's lamp centred on `centre` ([`slide_lamp_look`]).
+pub fn paint_slide_lamp(painter: &egui::Painter, centre: egui::Pos2, own: Option<Color32>, live: f32) {
+    let (colour, light) = slide_lamp_look(own, live);
+    paint_halo(painter, centre, SLIDE_LAMP, colour, light);
+    painter.circle_filled(centre, SLIDE_LAMP / 2.0, colour);
 }
 
 // ───────────────────────────── keys ─────────────────────────────
@@ -2582,6 +2617,50 @@ mod tests {
         frame(&ctx, 0.0, Vec::new(), &mut |ui| seen = glide(ui.ctx(), id, 0.0, f32::NAN, Ease::Linear));
         frame(&ctx, 0.1, Vec::new(), &mut |ui| seen = glide(ui.ctx(), id, 1.0, f32::NAN, Ease::Linear));
         assert_eq!(seen, 1.0);
+    }
+
+    #[test]
+    fn a_slides_lamp_is_its_groups_colour_dark_in_no_group_and_a_lit_keys_red_on_screen() {
+        let blue = Color32::from_rgb(0x3b, 0x82, 0xf6);
+        assert_eq!((SLIDE_LAMP, SLIDE_LAMP_ROOM), (7.0, 2.0));
+        // In a group: its colour, with a light a little under a lit layer key's (22% for 25%).
+        assert_eq!(slide_lamp_look(Some(blue), 0.0), (blue, 0.88));
+        // In no group: dark, with no light round it.
+        assert_eq!(slide_lamp_look(None, 0.0), (KEY_EDGE, 0.0));
+        // On screen: the red of a lit layer key and its whole light, whatever the group.
+        assert_eq!(slide_lamp_look(Some(blue), 1.0), (HOT, 1.0));
+        assert_eq!(slide_lamp_look(None, 1.0), (HOT, 1.0));
+        // On the way, between the two.
+        let (colour, light) = slide_lamp_look(Some(blue), 0.5);
+        assert_eq!(colour, mixed(HOT, blue, 0.5));
+        assert!((light - 0.94).abs() < 1e-6, "{light}");
+        let (_, light) = slide_lamp_look(None, 0.5);
+        assert_eq!(light, 0.5);
+    }
+
+    #[test]
+    fn a_slides_lamp_changes_over_the_transition_and_at_once_with_reduce_motion() {
+        let ctx = egui::Context::default();
+        let id = egui::Id::unique("a slide's lamp");
+        let mut seen = 0.0;
+        let mut draw = |time: f64, lit: bool, pace: Pace| {
+            frame(&ctx, time, Vec::new(), &mut |ui| seen = lit_amount(ui.ctx(), id, lit, pace));
+            seen
+        };
+        // Over a transition of 0.6 seconds, in a straight line, the same on and off.
+        let pace = Pace::screens(0.6);
+        assert_eq!(draw(0.0, false, pace), 0.0);
+        assert_eq!(draw(1.0, true, pace), 0.0, "it starts from dark");
+        assert!((draw(1.3, true, pace) - 0.5).abs() < 0.01, "half way at half the time");
+        assert_eq!(draw(1.7, true, pace), 1.0);
+        assert_eq!(draw(2.0, false, pace), 1.0);
+        assert!((draw(2.15, false, pace) - 0.75).abs() < 0.01);
+        assert_eq!(draw(2.7, false, pace), 0.0);
+        // With a cut it is there at once.
+        assert_eq!(draw(3.0, true, Pace::screens(0.0)), 1.0);
+        // With reduce motion every glide lasts no time, whatever the transition.
+        assert_eq!(glide_lasts(0.6, true), 0.0);
+        assert_eq!(glide_lasts(0.6, false), 0.6);
     }
 
     #[test]

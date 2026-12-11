@@ -84,12 +84,20 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   double-click puts it on. A click on a group an arrangement sings again picks it at that place
   in the order sung, where Enter puts it (and the outline is drawn); the arrangement's pills still
   go on with one click. A slide in the grid is its picture with a strip under it: its number, its
-  group's dot and name (heavier on the group's first slide), small tags for a hot key, a time
+  group's lamp and name (heavier on the group's first slide), small tags for a hot key, a time
   after which it goes on, actions (the macros it runs counted with them), a transition of its own or being switched off, then a pencil
   (the editor) and ⋯ (its menu, as a right-click). The slide on screen has an orange ring and
   orange words; slides picked out have a blue ring. Click the slide again, or put it on with
   Enter, to show its latest edits. If it is already showing that version, there is no new
-  transition.
+  transition. The lamp in a slide's strip is lit in its group's colour, with a faint ring and
+  glow, on every slide alike; a slide in no group has a dark lamp. While the slide is on screen
+  its lamp is the red lamp of a lit layer key, and it changes over the transition in use (at
+  once with a cut, or with reduce motion). The views in lines keep a flat dot.
+- A playlist's rows have a mark of their kind at the right, in dim lines (in full ink on the
+  open row and on the row on screen): a screen with a play mark for a video, a screen with a
+  sun and hills for a picture, two arrows going round for a media playlist, an open book for a
+  Bible passage, and a dashed square with a plus for an empty place. A song has none. With
+  Quick Help on, each mark says its kind.
 - In the Service view, ↑ and ↓ open the song above or below in the song list (with Shift, picking
   out the songs on the way), or the item above or below in a playlist (passing over headers);
   ← → and Space go on moving the slides.

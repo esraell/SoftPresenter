@@ -103,11 +103,22 @@ pub enum Icon {
     Shapes,
     /// A box with two lines of words in it: a template's box for words.
     WordsBox,
+    /// The kinds of a service list's rows, each drawn on a 16 by 16 grid with lines 1.4 wide and
+    /// round ends: a rounded screen with a filled play mark (a video).
+    KindVideo,
+    /// The same screen with a sun and hills: a picture.
+    KindPicture,
+    /// Two arrows going round: a media playlist.
+    KindPlaylist,
+    /// An open book: a Bible passage.
+    KindPassage,
+    /// A dashed rounded square with a plus: an empty place.
+    KindPlace,
 }
 
 /// Every icon, so a test can draw them all.
 #[cfg(test)]
-pub const ALL: [Icon; 72] = [
+pub const ALL: [Icon; 77] = [
     Icon::Search,
     Icon::Theme,
     Icon::Play,
@@ -180,7 +191,17 @@ pub const ALL: [Icon; 72] = [
     Icon::Letter,
     Icon::Shapes,
     Icon::WordsBox,
+    Icon::KindVideo,
+    Icon::KindPicture,
+    Icon::KindPlaylist,
+    Icon::KindPassage,
+    Icon::KindPlace,
 ];
+
+/// The side of the grid the kinds' pictures are drawn on ([`Icon::KindVideo`] and the rest), and
+/// how wide their lines are on it.
+const KIND_GRID: f32 = 16.0;
+const KIND_LINE: f32 = 1.4;
 
 /// Draws inside a square using coordinates from 0 to 1.
 /// How big the small picture of a shape is beside its name: wider than tall, as a new shape is.
@@ -264,6 +285,30 @@ impl Pen<'_> {
         self.painter.rect_stroke(rect, self.len(radius), self.stroke, StrokeKind::Middle);
     }
 
+    /// A line with round ends through `points`, given on the kinds' grid.
+    fn round(&self, points: &[(f32, f32)]) {
+        let points: Vec<Pos2> = points.iter().map(|(x, y)| self.at(x / KIND_GRID, y / KIND_GRID)).collect();
+        for end in [points.first(), points.last()].into_iter().flatten() {
+            self.painter.circle_filled(*end, self.stroke.width / 2.0, self.stroke.color);
+        }
+        self.painter.add(Shape::line(points, self.stroke));
+    }
+
+    /// The outline of a rectangle with round corners, given on the kinds' grid: its points in
+    /// order, the first again at the end.
+    fn rounded(&self, x0: f32, y0: f32, x1: f32, y1: f32, radius: f32) -> Vec<(f32, f32)> {
+        let corners = [
+            (x1 - radius, y0 + radius, 0.75),
+            (x1 - radius, y1 - radius, 0.0),
+            (x0 + radius, y1 - radius, 0.25),
+            (x0 + radius, y0 + radius, 0.5),
+        ];
+        let mut points: Vec<(f32, f32)> =
+            corners.iter().flat_map(|(x, y, from)| quarter(*x, *y, radius, *from)).collect();
+        points.extend(points.first().copied());
+        points
+    }
+
     fn fill_rect(&self, x0: f32, y0: f32, x1: f32, y1: f32, radius: f32) {
         let rect = Rect::from_min_max(self.at(x0, y0), self.at(x1, y1));
         self.painter.rect_filled(rect, self.len(radius), self.stroke.color);
@@ -280,6 +325,34 @@ impl Pen<'_> {
             .collect();
         self.painter.add(Shape::line(points, self.stroke));
     }
+}
+
+/// A quarter of a circle round (`x`, `y`), clockwise from the angle `from` in turns (0 is right,
+/// 0.25 is down), as points.
+fn quarter(x: f32, y: f32, r: f32, from: f32) -> Vec<(f32, f32)> {
+    let steps = 6;
+    (0..=steps)
+        .map(|i| {
+            let angle = (from + 0.25 * i as f32 / steps as f32) * std::f32::consts::TAU;
+            (x + r * angle.cos(), y + r * angle.sin())
+        })
+        .collect()
+}
+
+/// A curve from `from` to `to` bent by the two points between them (a cubic Bézier), as points
+/// after `from`.
+fn curve(from: (f32, f32), one: (f32, f32), two: (f32, f32), to: (f32, f32)) -> Vec<(f32, f32)> {
+    let steps = 8;
+    (1..=steps)
+        .map(|i| {
+            let t = i as f32 / steps as f32;
+            let u = 1.0 - t;
+            let along = |a: f32, b: f32, c: f32, d: f32| {
+                u * u * u * a + 3.0 * u * u * t * b + 3.0 * u * t * t * c + t * t * t * d
+            };
+            (along(from.0, one.0, two.0, to.0), along(from.1, one.1, two.1, to.1))
+        })
+        .collect()
 }
 
 /// Draws an icon centred in `rect`, as large as fits, in one colour.
@@ -549,6 +622,66 @@ pub fn paint(painter: &Painter, icon: Icon, rect: Rect, color: Color32) {
         Icon::Film => {
             p.rect(0.1, 0.2, 0.9, 0.8, 0.08);
             p.filled(&[(0.42, 0.36), (0.66, 0.5), (0.42, 0.64)]);
+        }
+        Icon::KindVideo | Icon::KindPicture | Icon::KindPlaylist | Icon::KindPassage | Icon::KindPlace => {
+            let k = Pen { painter, square, stroke: Stroke::new(side * KIND_LINE / KIND_GRID, color) };
+            match icon {
+                Icon::KindVideo | Icon::KindPicture => {
+                    k.round(&k.rounded(1.75, 3.25, 14.25, 12.75, 2.2));
+                    if icon == Icon::KindVideo {
+                        // The play mark, filled, with a line 1 wide round it.
+                        let mark =
+                            [(6.7, 5.9), (6.7, 10.1), (10.2, 8.0)].map(|(x, y)| k.at(x / KIND_GRID, y / KIND_GRID));
+                        let edge = Stroke::new(side / KIND_GRID, color);
+                        painter.add(Shape::convex_polygon(mark.to_vec(), color, edge));
+                    } else {
+                        k.circle(5.3 / KIND_GRID, 6.4 / KIND_GRID, 1.0 / KIND_GRID);
+                        k.round(&[(2.3, 11.4), (5.5, 8.6), (7.6, 10.4), (10.1, 7.7), (13.6, 11.2)]);
+                    }
+                }
+                Icon::KindPlaylist => {
+                    let mut over = vec![(2.6, 7.4)];
+                    over.extend(quarter(5.1, 6.5, 2.5, 0.5));
+                    over.push((12.4, 4.0));
+                    k.round(&over);
+                    k.round(&[(10.6, 2.2), (12.5, 4.0), (10.6, 5.8)]);
+                    let mut under = vec![(13.4, 8.6)];
+                    under.extend(quarter(10.9, 9.5, 2.5, 0.0));
+                    under.push((3.6, 12.0));
+                    k.round(&under);
+                    k.round(&[(5.4, 13.8), (3.5, 12.0), (5.4, 10.2)]);
+                }
+                Icon::KindPassage => {
+                    let mut pages = vec![(8.0, 4.4)];
+                    pages.extend(curve((8.0, 4.4), (6.6, 3.4), (4.4, 3.1), (2.0, 3.5)));
+                    pages.push((2.0, 11.8));
+                    pages.extend(curve((2.0, 11.8), (4.4, 11.4), (6.6, 11.7), (8.0, 12.7)));
+                    pages.extend(curve((8.0, 12.7), (9.4, 11.7), (11.6, 11.4), (14.0, 11.8)));
+                    pages.push((14.0, 3.5));
+                    pages.extend(curve((14.0, 3.5), (11.6, 3.1), (9.4, 3.4), (8.0, 4.4)));
+                    k.round(&pages);
+                    k.round(&[(8.0, 4.4), (8.0, 12.7)]);
+                }
+                _ => {
+                    let edge: Vec<Pos2> = k
+                        .rounded(2.5, 2.5, 13.5, 13.5, 2.4)
+                        .iter()
+                        .map(|(x, y)| k.at(x / KIND_GRID, y / KIND_GRID))
+                        .collect();
+                    let unit = side / KIND_GRID;
+                    // Each dash has round ends, as every line of these pictures has.
+                    for dash in Shape::dashed_line(&edge, k.stroke, 2.1 * unit, 2.3 * unit) {
+                        if let Shape::LineSegment { points, .. } = &dash {
+                            for end in points {
+                                painter.circle_filled(*end, k.stroke.width / 2.0, color);
+                            }
+                        }
+                        painter.add(dash);
+                    }
+                    k.round(&[(8.0, 5.9), (8.0, 10.1)]);
+                    k.round(&[(5.9, 8.0), (10.1, 8.0)]);
+                }
+            }
         }
         Icon::Stack => {
             p.rect(0.1, 0.34, 0.74, 0.86, 0.06);

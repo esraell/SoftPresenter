@@ -1484,6 +1484,8 @@ fn draw_slides(
     // The tiles in the order they stand: as written, or in the order sung.
     let order = entries(song);
     let arranged = song.active_arrangement().is_some();
+    // The slides' lamps change as the screens do: over the transition in use.
+    let lamps = crate::kit::Pace::screens(crate::slide_transition(show, state.transition).duration());
     let live_at = live.and_then(|slide| {
         if arranged { live_entry(&order, slide, show.position().map(|(step, _)| step)) } else { Some(slide) }
     });
@@ -1687,6 +1689,15 @@ fn draw_slides(
         };
         // Slides the app makes (Bible passages, live captions) have an ink dot, as the Bible's
         // mark in the find box is ink; a group's colour is the church's own.
+        // The lamp of a slide's own: none for a slide in no group.
+        let own = if deck.made {
+            Some(crate::studio::TEXT)
+        } else if group.name.is_empty() {
+            None
+        } else {
+            Some(dot_colour(group.color))
+        };
+        // The flat dot of the views in lines.
         let dot = if is_live {
             TALLY
         } else if deck.made {
@@ -1775,8 +1786,12 @@ fn draw_slides(
                     ink,
                     0.5,
                 );
-                let strength = if first || is_live { 1.0 } else { 0.45 };
-                ui.painter().circle_filled(pos2(drawn.max.x + 7.0 + 4.0, middle), 4.0, dot.gamma_multiply(strength));
+                // The lamp: lit in the group's colour, and the red of a lit layer key while the
+                // slide is on screen, which it reaches as the screens reach the slide.
+                let lamp = ui.scope_id().with(("slide lamp", deck.item, slide.id, entry.step));
+                let live = crate::kit::lit_amount(ui.ctx(), lamp, is_live, lamps);
+                let centre = drawn.max.x + 7.0 + crate::kit::SLIDE_LAMP_ROOM + crate::kit::SLIDE_LAMP / 2.0;
+                crate::kit::paint_slide_lamp(ui.painter(), pos2(centre, middle), own, live);
                 let mut right =
                     pencil.map_or(if has_menu { more.min.x } else { rect.max.x - 3.0 }, |pencil| pencil.min.x) - 4.0;
                 let mut tags = slide_tags(slide);
@@ -1813,7 +1828,10 @@ fn draw_slides(
                 } else {
                     (fixed(12.0), TEXT_FAINT)
                 };
-                let label = Rect::from_min_max(pos2(drawn.max.x + 22.0, rect.max.y - STRIP), pos2(right, rect.max.y));
+                let label = Rect::from_min_max(
+                    pos2(centre + crate::kit::SLIDE_LAMP / 2.0 + crate::kit::SLIDE_LAMP_ROOM + 7.0, rect.max.y - STRIP),
+                    pos2(right, rect.max.y),
+                );
                 let galley = crate::studio::spaced(ui, &name.to_uppercase(), font, ink, 0.5);
                 ui.painter().with_clip_rect(label).galley(
                     pos2(label.min.x, middle - galley.size().y / 2.0),
