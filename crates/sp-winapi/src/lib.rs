@@ -425,13 +425,16 @@ impl Unthrottled {
     /// The line for the log.
     pub fn words(self) -> String {
         match self {
-            Unthrottled::SpeedAndTimers => "Windows is asked never to slow the program down or coarsen its timers                                             while another program is in front."
+            Unthrottled::SpeedAndTimers => "Windows is asked never to slow the program down or coarsen its timers \
+                 while another program is in front."
                 .to_owned(),
             Unthrottled::SpeedOnly { timers_error } => format!(
-                "Windows is asked never to slow the program down while another program is in front. It would not                  promise the same of its timers (error {timers_error}; that came with Windows 11)."
+                "Windows is asked never to slow the program down while another program is in front. It would not \
+                 promise the same of its timers (error {timers_error}; that came with Windows 11)."
             ),
             Unthrottled::Refused { error } => format!(
-                "Windows would not promise to leave the program's speed alone while another program is in front                  (error {error}); nothing is changed."
+                "Windows would not promise to leave the program's speed alone while another program is in front \
+                 (error {error}); nothing is changed."
             ),
         }
     }
@@ -688,7 +691,10 @@ mod tests {
         assert_eq!(refused, Unthrottled::Refused { error: 5 });
         assert_eq!(asked, 2);
         assert!(refused.words().contains("error 5") && refused.words().ends_with("nothing is changed."));
-        assert!(both.words().starts_with("Windows is asked never to slow the program down or coarsen its timers"));
+        assert_eq!(
+            both.words(),
+            "Windows is asked never to slow the program down or coarsen its timers while another program is in front."
+        );
         // Only Windows is asked.
         assert_eq!(super::never_throttled().is_some(), cfg!(windows));
     }
