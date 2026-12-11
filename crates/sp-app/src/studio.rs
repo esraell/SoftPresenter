@@ -7403,23 +7403,29 @@ fn video_bar(ui: &mut egui::Ui, video: &crate::home::VideoLive, bar: Rect) -> (f
         .interact(bar, id, Sense::click_and_drag())
         .hint(t("videocontrols.bar.hint", "Move to another place in the video"));
     let seconds_at = |x: f32, length: f64| video.clamp(f64::from(fader_fraction(bar, x, FADER_CAP)) * length);
-    // Where it is held, kept from frame to frame: let go of with no click or drag said for it
-    // (held still for long, with nothing drawn in between), it still goes there.
+    // Where it is held, and in which frame, kept from frame to frame: let go of with no click or
+    // drag said for it (held still for long, with nothing drawn in between), it still goes
+    // there. Only when it is let go in the frame after one it was drawn held in, though: with
+    // the row gone meanwhile (the video taken off or ended, Identify on) the press is over, and
+    // the next video shown here must not be sent to the old one's place, even when some other
+    // press happens to be let go in its first frame.
     let held_id = id.with("held at");
-    let held: Option<f64> = ui.data(|data| data.get_temp(held_id));
+    let frame = ui.ctx().cumulative_frame_nr();
+    let held: Option<(f64, u64)> = ui.data(|data| data.get_temp(held_id));
+    let let_go = ui.input(|input| input.pointer.any_released());
     let pressed = response.is_pointer_button_down_on();
     // Some from the press to the frame it is let go in (a click or the end of a drag).
     let pointed = length.zip(response.interact_pointer_pos()).map(|(length, at)| seconds_at(at.x, length));
     let asked = match pointed {
-        Some(to) if pressed => (held != Some(to)).then_some(VideoRequest::Scrub(to)),
+        Some(to) if pressed => (held.map(|(at, _)| at) != Some(to)).then_some(VideoRequest::Scrub(to)),
         Some(to) => Some(VideoRequest::Seek(to)),
-        None => held.map(VideoRequest::Seek),
+        None => held.filter(|(_, drawn)| let_go && drawn + 1 == frame).map(|(at, _)| VideoRequest::Seek(at)),
     };
     ui.data_mut(|data| match pointed.filter(|_| pressed) {
         Some(to) => {
-            data.insert_temp(held_id, to);
+            data.insert_temp(held_id, (to, frame));
         }
-        None => data.remove::<f64>(held_id),
+        None => data.remove::<(f64, u64)>(held_id),
     });
     let shown = pointed.unwrap_or_else(|| video.clamp(video.position));
     let (start, end) = video.bounds();
@@ -11023,6 +11029,66 @@ pub mod tests {
         };
         let (asked, cap) = frame(&video, vec![wheel], 3.1);
         assert!(asked.is_none() && near(cap, a_little_on), "{asked:?} {cap}");
+    }
+
+    /// The groove held, then its row gone (the video ended with CLEAR or NEXT, cleared from a
+    /// phone or a key, Identify on) and let go of meanwhile: the next video whose row is drawn
+    /// is not sent to the old video's place, nor when another press is let go in its first frame.
+    #[test]
+    fn a_groove_held_as_its_row_goes_sends_no_later_video_to_its_place() {
+        use crate::home::VideoRequest;
+        let first = crate::home::VideoLive {
+            position: 20.0,
+            duration: Some(100.0),
+            looping: false,
+            end_action: sp_model::VideoEnd::Clear,
+            ..announced_video("Walk-in")
+        };
+        let next = crate::home::VideoLive { position: 0.0, duration: Some(30.0), ..announced_video("Offering") };
+        let bar = video_place(&first, "video bar");
+        let ctx = egui::Context::default();
+        let mut time = 0.0;
+        // One frame, with the row of `video` drawn or none: what it asked.
+        let mut frame = |video: Option<&crate::home::VideoLive>, events: Vec<Event>| {
+            time += 0.1;
+            let input = RawInput {
+                screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(400.0, 300.0))),
+                time: Some(time),
+                events,
+                ..RawInput::default()
+            };
+            let mut asked = None;
+            let output = ctx.run_ui(input, |ui| {
+                if let Some(video) = video {
+                    asked = video_row(ui, video, TEST_VIDEO_ROW);
+                }
+            });
+            output.drop_without_applying_deltas();
+            asked
+        };
+        let there = on_the_groove(bar, 0.7);
+        let elsewhere = pos2(380.0, 280.0);
+        for other_press_let_go_as_it_comes in [false, true] {
+            assert!(frame(Some(&first), vec![Event::PointerMoved(there)]).is_none());
+            let asked = frame(Some(&first), vec![press(there, true)]);
+            assert!(matches!(asked, Some(VideoRequest::Scrub(at)) if (at - 70.0).abs() < 0.05), "{asked:?}");
+            // The video goes, the button still down; it is let go with no row drawn.
+            frame(None, vec![]);
+            frame(None, vec![press(there, false)]);
+            let mut first_frame = vec![];
+            if other_press_let_go_as_it_comes {
+                frame(None, vec![Event::PointerMoved(elsewhere), press(elsewhere, true)]);
+                first_frame.push(press(elsewhere, false));
+            }
+            let asked = frame(Some(&next), first_frame);
+            assert!(asked.is_none(), "the next video stays where it is ({other_press_let_go_as_it_comes}): {asked:?}");
+            assert!(frame(Some(&next), vec![]).is_none());
+        }
+        // Held and let go with the row drawn, it still goes there.
+        let held = on_the_groove(bar, 0.4);
+        frame(Some(&first), vec![Event::PointerMoved(held)]);
+        frame(Some(&first), vec![press(held, true)]);
+        assert!(seek_near(frame(Some(&first), vec![press(held, false)]), 40.0));
     }
 
     /// The parts clipped from the groove's outline (its hatching's stripes) have no side of no
