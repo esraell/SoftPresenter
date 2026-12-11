@@ -5996,6 +5996,9 @@ const LEAST_PICTURE: f32 = 112.0;
 /// The height the line under the preview's readout takes (see [`next_line`]), always, so nothing
 /// moves when it says nothing.
 const NEXT_LINE: f32 = 16.0;
+/// How wide the readout's figure is kept, whatever it says: a slide's place, a video's time
+/// left, a video input's time on screen.
+const READOUT_FIGURE: f32 = 64.0;
 /// A window less tall than this is a short one: the right column's keys are less tall in it.
 pub const SHORT_WINDOW: f32 = 780.0;
 /// The size of a layer key's name, and the least it is set at to fit its key.
@@ -6238,12 +6241,12 @@ fn column_body(ui: &mut egui::Ui, room: Rect, state: &mut HomeState, body: impl 
 /// `rect` (the whole of it shows on hover). Its room ([`NEXT_LINE`]) is kept when it says
 /// nothing, so nothing under it moves. The owner may take it away: this function, its one call
 /// in [`preview_block`], `NEXT_LINE`, and `App::refresh_next_line` with what it keeps.
-fn next_line(ui: &egui::Ui, state: &mut HomeState, rect: Rect) {
+fn next_line(ui: &egui::Ui, state: &mut HomeState, rect: Rect, words: Option<&str>) {
     // A key's refusal is said under this line, not over it (`notices::paint_cue`).
     if let Some(readout) = state.notices.readout.as_mut() {
         *readout = readout.union(rect);
     }
-    let Some(words) = state.next_line.as_deref() else { return };
+    let Some(words) = words else { return };
     let line = spaced_within(ui, &words.to_uppercase(), fixed(12.0), TEXT_FAINT, 0.7, rect.width());
     let cut = line.elided;
     ui.painter().galley(pos2(rect.min.x, rect.center().y - line.size().y / 2.0), line, TEXT_FAINT);
@@ -6387,17 +6390,29 @@ fn preview_block(
         (_, Some(at), Some(song)) => Some((at.slide + 1, song.slide_count())),
         _ => None,
     };
-    let (number, of) = match place {
-        Some((number, of)) => (format!("{number:02}"), format!("/{of:02}")),
-        None => ("--".to_owned(), "/--".to_owned()),
+    // Media on screen by itself (no slide, no announcements) has the readout: its figure is the
+    // one number that matters for it, and its second line goes where "Next:" goes.
+    let now = std::time::Instant::now();
+    crate::media_readout::note(show, state, now);
+    let media = crate::media_readout::of(show, state, now);
+    if let Some(wake) = media.as_ref().and_then(|media| media.wake) {
+        // A video input's time on screen counts on once a second.
+        ui.ctx().request_repaint_after(wake);
+    }
+    let (number, of) = match (place, &media) {
+        (Some((number, of)), _) => (format!("{number:02}"), format!("/{of:02}")),
+        (None, Some(media)) => media.figure.words(),
+        (None, None) => ("--".to_owned(), "/--".to_owned()),
     };
     let big = fixed(26.0);
     let small = fixed(12.0);
     // Two dashes stand a little apart, so they do not run into one line.
-    let number = spaced(ui, &number, big.clone(), TEXT, if place.is_some() { -1.0 } else { 2.0 });
+    let number = spaced(ui, &number, big.clone(), TEXT, if number == "--" { 2.0 } else { -1.0 });
     let of = spaced(ui, &of, small.clone(), SCREEN_DIM, 0.0);
-    // Room is kept for two figures each, so the words beside them stay where they are.
+    // Room is kept for the figure ([`READOUT_FIGURE`], and never less than two figures each),
+    // so the words beside it stay where they are for a slide, a video, an input and a picture.
     let kept = spaced(ui, "00", big, TEXT, -1.0).size().x + spaced(ui, "/00", small, SCREEN_DIM, 0.0).size().x;
+    let kept = kept.max(READOUT_FIGURE);
     let figures = number.size().x + of.size().x;
     let base = readout.center().y + number.size().y * 0.36;
     let (number_wide, of_tall) = (number.size().x, of.size().y);
@@ -6444,6 +6459,8 @@ fn preview_block(
         cut.then(|| format!("{what} \u{b7} {whose}"))
     };
     let whole = match (at, song, &state.announcement_live) {
+        // Media by itself: what it is, and its name.
+        _ if let Some(media) = &media => what_and_whose(&media.what, &media.name),
         (Some(at), Some(song), _) => {
             let group = song.slides().nth(at.slide).map(|(group, _)| group.name.as_str()).unwrap_or_default();
             what_and_whose(group, &song.title)
@@ -6483,7 +6500,14 @@ fn preview_block(
         let line = spaced(ui, &second, label, SCREEN_DIM, 0.7);
         painter.galley(pos2(words.min.x, words.center().y + 9.0 - line.size().y / 2.0), line, TEXT_FAINT);
     }
-    next_line(ui, state, Rect::from_min_size(pos2(readout.min.x, readout.max.y), vec2(readout.width(), NEXT_LINE)));
+    // Under it, what Next will put on screen; for media by itself, its second line (there is no
+    // "Next:" then, but for a media playlist and a video set to go on).
+    let under = match &media {
+        Some(media) => media.second.clone(),
+        None => state.next_line.clone(),
+    };
+    let under_room = Rect::from_min_size(pos2(readout.min.x, readout.max.y), vec2(readout.width(), NEXT_LINE));
+    next_line(ui, state, under_room, under.as_deref());
 
     let row = Rect::from_min_max(
         pos2(inner.min.x + 2.0, readout.max.y + NEXT_LINE + 6.0),
@@ -11442,6 +11466,79 @@ pub mod tests {
             output.drop_without_applying_deltas();
         }
         drawn
+    }
+
+    /// The words the preview block draws in one frame, each with where it stands.
+    fn preview_placed(show: &Show, state: &mut HomeState) -> Vec<(String, egui::Pos2)> {
+        fn words(shape: &egui::Shape, into: &mut Vec<(String, egui::Pos2)>) {
+            match shape {
+                egui::Shape::Text(text) => {
+                    into.push((text.galley.rows.iter().map(|row| row.text()).collect(), text.pos));
+                }
+                egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| words(shape, into)),
+                _ => {}
+            }
+        }
+        let ctx = egui::Context::default();
+        let block = Rect::from_min_size(pos2(10.0, 10.0), vec2(320.0, PREVIEW_HEIGHT + NEXT_LINE));
+        let input = RawInput {
+            screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(400.0, 700.0))),
+            ..RawInput::default()
+        };
+        let preview = crate::home::Preview { amount: 1.0, ..Default::default() };
+        let output = ctx.run_ui(input, |ui| preview_block(ui, show, state, preview, block, true, kit::Pace::Lamp));
+        let mut drawn = Vec::new();
+        output.shapes.iter().for_each(|clipped| words(&clipped.shape, &mut drawn));
+        output.drop_without_applying_deltas();
+        drawn
+    }
+
+    #[test]
+    fn the_readout_stands_at_the_same_place_for_a_slide_a_video_an_input_and_a_picture() {
+        use sp_engine::Command;
+        let mut show = Show::new(vec![Arc::new(sp_model::parse_song_text("Song", "[Verse 1]\nWords\n"))]);
+        show.add_media(sp_model::MediaItem::new("Countdown.mp4".into(), "/media/Countdown.mp4".into()));
+        show.add_media(sp_model::MediaItem::new("Graphite.png".into(), "/media/Graphite.png".into()));
+        let source = "STREAM-PC (Camera 1)".to_owned();
+        let settings = sp_model::NdiMedia { source: Some(source.clone()), muted: false };
+        show.add_media(sp_model::MediaItem::ndi(sp_model::Uuid::new_v4(), "Camera 1".to_owned(), settings));
+        let mut state = HomeState { next_line: Some("Next: Chorus".to_owned()), ..HomeState::default() };
+        state.ndi.sources = vec![source.clone()];
+        state.ndi.looked = true;
+        // Where the figure, the first line and the line under them stand: found by their words.
+        let places = |show: &Show, state: &mut HomeState, figure: &str, first: &str, under: &str| {
+            let drawn = preview_placed(show, state);
+            let at = |words: &str| {
+                let found = drawn.iter().find(|(drawn, _)| drawn == words);
+                found.unwrap_or_else(|| panic!("{words:?} is not among {drawn:?}")).1
+            };
+            assert!(!drawn.iter().any(|(words, _)| words == "NO SLIDE ON SCREEN"), "{drawn:?}");
+            (at(figure), at(first), at(under))
+        };
+        // A slide on screen: its place, its group, and what Next brings.
+        show.apply(Command::GoTo(sp_engine::SlideRef { presentation: 0, slide: 0 }));
+        let slide = places(&show, &mut state, "01", "VERSE 1", "NEXT: CHORUS");
+        // A video by itself.
+        show.apply(Command::Clear(sp_engine::Layer::Slides));
+        show.apply(Command::ShowMedia(0));
+        state.video_live = Some(crate::home::VideoLive { position: 4.0, ..announced_video("Countdown.mp4") });
+        let video = places(&show, &mut state, "0:32", "VIDEO", "0:36 LONG \u{b7} LOOPS");
+        assert_eq!(video, slide, "a video's readout stands where a slide's does");
+        // A picture.
+        state.video_live = None;
+        show.apply(Command::ShowMedia(1));
+        let picture = places(&show, &mut state, "--", "PICTURE", "SCALE TO FILL");
+        assert_eq!(picture, slide, "and a picture's");
+        // A video input that isn't sending (so it has a line under it), then sending.
+        show.apply(Command::ShowMedia(2));
+        state.ndi.stopped = vec![source];
+        let input = places(&show, &mut state, "--", "VIDEO INPUT", "NOT SENDING");
+        assert_eq!(input, slide, "and a video input's");
+        state.ndi.stopped.clear();
+        let drawn = preview_placed(&show, &mut state);
+        let figure = drawn.iter().find(|(words, _)| words == "0:00").expect("its time on screen");
+        assert_eq!(figure.1, slide.0);
+        assert!(!drawn.iter().any(|(words, _)| words.starts_with("NEXT")), "no Next line: {drawn:?}");
     }
 
     fn announced_video(name: &str) -> crate::home::VideoLive {

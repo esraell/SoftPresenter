@@ -665,6 +665,12 @@ pub struct HomeState {
     pub media_countdown: Option<crate::media::Countdown>,
     /// The last countdown wake set for a tile, keyed by its media id.
     pub media_countdown_wake: Option<(sp_model::Uuid, std::time::Instant)>,
+    /// Where the media playlist playing has got to, for the preview's readout; the app works it
+    /// out as it draws.
+    pub media_turn: Option<crate::media_readout::MediaTurn>,
+    /// The item on the media layer and since when the window has seen it there, for a video
+    /// input's time on screen in the preview's readout (`media_readout::note`).
+    pub media_on_since: Option<(sp_model::Uuid, std::time::Instant)>,
     /// New copyright details for a song, from its Info pop-over.
     pub copyright_request: Option<(usize, sp_model::Copyright)>,
     /// Settings › Screens is showing the editor for the selected screen.
@@ -2295,6 +2301,8 @@ impl Default for HomeState {
             media_playing: None,
             media_countdown: None,
             media_countdown_wake: None,
+            media_turn: None,
+            media_on_since: None,
             copyright_request: None,
             edit_request: None,
             menu_asked: None,

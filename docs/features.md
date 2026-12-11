@@ -977,7 +977,7 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   over it; from the press the cap is under the pointer and follows it, and the video goes where
   it is let go), hatched before the video's start point and after its end point; the time left,
   amber in the last 30 seconds and orange in the last 10 while it plays, unless it loops; and
-  SOUND, its lamp lit while the sound plays. Its name is the second line of the readout. Under
+  SOUND, its lamp lit while the sound plays. Under
   the row, the VIDEO bar has a lamp, green while it plays, what happens at the end (THEN STOPS,
   THEN CLEARS, LOOPS or THEN NEXT; nothing while a media playlist runs it) and CONTROLS, which
   opens a box under it and moves the layer keys down by its height, in six rows (five while a
@@ -1627,7 +1627,19 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   preview picture as before, for the screen chosen. For a stage screen it draws a second one
   beside the audience's (which the phone pages go on being sent), and only while the window
   shows the preview: two small pictures for each drawing of the preview then, one otherwise.
-  The readout no longer names the video playing (the row under it has the video's keys).
+  While media is on screen by itself (no slide over it, the announcements not playing), the
+  readout is the media's, and never says "No slide on screen": for a video, its time left as the
+  figure, "VIDEO" and its name, and under them how long it is between its start and end points
+  and what it does at the end ("1:34 LONG · LOOPS", THEN STOPS, THEN CLEARS, THEN THE NEXT
+  ITEM); for a video input (an NDI item), its time on screen counting up, "VIDEO INPUT" and its
+  name, or "--" and why it has no picture; for a playing media playlist, the item's place
+  ("02/05"), the playlist's name and the item's, and "NEXT:" with the item its timer brings;
+  for a picture, "--/--", "PICTURE" and its name, and its scaling. The line under them stands
+  where a slide's "NEXT:" line stands, and there is no "NEXT:" line for media by itself, but
+  for a media playlist and for a video set to go on to the next item (what Next would put on
+  screen). The figure keeps one width (64 pt), so the words beside it stand at the same place
+  for a slide, a video, an input and a picture. A video input's time is drawn again once a
+  second; a picture's readout is not drawn again at all.
 - **The preview moves as the screens do**: while its picture is in view, the window is drawn
   for each picture the screens' thread draws for it, a playing video's too: about thirty a
   second, forty at most. Not in view, the window is left asleep: in the Edit view on every

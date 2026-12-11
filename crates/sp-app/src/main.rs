@@ -64,6 +64,7 @@ mod macros;
 mod make_cli;
 mod mcp;
 mod media;
+mod media_readout;
 mod menubar;
 mod messages;
 mod mirror;
@@ -4326,6 +4327,21 @@ impl App {
         let cycle = self.media_cycle.as_ref().filter(|cycle| self.show.live_media() == Some(cycle.shown))?;
         let (items, all) = (self.playlist_media(cycle.playlist), self.playlist_media_all(cycle.playlist));
         media::Round { items: &items, all: &all, at: cycle.at, shown: cycle.shown }.next_item(self.show.media())
+    }
+
+    /// Where the media playlist playing has got to, for the preview's readout: the place of the
+    /// item shown among those that play, how many play, and the item its timer brings (none
+    /// when it has no other to go on to). None while it doesn't show the media on screen.
+    fn media_turn(&self) -> Option<media_readout::MediaTurn> {
+        let cycle = self.media_cycle.as_ref().filter(|cycle| self.show.live_media() == Some(cycle.shown))?;
+        let items = self.playlist_media(cycle.playlist);
+        let at = items.iter().position(|item| *item == cycle.shown).unwrap_or(cycle.at);
+        let of = items.len().max(1);
+        let next = self
+            .next_in_media_cycle()
+            .filter(|_| self.playlist_has_others(cycle.playlist, cycle.shown))
+            .map(|item| media::label(&item.name, self.show.media()));
+        Some(media_readout::MediaTurn { playlist: cycle.playlist, place: (at + 1).min(of), of, next })
     }
 
     /// Reads the next file ahead. For NDI, sync_ndi keeps the next source receiving.
@@ -13125,10 +13141,12 @@ impl App {
             .zip(self.media_cycle.as_ref())
             .filter(|(running, cycle)| running.home_state.media_playlist_shown == Some(cycle.playlist))
             .and_then(|_| self.media_countdown(Instant::now()));
+        let turn = self.media_turn();
         let Some(running) = self.running.as_mut() else {
             return Vec::new();
         };
         running.home_state.media_countdown = countdown;
+        running.home_state.media_turn = turn;
         let Running {
             home_window,
             home_surface,
