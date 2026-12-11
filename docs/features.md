@@ -1145,8 +1145,15 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   While a picture or video plays there, it is ringed in orange in the media strip and its
   playlist item is lit, as on the media layer. A media playlist's Play, `sp media show` and a macro's
   Show a Picture or Video step still put it behind the words.
-- **Media slides**: drag pictures or videos from Media into a song's slide grid. An ink line
-  shows where they will go, and each item makes a new slide, in the order shown in Media: a
+- **Media slides**: drag pictures or videos from Media into a song's slides. Near a slide's
+  edge (the outer 30% of its width among the tiles, of its height in the words and table
+  views) and anywhere in the room between two slides, one ink bar in the gap (a line between
+  two rows) shows where they will go, and nothing else lights up; each item makes a new slide
+  there, in the group of the slide it lands beside, in the order shown in Media, and the new
+  slides are ringed for a moment. In the room after a song's last slide they go at its end.
+  On a slide's middle the slide is ringed and says "Behind this slide": the item goes behind
+  that slide's words, as Media in the slide's menu does. A slide moved among the tiles shows
+  its place with the same bar. A
   picture fills the slide, and a video's slide puts the video on screen as its Media item
   plays it, looping or not and fitted as it is set to there. A slide that only shows a
   picture or video from Media (dragged in as a video, added with Add to Song as Slide, or
@@ -1158,9 +1165,8 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   One that can't be added is said in the notices, and the others go in.
   Drop them on a song's row in the playlist or library, its bar above the slides, or the space
   under a song shown by itself to add them at the end. One Undo takes back the whole drop.
-  Drop between playlist rows to add media as a playlist item. In the words and table views,
-  drag a media item onto a slide to have that slide show it behind its words, as Media in the
-  slide's menu does. The media item's menu also offers Add to Song as Slide.
+  Drop between playlist rows to add media as a playlist item. The media item's menu also
+  offers Add to Song as Slide.
 - A slide's right-click menu: Edit, Cut, Copy, Paste, Duplicate (each with its key), Delete (at once; with several picked in the song, Delete 2 Slides), Move Up, Move Down, Group (mark where a verse, chorus
   or bridge starts; the group the slide is in is ticked), Copy Style and Paste Style, Label (Blank Slide, Instrumental, Repeat, Spoken Word), Transition (its own,
   or Usual: the song's, else the one under the slides, named as "Usual (Dissolve, 0.4 s)"), Media (a picture or video, or None), Hot Key (a letter or digit that puts the slide on screen, shown on its

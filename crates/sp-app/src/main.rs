@@ -14393,6 +14393,12 @@ impl App {
                 if state.picked.as_ref().is_some_and(|picked| picked.at.presentation == at.presentation) {
                     state.picked = None;
                 }
+                // The slides made are ringed for a moment, where they landed.
+                let made =
+                    self.show.presentations().get(at.presentation).map(|song| {
+                        song.slides().skip(first).take(count).map(|(_, slide)| slide.id).collect::<Vec<_>>()
+                    });
+                state.slides_landed = made.filter(|made| !made.is_empty()).map(|made| (made, None));
             }
             running.home_window.request_redraw();
         }

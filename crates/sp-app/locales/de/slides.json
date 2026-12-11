@@ -11,6 +11,7 @@
   "slides.playlist.playing": "Läuft in Schleife",
   "slides.playlist.click": ["{n} Eintrag · zum Abspielen klicken", "{n} Einträge · zum Abspielen klicken"],
   "slides.playlist.hint": "Die Bilder (jedes für seine Zeit) und Videos der Medienliste nacheinander in Schleife abspielen",
+  "slides.drop_behind": "Hinter dieser Folie",
   "slides.drop_slide": "Loslassen, um es als Folie hinzuzufügen",
   "slides.none": "Noch keine Folien.",
   "slides.table.group": "Teil",

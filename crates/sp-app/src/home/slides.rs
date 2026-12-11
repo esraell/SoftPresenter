@@ -934,6 +934,13 @@ impl Sheet<'_> {
         ))
     }
 
+    /// What of the scroll shows under an item's bar, which stays at the top of the view while
+    /// its slides scroll under it: where the marks of a drag among its slides may be drawn.
+    fn under_bar(&self, place: &Place) -> Rect {
+        let top = self.y(place.body_top()).max(self.clip.min.y + place.bar);
+        Rect::from_min_max(pos2(self.clip.min.x, top.min(self.clip.max.y)), self.clip.max)
+    }
+
     fn in_view(&self, rect: Rect) -> bool {
         rect.max.y >= self.clip.min.y && rect.min.y <= self.clip.max.y
     }
@@ -1254,7 +1261,14 @@ pub fn slide_scroll(
                             across,
                         );
                     }
-                    draw_slides(ui, show, state, slides, place, &shape.body, &sheet, thumb, commands);
+                    // Under a song shown by itself, the room after its last slide goes on to
+                    // the end of the view: media let go there becomes its last slide.
+                    let under = if alone {
+                        (origin.y + total).max(sheet.y(place.bottom()) + 90.0) - sheet.y(place.bottom())
+                    } else {
+                        0.0
+                    };
+                    draw_slides(ui, show, state, slides, place, &shape.body, &sheet, under, thumb, commands);
                 }
                 Deck::Media { item, at, .. } => {
                     let tile = sheet.tile(place, 0);
@@ -1328,11 +1342,13 @@ pub fn slide_scroll(
                 }
             }
         }
-        // Under a song shown by itself: a picture or video dragged from the media strip and
-        // dropped here is added as a slide of its own.
+        // Under a song shown by itself that has no slides yet: a picture or video dragged from
+        // the media strip and dropped here is its first slide. (With slides, the room after the
+        // last one takes it: see `media_over_slides`.)
         if alone
             && let (Some(Deck::Slides(slides)), Some(place)) = (decks.first(), places.first())
             && !slides.made
+            && slides.deck.slide_count() == 0
             && let Some(song) = slides.at
         {
             let top = sheet.y(place.bottom());
@@ -1415,6 +1431,7 @@ fn draw_slides(
     place: &Place,
     body: &Body,
     sheet: &Sheet,
+    under: f32,
     thumb: &mut dyn FnMut(ThumbOf) -> Option<(TextureId, bool)>,
     commands: &mut Vec<Command>,
 ) {
@@ -1489,6 +1506,7 @@ fn draw_slides(
         deck.at.and_then(|at| egui::DragAndDrop::payload::<SlideDrag>(ui.ctx()).filter(|drag| drag.presentation == at));
     let mut moving_rects: Vec<Rect> = Vec::new();
     let list = view != SlideView::Grid;
+    let landed = landed_now(ui, state);
     let mut last_group = None;
     let mut was_out = false;
     // A Bible passage's slides are named as its first Bible names verses; the bar under each
@@ -1544,7 +1562,12 @@ fn draw_slides(
                     };
                     if response.dnd_hover_payload::<SlideDrag>().is_some_and(|drag| target(&drag)) {
                         let after = drop_after(ui, rect, list);
-                        paint_drop_line(ui, rect, after, list, if list { LIST_GAP } else { GAP_X });
+                        if list {
+                            paint_drop_line(ui, sheet.under_bar(place), rect, after, true, LIST_GAP);
+                        } else {
+                            let picture = Rect::from_min_size(rect.min, sheet.grid.picture);
+                            paint_drop_line(ui, sheet.under_bar(place), picture, after, false, GAP_X);
+                        }
                     }
                     // Only when slides are what is carried: egui hands over whatever is carried
                     // to the first that asks as it is let go, of whatever kind, so asking for
@@ -1561,29 +1584,6 @@ fn draw_slides(
                         ));
                     }
                     card_on_slide(ui, state, &response, rect, here, slide);
-                    if list {
-                        // In the words and table views, dropping onto a slide sets its media.
-                        if response.dnd_hover_payload::<MediaDrag>().is_some() {
-                            ui.painter().rect_stroke(rect, ROUND, Stroke::new(2.0, TEXT), StrokeKind::Outside);
-                        }
-                        if let Some(dropped) = response.dnd_release_payload::<MediaDrag>()
-                            && let Some(item) = show.media().get(dropped.primary)
-                        {
-                            state.pending_edit = Some((here, slide_with_media(slide, Some(item.id))));
-                        }
-                    } else if egui::DragAndDrop::has_payload_of_type::<MediaDrag>(ui.ctx()) {
-                        // Include the gap between tiles so the insertion line itself is a target.
-                        let zone = rect.expand2(vec2(GAP_X / 2.0, 0.0));
-                        let target = ui.interact(zone, id.with("media insertion"), Sense::hover());
-                        let after = drop_after(ui, rect, false);
-                        if target.dnd_hover_payload::<MediaDrag>().is_some() {
-                            paint_drop_line(ui, rect, after, false, GAP_X);
-                        }
-                        if let Some(dropped) = target.dnd_release_payload::<MediaDrag>() {
-                            state.slide_request =
-                                Some((here, SlideRequest::InsertMedia { items: dropped.items.clone(), after }));
-                        }
-                    }
                 }
                 // What a plain click does, by Settings › Keys' Show a slide with: puts the slide on
                 // screen, picks it for Enter, or nothing more (`slide_click_does`).
@@ -1910,6 +1910,13 @@ fn draw_slides(
                 state.spotlight = None;
             }
         }
+        // A slide just made from media dragged into the song: an ink ring that fades away.
+        if let Some(strength) = landed.filter(|_| !entry.again)
+            && state.slides_landed.as_ref().is_some_and(|(made, _)| made.contains(&slide.id))
+        {
+            let ring = if list { rect } else { Rect::from_min_size(rect.min, sheet.grid.picture) };
+            ui.painter().rect_stroke(ring, ROUND, Stroke::new(3.0, TEXT.gamma_multiply(strength)), StrokeKind::Outside);
+        }
         // Under an arrangement: a slide sung again is a little faint, and one it leaves out more
         // so (both still take clicks); not while on screen.
         let faint = if entry.out {
@@ -1941,6 +1948,10 @@ fn draw_slides(
             egui::Popup::menu(&button).show(|ui| slide_menu(ui, show, state, song, here, slide));
             response.context_menu(|ui| slide_menu(ui, show, state, song, here, slide));
         }
+    }
+    // A picture or video carried from the media bin over this song's slides.
+    if !deck.made && deck.at.is_some() && egui::DragAndDrop::has_payload_of_type::<MediaDrag>(ui.ctx()) {
+        media_over_slides(ui, show, state, deck, &order, place, body, sheet, under);
     }
     // The slides being moved are dimmed where they are, and one of them follows the pointer,
     // with how many there are.
@@ -2063,6 +2074,103 @@ pub(super) fn slide_tags(slide: &Slide) -> Vec<Tag> {
         });
     }
     tags
+}
+
+/// How strong the ring round the slides just made from media dragged into a song is now
+/// ([`landed_ring`]), counted from the first time it is asked after they were made; the window is
+/// drawn again only while the ring changes, and they are forgotten once it has gone. `None`
+/// with nothing to ring: and with reduce motion, which has no ring at all (as the design).
+fn landed_now(ui: &egui::Ui, state: &mut HomeState) -> Option<f32> {
+    let (_, since) = state.slides_landed.as_mut()?;
+    let now = ui.input(|input| input.time);
+    let age = now - *since.get_or_insert(now);
+    let Some(strength) = landed_ring(age).filter(|_| !crate::kit::reduce_motion()) else {
+        state.slides_landed = None;
+        return None;
+    };
+    // Whole at first, with nothing to draw until it starts to fade.
+    let whole_left = LANDED_FOR * LANDED_WHOLE - age;
+    if whole_left > 0.0 {
+        ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(whole_left));
+    } else {
+        ui.ctx().request_repaint();
+    }
+    Some(strength)
+}
+
+/// A picture or video carried from the media bin over a song's slides (`order`, as drawn): the
+/// one mark of where it would go, and, let go, what it asks for.
+/// - Beside a slide (see [`media_landing`]): a bar in the gap among the tiles, a line between two
+///   rows in a list; it goes in there as a slide of its own, in that slide's group.
+/// - On a slide's middle: the slide is ringed, and says so; it goes behind that slide's words.
+///
+/// The room is the song's slides and the gaps round them, across the whole sheet, and `under`
+/// more below them; never what the song's bar covers, held at the top of the view, which takes
+/// what is let go on it itself.
+#[allow(clippy::too_many_arguments)]
+fn media_over_slides(
+    ui: &egui::Ui,
+    show: &Show,
+    state: &mut HomeState,
+    deck: &SlideDeck,
+    order: &[Entry],
+    place: &Place,
+    body: &Body,
+    sheet: &Sheet,
+    under: f32,
+) {
+    let list = sheet.grid.view != SlideView::Grid;
+    let shown = sheet.under_bar(place);
+    let room = Rect::from_min_max(
+        pos2(sheet.left, sheet.y(place.body_top())),
+        pos2(sheet.left + sheet.grid.width, sheet.y(place.bottom()) + under),
+    )
+    .intersect(shown);
+    let Some(at) = ui.input(|input| input.pointer.interact_pos().or(input.pointer.hover_pos())) else { return };
+    if !room.is_positive() || !room.contains(at) || !ui.rect_contains_pointer(room) {
+        return;
+    }
+    let tiles: Vec<Rect> = (0..order.len()).map(|tile| sheet.slide(place, body, tile)).collect();
+    let Some(landing) = media_landing(&tiles, list, at) else { return };
+    let (tile, behind) = match landing {
+        MediaLanding::Beside { tile, .. } => (tile, false),
+        MediaLanding::Behind { tile } => (tile, true),
+    };
+    let rect = tiles[tile];
+    let picture = if list { rect } else { Rect::from_min_size(rect.min, sheet.grid.picture) };
+    let Some(here) = deck.slide_ref(order[tile].slide) else { return };
+    match landing {
+        MediaLanding::Beside { after, .. } => {
+            paint_drop_line(ui, shown, picture, after, list, if list { LIST_GAP } else { GAP_X });
+        }
+        MediaLanding::Behind { .. } if list => {
+            ui.painter().rect_stroke(rect, ROUND, Stroke::new(2.0, TEXT), StrokeKind::Outside);
+        }
+        MediaLanding::Behind { .. } => {
+            let painter = ui.painter().with_clip_rect(shown);
+            painter.rect_stroke(picture, ROUND, Stroke::new(3.0, TEXT), StrokeKind::Outside);
+            // Its label, on an ink plate at the picture's foot.
+            let words = t("slides.drop_behind", "Behind this slide").to_uppercase();
+            let galley = crate::studio::spaced(ui, &words, fixed_semibold(10.0), Color32::BLACK, 0.6);
+            let plate = Rect::from_center_size(
+                pos2(picture.center().x, picture.max.y - 8.0 - (galley.size().y + 6.0) / 2.0),
+                galley.size() + vec2(18.0, 6.0),
+            );
+            painter.rect_filled(plate, 6.0, TEXT);
+            painter.galley(plate.min + vec2(9.0, 3.0), galley, Color32::BLACK);
+        }
+    }
+    if !ui.input(|input| input.pointer.any_released()) {
+        return;
+    }
+    let Some(dropped) = egui::DragAndDrop::take_payload::<MediaDrag>(ui.ctx()) else { return };
+    if behind {
+        if let (Some(item), Some((_, slide))) = (show.media().get(dropped.primary), deck.deck.slide(here.slide)) {
+            state.pending_edit = Some((here, slide_with_media(slide, Some(item.id))));
+        }
+    } else if let MediaLanding::Beside { after, .. } = landing {
+        state.slide_request = Some((here, SlideRequest::InsertMedia { items: dropped.items.clone(), after }));
+    }
 }
 
 /// The one tile of a picture or video or of a media playlist, the size of a slide: its

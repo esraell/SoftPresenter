@@ -480,6 +480,9 @@ pub struct HomeState {
     /// drawn; and for how many more frames the view may still be brought to it (the song may
     /// first have to be shown).
     pub spotlight: Option<(SlideRef, Option<f64>)>,
+    /// The slides just made from media dragged into a song, by their ids, and when they were
+    /// first drawn (set then): each is ringed for a moment ([`landed_ring`]).
+    pub slides_landed: Option<(Vec<sp_model::Uuid>, Option<f64>)>,
     pub spotlight_scroll: u8,
     /// The slide picked to go on screen next by Enter (see `running` and [`HomeState::pick`]),
     /// and for how many more frames the view may still be brought to it.
@@ -2389,6 +2392,7 @@ impl Default for HomeState {
             song_report_save: None,
             next_line: None,
             spotlight: None,
+            slides_landed: None,
             spotlight_scroll: 0,
             picked: None,
             pick_scroll: 0,
@@ -11605,21 +11609,96 @@ fn drop_after(ui: &egui::Ui, rect: Rect, list: bool) -> bool {
     if list { pointer.y > rect.center().y } else { pointer.x > rect.center().x }
 }
 
-/// The line between two slides where dragged ones will go: beside a slide in a grid, above or
-/// below it in a list.
-fn paint_drop_line(ui: &egui::Ui, rect: Rect, after: bool, list: bool, gap: f32) {
+/// How wide the bar is that shows a place among the slides' tiles, and how round its ends are.
+const DROP_BAR: f32 = 3.0;
+const DROP_BAR_ROUND: f32 = 2.0;
+
+/// The bar that shows a place among the slides' tiles: beside a slide's `picture` (before it,
+/// or with `after` after it), as tall as the picture, its centre half the `gap` between two
+/// tiles outside the picture's edge. So between two slides it stands in the middle of the gap,
+/// and before a row's first slide and after its last the same way outside the tile.
+fn drop_bar(picture: Rect, after: bool, gap: f32) -> Rect {
+    let x = if after { picture.max.x + gap / 2.0 } else { picture.min.x - gap / 2.0 };
+    Rect::from_x_y_ranges(egui::Rangef::new(x - DROP_BAR / 2.0, x + DROP_BAR / 2.0), picture.y_range())
+}
+
+/// The mark of the place between two slides where what is dragged will go, and the only one:
+/// among a grid's tiles a bar beside the slide's picture (`rect`, see [`drop_bar`]); in a list
+/// a line above or below the slide's row (`rect`).
+/// Drawn over everything, inside `clip`: what of the slides shows, under their song's bar.
+fn paint_drop_line(ui: &egui::Ui, clip: Rect, rect: Rect, after: bool, list: bool, gap: f32) {
     let painter = ui
         .ctx()
         .layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("slide drop line")))
-        .with_clip_rect(ui.clip_rect());
-    let stroke = Stroke::new(2.0, DROP_LINE);
+        .with_clip_rect(clip);
     if list {
         let y = if after { rect.max.y + gap / 2.0 } else { rect.min.y - gap / 2.0 };
-        painter.hline(rect.x_range(), y, stroke);
+        painter.hline(rect.x_range(), y, Stroke::new(2.0, DROP_LINE));
     } else {
-        let x = if after { rect.max.x + gap / 2.0 } else { rect.min.x - gap / 2.0 };
-        painter.vline(x, rect.y_range(), stroke);
+        painter.rect_filled(drop_bar(rect, after, gap), DROP_BAR_ROUND, DROP_LINE);
     }
+}
+
+/// How much of a slide, from each of its edges, takes a picture or video carried from the media
+/// bin as a slide of its own beside it; the middle takes it behind the slide's words.
+const MEDIA_EDGE: f32 = 0.3;
+
+/// Where a picture or video carried from the media bin over a song's slides would go.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum MediaLanding {
+    /// In as a slide of its own beside the slide of this tile (by its place among the tiles
+    /// given): before it, or after it.
+    Beside { tile: usize, after: bool },
+    /// Behind the words of the slide of this tile.
+    Behind { tile: usize },
+}
+
+/// Where media carried to `at` lands among a song's slides (`tiles`: every tile of the grid, or
+/// every row of a list, in the order they stand).
+/// - On a slide: near its edge (the outer [`MEDIA_EDGE`] of its width in the grid, of its height
+///   in a list) beside it, on that side; on its middle, behind its words.
+/// - In the room between slides: beside the nearest, on the side of it the pointer is on (among
+///   tiles a row above or below counts three times as far, so the gap beside a tile is that
+///   tile's).
+/// - In the room after the last slide (right of it in its row, or below it): after the last.
+pub(crate) fn media_landing(tiles: &[Rect], list: bool, at: egui::Pos2) -> Option<MediaLanding> {
+    let last = tiles.len().checked_sub(1)?;
+    let along = |rect: &Rect| {
+        if list { (at.y - rect.min.y) / rect.height() } else { (at.x - rect.min.x) / rect.width() }
+    };
+    if let Some(tile) = tiles.iter().position(|rect| rect.contains(at)) {
+        let part = along(&tiles[tile]);
+        return Some(if part < MEDIA_EDGE || part > 1.0 - MEDIA_EDGE {
+            MediaLanding::Beside { tile, after: part > 0.5 }
+        } else {
+            MediaLanding::Behind { tile }
+        });
+    }
+    let end = tiles[last];
+    if at.y > end.max.y || (!list && at.y >= end.min.y && at.x > end.max.x) {
+        return Some(MediaLanding::Beside { tile: last, after: true });
+    }
+    let far = |rect: &Rect| {
+        let to = at - rect.center();
+        to.x.hypot(to.y * if list { 1.0 } else { 3.0 })
+    };
+    let tile = (0..tiles.len()).min_by(|a, b| far(&tiles[*a]).total_cmp(&far(&tiles[*b])))?;
+    Some(MediaLanding::Beside { tile, after: along(&tiles[tile]) > 0.5 })
+}
+
+/// How long a slide just made from media dragged into a song is ringed, and how much of that
+/// time the ring stays whole before it fades.
+pub(crate) const LANDED_FOR: f64 = 1.4;
+pub(crate) const LANDED_WHOLE: f64 = 0.4;
+
+/// How strong the ring round a slide that landed `age` seconds ago is, 0 to 1: whole at first,
+/// then fading away. `None` once it is over.
+pub(crate) fn landed_ring(age: f64) -> Option<f32> {
+    if !(0.0..LANDED_FOR).contains(&age) {
+        return None;
+    }
+    let part = ((age / LANDED_FOR - LANDED_WHOLE) / (1.0 - LANDED_WHOLE)).max(0.0);
+    Some(1.0 - crate::kit::Ease::Out.at(part as f32))
 }
 
 /// What follows the pointer while slides are dragged: the first of them, small, and how many
@@ -15444,6 +15523,8 @@ mod tests {
         clock: f64,
         wide: f32,
         high: f32,
+        /// What the last frame drew, groups of shapes taken apart.
+        drawn: Vec<egui::Shape>,
     }
 
     impl MediaRun {
@@ -15452,7 +15533,7 @@ mod tests {
         }
 
         fn sized(wide: f32, high: f32) -> MediaRun {
-            MediaRun { ctx: egui::Context::default(), clock: 0.0, wide, high }
+            MediaRun { ctx: egui::Context::default(), clock: 0.0, wide, high, drawn: Vec::new() }
         }
 
         fn frame(&mut self, show: &Show, state: &mut HomeState, events: Vec<Event>) {
@@ -15467,7 +15548,45 @@ mod tests {
             let output = self.ctx.run_ui(raw, |ui| {
                 home_ui(ui, show, state, &Theme::builtin(), &mut |_| None, Preview::default(), None);
             });
+            fn apart(shape: &egui::Shape, into: &mut Vec<egui::Shape>) {
+                match shape {
+                    egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| apart(shape, into)),
+                    one => into.push(one.clone()),
+                }
+            }
+            self.drawn.clear();
+            output.shapes.iter().for_each(|clipped| apart(&clipped.shape, &mut self.drawn));
             output.drop_without_applying_deltas();
+        }
+
+        /// The boxes the last frame filled with this colour and no outline.
+        fn filled(&self, fill: Color32) -> Vec<Rect> {
+            let boxes = self.drawn.iter().filter_map(|shape| match shape {
+                egui::Shape::Rect(rect) if rect.fill == fill && rect.stroke.is_empty() => Some(rect.rect),
+                _ => None,
+            });
+            boxes.collect()
+        }
+
+        /// The boxes the last frame outlined in this colour without filling them: each with how
+        /// wide its line is.
+        fn outlined(&self, ink: Color32) -> Vec<(Rect, f32)> {
+            let boxes = self.drawn.iter().filter_map(|shape| match shape {
+                egui::Shape::Rect(rect) if rect.stroke.color == ink && rect.fill == Color32::TRANSPARENT => {
+                    Some((rect.rect, rect.stroke.width))
+                }
+                _ => None,
+            });
+            boxes.collect()
+        }
+
+        /// The words the last frame drew.
+        fn words(&self) -> Vec<String> {
+            let words = self.drawn.iter().filter_map(|shape| match shape {
+                egui::Shape::Text(text) => Some(text.galley.text().to_owned()),
+                _ => None,
+            });
+            words.collect()
         }
 
         fn settle(&mut self, show: &Show, state: &mut HomeState) {
@@ -15508,12 +15627,11 @@ mod tests {
         }
     }
 
-    /// A picture let go on a slide itself, not only in the gap beside it: on its tile in the
-    /// grid it becomes a slide beside that one, and on its row in the words and table views it
-    /// is the media that slide shows. (The slides' own drop used to take whatever was carried
-    /// as it was let go over a slide, so neither happened.)
+    /// A picture let go on a slide's middle, in every view: it is the media that slide shows,
+    /// behind its words. (The slides' own drop used to take whatever was carried as it was let
+    /// go over a slide, so nothing happened.)
     #[test]
-    fn a_picture_dropped_on_a_slide_itself_lands_in_every_view() {
+    fn a_picture_dropped_on_a_slides_middle_goes_behind_its_words_in_every_view() {
         let mut show = show(3);
         show.add_media(sp_model::MediaItem::new("picture.png".into(), "picture.png".into()));
         let picture = show.media()[0].id;
@@ -15524,17 +15642,258 @@ mod tests {
             let to = state.slide_rects[1].1.center();
             let from = state.media_tiles[0].center();
             run.drag(&show, &mut state, from, to, 2, true);
-            if view == SlideView::Grid {
-                let at = SlideRef { presentation: 0, slide: 1 };
-                assert!(
-                    matches!(&state.slide_request, Some((here, SlideRequest::InsertMedia { items, .. })) if *here == at && items == &[0]),
-                    "{:?}",
-                    state.slide_request
-                );
-            } else {
-                let (at, changed) = state.pending_edit.take().unwrap_or_else(|| panic!("{view:?}: the slide takes it"));
-                assert_eq!((at.slide, media_of(&changed)), (1, Some(picture)), "{view:?}");
+            let (at, changed) = state.pending_edit.take().unwrap_or_else(|| panic!("{view:?}: the slide takes it"));
+            assert_eq!((at.slide, media_of(&changed)), (1, Some(picture)), "{view:?}");
+            assert_eq!(state.slide_request, None, "{view:?}: no slide is made");
+        }
+    }
+
+    /// Where media carried over a song's slides lands, by the place alone: the outer 30% of a
+    /// slide beside it, its middle behind it, the room between slides beside the nearest, the
+    /// room after the last slide after it.
+    #[test]
+    fn media_lands_beside_a_slide_near_its_edge_and_behind_it_on_its_middle() {
+        use MediaLanding::{Behind, Beside};
+        // Three tiles in a row and two under them, as the grid lays them: 14 apart, 16 between rows.
+        let (wide, high) = (200.0, 140.5);
+        let tile = |column: usize, row: usize| {
+            Rect::from_min_size(
+                pos2(20.0 + column as f32 * (wide + 14.0), 100.0 + row as f32 * (high + 16.0)),
+                vec2(wide, high),
+            )
+        };
+        let tiles = [tile(0, 0), tile(1, 0), tile(2, 0), tile(0, 1), tile(1, 1)];
+        let on = |tile: usize, part: f32| {
+            let rect: Rect = tiles[tile];
+            media_landing(&tiles, false, pos2(rect.min.x + part * wide, rect.center().y))
+        };
+        // Its left edge, its middle, its right edge.
+        assert_eq!(on(1, 0.02), Some(Beside { tile: 1, after: false }));
+        assert_eq!(on(1, 0.29), Some(Beside { tile: 1, after: false }));
+        assert_eq!(on(1, 0.31), Some(Behind { tile: 1 }));
+        assert_eq!(on(1, 0.5), Some(Behind { tile: 1 }));
+        assert_eq!(on(1, 0.69), Some(Behind { tile: 1 }));
+        assert_eq!(on(1, 0.71), Some(Beside { tile: 1, after: true }));
+        assert_eq!(on(1, 0.98), Some(Beside { tile: 1, after: true }));
+        // The strip under its picture is the slide too.
+        let strip = pos2(tiles[0].min.x + 0.1 * wide, tiles[0].max.y - 4.0);
+        assert_eq!(media_landing(&tiles, false, strip), Some(Beside { tile: 0, after: false }));
+        // In the gap between two: after the one before, or before the one after, which is one place.
+        let gap = tiles[0].max.x + 7.0;
+        assert_eq!(media_landing(&tiles, false, pos2(gap - 3.0, 150.0)), Some(Beside { tile: 0, after: true }));
+        assert_eq!(media_landing(&tiles, false, pos2(gap + 3.0, 150.0)), Some(Beside { tile: 1, after: false }));
+        // Before the row's first slide, and between the two rows: beside the nearest, on the
+        // pointer's side of it.
+        assert_eq!(media_landing(&tiles, false, pos2(12.0, 150.0)), Some(Beside { tile: 0, after: false }));
+        let between = tiles[0].max.y + 5.0;
+        assert_eq!(
+            media_landing(&tiles, false, pos2(tiles[2].max.x - 20.0, between)),
+            Some(Beside { tile: 2, after: true })
+        );
+        assert_eq!(
+            media_landing(&tiles, false, pos2(tiles[1].min.x + 20.0, between + 8.0)),
+            Some(Beside { tile: 4, after: false })
+        );
+        // The room after the last slide: right of it in its row, and anywhere below the slides.
+        let last = Some(Beside { tile: 4, after: true });
+        assert_eq!(media_landing(&tiles, false, pos2(tiles[2].center().x, tiles[4].center().y)), last);
+        assert_eq!(media_landing(&tiles, false, pos2(tiles[4].max.x + 3.0, tiles[4].center().y)), last);
+        assert_eq!(media_landing(&tiles, false, pos2(tiles[0].center().x, tiles[4].max.y + 30.0)), last);
+        // A list's rows: the top and the bottom of a row, its middle, and under the last row.
+        let rows: Vec<Rect> =
+            (0..3).map(|row| Rect::from_min_size(pos2(20.0, 100.0 + 36.0 * row as f32), vec2(600.0, 34.0))).collect();
+        let on_row = |row: usize, part: f32| media_landing(&rows, true, pos2(300.0, rows[row].min.y + part * 34.0));
+        assert_eq!(on_row(1, 0.1), Some(Beside { tile: 1, after: false }));
+        assert_eq!(on_row(1, 0.5), Some(Behind { tile: 1 }));
+        assert_eq!(on_row(1, 0.9), Some(Beside { tile: 1, after: true }));
+        assert_eq!(media_landing(&rows, true, pos2(300.0, rows[0].max.y + 0.5)), Some(Beside { tile: 0, after: true }));
+        assert_eq!(
+            media_landing(&rows, true, pos2(300.0, rows[2].max.y + 40.0)),
+            Some(Beside { tile: 2, after: true })
+        );
+        // A song with no slides has no slide to land beside.
+        assert_eq!(media_landing(&[], false, pos2(0.0, 0.0)), None);
+    }
+
+    /// The one bar that marks a place among the tiles: 3 wide, as tall as the slides' pictures,
+    /// in the middle of the 14-point gap (7 from each slide), and the same 7 outside the first
+    /// and the last tile of a row.
+    #[test]
+    fn the_bar_between_two_tiles_stands_in_the_middle_of_their_gap() {
+        let first = Rect::from_min_size(pos2(20.0, 100.0), vec2(200.0, 112.5));
+        let second = first.translate(vec2(200.0 + 14.0, 0.0));
+        let after_first = drop_bar(first, true, 14.0);
+        assert_eq!(after_first, drop_bar(second, false, 14.0), "one place, one bar");
+        assert_eq!(after_first.width(), 3.0);
+        assert_eq!(after_first.y_range(), first.y_range());
+        assert_eq!(after_first.center().x - first.max.x, 7.0);
+        assert_eq!(second.min.x - after_first.center().x, 7.0);
+        assert_eq!(first.min.x - drop_bar(first, false, 14.0).center().x, 7.0, "before the row's first");
+        assert_eq!(drop_bar(second, true, 14.0).center().x - second.max.x, 7.0, "after the row's last");
+    }
+
+    /// Media carried over a song's tiles, as the window draws it and takes it.
+    /// - Near a slide's edge and in the gap: one ink bar in the gap's middle, as tall as the
+    ///   pictures, and no slide ringed; let go, the media becomes a slide there.
+    /// - On a slide's middle: that slide's picture ringed in ink, 3 points, with its label.
+    /// - In the room after the last slide: the bar after the last slide; it becomes the last.
+    #[test]
+    fn media_carried_over_the_tiles_shows_one_bar_or_rings_the_slide_it_goes_behind() {
+        use crate::studio::TEXT;
+        let mut show = show(3);
+        show.add_media(sp_model::MediaItem::new("picture.png".into(), "picture.png".into()));
+        let mut state = HomeState::default();
+        let mut run = MediaRun::new(1280.0);
+        run.settle(&show, &mut state);
+        let tiles: Vec<Rect> = state.slide_rects.iter().map(|(_, rect)| *rect).collect();
+        assert!(tiles[0].min.y == tiles[2].min.y, "three in a row at this width: {tiles:?}");
+        assert_eq!(tiles[1].min.x - tiles[0].max.x, 14.0, "the gap between two slides");
+        // A slide's picture: its tile without the strip under it.
+        let picture = |tile: usize| {
+            let tile: Rect = tiles[tile];
+            Rect::from_min_max(tile.min, pos2(tile.max.x, tile.max.y - 28.0))
+        };
+        // The rings drawn in ink on the slides' tiles.
+        let on_a_tile = |ring: &(Rect, f32)| tiles.iter().any(|tile| (tile.min - ring.0.min).length() < 1.0);
+        let from = state.media_tiles[0].center();
+        let request = |slide, after| {
+            Some((SlideRef { presentation: 0, slide }, SlideRequest::InsertMedia { items: vec![0], after }))
+        };
+        let gap = (tiles[0].max.x + tiles[1].min.x) / 2.0;
+        let y = tiles[1].center().y;
+        // (where it is held, the bar's middle, what letting go asks for)
+        let beside = [
+            ("the second slide's left edge", pos2(tiles[1].min.x + 0.15 * tiles[1].width(), y), gap, request(1, false)),
+            ("the first slide's right edge", pos2(tiles[0].max.x - 0.15 * tiles[0].width(), y), gap, request(0, true)),
+            ("the gap", pos2(gap + 1.0, y), gap, request(1, false)),
+            ("before the first slide", pos2(tiles[0].min.x + 4.0, y), tiles[0].min.x - 7.0, request(0, false)),
+            ("the room after the last slide", pos2(tiles[2].max.x + 5.0, y), tiles[2].max.x + 7.0, request(2, true)),
+            (
+                "the room under the slides",
+                pos2(tiles[0].center().x, tiles[0].max.y + 60.0),
+                tiles[2].max.x + 7.0,
+                request(2, true),
+            ),
+        ];
+        for (place, to, middle, asked) in beside {
+            run.drag(&show, &mut state, from, to, 2, false);
+            let bars = run.filled(TEXT);
+            let bars: Vec<&Rect> = bars.iter().filter(|bar| bar.width() == 3.0).collect();
+            let [bar] = bars.as_slice() else { panic!("{place}: one bar, not {bars:?}") };
+            assert!((bar.center().x - middle).abs() < 0.01, "{place}: the bar at {middle}, not {bar:?}");
+            assert!(
+                (bar.min.y - picture(0).min.y).abs() < 0.01 && (bar.height() - picture(0).height()).abs() < 0.01,
+                "{place}: as tall as the pictures ({:?}), not {bar:?}",
+                picture(0)
+            );
+            let ringed: Vec<(Rect, f32)> = run.outlined(TEXT).into_iter().filter(on_a_tile).collect();
+            assert!(ringed.is_empty(), "{place}: no slide is ringed, but {ringed:?}");
+            assert!(!run.words().iter().any(|words| words == "BEHIND THIS SLIDE"), "{place}");
+            run.frame(
+                &show,
+                &mut state,
+                vec![Event::PointerButton {
+                    pos: to,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: Modifiers::NONE,
+                }],
+            );
+            assert_eq!(state.slide_request.take(), asked, "{place}");
+            assert!(state.pending_edit.is_none(), "{place}");
+            run.settle(&show, &mut state);
+        }
+        // On the second slide's middle.
+        run.drag(&show, &mut state, from, tiles[1].center(), 2, false);
+        let ringed: Vec<(Rect, f32)> = run.outlined(TEXT).into_iter().filter(on_a_tile).collect();
+        let [(ring, width)] = ringed.as_slice() else { panic!("one ring, not {ringed:?}") };
+        assert_eq!(*width, 3.0);
+        assert!(
+            (ring.min - picture(1).min).length() < 0.01 && (ring.max - picture(1).max).length() < 0.01,
+            "round the slide's picture ({:?}), not {ring:?}",
+            picture(1)
+        );
+        assert!(run.words().iter().any(|words| words == "BEHIND THIS SLIDE"), "{:?}", run.words());
+        assert!(!run.filled(TEXT).iter().any(|bar| bar.width() == 3.0), "and no bar");
+    }
+
+    /// In the words and table views the place is a line between two rows: near a row's top or
+    /// bottom the media becomes a slide there, and under the last row the last slide.
+    #[test]
+    fn media_dropped_near_a_rows_top_or_bottom_becomes_a_slide_there() {
+        let mut show = show(3);
+        show.add_media(sp_model::MediaItem::new("picture.png".into(), "picture.png".into()));
+        for view in [SlideView::Easy, SlideView::Table] {
+            let mut state = HomeState { slide_view: view, ..HomeState::default() };
+            let mut run = MediaRun::new(1280.0);
+            run.settle(&show, &mut state);
+            let rows: Vec<Rect> = state.slide_rects.iter().map(|(_, rect)| *rect).collect();
+            let x = rows[1].center().x;
+            for (to, slide, after) in [
+                (pos2(x, rows[1].min.y + 0.15 * rows[1].height()), 1, false),
+                (pos2(x, rows[1].max.y - 0.15 * rows[1].height()), 1, true),
+                (pos2(x, rows[2].max.y + 30.0), 2, true),
+            ] {
+                let from = state.media_tiles[0].center();
+                run.drag(&show, &mut state, from, to, 2, true);
+                let asked = (SlideRef { presentation: 0, slide }, SlideRequest::InsertMedia { items: vec![0], after });
+                assert_eq!(state.slide_request.take(), Some(asked), "{view:?} at {to:?}");
+                assert!(state.pending_edit.is_none(), "{view:?} at {to:?}");
+                run.settle(&show, &mut state);
             }
+        }
+    }
+
+    /// A slide made from media dragged in is ringed for 1.4 seconds: whole for the first 40% of
+    /// that, then fading away; the window then forgets it and is drawn no more for it.
+    #[test]
+    fn a_slide_that_landed_is_ringed_for_a_moment_then_left_alone() {
+        use crate::studio::TEXT;
+        assert_eq!(landed_ring(0.0), Some(1.0));
+        assert_eq!(landed_ring(0.55), Some(1.0));
+        let (early, late) = (landed_ring(0.7).unwrap(), landed_ring(1.3).unwrap());
+        assert!(early < 1.0 && late < early && late > 0.0, "{early} then {late}");
+        assert_eq!(landed_ring(1.4), None);
+        assert_eq!(landed_ring(-1.0), None);
+        // In the window: the slide's picture ringed in ink, 3 points, and after 1.4 seconds not.
+        let show = show(3);
+        let mut state = HomeState::default();
+        let mut run = MediaRun::new(1280.0);
+        run.settle(&show, &mut state);
+        let made = show.presentations()[0].slide(1).unwrap().1.id;
+        state.slides_landed = Some((vec![made], None));
+        run.frame(&show, &mut state, Vec::new());
+        let tile = state.slide_rects[1].1;
+        let on_the_tile = |run: &MediaRun| -> Vec<(Rect, f32)> {
+            run.outlined(TEXT).into_iter().filter(|(ring, _)| (ring.min - tile.min).length() < 1.0).collect()
+        };
+        let ringed = on_the_tile(&run);
+        let [(ring, width)] = ringed.as_slice() else { panic!("one ring, not {ringed:?}") };
+        assert_eq!(*width, 3.0);
+        assert!((ring.max.x - tile.max.x).abs() < 0.01, "{ring:?} on {tile:?}");
+        assert!((ring.max.y - (tile.max.y - 28.0)).abs() < 0.01, "round the picture, not the strip under it");
+        run.clock += LANDED_FOR;
+        run.frame(&show, &mut state, Vec::new());
+        assert!(state.slides_landed.is_none());
+        assert!(on_the_tile(&run).is_empty());
+    }
+
+    /// The media dropped beside a slide joins that slide's group, so an arrangement sings it
+    /// there: let go in the one gap between a verse's last slide and the chorus's first, it is
+    /// the verse's after the one, and the chorus's before the other.
+    #[test]
+    fn media_dropped_beside_a_slide_joins_that_slides_group() {
+        let song = parse_song_text("Song", "[Verse 1]\nOne\n\nTwo\n\n[Chorus]\nThree\n");
+        let media = linked_media_slide(&sp_model::MediaItem::new("clip.mp4".into(), "clip.mp4".into()));
+        let group_of = |song: &sp_model::Presentation, slide: usize| song.slide(slide).unwrap().0.name.clone();
+        assert_eq!((group_of(&song, 1), group_of(&song, 2)), ("Verse 1".to_owned(), "Chorus".to_owned()));
+        let after_verse = song.with_slides_beside(1, std::slice::from_ref(&media), true).unwrap();
+        let before_chorus = song.with_slides_beside(2, std::slice::from_ref(&media), false).unwrap();
+        for (changed, group) in [(&after_verse, "Verse 1"), (&before_chorus, "Chorus")] {
+            assert_eq!(changed.slide_count(), 4);
+            assert_eq!(group_of(changed, 2), group, "the new slide, third in the song");
+            assert_eq!(changed.slide(2).unwrap().1.label.as_deref(), Some("clip"));
+            assert_eq!(group_of(changed, 3), "Chorus");
         }
     }
 
