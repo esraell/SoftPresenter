@@ -127,6 +127,9 @@ impl crate::App {
                     // Its reply waits to hear whether the track it asked to play can be played,
                     // held while the window goes on (`answer_audio`), and logged then.
                     let logged = kind != policy::Kind::Reads;
+                    // Carried out now, for the timing a tester may ask for (`cli_timing`).
+                    let mut reply = reply;
+                    reply.held_from(std::time::Instant::now());
                     let send = move |answer: Reply| {
                         if logged {
                             let outcome = if answer.ok { "done" } else { "not done" };

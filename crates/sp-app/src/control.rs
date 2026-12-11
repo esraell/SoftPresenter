@@ -125,6 +125,9 @@ pub struct ReplyTo {
     /// When the app's main thread took the request up, for the timing a tester may ask for
     /// (`cli_timing`).
     taken_up: Option<std::time::Instant>,
+    /// When it carried the request out, for a reply it held to send later (a track asked to
+    /// play: `answer_audio`), for the same timing.
+    held: Option<std::time::Instant>,
 }
 
 impl ReplyTo {
@@ -133,10 +136,16 @@ impl ReplyTo {
         self.taken_up = Some(std::time::Instant::now());
     }
 
+    /// Notes that the main thread carried the request out at `at` and held its reply, which it
+    /// sends now (for `cli_timing`).
+    pub fn held_from(&mut self, at: std::time::Instant) {
+        self.held = Some(at);
+    }
+
     /// Hands the reply over to be written. Gives it back when nobody waits for it any more (the
     /// connection gave up).
     pub fn send(&self, reply: Reply) -> Result<(), Reply> {
-        let turn = Turn { taken_up: self.taken_up, handed: std::time::Instant::now() };
+        let turn = Turn { taken_up: self.taken_up, held: self.held, handed: std::time::Instant::now() };
         self.to.send(Handed { reply, turn, _unwritten: Unwritten::counted() }).map_err(|handed| handed.0.reply)
     }
 }
@@ -149,10 +158,12 @@ struct Handed {
     _unwritten: Unwritten,
 }
 
-/// When the main thread took a request up (if it said) and handed its reply back.
+/// When the main thread took a request up (if it said), carried it out if it held the reply
+/// after that, and handed its reply back.
 #[derive(Clone, Copy, Debug)]
 struct Turn {
     taken_up: Option<std::time::Instant>,
+    held: Option<std::time::Instant>,
     handed: std::time::Instant,
 }
 
@@ -465,7 +476,8 @@ fn say_timing(timing: Option<Timing>, turn: Option<Turn>) {
 }
 
 /// How long a request took in the app: read after its connection was taken; taken up by the main
-/// thread, carried out and handed back (when it reached the main thread); its reply written.
+/// thread, carried out, held (a reply that waits to hear a track) and handed back (when it
+/// reached the main thread); its reply written.
 fn timing_words(timing: &Timing, turn: Option<Turn>, written: std::time::Instant) -> String {
     let ms = |from: std::time::Instant, to: std::time::Instant| {
         format!("{:.1} ms", to.saturating_duration_since(from).as_micros() as f64 / 1000.0)
@@ -473,13 +485,21 @@ fn timing_words(timing: &Timing, turn: Option<Turn>, written: std::time::Instant
     let mut said =
         format!("timing of {}: read {} after its connection was taken", timing.what, ms(timing.taken, timing.read));
     match turn {
-        Some(Turn { taken_up: Some(up), handed }) => said.push_str(&format!(
+        Some(Turn { taken_up: Some(up), held: Some(held), handed }) => said.push_str(&format!(
+            "; the main thread took it up {} later and carried it out in {}; its reply, held to hear whether the \
+             track plays, was handed back {} after that; the reply was written {} after that",
+            ms(timing.read, up),
+            ms(up, held),
+            ms(held, handed),
+            ms(handed, written)
+        )),
+        Some(Turn { taken_up: Some(up), held: None, handed }) => said.push_str(&format!(
             "; the main thread took it up {} later and carried it out in {}; the reply was written {} after that",
             ms(timing.read, up),
             ms(up, handed),
             ms(handed, written)
         )),
-        Some(Turn { taken_up: None, handed }) => said.push_str(&format!(
+        Some(Turn { taken_up: None, handed, .. }) => said.push_str(&format!(
             "; the main thread answered it {} later; the reply was written {} after that",
             ms(timing.read, handed),
             ms(handed, written)
@@ -601,7 +621,7 @@ fn hash_of(text: &str) -> u64 {
 /// Hands a request to the app and waits for its reply, with its place among those unwritten.
 fn ask(deliver: &Deliver, request: Request, within: Duration) -> (Reply, Option<Unwritten>, Option<Turn>) {
     let (tx, rx) = std::sync::mpsc::channel();
-    deliver(Incoming { request, reply: ReplyTo { to: tx, taken_up: None } });
+    deliver(Incoming { request, reply: ReplyTo { to: tx, taken_up: None, held: None } });
     match rx.recv_timeout(within) {
         Ok(Handed { reply, turn, _unwritten }) => (reply, Some(_unwritten), Some(turn)),
         Err(_) => (Reply::failed("SoftPresenter did not answer in time."), None, None),
@@ -4510,15 +4530,23 @@ mod tests {
         let taken = Instant::now();
         let at = |micros: u64| taken + Duration::from_micros(micros);
         let timing = super::Timing { what: r#"["next"]"#.to_owned(), taken, read: at(200) };
-        let turn = super::Turn { taken_up: Some(at(600)), handed: at(1_900) };
+        let turn = super::Turn { taken_up: Some(at(600)), held: None, handed: at(1_900) };
         assert_eq!(
             super::timing_words(&timing, Some(turn), at(2_000)),
             r#"timing of ["next"]: read 0.2 ms after its connection was taken; the main thread took it up 0.4 ms later and carried it out in 1.3 ms; the reply was written 0.1 ms after that; 1.8 ms from the request read to the reply written"#
         );
-        let turn = super::Turn { taken_up: None, handed: at(1_900) };
+        let turn = super::Turn { taken_up: None, held: None, handed: at(1_900) };
         assert_eq!(
             super::timing_words(&timing, Some(turn), at(2_000)),
             r#"timing of ["next"]: read 0.2 ms after its connection was taken; the main thread answered it 1.7 ms later; the reply was written 0.1 ms after that; 1.8 ms from the request read to the reply written"#
+        );
+        // A reply held to hear whether a track plays (`audio play`): the hold is said apart from
+        // the main thread's own work.
+        let play = super::Timing { what: r#"["audio", "play", "tone"]"#.to_owned(), taken, read: at(200) };
+        let turn = super::Turn { taken_up: Some(at(600)), held: Some(at(1_900)), handed: at(3_001_900) };
+        assert_eq!(
+            super::timing_words(&play, Some(turn), at(3_002_000)),
+            r#"timing of ["audio", "play", "tone"]: read 0.2 ms after its connection was taken; the main thread took it up 0.4 ms later and carried it out in 1.3 ms; its reply, held to hear whether the track plays, was handed back 3000.0 ms after that; the reply was written 0.1 ms after that; 3001.8 ms from the request read to the reply written"#
         );
         let unread = super::Timing { what: "a request it couldn't read".to_owned(), taken, read: at(300) };
         assert_eq!(

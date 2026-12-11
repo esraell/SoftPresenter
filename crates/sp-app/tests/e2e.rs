@@ -7177,7 +7177,8 @@ fn a_track_slow_to_open_holds_up_neither_the_window_nor_other_commands() {
     std::fs::write(&broken, b"RIFF, but not a sound at all").expect("the broken file");
     // Testing aid: SOFTPRESENTER_AUDIO_OPEN_SLOW makes every track this slow to open.
     const SLOW: Duration = Duration::from_millis(3000);
-    let copy = run.start(&[("SOFTPRESENTER_AUDIO_OPEN_SLOW", "3000")]);
+    // And the timing switch, for the log's word on each held reply.
+    let copy = run.start(&[("SOFTPRESENTER_AUDIO_OPEN_SLOW", "3000"), ("SOFTPRESENTER_TRACE_CLI", "1")]);
     copy.ok(&["audio", "add", &tone.to_string_lossy(), &broken.to_string_lossy()]);
     // How long `sp` takes on this computer with nothing to wait for, and what counts as held up:
     // far longer than that, and well short of the track's opening.
@@ -7255,6 +7256,21 @@ fn a_track_slow_to_open_holds_up_neither_the_window_nor_other_commands() {
         .map(|(_, line)| line)
         .collect();
     assert!(long.is_empty(), "the window's thread was held up while a track opened: {long:?}");
+    // With the timing switch set (`cli_timing`), the log says of each `audio play` when it was
+    // read and when its held reply was written, the hold apart from the main thread's own work.
+    let timed: Vec<&str> =
+        log.lines().filter(|line| line.contains(r#"[control] timing of ["audio", "play", "#)).collect();
+    assert_eq!(timed.len(), 2, "the log times both plays: {timed:?}{}", run.context());
+    for line in timed {
+        assert!(line.contains("its reply, held to hear whether the track plays, was handed back"), "{line}");
+        let whole = ms_before(line, "from the request read to the reply written").unwrap_or_default();
+        assert!(whole >= (SLOW - Duration::from_millis(100)).as_secs_f64() * 1000.0, "{line}");
+        let work: f64 = line
+            .split_once("carried it out in ")
+            .and_then(|(_, after)| after.split(' ').next()?.parse().ok())
+            .unwrap_or(f64::INFINITY);
+        assert!(work < 1000.0, "the main thread was busy with the play itself: {line}");
+    }
 }
 
 #[test]

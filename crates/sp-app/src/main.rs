@@ -16043,9 +16043,19 @@ impl ApplicationHandler<AppEvent> for App {
                 // (`answer_waiting`, from `about_to_wait`).
                 let Some(incoming) = self.hold_wait(incoming) else { return };
                 let control::Incoming { request, reply } = incoming;
+                // When the command was carried out, for a reply held after it and sent later (a
+                // track asked to play): the timing a tester may ask for says the hold apart
+                // (`cli_timing`). Unset while the command runs, so a reply sent then is no held one.
+                let carried = std::rc::Rc::new(std::cell::Cell::new(None));
+                let held_from = std::rc::Rc::clone(&carried);
                 self.run_control(el, &request.args, None, move |answer| {
+                    let mut reply = reply;
+                    if let Some(at) = held_from.get() {
+                        reply.held_from(at);
+                    }
                     let _ = reply.send(answer);
                 });
+                carried.set(Some(Instant::now()));
                 return;
             }
             AppEvent::Remote(asked) => {
