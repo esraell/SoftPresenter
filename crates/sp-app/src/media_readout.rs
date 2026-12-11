@@ -135,7 +135,7 @@ pub fn of(show: &Show, state: &HomeState, now: Instant) -> Option<MediaReadout> 
 /// A video input: its time on screen while it has a picture, and why it has none.
 fn input(item: &MediaItem, name: String, state: &HomeState, now: Instant) -> MediaReadout {
     let what = t("right.readout.input", "Video input").to_owned();
-    if let Some(why) = state.ndi.media_tile_status(item) {
+    if let Some(why) = no_picture(&state.ndi, item) {
         return MediaReadout { figure: Figure::Dashes, what, name, second: Some(why.to_owned()), wake: None };
     }
     let since = state.media_on_since.filter(|(id, _)| *id == item.id).map_or(now, |(_, since)| since);
@@ -149,6 +149,19 @@ fn input(item: &MediaItem, name: String, state: &HomeState, now: Instant) -> Med
         second: None,
         wake: Some(to_next.max(Duration::from_millis(20))),
     }
+}
+
+/// Why a video input has no picture: what NDI says of it, or that its source stopped sending or
+/// is still being looked for (in its tile's badge's words).
+fn no_picture(view: &crate::ndi_in::NdiView, item: &MediaItem) -> Option<&'static str> {
+    view.media_reason(item).or_else(|| {
+        let source = item.ndi_source()?;
+        if view.is_stopped(source) {
+            return Some(t("inputs.badge.not_sending", "Not sending"));
+        }
+        (!view.looked && !view.sources.iter().any(|name| name == source))
+            .then(|| t("inputs.badge.looking", "Looking\u{2026}"))
+    })
 }
 
 /// A playing video's time left to its end point ("1:32"); none while its length isn't known.
