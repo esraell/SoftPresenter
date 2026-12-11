@@ -9,22 +9,27 @@ Nothing yet.
 
 ## 0.9.0-dev.35 — 10 December 2026 (development build)
 
-The main window takes the new look, the playing video gets controls under the preview, and NDI sources go in the media bin.
+The main window takes the new look and its own typefaces, the playing video gets controls under the preview, and video inputs from NDI go in the media bin.
 
 ### New
 
-- **NDI sources in the media bin.** Add NDI Source makes a media item for a camera or computer on the network; a click shows it behind the words like a video, it can go in a media playlist, and its sound plays unless the item is muted.
+- **Video inputs from NDI.** The Add Video Input tile at the end of the media strip opens a window with every NDI source on the network, each with its live picture; a click on one adds it to the media. A click on its tile shows it behind the words like a video, it can go in a media playlist, and its sound plays unless the item is muted. While one is on screen, the preview has a sound meter for each channel, its Sound key, and a Stats box with the picture's size and rate, the pictures received and dropped, and the sound's channels and rate.
 - **A song report for CCLI.** File › Song Report… on a Mac, or Settings › Slides › Song Report on Windows and Linux, saves which songs were shown in a date range, with their CCLI numbers and how many times each was used (once for each playlist item a day), ready for CCLI reporting.
 - **OpenLyrics songs.** Song files in the open OpenLyrics format (.xml) import like other song files, with their sections, order, authors, CCLI number and a second language.
 
 ### Better
 
 - **The new look.** The top bar and the right column take the new dashboard look: keys with lamps, and cards whose settings fold out in place, in Timers, Messages, Stage, Props, Macros, Audio and Translation. Settings opens inside the main window, with Screens as one of its pages.
+- **The same letters on every computer.** The window is set in two typefaces built into the app, Inter and JetBrains Mono, so a Mac, Windows and Linux draw the same words at the same width, weight and height in a key. A letter neither has (Hebrew or Arabic, say) still comes from the computer's own font, and the Bible page's book typeface is still the computer's own.
 - **The playing video's controls.** Under the preview: play/pause, where the video is, time left (amber in the last 30 seconds, orange in the last 10) and Sound. CONTROLS opens the rest: what happens at the end (stop, clear, loop, next; in a media playlist, the playlist decides), jumps, how loud videos play, and where the video starts and ends, kept with the video. Settings › Sound has the same level.
+- **The readout under the preview.** With a picture, a video or a media playlist on screen and no slide, it names what is on and shows a video's time left and what it does at the end. It no longer says "No slide on screen" then, or shows "Next:" when nothing is waiting. The "Next:" line stands beside the slide's number, under its name.
+- **One row over the media.** The bar under the slides is gone. Its keys are now in one row at the top of the media panel: All Media (choose a media playlist, play it, rename it), Hide, undo, redo, Transitions (how slides and media go on, and what Next does at a song's end) and View (pictures, words or a table, in three sizes). An Add tile follows the last picture, a video's tile shows whether it loops, and a tile's menu is grouped under three headings, with At the End for a video.
+- **Media dragged into a song.** A picture or video carried over a song's slides shows one bar where the new slide will stand, or a ring on the slide it will go behind. The slide that lands is ringed for a moment. A picture's slide is labelled with the file's name, as a video's is.
+- **Slides' lamps and the list's marks.** Each slide in the grid has a lamp lit in its group's colour, red while the slide is on screen. A playlist's rows have redrawn marks for a video, a picture, a media playlist, a Bible passage and an empty place.
 - **One Import, and it goes where you are.** The Import files key (File › Import… on a Mac) opens the file chooser straight away and brings in songs, PDFs, presentations, pictures and videos, each its own way, without asking first; what you import goes into the playlist or library you're in (in a playlist, after the item that's open), and the left column stays where it is. A song pack still makes its own playlist.
 - **Find a song by its number.** Typing a hymn number (the number a song's title starts with) lists that song first, then the songs whose numbers begin with it, in number order, then the other matches. Thanks to lillianaleksandra on GitHub, who built it in her own copy first.
 - **Time left in a media playlist.** In a playing media playlist's view, the item on screen counts down how long it has left before the playlist moves on; the phone page and sp status show it too.
-- **New Presentation can start blank.** Its Theme menu has Blank first: plain black, with no background, picture or theme boxes, and it stays plain when the main theme changes.
+- **New Presentation.** The window takes the dashboard look. Its Theme menu has Blank first: plain black, with no background, picture or theme boxes, and it stays plain when the main theme changes. Blank slides starts with one empty slide ready to lay out. While the window is open, the page behind it is dimmed and takes no clicks.
 - **Lighter when nothing changes.** The window redraws and wakes far less often while the show sits still.
 - **More Quick Help.** With ? on, the clock in the top bar and the editor's alignment keys say what they do.
 
@@ -38,6 +43,7 @@ The main window takes the new look, the playing video gets controls under the pr
 - **Quick Help at once.** With ? on, pointing at something showed what it does only after half a second, and after a click sometimes not until the pointer moved again; now it shows as soon as the pointer is on it.
 - **What a program paired to run the show can change.** A program paired with the Buttons role is refused `video loop` and muting an NDI item on screen, because both are now kept with the item; it can still play, pause, jump in and mute a video.
 - **VoxLive's screens over the network.** `voxlive screens` from the phone page or a paired program no longer includes each screen's id.
+- **Files with too many attributes on one tag.** A song file or a presentation's slide with more than 64 attributes on one tag is refused before it is read, because the time to read such a tag grows with the square of its attributes.
 
 ## 0.9.0-dev.34 — 9 December 2026 (development build)
 
