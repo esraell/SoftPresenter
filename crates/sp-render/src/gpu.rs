@@ -3,10 +3,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Weak};
 
 use vello::low_level::vello_encoding::Patch;
-use vello::peniko::{Blob, Color, ImageAlphaType, ImageData};
+use vello::peniko::{Color, ImageAlphaType, ImageData};
 use vello::{AaConfig, AaSupport, RenderParams, Renderer, RendererOptions, Scene, wgpu};
 
-use crate::picture::rows_hold;
+use crate::picture::{clear_pixels, rows_hold};
 use crate::yuv::ToColours;
 use crate::{Picture, PixelOrder, YuvColours, YuvMatrix, YuvPlanes};
 
@@ -305,11 +305,11 @@ impl Painter {
         });
         // The renderer takes the pixels from the texture, by the picture's name. The picture's
         // own are clear and never looked at while the texture is kept; they are there because
-        // the renderer stops the thread if it is ever asked to draw a picture with neither
-        // (and memory nothing reads or writes costs next to nothing).
-        let clear = vec![0u8; (width as usize).checked_mul(height as usize)?.checked_mul(4)?];
+        // the renderer stops the thread if it is ever asked to draw a picture with neither,
+        // and sends them, as many as the size says, when it has no texture for the picture
+        // (another painter's renderer). Every such picture reads the same clear memory.
         let image = ImageData {
-            data: Blob::new(Arc::new(clear)),
+            data: clear_pixels(width, height)?,
             format: order.format(),
             alpha_type: ImageAlphaType::Alpha,
             width,

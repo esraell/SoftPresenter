@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError, Weak};
 
 use vello::peniko::{Blob, ImageAlphaType, ImageData, ImageFormat};
 
@@ -139,6 +139,45 @@ impl Picture {
     }
 }
 
+/// Some of a block of clear pixels that many pictures share: as many bytes as one of them has.
+struct ClearPixels {
+    zeros: Arc<Vec<u8>>,
+    len: usize,
+}
+
+impl AsRef<[u8]> for ClearPixels {
+    fn as_ref(&self) -> &[u8] {
+        &self.zeros[..self.len]
+    }
+}
+
+/// The pixels of a picture of that size that is clear all over, for a picture whose real pixels
+/// are in a texture (a [`MovingPicture`](crate::MovingPicture)): four zero bytes a pixel, as a
+/// picture must have, so that whatever reads them (a renderer that doesn't have the texture)
+/// reads a clear picture of the right size. Each call gives pixels with a name of their own
+/// (the renderer tells pictures apart, and finds a picture's texture, by that name, never by
+/// the bytes), and nothing else holds them. The bytes themselves are shared: every clear
+/// picture alive reads from one block as long as the largest of them, where each having its own
+/// took 33 MB for a 3840 x 2160 texture and 59 MB for a 5120 x 2880 one. `None` when the size
+/// is more than memory can count.
+pub(crate) fn clear_pixels(width: u32, height: u32) -> Option<Blob<u8>> {
+    // The block the last call used, for as long as any picture reads from it.
+    static SHARED: Mutex<Weak<Vec<u8>>> = Mutex::new(Weak::new());
+    let len = (width as usize).checked_mul(height as usize)?.checked_mul(4)?;
+    let mut shared = SHARED.lock().unwrap_or_else(PoisonError::into_inner);
+    let zeros = match shared.upgrade().filter(|zeros| zeros.len() >= len) {
+        Some(zeros) => zeros,
+        // None yet, or too short: a longer one, which the next pictures share. The shorter
+        // one goes with the last picture that reads from it.
+        None => {
+            let zeros = Arc::new(vec![0u8; len]);
+            *shared = Arc::downgrade(&zeros);
+            zeros
+        }
+    };
+    Some(Blob::new(Arc::new(ClearPixels { zeros, len })))
+}
+
 /// True when `len` bytes hold `height` rows of `width` four-byte pixels, each row starting
 /// `bytes_per_row` after the last, and neither side is zero.
 pub(crate) fn rows_hold(width: u32, height: u32, len: usize, bytes_per_row: usize) -> bool {
@@ -164,6 +203,56 @@ mod tests {
         assert!(Picture::from_rgba(2, 0, vec![]).is_none());
         let p = Picture::from_rgba(3, 1, vec![0; 12]).unwrap();
         assert_eq!((p.width(), p.height()), (3, 1));
+    }
+
+    /// The stand-in pixels of textures kept on the GPU: each its own picture, of its own size,
+    /// all reading one block of memory. (The one test that asks for them here: the block is
+    /// shared by the whole process, and another test asking meanwhile would change which.)
+    #[test]
+    fn clear_pixels_are_shared_but_each_is_its_own_picture() {
+        // A 3840 x 2160 texture's: the whole 33 MB, clear.
+        let (w, h) = (3840u32, 2160u32);
+        let first = clear_pixels(w, h).unwrap();
+        assert_eq!(first.len(), w as usize * h as usize * 4);
+        assert!(first.data().iter().all(|byte| *byte == 0));
+        // Nine more (a fade's two sides on four windows, and a video): no more memory, since
+        // each reads the very bytes the first does, and each a picture of its own.
+        let more: Vec<_> = (0..9).map(|_| clear_pixels(w, h).unwrap()).collect();
+        let mut names = vec![first.id()];
+        for clear in &more {
+            assert_eq!(clear.len(), first.len());
+            assert_eq!(clear.data().as_ptr(), first.data().as_ptr(), "the same memory");
+            assert!(!names.contains(&clear.id()), "a name of its own");
+            names.push(clear.id());
+            // The painter lets a texture go by counting who holds its picture: only this.
+            assert_eq!(clear.strong_count(), 1);
+        }
+        assert_eq!(first.strong_count(), 1);
+        // A smaller one reads the start of the same block, and is as long as its own size.
+        let small = clear_pixels(8, 4).unwrap();
+        assert_eq!(small.len(), 8 * 4 * 4);
+        assert_eq!(small.data().as_ptr(), first.data().as_ptr());
+        assert_ne!(small.id(), first.id());
+        // A larger one (5120 x 2880) has a longer block, which those after it share; the
+        // ones made before go on reading theirs.
+        let large = clear_pixels(5120, 2880).unwrap();
+        assert_eq!(large.len(), 5120 * 2880 * 4);
+        assert!(large.data().iter().all(|byte| *byte == 0));
+        assert_ne!(large.data().as_ptr(), first.data().as_ptr());
+        let after = clear_pixels(w, h).unwrap();
+        assert_eq!(after.data().as_ptr(), large.data().as_ptr());
+        assert_eq!(after.len(), first.len());
+        assert_eq!(first.data().as_ptr(), more[0].data().as_ptr());
+        // With every picture gone the block goes too: the next is made anew, and clear.
+        drop((first, more, small, large, after));
+        let again = clear_pixels(2, 2).unwrap();
+        assert_eq!(again.data(), [0u8; 16]);
+        // A size of nothing (the painter never asks for one) has no pixels, and one too large
+        // to count is refused.
+        assert_eq!(clear_pixels(0, 4).unwrap().len(), 0);
+        if usize::BITS == 32 {
+            assert!(clear_pixels(u32::MAX, u32::MAX).is_none());
+        }
     }
 
     #[test]

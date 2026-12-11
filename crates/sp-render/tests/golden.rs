@@ -1259,8 +1259,12 @@ fn a_moving_picture_let_go_leaves_no_texture_behind() {
     painter.paint(device, queue, &plain, &view, w, h).expect("paint");
     assert_eq!(painter.moving_pictures(), 0);
 
-    // Another painter (the operator's window has its own) draws a moving picture clear.
+    // Another painter (the operator's window has its own) draws a moving picture clear. It
+    // has no texture for the picture, so it sends the picture's own clear pixels, which are
+    // the start of memory shared with a larger moving picture's: as many as its size says.
+    let _larger = painter.moving_picture(device, 16, 8, PixelOrder::Bgra).expect("moving picture");
     let moving = painter.moving_picture(device, 8, 4, PixelOrder::Bgra).expect("moving picture");
+    assert_eq!(moving.picture().pixels(), [0u8; 8 * 4 * 4]);
     let (rows, stride) = two_halves([10, 40, 200, 255], [10, 40, 200, 255]);
     assert!(painter.show_rows(queue, &moving, &rows, stride));
     let mut other = Painter::new(device).expect("painter");
