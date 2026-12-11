@@ -223,8 +223,9 @@ fn quiet(program: impl AsRef<std::ffi::OsStr>) -> Command {
     command
 }
 
-/// What a video is: its size, frame rate, length and whether it has sound.
-pub fn probe(path: &Path) -> Result<Info, String> {
+/// What a video is: its size, frame rate, length and whether it has sound. Runs ffprobe every
+/// time: [`probe_remembered`] asks it once for a file that hasn't changed.
+fn probe(path: &Path) -> Result<Info, String> {
     let ffprobe = tool("ffprobe").ok_or_else(|| missing(path))?;
     let out = quiet(ffprobe)
         .args(["-v", "error", "-print_format", "json", "-show_streams", "-show_format"])
@@ -234,6 +235,93 @@ pub fn probe(path: &Path) -> Result<Info, String> {
         .map_err(|e| format!("{}: FFmpeg could not be started ({e}).", shown_name(path)))?;
     let json: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap_or_default();
     info_from(&json).ok_or_else(|| format!("{}: not a video SoftPresenter can open.", shown_name(path)))
+}
+
+/// How many files' details are remembered ([`probe_remembered`]): far more than one service
+/// shows, at well under a kilobyte each.
+const REMEMBERED: usize = 256;
+
+/// What ffprobe said of the videos looked at lately, for as long as the app runs (never
+/// written anywhere): a video played again, lined up, its still taken or its length asked by
+/// the media bin, starts FFmpeg without starting ffprobe first. Starting ffprobe took 100 to
+/// 300 ms on the Windows test PC, every time.
+static PROBED: Mutex<Remembered<Info>> = Mutex::new(Remembered::new(REMEMBERED));
+
+/// A file as it was when it was looked at: its length and when it was last changed. A file
+/// written again or replaced since has another, and is looked at again.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Stamp {
+    len: u64,
+    modified: std::time::SystemTime,
+}
+
+impl Stamp {
+    /// The file's stamp now; `None` when the system can't say (then nothing is remembered).
+    fn of(path: &Path) -> Option<Stamp> {
+        let meta = std::fs::metadata(path).ok()?;
+        Some(Stamp { len: meta.len(), modified: meta.modified().ok()? })
+    }
+}
+
+/// The last few answers about files, each kept with the file's stamp and its path as given;
+/// past `most`, the one used longest ago goes.
+struct Remembered<V> {
+    most: usize,
+    kept: VecDeque<(PathBuf, Stamp, V)>,
+}
+
+impl<V: Clone> Remembered<V> {
+    const fn new(most: usize) -> Remembered<V> {
+        Remembered { most, kept: VecDeque::new() }
+    }
+
+    /// The answer kept for the file, if it is as it was then; one kept for it as it was before a
+    /// change goes.
+    fn get(&mut self, path: &Path, stamp: Stamp) -> Option<V> {
+        let at = self.kept.iter().position(|(kept, ..)| kept == path)?;
+        let entry = self.kept.remove(at)?;
+        if entry.1 != stamp {
+            return None;
+        }
+        let value = entry.2.clone();
+        self.kept.push_back(entry);
+        Some(value)
+    }
+
+    fn keep(&mut self, path: PathBuf, stamp: Stamp, value: V) {
+        self.kept.retain(|(kept, ..)| *kept != path);
+        while self.kept.len() >= self.most.max(1) {
+            self.kept.pop_front();
+        }
+        self.kept.push_back((path, stamp, value));
+    }
+}
+
+/// What `ask` says of a file, or what it said before of the file as it is now, with true when
+/// it was remembered. The stamp is the file's before it is asked, so a file that changes while
+/// it is asked is asked again next time. A failed answer isn't kept. Nothing waits on the lock
+/// while `ask` runs: two threads asking at once each ask.
+fn remembered<V: Clone>(
+    memory: &Mutex<Remembered<V>>,
+    path: &Path,
+    stamp: Option<Stamp>,
+    ask: impl FnOnce(&Path) -> Result<V, String>,
+) -> Result<(V, bool), String> {
+    let lock = || memory.lock().unwrap_or_else(PoisonError::into_inner);
+    let Some(stamp) = stamp else { return ask(path).map(|value| (value, false)) };
+    if let Some(value) = lock().get(path, stamp) {
+        return Ok((value, true));
+    }
+    let value = ask(path)?;
+    lock().keep(path.to_owned(), stamp, value.clone());
+    Ok((value, false))
+}
+
+/// What a video is, as [`probe`] says, asked of ffprobe only the first time for a file that
+/// hasn't changed since (its length and its time of change the same): true with it when it was
+/// remembered.
+pub fn probe_remembered(path: &Path) -> Result<(Info, bool), String> {
+    remembered(&PROBED, path, Stamp::of(path), probe)
 }
 
 /// FFmpeg asked to decode a file's sound from `from` seconds (going round and round with
@@ -392,7 +480,7 @@ fn fitted(info: &Info, max_w: u32, max_h: u32) -> (u32, u32) {
 /// A still from a video, about `at` seconds in (sooner in a short video), no larger than
 /// `max_side` on its longer side.
 pub fn still(path: &Path, max_side: u32, at: f64) -> Result<Frame, String> {
-    let info = probe(path)?;
+    let (info, _) = probe_remembered(path)?;
     let ffmpeg = tool("ffmpeg").ok_or_else(|| missing(path))?;
     let (w, h) = fitted(&info, max_side, max_side);
     let at = info.duration.map_or(0.0, |length| at.min(length * 0.5));
@@ -1209,8 +1297,8 @@ fn play_on_this_thread(opening: Opening, asks: &Receiver<Ask>, told: &Mutex<Told
     let Opening { path, planes, hardware, wait, slot, first, pace } = opening;
     std::thread::sleep(wait);
     let waited = asked_at.elapsed();
-    let info = match probe(&path) {
-        Ok(info) => info,
+    let (info, recalled) = match probe_remembered(&path) {
+        Ok(probed) => probed,
         Err(problem) => {
             tell(told, |told| told.problem = Some(problem));
             // Kept until the player is let go, with nothing more to do.
@@ -1245,9 +1333,10 @@ fn play_on_this_thread(opening: Opening, asks: &Receiver<Ask>, told: &Mutex<Told
             let note = (!said_opened).then(|| {
                 let ms = |time: Duration| format!("{:.0} ms", time.as_secs_f64() * 1000.0);
                 let held = if wait.is_zero() { String::new() } else { format!("{} held back to test, ", ms(waited)) };
+                let remembered = if recalled { " (remembered)" } else { "" };
                 format!(
-                    "opened {} with FFmpeg ({}) in {}: {held}{} for FFmpeg to say what it is, {} to open the sound \
-                     output, {} to start FFmpeg; {} fps",
+                    "opened {} with FFmpeg ({}) in {}: {held}{} for FFmpeg to say what it is{remembered}, {} to open \
+                     the sound output, {} to start FFmpeg; {} fps",
                     path.display(),
                     direct.asked(),
                     ms(asked_at.elapsed()),
@@ -1633,6 +1722,73 @@ mod tests {
         assert!(info_from(&cover).is_none());
     }
 
+    /// A file looked at once isn't looked at again while it stays as it was; one changed (its
+    /// length or its time of change) is, and so is one whose look failed. The oldest used goes
+    /// past the bound.
+    #[test]
+    fn what_a_file_is_is_asked_once_until_the_file_changes() {
+        use std::time::UNIX_EPOCH;
+        let asked = std::cell::Cell::new(0u32);
+        let ask = |answer: Result<u32, String>| {
+            let asked = &asked;
+            move |_: &Path| {
+                asked.set(asked.get() + 1);
+                answer
+            }
+        };
+        let stamp = |len: u64, secs: u64| Some(Stamp { len, modified: UNIX_EPOCH + Duration::from_secs(secs) });
+        let memory = Mutex::new(Remembered::new(3));
+        let file = Path::new("/videos/Welcome.mkv");
+        assert_eq!(remembered(&memory, file, stamp(100, 7), ask(Ok(1))), Ok((1, false)));
+        assert_eq!(remembered(&memory, file, stamp(100, 7), ask(Ok(2))), Ok((1, true)), "asked once");
+        assert_eq!(asked.get(), 1);
+        // Written again: longer, or the same length at another time.
+        assert_eq!(remembered(&memory, file, stamp(101, 7), ask(Ok(3))), Ok((3, false)));
+        assert_eq!(remembered(&memory, file, stamp(101, 8), ask(Ok(4))), Ok((4, false)));
+        assert_eq!(remembered(&memory, file, stamp(101, 8), ask(Ok(5))), Ok((4, true)));
+        assert_eq!(asked.get(), 3);
+        // A look that failed isn't kept: the next one asks again.
+        let other = Path::new("/videos/Broken.mkv");
+        assert!(remembered(&memory, other, stamp(5, 1), ask(Err("no".to_owned()))).is_err());
+        assert_eq!(remembered(&memory, other, stamp(5, 1), ask(Ok(6))), Ok((6, false)));
+        assert_eq!(asked.get(), 5);
+        // A file whose stamp can't be read is asked every time.
+        assert_eq!(remembered(&memory, Path::new("/gone.mkv"), None, ask(Ok(7))), Ok((7, false)));
+        assert_eq!(remembered(&memory, Path::new("/gone.mkv"), None, ask(Ok(8))), Ok((8, false)));
+        // The bound: three kept. Welcome (used last) stays; Broken, used longest ago, goes.
+        assert_eq!(remembered(&memory, file, stamp(101, 8), ask(Ok(9))), Ok((4, true)));
+        for (n, name) in ["/a.mkv", "/b.mkv"].into_iter().enumerate() {
+            remembered(&memory, Path::new(name), stamp(1, 1), ask(Ok(10 + n as u32))).unwrap();
+        }
+        assert_eq!(memory.lock().unwrap().kept.len(), 3);
+        assert_eq!(remembered(&memory, file, stamp(101, 8), ask(Ok(12))), Ok((4, true)));
+        assert_eq!(remembered(&memory, other, stamp(5, 1), ask(Ok(13))), Ok((13, false)), "forgotten");
+        assert_eq!(memory.lock().unwrap().kept.len(), 3);
+        // The app's own memory keeps 256, for as long as it runs.
+        assert_eq!(PROBED.lock().unwrap().most, 256);
+    }
+
+    /// A file's stamp changes when it is written again, longer or at another time.
+    #[test]
+    fn a_files_stamp_is_its_length_and_its_time_of_change() {
+        let dir = std::env::temp_dir().join(format!("softpresenter-stamp-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("clip.mkv");
+        std::fs::write(&path, b"four").unwrap();
+        let first = Stamp::of(&path).expect("a stamp");
+        assert_eq!(first.len, 4);
+        assert_eq!(Stamp::of(&path), Some(first), "unchanged");
+        std::fs::write(&path, b"fives").unwrap();
+        assert_eq!(Stamp::of(&path).map(|stamp| stamp.len), Some(5));
+        let file = std::fs::File::options().write(true).open(&path).unwrap();
+        let later = first.modified + Duration::from_secs(3600);
+        file.set_modified(later).unwrap();
+        drop(file);
+        assert_eq!(Stamp::of(&path), Some(Stamp { len: 5, modified: later }));
+        assert_eq!(Stamp::of(&dir.join("none.mkv")), None, "no file, no stamp");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// A video FFmpeg can't decode with the graphics chip asked for (here a decoder that doesn't
     /// exist, as when the chip's can't be set up) is played all the same, with FFmpeg's own
     /// decoder, and the log is told once.
@@ -1725,6 +1881,38 @@ mod tests {
         let letting_go = Instant::now();
         drop(player);
         assert!(letting_go.elapsed() < Duration::from_millis(50), "{:?}", letting_go.elapsed());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A video opened a second time, unchanged, starts FFmpeg without asking ffprobe again, and
+    /// the log says so; written again, it is asked again.
+    #[test]
+    fn a_video_opened_again_is_not_asked_what_it_is_again() {
+        let Some((dir, path)) = grey_video("open-again", 1) else { return };
+        let opened = |path: &Path| {
+            let mut player = Player::open_with(path, false, Arc::default(), None, Duration::ZERO).expect("opens");
+            let asked = Instant::now();
+            while !player.ready() && asked.elapsed() < Duration::from_secs(20) {
+                std::thread::sleep(player.tick().min(Duration::from_millis(20)));
+            }
+            assert!(player.ready() && player.problem().is_none(), "{:?}", player.problem());
+            let notes: Vec<String> = std::iter::from_fn(|| player.take_note()).collect();
+            notes.into_iter().find(|note| note.starts_with("opened ")).expect("the open is logged")
+        };
+        let first = opened(&path);
+        assert!(first.contains("for FFmpeg to say what it is, ") && !first.contains("remembered"), "{first}");
+        let again = opened(&path);
+        assert!(again.contains("for FFmpeg to say what it is (remembered), "), "{again}");
+        // Written again (a second longer): asked again.
+        let ffmpeg = tool("ffmpeg").expect("made the video");
+        let made = Command::new(ffmpeg)
+            .args(["-v", "error", "-y", "-f", "lavfi", "-i", "color=c=gray:s=64x36:r=30:d=2", "-c:v", "ffv1"])
+            .arg(&path)
+            .status()
+            .expect("FFmpeg runs");
+        assert!(made.success());
+        let changed = opened(&path);
+        assert!(!changed.contains("remembered"), "{changed}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -980,7 +980,10 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   and starts FFmpeg (once, for opening, looping and playing), and carries out what is asked of
   the video after; so on a computer where starting a program takes seconds (a virus scanner
   reading it, a processor kept busy by something else) the operator's window and `sp` go on at
-  once, and `sp media show` answers at once. Until the first picture of a video behind the words
+  once, and `sp media show` answers at once. What FFmpeg said a video is, is remembered while
+  the app runs (256 files, each by its path, length and time of change; never written down): a
+  video played again, its still and its length ask FFmpeg's `ffprobe` once until the file
+  changes. Until the first picture of a video behind the words
   has come, the screens keep what they showed, the video that played before still playing; then
   they go to the new one by the media's transition. They keep it for ten seconds at most: a
   video whose first picture hasn't come by then is named in the notices (on a Mac, which may be

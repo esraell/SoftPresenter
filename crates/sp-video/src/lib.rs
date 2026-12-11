@@ -122,9 +122,10 @@ pub fn ffmpeg_program_with_fetched(fetched: &Path) -> Option<PathBuf> {
 }
 
 /// What FFmpeg's probe says a video is: its width, its height and its pictures a second. Runs a
-/// program and waits for it: never on a thread that draws.
+/// program and waits for it (unless the file was looked at before, unchanged): never on a
+/// thread that draws.
 pub fn video_summary(path: &Path) -> Option<(u32, u32, f64)> {
-    ffmpeg::probe(path).ok().map(|info| (info.width, info.height, info.fps))
+    ffmpeg::probe_remembered(path).ok().map(|(info, _)| (info.width, info.height, info.fps))
 }
 
 /// A still from a video, no larger than `max_side` on its longer side: from the system's player
@@ -164,7 +165,7 @@ pub fn length(path: &Path) -> Option<f64> {
     if let Some(seconds) = mac::length(path) {
         return Some(seconds);
     }
-    ffmpeg::probe(path).ok()?.duration.filter(|seconds| seconds.is_finite() && *seconds > 0.0)
+    ffmpeg::probe_remembered(path).ok()?.0.duration.filter(|seconds| seconds.is_finite() && *seconds > 0.0)
 }
 
 /// True for a picture that is nearly all black: a video's opening before its first scene.
