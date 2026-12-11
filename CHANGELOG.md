@@ -33,9 +33,11 @@ The main window takes the new look, the playing video gets controls under the pr
 - **VoxLive's live display in song packs.** A song or theme exported in a pack leaves out a VoxLive live display box, whose address can start paid captions, and the export says so; the log never holds that address either.
 - **The Shows row in Settings › Screens.** When the window is narrow, its ticks wrap to a second line instead of being cut off.
 - **The time on a timer's card.** Turning Runs over on or off no longer changes its width.
-- **Stage preview.** The Stage picture in the Program preview showed a video from the audience screen as a still picture; now it plays, as it does on the stage screen.
+- **Stage preview.** With a stage screen on, the Stage picture in the Program preview showed a video from the audience screen as a still picture; now it plays, as it does on the stage screen.
 - **Preview with the audience screens off.** With Audience off, a playing video stood still or went black in the Program preview; now it keeps playing there while the screens stay black.
-- **Quick Help at once.** With ? on, pointing at something showed what it does only after half a second, and after a click sometimes not until the pointer moved again; now it shows as soon as the pointer rests on it.
+- **Quick Help at once.** With ? on, pointing at something showed what it does only after half a second, and after a click sometimes not until the pointer moved again; now it shows as soon as the pointer is on it.
+- **What a program paired to run the show can change.** A program paired with the Buttons role is refused `video loop` and muting an NDI item on screen, because both are now kept with the item; it can still play, pause, jump in and mute a video.
+- **VoxLive's screens over the network.** `voxlive screens` from the phone page or a paired program no longer includes each screen's id.
 
 ## 0.9.0-dev.34 — 9 December 2026 (development build)
 
