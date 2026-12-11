@@ -6789,11 +6789,7 @@ fn media_sound_key(ui: &mut egui::Ui, row: Rect, muted: bool) -> (Rect, bool) {
     kit::lamp(ui, pos2(face.min.x + 13.0, y), 6.0, sound_id, (!muted).then_some(kit::OK), kit::Pace::Lamp);
     let words = video_key_words(ui, t("videocontrols.sound", "SOUND"), TEXT);
     ui.painter().galley(pos2(face.min.x + 22.0, y - words.size().y / 2.0), words, TEXT);
-    let hint = if muted {
-        t("right.video.muted", "Muted. Click to play its sound")
-    } else {
-        t("right.video.sound", "Its sound plays. Click to mute")
-    };
+    let hint = t("videocontrols.sound.hint", "The video's sound, on or off");
     (sound, clicked_by_pointer(&response.hint(hint)))
 }
 
@@ -7291,7 +7287,7 @@ fn video_points(
         let clear = Rect::from_min_size(pos2(row.max.x - RESET, row.min.y), vec2(RESET, 26.0));
         let (reset, face) = kit::key(ui, clear, id.with("video points reset"), &kit::Key::small());
         icons::paint(ui.painter(), Icon::Close, Rect::from_center_size(face.center(), egui::Vec2::splat(13.0)), TEXT);
-        if clicked_by_pointer(&reset.hint(t("videocontrols.reset_points", "Play the whole video"))) {
+        if clicked_by_pointer(&reset.hint(t("videocontrols.reset_points", "The whole video again"))) {
             asked = Some(VideoRequest::ResetPoints);
         }
     }
