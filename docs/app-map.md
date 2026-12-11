@@ -665,8 +665,8 @@ fade as a `Fade`: the two scenes, and, when the fade is cached, a texture of eac
   the words, outlines, shadows, props and message) is drawn once on clear into a texture
   (`Painter::cache_split`), and each picture of the video is the video's own part (`build_under`,
   which holds the video's moving picture and so shows each new picture as it comes) with that texture
-  drawn over it. It is kept per screen and size, for the audience windows and the NDI and
-  DeckLink pictures, until the next whole drawing (any message, a click, the second a clock ticks, a
+  drawn over it. It is kept per screen and size, for the audience windows, the live preview and the
+  NDI and DeckLink pictures, until the next whole drawing (any message, a click, the second a clock ticks, a
   new size). Not used while the slide has a video, NDI or web box, the Announcements layer has a
   video, the slide builds or scrolls, screens are identified, or on stage, see-through and key
   screens.

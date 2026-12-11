@@ -3601,7 +3601,7 @@ fn serve(output: &mut Output, rx: &Receiver<OutputMsg>) {
             output.preview_fade = None;
             output.preview_shown = None;
             let ask = PreviewAsk { new_picture: true, audience: true, stage: true, for_time: true };
-            output.draw_live_preview(&frame, ask);
+            output.draw_live_preview(&frame, ask, true);
         }
         if nothing_else {
             // Only the NDI pictures are drawn, and only if the change of count asks for it.
@@ -5181,7 +5181,13 @@ impl Output {
     /// `ask` says which of the two pictures the drawing is for: the audience's (the phone
     /// pages' too), and that of the stage screen the operator's preview looks at, if it looks
     /// at one (`draw_stage_preview`); see `preview_parts` for which are drawn.
-    fn draw_live_preview(&mut self, frame: &Frame, ask: PreviewAsk) {
+    ///
+    /// `whole` says anything may have changed. Without it only a playing video's picture has,
+    /// and the slide over it is drawn from a texture of the preview's size laid over the
+    /// video's picture, as a screen's is (`steady_scene`), not laid out and drawn again for
+    /// every picture: on an Intel Mac, where the processor runs the renderer's early stages,
+    /// that was most of what a video behind words cost.
+    fn draw_live_preview(&mut self, frame: &Frame, ask: PreviewAsk, whole: bool) {
         if self.preview_targets.len() < 2 {
             return;
         }
@@ -5202,7 +5208,9 @@ impl Output {
             &as_if_on
         };
         let (w, h) = self.preview_size();
-        let scene = self.scene_for(self.preview_audience(), frame, w, h);
+        let looking = self.preview_audience();
+        let steady = if whole { None } else { self.steady_scene(looking, frame, w, h) };
+        let scene = steady.unwrap_or_else(|| self.scene_for(looking, frame, w, h));
         // A video's new picture during a fade: the fade goes on, towards the newer picture.
         if !new_picture && let Some(fade) = self.preview_fade.take() {
             // (Nothing is cached while a video plays, so this fade draws both pictures again.)
@@ -5212,7 +5220,6 @@ impl Output {
         let before = self.preview_fade.take().map(|fade| fade.to).or_else(|| self.preview_shown.take());
         match before {
             Some(from) if new_picture && self.fading.is_some() => {
-                let looking = self.preview_audience();
                 let sides = Sides { from: &from, painted: None, to: &scene };
                 let cache = self.cache_sides(For::Preview, self.see_through(looking).is_some(), sides, w, h);
                 self.preview_fade = Some(Fade { from, to: scene, cache });
@@ -5454,7 +5461,7 @@ impl Output {
         if audience || stage {
             // (A drawing that draws the stage screens for the time is for the time here too.)
             let for_time = which != Which::Moving;
-            self.draw_live_preview(&frame, PreviewAsk { new_picture, audience, stage, for_time });
+            self.draw_live_preview(&frame, PreviewAsk { new_picture, audience, stage, for_time }, which == Which::All);
         }
         if fading || ndi_fading {
             self.fade_step();
@@ -6132,7 +6139,7 @@ impl Output {
         // So does the operator's preview, while it looks at a stage screen.
         if preview_follows(Which::Stage, false, self.previews_stage()) {
             let ask = PreviewAsk { new_picture: false, audience: false, stage: true, for_time: true };
-            self.draw_live_preview(&frame, ask);
+            self.draw_live_preview(&frame, ask, true);
         }
         self.end_round();
     }
@@ -6249,7 +6256,7 @@ impl Output {
             // Every step, the last one too: never left out for coming soon after a video's.
             let frame = self.frame.clone();
             let ask = PreviewAsk { new_picture: true, audience: false, stage: true, for_time: false };
-            self.draw_live_preview(&frame, ask);
+            self.draw_live_preview(&frame, ask, true);
         }
         self.step_live_preview(Some(amount));
         // NDI pictures that have come back from the GPU are handed over at every step, and the
