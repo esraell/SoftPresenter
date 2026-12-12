@@ -31,6 +31,15 @@ The main window takes the new look and its own typefaces, the playing video gets
 - **Time left in a media playlist.** In a playing media playlist's view, the item on screen counts down how long it has left before the playlist moves on; the phone page and sp status show it too.
 - **New Presentation.** The window takes the dashboard look. Its Theme menu has Blank first: plain black, with no background, picture or theme boxes, and it stays plain when the main theme changes. Blank slides starts with one empty slide ready to lay out. While the window is open, the page behind it is dimmed and takes no clicks.
 - **Lighter when nothing changes.** The window redraws and wakes far less often while the show sits still.
+- **Slide changes over a video.** A Dissolve or Fade from one slide to the next over a playing video blends the two slides over the video; the words are not drawn again at each step. On an Intel iMac these fades went from about 22 pictures a second to 60.
+- **The preview over a video.** The preview beside the slides draws a slide over a playing video once and lays it over each picture of the video, as the screens already did. On an Intel iMac, showing words over a video took 26 % of a processor core, down from 58 %.
+- **Faster start with a large library.** Songs are read several at a time, and each file is checked once. On a test PC, 10,000 songs were read in 0.2 seconds, down from 0.7.
+- **Videos start sooner.** A video the media bin has already listed starts without being examined again. On a test PC its first picture came in 129–199 ms where it took 175–248 ms.
+- **A video's sound starts with its picture.** When a video is slow to start, its sound waits for the first picture (up to 2 seconds), so the two begin together.
+- **Starting on Windows.** The main window appears with its first picture, already in front, instead of standing empty while the app gets ready.
+- **Less memory with built-in graphics on Windows.** On a test PC whose graphics are part of the processor, the app used 360–390 MB with a video playing, where it used about 420.
+- **In the background on Windows.** SoftPresenter asks Windows not to slow it down while another program is in front.
+- **Commands that wait finish sooner.** A command that waits for a job (`--wait`, `update check`, `songs find`, installing a Bible) checks on it 25 ms after the reply, not half a second later.
 - **More Quick Help.** With ? on, the clock in the top bar and the editor's alignment keys say what they do.
 
 ### Fixed
@@ -45,6 +54,8 @@ The main window takes the new look and its own typefaces, the playing video gets
 - **VoxLive's screens over the network.** `voxlive screens` from the phone page or a paired program no longer includes each screen's id.
 - **Song and slide files that are slow to read.** A song file or a presentation's slide with more than 64 attributes on one tag, or with too many namespace declarations, is refused before it is read, because the time to read such a file grows much faster than its size.
 - **The SLIDE key while the words are hidden.** While a slide's words are hidden (Esc, with Settings › Keys set to Like SoftProjector), the SLIDE key is dark, since the audience sees no words. Show Again lights it again, and a click on it still clears the slide.
+- **Videos starting on PCs with built-in graphics.** The first picture of a video could freeze the screens and the window for up to a second. In 19 test runs on such a PC it didn't happen.
+- **Playing audio from a phone, a script or an assistant.** The window no longer freezes for up to five seconds while the track opens.
 
 ## 0.9.0-dev.34 — 9 December 2026 (development build)
 
