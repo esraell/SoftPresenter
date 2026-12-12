@@ -1103,8 +1103,10 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
     picture) and Scaling. A tile's name follows a changed input only while it is still the old
     input's own name; a typed name is kept in `media.json`.
   - **An item saved with no input chosen** (older versions made these) still loads, with the name
-    "NDI Source". Its tile is dark and says No input chosen; a click opens the window to choose
-    one, and puts nothing on screen. From a playlist, a macro or `sp` it is refused.
+    "NDI Source" (in the app's language; it still counts as no name of its own after the
+    language is changed, so the tile takes its input's name once one is chosen). Its tile is
+    dark and says No input chosen; a click opens the window to choose one, and puts nothing on
+    screen. From a playlist, a macro or `sp` it is refused.
   - Click a tile to put its full-quality picture behind the words with the
   media transition. The Media layer keeps what it was showing (a video plays on) until the
   first full-quality picture comes, for up to two seconds; the tile's light picture is never

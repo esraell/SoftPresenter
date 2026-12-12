@@ -72,14 +72,23 @@ pub(crate) fn name_of(source: &str) -> &str {
 pub(crate) fn name_after_change(name: &str, old: Option<&str>, new: &str) -> String {
     let was_its_inputs = match old {
         Some(old) => name == name_of(old),
-        None => name == unset_name(),
+        None => is_unset_name(name),
     };
     if was_its_inputs { name_of(new).to_owned() } else { name.to_owned() }
 }
 
 /// The name of an item saved with no input chosen and no name of its own.
+const UNSET_NAME: (&str, &str) = crate::i18n::tk("media.ndi.item", "NDI Source");
+
+/// That name, in the language in use.
 pub(crate) fn unset_name() -> &'static str {
-    t("media.ndi.item", "NDI Source")
+    t(UNSET_NAME.0, UNSET_NAME.1)
+}
+
+/// Whether `name` is that name in any language the app has words in: an item loaded while the
+/// app was in one language still has no name of its own after the app changes to another.
+pub(crate) fn is_unset_name(name: &str) -> bool {
+    crate::i18n::every_wording(UNSET_NAME).any(|said| said == name)
 }
 
 /// The window's title: adding, or choosing for the tile `named`.
@@ -1023,6 +1032,43 @@ mod tests {
             // With no input chosen yet, the name such an item was made with counts as unset.
             assert_eq!(name_after_change("NDI Source", None, new), "Lobby Screen");
             assert_eq!(name_after_change("Baptistry", None, new), "Baptistry");
+        });
+    }
+
+    #[test]
+    fn an_unset_name_given_in_one_language_is_still_unset_in_another() {
+        use crate::i18n::{Language, with_language};
+        let new = "LOBBY-MAC (Lobby Screen)";
+        let unset = sp_model::NdiMedia { source: None, muted: false };
+        // The name an item with no input chosen is given, in each language.
+        let given: Vec<(Language, String)> = Language::ALL
+            .into_iter()
+            .map(|language| (language, with_language(language, || unset_name().to_owned())))
+            .collect();
+        let different: std::collections::HashSet<&str> = given.iter().map(|(_, name)| name.as_str()).collect();
+        assert!(different.len() > 1, "the name is worded differently in some language: {given:?}");
+        for (was, name) in &given {
+            for (now, _) in &given {
+                with_language(*now, || {
+                    // Choosing an input gives the tile its input's name.
+                    assert_eq!(name_after_change(name, None, new), "Lobby Screen", "given in {was:?}, now {now:?}");
+                    // Saving the bin doesn't keep it as a name somebody typed.
+                    let item = sp_model::MediaItem::ndi(Uuid::new_v4(), name.clone(), unset.clone());
+                    let saved = crate::media::List::from_bin(&[item], Vec::new(), &Default::default());
+                    assert_eq!(saved.ndi[0].name, None, "given in {was:?}, saved in {now:?}");
+                });
+            }
+        }
+        // A name somebody typed is kept, and so is a set input's own.
+        with_language(Language::English, || {
+            let typed = sp_model::MediaItem::ndi(Uuid::new_v4(), "Baptistry".to_owned(), unset.clone());
+            let saved = crate::media::List::from_bin(&[typed], Vec::new(), &Default::default());
+            assert_eq!(saved.ndi[0].name.as_deref(), Some("Baptistry"));
+            // An input chosen, and the unset name typed for it by hand: that is a typed name.
+            let set = sp_model::NdiMedia { source: Some(new.to_owned()), muted: false };
+            let named = sp_model::MediaItem::ndi(Uuid::new_v4(), "NDI Source".to_owned(), set);
+            let saved = crate::media::List::from_bin(&[named], Vec::new(), &Default::default());
+            assert_eq!(saved.ndi[0].name.as_deref(), Some("NDI Source"));
         });
     }
 

@@ -631,6 +631,16 @@ impl NdiEntry {
         )
     }
 
+    /// Whether `name` is the name its tile has when none was typed for it: with no input chosen,
+    /// "NDI Source" as any of the app's languages words it, since the app may have been in
+    /// another when the item was loaded.
+    pub fn has_usual_name(name: &str, settings: &sp_model::NdiMedia) -> bool {
+        match settings.source.as_deref().filter(|source| !source.is_empty()) {
+            Some(source) => name == crate::video_inputs::name_of(source),
+            None => crate::video_inputs::is_unset_name(name),
+        }
+    }
+
     pub fn item(self) -> sp_model::MediaItem {
         let name = self.name.filter(|name| !name.trim().is_empty()).unwrap_or_else(|| Self::usual_name(&self.settings));
         sp_model::MediaItem { fit: self.fit, ..sp_model::MediaItem::ndi(self.id, name, self.settings) }
@@ -659,7 +669,7 @@ impl List {
         let mut list = Self { playlists, ..Self::default() };
         for (position, item) in bin.iter().enumerate() {
             if let Some(settings) = &item.ndi {
-                let name = (item.name != NdiEntry::usual_name(settings)).then(|| item.name.clone());
+                let name = (!NdiEntry::has_usual_name(&item.name, settings)).then(|| item.name.clone());
                 list.ndi.push(NdiEntry { id: item.id, position, fit: item.fit, settings: settings.clone(), name });
             } else {
                 list.entries.push(Entry {
