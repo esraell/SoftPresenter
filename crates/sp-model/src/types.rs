@@ -376,21 +376,35 @@ impl NdiQuality {
 }
 
 /// The name of an NDI source without its computer's: `Camera 1` of `STREAM-PC (Camera 1)`. A name
-/// not in that shape is its own. The last ` (` begins it, as a computer's own name may hold one
-/// (`MacBook Pro (2) (Camera 1)`).
+/// not in that shape is its own.
 pub fn ndi_short_name(source: &str) -> &str {
-    match (source.rfind(" ("), source.strip_suffix(')')) {
-        (Some(open), Some(inside)) => &inside[open + 2..],
-        _ => source,
-    }
+    ndi_parts(source).map_or(source, |(_, short)| short)
 }
 
 /// The computer of an NDI source's name: `STREAM-PC` of `STREAM-PC (Camera 1)`.
 pub fn ndi_computer(source: &str) -> Option<&str> {
-    match (source.rfind(" ("), source.ends_with(')')) {
-        (Some(open), true) => Some(&source[..open]),
-        _ => None,
+    ndi_parts(source).map(|(computer, _)| computer)
+}
+
+/// An NDI source's name as its computer's and its own: the source's is in the brackets that close
+/// at the end, from the ` (` that opens them, so either may hold brackets of its own
+/// (`MacBook Pro (2) (Camera 1)`, `STUDIO (#00 (A4062))`).
+fn ndi_parts(source: &str) -> Option<(&str, &str)> {
+    let inside = source.strip_suffix(')')?;
+    let mut depth = 0usize;
+    for (at, letter) in source.char_indices().rev() {
+        match letter {
+            ')' => depth += 1,
+            '(' => {
+                depth -= 1;
+                if depth == 0 {
+                    return source[..at].strip_suffix(' ').map(|computer| (computer, &inside[at + 1..]));
+                }
+            }
+            _ => {}
+        }
     }
+    None
 }
 
 /// The shapes the editor can draw.
@@ -2241,6 +2255,14 @@ mod ndi_name_tests {
         assert_eq!(ndi_computer("MacBook Pro (2) (Camera 1)"), Some("MacBook Pro (2)"));
         assert_eq!(ndi_short_name("plain"), "plain");
         assert_eq!(ndi_computer("plain"), None);
+        // A source's own name may hold brackets: a streaming box names its stream by its number.
+        let boxed = "SFT - CHURCH LIVESTREAM (#00 (A406250812044))";
+        assert_eq!(ndi_short_name(boxed), "#00 (A406250812044)");
+        assert_eq!(ndi_computer(boxed), Some("SFT - CHURCH LIVESTREAM"));
+        // Brackets that don't close at the end, or open at the start, or with no space before them.
+        for own in ["Cam (1) left", "(Camera 1)", "PC(Camera 1)", "PC (Cam) 2)"] {
+            assert_eq!((ndi_short_name(own), ndi_computer(own)), (own, None), "{own}");
+        }
     }
     #[test]
     fn start_when_shown_is_one_start_action_for_the_timer_and_nothing_else() {
