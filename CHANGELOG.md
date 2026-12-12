@@ -44,6 +44,7 @@ The main window takes the new look and its own typefaces, the playing video gets
 - **What a program paired to run the show can change.** A program paired with the Buttons role is refused `video loop` and muting an NDI item on screen, because both are now kept with the item; it can still play, pause, jump in and mute a video.
 - **VoxLive's screens over the network.** `voxlive screens` from the phone page or a paired program no longer includes each screen's id.
 - **Song and slide files that are slow to read.** A song file or a presentation's slide with more than 64 attributes on one tag, or with too many namespace declarations, is refused before it is read, because the time to read such a file grows much faster than its size.
+- **The SLIDE key while the words are hidden.** While a slide's words are hidden (Esc, with Settings › Keys set to Like SoftProjector), the SLIDE key is dark, since the audience sees no words. Show Again lights it again, and a click on it still clears the slide.
 
 ## 0.9.0-dev.34 — 9 December 2026 (development build)
 

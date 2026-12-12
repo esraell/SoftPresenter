@@ -41,6 +41,7 @@ La ventana principal estrena aspecto y tipografías propias, el vídeo que está
 - **Qué puede cambiar un programa emparejado para llevar el culto.** Un programa emparejado con el rol Buttons no puede usar `video loop` ni silenciar una entrada NDI en pantalla, porque ambos ajustes se guardan ahora con el elemento. Aún puede reproducir, pausar, saltar a otro punto y silenciar un vídeo.
 - **Pantallas de VoxLive por la red.** `voxlive screens` desde la página del teléfono o un programa emparejado ya no incluye el identificador de cada pantalla.
 - **Archivos de canciones y diapositivas que tardan en leerse.** Se rechaza antes de leerlo cualquier archivo de canción o diapositiva de una presentación que tenga más de 64 atributos en una etiqueta o demasiadas declaraciones de espacios de nombres, porque el tiempo de lectura crece mucho más deprisa que el tamaño del archivo.
+- **La tecla DIAPOSITIVA con la letra oculta.** Mientras la letra de una diapositiva está oculta (Esc, con Ajustes › Teclas en «Como SoftProjector»), la tecla DIAPOSITIVA queda apagada, porque el público no ve la letra. «Volver a mostrar» la enciende otra vez, y un clic en ella sigue quitando la diapositiva.
 
 ## 0.9.0-dev.34 — 9 December 2026 (development build)
 

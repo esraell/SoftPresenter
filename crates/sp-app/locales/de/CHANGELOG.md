@@ -41,6 +41,7 @@ Das Hauptfenster hat ein neues Aussehen und eigene Schriften, unter der Vorschau
 - **Was ein zum Steuern des Gottesdienstes gekoppeltes Programm ändern kann.** Ein Programm mit der Rolle Buttons darf `video loop` nicht ausführen und den Ton eines gerade gezeigten NDI-Eingangs nicht stummschalten, weil beide Einstellungen jetzt mit dem jeweiligen Eintrag gespeichert werden. Es kann ein Video weiterhin abspielen, anhalten, zu einer anderen Stelle springen und stummschalten.
 - **VoxLive-Bildschirme über das Netzwerk.** `voxlive screens` von der Seite der Fernbedienung oder von einem gekoppelten Programm liefert keine Bildschirm-IDs mehr.
 - **Lied- und Foliendateien, deren Einlesen lange dauert.** Eine Lieddatei oder eine Folie einer Präsentation mit mehr als 64 Attributen in einem Tag oder mit zu vielen Namensraumdeklarationen wird vor dem Einlesen abgelehnt, weil die Lesezeit viel schneller wächst als die Dateigröße.
+- **Die Taste FOLIE bei verborgenem Text.** Solange der Text einer Folie verborgen ist (Esc, wenn unter Einstellungen › Tasten „Wie SoftProjector“ gewählt ist), ist die Taste FOLIE dunkel, denn das Publikum sieht keinen Text. „Wieder zeigen“ lässt sie erneut leuchten, und ein Klick auf sie nimmt die Folie weiterhin vom Bildschirm.
 
 ## 0.9.0-dev.34 — 9 December 2026 (development build)
 
