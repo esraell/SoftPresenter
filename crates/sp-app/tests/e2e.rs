@@ -2588,6 +2588,39 @@ fn sp_is_answered_at_once_and_says_where_its_time_went() {
     copy.quit().assert_clean(&run);
 }
 
+/// An offered Bible's download, waited for with `--wait`, is told as soon as it ends: its thread
+/// wakes the app, whose next drawing of the window takes the download in and ends the job. (It
+/// woke the toolkit only, which wakes nothing here: each look at the job had the window drawn,
+/// and since a look changes nothing shown, the download waited for the clock's drawing, up to a
+/// second.) A stand-in for the downloads hands over a file that isn't the Bible, so each is
+/// refused at once, with why; three in a row, each told well inside that second.
+#[test]
+fn an_offered_bibles_download_is_told_as_soon_as_it_ends() {
+    let name = "an_offered_bibles_download_is_told_as_soon_as_it_ends";
+    let Some(run) = Run::new(name) else { return };
+    const TRIES: usize = 3;
+    let stand_in = StandIn::serve((0..TRIES).map(|_| (200, "not a Bible".to_owned())).collect());
+    let base = format!("http://127.0.0.1:{}", stand_in.port);
+    let copy = run.start(&[("SOFTPRESENTER_BIBLE_URL", &base)]);
+    let software = draws_in_software(&copy);
+    let mut took = Vec::new();
+    for _ in 0..TRIES {
+        let said = copy.sp(&["bible", "install", "BKR", "--wait"]);
+        assert!(!said.ok, "a file that isn't the Bible was installed: {}{}", said.text, run.context());
+        assert!(said.text.contains("not the file this version expects"), "refused saying {:?}", said.text);
+        took.push(said.took);
+    }
+    say(&format!("{name}: each refused in {took:?}"));
+    assert_eq!(stand_in.asked().len(), TRIES, "each install asked for the file");
+    if software {
+        say_skipped(&format!("{name}'s bound on the time taken"), "this computer draws in software");
+    } else {
+        let slowest = took.iter().copied().max().unwrap_or_default();
+        assert!(slowest < Duration::from_millis(500), "a download was told after {slowest:?}{}", run.context());
+    }
+    copy.quit().assert_clean(&run);
+}
+
 /// A short MP4, which a Mac's own player is asked to play first (and FFmpeg when it is given up
 /// on), made with the FFmpeg the app finds. `None`, said, when it can't be made here.
 fn mp4_for_the_system(run: &Run, what: &str, file: &str) -> Option<PathBuf> {

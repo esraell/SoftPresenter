@@ -902,6 +902,10 @@ enum AppEvent {
     CatalogDone,
     /// A free songbook's download finished on its thread (see `free_songbooks_cli`).
     SongbookDone,
+    /// An offered Bible's download, asked for by `sp` or an assistant (`bible install NAME`),
+    /// ended on its thread: the window's next drawing takes it in, and `finish_bible_jobs`, after
+    /// it, ends its job.
+    BibleDownloaded,
     /// A search for songs on the computer found something, or its import read some songs (see
     /// `find_songs_cli`).
     FindSongs,
@@ -949,6 +953,7 @@ impl AppEvent {
             AppEvent::VoxLive => "VoxLive",
             AppEvent::CatalogDone => "CatalogDone",
             AppEvent::SongbookDone => "SongbookDone",
+            AppEvent::BibleDownloaded => "BibleDownloaded",
             AppEvent::FindSongs => "FindSongs",
             AppEvent::Saved => "Saved",
             AppEvent::UpdateChecked => "UpdateChecked",
@@ -16100,6 +16105,12 @@ impl ApplicationHandler<AppEvent> for App {
             }
             AppEvent::SongbookDone => {
                 self.tick_free_songbooks();
+                return;
+            }
+            AppEvent::BibleDownloaded => {
+                if let Some(running) = &self.running {
+                    running.home_window.request_redraw();
+                }
                 return;
             }
             AppEvent::FindSongs => {
