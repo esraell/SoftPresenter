@@ -84,8 +84,9 @@ under Settings › About › What's new. In short:
   the bin, marked Missing, with Locate… to find it. Video the Mac plays goes to the screens
   without being copied. A web page,
   an NDI source or an AirPlay screen goes on a slide as a box that fills it, behind the words.
-  An NDI source can also be a media item in the bin, shown behind the words like a video, with
-  its sound. Under the preview, a playing video has play/pause, its time left and Sound;
+  Add Video Input, at the end of the media bin, shows every NDI source on the network with its
+  live picture; one added goes behind the words like a video, with its sound, and while it is on
+  screen the preview has a sound meter and its stats. Under the preview, a playing video has play/pause, its time left and Sound;
   CONTROLS opens the rest: what happens at its end, jumps, how loud videos play, and where it
   starts and ends.
 - **Screens.** Any number of audience screens on displays, in windows, over NDI or out of a
