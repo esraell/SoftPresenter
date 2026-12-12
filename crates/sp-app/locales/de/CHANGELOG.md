@@ -4,6 +4,44 @@ Aus CHANGELOG.md übersetzt, Version für Version. Noch nicht von einem Muttersp
 
 > Translated from [CHANGELOG.md](../../../../CHANGELOG.md); not yet reviewed by a native German speaker. Every `## ` heading and every `### New`, `### Better` and `### Fixed` stays exactly as CHANGELOG.md writes it. What's new shows a version in German when this file has it, and in English otherwise. See docs/translating.md.
 
+## 0.9.0-dev.35 — 10 December 2026 (development build)
+
+Das Hauptfenster hat ein neues Aussehen und eigene Schriften, unter der Vorschau gibt es Tasten für das laufende Video und NDI-Videoeingänge lassen sich in die Mediathek aufnehmen.
+
+### New
+
+- **Videoeingänge über NDI.** Die Kachel „+ Videoeingang“ am Ende der Medienleiste öffnet ein Fenster mit allen NDI-Quellen im Netzwerk, jeweils mit ihrem Livebild, und ein Klick auf eine Quelle fügt sie der Mediathek hinzu. Ein Klick auf ihre Kachel zeigt sie wie ein Video hinter dem Text. Du kannst sie in eine Medienliste aufnehmen, und ihr Ton ist zu hören, solange du sie nicht stummschaltest. Solange der Eingang zu sehen ist, zeigt die Vorschau eine Pegelanzeige pro Kanal, die Taste „TON“ und unter „DATEN“ die Bildgröße und Bildrate, die empfangenen und verworfenen Bilder sowie die Tonkanäle und die Abtastrate.
+- **Liedbericht für CCLI.** „Ablage › Liedbericht…“ auf dem Mac oder „Einstellungen › Folien › Liedbericht“ unter Windows und Linux speichert die Lieder, die im gewählten Zeitraum gezeigt wurden, ihre CCLI-Liednummern und wie oft sie gezeigt wurden (einmal pro Ablaufeintrag und Tag). Damit sind die Daten für den CCLI-Bericht bereit.
+- **Lieder im OpenLyrics-Format.** Lieddateien im offenen OpenLyrics-Format (.xml) werden wie andere Lieddateien importiert, mit ihren Liedteilen, der Reihenfolge, den Autoren, der CCLI-Liednummer und einer zweiten Sprache.
+
+### Better
+
+- **Das neue Aussehen.** Die obere Leiste und die rechte Spalte haben jetzt Tasten mit Leuchten und Karten, deren Einstellungen sich direkt in „Timer“, „Nachrichten“, „Bühne“, „Grafiken“, „Makros“, „Audio“ und „Übersetzung“ aufklappen lassen. Die „Einstellungen“ öffnen sich im Hauptfenster, und „Bildschirme“ ist eine ihrer Seiten.
+- **Dieselben Buchstaben auf jedem Computer.** Das Fenster verwendet die beiden eingebauten Schriften Inter und JetBrains Mono, damit der Text auf einer Taste auf dem Mac, unter Windows und unter Linux gleich breit, gleich kräftig und gleich hoch ist. Zeichen, die in beiden Schriften fehlen, etwa hebräische oder arabische Buchstaben, kommen aus einer Schrift des Computers. Die Bibelseite verwendet zum Lesen weiterhin die Schrift des Computers.
+- **Tasten für das laufende Video.** Unter der Vorschau kannst du das Video abspielen oder anhalten, seine Position und Restzeit sehen (in den letzten 30 Sekunden bernsteinfarben, in den letzten 10 orange) und „TON“ schalten. „STEUERUNG“ klappt die übrigen Einstellungen auf. Dort stellst du ein, was am Ende passiert („STOPP“, „AUS“, „LOOP“ oder „WEITER“, wobei in einer Medienliste die Liste entscheidet), springst zu einer anderen Stelle, änderst die Lautstärke und legst Anfang und Ende des Videos fest. Anfang und Ende werden mit dem Video gespeichert. „Einstellungen › Ton“ hat denselben Lautstärkeregler.
+- **Die Anzeige unter der Vorschau.** Wenn ein Bild, ein Video oder eine Medienliste ohne Folie zu sehen ist, steht dort, was gezeigt wird, und bei einem Video auch seine Restzeit und was am Ende passiert. In diesem Fall steht dort nicht mehr „Keine Folie live“, und „Danach:“ erscheint nur, wenn etwas als Nächstes kommt. Die Zeile „Danach:“ steht neben der Foliennummer unter dem Namen der Folie.
+- **Eine Leiste über den Medien.** Die Tasten unter den Folien stehen jetzt in einer Zeile oben in der Mediathek: „Alle Medien“ (eine Medienliste wählen, abspielen oder umbenennen), „Verbergen“, „Widerrufen“, „Wiederholen“, „Übergänge“ (wie Folien und Medien erscheinen und was „Weiter“ am Liedende macht) und „Ansicht“ („Bilder“, „Nur Text“ oder „Tabelle“, in drei Größen). Auf das letzte Bild folgt die Kachel „+ Medien“. Die Kachel eines Videos zeigt, ob es in einer Schleife läuft. Das Menü einer Kachel hat drei Abschnitte, bei Videos gibt es „Am Ende“.
+- **Medien in ein Lied ziehen.** Ziehst du ein Bild oder Video über die Folien eines Lieds, zeigt ein Balken den Platz der neuen Folie, oder ein Rahmen markiert die Folie, auf der es als Hintergrund landet. Die Folie, auf der es landet, bekommt kurz einen Rahmen. Eine Folie mit einem Bild trägt wie eine Folie mit einem Video den Dateinamen.
+- **Leuchten an den Folien und Symbole im Ablauf.** Bei jeder Folie im Raster leuchtet eine Anzeige in der Farbe ihres Liedteils, und sie leuchtet rot, solange die Folie gezeigt wird. Die Zeilen im Ablauf haben neue Symbole für Videos, Bilder, Medienlisten, Bibelstellen und leere Plätze.
+- **Ein Import in den offenen Ablauf oder die offene Bibliothek.** Die Taste „Dateien importieren“ („Ablage › Importieren…“ auf dem Mac) öffnet direkt die Dateiauswahl und importiert Lieder, PDFs, Präsentationen, Bilder und Videos je nach Dateityp ohne weitere Rückfrage. Alles kommt in den offenen Ablauf oder die offene Bibliothek, im Ablauf nach dem geöffneten Eintrag. Die linke Spalte bleibt an ihrem Platz. Ein Liedpaket erstellt weiterhin einen eigenen Ablauf.
+- **Ein Lied nach seiner Nummer finden.** Gibst du eine Liednummer ein (die Zahl am Anfang des Titels), erscheint dieses Lied zuerst, dann in Zahlenreihenfolge die Lieder, deren Nummern damit beginnen, und danach die übrigen Treffer. Danke an lillianaleksandra auf GitHub, die das zuerst in ihrer eigenen Kopie umgesetzt hat.
+- **Restzeit in einer Medienliste.** In der Ansicht einer laufenden Medienliste zählt der aktuelle Eintrag die Zeit bis zum nächsten Eintrag herunter. Die Restzeit steht auch auf der Seite der Fernbedienung und in sp status.
+- **Neue Präsentation.** Das Fenster hat das neue Aussehen. Das Menü „Design“ bietet zuerst „Leer“ an: Die Folie bleibt schwarz, ohne Hintergrund, Bild oder Designfelder, auch wenn sich das „Hauptdesign“ ändert. „Leere Folien“ beginnt mit einer leeren Folie, die du gestalten kannst. Solange das Fenster offen ist, ist die Seite dahinter abgedunkelt und nimmt keine Klicks an.
+- **Weniger Arbeit, solange sich nichts ändert.** Wenn sich im Ablauf nichts tut, wacht das Fenster viel seltener auf und wird viel seltener neu gezeichnet.
+- **Mehr Schnellhilfe.** Wenn ? eingeschaltet ist, erklären die Uhr in der oberen Leiste und die Tasten zum Ausrichten im Editor, was sie tun.
+
+### Fixed
+
+- **VoxLive-Liveanzeigen in Liedpaketen.** Wenn du ein Lied oder Design in ein Paket exportierst, wird ein Feld mit einer VoxLive-Liveanzeige ausgelassen, weil seine Adresse kostenpflichtige Untertitel starten kann. Der Export meldet das, und die Adresse landet auch nicht im Protokoll.
+- **Die Zeile „Zeigt“ unter Einstellungen › Bildschirme.** In einem schmalen Fenster wechseln die Kästchen in eine zweite Zeile und bleiben ganz sichtbar.
+- **Die Zeit auf der Timerkarte.** Wenn du „Überziehen“ ein- oder ausschaltest, ändert sich die Breite der Zeitanzeige nicht mehr.
+- **Bühnenvorschau.** Bei eingeschaltetem Bühnenbildschirm zeigte „Bühne“ in der Program-Vorschau ein Video vom Saalbildschirm als Standbild, jetzt läuft es dort wie auf dem Bühnenbildschirm.
+- **Vorschau bei ausgeschalteten Saalbildschirmen.** Bei ausgeschaltetem „Saal“ blieb ein laufendes Video in der Program-Vorschau stehen oder wurde schwarz, jetzt läuft es dort weiter und die Bildschirme bleiben schwarz.
+- **Schnellhilfe sofort.** Wenn ? eingeschaltet ist, erscheint die Schnellhilfe sofort beim Zeigen, während es vorher eine halbe Sekunde dauerte und sich der Zeiger nach einem Klick manchmal erst wieder bewegen musste.
+- **Was ein zum Steuern des Gottesdienstes gekoppeltes Programm ändern kann.** Ein Programm mit der Rolle Buttons darf `video loop` nicht ausführen und den Ton eines gerade gezeigten NDI-Eingangs nicht stummschalten, weil beide Einstellungen jetzt mit dem jeweiligen Eintrag gespeichert werden. Es kann ein Video weiterhin abspielen, anhalten, zu einer anderen Stelle springen und stummschalten.
+- **VoxLive-Bildschirme über das Netzwerk.** `voxlive screens` von der Seite der Fernbedienung oder von einem gekoppelten Programm liefert keine Bildschirm-IDs mehr.
+- **Lied- und Foliendateien, deren Einlesen lange dauert.** Eine Lieddatei oder eine Folie einer Präsentation mit mehr als 64 Attributen in einem Tag oder mit zu vielen Namensraumdeklarationen wird vor dem Einlesen abgelehnt, weil die Lesezeit viel schneller wächst als die Dateigröße.
+
 ## 0.9.0-dev.34 — 9 December 2026 (development build)
 
 TimelyChurch verbindet sich per Kopplungscode, und alle Editoren haben dieselben Einstellungen.

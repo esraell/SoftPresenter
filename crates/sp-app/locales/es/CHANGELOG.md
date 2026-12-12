@@ -4,6 +4,44 @@ Traducido de CHANGELOG.md, versión por versión. Aún no lo ha revisado un habl
 
 > Translated from [CHANGELOG.md](../../../../CHANGELOG.md); not yet reviewed by a native Spanish speaker. Every `## ` heading and every `### New`, `### Better` and `### Fixed` stays exactly as CHANGELOG.md writes it. What's new shows a version in Spanish when this file has it, and in English otherwise. See docs/translating.md.
 
+## 0.9.0-dev.35 — 10 December 2026 (development build)
+
+La ventana principal estrena aspecto y tipografías propias, el vídeo que está en marcha tiene controles bajo la vista previa y las entradas de vídeo NDI se pueden añadir a la mediateca.
+
+### New
+
+- **Entradas de vídeo NDI.** La miniatura “Añadir entrada” al final de la tira multimedia abre una ventana con todas las fuentes NDI de la red y su imagen en directo, y basta un clic en una fuente para añadirla a la mediateca. Haz clic en su miniatura para mostrarla detrás de la letra, como un vídeo. También puedes añadirla a una lista multimedia, y suena salvo que la hayas silenciado. Mientras está en pantalla, la vista previa muestra un medidor de sonido por canal, el botón “SONIDO” y un panel “DATOS” con el tamaño y la frecuencia de la imagen, los fotogramas recibidos y descartados y los canales y la frecuencia de muestreo del sonido.
+- **Informe de canciones para CCLI.** “Archivo › Informe de canciones…” en Mac o “Ajustes › Diapositivas › Informe de canciones” en Windows y Linux guarda las canciones que se mostraron entre dos fechas, sus números CCLI y cuántas veces se usó cada una (una por cada elemento de la lista por día), para preparar el informe de CCLI.
+- **Canciones en OpenLyrics.** Los archivos de canciones en el formato abierto OpenLyrics (.xml) se importan como los demás, con sus partes, orden, autores, número CCLI y segundo idioma.
+
+### Better
+
+- **El nuevo aspecto.** La barra superior y la columna derecha tienen botones con luces y tarjetas cuyos ajustes se despliegan en el mismo sitio en “Temporizadores”, “Mensajes”, “Escenario”, “Gráficos”, “Macros”, “Audio” y “Traducción”. “Ajustes” se abre dentro de la ventana principal y “Pantallas” es una de sus páginas.
+- **Las mismas letras en cada ordenador.** La ventana usa dos tipografías incluidas en la app, Inter y JetBrains Mono, para que un botón tenga el mismo texto con el mismo ancho, grosor y altura en Mac, Windows y Linux. Si un carácter falta en las dos, como puede pasar con el hebreo o el árabe, se usa una fuente del ordenador. La página de la Biblia sigue usando la tipografía de lectura del ordenador.
+- **Controles del vídeo en marcha.** Debajo de la vista previa puedes reproducir o pausar, ver por dónde va el vídeo y cuánto queda (en ámbar los últimos 30 segundos y en naranja los últimos 10), y usar el botón “SONIDO”. “CONTROLES” abre el resto: qué pasa al terminar (“PARAR”, “QUITAR”, “BUCLE” o “SEGUIR”, aunque en una lista multimedia decide la lista), los saltos, el volumen y los puntos de inicio y fin. Los puntos de inicio y fin se guardan con el vídeo. “Ajustes › Sonido” tiene el mismo control de volumen.
+- **La información bajo la vista previa.** Si en pantalla hay una imagen, un vídeo o una lista multimedia sin diapositiva, se indica qué se está mostrando y, para un vídeo, cuánto le queda y qué hará al terminar. En ese caso ya no pone “Ninguna diapositiva en pantalla” ni aparece “Siguiente:” si no hay nada en espera. La línea “Siguiente:” está junto al número de diapositiva, debajo de su nombre.
+- **Una fila sobre la mediateca.** Los botones de debajo de las diapositivas se han movido a una sola fila en la parte superior del panel multimedia: “Todo” (para elegir, reproducir o renombrar una lista multimedia), “Ocultar”, “Deshacer”, “Rehacer”, “Transiciones” (cómo aparecen las diapositivas y el contenido multimedia y qué hace “Siguiente” al final de una canción) y “Vista” (“Imágenes”, “Solo letra” o “Tabla”, en tres tamaños). Tras la última imagen hay una miniatura “+ Multimedia”. Cada miniatura de vídeo indica si se reproduce en bucle. El menú de cada miniatura tiene tres apartados, entre ellos “Al terminar” para los vídeos.
+- **Arrastrar contenido multimedia a una canción.** Al arrastrar una imagen o un vídeo sobre las diapositivas de una canción, una barra marca dónde irá la nueva diapositiva o un borde marca la diapositiva en la que quedará de fondo. La diapositiva donde lo sueltas queda resaltada un momento. La diapositiva de una imagen lleva el nombre del archivo, igual que la de un vídeo.
+- **Luces en las diapositivas e iconos en la lista.** Cada diapositiva de la cuadrícula tiene una luz del color de su grupo que se pone roja mientras se muestra en pantalla. La lista tiene iconos nuevos para vídeos, imágenes, listas multimedia, pasajes bíblicos y lugares vacíos.
+- **Una sola opción para importar donde estás.** El botón “Importar archivos” (“Archivo › Importar…” en Mac) abre directamente el selector y trae canciones, PDF, presentaciones, imágenes y vídeos, cada uno según su tipo, sin preguntar antes. Lo importado va a la lista o biblioteca que tienes abierta (en una lista, después del elemento abierto), y la columna izquierda se queda donde estaba. Un paquete de canciones sigue creando su propia lista.
+- **Buscar una canción por su número.** Si escribes el número de un himno (el que aparece al principio del título), esa canción sale primero, luego las canciones cuyos números empiezan igual, en orden numérico, y después las demás coincidencias. Gracias a lillianaleksandra en GitHub, que lo hizo primero en su propia copia.
+- **Tiempo restante en una lista multimedia.** En la vista de una lista multimedia en reproducción, el elemento en pantalla muestra cuánto le queda antes de que la lista avance. También se ve en la página del teléfono y con sp status.
+- **Presentación nueva.** La ventana adopta el nuevo aspecto. Su menú “Tema” ofrece primero “En blanco”, que deja la diapositiva en negro, sin fondo, imagen ni cuadros del tema, aunque cambie el “Tema principal”. “Diapositivas en blanco” empieza con una diapositiva vacía lista para componer. Mientras la ventana está abierta, la página de detrás se oscurece y no responde a los clics.
+- **Menos trabajo cuando nada cambia.** La ventana se redibuja y se activa muchas menos veces cuando la presentación está quieta.
+- **Más ayuda rápida.** Con ? activado, el reloj de la barra superior y los botones de alineación del editor explican qué hacen.
+
+### Fixed
+
+- **Pantallas en directo de VoxLive en paquetes de canciones.** Al exportar una canción o un tema en un paquete, se omite el cuadro con la pantalla en directo de VoxLive porque su dirección puede iniciar subtítulos de pago. La exportación avisa de ello y el registro tampoco guarda esa dirección.
+- **La fila “Muestra” en Ajustes › Pantallas.** Cuando la ventana es estrecha, las casillas pasan a una segunda línea y se ven enteras.
+- **La hora en la tarjeta del temporizador.** Activar o desactivar “Se pasa” ya no cambia su ancho.
+- **Vista previa del escenario.** Con una pantalla del escenario encendida, la imagen de “Escenario” en la vista previa de Program mostraba un vídeo de la pantalla del público como una imagen fija, pero ahora lo reproduce igual que en la pantalla del escenario.
+- **Vista previa con las pantallas del público apagadas.** Con “Público” apagado, el vídeo en marcha se congelaba o se ponía negro en la vista previa de Program, pero ahora sigue reproduciéndose ahí mientras las pantallas siguen en negro.
+- **Ayuda rápida al instante.** Con ? activado, la ayuda aparece en cuanto pones el puntero encima. Antes tardaba medio segundo y, tras un clic, a veces solo aparecía al volver a mover el puntero.
+- **Qué puede cambiar un programa emparejado para llevar el culto.** Un programa emparejado con el rol Buttons no puede usar `video loop` ni silenciar una entrada NDI en pantalla, porque ambos ajustes se guardan ahora con el elemento. Aún puede reproducir, pausar, saltar a otro punto y silenciar un vídeo.
+- **Pantallas de VoxLive por la red.** `voxlive screens` desde la página del teléfono o un programa emparejado ya no incluye el identificador de cada pantalla.
+- **Archivos de canciones y diapositivas que tardan en leerse.** Se rechaza antes de leerlo cualquier archivo de canción o diapositiva de una presentación que tenga más de 64 atributos en una etiqueta o demasiadas declaraciones de espacios de nombres, porque el tiempo de lectura crece mucho más deprisa que el tamaño del archivo.
+
 ## 0.9.0-dev.34 — 9 December 2026 (development build)
 
 TimelyChurch se conecta con un código de emparejamiento, y todos los editores tienen los mismos ajustes.
