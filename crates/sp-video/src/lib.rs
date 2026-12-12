@@ -548,10 +548,10 @@ impl SystemOpening {
     /// Does to the engine that took its place what was asked of it meanwhile.
     fn hand_asked_to(&self, engine: &mut Engine) {
         engine.set_looping(self.looping);
-        engine.set_playback_range(self.range);
         if let Some(volume) = self.volume {
             engine.set_volume(volume);
         }
+        engine.set_playback_range(self.range);
         if let Some(to) = self.seek {
             let length = engine.duration();
             let to = if self.range.starts_at == Some(to) {
@@ -574,13 +574,21 @@ impl Engine {
     ///
     /// The system's player is never waited for either: its file is read on a thread of its own,
     /// and the player made from what it read on a later tick ([`Engine::finish_opening`]).
-    fn open(path: &Path, lend: Lend, pace: &Arc<pace::Pace>) -> Result<Engine, String> {
+    fn open(path: &Path, lend: Lend, pace: &Arc<pace::Pace>, begin: Begin) -> Result<Engine, String> {
         // Past a few files the system is still holding, another goes to FFmpeg.
         #[cfg(target_os = "macos")]
         if system_first(path) && !mac::Opening::too_many_waiting() {
-            return mac::Opening::start(path).map(|opening| Engine::SystemOpening(SystemOpening::new(opening, path)));
+            let mut opening = SystemOpening::new(mac::Opening::start(path)?, path);
+            opening.set_looping(begin.engine_looping());
+            opening.set_playback_range(begin.range);
+            // Record the seek that setting the range on a new player used to ask for.
+            let start = begin.range.bounds(None).0;
+            if start > 0.0 {
+                opening.seek(start);
+            }
+            return Ok(Engine::SystemOpening(opening));
         }
-        Engine::open_with_ffmpeg(path, lend, pace)
+        Engine::open_with_ffmpeg(path, lend, pace, begin)
     }
 
     /// The system's player, opening a video, takes its place once the file has been read: made
@@ -624,8 +632,15 @@ impl Engine {
                     Err(()) => "reading its file ended with no answer".to_owned(),
                     Ok(_) => format!("hadn't read its file after {:?}", opening.since.elapsed()),
                 };
-                match Engine::open_with_ffmpeg(&opening.path, lend, pace) {
-                    Ok(engine) => (engine, format!("the system's player {why}: FFmpeg plays {name} instead")),
+                let begin = Begin { looping: opening.looping, range: opening.range };
+                match Engine::open_with_ffmpeg(&opening.path, lend, pace, begin) {
+                    Ok(engine) => {
+                        // FFmpeg already starts at the range's start point.
+                        if opening.seek == Some(begin.range.bounds(None).0) {
+                            opening.seek = None;
+                        }
+                        (engine, format!("the system's player {why}: FFmpeg plays {name} instead"))
+                    }
                     Err(problem) => {
                         let said = format!(
                             "{name} didn't open within {} seconds, and FFmpeg can't play it: {problem}",
@@ -642,8 +657,9 @@ impl Engine {
         Some(note)
     }
 
-    fn open_with_ffmpeg(path: &Path, lend: Lend, pace: &Arc<pace::Pace>) -> Result<Engine, String> {
-        ffmpeg::Player::open(path, lend == Lend::Planes, pace.clone()).map(|player| Engine::Ffmpeg(Box::new(player)))
+    fn open_with_ffmpeg(path: &Path, lend: Lend, pace: &Arc<pace::Pace>, begin: Begin) -> Result<Engine, String> {
+        ffmpeg::Player::open(path, lend == Lend::Planes, pace.clone(), begin)
+            .map(|player| Engine::Ffmpeg(Box::new(player)))
     }
 
     /// Its pictures a second, as the file says (0 when it doesn't, or FFmpeg hasn't said yet).
@@ -783,6 +799,20 @@ impl PlaybackRange {
     }
 }
 
+/// Looping and playback points to use from a video's first picture.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Begin {
+    pub looping: bool,
+    pub range: PlaybackRange,
+}
+
+impl Begin {
+    /// The player handles loops between points itself.
+    fn engine_looping(self) -> bool {
+        self.looping && self.range == PlaybackRange::default()
+    }
+}
+
 /// A video playing, with its sound: through the system's player, or through FFmpeg.
 ///
 /// Another file can be lined up to follow it ([`Player::play_next`]): it is opened at once, so
@@ -845,19 +875,19 @@ impl Player {
     /// which the system can keep waiting for minutes, and the player is made on a later
     /// [`Player::tick`]; until then it isn't [`Player::ready`]. One whose file hasn't been read
     /// within the limit ([`set_open_limit`]) is played by FFmpeg instead.
-    pub fn open(path: &Path, lend: Lend) -> Result<Player, String> {
+    pub fn open(path: &Path, lend: Lend, begin: Begin) -> Result<Player, String> {
         let pace = Arc::default();
-        Engine::open(path, lend, &pace).map(|engine| Player::with(engine, path, lend, pace))
+        Engine::open(path, lend, &pace, begin).map(|engine| Player::with(engine, path, lend, pace, begin))
     }
 
     /// Opens a video with FFmpeg, for when the system's player has failed on it (an AV1 video
     /// on a Mac without AV1 hardware, say).
-    pub fn open_with_ffmpeg(path: &Path, lend: Lend) -> Result<Player, String> {
+    pub fn open_with_ffmpeg(path: &Path, lend: Lend, begin: Begin) -> Result<Player, String> {
         let pace = Arc::default();
-        Engine::open_with_ffmpeg(path, lend, &pace).map(|engine| Player::with(engine, path, lend, pace))
+        Engine::open_with_ffmpeg(path, lend, &pace, begin).map(|engine| Player::with(engine, path, lend, pace, begin))
     }
 
-    fn with(engine: Engine, path: &Path, lend: Lend, pace: Arc<pace::Pace>) -> Player {
+    fn with(engine: Engine, path: &Path, lend: Lend, pace: Arc<pace::Pace>, begin: Begin) -> Player {
         let fps_told = engine.fps();
         pace.set_fps(fps_told);
         Player {
@@ -870,12 +900,12 @@ impl Player {
             rounds_meanwhile: 0,
             note: None,
             lend,
-            looping: false,
+            looping: begin.looping,
             volume: 1.0,
-            range: PlaybackRange::default(),
+            range: begin.range,
             ended_at_point: false,
             end_taken: false,
-            last_position: 0.0,
+            last_position: begin.range.bounds(None).0,
             handed_over: None,
             pace,
             fps_told,
@@ -1067,13 +1097,13 @@ impl Player {
 
     /// Lines up a different media item, which can have its own points.
     pub fn play_next_in_range(&mut self, path: &Path, range: PlaybackRange) -> Result<(), String> {
-        let mut next = Engine::open(path, self.lend, &self.pace)?;
-        next.set_looping(self.looping && range == PlaybackRange::default());
-        next.set_playback_range(range);
+        let begin = Begin { looping: self.looping, range };
+        let mut next = Engine::open(path, self.lend, &self.pace, begin)?;
         next.set_volume(self.volume);
-        // The system's player decodes the first picture once asked for a time: it is ready
-        // when the file takes over.
-        next.seek(range.bounds(next.duration()).0);
+        #[cfg(target_os = "macos")]
+        if !matches!(next, Engine::Ffmpeg(_)) {
+            next.seek(range.bounds(next.duration()).0);
+        }
         self.next = Some((next, path.to_owned(), range));
         self.next_since = Some(Instant::now());
         self.round_meanwhile = false;
@@ -1240,12 +1270,10 @@ impl Player {
         self.next_since = None;
         self.round_meanwhile = false;
         if let Some(problem) = next.problem() {
-            match Engine::open_with_ffmpeg(&path, self.lend, &self.pace) {
+            let begin = Begin { looping: self.looping, range };
+            match Engine::open_with_ffmpeg(&path, self.lend, &self.pace, begin) {
                 Ok(mut ffmpeg) if !matches!(next, Engine::Ffmpeg(_)) => {
-                    ffmpeg.set_looping(self.looping && range == PlaybackRange::default());
-                    ffmpeg.set_playback_range(range);
                     ffmpeg.set_volume(self.volume);
-                    ffmpeg.seek(range.bounds(ffmpeg.duration()).0);
                     next = ffmpeg;
                 }
                 _ => {
@@ -1434,8 +1462,13 @@ mod tests {
         const LIMIT: Duration = Duration::from_millis(400);
         set_open_limit(LIMIT);
         let (opening, late) = mac::Opening::stand_in();
-        let mut player =
-            Player::with(Engine::SystemOpening(SystemOpening::new(opening, &red)), &red, Lend::Rows, Arc::default());
+        let mut player = Player::with(
+            Engine::SystemOpening(SystemOpening::new(opening, &red)),
+            &red,
+            Lend::Rows,
+            Arc::default(),
+            Begin::default(),
+        );
         player.set_looping(true);
         player.set_volume(0.0);
         player.play();
@@ -1486,8 +1519,8 @@ mod tests {
         let (red, blue) = (dir.join("red.mkv"), dir.join("blue.mkv"));
         marker_video(&ffmpeg, &red, true);
         marker_video(&ffmpeg, &blue, false);
-        let mut player = Player::open(&red, Lend::Rows).expect("FFmpeg opens the red video");
-        player.set_looping(true);
+        let begin = Begin { looping: true, ..Default::default() };
+        let mut player = Player::open(&red, Lend::Rows, begin).expect("FFmpeg opens the red video");
         player.set_volume(0.0);
         let frames = player.frames();
         let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -1579,7 +1612,7 @@ mod tests {
         let (red, blue) = (dir.join("red.mkv"), dir.join("blue.mkv"));
         marker_video(&ffmpeg, &red, true);
         marker_video(&ffmpeg, &blue, false);
-        let mut player = Player::open(&red, Lend::Rows).expect("FFmpeg opens the red video");
+        let mut player = Player::open(&red, Lend::Rows, Begin::default()).expect("FFmpeg opens the red video");
         player.set_volume(0.0);
         let frames = player.frames();
         let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -1599,8 +1632,15 @@ mod tests {
         };
         player.play();
         // The blue video lined up, held back far longer than the test: it never gives a picture.
-        let stuck = ffmpeg::Player::open_with(&blue, false, player.pace.clone(), None, Duration::from_secs(600))
-            .expect("the blue video is lined up");
+        let stuck = ffmpeg::Player::open_with(
+            &blue,
+            false,
+            player.pace.clone(),
+            Begin::default(),
+            None,
+            Duration::from_secs(600),
+        )
+        .expect("the blue video is lined up");
         player.next = Some((Engine::Ffmpeg(Box::new(stuck)), blue.clone(), PlaybackRange::default()));
         player.next_since = Some(Instant::now());
         let run = |player: &mut Player, until: Duration| {
@@ -1644,7 +1684,7 @@ mod tests {
     /// converted it, or for planes, as the GPU sums them (`sp_render::YuvColours`, which
     /// sp-render's golden test checks the GPU against), with the colours they came with.
     fn first_picture(path: &Path, lend: Lend) -> (u32, u32, Vec<[u8; 3]>, Option<Colours>) {
-        let player = Player::open(path, lend).expect("FFmpeg opens the video");
+        let player = Player::open(path, lend, Begin::default()).expect("FFmpeg opens the video");
         let frames = player.frames();
         let started = std::time::Instant::now();
         while started.elapsed() < Duration::from_secs(10) {

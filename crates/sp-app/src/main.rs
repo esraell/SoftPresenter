@@ -5237,12 +5237,11 @@ impl App {
         // waited for here: FFmpeg is asked what it is and started on the player's own thread,
         // and the system's player reads its file on a thread of its own (which the system has
         // kept waiting for minutes); each says in the log how long it took (`tick_video`).
-        match sp_video::Player::open(&item.path, sp_video::Lend::Planes) {
+        let begin = sp_video::Begin { looping: loops, range: video_range(item.video) };
+        match sp_video::Player::open(&item.path, sp_video::Lend::Planes, begin) {
             Ok(mut player) => {
                 let engine = if player.uses_ffmpeg() { "FFmpeg" } else { "the system's player" };
                 applog::event("video", &format!("opening {} with {engine}", item.path.display()));
-                player.set_looping(loops);
-                player.set_playback_range(video_range(item.video));
                 set_video_volume(&mut player, running.home_state.video_level, quiet);
                 player.play();
                 running.home_state.video_live = Some(home::VideoLive {
@@ -5336,10 +5335,10 @@ impl App {
                 continue;
             }
             let Some(path) = images::resolve(&file) else { continue };
-            match sp_video::Player::open(&path, sp_video::Lend::Rows) {
+            let begin = sp_video::Begin { looping: true, ..Default::default() };
+            match sp_video::Player::open(&path, sp_video::Lend::Rows, begin) {
                 Ok(mut player) => {
                     applog::event("video", &format!("playing {} in a box on the slide", path.display()));
-                    player.set_looping(true);
                     if quiet || !for_the_room.contains(&file) {
                         player.set_volume(0.0);
                     }
@@ -6118,15 +6117,15 @@ impl App {
             if player.problem().is_none() || player.uses_ffmpeg() || self.slide_video_refused.contains(file) {
                 continue;
             }
+            let begin = sp_video::Begin { looping: true, ..Default::default() };
             let fallback = images::resolve(file)
-                .map(|path| (sp_video::Player::open_with_ffmpeg(&path, sp_video::Lend::Rows), path));
+                .map(|path| (sp_video::Player::open_with_ffmpeg(&path, sp_video::Lend::Rows, begin), path));
             let Some((Ok(mut fallback), path)) = fallback else {
                 self.slide_video_refused.insert(file.clone());
                 continue;
             };
             {
                 applog::event("video", &format!("playing {} in a box with FFmpeg instead", path.display()));
-                fallback.set_looping(true);
                 if quiet {
                     fallback.set_volume(0.0);
                 }
@@ -6343,11 +6342,10 @@ impl App {
                 let loops = self.loops_now(&item);
                 let quiet = self.quiet();
                 let running = self.running.as_mut()?;
-                match sp_video::Player::open_with_ffmpeg(&item.path, sp_video::Lend::Planes) {
+                let begin = sp_video::Begin { looping: loops, range: video_range(item.video) };
+                match sp_video::Player::open_with_ffmpeg(&item.path, sp_video::Lend::Planes, begin) {
                     Ok(mut fallback) => {
                         applog::event("video", &format!("playing {} with FFmpeg instead", item.path.display()));
-                        fallback.set_looping(loops);
-                        fallback.set_playback_range(video_range(item.video));
                         let muted = running.home_state.video_live.as_ref().is_some_and(|live| live.muted);
                         set_video_volume(&mut fallback, running.home_state.video_level, quiet || muted);
                         fallback.play();

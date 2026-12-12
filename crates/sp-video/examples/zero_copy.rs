@@ -84,8 +84,9 @@ mod mac {
         path
     }
 
-    fn open(path: &Path) -> Player {
-        let mut player = Player::open(path, sp_video::Lend::Rows).expect("the system's player opens the clip");
+    fn open(path: &Path, looping: bool) -> Player {
+        let begin = sp_video::Begin { looping, ..Default::default() };
+        let mut player = Player::open(path, sp_video::Lend::Rows, begin).expect("the system's player opens the clip");
         assert!(!player.uses_ffmpeg(), "the system's player plays it");
         player.set_volume(0.0);
         player
@@ -135,7 +136,7 @@ mod mac {
     /// The same moments of the same clip, taken both ways, are the same pixels.
     fn same_pixels(clip: &Path, device: &wgpu::Device, queue: &wgpu::Queue, import: &GpuImport) {
         for at in [0.0, 0.4, 1.3] {
-            let (mut by_copy, mut by_texture) = (open(clip), open(clip));
+            let (mut by_copy, mut by_texture) = (open(clip, false), open(clip, false));
             // Each is played a moment, so the system has it ready, then paused at the same
             // exact time: both decoders are then asked for the same picture.
             for player in [&mut by_copy, &mut by_texture] {
@@ -170,8 +171,7 @@ mod mac {
     /// not reused under them. Each picture is one flat red, brighter picture by picture, so a
     /// reused buffer shows as a held texture changing to a later picture's red.
     fn held_textures_keep_their_pictures(clip: &Path, device: &wgpu::Device, queue: &wgpu::Queue, import: &GpuImport) {
-        let mut player = open(clip);
-        player.set_looping(true);
+        let mut player = open(clip, true);
         player.play();
         let frames = player.frames();
         let mut held: Vec<(wgpu::Texture, u8)> = Vec::new();

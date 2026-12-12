@@ -540,13 +540,12 @@ impl crate::App {
         with_ffmpeg: bool,
     ) -> Result<sp_video::Player, String> {
         let path = &item.path;
+        let begin = sp_video::Begin { looping, range: crate::video_range(item.video) };
         let mut player = if with_ffmpeg {
-            sp_video::Player::open_with_ffmpeg(path, Lend::Rows)
+            sp_video::Player::open_with_ffmpeg(path, Lend::Rows, begin)
         } else {
-            sp_video::Player::open(path, Lend::Rows)
+            sp_video::Player::open(path, Lend::Rows, begin)
         }?;
-        player.set_looping(looping);
-        player.set_playback_range(crate::video_range(item.video));
         crate::set_video_volume(&mut player, self.video_level(), self.quiet());
         player.play();
         crate::applog::event(

@@ -22,7 +22,7 @@ use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use crate::{Colours, Frame, Lending, Matrix, Planes};
+use crate::{Begin, Colours, Frame, Lending, Matrix, Planes};
 
 /// The largest picture asked of FFmpeg: the screens are 1080p.
 const MAX_W: u32 = 1920;
@@ -278,27 +278,35 @@ impl DecoderKind {
 /// The most kinds remembered: a few decoders, codecs and sizes.
 const DECODER_FAILURES: usize = 64;
 
-/// The kinds of video the graphics chip's decoder couldn't take on this computer, for the life
-/// of the program (never written down): FFmpeg stopped before its first picture with the
-/// decoder asked for, and then gave pictures with its own. The next video of the same kind is
-/// asked for without the decoder at once, rather than paying for the failed start again.
-static DECODER_FAILED: Mutex<Vec<DecoderKind>> = Mutex::new(Vec::new());
-
-/// Whether the decoder couldn't take a video of this kind before (see [`DECODER_FAILED`]).
-fn decoder_failed_before(memory: &Mutex<Vec<DecoderKind>>, kind: DecoderKind) -> bool {
-    memory.lock().unwrap_or_else(PoisonError::into_inner).contains(&kind)
+struct DecoderFailure {
+    kind: DecoderKind,
+    repeated: bool,
 }
 
-/// Remembers that the decoder couldn't take a video of this kind (the first kinds are kept).
-fn remember_decoder_failed(memory: &Mutex<Vec<DecoderKind>>, kind: DecoderKind) {
+type DecoderFailures = Mutex<Vec<DecoderFailure>>;
+
+/// Playback starts that stopped before the first picture with the chip's decoder and then
+/// gave pictures with FFmpeg's own. After two such failures, later videos of that kind start
+/// without the chip's decoder for the rest of the run.
+static DECODER_FAILED: DecoderFailures = Mutex::new(Vec::new());
+
+/// Whether the decoder has repeatedly failed on playback of this kind of video.
+fn decoder_failed_before(memory: &DecoderFailures, kind: DecoderKind) -> bool {
+    memory.lock().unwrap_or_else(PoisonError::into_inner).iter().any(|failure| failure.kind == kind && failure.repeated)
+}
+
+/// Records a confirmed playback failure, keeping at most the first kinds seen.
+fn remember_decoder_failed(memory: &DecoderFailures, kind: DecoderKind) {
     let mut failed = memory.lock().unwrap_or_else(PoisonError::into_inner);
-    if !failed.contains(&kind) && failed.len() < DECODER_FAILURES {
-        failed.push(kind);
+    if let Some(failure) = failed.iter_mut().find(|failure| failure.kind == kind) {
+        failure.repeated = true;
+    } else if failed.len() < DECODER_FAILURES {
+        failed.push(DecoderFailure { kind, repeated: false });
     }
 }
 
 /// The graphics chip's decoder to ask FFmpeg for a video of this kind: `hardware`, unless it
-/// couldn't take one of the same kind before; then `None`, with the kind.
+/// repeatedly failed on playback of the same kind before; then `None`, with the kind.
 fn decoder_for(hardware: Option<&'static str>, info: &Info) -> (Option<&'static str>, Option<DecoderKind>) {
     match hardware.map(|decoder| DecoderKind::of(decoder, info)) {
         Some(kind) if decoder_failed_before(&DECODER_FAILED, kind) => (None, Some(kind)),
@@ -803,9 +811,8 @@ fn still_with(path: &Path, max_side: u32, at: f64, hardware: Option<&'static str
     let at = info.duration.map_or(0.0, |length| at.min(length * 0.5));
     // As for playing: the graphics chip's decoder where the codec allows (and FFmpeg's own
     // decoder where it doesn't). AV1, which FFmpeg alone decodes only through the hardware,
-    // needs it. One that can't be set up gets nothing, and the picture is asked for again
-    // without it; if that gives the picture, videos of this kind are asked for without it from
-    // then on (see [`DECODER_FAILED`]).
+    // needs it. One that can't be set up gets nothing, and this picture is asked for again
+    // without it.
     let (hardware, _) = decoder_for(hardware, &info);
     let read = |hardware: Option<&str>| {
         let mut command = quiet(&ffmpeg);
@@ -825,13 +832,8 @@ fn still_with(path: &Path, max_side: u32, at: f64, hardware: Option<&'static str
     };
     let wanted = (w as usize) * (h as usize) * 4;
     let mut out = read(hardware)?;
-    if out.stdout.len() != wanted
-        && let Some(decoder) = hardware
-    {
+    if out.stdout.len() != wanted && hardware.is_some() {
         out = read(None)?;
-        if out.stdout.len() == wanted {
-            remember_decoder_failed(&DECODER_FAILED, DecoderKind::of(decoder, &info));
-        }
     }
     if out.stdout.len() != wanted {
         return Err(format!("{}: FFmpeg could not read a picture from this video.", shown_name(path)));
@@ -1195,6 +1197,7 @@ impl Direct {
         info: Info,
         planes: bool,
         hardware: Option<&'static str>,
+        begin: Begin,
         (slot, first, pace): (Arc<Mutex<Slot>>, Arc<OnceLock<Instant>>, Arc<crate::pace::Pace>),
     ) -> Direct {
         let stream = if info.sound { crate::sound::Output::open().ok() } else { None };
@@ -1210,8 +1213,8 @@ impl Direct {
             info,
             size,
             planes,
-            looping: false,
-            range: crate::PlaybackRange::default(),
+            looping: begin.engine_looping(),
+            range: begin.range,
             paused: true,
             volume: 1.0,
             hardware,
@@ -1487,8 +1490,7 @@ impl Direct {
 
     /// Carries out one thing asked of the video. A new start of FFmpeg it calls for is only
     /// noted in `start` (where from), for the thread to make once it has taken everything asked
-    /// so far: opening a video, setting it to loop and playing it start FFmpeg once, not three
-    /// times.
+    /// so far.
     fn take(&mut self, ask: Ask, start: &mut Option<f64>, seeks: &mut u64) {
         match ask {
             Ask::Play => {
@@ -1729,6 +1731,7 @@ struct Opening {
     path: PathBuf,
     planes: bool,
     hardware: Option<&'static str>,
+    begin: Begin,
     /// How long to wait first (see [`slow_open`]).
     wait: Duration,
     slot: Arc<Mutex<Slot>>,
@@ -1770,7 +1773,7 @@ fn tell<R>(told: &Mutex<Told>, change: impl FnOnce(&mut Told) -> R) -> R {
 /// programs ended and their threads joined) waits here, never on the thread that asked.
 fn play_on_this_thread(opening: Opening, asks: &Receiver<Ask>, told: &Mutex<Told>) {
     let asked_at = Instant::now();
-    let Opening { path, planes, hardware, wait, slot, first, pace } = opening;
+    let Opening { path, planes, hardware, begin, wait, slot, first, pace } = opening;
     std::thread::sleep(wait);
     let waited = asked_at.elapsed();
     let (info, how_known) = match probe_remembered(&path) {
@@ -1784,7 +1787,7 @@ fn play_on_this_thread(opening: Opening, asks: &Receiver<Ask>, told: &Mutex<Told
     };
     let probed = asked_at.elapsed();
     let (hardware, failed_before) = decoder_for(hardware, &info);
-    let mut direct = Direct::new(&path, info, planes, hardware, (slot, first, pace));
+    let mut direct = Direct::new(&path, info, planes, hardware, begin, (slot, first, pace));
     if let Some(kind) = failed_before {
         direct.note = Some(format!(
             "{} is decoded on the processor: the graphics chip ({}) couldn't decode an earlier video of its kind \
@@ -1959,8 +1962,8 @@ impl Player {
     /// where `planes` asks for them and the video allows (see [`colours_of`]). The error (FFmpeg
     /// isn't on this computer) is a sentence for the operator; a file FFmpeg can't play says so
     /// later, through [`Player::problem`].
-    pub fn open(path: &Path, planes: bool, pace: Arc<crate::pace::Pace>) -> Result<Player, String> {
-        Player::open_with(path, planes, pace, HARDWARE, slow_open(path))
+    pub fn open(path: &Path, planes: bool, pace: Arc<crate::pace::Pace>, begin: Begin) -> Result<Player, String> {
+        Player::open_with(path, planes, pace, begin, HARDWARE, slow_open(path))
     }
 
     /// [`Player::open`], asking FFmpeg to decode with `hardware`, after waiting `wait` first on
@@ -1969,6 +1972,7 @@ impl Player {
         path: &Path,
         planes: bool,
         pace: Arc<crate::pace::Pace>,
+        begin: Begin,
         hardware: Option<&'static str>,
         wait: Duration,
     ) -> Result<Player, String> {
@@ -1982,6 +1986,7 @@ impl Player {
             path: path.to_owned(),
             planes,
             hardware,
+            begin,
             wait,
             slot: slot.clone(),
             first: first.clone(),
@@ -1999,7 +2004,7 @@ impl Player {
             })
             .map_err(|e| format!("{}: a thread to play the video could not be started ({e}).", shown_name(path)))?;
         Ok(Player {
-            looping: false,
+            looping: begin.engine_looping(),
             paused: true,
             seeks: 0,
             sought: 0.0,
@@ -2158,6 +2163,7 @@ mod tests {
             Path::new("slow.mkv"),
             crate::Lend::Rows,
             pace,
+            Begin::default(),
         );
         assert!(!player.ready());
         assert_eq!(player.tick(), Duration::from_millis(20));
@@ -2476,48 +2482,37 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// A video FFmpeg can't decode with the graphics chip asked for (here a decoder that doesn't
-    /// exist, as when the chip's can't be set up) is played all the same, with FFmpeg's own
-    /// decoder, and the log is told once. Its kind is remembered: the next video of that kind is
-    /// asked for without the decoder at once, FFmpeg started once, and the log says why.
+    /// Each failed hardware start is retried on the processor. After two such failures,
+    /// the next video of that kind starts on the processor and the log says why.
     #[test]
     fn a_run_whose_hardware_decoder_fails_is_asked_for_again_without_it() {
-        let Some(ffmpeg) = tool("ffmpeg") else {
-            crate::skipped("FFmpeg isn't on this computer: the fallback wasn't checked");
-            return;
-        };
-        let dir = std::env::temp_dir().join(format!("softpresenter-hwfallback-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("grey.mkv");
-        let made = Command::new(ffmpeg)
-            .args(["-v", "error", "-y", "-f", "lavfi", "-i", "color=c=gray:s=64x36:r=30:d=1", "-c:v", "ffv1"])
-            .arg(&path)
-            .status()
-            .expect("FFmpeg runs");
-        assert!(made.success(), "the video is made");
-        let mut player = Player::open_with(&path, false, Arc::default(), Some("no-such-decoder"), Duration::ZERO)
-            .expect("FFmpeg opens the video");
-        let (started, mut notes, mut picture) = (Instant::now(), Vec::new(), None);
-        while started.elapsed() < Duration::from_secs(10) && picture.is_none() {
-            std::thread::sleep(player.tick().min(Duration::from_millis(20)));
-            notes.extend(player.take_note());
-            picture = player.frames().next();
-        }
-        notes.extend(std::iter::from_fn(|| player.take_note()));
-        assert!(picture.is_some(), "a picture came with FFmpeg's own decoder");
-        assert_eq!(player.problem(), None);
-        assert!(notes.iter().any(|note| note.contains("no-such-decoder")), "the log was told: {notes:?}");
-        assert!(player.asked().starts_with("decoding on the processor;"), "{}", player.asked());
-        assert_eq!(player.told(|told| told.starts), 2, "asked with the decoder, then without");
-        // Remembered by the player's thread once FFmpeg's own decoder gave the first picture.
+        let Some((dir, path)) = grey_video("hwfallback", 1) else { return };
         let kind = DecoderKind { decoder: "no-such-decoder", codec: Codec::Other, size: 0 };
-        while !decoder_failed_before(&DECODER_FAILED, kind) && started.elapsed() < Duration::from_secs(10) {
-            std::thread::sleep(Duration::from_millis(20));
+        let open = || {
+            Player::open_with(&path, false, Arc::default(), Begin::default(), Some(kind.decoder), Duration::ZERO)
+                .expect("FFmpeg opens the video")
+        };
+        for repeated in [false, true] {
+            let mut player = open();
+            let (started, mut notes, mut picture) = (Instant::now(), Vec::new(), None);
+            // The first-picture note is written after the worker records the failure.
+            while started.elapsed() < Duration::from_secs(10) {
+                std::thread::sleep(player.tick().min(Duration::from_millis(20)));
+                notes.extend(std::iter::from_fn(|| player.take_note()));
+                picture = picture.or_else(|| player.frames().next());
+                if picture.is_some() && notes.iter().any(|note| note.starts_with("the first picture")) {
+                    break;
+                }
+            }
+            assert!(picture.is_some(), "a picture came with FFmpeg's own decoder");
+            assert!(notes.iter().any(|note| note.starts_with("the first picture")), "{notes:?}");
+            assert_eq!(player.problem(), None);
+            assert!(notes.iter().any(|note| note.contains("no-such-decoder")), "the log was told: {notes:?}");
+            assert!(player.asked().starts_with("decoding on the processor;"), "{}", player.asked());
+            assert_eq!(player.told(|told| told.starts), 2, "asked with the decoder, then without");
+            assert_eq!(decoder_failed_before(&DECODER_FAILED, kind), repeated);
         }
-        assert!(decoder_failed_before(&DECODER_FAILED, kind), "the kind is remembered");
-        drop(player);
-        let mut next = Player::open_with(&path, false, Arc::default(), Some("no-such-decoder"), Duration::ZERO)
-            .expect("FFmpeg opens the video");
+        let mut next = open();
         let (began, mut notes) = (Instant::now(), Vec::new());
         while began.elapsed() < Duration::from_secs(10) && !next.ready() {
             std::thread::sleep(next.tick().min(Duration::from_millis(20)));
@@ -2613,7 +2608,8 @@ mod tests {
             return;
         };
         let Some((dir, path)) = grey_video("decoding-line", 1) else { return };
-        let mut player = Player::open_with(&path, false, Arc::default(), HARDWARE, Duration::ZERO).expect("opens");
+        let mut player =
+            Player::open_with(&path, false, Arc::default(), Begin::default(), HARDWARE, Duration::ZERO).expect("opens");
         let (began, mut notes) = (Instant::now(), Vec::new());
         let said =
             |notes: &[String]| notes.iter().any(|note| note.contains("decoded") || note.contains("couldn't decode"));
@@ -2660,6 +2656,7 @@ mod tests {
         let memory = Mutex::new(Vec::new());
         assert!(!decoder_failed_before(&memory, hd));
         remember_decoder_failed(&memory, hd);
+        assert!(!decoder_failed_before(&memory, hd), "one playback failure leaves the decoder available");
         remember_decoder_failed(&memory, hd);
         assert!(decoder_failed_before(&memory, hd));
         assert_eq!(memory.lock().unwrap().len(), 1, "once");
@@ -2677,17 +2674,17 @@ mod tests {
         assert!(decoder_failed_before(&memory, hd), "the first kept stay");
     }
 
-    /// A still the graphics chip's decoder gives nothing for is taken with FFmpeg's own, and the
-    /// kind remembered for the stills and videos after.
+    /// A still retries on the processor without recording a playback failure.
     #[test]
-    fn a_still_the_decoder_fails_on_is_taken_without_it_and_remembered() {
+    fn a_still_the_decoder_fails_on_is_taken_without_recording_a_failure() {
         let Some((dir, path)) = grey_video("still-fallback", 1) else { return };
         let kind = DecoderKind { decoder: "no-such-still-decoder", codec: Codec::Other, size: 0 };
         assert!(!decoder_failed_before(&DECODER_FAILED, kind));
         let frame = still_with(&path, 32, 0.5, Some("no-such-still-decoder")).expect("a still");
         assert_eq!((frame.width, frame.height), (32, 18));
-        assert!(decoder_failed_before(&DECODER_FAILED, kind), "remembered");
         assert!(still_with(&path, 32, 0.5, Some("no-such-still-decoder")).is_ok());
+        assert!(!decoder_failed_before(&DECODER_FAILED, kind));
+        assert!(DECODER_FAILED.lock().unwrap().iter().all(|failure| failure.kind != kind), "no failure recorded");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -2711,6 +2708,64 @@ mod tests {
         Some((dir, path))
     }
 
+    #[test]
+    fn a_loop_with_playback_points_starts_ffmpeg_once_at_its_start_point() {
+        let Some((dir, path)) = grey_video("initial-loop-range", 2) else { return };
+        let open = |begin| Player::open_with(&path, false, Arc::default(), begin, None, Duration::ZERO).expect("opens");
+        let wait_for_start = |player: &Player, starts| {
+            let until = Instant::now() + Duration::from_secs(10);
+            while (!player.ready() || player.told(|told| told.starts) < starts) && Instant::now() < until {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            assert!(player.ready() && player.problem().is_none(), "{:?}", player.problem());
+            assert_eq!(player.told(|told| told.starts), starts);
+        };
+        // Reproduce the old ordering by delivering the looping ask after the first start.
+        let mut late = open(Begin::default());
+        wait_for_start(&late, 1);
+        late.set_looping(true);
+        wait_for_start(&late, 2);
+        assert!(std::iter::from_fn(|| late.take_note()).any(|note| note.ends_with("for looping turned on")));
+        drop(late);
+
+        let range = crate::PlaybackRange { starts_at: Some(0.5), ends_at: Some(1.0) };
+        let begin = Begin { looping: true, range };
+        let engine = open(begin);
+        wait_for_start(&engine, 1);
+        let (slot, told, pace) = (engine.slot.clone(), engine.told.clone(), engine.pace.clone());
+        let picture_at = || slot.lock().unwrap().frame.take().map(|frame| frame.at);
+        assert_eq!(picture_at(), range.starts_at, "the first picture is at the start point");
+        let mut player =
+            crate::Player::with(crate::Engine::Ffmpeg(Box::new(engine)), &path, crate::Lend::Rows, pace, begin);
+        player.play();
+        let until = Instant::now() + Duration::from_secs(10);
+        let mut played = false;
+        loop {
+            let ended = player.ended();
+            if let Some(at) = picture_at() {
+                assert!((0.5..1.0).contains(&at), "a picture outside the playback points: {at}");
+                played |= at >= 0.75;
+            }
+            if ended || Instant::now() >= until {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(played && player.ended(), "the first pass played to its end point");
+        assert_eq!(tell(&told, |told| told.starts), 1);
+        player.tick();
+        let until = Instant::now() + Duration::from_secs(10);
+        while tell(&told, |told| told.starts) < 2 && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        // The next pass starts at the range's start, as shown by the new run.
+        let (starts, from) = tell(&told, |told| (told.starts, told.run.as_ref().map(|run| run.from)));
+        assert_eq!((starts, from), (2, range.starts_at));
+        assert!(!player.ended());
+        drop(player);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// Opening a video, and everything asked of it after, never waits for FFmpeg: with FFmpeg
     /// a second and a half slow to answer, the calls return at once, the video says nothing of
     /// itself yet, and it plays once FFmpeg has answered, started once for all that was asked.
@@ -2719,8 +2774,9 @@ mod tests {
         let Some((dir, path)) = grey_video("slow-open", 2) else { return };
         const SLOW: Duration = Duration::from_millis(1500);
         let asked = Instant::now();
-        let mut player = Player::open_with(&path, false, Arc::default(), HARDWARE, SLOW).expect("the video opens");
-        player.set_looping(true);
+        let begin = Begin { looping: true, ..Default::default() };
+        let mut player =
+            Player::open_with(&path, false, Arc::default(), begin, HARDWARE, SLOW).expect("the video opens");
         player.set_volume(0.0);
         player.play();
         let (fps, length, position, playing) = (player.fps(), player.duration(), player.position(), player.playing());
@@ -2758,7 +2814,8 @@ mod tests {
     fn a_video_opened_again_is_not_asked_what_it_is_again() {
         let Some((dir, path)) = grey_video("open-again", 1) else { return };
         let opened = |path: &Path| {
-            let mut player = Player::open_with(path, false, Arc::default(), None, Duration::ZERO).expect("opens");
+            let mut player =
+                Player::open_with(path, false, Arc::default(), Begin::default(), None, Duration::ZERO).expect("opens");
             let asked = Instant::now();
             while !player.ready() && asked.elapsed() < Duration::from_secs(20) {
                 std::thread::sleep(player.tick().min(Duration::from_millis(20)));
@@ -2790,8 +2847,8 @@ mod tests {
     #[test]
     fn a_loop_chosen_after_the_end_waits_for_play() {
         let Some((dir, path)) = grey_video("loop-after-end", 1) else { return };
-        let mut player =
-            Player::open_with(&path, false, Arc::default(), None, Duration::ZERO).expect("the video opens");
+        let mut player = Player::open_with(&path, false, Arc::default(), Begin::default(), None, Duration::ZERO)
+            .expect("the video opens");
         player.set_volume(0.0);
         player.play();
         let began = Instant::now();
@@ -2842,7 +2899,8 @@ mod tests {
     #[test]
     fn a_video_sought_and_set_to_loop_says_why_ffmpeg_started_again() {
         let Some((dir, path)) = grey_video("started-again", 3) else { return };
-        let mut player = Player::open_with(&path, false, Arc::default(), None, Duration::ZERO).expect("opens");
+        let mut player =
+            Player::open_with(&path, false, Arc::default(), Begin::default(), None, Duration::ZERO).expect("opens");
         player.set_volume(0.0);
         player.play();
         let mut notes = Vec::new();
@@ -2888,7 +2946,8 @@ mod tests {
     #[test]
     fn a_seek_to_where_the_video_is_goes_on_without_starting_ffmpeg_again() {
         let Some((dir, path)) = grey_video("seek-where-it-is", 2) else { return };
-        let mut player = Player::open_with(&path, false, Arc::default(), None, Duration::ZERO).expect("opens");
+        let mut player =
+            Player::open_with(&path, false, Arc::default(), Begin::default(), None, Duration::ZERO).expect("opens");
         player.set_volume(0.0);
         player.play();
         let began = Instant::now();
@@ -2950,7 +3009,9 @@ mod tests {
     #[test]
     fn a_video_let_go_while_it_opens_holds_nobody() {
         let Some((dir, path)) = grey_video("let-go", 1) else { return };
-        let player = Player::open_with(&path, false, Arc::default(), HARDWARE, Duration::from_secs(3)).expect("opens");
+        let player =
+            Player::open_with(&path, false, Arc::default(), Begin::default(), HARDWARE, Duration::from_secs(3))
+                .expect("opens");
         let letting_go = Instant::now();
         drop(player);
         let took = letting_go.elapsed();
@@ -2979,7 +3040,8 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("words.mkv");
         std::fs::write(&path, "not a video at all").unwrap();
-        let mut player = Player::open(&path, false, Arc::default()).expect("nothing is known against it yet");
+        let mut player =
+            Player::open(&path, false, Arc::default(), Begin::default()).expect("nothing is known against it yet");
         let asked = Instant::now();
         while player.problem().is_none() && asked.elapsed() < Duration::from_secs(20) {
             std::thread::sleep(player.tick());
@@ -3123,7 +3185,7 @@ mod tests {
             .status()
             .expect("FFmpeg runs");
         assert!(made.success(), "the video is made");
-        let mut player = Player::open(&path, false, Arc::default()).expect("FFmpeg opens the video");
+        let mut player = Player::open(&path, false, Arc::default(), Begin::default()).expect("FFmpeg opens the video");
         player.set_volume(0.0);
         player.play();
         let asked = Instant::now();
@@ -3208,7 +3270,8 @@ mod tests {
         assert!(make(&["-c:v", "libx264", "-preset", "veryfast"]) || make(&["-c:v", "mpeg4", "-q:v", "4"]));
         // (first picture, FFmpeg asked what it is, how the log said it was asked), in ms.
         let open = |path: &Path| {
-            let mut player = Player::open_with(path, true, Arc::default(), HARDWARE, Duration::ZERO).expect("opens");
+            let mut player = Player::open_with(path, true, Arc::default(), Begin::default(), HARDWARE, Duration::ZERO)
+                .expect("opens");
             let asked = Instant::now();
             while !player.ready() && asked.elapsed() < Duration::from_secs(30) {
                 std::thread::sleep(Duration::from_millis(1));

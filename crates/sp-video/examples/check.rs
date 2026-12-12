@@ -47,7 +47,8 @@ fn main() {
             Ok(frame) => println!("{arg}: still {frame:?}"),
             Err(e) => println!("{arg}: {e}"),
         }
-        let mut player = match sp_video::Player::open(path, sp_video::Lend::Rows) {
+        let begin = sp_video::Begin { looping: true, ..Default::default() };
+        let mut player = match sp_video::Player::open(path, sp_video::Lend::Rows, begin) {
             Ok(player) => player,
             Err(e) => {
                 println!("{arg}: {e}");
@@ -78,7 +79,6 @@ fn main() {
             }
             (count, seen, fourth)
         });
-        player.set_looping(true);
         player.set_volume(0.0);
         player.play();
         let started = Instant::now();
@@ -117,12 +117,12 @@ fn main() {
 /// Plays `first` looping, lines `next` up after 0.3 s, and says what the screens' pictures did
 /// around the hand-over.
 fn handover(first: &Path, next: &Path) {
-    let mut player = match sp_video::Player::open(first, sp_video::Lend::Rows) {
+    let begin = sp_video::Begin { looping: true, ..Default::default() };
+    let mut player = match sp_video::Player::open(first, sp_video::Lend::Rows, begin) {
         Ok(player) => player,
         Err(e) => return println!("{}: {e}", first.display()),
     };
     let engine = if player.uses_ffmpeg() { "FFmpeg" } else { "the system's player" };
-    player.set_looping(true);
     player.set_volume(0.0);
     let frames = player.frames();
     let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
