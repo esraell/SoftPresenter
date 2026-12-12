@@ -12,13 +12,17 @@ use wgpu::{
 
 use crate::{Error, Result};
 
+/// SoftPresenter: the caller's rule for an adapter's memory hints.
+pub type MemoryHintsFor = Box<dyn Fn(wgpu::DeviceType) -> wgpu::MemoryHints + Send + Sync>;
+
 /// Simple render context that maintains wgpu state for rendering the pipeline.
 pub struct RenderContext {
     pub instance: Instance,
     pub devices: Vec<DeviceHandle>,
-    /// SoftPresenter: how the devices made from now on hand out GPU memory: wgpu's default
-    /// unless the caller sets another before asking for a device (see `new_device_on`).
+    /// SoftPresenter: the hints used when no per-adapter rule is set. Starts at wgpu's default.
     pub memory_hints: wgpu::MemoryHints,
+    /// SoftPresenter: the optional rule applied to each adapter tried by `new_device_on`.
+    pub memory_hints_for: Option<MemoryHintsFor>,
     /// SoftPresenter: each adapter that was tried and couldn't make a device, by name, with
     /// what the graphics library said (see `new_device_on`): upstream lets the reason go.
     pub refused: Vec<String>,
@@ -218,6 +222,8 @@ pub struct DeviceHandle {
     adapter: Adapter,
     pub device: Device,
     pub queue: Queue,
+    /// SoftPresenter: the hints passed when requesting this device, for the app's log.
+    pub memory_hints: wgpu::MemoryHints,
 }
 
 impl RenderContext {
@@ -347,6 +353,7 @@ impl RenderContext {
             instance,
             devices: Vec::new(),
             memory_hints: wgpu::MemoryHints::default(),
+            memory_hints_for: None,
             refused: Vec::new(),
             adapters_listed: None,
             later_backends: wgpu::Backends::empty(),
@@ -537,13 +544,17 @@ impl RenderContext {
         #[cfg(feature = "wgpu-profiler")]
         let maybe_features = maybe_features | wgpu_profiler::GpuProfiler::ALL_WGPU_TIMER_FEATURES;
 
+        // SoftPresenter: choose the hints for the adapter being tried and keep them for the log.
+        let memory_hints = match &self.memory_hints_for {
+            Some(hints_for) => hints_for(adapter.get_info().device_type),
+            None => self.memory_hints.clone(),
+        };
         let asked = adapter
             .request_device(&wgpu::DeviceDescriptor {
                 label: None,
                 required_features: features & maybe_features,
                 required_limits: limits,
-                // SoftPresenter: the caller's choice (`RenderContext::memory_hints`).
-                memory_hints: self.memory_hints.clone(),
+                memory_hints: memory_hints.clone(),
                 ..Default::default()
             })
             .await;
@@ -560,6 +571,7 @@ impl RenderContext {
             adapter,
             device,
             queue,
+            memory_hints,
         };
         self.devices.push(device_handle);
         Some(self.devices.len() - 1)

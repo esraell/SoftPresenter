@@ -2786,33 +2786,28 @@ fn put_on_display(
     }
 }
 
-/// How the GPU device hands out memory. On DirectX 12 and Vulkan (Windows and Linux) wgpu
-/// places textures and buffers in blocks it takes from the system as they are needed, each
-/// twice the size of the one before of its kind up to a largest size, and gives back all but
-/// one of a kind once empty. The app asks for wgpu's small blocks (`MemoryHints::MemoryUsage`):
-/// 8, 16, 32, then 64 MB of the GPU's memory, and 4, 8, 16, then 32 MB of memory the processor
-/// can reach. wgpu's large ones (`MemoryHints::Performance`: 128 then 256 MB, 64 then 128 MB)
-/// were the app's until 11 Dec 2026: on a PC whose graphics share the computer's memory the
-/// first 128 MB block was nearly full once the painters were made, a video's first picture
-/// then made the library take a 256 MB block in half the runs, and the first use of it held
-/// the screens and the operator's window for 0.1 to 1 s. With the small blocks ten runs of
-/// ten had no such wait and the app held 60 MB less (`output/gpu_memory.rs` has the log's
-/// lines that showed it). Anything larger than the block size of the moment gets a piece of
-/// memory of its own, taken and given back with it. Not measured: a 4K screen, whose pictures
-/// (33 MB) lie one to a 64 MB block. A Mac's Metal and OpenGL make each texture and buffer on
-/// their own and take no notice of either.
-fn gpu_memory_hints() -> wgpu::MemoryHints {
-    // Testing aid: SOFTPRESENTER_GPU_MEMORY=performance asks for wgpu's large memory blocks, as
-    // before, with no new build, to compare memory and the screens' timing on a PC.
-    gpu_memory_asked(std::env::var("SOFTPRESENTER_GPU_MEMORY").ok().as_deref())
+/// Selects wgpu's memory blocks for each adapter. Built-in graphics on Windows get small
+/// blocks (`MemoryHints::MemoryUsage`, 8 to 64 MB). On a Windows PC with an Intel UHD 770,
+/// the first picture of a video sometimes needed a new 256 MB block and froze the screens and
+/// operator's window for 0.1 to 1 s. With small blocks, all ten measured runs avoided the wait
+/// (see `output/gpu_memory.rs`). Other adapters and systems keep the large blocks
+/// (`MemoryHints::Performance`, 128 to 256 MB), which are known to work on separate graphics
+/// cards. The small blocks have only been measured on that Windows PC. A 4K screen is still
+/// unmeasured. Its 33 MB picture needs a separate allocation when the current block is smaller.
+/// A Mac's Metal and OpenGL ignore these hints and allocate each texture and buffer separately.
+fn gpu_memory_hints() -> impl Fn(wgpu::DeviceType) -> wgpu::MemoryHints {
+    // Testing aid: SOFTPRESENTER_GPU_MEMORY=performance or small forces the block sizes for
+    // comparison without a new build.
+    let asked = std::env::var("SOFTPRESENTER_GPU_MEMORY").ok();
+    move |device_type| gpu_memory_for(device_type, cfg!(windows), asked.as_deref())
 }
 
-/// The blocks for what SOFTPRESENTER_GPU_MEMORY says: the large ones for `performance`, the
-/// small ones for anything else (`small`, which was once the way to ask for them, too).
-fn gpu_memory_asked(asked: Option<&str>) -> wgpu::MemoryHints {
+fn gpu_memory_for(device_type: wgpu::DeviceType, windows: bool, asked: Option<&str>) -> wgpu::MemoryHints {
     match asked.map(str::trim) {
         Some(asked) if asked.eq_ignore_ascii_case("performance") => wgpu::MemoryHints::Performance,
-        _ => wgpu::MemoryHints::MemoryUsage,
+        Some(asked) if asked.eq_ignore_ascii_case("small") => wgpu::MemoryHints::MemoryUsage,
+        _ if windows && device_type == wgpu::DeviceType::IntegratedGpu => wgpu::MemoryHints::MemoryUsage,
+        _ => wgpu::MemoryHints::Performance,
     }
 }
 
@@ -3962,7 +3957,7 @@ impl App {
         start_steps::mark("window placed");
         let mut context = RenderContext::new();
         start_steps::mark("graphics instance made");
-        context.memory_hints = gpu_memory_hints();
+        context.memory_hints_for = Some(Box::new(gpu_memory_hints()));
         let making = Instant::now();
         // The window's surface and the device together: on Windows only Vulkan and DirectX 12
         // are started with the app, and OpenGL when neither has a real GPU that makes a device
@@ -4022,7 +4017,7 @@ impl App {
                 chosen.device_type,
                 chosen.driver,
                 chosen.driver_info,
-                memory_hints_words(&context.memory_hints)
+                memory_hints_words(&handle.memory_hints)
             ),
         );
         // For a tester's log, after the line above (which is read as it is): every adapter the
@@ -18398,13 +18393,42 @@ mod tests {
     use super::*;
 
     #[test]
-    fn small_blocks_are_asked_for_unless_the_switch_says_performance() {
-        assert!(matches!(gpu_memory_asked(None), wgpu::MemoryHints::MemoryUsage));
-        assert!(matches!(gpu_memory_asked(Some("small")), wgpu::MemoryHints::MemoryUsage));
-        assert!(matches!(gpu_memory_asked(Some("")), wgpu::MemoryHints::MemoryUsage));
-        assert!(matches!(gpu_memory_asked(Some("performance")), wgpu::MemoryHints::Performance));
-        assert!(matches!(gpu_memory_asked(Some(" Performance ")), wgpu::MemoryHints::Performance));
-        assert_eq!(memory_hints_words(&gpu_memory_asked(None)), "small blocks (8 to 64 MB)");
+    fn gpu_memory_blocks_follow_the_adapter_and_override() {
+        use std::mem::discriminant;
+        use wgpu::DeviceType::{Cpu, DiscreteGpu, IntegratedGpu, Other, VirtualGpu};
+        use wgpu::MemoryHints::{MemoryUsage, Performance};
+
+        for (device_type, windows_default) in [
+            (IntegratedGpu, MemoryUsage),
+            (DiscreteGpu, Performance),
+            (VirtualGpu, Performance),
+            (Cpu, Performance),
+            (Other, Performance),
+        ] {
+            for (windows, default) in [(true, &windows_default), (false, &Performance)] {
+                for (asked, expected) in [
+                    (None, default),
+                    (Some("performance"), &Performance),
+                    (Some("small"), &MemoryUsage),
+                    (Some(" Performance "), &Performance),
+                    (Some(" Small "), &MemoryUsage),
+                    (Some("unknown"), default),
+                    (Some(""), default),
+                ] {
+                    let hints = gpu_memory_for(device_type, windows, asked);
+                    assert_eq!(
+                        discriminant(&hints),
+                        discriminant(expected),
+                        "{device_type:?}, Windows={windows}, override={asked:?}: got {hints:?}, expected {expected:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn gpu_log_names_both_memory_block_sizes() {
+        assert_eq!(memory_hints_words(&wgpu::MemoryHints::MemoryUsage), "small blocks (8 to 64 MB)");
         assert_eq!(memory_hints_words(&wgpu::MemoryHints::Performance), "large blocks (128 to 256 MB)");
     }
 

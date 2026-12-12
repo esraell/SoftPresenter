@@ -141,9 +141,11 @@ Everything is marked `SoftPresenter:` in the source. Removed from the published 
   OpenGL (which guesses an adapter's kind from its name), then one that runs on the
   processor, whatever it is reached through; and within a kind Vulkan, then DirectX 12,
   trying the next adapter if one cannot make a device. Elsewhere wgpu's own choice
-  is kept. `RenderContext` has a `memory_hints` field, wgpu's default unless the caller sets
-  another, which the devices it makes are asked for with (so SoftPresenter can try smaller
-  memory blocks on DirectX 12 and Vulkan). It also has a `refused` field: each adapter that
+  is kept. `RenderContext::memory_hints_for` lets the caller choose memory hints for each
+  adapter tried in `new_device_on`, so SoftPresenter can ask for smaller blocks on built-in
+  graphics on Windows. Without that rule the context uses `memory_hints`, which starts at
+  wgpu's default. `DeviceHandle` keeps the hints passed in the device request for the app's
+  log. The context also has a `refused` field: each adapter that
   was tried and could not make a device, by name, with what wgpu said, which upstream lets go
   (SoftPresenter's log says it when no device could be made), and an `adapters_listed`
   field: when the adapters had been listed, for the app's log of how long each step of its
