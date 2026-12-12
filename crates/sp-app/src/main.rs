@@ -6996,13 +6996,28 @@ impl App {
         }
         // A screen changed from the command line reaches the screens now, not at the window's
         // next redraw (which an idle or hidden window may not have for a while).
-        self.sync_screens(el);
+        self.sync_screens_and_show_notices(el);
         self.count_song_report_use();
         // And the remote pages hear of what it changed now, not once the window has been drawn
         // for it, which the loop does before it comes round to the state for pages (a second or
         // more on a computer that draws with its processor). A refusal changed nothing.
         if changed {
             self.publish_remote_after_command();
+        }
+    }
+
+    /// Brings the screens in line now (`sync_screens`), and has the window drawn at once when
+    /// that gave a notice (a DeckLink output trying again, the display that couldn't be kept
+    /// awake): after a command that changes nothing shown (`control::redraws_after`), a new
+    /// preview picture or the DeckLink cards found changing, nothing else asks for a drawing,
+    /// and the notice would wait for the clock's.
+    fn sync_screens_and_show_notices(&mut self, el: &ActiveEventLoop) {
+        let said = self.running.as_ref().map(|running| running.home_state.notices.mark());
+        self.sync_screens(el);
+        if let Some(running) = self.running.as_ref()
+            && Some(running.home_state.notices.mark()) != said
+        {
+            running.home_window.request_redraw();
         }
     }
 
@@ -16203,7 +16218,7 @@ impl ApplicationHandler<AppEvent> for App {
                 return;
             }
             AppEvent::DeckLink => {
-                self.sync_screens(el);
+                self.sync_screens_and_show_notices(el);
                 if let Some(running) = &self.running
                     && running.home_state.screens_settings_open()
                 {
@@ -16254,14 +16269,7 @@ impl ApplicationHandler<AppEvent> for App {
                 }
             }
             if screens_only {
-                let said = self.running.as_ref().map(|running| running.home_state.notices.mark());
-                self.sync_screens(el);
-                // A notice it gave (a DeckLink output trying again) is shown at once.
-                if let Some(running) = self.running.as_ref()
-                    && Some(running.home_state.notices.mark()) != said
-                {
-                    running.home_window.request_redraw();
-                }
+                self.sync_screens_and_show_notices(el);
             }
             return;
         }

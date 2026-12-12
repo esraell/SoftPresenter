@@ -1002,11 +1002,13 @@ pub fn only_reads(args: &[String]) -> bool {
 
 /// Whether a command asks for the operator's window to be drawn again once it is done: every
 /// command does, a new one too, but those that change nothing the window shows. Each of those is
-/// carried out by a part of the app that only reads (`&self`): the help, `status` (a wait for a
-/// change too, answered from it), a job's progress, the lists, a search, and what the computer
-/// has (displays, DeckLink cards). A drawing asked for by one of them would show nothing new, and
-/// a command that came while it went on would wait for its end: a script asking `status` again
-/// and again waited, for each, for the drawing the one before asked for.
+/// carried out by a part of the app that takes `&self`: the help, `status` (a wait for a change
+/// too, answered from it), a job's progress, the lists, a search, the displays, and `decklink`.
+/// `decklink` also asks the DeckLink cards' discovery to list them again: what it finds changed
+/// comes back as its own event (`AppEvent::DeckLink`), which brings the screens in line from
+/// there. A drawing asked for by one of them would show nothing new, at the cost of the window's
+/// work each time a script, a page or `sp --wait` asks. A notice the screens give after a command
+/// is drawn all the same (`sync_screens_and_show_notices`).
 pub(crate) fn redraws_after(args: &[String]) -> bool {
     let word = |at: usize| args.get(at).map(|word| word.to_lowercase()).unwrap_or_default();
     match word(0).as_str() {

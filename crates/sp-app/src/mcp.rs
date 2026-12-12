@@ -156,7 +156,7 @@ impl crate::App {
                 }
                 // A change reaches the screens now, not at the window's next redraw, and the
                 // remote pages now, not once the window has been drawn for it (`run_control`).
-                self.sync_screens(el);
+                self.sync_screens_and_show_notices(el);
                 if changed {
                     self.publish_remote_after_command();
                 }
