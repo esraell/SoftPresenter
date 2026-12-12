@@ -1105,6 +1105,8 @@ mod tests {
         "song_report",
         "videocontrols",
         "dash",
+        "mediarow",
+        "inputs",
     ];
 
     // Russian is translated in full too: every area Spanish has finished, Russian has, so a
