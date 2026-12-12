@@ -523,31 +523,58 @@ pub struct Waiter {
 }
 
 /// How long a command's reply waits to hear whether the track it asked to play can be played
-/// (`audio play`, `audio next`, `audio previous`): past that, it says the track plays.
+/// (`audio play`, `audio next`, `audio previous`): if it is still opening then, the reply says
+/// the track plays.
 pub const AUDIO_WAIT: Duration = Duration::from_secs(5);
 
 /// How often a reply held for a track looks again at whether it is heard.
 const AUDIO_LOOK_EVERY: Duration = Duration::from_millis(5);
 
-/// A reply held until the track a command asked to play is heard or can't be played, or
+/// A reply held until the track a command asked to play is heard, refused or put aside, or
 /// [`AUDIO_WAIT`] is up (`answer_audio`, from `about_to_wait`), so the window goes on meanwhile.
 pub struct AudioReply {
     track: sp_model::Uuid,
+    name: String,
     until: std::time::Instant,
-    /// The reply as the command made it, sent as it is unless the track can't be played.
+    /// The reply as the command made it, replaced if the track is refused or put aside.
     reply: Reply,
     /// Sends it, and says in the log how the command went, as for a reply sent at once.
     send: Box<dyn FnOnce(Reply)>,
+}
+
+impl AudioReply {
+    fn ready(
+        &mut self,
+        outcome: Option<Result<(), String>>,
+        on_its_way: bool,
+        now: std::time::Instant,
+        all: bool,
+    ) -> bool {
+        match audio_answer(outcome, on_its_way, self.until, now, all) {
+            AudioAnswer::Held => return false,
+            AudioAnswer::AsMade => {}
+            AudioAnswer::Refused(problem) => self.reply = Reply::failed(problem),
+            AudioAnswer::PutAside => {
+                self.reply = Reply::failed(format!(
+                    "{} was put aside before it started. Another track or Stop came first.",
+                    self.name
+                ));
+            }
+        }
+        true
+    }
 }
 
 /// What becomes of a reply held for a track, from what the player says of the track now.
 #[derive(Debug, PartialEq, Eq)]
 enum AudioAnswer {
     /// Sent as the command made it: the track is heard (its first frames are ready), the wait is
-    /// up, or it is no longer on its way (another track was asked for, or the audio stopped).
+    /// up, or the app is quitting with no outcome known.
     AsMade,
     /// Refused, with why the track can't be played.
     Refused(String),
+    /// Another track was asked for, or the audio stopped, before this track opened.
+    PutAside,
     /// Held on: the track is still opening.
     Held,
 }
@@ -565,7 +592,8 @@ fn audio_answer(
     match outcome {
         Some(Ok(())) => AudioAnswer::AsMade,
         Some(Err(problem)) => AudioAnswer::Refused(problem),
-        None if on_its_way && now < until && !all => AudioAnswer::Held,
+        None if !all && !on_its_way => AudioAnswer::PutAside,
+        None if !all && now < until => AudioAnswer::Held,
         None => AudioAnswer::AsMade,
     }
 }
@@ -2461,12 +2489,17 @@ impl crate::App {
         self.waiting.iter().map(|waiter| waiter.until).min()
     }
 
-    /// Holds the reply to a command that asked for a track to play until the track is heard or
-    /// can't be played (at most [`AUDIO_WAIT`]), for `answer_audio` to send: the window goes on
+    /// Holds the reply to a command that asked for a track to play until the track is heard,
+    /// refused or put aside (at most [`AUDIO_WAIT`]), for `answer_audio` to send: the window goes on
     /// meanwhile (it waited here, up to the whole time, before).
     pub(crate) fn hold_audio_reply(&mut self, track: sp_model::Uuid, reply: Reply, send: Box<dyn FnOnce(Reply)>) {
         let until = std::time::Instant::now() + AUDIO_WAIT;
-        self.held_audio.push(AudioReply { track, until, reply, send });
+        let name = self
+            .running
+            .as_ref()
+            .and_then(|running| running.home_state.audio.track(track))
+            .map_or_else(|| "The track".to_owned(), |track| track.name.clone());
+        self.held_audio.push(AudioReply { track, name, until, reply, send });
     }
 
     /// Sends each reply held for a track that is heard, can't be played, is no longer on its way,
@@ -2478,20 +2511,20 @@ impl crate::App {
         }
         let now = std::time::Instant::now();
         let mut answered = Vec::new();
-        for held in std::mem::take(&mut self.held_audio) {
+        for mut held in std::mem::take(&mut self.held_audio) {
             let outcome = self.player.outcome(held.track);
-            match audio_answer(outcome, self.player.on_its_way(held.track), held.until, now, all) {
-                AudioAnswer::Held => self.held_audio.push(held),
-                AudioAnswer::AsMade => answered.push((held.send, held.reply)),
-                AudioAnswer::Refused(problem) => answered.push((held.send, Reply::failed(problem))),
+            if held.ready(outcome, self.player.on_its_way(held.track), now, all) {
+                answered.push(held);
+            } else {
+                self.held_audio.push(held);
             }
         }
         if !answered.is_empty() {
             // What the player did is taken in first (the window tells of a track that can't be
             // played, and `status` has what plays), as when the command waited for it.
             self.tick_audio();
-            for (send, reply) in answered {
-                send(reply);
+            for held in answered {
+                (held.send)(held.reply);
             }
         }
         self.held_audio.iter().map(|held| held.until.min(now + AUDIO_LOOK_EVERY)).min()
@@ -4484,8 +4517,8 @@ mod tests {
     /// A reply held for a track says what the command waited to say before: done once the track
     /// is heard, refused with why once it can't be played, and done when nothing is known by the
     /// end of the wait (as the old loop ended its five seconds); it is held only while the track
-    /// is still opening within the wait. A track no longer on its way (another asked for, or
-    /// Stop) and a quit answer at once with what is known.
+    /// is still opening within the wait. A track put aside (another asked for, or Stop) is refused
+    /// when no outcome is known. A quit answers at once with what is known.
     #[test]
     fn a_reply_held_for_a_track_says_what_became_of_it_and_waits_no_longer_than_before() {
         use super::{AUDIO_WAIT, AudioAnswer, audio_answer};
@@ -4507,10 +4540,34 @@ mod tests {
         assert_eq!(audio_answer(None, true, until, until, false), AudioAnswer::AsMade, "the wait is up");
         assert_eq!(audio_answer(failed(), true, until, until, false), refused());
         // Put aside for another track, or stopped: nothing more will be heard of it.
-        assert_eq!(audio_answer(None, false, until, soon, false), AudioAnswer::AsMade);
+        assert_eq!(audio_answer(None, false, until, soon, false), AudioAnswer::PutAside);
+        assert_eq!(audio_answer(None, false, until, until, false), AudioAnswer::PutAside);
         // Quitting: nothing is held on, and a failure known is still said.
         assert_eq!(audio_answer(None, true, until, soon, true), AudioAnswer::AsMade);
         assert_eq!(audio_answer(failed(), true, until, soon, true), refused());
+        assert_eq!(audio_answer(None, false, until, soon, true), AudioAnswer::AsMade);
+        assert_eq!(audio_answer(failed(), false, until, soon, true), refused());
+        assert_eq!(audio_answer(Some(Ok(())), false, until, soon, true), AudioAnswer::AsMade);
+    }
+
+    #[test]
+    fn a_held_audio_reply_is_refused_when_another_track_replaces_it_while_opening() {
+        use super::{AUDIO_WAIT, AudioReply, Reply};
+        let now = std::time::Instant::now();
+        let (send, receive) = std::sync::mpsc::channel();
+        let mut held = AudioReply {
+            track: sp_model::Uuid::new_v4(),
+            name: "Tone".to_owned(),
+            until: now + AUDIO_WAIT,
+            reply: Reply::done("Playing Tone."),
+            send: Box::new(move |reply| send.send(reply).unwrap()),
+        };
+        assert!(!held.ready(None, true, now, false));
+        assert!(held.ready(None, false, now + std::time::Duration::from_millis(40), false));
+        (held.send)(held.reply);
+        let reply = receive.try_recv().unwrap();
+        assert!(!reply.ok);
+        assert_eq!(reply.text, "Tone was put aside before it started. Another track or Stop came first.");
     }
 
     /// The commands whose reply may wait for a track are the ones the socket answers on a thread
