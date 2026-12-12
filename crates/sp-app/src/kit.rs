@@ -323,37 +323,10 @@ fn light(part: f32) -> Color32 {
     Color32::from_white_alpha((part * 255.0).round() as u8)
 }
 
-/// The outline of `rect` with its corners rounded, as points going round.
-fn rounded(rect: Rect, corner: CornerRadius) -> Vec<egui::Pos2> {
-    let limit = rect.width().min(rect.height()) / 2.0;
-    let mut points = Vec::with_capacity(44);
-    let mut arc = |centre: egui::Pos2, radius: f32, from: f32| {
-        if radius <= 0.25 {
-            points.push(centre);
-            return;
-        }
-        for step in 0..=8 {
-            let angle = from + std::f32::consts::FRAC_PI_2 * step as f32 / 8.0;
-            points.push(centre + radius * vec2(angle.cos(), angle.sin()));
-        }
-    };
-    use std::f32::consts::PI;
-    let (nw, ne, se, sw) = (
-        f32::from(corner.nw).min(limit),
-        f32::from(corner.ne).min(limit),
-        f32::from(corner.se).min(limit),
-        f32::from(corner.sw).min(limit),
-    );
-    arc(pos2(rect.min.x + nw, rect.min.y + nw), nw, PI);
-    arc(pos2(rect.max.x - ne, rect.min.y + ne), ne, 1.5 * PI);
-    arc(pos2(rect.max.x - se, rect.max.y - se), se, 0.0);
-    arc(pos2(rect.min.x + sw, rect.max.y - sw), sw, 0.5 * PI);
-    points
-}
-
 /// `rect` filled from `top` at its head to `bottom` at its foot, its corners rounded. The
 /// toolkit fills with one colour, so the edge is drawn in the colour between the two, and the
-/// rest as a mesh just inside it.
+/// rest as a mesh just inside it: rows across it ([`rows`]), each of one colour, so the colour
+/// changes only down it.
 fn graded(rect: Rect, corner: CornerRadius, [top, bottom]: [Color32; 2]) -> Vec<Shape> {
     if top == bottom {
         return vec![Shape::rect_filled(rect, corner, top)];
@@ -361,16 +334,59 @@ fn graded(rect: Rect, corner: CornerRadius, [top, bottom]: [Color32; 2]) -> Vec<
     let inside = rect.shrink(0.5);
     let mut mesh = egui::Mesh::default();
     let colour_at = |y: f32| mixed(bottom, top, (y - inside.min.y) / inside.height().max(1.0));
-    mesh.colored_vertex(inside.center(), colour_at(inside.center().y));
-    let outline = rounded(inside, corner);
-    for point in &outline {
-        mesh.colored_vertex(*point, colour_at(point.y));
+    for row in rows(inside, corner) {
+        let colour = colour_at(row.y);
+        mesh.colored_vertex(pos2(row.left, row.y), colour);
+        mesh.colored_vertex(pos2(row.right, row.y), colour);
     }
-    let count = outline.len() as u32;
-    for at in 0..count {
-        mesh.add_triangle(0, 1 + at, 1 + (at + 1) % count);
-    }
+    add_rows(&mut mesh, 0, 2, 1);
     vec![Shape::rect_filled(rect, corner, mixed(bottom, top, 0.5)), Shape::mesh(mesh)]
+}
+
+/// The triangles between each row of `mesh` and the next. A row is `stride` vertices, from the
+/// one at `first`: its left end first, and its right end `across` after it. Both ends of a row
+/// are at one height and of one colour, so nothing changes along it.
+fn add_rows(mesh: &mut egui::Mesh, first: u32, stride: u32, across: u32) {
+    let count = (mesh.vertices.len() as u32 - first) / stride;
+    for row in 1..count {
+        let (above, below) = (first + (row - 1) * stride, first + row * stride);
+        mesh.add_triangle(above, above + across, below);
+        mesh.add_triangle(above + across, below + across, below);
+    }
+}
+
+/// A row across a rounded rectangle ([`rows`]): how far down it is, and where it starts and ends.
+#[derive(Clone, Copy)]
+struct Row {
+    y: f32,
+    left: f32,
+    right: f32,
+}
+
+/// `rect` with its corners rounded, as rows from its head to its foot: one at each height its
+/// corners are drawn through (nine to a corner), and so one only at each end of its straight
+/// sides.
+fn rows(rect: Rect, corner: CornerRadius) -> Vec<Row> {
+    let limit = rect.width().min(rect.height()) / 2.0;
+    let radius = |corner: u8| Some(f32::from(corner).min(limit)).filter(|radius| *radius > 0.25).unwrap_or(0.0);
+    let (nw, ne, se, sw) = (radius(corner.nw), radius(corner.ne), radius(corner.se), radius(corner.sw));
+    // How far in from a side the outline is, `off` from the end of a corner of `radius`.
+    let inset = |radius: f32, off: f32| radius - (radius * radius - off * off).max(0.0).sqrt();
+    let mut heights = Vec::with_capacity(36);
+    for step in 0..=8 {
+        let rise = (std::f32::consts::FRAC_PI_2 * step as f32 / 8.0).sin();
+        heights.extend([rect.min.y + nw * (1.0 - rise), rect.min.y + ne * (1.0 - rise)]);
+        heights.extend([rect.max.y - sw * (1.0 - rise), rect.max.y - se * (1.0 - rise)]);
+    }
+    heights.sort_by(f32::total_cmp);
+    heights.dedup_by(|a, b| (*a - *b).abs() < 0.01);
+    let side = |y: f32, above: f32, below: f32| {
+        inset(above, (rect.min.y + above - y).max(0.0)).max(inset(below, (y - (rect.max.y - below)).max(0.0)))
+    };
+    heights
+        .into_iter()
+        .map(|y| Row { y, left: rect.min.x + side(y, nw, sw), right: rect.max.x - side(y, ne, se) })
+        .collect()
 }
 
 /// The hairline of light just inside the top edge of `rect`, between its corners.
@@ -556,37 +572,45 @@ pub fn fader_cap(painter: &egui::Painter, cell: Rect, look: &FaderCap) {
 /// with the toolkit's soft edge half a pixel either side of its outline and no edge in another
 /// colour round it.
 fn graded_exactly(rect: Rect, ground: Rect, corner: f32, [top, bottom]: [Color32; 2], pixels_per_point: f32) -> Shape {
-    use std::f32::consts::{FRAC_PI_2, PI};
     let colour_at =
         |y: f32| if top == bottom { top } else { mixed(bottom, top, (y - ground.min.y) / ground.height().max(1.0)) };
     let half = 0.5 / pixels_per_point.max(0.1);
     let radius = corner.min(rect.width() / 2.0).min(rect.height() / 2.0);
-    let corners = [
-        (pos2(rect.min.x + radius, rect.min.y + radius), PI),
-        (pos2(rect.max.x - radius, rect.min.y + radius), 1.5 * PI),
-        (pos2(rect.max.x - radius, rect.max.y - radius), 0.0),
-        (pos2(rect.min.x + radius, rect.max.y - radius), FRAC_PI_2),
-    ];
+    // Rows from its head to its foot, at the heights its corners are drawn through. Each is four
+    // points: where its face ends at the left and, past the soft edge, where nothing is left of
+    // it; and the same at the right. The face's colour changes only down it.
     let mut mesh = egui::Mesh::default();
-    mesh.colored_vertex(rect.center(), colour_at(rect.center().y));
-    for (centre, from) in corners {
-        for step in 0..=8 {
-            let angle = from + FRAC_PI_2 * step as f32 / 8.0;
-            let out = vec2(angle.cos(), angle.sin());
-            let edge = centre + radius * out;
-            let inside = edge - out * half;
-            mesh.colored_vertex(inside, colour_at(inside.y));
-            mesh.colored_vertex(edge + out * half, Color32::TRANSPARENT);
+    let mut row = |centre_y: f32, angle: f32, down: f32| {
+        let (across, along) = (angle.cos(), angle.sin() * down);
+        let inside_y = centre_y + (radius - half) * along;
+        let colour = colour_at(inside_y);
+        for (centre_x, out) in [(rect.min.x + radius, -across), (rect.max.x - radius, across)] {
+            mesh.colored_vertex(pos2(centre_x + (radius - half) * out, inside_y), colour);
+            mesh.colored_vertex(
+                pos2(centre_x + (radius + half) * out, centre_y + (radius + half) * along),
+                Color32::TRANSPARENT,
+            );
         }
-    }
-    let count = (mesh.vertices.len() as u32 - 1) / 2;
-    for at in 0..count {
-        let next = (at + 1) % count;
-        let (inside, outside, next_inside, next_outside) = (1 + 2 * at, 2 + 2 * at, 1 + 2 * next, 2 + 2 * next);
-        mesh.add_triangle(0, inside, next_inside);
+    };
+    let turn = |step: u32| std::f32::consts::FRAC_PI_2 * step as f32 / 8.0;
+    (0..=8).rev().for_each(|step| row(rect.min.y + radius, turn(step), -1.0));
+    (0..=8).for_each(|step| row(rect.max.y - radius, turn(step), 1.0));
+    // The face, row to row.
+    add_rows(&mut mesh, 0, 4, 2);
+    // The soft edge: down each side, and across the head and the foot.
+    let rows = mesh.vertices.len() as u32 / 4;
+    let mut edge = |inside: u32, outside: u32, next_inside: u32, next_outside: u32| {
         mesh.add_triangle(inside, outside, next_outside);
         mesh.add_triangle(inside, next_outside, next_inside);
+    };
+    for row in 1..rows {
+        let (above, below) = (4 * (row - 1), 4 * row);
+        edge(above, above + 1, below, below + 1);
+        edge(above + 2, above + 3, below + 2, below + 3);
     }
+    let foot = 4 * (rows - 1);
+    edge(0, 1, 2, 3);
+    edge(foot, foot + 1, foot + 2, foot + 3);
     Shape::mesh(mesh)
 }
 
@@ -900,10 +924,10 @@ pub fn paint_key(ui: &egui::Ui, rect: Rect, id: egui::Id, look: &Key, down: bool
         painter.add(if see_through { ring.with_round_to_pixels(false) } else { ring });
     };
     if let Some(glow) = look.glow {
-        // A glow from inside: two soft rings, stronger toward the rim.
-        let glow = |strength: f32| faded(glow.gamma_multiply(strength));
-        ring(face.shrink(1.0), Stroke::new(4.0, glow(0.05)));
-        ring(face.shrink(1.0), Stroke::new(9.0, glow(0.04)));
+        // A plain face is drawn on whole pixels, and its glow with it.
+        use egui::emath::GuiRounding as _;
+        let lit = if see_through { face } else { face.round_to_pixels(painter.pixels_per_point()) };
+        painter.add(glow_inside(lit, look.corner, faded(glow), GLOW_KEY, painter.pixels_per_point()));
     }
     if look.held > 0.0 {
         ring(face, Stroke::new(1.0, faded(light(0.1))));
@@ -911,6 +935,75 @@ pub fn paint_key(ui: &egui::Ui, rect: Rect, id: egui::Id, look: &Key, down: bool
         painter.add(top_light(face, corner, if look.enabled { look.top_light } else { 0.0 }));
     }
     face
+}
+
+/// How strong the glow inside a lit layer key is at its strongest (the design's
+/// `inset 0 0 16px` of the orange at 22%), and inside a top bar key that is lit (an output that
+/// is on, at 18%; a notice waiting has 20%, which looks the same).
+const GLOW_KEY: f32 = 0.22;
+const GLOW_BAR_KEY: f32 = 0.18;
+/// How far the glow spreads: the design's blur of 16, which is a normal spread of half that.
+const GLOW_SPREAD: f32 = 8.0;
+/// How far in from the rim the glow's rings are, to where nothing is left of it. Between two
+/// of them it changes evenly, and they are close enough that it bends smoothly.
+const GLOW_DEPTHS: [f32; 8] = [0.0, 3.0, 6.0, 9.0, 12.0, 15.5, 19.5, 24.0];
+
+/// How much of the glow there is `depth` in from the rim of a face whose middle is `deepest`
+/// in, from 0 to 1: what a blur of [`GLOW_SPREAD`] brings in over the rim, as CSS draws an inset
+/// shadow with no offset: half at the rim; and in a face not tall enough for it to die away, what
+/// comes from the rim across the middle as well.
+fn glow_in(depth: f32, deepest: f32) -> f32 {
+    let over = |from_rim: f32| 1.0 - normal_below(from_rim / GLOW_SPREAD);
+    (over(depth) + over(2.0 * deepest - depth)).clamp(0.0, 1.0)
+}
+
+/// The glow inside a lit key's face (`rect`, corners of `corner`): `colour`, `strength` of it at
+/// the most, strongest at the rim and fading evenly to nothing toward the middle, as the
+/// design's `inset 0 0 16px`. Drawn as rings from the rim in ([`GLOW_DEPTHS`]), each of one
+/// strength ([`glow_in`]) and each joined to the next, so there is no step anywhere in it; and
+/// at the rim the toolkit's soft edge, half a pixel either side.
+fn glow_inside(rect: Rect, corner: f32, colour: Color32, strength: f32, pixels_per_point: f32) -> Shape {
+    /// The points of each corner of a ring, less one.
+    const ROUND: u32 = 6;
+    let half = 0.5 / pixels_per_point.max(0.1);
+    let deepest = rect.width().min(rect.height()) / 2.0;
+    let corner = corner.min(deepest).max(0.0);
+    let mut mesh = egui::Mesh::default();
+    // A ring `depth` in from the rim: the outline moved in, its corners rounded that much less.
+    let mut ring = |depth: f32, colour: Color32| {
+        let radius = (corner - depth).max(0.0);
+        let inner = rect.shrink(depth + radius);
+        let turns =
+            [(inner.left_top(), 2), (inner.right_top(), 3), (inner.right_bottom(), 0), (inner.left_bottom(), 1)];
+        for (centre, quarter) in turns {
+            for step in 0..=ROUND {
+                let angle = std::f32::consts::FRAC_PI_2 * (quarter as f32 + step as f32 / ROUND as f32);
+                mesh.colored_vertex(centre + radius * vec2(angle.cos(), angle.sin()), colour);
+            }
+        }
+    };
+    let lit = |depth: f32| colour.gamma_multiply(strength * glow_in(depth, deepest));
+    ring(-half, Color32::TRANSPARENT);
+    let mut drawn = half.min(deepest);
+    ring(drawn, lit(drawn));
+    for depth in GLOW_DEPTHS {
+        let depth = depth.min(deepest);
+        if depth > drawn {
+            ring(depth, lit(depth));
+            drawn = depth;
+        }
+    }
+    let around = 4 * (ROUND + 1);
+    let rings = mesh.vertices.len() as u32 / around;
+    for ring in 1..rings {
+        let (outer, inner) = ((ring - 1) * around, ring * around);
+        for at in 0..around {
+            let next = (at + 1) % around;
+            mesh.add_triangle(outer + at, outer + next, inner + next);
+            mesh.add_triangle(outer + at, inner + next, inner + at);
+        }
+    }
+    Shape::mesh(mesh)
 }
 
 /// A column of a rounded rectangle ([`columns`]): where it is across, its top and its foot, and
@@ -1044,9 +1137,9 @@ pub fn paint_bar_key(
     painter.rect_filled(rect.translate(vec2(0.0, 1.0)), corner, Color32::BLACK);
     painter.rect_filled(rect, corner, fill);
     if let Some((colour, _, amount)) = tint.filter(|(_, _, amount)| *amount > 0.0) {
-        let glow = |strength: f32| colour.gamma_multiply(strength * amount);
-        painter.rect_stroke(rect.shrink(1.0), corner, Stroke::new(4.0, glow(0.05)), StrokeKind::Inside);
-        painter.rect_stroke(rect.shrink(1.0), corner, Stroke::new(8.0, glow(0.04)), StrokeKind::Inside);
+        use egui::emath::GuiRounding as _;
+        let (lit, pixels) = (rect.round_to_pixels(painter.pixels_per_point()), painter.pixels_per_point());
+        painter.add(glow_inside(lit, f32::from(corner.nw), colour.gamma_multiply(amount), GLOW_BAR_KEY, pixels));
     }
     if on {
         painter.rect_stroke(rect, corner, Stroke::new(1.0, light(0.14)), StrokeKind::Inside);
@@ -2368,6 +2461,260 @@ mod tests {
         let cover = f32::from(over.a()) / 255.0;
         [(over.r(), under.r()), (over.g(), under.g()), (over.b(), under.b())]
             .map(|(over, under)| f32::from(over) + f32::from(under) * (1.0 - cover))
+    }
+
+    /// The mesh among `shapes`.
+    fn mesh_of(shapes: &[Shape]) -> &egui::Mesh {
+        shapes
+            .iter()
+            .find_map(|shape| if let Shape::Mesh(mesh) = shape { Some(&**mesh) } else { None })
+            .expect("a mesh")
+    }
+
+    #[test]
+    fn a_graded_fill_changes_colour_only_down_it() {
+        // The owner, 11 December: "that gradient is kinda choppy". The fills were fans of
+        // triangles from the middle, whose colour could change along a row; they are rows now.
+        let rect = Rect::from_min_size(pos2(20.0, 30.0), vec2(300.0, 34.0));
+        let card = round(CARD_CORNER);
+        let head = CornerRadius { sw: 0, se: 0, ..card };
+        let pill = Rect::from_min_size(pos2(20.0, 30.0), vec2(64.0, 22.0));
+        let cap = Rect::from_min_size(pos2(20.5, 30.0), vec2(FADER_CAP, 18.0));
+        let face = FaderCap::VIDEO.face;
+        let moved = cap.translate(vec2(0.0, 1.0));
+        // Each with where its colours are counted from, and the room its face takes.
+        let fills = [
+            ("a card's plate", graded(rect, card, PLATE), rect.shrink(0.5), rect.shrink(0.5), PLATE),
+            ("an open card's head", graded(rect, head, PLATE_HI), rect.shrink(0.5), rect.shrink(0.5), PLATE_HI),
+            ("a switch's cap", graded(pill, round(11.0), CAP), pill.shrink(0.5), pill.shrink(0.5), CAP),
+            ("a fader's cap", vec![graded_exactly(cap, cap, 4.0, face, 2.0)], cap, cap.shrink(0.25), face),
+            ("a fader's cap moved", vec![graded_exactly(moved, cap, 4.0, face, 1.25)], cap, moved.shrink(0.4), face),
+        ];
+        // How many vertices each takes (a fan took 37, and a fader's cap 73).
+        let vertices = [36, 20, 34, 72, 72];
+        for ((what, shapes, ground, room, [top, bottom]), vertices) in fills.iter().zip(vertices) {
+            let mesh = mesh_of(shapes);
+            let colour_at = |y: f32| mixed(*bottom, *top, (y - ground.min.y) / ground.height().max(1.0));
+            // Its face: the vertices with all of their colour (a soft edge's outer ones have none).
+            let face = |index: &u32| mesh.vertices[*index as usize].color != Color32::TRANSPARENT;
+            let mut rows: Vec<(f32, Color32)> = Vec::new();
+            for vertex in mesh.vertices.iter().filter(|vertex| vertex.color != Color32::TRANSPARENT) {
+                assert_eq!(
+                    vertex.color,
+                    colour_at(vertex.pos.y),
+                    "{what}: the colour of its own height, at {:?}",
+                    vertex.pos
+                );
+                match rows.iter().find(|(y, _)| *y == vertex.pos.y) {
+                    Some((_, colour)) => assert_eq!(*colour, vertex.color, "{what}: one colour along a row"),
+                    None => rows.push((vertex.pos.y, vertex.color)),
+                }
+            }
+            assert!(rows.len() >= 3 && rows.len() <= 18, "{what}: {} rows", rows.len());
+            assert_eq!(mesh.vertices.len(), vertices, "{what}");
+            // Every triangle of the face lies between two rows: two of its corners on one of
+            // them, so the colour it mixes changes down it and never along it.
+            let mut triangles = 0;
+            for triangle in mesh.indices.as_chunks::<3>().0.iter().filter(|triangle| triangle.iter().all(face)) {
+                let [a, b, c] = triangle.map(|index| mesh.vertices[index as usize].pos.y);
+                assert!(a == b || b == c || a == c, "{what}: a triangle across three heights ({a}, {b}, {c})");
+                triangles += 1;
+            }
+            assert_eq!(triangles, 2 * (rows.len() - 1), "{what}: two triangles between each row and the next");
+            // And it fills the room it did.
+            let points: Vec<egui::Pos2> = mesh
+                .vertices
+                .iter()
+                .filter(|vertex| vertex.color != Color32::TRANSPARENT)
+                .map(|vertex| vertex.pos)
+                .collect();
+            let filled = Rect::from_points(&points);
+            assert!(
+                (filled.min - room.min).length() < 0.001 && (filled.max - room.max).length() < 0.001,
+                "{what}: {filled:?}"
+            );
+        }
+    }
+
+    /// The outline of `rect` with its corners rounded, as points going round: what the fills went
+    /// round while they were fans.
+    fn rounded(rect: Rect, corner: CornerRadius) -> Vec<egui::Pos2> {
+        let limit = rect.width().min(rect.height()) / 2.0;
+        let mut points = Vec::with_capacity(44);
+        let mut arc = |centre: egui::Pos2, radius: f32, from: f32| {
+            if radius <= 0.25 {
+                points.push(centre);
+                return;
+            }
+            for step in 0..=8 {
+                let angle = from + std::f32::consts::FRAC_PI_2 * step as f32 / 8.0;
+                points.push(centre + radius * vec2(angle.cos(), angle.sin()));
+            }
+        };
+        use std::f32::consts::PI;
+        let (nw, ne, se, sw) = (
+            f32::from(corner.nw).min(limit),
+            f32::from(corner.ne).min(limit),
+            f32::from(corner.se).min(limit),
+            f32::from(corner.sw).min(limit),
+        );
+        arc(pos2(rect.min.x + nw, rect.min.y + nw), nw, PI);
+        arc(pos2(rect.max.x - ne, rect.min.y + ne), ne, 1.5 * PI);
+        arc(pos2(rect.max.x - se, rect.max.y - se), se, 0.0);
+        arc(pos2(rect.min.x + sw, rect.max.y - sw), sw, 0.5 * PI);
+        points
+    }
+
+    #[test]
+    fn a_graded_fill_keeps_its_outline() {
+        // The rows end on the outline the fan went round: the same points, for corners alike.
+        let rect = Rect::from_min_size(pos2(20.0, 30.0), vec2(300.0, 34.0));
+        for corner in [round(CARD_CORNER), CornerRadius { sw: 0, se: 0, ..round(CARD_CORNER) }, round(17.0), round(0.0)]
+        {
+            let outline = rounded(rect, corner);
+            let rows = rows(rect, corner);
+            for point in &outline {
+                let row =
+                    rows.iter().find(|row| (row.y - point.y).abs() < 0.001).unwrap_or_else(|| panic!("{point:?}"));
+                let end = if point.x < rect.center().x { row.left } else { row.right };
+                assert!((end - point.x).abs() < 0.001, "{corner:?}: {point:?} is at a row's end, not {end}");
+            }
+            assert!(rows.windows(2).all(|pair| pair[0].y < pair[1].y), "from the head down");
+            assert_eq!((rows[0].y, rows[rows.len() - 1].y), (rect.min.y, rect.max.y));
+        }
+        // Corners that differ: each row ends on each side's own outline.
+        let odd = CornerRadius { nw: 12, ne: 4, se: 0, sw: 8 };
+        let rows = rows(rect, odd);
+        let at = |y: f32| rows.iter().find(|row| (row.y - y).abs() < 0.001).unwrap_or_else(|| panic!("{y}"));
+        assert_eq!((at(30.0).left, at(30.0).right), (32.0, 316.0));
+        assert_eq!((at(42.0).left, at(42.0).right), (20.0, 320.0));
+        assert_eq!((at(64.0).left, at(64.0).right), (28.0, 320.0));
+    }
+
+    /// A lit layer key 104 × 44 at (20, 30) drawn at `scale`, as triangles, with its face.
+    fn lit_layer_key(scale: f32) -> (Vec<egui::ClippedPrimitive>, Rect) {
+        use crate::studio::{KEY_LIT, KEY_LIT_EDGE};
+        let ctx = egui::Context::default();
+        let mut input = egui::RawInput::default();
+        input.viewports.entry(egui::ViewportId::ROOT).or_default().native_pixels_per_point = Some(scale);
+        let mut face = Rect::NOTHING;
+        let output = ctx.run_ui(input, |ui| {
+            let look = Key::layer().coloured(KEY_LIT, KEY_LIT_EDGE).glowing(Some(TALLY));
+            let rect = Rect::from_min_size(pos2(20.0, 30.0), vec2(104.0, 44.0));
+            face = paint_key(ui, rect, egui::Id::unique("lit layer key"), &look, false, false);
+        });
+        let shapes = output.shapes.clone();
+        output.drop_without_applying_deltas();
+        (ctx.tessellate(shapes, scale), face)
+    }
+
+    #[test]
+    fn the_glow_inside_a_lit_key_fades_evenly_from_its_rim_with_no_step() {
+        // The owner, 11 December, on a Retina Mac: "it has this gradeint on the button to make it
+        // look like a button, that gradient is kinda choppy". The glow was two rings, each of
+        // one strength: a step 5 in from the rim and another 10 in. The design's is a blur
+        // (`inset 0 0 16px` of the orange at 22%): half of that at the rim, fading evenly.
+        use crate::studio::KEY_LIT;
+        let under = PANEL;
+        let plain = [KEY_LIT.r(), KEY_LIT.g(), KEY_LIT.b()].map(f32::from);
+        for scale in [1.0, 1.25, 1.75, 2.0, 3.0] {
+            use egui::emath::GuiRounding as _;
+            let (primitives, face) = lit_layer_key(scale);
+            // (a plain face is drawn on whole pixels)
+            let face = face.round_to_pixels(scale);
+            // In from its top edge (under the hairline of light) and from its left, near the
+            // middle of each, and never along a line the triangles meet on.
+            let lines = [
+                ("down", pos2(face.center().x + 7.31, face.min.y), vec2(0.0, 1.0), face.height() / 2.0),
+                ("across", pos2(face.min.x, face.center().y + 3.17), vec2(1.0, 0.0), face.width() / 2.0),
+            ];
+            for (way, from, step, to_middle) in lines {
+                let seen = |depth: f32| colour_at(&primitives, from + step * depth, under);
+                let (mut depth, mut last) = (2.53, seen(2.53));
+                while depth + 0.25 <= to_middle {
+                    depth += 0.25;
+                    let now = seen(depth);
+                    for channel in 0..3 {
+                        let change = last[channel] - now[channel];
+                        // The orange is redder and less blue than the lit face: less of it further in
+                        // (but for a ripple far under one level, from each ring's colour being whole numbers).
+                        let fades = if channel == 2 { -change } else { change };
+                        assert!(fades >= -0.1, "{scale}× {way}: the glow grows again {depth} in: {last:?} to {now:?}");
+                        assert!(change.abs() < 0.7, "{scale}× {way}: a step {depth} in: {last:?} to {now:?}");
+                    }
+                    last = now;
+                }
+                // As strong there as the design's blur is.
+                for depth in [2.53, 4.03, 7.03, 12.03] {
+                    let part = GLOW_KEY * glow_in(depth, face.height() / 2.0);
+                    let glow = [TALLY.r(), TALLY.g(), TALLY.b()].map(f32::from);
+                    let now = seen(depth);
+                    for channel in 0..3 {
+                        let expected = glow[channel] * part + plain[channel] * (1.0 - part);
+                        assert!(
+                            (now[channel] - expected).abs() < 1.0,
+                            "{scale}× {way} {depth} in: {now:?}, not {expected}"
+                        );
+                    }
+                }
+            }
+            // None of it reaches the middle of a layer key, and none lies outside its face.
+            let middle = colour_at(&primitives, face.center(), under);
+            assert!((0..3).all(|channel| (middle[channel] - plain[channel]).abs() < 0.5), "{scale}×: {middle:?}");
+            let outside = colour_at(&primitives, pos2(face.min.x - 1.5, face.center().y), under);
+            assert_eq!(outside, [under.r(), under.g(), under.b()].map(f32::from), "{scale}×");
+        }
+    }
+
+    #[test]
+    fn the_glow_is_the_designs_blur() {
+        // `inset 0 0 16px`: a normal spread of 8. Half of it is inside at the rim, and what a
+        // normal spread leaves beyond 1 and 2 spreads further in.
+        for (depth, part) in [(0.0, 0.5), (8.0, 0.158_66), (16.0, 0.022_75), (40.0, 0.0)] {
+            assert!((glow_in(depth, 500.0) - part).abs() < 0.0005, "{depth} in: {}", glow_in(depth, 500.0));
+        }
+        // A key 32 tall: at its middle the glow from above meets the glow from below.
+        assert!((glow_in(16.0, 16.0) - 2.0 * 0.022_75).abs() < 0.0005);
+        // Where the rings end, less than half a level of any colour is left: it ends in nothing.
+        for deepest in [16.0, 19.5, 20.0, 22.0, 24.0, 25.0, 60.0] {
+            let last = GLOW_DEPTHS[GLOW_DEPTHS.len() - 1].min(deepest);
+            let left = TALLY.gamma_multiply(GLOW_KEY * glow_in(last, deepest));
+            assert!(last == deepest || left == Color32::TRANSPARENT, "a face {deepest} deep: {left:?}");
+        }
+    }
+
+    #[test]
+    fn a_glow_costs_no_more_to_draw_than_the_two_rings_it_replaced() {
+        let face = Rect::from_min_size(pos2(20.0, 30.0), vec2(104.0, 44.0));
+        let Shape::Mesh(glow) = glow_inside(face, 11.0, TALLY, GLOW_KEY, 2.0) else { panic!("a mesh") };
+        // The rings as they were, as the toolkit makes them into triangles.
+        let ring = |wide: f32| {
+            let stroke = Stroke::new(wide, TALLY.gamma_multiply(0.05));
+            Shape::Rect(egui::epaint::RectShape::stroke(face.shrink(1.0), round(11.0), stroke, StrokeKind::Inside))
+        };
+        let ctx = egui::Context::default();
+        let output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            ui.painter().add(ring(4.0));
+            ui.painter().add(ring(9.0));
+        });
+        let shapes = output.shapes.clone();
+        output.drop_without_applying_deltas();
+        let rings = ctx.tessellate(shapes, 2.0);
+        let before: usize = rings
+            .iter()
+            .map(|primitive| match &primitive.primitive {
+                egui::epaint::Primitive::Mesh(mesh) => mesh.vertices.len(),
+                egui::epaint::Primitive::Callback(_) => 0,
+            })
+            .sum();
+        assert_eq!(glow.vertices.len(), 252, "nine rings of 28");
+        assert!(glow.vertices.len() <= before, "{} vertices where the two rings took {before}", glow.vertices.len());
+        // A top bar key, 32 tall: the glow from above meets the glow from below, and the rings
+        // stop at its middle.
+        let bar = Rect::from_min_size(pos2(20.0, 30.0), vec2(120.0, 32.0));
+        let Shape::Mesh(glow) = glow_inside(bar, 9.0, OK, GLOW_BAR_KEY, 2.0) else { panic!("a mesh") };
+        assert_eq!(glow.vertices.len(), 224, "eight rings");
+        assert!(glow.vertices.iter().all(|vertex| bar.expand(0.26).contains(vertex.pos)));
     }
 
     #[test]

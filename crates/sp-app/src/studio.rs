@@ -10305,10 +10305,10 @@ pub mod tests {
                 .iter()
                 .filter_map(|clipped| match &clipped.shape {
                     egui::Shape::Mesh(edge)
-                        if edge.vertices.first().is_some_and(|middle| middle.color == Color32::BLACK)
+                        if edge.vertices.first().is_some_and(|face| face.color == Color32::BLACK)
                             && (edge.calc_bounds().size() - vec2(13.0, 19.0)).length() < 0.01 =>
                     {
-                        Some(edge.vertices[0].pos.x)
+                        Some(edge.calc_bounds().center().x)
                     }
                     _ => None,
                 })
