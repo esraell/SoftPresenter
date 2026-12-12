@@ -20820,6 +20820,29 @@ mod tests {
     }
 
     #[test]
+    fn new_presentation_opens_no_second_sheet_over_the_video_input_window() {
+        let mut keyboard = choosing_an_input();
+        keyboard.press_key(command("n"), false);
+        keyboard.draw();
+        assert!(keyboard.state.new_song_sheet.is_none(), "Command-N over the window");
+        // New Song from the menu bar, or a key of the page: the same.
+        keyboard.state.new_song = true;
+        keyboard.draw();
+        assert!(keyboard.state.new_song_sheet.is_none(), "New Song from the menu");
+        assert!(!keyboard.state.new_song, "the asking is dropped, not kept");
+        assert!(keyboard.state.choosing_input.is_some(), "the window is still open");
+        // The window closed: no sheet comes after it, and Command-N opens one as always.
+        keyboard.press(Key::Named(NamedKey::Escape));
+        keyboard.draw();
+        keyboard.draw();
+        assert_eq!(keyboard.state.choosing_input, None);
+        assert!(keyboard.state.new_song_sheet.is_none(), "none pops up once the window is closed");
+        keyboard.press_key(command("n"), false);
+        keyboard.draw();
+        assert!(keyboard.state.new_song_sheet.is_some(), "Command-N opens New Presentation");
+    }
+
+    #[test]
     fn the_screen_windows_keep_the_home_windows_rules_for_editing_and_questions() {
         let show = Show::new(vec![Arc::new(parse_song_text("Alpha", "One\n\nTwo\n"))]);
         let ctx = egui::Context::default();

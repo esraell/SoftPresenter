@@ -1092,8 +1092,8 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
     NDI it says so, with the Install NDI… key. Close, Cancel and Escape close it. The show runs
     on while it is open: a clicker's Page Down and Page Up, the Clear keys and the F rows do
     what they always do, from the home window and the screens' windows. Only Escape, Return,
-    Space, ← and → are the window's own, as under a menu. Find (Command-F) does nothing until
-    it is closed.
+    Space, ← and → are the window's own, as under a menu. Find (Command-F) and New Presentation
+    (Command-N) do nothing until it is closed.
   - **An input's tile** shows its live picture while the tile is in sight. Its badge, at the bottom
     left on a dark plate, has a red lamp and NDI, with "· muted" when its sound is off. With no
     picture the tile is dark and the badge says why (Not sending, NDI not installed, Looking…),

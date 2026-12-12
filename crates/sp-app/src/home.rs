@@ -3806,8 +3806,10 @@ fn home_view(
     if !ui.ctx().text_edit_focused() && ui.input(|input| command_key(input, egui::Key::N, false)) {
         state.new_song = true;
     }
-    // New Song, from anywhere, opens the sheet that asks for the song's title, theme and words.
-    if std::mem::take(&mut state.new_song) {
+    // New Song, from anywhere, opens the sheet that asks for the song's title, theme and words;
+    // not over the window that chooses a video input, where the asking is dropped (never kept
+    // for when that window closes).
+    if std::mem::take(&mut state.new_song) && state.choosing_input.is_none() {
         let taken = |name: &str| show.presentations().iter().any(|song| song.title == name);
         let base = t("dialogs.new.untitled", "New Presentation");
         let title = std::iter::once(base.to_owned())
