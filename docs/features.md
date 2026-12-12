@@ -1120,10 +1120,11 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   once a second; four times a second while one is received.
 - **A video input on screen** has the playing video's two rows under the preview, in the room
   that is always kept. The row is its sound meter and the SOUND key: a bar for the left channel
-  over one for the right, each with its letter. The colours belong to the scale: green to 70%
-  of a bar, amber to 90%, red past it, and a channel's level only uncovers its bar from the
-  left. The scale is decibels under full scale, from 60 under at the left end; amber starts 18
-  under and red 6 under. A bar rises at once and falls back slowly. The meter is dark while the
+  over one for the right, each with its letter. The colours belong to the scale: green to 90%
+  of a bar, amber to 59/60, red past it, and a channel's level only uncovers its bar from the
+  left. The scale is decibels under full scale, from 60 under at the left end; amber starts 6
+  under and red 1 under, so a full mix shows green with some amber, and red means a sample at
+  the very top. A bar rises at once and falls back slowly. The meter is dark while the
   sound is off or there is no picture. Under it, the bar says LIVE with a red lamp (NO SIGNAL
   or GONE with a dark one), then "NDI · " and the computer, then STATS or HIDE. Opened, it
   shows Source (the full NDI name), Signal (the picture's size and how many a second, or why

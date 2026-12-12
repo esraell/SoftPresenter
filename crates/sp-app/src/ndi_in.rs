@@ -69,7 +69,7 @@ fn peaks_of<'a>(mut channels: impl Iterator<Item = &'a [f32]>) -> [f32; 2] {
 
 /// Where a level is along a meter's bar, 0 to 1: decibels below full scale, from 60 below
 /// (the bar's left end) to full scale (its right end). So the bar's fixed colours change at
-/// 18 below (70% along) and 6 below (90%).
+/// 6 below (90% along) and 1 below (59/60).
 pub fn meter_place(level: f32) -> f32 {
     if level <= 0.0 {
         return 0.0;

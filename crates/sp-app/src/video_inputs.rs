@@ -711,8 +711,10 @@ pub(crate) fn stats_height(live: &Live) -> f32 {
     2.0 * STAT_PADDING + rows * (STAT_ROW + STAT_GAP) + VOLUME_ROW
 }
 
-/// Where the meter's fixed colours change along a bar: green to 70%, amber to 90%, red past.
-pub(crate) const METER_STOPS: [f32; 2] = [0.7, 0.9];
+/// Where the meter's fixed colours change along a bar: green to 6 dB under full scale (90%),
+/// amber to 1 dB under (59/60), red past it, so red means a sample at the very top. (The owner,
+/// 11 December: red from 6 dB under lit on every loud word of a full mix that never clipped.)
+pub(crate) const METER_STOPS: [f32; 2] = [0.9, 59.0 / 60.0];
 const METER_AMBER: Color32 = Color32::from_rgb(0xff, 0xc4, 0x00);
 
 /// The parts of a bar that show at a level (`to`, 0 to 1 along), left to right: each its
@@ -1118,15 +1120,28 @@ mod tests {
     fn the_meters_colour_stops_are_fixed_and_a_quiet_level_shows_only_green() {
         // A quiet channel: a short green bar.
         assert_eq!(meter_parts(0.3), [(0.0, 0.3, kit::OK)]);
+        // A full mix: still all green.
+        assert_eq!(meter_parts(0.8), [(0.0, 0.8, kit::OK)]);
         // Louder: green to its stop, then as much amber as the level uncovers.
-        assert_eq!(meter_parts(0.8), [(0.0, 0.7, kit::OK), (0.7, 0.8, METER_AMBER)]);
+        assert_eq!(meter_parts(0.95), [(0.0, 0.9, kit::OK), (0.9, 0.95, METER_AMBER)]);
         // At the top: all three, each where it always is.
-        assert_eq!(meter_parts(1.0), [(0.0, 0.7, kit::OK), (0.7, 0.9, METER_AMBER), (0.9, 1.0, kit::HOT)]);
+        assert_eq!(
+            meter_parts(1.0),
+            [(0.0, 0.9, kit::OK), (0.9, METER_STOPS[1], METER_AMBER), (METER_STOPS[1], 1.0, kit::HOT)]
+        );
         assert!(meter_parts(0.0).is_empty());
-        // The stops in decibels: amber from 18 below full scale, red from 6 below.
+        // The stops in decibels: amber from 6 below full scale, red from 1 below.
         let level = |db: f32| 10f32.powf(db / 20.0);
-        assert!((meter_place(level(-18.0)) - METER_STOPS[0]).abs() < 0.001);
-        assert!((meter_place(level(-6.0)) - METER_STOPS[1]).abs() < 0.001);
+        assert!((meter_place(level(-6.0)) - METER_STOPS[0]).abs() < 0.001);
+        assert!((meter_place(level(-1.0)) - METER_STOPS[1]).abs() < 0.001);
+        // Loud peaks that don't clip show no red: 3 dB and 1.5 dB under the top.
+        for db in [-3.0, -1.5] {
+            let parts = meter_parts(meter_place(level(db)));
+            assert!(parts.iter().all(|(.., colour)| *colour != kit::HOT), "{db} dB: {parts:?}");
+        }
+        // A sample at the top, or past it (NDI's sound may go past ±1), shows red.
+        assert_eq!(meter_parts(meter_place(level(0.0))).last().map(|part| part.2), Some(kit::HOT));
+        assert_eq!(meter_parts(meter_place(2.0)).last().map(|part| part.2), Some(kit::HOT));
         assert_eq!(
             (meter_place(0.0), meter_place(level(-70.0)), meter_place(1.0), meter_place(2.0)),
             (0.0, 0.0, 1.0, 1.0)
