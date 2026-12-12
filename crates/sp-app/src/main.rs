@@ -20781,6 +20781,44 @@ mod tests {
         }
     }
 
+    /// Command held with `letter`, as the window gets it (Control off a Mac).
+    fn command(letter: &str) -> Pressed {
+        use winit::keyboard::ModifiersState;
+        let held = if cfg!(target_os = "macos") { ModifiersState::SUPER } else { ModifiersState::CONTROL };
+        Pressed { held, ..Pressed::from(Key::Character(letter.into())) }
+    }
+
+    fn choosing_an_input() -> Keyboard {
+        Keyboard::new(home::HomeState {
+            choosing_input: Some(video_inputs::Choosing { item: None }),
+            ..home::HomeState::default()
+        })
+    }
+
+    #[test]
+    fn find_opens_no_find_box_behind_the_video_input_window() {
+        // Without the window, Command-F opens the find box.
+        let mut keyboard = Keyboard::new(home::HomeState::default());
+        keyboard.press_key(command("f"), false);
+        keyboard.draw();
+        assert!(keyboard.state.library_search.is_some(), "Command-F opens the find box");
+        // With it open: no find box, from Command-F or from the menu bar's Find.
+        let mut keyboard = choosing_an_input();
+        keyboard.press_key(command("f"), false);
+        keyboard.draw();
+        assert_eq!(keyboard.state.library_search, None, "Command-F behind the window");
+        keyboard.state.open_find();
+        keyboard.draw();
+        assert_eq!(keyboard.state.library_search, None, "Find in the menu bar");
+        assert!(keyboard.state.choosing_input.is_some(), "the window is still open");
+        // None shows up when the window closes, and the keys run the show.
+        keyboard.press(Key::Named(NamedKey::Escape));
+        keyboard.draw();
+        assert_eq!((keyboard.state.choosing_input, keyboard.state.library_search.clone()), (None, None));
+        keyboard.press(Key::Named(NamedKey::Space));
+        assert_eq!(keyboard.live(), Some((0, 1)), "Space goes on");
+    }
+
     #[test]
     fn the_screen_windows_keep_the_home_windows_rules_for_editing_and_questions() {
         let show = Show::new(vec![Arc::new(parse_song_text("Alpha", "One\n\nTwo\n"))]);

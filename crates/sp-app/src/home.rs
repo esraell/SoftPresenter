@@ -3161,7 +3161,9 @@ impl HomeState {
     pub fn open_find(&mut self) {
         // Not under New Presentation: the page behind it is dimmed and takes nothing, and the
         // find box asking for the keyboard there would take it from the window's own fields.
-        if self.new_song_sheet.is_some() {
+        // Nor under the window that chooses a video input: the box would open behind the dim,
+        // unseen, and hold the show's keys once the window closed.
+        if self.new_song_sheet.is_some() || self.choosing_input.is_some() {
             return;
         }
         self.close_settings();
