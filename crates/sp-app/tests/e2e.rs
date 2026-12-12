@@ -6484,8 +6484,9 @@ fn pictures_dropped_with_no_pointer_go_into_the_media_bin() {
     copy.quit().assert_clean(&run);
 }
 
-/// A file whose ending says nothing the import knows is looked into, as a dropped one is: a
-/// Bible in it is installed, rather than the file being refused as no kind of song.
+/// A file whose reading panics is said, naming it, and the song imported beside it and the next
+/// import still come in. (Its file is a PDF, which only the Mac and Windows import.)
+#[cfg(any(target_os = "macos", windows))]
 #[test]
 fn a_file_whose_reading_panics_is_said_and_the_rest_of_its_import_and_the_next_arrive() {
     let Some(run) = Run::new("a_file_whose_reading_panics_is_said_and_the_rest_of_its_import_and_the_next_arrive")
@@ -6529,6 +6530,8 @@ fn a_file_whose_reading_panics_is_said_and_the_rest_of_its_import_and_the_next_a
     }
 }
 
+/// A file whose ending says nothing the import knows is looked into, as a dropped one is: a
+/// Bible in it is installed, rather than the file being refused as no kind of song.
 #[test]
 fn an_imported_file_of_no_known_kind_is_looked_into_for_a_bible() {
     let Some(run) = Run::new("an_imported_file_of_no_known_kind_is_looked_into_for_a_bible") else { return };
