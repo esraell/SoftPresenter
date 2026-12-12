@@ -1030,7 +1030,8 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   picture*: Scaling (Scale to Fill, Scale to Fit, Stretch to Fill) and, for a video, At the End
   (Stop, Clear, Loop or Next, as under the playing video's CONTROLS: it is kept with the
   video and takes effect at once where it is playing). Then Move Earlier and Move Later, and
-  last Delete… (from the bin, after asking). An NDI item's menu is as it was.
+  last Delete… (from the bin, after asking). A video input's menu is its own (This video input:
+  Change Input…, Sound, Rename… and Scaling; see Video inputs in the media bin, below).
   A media playlist's own view shows its items in the order it plays them; there an item's menu
   has **Remove from “<playlist>”** (Remove 2 Items from … with several picked) in place of
   Delete…, and Delete does the same: taken out of that playlist only, at once, staying in the

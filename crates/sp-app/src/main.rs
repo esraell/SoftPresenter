@@ -728,7 +728,7 @@ fn do_state_action(state: &mut home::HomeState, action: &sp_model::ShowAction, n
         }
         // A sync from Canva, taken up by `tick_canva`.
         ShowAction::CanvaSync => state.canva.sync_request = true,
-        // A theme version, switched as the button beside Continuous switches it.
+        // A theme version, switched as `sp version use` switches it.
         ShowAction::Version { id, keep } => {
             state.version_asks.push(versions::Ask::Use { version: *id, keep: *keep });
         }
