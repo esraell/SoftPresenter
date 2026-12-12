@@ -1089,7 +1089,10 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
     while the window is open. A stream that only a card or a tile shows has a picture taken
     from it four times a second; one in a slide or on the Media layer has every picture taken. SoftPresenter's own NDI screens are not listed. With nothing found
     it says "No video inputs yet" ("Looking for video inputs…" while it is still looking); without
-    NDI it says so, with the Install NDI… key. Close, Cancel and Escape close it.
+    NDI it says so, with the Install NDI… key. Close, Cancel and Escape close it. The show runs
+    on while it is open: a clicker's Page Down and Page Up, the Clear keys and the F rows do
+    what they always do, from the home window and the screens' windows. Only Escape, Return,
+    Space, ← and → are the window's own, as under a menu.
   - **An input's tile** shows its live picture while the tile is in sight. Its badge, at the bottom
     left on a dark plate, has a red lamp and NDI, with "· muted" when its sound is off. With no
     picture the tile is dark and the badge says why (Not sending, NDI not installed, Looking…),

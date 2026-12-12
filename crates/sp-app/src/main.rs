@@ -1989,7 +1989,9 @@ fn held_down(press: KeyPress, repeat: bool) -> KeyPress {
 
 /// What a key that runs the show does from any of the app's windows, the home window's and the
 /// screens' alike (`show_key_press`), with the rules every window keeps: nothing while a question
-/// or the new-song sheet is open; a key held down as `held_down` says; and in the Edit view only
+/// or the new-song sheet is open; while the window that chooses a video input is open, every key
+/// but that window's own (Escape, Return, Space, ← and →), as under a menu
+/// (`popup_takes_show_keys`); a key held down as `held_down` says; and in the Edit view only
 /// Escape, the F rows (an F key added on a Mac too) and "." reach the show, and only when they
 /// clear or hide the words (`ActionGroup::Clear`), "." only while nothing is being typed or
 /// renamed (`HomeState::typing_or_renaming`): Escape only when it has nothing to do in the editor
@@ -2007,7 +2009,19 @@ fn show_key_command(
     show: &Show,
     f_keys: bool,
 ) -> Option<KeyPress> {
-    if state.new_song_sheet.is_some() || state.choosing_input.is_some() || state.alert_open() {
+    if state.new_song_sheet.is_some() || state.alert_open() {
+        return None;
+    }
+    // The window that chooses a video input is opened while media runs, so the show goes on
+    // under it (a clicker's Page Down, the clears, the F rows): it keeps only its own keys.
+    if state.choosing_input.is_some()
+        && matches!(
+            key.logical,
+            Key::Named(
+                NamedKey::Escape | NamedKey::Enter | NamedKey::Space | NamedKey::ArrowLeft | NamedKey::ArrowRight
+            )
+        )
+    {
         return None;
     }
     let press = held_down(show_key_press(key, &state.keys, show, f_keys)?, repeat);
@@ -19487,6 +19501,8 @@ mod tests {
                         Key::Named(NamedKey::Escape) => (egui::Key::Escape, None),
                         Key::Named(NamedKey::ArrowDown) => (egui::Key::ArrowDown, None),
                         Key::Named(NamedKey::ArrowUp) => (egui::Key::ArrowUp, None),
+                        Key::Named(NamedKey::ArrowLeft) => (egui::Key::ArrowLeft, None),
+                        Key::Named(NamedKey::ArrowRight) => (egui::Key::ArrowRight, None),
                         Key::Named(NamedKey::PageDown) => (egui::Key::PageDown, None),
                         Key::Named(NamedKey::PageUp) => (egui::Key::PageUp, None),
                         Key::Named(NamedKey::Space) => (egui::Key::Space, Some(" ".to_owned())),
@@ -20713,6 +20729,56 @@ mod tests {
         assert_eq!(from_a_screen(&f3, false), does(KeyAction::RemoveFromPlaylist));
         assert_eq!(from_a_screen(&f2, false), does(KeyAction::AddToPlaylist));
         assert_eq!(from_a_screen(&Key::Named(NamedKey::Space), true), does(KeyAction::Next), "Space held goes on");
+    }
+
+    #[test]
+    fn the_show_runs_on_while_the_video_input_window_is_open() {
+        use NamedKey as N;
+        let open = || home::HomeState {
+            choosing_input: Some(video_inputs::Choosing { item: None }),
+            ..home::HomeState::default()
+        };
+        // The home window. A clicker's Page Down and Page Up, and a Clear key, run the show.
+        let mut keyboard = Keyboard::new(open());
+        assert_eq!(keyboard.live(), Some((0, 0)));
+        keyboard.press(Key::Named(N::PageDown));
+        assert_eq!(keyboard.live(), Some((0, 1)), "Page Down went to the next slide");
+        keyboard.press(Key::Named(N::PageUp));
+        assert_eq!(keyboard.live(), Some((0, 0)), "Page Up went back");
+        // The window's own keys stay the window's: nothing moves, and it stays open.
+        for key in [N::Space, N::ArrowRight, N::ArrowLeft, N::Enter] {
+            keyboard.press(Key::Named(key));
+            keyboard.draw();
+            assert_eq!(keyboard.live(), Some((0, 0)), "{key:?} is the window's");
+            assert!(keyboard.state.choosing_input.is_some(), "{key:?} left the window open");
+        }
+        keyboard.press(Key::Character(".".into()));
+        keyboard.draw();
+        assert_eq!(keyboard.live(), None, "\".\" set to Clear All cleared");
+        assert!(keyboard.state.choosing_input.is_some(), "the window is still open");
+        // Escape closes the window and clears nothing.
+        let mut keyboard = Keyboard::new(open());
+        keyboard.press(Key::Named(N::PageDown));
+        keyboard.press(Key::Named(N::Escape));
+        keyboard.draw();
+        assert_eq!(keyboard.state.choosing_input, None, "Escape closed the window");
+        assert_eq!(keyboard.live(), Some((0, 1)), "and cleared nothing");
+        // A screen's window: every key does what it does with the window closed, but the
+        // window's own five, which do nothing there.
+        let show = Show::new(vec![Arc::new(parse_song_text("Alpha", "One\n\nTwo\n"))]);
+        let ctx = egui::Context::default();
+        let (closed, chosen) = (home::HomeState::default(), open());
+        let from_a_screen =
+            |state: &home::HomeState, key: &Key| show_key_command(state, &ctx, &us(key), false, &show, true);
+        let named = [N::PageDown, N::PageUp, N::F1, N::F2, N::F3, N::F4, N::F5, N::F6].map(Key::Named);
+        for key in named.iter().chain([&Key::Character(".".into())]) {
+            assert!(from_a_screen(&closed, key).is_some(), "{key:?} runs the show");
+            assert_eq!(from_a_screen(&chosen, key), from_a_screen(&closed, key), "{key:?}");
+        }
+        assert_eq!(from_a_screen(&chosen, &Key::Named(N::PageDown)), Some(KeyPress::Action(KeyAction::Next)));
+        for key in [N::Escape, N::Enter, N::Space, N::ArrowLeft, N::ArrowRight] {
+            assert_eq!(from_a_screen(&chosen, &Key::Named(key)), None, "{key:?} is the window's");
+        }
     }
 
     #[test]
