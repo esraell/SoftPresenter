@@ -43,7 +43,7 @@ The main window takes the new look and its own typefaces, the playing video gets
 - **Quick Help at once.** With ? on, pointing at something showed what it does only after half a second, and after a click sometimes not until the pointer moved again; now it shows as soon as the pointer is on it.
 - **What a program paired to run the show can change.** A program paired with the Buttons role is refused `video loop` and muting an NDI item on screen, because both are now kept with the item; it can still play, pause, jump in and mute a video.
 - **VoxLive's screens over the network.** `voxlive screens` from the phone page or a paired program no longer includes each screen's id.
-- **Files with too many attributes on one tag.** A song file or a presentation's slide with more than 64 attributes on one tag is refused before it is read, because the time to read such a tag grows with the square of its attributes.
+- **Song and slide files that are slow to read.** A song file or a presentation's slide with more than 64 attributes on one tag, or with too many namespace declarations, is refused before it is read, because the time to read such a file grows much faster than its size.
 
 ## 0.9.0-dev.34 — 9 December 2026 (development build)
 
