@@ -31,6 +31,9 @@ const MOST_NODES: u32 = 100_000;
 const MOST_DEPTH: usize = 16;
 /// The most attributes on one tag, counted before parsing.
 const MOST_ATTRIBUTES: usize = 64;
+/// The most namespace declarations (`xmlns`) in one song file, counted before parsing: a song
+/// file has none or one (`xml_limits::too_many_namespaces`).
+const MOST_NAMESPACES: usize = 64;
 /// The longest title or name kept, in letters.
 const LONGEST_NAME: usize = 300;
 
@@ -125,7 +128,9 @@ pub fn read_pack(bytes: &[u8]) -> Result<Read, Refused> {
 /// Reads one song file: `Ok(None)` when it has no words, `Err` when it is not a song file.
 pub fn read_song(xml: &[u8]) -> Result<Option<Song>, ()> {
     let text = std::str::from_utf8(xml).map_err(|_| ())?;
-    if crate::xml_limits::too_many_attributes(text, MOST_ATTRIBUTES) {
+    if crate::xml_limits::too_many_attributes(text, MOST_ATTRIBUTES)
+        || crate::xml_limits::too_many_namespaces(text, MOST_NAMESPACES)
+    {
         return Err(());
     }
     let options =

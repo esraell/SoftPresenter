@@ -104,6 +104,32 @@ fn files_that_are_dangerous_xml_are_skipped_not_followed() {
     );
     assert!(read::read_song(long.as_bytes()).is_err(), "a section far too long");
     assert!(read::read_song(&[0xff, 0xfe, 0x00]).is_err(), "not text");
+    // Namespace declarations: 64 in a file are read, 65 are not, however they are spread.
+    let declared =
+        |from: usize, n: usize| -> String { (from..from + n).map(|n| format!(" xmlns:p{n}=\"u\"")).collect() };
+    let song = |on_title: usize| {
+        format!(
+            "<song{}><title{}>x</title><lyrics><section title=\"V\"><lyrics>a</lyrics></section></lyrics></song>",
+            declared(0, 32),
+            declared(32, on_title)
+        )
+    };
+    assert!(matches!(read::read_song(song(32).as_bytes()), Ok(Some(_))), "64 declarations");
+    assert!(read::read_song(song(33).as_bytes()).is_err(), "65 declarations");
+}
+
+/// A song file of elements one inside another, each declaring a prefix of its own: the XML
+/// reader's time for it grows with the cube of its depth (2,000 deep, some 45 KB, took it
+/// seconds; a file of the size a song may have, far longer), so it is refused before it is read.
+#[test]
+fn a_song_file_of_nested_namespace_declarations_is_refused_at_once() {
+    let deep = 2_000;
+    let open: String = (0..deep).map(|n| format!("<a xmlns:p{n}=\"u\">")).collect();
+    let file = format!("<song>{open}{}</song>", "</a>".repeat(deep));
+    let began = std::time::Instant::now();
+    assert!(read::read_song(file.as_bytes()).is_err());
+    let took = began.elapsed();
+    assert!(took < std::time::Duration::from_secs(1), "refused before it is read, not after {took:?}");
 }
 
 #[test]

@@ -7,7 +7,7 @@
 //! The file is not trusted. The zip is read through [`sp_model::bounded_zip`] (bounded sizes
 //! and entry counts, overlapping entries refused, a name used only as a key), XML parts are
 //! refused when they declare a document type (so no entity is expanded and nothing is fetched),
-//! nest too deeply or carry too many attributes, and a picture over [`LARGEST_PICTURE`] is
+//! nest too deeply, carry too many attributes or declare too many namespaces, and a picture over [`LARGEST_PICTURE`] is
 //! left out.
 //!
 //! A text box takes the look most of its letters have, and words whose run differs (bold,
@@ -38,6 +38,13 @@ const LARGEST_PART: usize = 16 * 1024 * 1024;
 /// How deep an XML part may nest, and how many attributes one element may carry.
 const MOST_DEPTH: usize = 64;
 const MOST_ATTRIBUTES: usize = 64;
+/// The most namespace declarations (`xmlns`) in scope at once in a part, and in a whole part,
+/// both counted before parsing (`xml_limits`): the XML reader's time grows steeply with those in
+/// scope. A part's root declares a handful, and a slide may declare one more on each shape and
+/// each row and column of a table (an extension's own, side by side), so a full slide has
+/// hundreds in all while few are ever in scope together.
+const MOST_NAMESPACES_IN_SCOPE: usize = 64;
+const MOST_NAMESPACES: usize = 4096;
 /// Shapes inside shapes (groups) are followed this deep.
 const MOST_GROUP_DEPTH: usize = 8;
 
@@ -177,7 +184,10 @@ fn checked(document: &Document) -> bool {
 }
 
 fn parse(text: &str) -> Option<Document<'_>> {
-    if crate::xml_limits::too_many_attributes(text, MOST_ATTRIBUTES) {
+    if crate::xml_limits::too_many_attributes(text, MOST_ATTRIBUTES)
+        || crate::xml_limits::too_many_namespaces(text, MOST_NAMESPACES)
+        || crate::xml_limits::too_many_namespaces_in_scope(text, MOST_NAMESPACES_IN_SCOPE)
+    {
         return None;
     }
     let options =
@@ -1896,6 +1906,30 @@ mod tests {
         let wide: String = (0..100).map(|n| format!(" a{n}=\"1\"")).collect();
         assert!(parse(&format!("<r{wide}/>")).is_none());
         assert!(parse("<r a=\"1\"><c/></r>").is_some());
+    }
+
+    #[test]
+    fn a_part_with_too_many_namespaces_in_scope_is_not_read_and_a_slide_full_of_shapes_is() {
+        let declared =
+            |from: usize, n: usize| -> String { (from..from + n).map(|n| format!(" xmlns:p{n}=\"u\"")).collect() };
+        // 64 in scope at once are read; 65 are not.
+        let part = |inner: usize| format!("<r{}><c{}/></r>", declared(0, 32), declared(32, inner));
+        assert!(parse(&part(32)).is_some(), "64 in scope");
+        assert!(parse(&part(33)).is_none(), "65 in scope");
+        // A slide of 500 shapes, each declaring its extension's namespace: read.
+        let shape = "<p:sp><a:ext><a16:creationId xmlns:a16=\"u16\" id=\"1\"/></a:ext></p:sp>";
+        let slide = |shapes: usize| format!("<p:sld xmlns:a=\"a\" xmlns:p=\"p\">{}</p:sld>", shape.repeat(shapes));
+        assert!(parse(&slide(500)).is_some(), "side by side, three in scope");
+        assert!(parse(&slide(MOST_NAMESPACES - 2)).is_some(), "the most a part may have");
+        assert!(parse(&slide(MOST_NAMESPACES - 1)).is_none(), "one more");
+        // Elements one inside another, each declaring a prefix, 2,000 deep: the reader's time
+        // grows with the cube of the depth, so the part is refused before it is read.
+        let open: String = (0..2_000).map(|n| format!("<a xmlns:p{n}=\"u\">")).collect();
+        let deep = format!("<r>{open}{}</r>", "</a>".repeat(2_000));
+        let began = std::time::Instant::now();
+        assert!(parse(&deep).is_none());
+        let took = began.elapsed();
+        assert!(took < std::time::Duration::from_secs(1), "refused before it is read, not after {took:?}");
     }
 
     #[test]
