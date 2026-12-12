@@ -28,6 +28,15 @@ La ventana principal estrena aspecto y tipografías propias, el vídeo que está
 - **Tiempo restante en una lista multimedia.** En la vista de una lista multimedia en reproducción, el elemento en pantalla muestra cuánto le queda antes de que la lista avance. También se ve en la página del teléfono y con sp status.
 - **Presentación nueva.** La ventana adopta el nuevo aspecto. Su menú “Tema” ofrece primero “En blanco”, que deja la diapositiva en negro, sin fondo, imagen ni cuadros del tema, aunque cambie el “Tema principal”. “Diapositivas en blanco” empieza con una diapositiva vacía lista para componer. Mientras la ventana está abierta, la página de detrás se oscurece y no responde a los clics.
 - **Menos trabajo cuando nada cambia.** La ventana se redibuja y se activa muchas menos veces cuando la presentación está quieta.
+- **Cambios de diapositiva sobre un vídeo.** Al pasar de una diapositiva a otra con “Fundido” o “Desvanecer”, las dos se mezclan sobre el vídeo en reproducción sin volver a dibujar la letra en cada paso. En un Intel iMac, estos cambios pasaron de unos 22 fotogramas por segundo a 60.
+- **La vista previa sobre un vídeo.** La vista previa junto a las diapositivas dibuja una sola vez la diapositiva que va sobre un vídeo en reproducción y la superpone a cada fotograma, igual que ya hacían las pantallas. En un Intel iMac, mostrar la letra sobre un vídeo usó el 26 % de un núcleo del procesador, frente al 58 % de antes.
+- **Arranque más rápido con una biblioteca grande.** Se leen varias canciones a la vez y se comprueba cada archivo una sola vez. En un PC de pruebas, se leyeron 10.000 canciones en 0,2 segundos frente a los 0,7 de antes.
+- **Los vídeos empiezan antes.** Si un vídeo ya aparece en la mediateca, empieza a reproducirse sin volver a revisar el archivo. En un PC de pruebas, el primer fotograma apareció en 129–199 ms frente a los 175–248 ms de antes.
+- **El sonido del vídeo empieza con la imagen.** Si un vídeo tarda en arrancar, el sonido espera hasta 2 segundos a que llegue el primer fotograma para que ambos empiecen a la vez.
+- **Arranque en Windows.** La ventana principal aparece en primer plano con su primera imagen, sin quedarse vacía mientras se prepara la aplicación.
+- **Menos memoria con gráficos integrados en Windows.** En un PC de pruebas con gráficos integrados en el procesador, la aplicación usó 360–390 MB al reproducir un vídeo, frente a unos 420 MB antes.
+- **En segundo plano en Windows.** SoftPresenter pide a Windows que mantenga su rendimiento cuando otro programa está en primer plano.
+- **Las órdenes que esperan terminan antes.** Cuando una orden espera a que termine una tarea (`--wait`, `update check`, `songs find` o la instalación de una Biblia), comprueba su estado 25 ms después de recibir la respuesta, en vez de esperar medio segundo.
 - **Más ayuda rápida.** Con ? activado, el reloj de la barra superior y los botones de alineación del editor explican qué hacen.
 
 ### Fixed
@@ -42,6 +51,8 @@ La ventana principal estrena aspecto y tipografías propias, el vídeo que está
 - **Pantallas de VoxLive por la red.** `voxlive screens` desde la página del teléfono o un programa emparejado ya no incluye el identificador de cada pantalla.
 - **Archivos de canciones y diapositivas que tardan en leerse.** Se rechaza antes de leerlo cualquier archivo de canción o diapositiva de una presentación que tenga más de 64 atributos en una etiqueta o demasiadas declaraciones de espacios de nombres, porque el tiempo de lectura crece mucho más deprisa que el tamaño del archivo.
 - **La tecla DIAPOSITIVA con la letra oculta.** Mientras la letra de una diapositiva está oculta (Esc, con Ajustes › Teclas en «Como SoftProjector»), la tecla DIAPOSITIVA queda apagada, porque el público no ve la letra. «Volver a mostrar» la enciende otra vez, y un clic en ella sigue quitando la diapositiva.
+- **Inicio de vídeos en PC con gráficos integrados.** El primer fotograma de un vídeo podía congelar las pantallas y la ventana hasta un segundo. En 19 pruebas con uno de estos PC no ocurrió.
+- **Reproducir audio desde un teléfono, un script o un asistente.** La ventana ya no se congela hasta cinco segundos mientras se abre la pista.
 
 ## 0.9.0-dev.34 — 9 December 2026 (development build)
 

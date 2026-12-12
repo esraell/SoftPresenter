@@ -28,6 +28,15 @@ Das Hauptfenster hat ein neues Aussehen und eigene Schriften, unter der Vorschau
 - **Restzeit in einer Medienliste.** In der Ansicht einer laufenden Medienliste zählt der aktuelle Eintrag die Zeit bis zum nächsten Eintrag herunter. Die Restzeit steht auch auf der Seite der Fernbedienung und in sp status.
 - **Neue Präsentation.** Das Fenster hat das neue Aussehen. Das Menü „Design“ bietet zuerst „Leer“ an: Die Folie bleibt schwarz, ohne Hintergrund, Bild oder Designfelder, auch wenn sich das „Hauptdesign“ ändert. „Leere Folien“ beginnt mit einer leeren Folie, die du gestalten kannst. Solange das Fenster offen ist, ist die Seite dahinter abgedunkelt und nimmt keine Klicks an.
 - **Weniger Arbeit, solange sich nichts ändert.** Wenn sich im Ablauf nichts tut, wacht das Fenster viel seltener auf und wird viel seltener neu gezeichnet.
+- **Folienwechsel über einem Video.** Bei einem Wechsel mit „Blende“ oder „Verblassen“ werden die beiden Folien über dem laufenden Video überblendet, ohne den Text bei jedem Schritt neu zu zeichnen. Auf einem Intel iMac stieg die Bildrate dabei von etwa 22 auf 60 Bilder pro Sekunde.
+- **Vorschau über einem Video.** Die Vorschau neben den Folien zeichnet eine Folie nur einmal und legt sie über jedes Bild des laufenden Videos, wie es die Bildschirme schon tun. Auf einem Intel iMac braucht Text über einem Video jetzt 26 % eines Prozessorkerns statt 58 %.
+- **Schnellerer Start mit einer großen Bibliothek.** Mehrere Lieder werden gleichzeitig eingelesen, und jede Datei wird nur einmal geprüft. Auf einem Test-PC wurden 10.000 Lieder in 0,2 Sekunden eingelesen, vorher in 0,7 Sekunden.
+- **Videos starten schneller.** Ein Video, das schon in der Mediathek steht, startet ohne erneute Prüfung der Datei. Auf einem Test-PC erschien das erste Bild nach 129–199 ms statt nach 175–248 ms.
+- **Der Videoton startet zusammen mit dem Bild.** Wenn ein Video langsam startet, wartet der Ton bis zu 2 Sekunden auf das erste Bild, damit beides gleichzeitig beginnt.
+- **Start unter Windows.** Das Hauptfenster erscheint gleich im Vordergrund mit seinem ersten Bild und bleibt beim Start der App nicht leer.
+- **Weniger Speicherbedarf mit integrierter Grafik unter Windows.** Auf einem Test-PC mit im Prozessor integrierter Grafik brauchte die App beim Abspielen eines Videos 360–390 MB statt rund 420 MB.
+- **Im Hintergrund unter Windows.** SoftPresenter bittet Windows, die App nicht zu bremsen, wenn ein anderes Programm im Vordergrund ist.
+- **Wartende Befehle sind schneller fertig.** Wartet ein Befehl auf einen Vorgang (`--wait`, `update check`, `songs find` oder die Installation einer Bibel), fragt er 25 ms nach der Antwort erneut nach, statt eine halbe Sekunde zu warten.
 - **Mehr Schnellhilfe.** Wenn ? eingeschaltet ist, erklären die Uhr in der oberen Leiste und die Tasten zum Ausrichten im Editor, was sie tun.
 
 ### Fixed
@@ -42,6 +51,8 @@ Das Hauptfenster hat ein neues Aussehen und eigene Schriften, unter der Vorschau
 - **VoxLive-Bildschirme über das Netzwerk.** `voxlive screens` von der Seite der Fernbedienung oder von einem gekoppelten Programm liefert keine Bildschirm-IDs mehr.
 - **Lied- und Foliendateien, deren Einlesen lange dauert.** Eine Lieddatei oder eine Folie einer Präsentation mit mehr als 64 Attributen in einem Tag oder mit zu vielen Namensraumdeklarationen wird vor dem Einlesen abgelehnt, weil die Lesezeit viel schneller wächst als die Dateigröße.
 - **Die Taste FOLIE bei verborgenem Text.** Solange der Text einer Folie verborgen ist (Esc, wenn unter Einstellungen › Tasten „Wie SoftProjector“ gewählt ist), ist die Taste FOLIE dunkel, denn das Publikum sieht keinen Text. „Wieder zeigen“ lässt sie erneut leuchten, und ein Klick auf sie nimmt die Folie weiterhin vom Bildschirm.
+- **Videostart auf PCs mit integrierter Grafik.** Beim ersten Bild eines Videos konnten die Bildschirme und das Fenster bis zu einer Sekunde lang einfrieren. Bei 19 Testläufen auf einem solchen PC trat das nicht auf.
+- **Audiowiedergabe vom Handy, per Skript oder über einen Assistenten.** Das Fenster friert beim Öffnen des Titels nicht mehr bis zu fünf Sekunden lang ein.
 
 ## 0.9.0-dev.34 — 9 December 2026 (development build)
 
