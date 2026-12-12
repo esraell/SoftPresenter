@@ -6241,7 +6241,10 @@ pub fn right_column(
                 vec2(width, PREVIEW_HEIGHT + NEXT_LINE - short_by),
             );
             // What shows, layer by layer. The screens show five of the layers; the sixth is heard.
+            // A slide whose words are hidden (Hide the Words) is still held, to show again: its
+            // key is dark, as the audience sees no words, and still clears it.
             let slide = show.live().is_some();
+            let slide_lit = slide && !show.words_hidden();
             let media = show.live_media().is_some();
             let props = !state.props_live.is_empty();
             let message = state.message_live.is_some();
@@ -6313,7 +6316,9 @@ pub fn right_column(
                     hint(t("right.layer.audio.clear", "Clear the audio: stop it playing"), KeyAction::ClearAudio),
                 ),
             ];
-            for (place, ((name_key, name_english), layer, lit, hint)) in layers.into_iter().enumerate() {
+            for (place, ((name_key, name_english), layer, held, hint)) in layers.into_iter().enumerate() {
+                // Lit while its layer shows; a layer with something on it has something to clear.
+                let lit = if layer == Layer::Slides { slide_lit } else { held };
                 let row = keys_top + (key_tall + 10.0) * (place / 3) as f32;
                 let rect =
                     Rect::from_min_size(pos2(left + (each + 7.0) * (place % 3) as f32, row), vec2(each, key_tall));
@@ -6341,7 +6346,7 @@ pub fn right_column(
                 // Only the pointer's click clears: never Return or Space on a key that has the
                 // keyboard (its own key, Settings › Keys has it, still clears).
                 let pressed =
-                    response.hint_or_greyed(hint.as_str(), (!lit).then_some(t("right.layer.idle", "Nothing showing")));
+                    response.hint_or_greyed(hint.as_str(), (!held).then_some(t("right.layer.idle", "Nothing showing")));
                 if clicked_by_pointer(&pressed) {
                     commands.push(Command::Clear(layer));
                 }
@@ -11000,32 +11005,50 @@ pub mod tests {
 
     /// The words the right column draws in one frame, each with its ink.
     fn right_column_words(show: &Show, state: &mut HomeState) -> Vec<(String, Color32)> {
-        fn words(shape: &egui::Shape, into: &mut Vec<(String, Color32)>) {
+        let (drawn, _) = right_column_frames(show, state, &[vec![]]);
+        drawn.into_iter().map(|(words, ink, _)| (words, ink)).collect()
+    }
+
+    /// The right column drawn over `frames` (a tenth of a second apart, each with its events):
+    /// the words of the last one, each with its ink and its place, and what the column asked for.
+    fn right_column_frames(
+        show: &Show,
+        state: &mut HomeState,
+        frames: &[Vec<Event>],
+    ) -> (Vec<(String, Color32, egui::Pos2)>, Vec<Command>) {
+        fn words(shape: &egui::Shape, into: &mut Vec<(String, Color32, egui::Pos2)>) {
             match shape {
                 egui::Shape::Text(text) => {
-                    into.push((text.galley.rows.iter().map(|row| row.text()).collect(), text.fallback_color));
+                    let said = text.galley.rows.iter().map(|row| row.text()).collect();
+                    into.push((said, text.fallback_color, text.pos));
                 }
                 egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| words(shape, into)),
                 _ => {}
             }
         }
         let ctx = egui::Context::default();
-        let input = RawInput {
-            screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1280.0, 800.0))),
-            ..RawInput::default()
-        };
         let preview = crate::home::Preview { amount: 1.0, ..Default::default() };
-        let mut commands = Vec::new();
-        let output = ctx.run_ui(input, |ui| right_column(ui, show, state, preview, &mut commands, |_, _| {}));
-        let mut drawn = Vec::new();
-        output.shapes.iter().for_each(|clipped| words(&clipped.shape, &mut drawn));
-        output.drop_without_applying_deltas();
-        drawn
+        let (mut drawn, mut commands) = (Vec::new(), Vec::new());
+        for (n, events) in frames.iter().enumerate() {
+            let input = RawInput {
+                screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1280.0, 800.0))),
+                time: Some(n as f64 * 0.1),
+                events: events.clone(),
+                ..RawInput::default()
+            };
+            let output = ctx.run_ui(input, |ui| right_column(ui, show, state, preview, &mut commands, |_, _| {}));
+            drawn.clear();
+            output.shapes.iter().for_each(|clipped| words(&clipped.shape, &mut drawn));
+            output.drop_without_applying_deltas();
+        }
+        (drawn, commands)
     }
 
     #[test]
-    fn with_the_words_hidden_the_preview_says_so_and_the_slide_key_stays_lit() {
+    fn with_the_words_hidden_the_preview_says_so_and_the_slide_key_is_dark_until_they_show_again() {
+        use crate::key_table::{KeyAction, KeyStyle, KeyTable, ShowKey};
         let mut show = Show::new(vec![Arc::new(sp_model::parse_song_text("Song", "One\n\nTwo\n"))]);
+        show.add_media(sp_model::MediaItem::new("Loop.mp4".into(), "/media/Loop.mp4".into()));
         show.apply(Command::GoTo(sp_engine::SlideRef { presentation: 0, slide: 0 }));
         let mut state = HomeState::default();
         let ink_of = |drawn: &[(String, Color32)], words: &str| {
@@ -11034,18 +11057,64 @@ pub mod tests {
         let drawn = right_column_words(&show, &mut state);
         assert!(!drawn.iter().any(|(said, _)| said == "WORDS HIDDEN"), "{drawn:?}");
         assert_eq!(ink_of(&drawn, "SLIDE"), TEXT, "lit while the slide is up");
+        assert_eq!(ink_of(&drawn, "MEDIA"), TEXT_FAINT, "(an unlit key, to compare)");
 
+        // SoftProjector's keys: Escape hides the words, and F4 shows them again. The slide is
+        // still held, but the audience sees no words: its key is dark.
+        assert_eq!(KeyTable::default_action(KeyStyle::SoftProjector, ShowKey::Escape), KeyAction::HideWords);
+        assert_eq!(KeyTable::default_action(KeyStyle::SoftProjector, ShowKey::F4), KeyAction::ShowAgain);
         show.apply(Command::HideWords);
         let drawn = right_column_words(&show, &mut state);
         assert!(drawn.iter().any(|(said, _)| said == "WORDS HIDDEN"), "the readout's second line: {drawn:?}");
-        assert_eq!(ink_of(&drawn, "SLIDE"), TEXT, "the slide is still up, without its words");
-        assert_eq!(ink_of(&drawn, "MEDIA"), TEXT_FAINT, "(an unlit key, to compare)");
+        assert_eq!(ink_of(&drawn, "SLIDE"), TEXT_FAINT, "its words are hidden: dark, as when cleared");
+        assert_eq!(ink_of(&drawn, "Clear All"), Color32::WHITE, "there is still a slide to clear");
+
+        // With a video on the media layer at the same time, as the owner had: MEDIA stays lit.
+        show.apply(Command::ShowMedia(0));
+        let drawn = right_column_words(&show, &mut state);
+        assert_eq!((ink_of(&drawn, "MEDIA"), ink_of(&drawn, "SLIDE")), (TEXT, TEXT_FAINT));
 
         show.apply(Command::ShowAgain);
         let drawn = right_column_words(&show, &mut state);
         assert!(!drawn.iter().any(|(said, _)| said == "WORDS HIDDEN"), "{drawn:?}");
+        assert_eq!((ink_of(&drawn, "MEDIA"), ink_of(&drawn, "SLIDE")), (TEXT, TEXT), "shown again: lit again");
         show.apply(Command::Clear(Layer::Slides));
-        assert_eq!(ink_of(&right_column_words(&show, &mut state), "SLIDE"), TEXT_FAINT, "cleared: unlit");
+        let drawn = right_column_words(&show, &mut state);
+        assert_eq!((ink_of(&drawn, "MEDIA"), ink_of(&drawn, "SLIDE")), (TEXT, TEXT_FAINT), "cleared: unlit");
+
+        // SoftPresenter's own keys: Escape clears everything, and both keys go dark.
+        assert_eq!(KeyTable::default_action(KeyStyle::SoftPresenter, ShowKey::Escape), KeyAction::ClearAll);
+        show.apply(Command::GoTo(sp_engine::SlideRef { presentation: 0, slide: 0 }));
+        show.apply(Command::ClearAll);
+        let drawn = right_column_words(&show, &mut state);
+        assert_eq!((ink_of(&drawn, "MEDIA"), ink_of(&drawn, "SLIDE")), (TEXT_FAINT, TEXT_FAINT));
+        assert_eq!(ink_of(&drawn, "Clear All"), TEXT_FAINT, "nothing left to clear");
+    }
+
+    #[test]
+    fn the_slide_key_still_clears_the_slide_while_its_words_are_hidden() {
+        let mut show = Show::new(vec![Arc::new(sp_model::parse_song_text("Song", "One\n\nTwo\n"))]);
+        show.apply(Command::GoTo(sp_engine::SlideRef { presentation: 0, slide: 0 }));
+        show.apply(Command::HideWords);
+        let mut state = HomeState::default();
+        let (drawn, _) = right_column_frames(&show, &mut state, &[vec![]]);
+        let key = drawn.iter().find(|(said, ..)| said == "SLIDE").expect("the key").2 + vec2(10.0, 0.0);
+        // Under the pointer it doesn't say there is nothing to clear: the slide is still held.
+        let mut hover = vec![vec![Event::PointerMoved(key)]];
+        hover.extend((0..9).map(|_| vec![]));
+        let (drawn, commands) = right_column_frames(&show, &mut state, &hover);
+        assert!(!drawn.iter().any(|(said, ..)| said == "Nothing showing"), "{drawn:?}");
+        assert!(commands.is_empty(), "looking clears nothing");
+        // A click takes the slide off, as it does while the words show.
+        let (_, commands) = right_column_frames(&show, &mut state, &click_frames(key, PointerButton::Primary));
+        assert!(matches!(commands.as_slice(), [Command::Clear(Layer::Slides)]), "{}", commands.len());
+        for command in commands {
+            show.apply(command);
+        }
+        assert!(show.live().is_none() && !show.words_hidden());
+        // Cleared, the dark key says why it is dark.
+        let (drawn, _) = right_column_frames(&show, &mut state, &hover);
+        assert!(drawn.iter().any(|(said, ..)| said == "Nothing showing"), "{drawn:?}");
     }
 
     #[test]
