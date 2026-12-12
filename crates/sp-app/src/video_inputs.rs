@@ -574,9 +574,10 @@ pub struct Live {
     /// Its sound is off.
     pub muted: bool,
     pub signal: Signal,
-    /// When it went on the screens, and for how many whole seconds it has been (counted only
-    /// while the stats box shows it).
-    pub since: std::time::Instant,
+    /// When its first picture came since it went on the screens ([`counting_since`]): none
+    /// while it has had no picture yet. And for how many whole seconds since then (counted
+    /// only while the stats box shows it).
+    pub since: Option<std::time::Instant>,
     pub seconds: u64,
     pub stream: crate::ndi_in::Stream,
     /// The meter's bars, each 0 to 1 along.
@@ -602,6 +603,32 @@ impl Signal {
         } else {
             Signal::None
         }
+    }
+}
+
+/// The input whose time on the screens is counted, and since when: its first picture.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Counting {
+    pub item: Uuid,
+    pub source: String,
+    pub since: std::time::Instant,
+}
+
+/// Since when the input on the screens (the tile `item` showing `source`) counts its time
+/// there: from its first picture, not from the click that put it on, so nothing counts while
+/// its handle says NO SIGNAL. `was` is what was kept before. Once counting it counts on,
+/// through a stop in its sending; another tile, or another input chosen for the same tile
+/// (Change Input…), starts again at its own first picture.
+pub(crate) fn counting_since(
+    was: Option<Counting>,
+    item: Uuid,
+    source: &str,
+    signal: Signal,
+    now: std::time::Instant,
+) -> Option<Counting> {
+    match was {
+        Some(counted) if counted.item == item && counted.source == source => Some(counted),
+        _ => (signal == Signal::Live).then(|| Counting { item, source: source.to_owned(), since: now }),
     }
 }
 
@@ -1072,7 +1099,7 @@ mod tests {
             source: "STREAM-PC (Camera 1)".to_owned(),
             muted: false,
             signal,
-            since: std::time::Instant::now(),
+            since: Some(std::time::Instant::now()),
             seconds: 63,
             stream: Stream {
                 size: Some((1920, 1080)),

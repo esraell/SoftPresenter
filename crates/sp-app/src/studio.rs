@@ -6579,7 +6579,6 @@ fn preview_block(
     // Media on screen by itself (no slide, no announcements) has the readout: its figure is the
     // one number that matters for it, and its second line goes where "Next:" goes.
     let now = std::time::Instant::now();
-    crate::media_readout::note(show, state, now);
     let media = crate::media_readout::of(show, state, now);
     if let Some(wake) = media.as_ref().and_then(|media| media.wake) {
         // A video input's time on screen counts on once a second.
@@ -10805,6 +10804,16 @@ pub mod tests {
         let input = places(&show, &mut state, "--", "VIDEO INPUT", "NOT SENDING");
         assert_eq!(input, slide, "and a video input's");
         state.ndi.stopped.clear();
+        state.input_live = Some(crate::video_inputs::Live {
+            item: show.media()[2].id,
+            source: state.ndi.sources[0].clone(),
+            muted: false,
+            signal: crate::video_inputs::Signal::Live,
+            since: Some(std::time::Instant::now()),
+            seconds: 0,
+            stream: crate::ndi_in::Stream::default(),
+            meter: crate::ndi_in::Meter::default(),
+        });
         let drawn = preview_placed(&show, &mut state);
         let figure = drawn.iter().find(|(words, _)| words == "0:00").expect("its time on screen");
         assert_eq!(figure.1, slide.0);

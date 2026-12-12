@@ -65,17 +65,6 @@ pub struct MediaReadout {
     pub wake: Option<Duration>,
 }
 
-/// Keeps since when the item on the media layer has been there (`HomeState::media_on_since`),
-/// for a video input's time on screen.
-pub fn note(show: &Show, state: &mut HomeState, now: Instant) {
-    let on = show.live_media().and_then(|at| show.media().get(at)).map(|item| item.id);
-    state.media_on_since = match (on, state.media_on_since) {
-        (Some(id), Some((was, since))) if was == id => Some((id, since)),
-        (Some(id), _) => Some((id, now)),
-        (None, _) => None,
-    };
-}
-
 /// The readout for the media on screen by itself; none while a slide is on screen, while the
 /// announcements play, or with no media on screen.
 pub fn of(show: &Show, state: &HomeState, now: Instant) -> Option<MediaReadout> {
@@ -132,20 +121,28 @@ pub fn of(show: &Show, state: &HomeState, now: Instant) -> Option<MediaReadout> 
     Some(readout)
 }
 
-/// A video input: its time on screen while it has a picture, and why it has none.
+/// A video input: its time on screen since its first picture came, counting while it has a
+/// picture; dashes until that picture comes (its handle says NO SIGNAL meanwhile), and dashes
+/// and why once it has none (`HomeState::input_live`, kept by `App::keep_input_live`).
 fn input(item: &MediaItem, name: String, state: &HomeState, now: Instant) -> MediaReadout {
     let what = t("right.readout.input", "Video input").to_owned();
     if let Some(why) = no_picture(&state.ndi, item) {
         return MediaReadout { figure: Figure::Dashes, what, name, second: Some(why.to_owned()), wake: None };
     }
-    let since = state.media_on_since.filter(|(id, _)| *id == item.id).map_or(now, |(_, since)| since);
+    let live = state.input_live.as_ref().filter(|live| live.item == item.id);
+    let since = live.filter(|live| live.signal == crate::video_inputs::Signal::Live).and_then(|live| live.since);
+    let Some(since) = since else {
+        // No picture yet: nothing to count, and the app draws the window again when one comes.
+        return MediaReadout { figure: Figure::Dashes, what, name, second: None, wake: None };
+    };
     let on = now.saturating_duration_since(since);
     let to_next = Duration::from_secs(1).saturating_sub(Duration::from_nanos(u64::from(on.subsec_nanos())));
     MediaReadout {
         figure: Figure::Time(crate::audio::clock(on)),
         what,
         name,
-        // Its format is not said yet: the receiver doesn't report its pictures' size and rate.
+        // Its format is not said here: the stream's size and rate are read only while the stats
+        // box under the preview is open, which shows them (`video_inputs::stat_rows`).
         second: None,
         wake: Some(to_next.max(Duration::from_millis(20))),
     }
@@ -249,6 +246,24 @@ mod tests {
         MediaItem::ndi(Uuid::new_v4(), "Camera 1".to_owned(), settings)
     }
 
+    /// What the app keeps of the input `item` on the screens (`App::keep_input_live`).
+    fn live_input(
+        item: Uuid,
+        signal: crate::video_inputs::Signal,
+        since: Option<Instant>,
+    ) -> crate::video_inputs::Live {
+        crate::video_inputs::Live {
+            item,
+            source: "STREAM-PC (Camera 1)".to_owned(),
+            muted: false,
+            signal,
+            since,
+            seconds: 0,
+            stream: crate::ndi_in::Stream::default(),
+            meter: crate::ndi_in::Meter::default(),
+        }
+    }
+
     #[test]
     fn a_video_has_its_time_left_its_name_and_how_long_it_is_and_what_it_does_at_the_end() {
         let show = showing(a_video());
@@ -318,6 +333,8 @@ mod tests {
         let mut state = HomeState { next_line: next, ..HomeState::default() };
         state.ndi.sources = vec!["STREAM-PC (Camera 1)".to_owned()];
         state.ndi.looked = true;
+        let input = show.media()[0].id;
+        state.input_live = Some(live_input(input, crate::video_inputs::Signal::Live, Some(now)));
         assert_eq!(of(&show, &state, now).expect("media").second, None);
     }
 
@@ -335,19 +352,49 @@ mod tests {
 
     #[test]
     fn a_video_input_counts_its_time_on_screen_and_says_why_it_has_no_picture() {
+        use crate::video_inputs::{Counting, Signal};
+        let camera = "STREAM-PC (Camera 1)";
+        let counting_since = |was: &Option<Counting>, item, signal, now| {
+            crate::video_inputs::counting_since(was.clone(), item, camera, signal, now)
+        };
         let item = an_input();
         let id = item.id;
         let show = showing(item);
         let mut state = HomeState::default();
         state.ndi.sources = vec!["STREAM-PC (Camera 1)".to_owned()];
         state.ndi.looked = true;
-        // The window sees it on screen: its time counts from then.
-        let began = Instant::now();
-        note(&show, &mut state, began);
-        assert_eq!(state.media_on_since, Some((id, began)));
+        // On the screens, found on the network, its first picture still to come: no time runs
+        // (its handle says NO SIGNAL), and nothing wakes the window for it.
+        let clicked = Instant::now();
+        let waiting = counting_since(&None, id, Signal::None, clicked);
+        assert_eq!(waiting, None, "nothing counts before the first picture");
+        state.input_live = Some(live_input(id, Signal::None, None));
+        let readout = of(&show, &state, clicked + Duration::from_secs(4)).expect("media by itself");
+        assert_eq!(readout.figure.words(), ("--".to_owned(), String::new()), "no time before a picture");
+        assert_eq!((readout.second.as_deref(), readout.wake), (None, None));
+        assert_eq!((readout.what.as_str(), readout.name.as_str()), ("Video input", "Camera 1"));
+        // The first picture comes four seconds after the click: the count starts there, at 0:00.
+        let began = clicked + Duration::from_secs(4);
+        let counting = counting_since(&waiting, id, Signal::Live, began);
+        let started = Some(Counting { item: id, source: camera.to_owned(), since: began });
+        assert_eq!(counting, started, "the count starts at the first picture");
+        state.input_live = Some(live_input(id, Signal::Live, Some(began)));
+        assert_eq!(of(&show, &state, began).expect("media").figure.words().0, "0:00");
         let now = began + Duration::from_millis(42_250);
-        note(&show, &mut state, now);
-        assert_eq!(state.media_on_since, Some((id, began)), "the same item: since when it came");
+        assert_eq!(counting_since(&counting, id, Signal::Live, now), counting, "the same item counts on");
+        assert_eq!(counting_since(&counting, id, Signal::Gone, now), counting, "through a stop, too");
+        let other = Uuid::new_v4();
+        assert_eq!(counting_since(&counting, other, Signal::None, now), None, "another input starts again");
+        assert_eq!(counting_since(&counting, other, Signal::Live, now).map(|counting| counting.since), Some(now));
+        // Change Input… on the tile on screen: its new input starts again, at its own first picture.
+        let changed =
+            |signal| crate::video_inputs::counting_since(counting.clone(), id, "STREAM-PC (Pulpit)", signal, now);
+        assert_eq!(changed(Signal::None), None, "the old input's count is let go");
+        assert_eq!(changed(Signal::Live).map(|counting| counting.since), Some(now));
+        // What is kept of another input says nothing of this one.
+        state.input_live = Some(live_input(other, Signal::Live, Some(began)));
+        assert_eq!(of(&show, &state, now).expect("media").figure, Figure::Dashes);
+        state.input_live = Some(live_input(id, Signal::Live, Some(began)));
         let readout = of(&show, &state, now).expect("media by itself");
         assert_eq!(readout.figure.words(), ("0:42".to_owned(), String::new()));
         assert_eq!((readout.what.as_str(), readout.name.as_str()), ("Video input", "Camera 1"));
@@ -364,13 +411,6 @@ mod tests {
         state.ndi.sources.clear();
         let readout = of(&show, &state, now).expect("media");
         assert_eq!((readout.figure, readout.second.as_deref()), (Figure::Dashes, Some("Not found on the network")));
-        // Another item goes on: the time starts again; nothing on: nothing kept.
-        let mut other = showing(a_picture());
-        note(&other, &mut state, now);
-        assert_eq!(state.media_on_since.map(|(_, since)| since), Some(now));
-        other.apply(Command::Clear(sp_engine::Layer::Media));
-        note(&other, &mut state, now);
-        assert_eq!(state.media_on_since, None);
     }
 
     #[test]

@@ -193,7 +193,7 @@ fn cases() -> Vec<(String, Drawn)> {
         source: "Network (Camera)".into(),
         muted: false,
         signal: crate::video_inputs::Signal::Live,
-        since: std::time::Instant::now(),
+        since: Some(std::time::Instant::now()),
         seconds: 3,
         stream: crate::ndi_in::Stream::default(),
         meter: crate::ndi_in::Meter::default(),

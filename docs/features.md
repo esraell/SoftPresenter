@@ -1123,7 +1123,7 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   sound is off or there is no picture. Under it, the bar says LIVE with a red lamp (NO SIGNAL
   or GONE with a dark one), then "NDI · " and the computer, then STATS or HIDE. Opened, it
   shows Source (the full NDI name), Signal (the picture's size and how many a second, or why
-  there is none), On screen (how long, counting), Pictures (received and dropped, as NDI counts
+  there is none), On screen (how long since its first picture, counting), Pictures (received and dropped, as NDI counts
   them), Sound (channels and rate) and VOLUME, the one level for all video. A row the stream
   hasn't filled is left out. The meter and the counting rows are read and drawn only while an
   input is on screen and the preview is in sight; the stream's numbers only while the box is
@@ -1698,8 +1698,9 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   readout is the media's, and never says "No slide on screen": for a video, its time left as the
   figure, "VIDEO" and its name, and under them how long it is between its start and end points
   and what it does at the end ("1:34 LONG · LOOPS", THEN STOPS, THEN CLEARS, THEN THE NEXT
-  ITEM); for a video input (an NDI item), its time on screen counting up, "VIDEO INPUT" and its
-  name, or "--" and why it has no picture; for a playing media playlist, the item's place
+  ITEM); for a video input (an NDI item), its time on screen counting up from its first
+  picture, "VIDEO INPUT" and its name ("--" until that picture comes), or "--" and why it has
+  no picture; for a playing media playlist, the item's place
   ("02/05"), the playlist's name and the item's, and "NEXT:" with the item its timer brings;
   for a picture, "--/--", "PICTURE" and its name, and its scaling. The line under them stands
   where a slide's "NEXT:" line stands, and there is no "NEXT:" line for media by itself, but

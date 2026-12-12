@@ -3598,9 +3598,9 @@ struct App {
     /// The live pictures of the cards in the window that chooses a video input, by source:
     /// kept only while it is open.
     ndi_card_pictures: std::collections::HashMap<String, sp_render::Picture>,
-    /// The video input on the Media layer and when it went on, and when its meter was last
-    /// read.
-    ndi_media_since: Option<(Uuid, Instant)>,
+    /// The video input on the Media layer and when its first picture came
+    /// (`video_inputs::counting_since`), and when its meter was last read.
+    ndi_media_since: Option<video_inputs::Counting>,
     ndi_meter_at: Option<Instant>,
     /// `sp_render::ndi_changes` as the editor's picture was last drawn for it, and when.
     ndi_seen: u64,
@@ -5612,17 +5612,15 @@ impl App {
             }
             return false;
         };
-        let since = match self.ndi_media_since {
-            Some((was, since)) if was == item => since,
-            _ => now,
-        };
-        self.ndi_media_since = Some((item, since));
         let state = &running.home_state;
         // Testing aid: in a capture run with SOFTPRESENTER_CAPTURE_MEDIA the window, which is
         // never shown, counts as in sight, so the picture has the meter and the numbers.
         let covered = running.home_occluded && !testing_aids::capture_set("SOFTPRESENTER_CAPTURE_MEDIA");
         let in_sight = state.preview_painted && !covered;
         let signal = video_inputs::Signal::of(&state.ndi, &source, self.ndi.ready_for_screens(&source));
+        // Its time on screen counts from its first picture.
+        self.ndi_media_since = video_inputs::counting_since(self.ndi_media_since.take(), item, &source, signal, now);
+        let since = self.ndi_media_since.as_ref().map(|counting| counting.since);
         let sounding = signal == video_inputs::Signal::Live && !muted;
         let before = state.input_live.as_ref().filter(|live| live.item == item).map(|live| live.meter);
         let meter = if sounding && in_sight {
@@ -5636,7 +5634,7 @@ impl App {
         // The stream's numbers only while the box that shows them is open.
         let open = state.input_stats_open && in_sight;
         let stream = if open { self.ndi.stream(&source).unwrap_or_default() } else { ndi_in::Stream::default() };
-        let seconds = if open { now.saturating_duration_since(since).as_secs() } else { 0 };
+        let seconds = since.filter(|_| open).map_or(0, |since| now.saturating_duration_since(since).as_secs());
         let live = video_inputs::Live { item, source, muted, signal, since, seconds, stream, meter };
         if state.input_live.as_ref() != Some(&live) {
             running.home_state.input_live = Some(live);
