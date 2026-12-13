@@ -982,8 +982,16 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   every video it decodes on the processor). A seek to where a video already is (less than a
   picture away) goes on without starting FFmpeg again. Every start of FFmpeg after a video's
   first is said in the log with what asked for it (a seek, looping turned on or off, a new end
-  point, Play after the end, the chip's decoder failing, or its pictures running out while it
-  loops), up to twenty for a video.
+  point, Play after the end, the chip's decoder failing, its pictures running out while it
+  loops, or a looping video's run reaching its end), up to twenty for a video. A looping video
+  goes round from its very first picture: FFmpeg takes it round by itself only on a run from
+  its start, so one from part way in (looping turned on while it plays, a seek) plays to its
+  end and its next pass is started from the start; so is every pass of a video whose sound
+  outlasts its pictures (but is less than twice as long, and the pictures last a second or
+  more), its sound cut at the pictures' end so the two start each pass together. Its time goes
+  round where its pictures do. The last picture's stand while such a pass is started counts as
+  repeated pictures in the log's `[video]` line, as a stand inside FFmpeg's own loop does (the
+  stand as a video with a start point goes round to it doesn't yet).
   A video FFmpeg plays behind the words comes as the decoder's own two
   planes (brightness, and colour at a quarter of the pixels), which the GPU turns into colours,
   in the standard and range the video names (BT.601 and limited range where it names none, as
