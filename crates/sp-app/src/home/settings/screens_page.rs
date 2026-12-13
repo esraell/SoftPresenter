@@ -94,6 +94,188 @@ pub(super) fn page(ui: &mut egui::Ui, state: &mut HomeState, show: &Show) {
     switches(ui, state, show);
     ui.add_space(14.0);
     grid(ui, state, show, &order);
+    backdrop_card(ui, state);
+    ui.add_space(22.0);
+}
+
+/// The Backdrop's card, under the screens' cards: the one picture the audience screens show
+/// where they would be black. It is drawn in the dashboard's own parts (the kit's keys, joined
+/// strip and lamp key), the first piece of Settings to be. Its picture (192 wide) with, beside
+/// it, the name, a line saying where it shows and where not, and the keys CHANGE… and REMOVE
+/// standing on the picture's bottom edge (CHOOSE A PICTURE… with none set); and, under a
+/// hairline while one is set, SIZE (Fill the screen | Fit inside it) and AFTER QUITTING (the
+/// lamp key ALWAYS STAYS UP), each with a line saying what the setting does.
+fn backdrop_card(ui: &mut egui::Ui, state: &mut HomeState) {
+    use crate::kit;
+    use sp_model::ImageFit;
+    /// The card's padding (over, at the sides, under), its picture, and its table's columns.
+    const OVER: f32 = 16.0;
+    const SIDE: f32 = 18.0;
+    const UNDER: f32 = 18.0;
+    const PICTURE: egui::Vec2 = vec2(192.0, 108.0);
+    const APART: f32 = 16.0;
+    const CONTROL: f32 = 280.0;
+    const KEY: f32 = 28.0;
+    let width = ui.available_width();
+    let inside = width - 2.0 * SIDE;
+    let set = state.backdrop.as_ref().map(|backdrop| (backdrop.bare_name(), backdrop.drawn_fit(), backdrop.keep));
+    let missing = set.is_some() && state.backdrop_missing;
+    let (name, line) = match (&set, missing) {
+        (Some((name, ..)), false) => (name.clone(), crate::screens::backdrop_where(&state.screens)),
+        (Some((name, ..)), true) => {
+            (name.clone(), t("settings.backdrop.missing", "The backdrop\u{2019}s picture is missing.").to_owned())
+        }
+        (None, _) => (
+            t("settings.backdrop.none", "No backdrop").to_owned(),
+            t(
+                "settings.backdrop.none.line",
+                "The screens are black when nothing is showing. A backdrop is one picture that stands there instead.",
+            )
+            .to_owned(),
+        ),
+    };
+    // The column beside the picture: the name, 5 under it the line (at most about 60 characters
+    // wide), and the keys on the picture's bottom edge, lower when the line needs the room.
+    let column = (inside - PICTURE.x - APART).max(80.0);
+    let name = parts::one_line(ui, &name, semibold(14.0), TEXT, column);
+    let line = ui.painter().layout(line, FontId::proportional(12.0), TEXT_DIM, column.min(400.0));
+    let row = PICTURE.y.max(name.size().y + 5.0 + line.size().y + 8.0 + KEY + 2.0);
+    let options = set.as_ref().filter(|_| !missing).map(|(_, fit, keep)| (*fit, *keep));
+    let table = if options.is_some() { 16.0 + 1.0 + 14.0 + kit::STRIP + 10.0 + kit::STRIP + 2.0 } else { 0.0 };
+    let head = 14.0;
+    let tall = OVER + head + 14.0 + row + table + UNDER;
+    let (card, _) = ui.allocate_exact_size(vec2(width, tall), Sense::hover());
+    ui.painter().rect_filled(card, 14.0, CARD);
+    ui.painter().rect_stroke(card, 14.0, Stroke::new(1.0, LINE), StrokeKind::Inside);
+    let left = card.min.x + SIDE;
+    // The top line.
+    let at = pos2(left, card.min.y + OVER + head / 2.0);
+    let title = t("settings.backdrop.title", "Backdrop").to_uppercase();
+    let title = crate::studio::paint_spaced(ui, at, egui::Align2::LEFT_CENTER, &title, fixed_semibold(11.5), TEXT, 1.1);
+    let about = t("settings.backdrop.about", "What the audience screens show when nothing is showing");
+    let about =
+        parts::one_line(ui, about, FontId::proportional(12.0), TEXT_FAINT, card.max.x - SIDE - title.max.x - 12.0);
+    ui.painter().galley(pos2(title.max.x + 12.0, at.y - about.size().y / 2.0), about, TEXT_FAINT);
+    // The picture: a black line and a grey line round it; black, saying so, with none to show.
+    let picture = Rect::from_min_size(pos2(left, card.min.y + OVER + head + 14.0), PICTURE);
+    ui.painter().rect_filled(picture.expand(2.0), 10.0, Color32::from_gray(0x2c));
+    ui.painter().rect_filled(picture.expand(1.0), 9.0, Color32::BLACK);
+    ui.painter().rect_filled(picture, 8.0, Color32::BLACK);
+    match crate::backdrop::texture(ui.ctx(), state).filter(|_| !missing) {
+        Some((texture, size)) => {
+            egui::Image::from_texture((texture, PICTURE))
+                .uv(crate::backdrop::covering(size, PICTURE))
+                .corner_radius(8.0)
+                .paint_at(ui, picture);
+        }
+        None if set.is_none() || missing => {
+            let black = t("settings.backdrop.black", "Black").to_uppercase();
+            crate::studio::paint_spaced(
+                ui,
+                picture.center(),
+                egui::Align2::CENTER_CENTER,
+                &black,
+                fixed_semibold(10.0),
+                TEXT_FAINT,
+                0.8,
+            );
+        }
+        None => {}
+    }
+    let beside = picture.max.x + APART;
+    ui.painter().galley(pos2(beside, picture.min.y), name.clone(), TEXT);
+    ui.painter().galley(pos2(beside, picture.min.y + name.size().y + 5.0), line, TEXT_DIM);
+    // The keys: small raised keys, their edges on the picture's bottom edge.
+    let look = kit::CapsKey::card();
+    let keys_y = card.min.y + OVER + head + 14.0 + row - 2.0 - KEY;
+    let id = ui.scope_id().with("backdrop");
+    let choose_hint =
+        t("quickhelp.backdrop.choose", "Choose the picture the audience screens show where they would be black.");
+    let remove_hint =
+        t("quickhelp.backdrop.clear", "Take the backdrop away. The screens are black again when nothing is showing.");
+    let mut x = beside;
+    let mut key = |ui: &mut egui::Ui, words: &str, salt: &str, hint: &'static str| {
+        let wide = kit::caps_key_width(ui, words, look);
+        let rect = Rect::from_min_size(pos2(x, keys_y), vec2(wide, KEY));
+        x += wide + 8.0;
+        kit::caps_key(ui, rect, id.with(salt), words, look).hint(hint).clicked()
+    };
+    // CHANGE… with a picture up; CHOOSE A PICTURE… with none, or with its picture missing.
+    let choose = if set.is_some() && !missing {
+        key(ui, t("settings.backdrop.change", "Change\u{2026}"), "change", choose_hint)
+    } else {
+        key(ui, t("settings.backdrop.choose", "Choose a Picture\u{2026}"), "choose", choose_hint)
+    };
+    let remove = set.is_some() && key(ui, t("settings.backdrop.remove", "Remove"), "remove", remove_hint);
+    if choose {
+        state.backdrop_choosing = Some(crate::home::backdrop_sheet::Choosing::default());
+    }
+    if remove {
+        state.backdrop_request = Some(crate::backdrop::Request::Remove);
+    }
+    // Under a hairline, the two settings: a caption as wide as the picture, the control (280),
+    // and a line saying what the setting does, cut short before it would wrap.
+    let Some((fit, keep)) = options else { return };
+    let rule = picture.min.y + row + 16.0;
+    ui.painter().hline(left..=(card.max.x - SIDE), rule + 0.5, Stroke::new(1.0, LINE));
+    let control = (card.max.x - SIDE - beside).clamp(120.0, CONTROL);
+    let note_at = beside + control + APART;
+    let note_room = card.max.x - SIDE - note_at;
+    let caption = |ui: &egui::Ui, y: f32, words: &str| {
+        let words = words.to_uppercase();
+        crate::studio::paint_spaced(ui, pos2(left, y), egui::Align2::LEFT_CENTER, &words, fixed(11.0), TEXT_FAINT, 0.9);
+    };
+    let note = |ui: &egui::Ui, y: f32, words: &str| {
+        if note_room > 24.0 {
+            let words = parts::one_line(ui, words, FontId::proportional(12.0), TEXT_DIM, note_room);
+            ui.painter().galley(pos2(note_at, y - words.size().y / 2.0), words, TEXT_DIM);
+        }
+    };
+    // Size.
+    let first = Rect::from_min_size(pos2(beside, rule + 1.0 + 14.0), vec2(control, kit::STRIP));
+    caption(ui, first.center().y, t("settings.backdrop.size", "Size"));
+    let sizes = [
+        (
+            ImageFit::Fill,
+            t("settings.backdrop.fill", "Fill the screen"),
+            t("settings.backdrop.fill.note", "No black; the edges may be cut."),
+        ),
+        (
+            ImageFit::Fit,
+            t("settings.backdrop.fit", "Fit inside it"),
+            t("settings.backdrop.fit.note", "All of it, with black at the sides."),
+        ),
+    ];
+    let chosen = usize::from(fit == ImageFit::Fit);
+    let words: Vec<&str> = sizes.iter().map(|(_, words, _)| *words).collect();
+    let fit_hint = t("quickhelp.backdrop.fit", "Fill the screen with the backdrop, or show all of it.");
+    for (part, (size, ..)) in kit::strip(ui, first, id.with("size"), &words, chosen).into_iter().zip(&sizes) {
+        if part.hint(fit_hint).clicked()
+            && let Some(backdrop) = state.backdrop.as_mut()
+        {
+            backdrop.fit = *size;
+        }
+    }
+    note(ui, first.center().y, sizes[chosen].2);
+    // After quitting.
+    let second = Rect::from_min_size(pos2(beside, first.max.y + 10.0), vec2(control, kit::STRIP));
+    caption(ui, second.center().y, t("settings.backdrop.after_quitting", "After quitting"));
+    let stays = t("settings.backdrop.keep", "Always stays up");
+    let keep_hint = t(
+        "quickhelp.backdrop.keep",
+        "Lit, the backdrop is here every time SoftPresenter opens. Dark, it goes when SoftPresenter quits.",
+    );
+    if kit::lamp_key(ui, second, id.with("keep"), stays, keep).hint(keep_hint).clicked()
+        && let Some(backdrop) = state.backdrop.as_mut()
+    {
+        backdrop.keep = !keep;
+    }
+    let after = if keep {
+        t("settings.backdrop.keep.note", "Still here the next time you open.")
+    } else {
+        t("settings.backdrop.keep.off.note", "Gone the next time you open.")
+    };
+    note(ui, second.center().y, after);
 }
 
 /// "3 of 4 going out", and how many need attention, in amber, after it.
@@ -504,7 +686,8 @@ fn grid(ui: &mut egui::Ui, state: &mut HomeState, show: &Show, order: &[(usize, 
             }
         }
     }
-    ui.add_space(22.0);
+    // 18 over the Backdrop's card.
+    ui.add_space(18.0);
     match asked {
         Some((index, CardAsked::Open)) => opened = Some(index),
         // The screen's own switch, as Off under Output in the Screens window: off, it keeps
@@ -958,5 +1141,120 @@ mod tests {
                 }
             });
         }
+    }
+
+    fn backdrop(name: &str) -> crate::backdrop::Backdrop {
+        crate::backdrop::Backdrop {
+            id: sp_model::Uuid::new_v4(),
+            file: "copy.jpg".to_owned(),
+            name: name.to_owned(),
+            item: None,
+            fit: sp_model::ImageFit::Fill,
+            keep: true,
+        }
+    }
+
+    #[test]
+    fn the_backdrops_card_says_what_is_up_where_it_shows_and_its_settings() {
+        crate::i18n::with_language(crate::i18n::Language::English, || {
+            let show = Show::new(Vec::new());
+            let mut state = state();
+            let has = |words: &[(String, Rect)], wanted: &str| words.iter().any(|(said, _)| said == wanted);
+            // None: black, and the one key.
+            let words = drawn(&mut state, &show, 1100.0, vec![]);
+            for wanted in ["BACKDROP", "BLACK", "No backdrop", "CHOOSE A PICTURE\u{2026}"] {
+                assert!(has(&words, wanted), "{wanted}: {words:?}");
+            }
+            for wanted in ["CHANGE\u{2026}", "REMOVE", "SIZE", "AFTER QUITTING", "ALWAYS STAYS UP"] {
+                assert!(!has(&words, wanted), "{wanted}");
+            }
+            assert!(place(&words, "BACKDROP").min.y > place(&words, "Add a screen").max.y, "under the screens");
+            click(&mut state, &show, place(&words, "CHOOSE A PICTURE\u{2026}").center());
+            assert!(state.backdrop_choosing.take().is_some());
+            // One set: its name without its ending, where it shows, the keys and the settings.
+            state.backdrop = Some(backdrop("Grandpa at the lake.jpg"));
+            let words = drawn(&mut state, &show, 1100.0, vec![]);
+            for wanted in [
+                "Grandpa at the lake",
+                "CHANGE\u{2026}",
+                "REMOVE",
+                "SIZE",
+                "Fill the screen",
+                "Fit inside it",
+                "No black; the edges may be cut.",
+                "AFTER QUITTING",
+                "ALWAYS STAYS UP",
+                "Still here the next time you open.",
+            ] {
+                assert!(has(&words, wanted), "{wanted}: {words:?}");
+            }
+            assert!(
+                words.iter().any(|(said, _)| said.starts_with("Shows on Main projector, Spare, Lobby.")
+                    && said.ends_with("Never on a stage screen.")),
+                "{words:?}"
+            );
+            assert!(!has(&words, "BLACK") && !has(&words, "CHOOSE A PICTURE\u{2026}"));
+            // The keys stand on the picture's row, the settings under them.
+            assert!(place(&words, "SIZE").min.y > place(&words, "REMOVE").max.y);
+            assert!(place(&words, "AFTER QUITTING").min.y > place(&words, "SIZE").max.y);
+            // The strip and the lamp key change the backdrop's own settings.
+            click(&mut state, &show, place(&words, "Fit inside it").center());
+            assert_eq!(state.backdrop.as_ref().map(|backdrop| backdrop.fit), Some(sp_model::ImageFit::Fit));
+            let words = drawn(&mut state, &show, 1100.0, vec![]);
+            assert!(has(&words, "All of it, with black at the sides."));
+            click(&mut state, &show, place(&words, "ALWAYS STAYS UP").center());
+            assert_eq!(state.backdrop.as_ref().map(|backdrop| backdrop.keep), Some(false));
+            let words = drawn(&mut state, &show, 1100.0, vec![]);
+            assert!(has(&words, "Gone the next time you open."));
+            click(&mut state, &show, place(&words, "CHANGE\u{2026}").center());
+            assert!(state.backdrop_choosing.take().is_some());
+            click(&mut state, &show, place(&words, "REMOVE").center());
+            assert_eq!(state.backdrop_request.take(), Some(crate::backdrop::Request::Remove));
+            // Its picture missing: the card says so, with the way to choose another.
+            state.backdrop_missing = true;
+            let words = drawn(&mut state, &show, 1100.0, vec![]);
+            for wanted in [
+                "Grandpa at the lake",
+                "The backdrop\u{2019}s picture is missing.",
+                "CHOOSE A PICTURE\u{2026}",
+                "BLACK",
+            ] {
+                assert!(has(&words, wanted), "{wanted}: {words:?}");
+            }
+            assert!(!has(&words, "SIZE") && !has(&words, "CHANGE\u{2026}"));
+        });
+    }
+
+    #[test]
+    fn the_backdrops_line_names_the_screens_that_show_it_and_why_others_do_not() {
+        crate::i18n::with_language(crate::i18n::Language::English, || {
+            use crate::screens::{Alpha, Look, backdrop_where};
+            let main = Screen::new("Main projector".to_owned(), Output::Window);
+            let stream = Screen {
+                look: Look { see_through: Some(Alpha::Straight), ..Look::default() },
+                ..Screen::new("Stream".to_owned(), Output::Window)
+            };
+            let lobby = Screen {
+                look: Look { media: false, ..Look::default() },
+                ..Screen::new("Lobby".to_owned(), Output::Window)
+            };
+            let key = Screen {
+                look: Look { key_of: Some(main.id), ..Look::default() },
+                ..Screen::new("Key".to_owned(), Output::Window)
+            };
+            let stage = Screen { kind: Kind::Stage, ..Screen::new("Band".to_owned(), Output::Window) };
+            assert_eq!(
+                backdrop_where(&[main.clone(), stream.clone(), lobby.clone(), key, stage]),
+                "Shows on Main projector. Not on Stream (see-through), Lobby (no media layer). Never on a stage screen."
+            );
+            assert_eq!(
+                backdrop_where(std::slice::from_ref(&main)),
+                "Shows on Main projector. Never on a stage screen."
+            );
+            assert_eq!(
+                backdrop_where(&[stream]),
+                "No audience screen shows it. Not on Stream (see-through). Never on a stage screen."
+            );
+        });
     }
 }

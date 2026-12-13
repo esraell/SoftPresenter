@@ -1243,6 +1243,124 @@ pub fn off_on(ui: &egui::Ui, min: egui::Pos2, id: egui::Id, on: bool) -> ([egui:
     ([off_key, on_key], chosen)
 }
 
+// ───────────────────── joined strips, lamp keys, small-capital keys ─────────────────────
+
+/// How tall a joined strip ([`strip`]) and a lamp key ([`lamp_key`]) are.
+pub const STRIP: f32 = 34.0;
+
+/// The dark well the parts of a joined strip stand in: corners 9, a hairline inside its rim.
+pub fn strip_well(painter: &egui::Painter, rect: Rect) {
+    painter.rect_filled(rect, 9.0, SOCKET);
+    painter.rect_stroke(rect, 9.0, Stroke::new(1.0, Color32::from_gray(0x26)), StrokeKind::Inside);
+}
+
+/// One part of a joined strip, in `cell` (28 tall, inside the well's 34): its words in the dim
+/// colour, ink on a lighter ground under the pointer; the `chosen` one is raised (the lighter
+/// key face on a black line, a line of light along its top) with its words in ink. Words wider
+/// than the part are cut short with "…".
+pub fn strip_part(ui: &egui::Ui, cell: Rect, id: egui::Id, words: &str, chosen: bool) -> egui::Response {
+    let response = ui.interact(cell, id, Sense::click());
+    let painter = ui.painter();
+    let hot = response.hovered();
+    if chosen {
+        painter.rect_filled(cell.translate(vec2(0.0, 1.0)), 6.0, Color32::BLACK);
+        painter.rect_filled(cell, 6.0, KEY_HI);
+        painter.hline((cell.min.x + 4.0)..=(cell.max.x - 4.0), cell.min.y + 0.5, Stroke::new(1.0, light(0.12)));
+    } else if hot {
+        painter.rect_filled(cell, 6.0, Color32::from_gray(0x1c));
+    }
+    let ink = if chosen || hot { TEXT } else { TEXT_DIM };
+    let line = crate::studio::spaced_within(ui, words, crate::studio::semibold(12.0), ink, 0.0, cell.width() - 8.0);
+    painter.galley(cell.center() - line.size() / 2.0, line, ink);
+    if response.has_focus() {
+        focus_ring(painter, cell, 6.0);
+    }
+    response.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, true, chosen, words));
+    response
+}
+
+/// A joined strip: a choice of one among `parts`, each as wide as the others, across `rect`
+/// ([`STRIP`] tall). The one in use (`chosen`) is raised; it has no lamp. Returns each part's
+/// response, in order, for its hint and its click.
+pub fn strip(ui: &egui::Ui, rect: Rect, id: egui::Id, parts: &[&str], chosen: usize) -> Vec<egui::Response> {
+    strip_well(ui.painter(), rect);
+    let inside = rect.shrink(3.0);
+    let count = parts.len().max(1) as f32;
+    let wide = (inside.width() - 2.0 * (count - 1.0)) / count;
+    parts
+        .iter()
+        .enumerate()
+        .map(|(place, words)| {
+            let min = pos2(inside.min.x + place as f32 * (wide + 2.0), inside.min.y);
+            strip_part(
+                ui,
+                Rect::from_min_size(min, vec2(wide, inside.height())),
+                id.with(place),
+                words,
+                place == chosen,
+            )
+        })
+        .collect()
+}
+
+/// A lamp key: an on/off as one wide key ([`STRIP`] tall; `rect` is its face, with 2 under it
+/// for its edge), a lamp at its left and its words in small capitals. On, the lamp is lit in
+/// the hot colour and the words are ink; off, the lamp is dark in its socket and they are dim.
+pub fn lamp_key(ui: &egui::Ui, rect: Rect, id: egui::Id, words: &str, on: bool) -> egui::Response {
+    let (response, face) = key(ui, rect, id, &Key::small());
+    let centre = pos2(face.min.x + 13.5, face.center().y);
+    let amount = lamp(ui, centre, 7.0, id.with("lamp"), on.then_some(HOT), Pace::Lamp);
+    let ink = mixed(TEXT, TEXT_DIM, amount);
+    let left = centre.x + 3.5 + 8.0;
+    let caps = words.to_uppercase();
+    let line =
+        crate::studio::spaced_within(ui, &caps, crate::studio::fixed_bold(10.5), ink, 0.63, face.max.x - 10.0 - left);
+    ui.painter().galley(pos2(left, face.center().y - line.size().y / 2.0), line, ink);
+    response.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, on, words));
+    response
+}
+
+/// How a [`caps_key`] is set: the size of its small capitals, the room between their letters,
+/// its corners, and the room at each side of its words.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CapsKey {
+    pub size: f32,
+    pub spacing: f32,
+    pub corner: f32,
+    pub side: f32,
+    pub bold: bool,
+}
+
+impl CapsKey {
+    /// On a card (CHANGE…, REMOVE): 28 tall, capitals at 10, corners 7, 12 at the sides.
+    pub fn card() -> CapsKey {
+        CapsKey { size: 10.0, spacing: 0.6, corner: 7.0, side: 12.0, bold: true }
+    }
+
+    /// At the foot of a dashboard sheet (CANCEL): 32 tall, capitals at 11, 16 at the sides.
+    pub fn sheet() -> CapsKey {
+        CapsKey { size: 11.0, spacing: 0.88, corner: 8.0, side: 16.0, bold: false }
+    }
+
+    fn font(self) -> FontId {
+        if self.bold { crate::studio::fixed_bold(self.size) } else { fixed_semibold(self.size) }
+    }
+}
+
+/// How wide a [`caps_key`] saying `words` is.
+pub fn caps_key_width(ui: &egui::Ui, words: &str, look: CapsKey) -> f32 {
+    spaced(ui, &words.to_uppercase(), look.font(), TEXT, look.spacing).size().x + 2.0 * look.side
+}
+
+/// A small raised key with its words in small capitals, in `rect` (its face; 2 under it for its
+/// edge).
+pub fn caps_key(ui: &egui::Ui, rect: Rect, id: egui::Id, words: &str, look: CapsKey) -> egui::Response {
+    let (response, face) = key(ui, rect, id, &Key::small().corner(look.corner));
+    paint_spaced(ui, face.center(), Align2::CENTER_CENTER, &words.to_uppercase(), look.font(), TEXT, look.spacing);
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, words));
+    response
+}
+
 // ───────────────────────────── choices and menus ─────────────────────────────
 
 /// How a [`choice`] is drawn.
@@ -2250,6 +2368,32 @@ pub fn sample_page(ui: &mut egui::Ui) {
         }
     });
     note(ui, "A note under the cards is plain small text.");
+    // The parts of a settings card: a joined strip, a lamp key, and keys of small capitals.
+    let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), STRIP), Sense::hover());
+    let half = (row.width() - 10.0) / 2.0;
+    let parts = ["Fill", "Fit"];
+    let strip_rect = Rect::from_min_size(row.min, vec2(half, STRIP));
+    for (at, part) in strip(ui, strip_rect, id.with("strip"), &parts, usize::from(sample.over)).into_iter().enumerate()
+    {
+        if part.hint("Sample: one of a joined strip's parts.").clicked() {
+            sample.over = at == 1;
+        }
+    }
+    let lamp_rect = Rect::from_min_size(pos2(row.max.x - half, row.min.y), vec2(half, STRIP));
+    if lamp_key(ui, lamp_rect, id.with("lamp key"), "Stays up", sample.shown)
+        .hint("Sample: a key with a lamp, lit while its setting is on.")
+        .clicked()
+    {
+        sample.shown = !sample.shown;
+    }
+    let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 32.0), Sense::hover());
+    let mut x = row.min.x;
+    for (salt, look, tall) in [("card key", CapsKey::card(), 28.0), ("sheet key", CapsKey::sheet(), 32.0)] {
+        let wide = caps_key_width(ui, "Change\u{2026}", look);
+        let rect = Rect::from_min_size(pos2(x, row.min.y), vec2(wide, tall));
+        caps_key(ui, rect, id.with(salt), "Change\u{2026}", look).hint("Sample: a key of small capitals.");
+        x += wide + 8.0;
+    }
     ui.data_mut(|data| data.insert_temp(id, sample));
 }
 

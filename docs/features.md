@@ -2725,6 +2725,19 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   SoftPresenter quits. If its copy is gone at a start the screens are black, the log says so
   once, and `sp status` says its picture is missing. Reading the picture and drawing it ask
   for no redraws of their own: with nothing changing, nothing is drawn.
+  **Settings › Screens** has its card under the screens' cards: the picture (the word BLACK
+  with none), its name, a line saying where it shows and where not and why ("Shows on Main
+  projector. Not on Stream (see-through), Lobby (no media layer). Never on a stage screen."),
+  the keys **Change…** and **Remove** (**Choose a Picture…** with none), and, while one is
+  set, **Size** (Fill the screen, or Fit inside it) and **After quitting** (the lamp key
+  **Always stays up**, lit to begin with), which are kept when the picture changes. With its
+  picture missing the card says "The backdrop's picture is missing." and offers Choose a
+  Picture… and Remove. **Choose a Backdrop** is the window those keys open: every picture in
+  the media bin (never a video or a video input), All Media or one media playlist's pictures
+  (only the media playlists that have a picture are offered), a box that leaves the pictures
+  whose name has what is typed, and **From This Computer…**, which takes a picture file as
+  the backdrop without putting it in the media bin. A click on a picture sets it and closes
+  the window; Cancel and Escape close it and change nothing.
 - **A screen switched off keeps where it goes.** Its card's On key in Settings › Screens, Off
   under Output in the screen editor in Settings › Screens, the X on a screen that fills a display, closing a
   screen's window and `sp screen set SCREEN output=off` all do the same: the screen stops going

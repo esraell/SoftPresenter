@@ -225,5 +225,12 @@
   "quickhelp.transition.sheet": "Todos los tipos de cambio entre diapositivas, con su duración y su dirección.",
   "quickhelp.backdrop.clear": "Quita el telón de fondo. Las pantallas vuelven a estar en negro cuando no se muestra nada.",
   "quickhelp.backdrop.set": "Usa esta imagen como telón de fondo.",
-  "quickhelp.backdrop.tag": "Las pantallas muestran esta imagen donde estarían en negro."
+  "quickhelp.backdrop.tag": "Las pantallas muestran esta imagen donde estarían en negro.",
+  "quickhelp.backdrop.choose": "Elige la imagen que muestran las pantallas del público donde estarían en negro.",
+  "quickhelp.backdrop.fit": "Llena la pantalla con el telón de fondo, o muéstralo entero.",
+  "quickhelp.backdrop.keep": "Encendida, el telón de fondo está aquí cada vez que se abre SoftPresenter. Apagada, se va cuando SoftPresenter se cierra.",
+  "quickhelp.backdrop.playlist": "Muestra todas las imágenes, o solo las de esta lista multimedia.",
+  "quickhelp.backdrop.find": "Escribe parte del nombre de una imagen para dejar solo esas.",
+  "quickhelp.backdrop.cancel": "Cierra esta ventana y deja el telón de fondo como está.",
+  "quickhelp.backdrop.computer": "Elige un archivo de imagen de este ordenador. Pasa a ser el telón de fondo sin entrar en la bandeja multimedia."
 }

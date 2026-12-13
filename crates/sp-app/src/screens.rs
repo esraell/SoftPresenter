@@ -498,6 +498,40 @@ pub enum NoBackdrop {
 /// the media layer and is neither see-through nor a key. The one rule, for the screens'
 /// drawing (which knows a screen by its look) and for the line on the Backdrop's card.
 /// "What the room sees" (the Program preview, an audience look with every layer) shows it.
+/// Where the Backdrop shows, as its card in Settings › Screens says it: the audience screens
+/// that show it, those that don't with why (a key is passed over: it is the other half of a
+/// screen that is named), and that no stage screen ever does. "Shows on Main projector, Lobby.
+/// Not on Stream (see-through). Never on a stage screen."
+pub fn backdrop_where(screens: &[Screen]) -> String {
+    use crate::i18n::{t, tf};
+    let (mut shows, mut not) = (Vec::new(), Vec::new());
+    for screen in screens {
+        let name = [("name", screen.name.as_str())];
+        match shows_backdrop(screen.kind, &screen.look) {
+            Ok(()) => shows.push(screen.name.clone()),
+            Err(NoBackdrop::SeeThrough) => {
+                not.push(tf("settings.backdrop.not.see_through", "{name} (see-through)", &name))
+            }
+            Err(NoBackdrop::NoMedia) => {
+                not.push(tf("settings.backdrop.not.no_media", "{name} (no media layer)", &name))
+            }
+            Err(NoBackdrop::Stage | NoBackdrop::Key) => {}
+        }
+    }
+    let mut said = if shows.is_empty() {
+        t("settings.backdrop.shows.none", "No audience screen shows it.").to_owned()
+    } else {
+        tf("settings.backdrop.shows", "Shows on {names}.", &[("names", &shows.join(", "))])
+    };
+    if !not.is_empty() {
+        said.push(' ');
+        said.push_str(&tf("settings.backdrop.not", "Not on {names}.", &[("names", &not.join(", "))]));
+    }
+    said.push(' ');
+    said.push_str(t("settings.backdrop.never_stage", "Never on a stage screen."));
+    said
+}
+
 pub fn shows_backdrop(kind: Kind, look: &Look) -> Result<(), NoBackdrop> {
     if kind == Kind::Stage {
         Err(NoBackdrop::Stage)

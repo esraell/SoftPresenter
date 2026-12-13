@@ -536,5 +536,6 @@
   "notices.backdrop.set": "{name} es el telón de fondo: las pantallas lo muestran donde estaban en negro.",
   "notices.backdrop.removed": "Sin telón de fondo: las pantallas están en negro cuando no se muestra nada.",
   "notices.backdrop.no_folder": "SoftPresenter no tiene una carpeta donde guardar la imagen del telón de fondo.",
-  "notices.undo.kind.backdrop": "telón de fondo"
+  "notices.undo.kind.backdrop": "telón de fondo",
+  "notices.dialog.backdrop": "Elige una imagen para el telón de fondo"
 }

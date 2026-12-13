@@ -130,6 +130,11 @@ impl Picture {
         self.image.data.data()
     }
 
+    /// Whether a pixel's four bytes have blue first (red first otherwise).
+    pub fn blue_first(&self) -> bool {
+        self.image.format == ImageFormat::Bgra8
+    }
+
     pub fn width(&self) -> u32 {
         self.image.width
     }

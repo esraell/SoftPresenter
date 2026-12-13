@@ -294,8 +294,46 @@ impl Reader {
 pub enum Request {
     /// Use this item of the media bin (by its id).
     Item(Uuid),
+    /// Use this picture file, without putting it in the bin.
+    File(PathBuf),
+    /// Open the computer's file window for a picture.
+    AskFile,
     /// Take it away: the screens are black again when nothing is showing.
     Remove,
+}
+
+/// The backdrop's small picture as a picture the window can draw (for its card in Settings),
+/// and its size: made of the small copy the first time it is asked for, and again when the
+/// backdrop is another. None with no backdrop, or while its picture is being read or missing.
+pub fn texture(ctx: &egui::Context, state: &mut crate::home::HomeState) -> Option<(egui::TextureId, egui::Vec2)> {
+    let Some(id) = state.backdrop.as_ref().map(|backdrop| backdrop.id) else {
+        state.backdrop_texture = None;
+        return None;
+    };
+    if state.backdrop_texture.as_ref().is_none_or(|(of, _)| *of != id) {
+        state.backdrop_texture = None;
+        let (_, small) = state.backdrop_small.as_ref().filter(|(of, _)| *of == id)?;
+        let size = [small.width() as usize, small.height() as usize];
+        // The reader's pixels have straight alpha, with red or blue first.
+        let mut pixels = small.pixels().to_vec();
+        if small.blue_first() {
+            for pixel in pixels.as_chunks_mut::<4>().0 {
+                pixel.swap(0, 2);
+            }
+        }
+        let image = egui::ColorImage::from_rgba_unmultiplied(size, &pixels);
+        state.backdrop_texture = Some((id, ctx.load_texture("backdrop", image, egui::TextureOptions::LINEAR)));
+    }
+    let (_, texture) = state.backdrop_texture.as_ref()?;
+    Some((texture.id(), texture.size_vec2()))
+}
+
+/// The part of a picture `size` across that fills a place of `place`'s shape, cut evenly at
+/// the two sides that hang over: as the texture's own coordinates, 0 to 1.
+pub fn covering(size: egui::Vec2, place: egui::Vec2) -> egui::Rect {
+    let (have, want) = (size.x / size.y.max(1.0), place.x / place.y.max(1.0));
+    let (across, down) = if have > want { (want / have, 1.0) } else { (1.0, have / want) };
+    egui::Rect::from_center_size(egui::pos2(0.5, 0.5), egui::vec2(across, down))
 }
 
 /// True for an item of the media bin a backdrop can be made from: a picture, never a video or
@@ -393,6 +431,16 @@ impl crate::App {
                 // Its menu offers it for pictures only; asked for a video all the same, it says why.
                 self.set_backdrop(&item.path, &item.name, Some(item.id))
             }
+            Request::File(path) => self.set_backdrop(&path, "", None),
+            Request::AskFile => {
+                let window = crate::dialogs::Files::new(
+                    crate::dialogs::Choose::File,
+                    t("notices.dialog.backdrop", "Choose a Picture for the Backdrop"),
+                )
+                .filter(t("notices.dialog.filter.pictures", "Pictures"), &crate::media::PICTURES);
+                self.ask(crate::dialogs::For::Backdrop, crate::dialogs::Window::Files(window));
+                return;
+            }
             Request::Remove => {
                 self.remove_backdrop();
                 return;
@@ -427,6 +475,9 @@ impl crate::App {
                 output.send(crate::output::OutputMsg::Backdrop(told));
             }
             self.backdrop_sent = shown;
+            // The small copy, for its card in Settings.
+            state.backdrop_small =
+                shown.and_then(|(id, _)| self.backdrop_reader.read(id).map(|read| (id, read.small.clone())));
             window = true;
         }
         if window {

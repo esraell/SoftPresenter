@@ -13943,6 +13943,11 @@ impl App {
                             state.whats_new.scroll_to_end();
                         }
                     }
+                    // Testing aid: Screens with the Choose a Backdrop window open over it.
+                    "backdrop-choose" => {
+                        state.preferences_pane = home::Pane::Screens;
+                        state.backdrop_choosing = Some(Default::default());
+                    }
                     // Any page by its name ("phone-remote", "key mappings", "mcp").
                     other => {
                         if let Some(found) = home::Pane::named(other) {

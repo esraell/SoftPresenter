@@ -600,6 +600,9 @@ pub enum For {
     AddMedia {
         playlist: Option<Uuid>,
     },
+    /// From This Computer… in Choose a Backdrop: a picture file to be the backdrop, without going
+    /// into the media bin.
+    Backdrop,
     /// Locate… on a media bin item that is missing or can't be read (by its id): where its file
     /// is now.
     LocateMedia {
@@ -664,6 +667,7 @@ impl Purpose for For {
             For::FollowFolder { .. } => "Folder to Follow",
             For::AddMedia { .. } => "Add Media",
             For::LocateMedia { .. } => "Locate Media",
+            For::Backdrop => "Backdrop Picture",
             For::ExportVideos { .. } => "Export Songs (videos?)",
             For::ExportTo { .. } => "Export Songs (where?)",
             For::SongReport { .. } => "Save Song Report",
@@ -725,6 +729,17 @@ impl crate::App {
             For::AddMedia { playlist } => {
                 for path in answer.paths() {
                     self.add_dropped_file_to(&path, playlist);
+                }
+            }
+            // The file becomes the backdrop, and the window that asked closes; with none
+            // chosen it is still open.
+            For::Backdrop => {
+                if let Some(path) = answer.paths().into_iter().next()
+                    && let Some(running) = self.running.as_mut()
+                {
+                    running.home_state.backdrop_request = Some(crate::backdrop::Request::File(path));
+                    running.home_state.backdrop_choosing = None;
+                    running.home_window.request_redraw();
                 }
             }
             For::LocateMedia { item } => {

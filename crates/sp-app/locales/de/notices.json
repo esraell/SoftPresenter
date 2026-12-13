@@ -536,5 +536,6 @@
   "notices.backdrop.set": "{name} ist das Grundbild: Die Bildschirme zeigen es, wo sie schwarz waren.",
   "notices.backdrop.removed": "Kein Grundbild: Die Bildschirme sind schwarz, wenn nichts gezeigt wird.",
   "notices.backdrop.no_folder": "SoftPresenter hat keinen Ordner, um das Bild des Grundbilds abzulegen.",
-  "notices.undo.kind.backdrop": "Grundbild"
+  "notices.undo.kind.backdrop": "Grundbild",
+  "notices.dialog.backdrop": "Bild für das Grundbild wählen"
 }

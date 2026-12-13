@@ -536,5 +536,6 @@
   "notices.backdrop.set": "{name} — тепер заставка: екрани показують її там, де були чорними.",
   "notices.backdrop.removed": "Заставки немає: екрани чорні, коли нічого не показується.",
   "notices.backdrop.no_folder": "SoftPresenter не має папки, де зберігати зображення заставки.",
-  "notices.undo.kind.backdrop": "заставка"
+  "notices.undo.kind.backdrop": "заставка",
+  "notices.dialog.backdrop": "Виберіть зображення для заставки"
 }

@@ -21,6 +21,7 @@ use crate::screens::{Kind, Output, Screen};
 use crate::icons::{self, Icon};
 use crate::quick_help::Hint;
 
+pub(crate) mod backdrop_sheet;
 mod new_sheet;
 pub(crate) mod settings;
 mod slides;
@@ -631,6 +632,12 @@ pub struct HomeState {
     pub backdrop_missing: bool,
     /// A change of the backdrop's picture asked for.
     pub backdrop_request: Option<crate::backdrop::Request>,
+    /// The Choose a Backdrop window, while it is open (`home/backdrop_sheet.rs`).
+    pub backdrop_choosing: Option<backdrop_sheet::Choosing>,
+    /// The backdrop's small picture once it is read (by the backdrop's id), and the picture
+    /// the window draws of it on its card in Settings, made when first drawn.
+    pub backdrop_small: Option<(sp_model::Uuid, sp_render::Picture)>,
+    pub backdrop_texture: Option<(sp_model::Uuid, egui::TextureHandle)>,
     /// Songs taken out of the library this run, by their place in the show.
     pub removed_songs: Vec<usize>,
     /// The copies made this run with Duplicate, each with its original, by their places in the
@@ -2463,6 +2470,9 @@ impl Default for HomeState {
             backdrop: None,
             backdrop_missing: false,
             backdrop_request: None,
+            backdrop_choosing: None,
+            backdrop_small: None,
+            backdrop_texture: None,
             library_search: None,
             song_finder: SongFinder::default(),
             find_results: FindResults::default(),
@@ -2691,6 +2701,7 @@ impl HomeState {
             self.screen_details_open = false;
         }
         self.keys_card.stop();
+        self.backdrop_choosing = None;
         self.whats_new.close();
         crate::end_look::settings_closed(self);
         if self.report_request.shown_in(crate::report_request::Place::Settings) {
@@ -2706,6 +2717,7 @@ impl HomeState {
             && (self.whats_new.is_open()
                 || self.report_request.shown
                 || self.ndi_download.shown_in().is_some()
+                || self.backdrop_choosing.is_some()
                 || self.end_look.is_some_and(|open| open.door == crate::end_look::Door::Settings))
     }
 
@@ -3922,6 +3934,8 @@ fn home_view(
     new_sheet::new_sheet(ui, state);
     // The window that chooses a video input, from the Add Video Input tile or a tile's menu.
     crate::video_inputs::window(ui, show, state, &mut *thumb);
+    // Choose a Backdrop, from the Backdrop's card in Settings › Screens.
+    backdrop_sheet::window(ui, show, state, &mut *thumb);
     // The Free Songbooks window, from the File menu (its downloads go on when it is closed).
     if state.free_songbooks.open {
         crate::free_songbooks::window(ui.ctx(), &mut state.free_songbooks);

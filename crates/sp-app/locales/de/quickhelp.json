@@ -225,5 +225,12 @@
   "quickhelp.transition.sheet": "Alle Arten von Folienwechseln, mit Dauer und Richtung.",
   "quickhelp.backdrop.clear": "Das Grundbild wegnehmen. Die Bildschirme sind wieder schwarz, wenn nichts gezeigt wird.",
   "quickhelp.backdrop.set": "Dieses Bild als Grundbild verwenden.",
-  "quickhelp.backdrop.tag": "Die Bildschirme zeigen dieses Bild, wo sie schwarz wären."
+  "quickhelp.backdrop.tag": "Die Bildschirme zeigen dieses Bild, wo sie schwarz wären.",
+  "quickhelp.backdrop.choose": "Das Bild wählen, das die Publikumsbildschirme zeigen, wo sie schwarz wären.",
+  "quickhelp.backdrop.fit": "Den Bildschirm mit dem Grundbild füllen oder es ganz zeigen.",
+  "quickhelp.backdrop.keep": "Leuchtet sie, ist das Grundbild bei jedem Öffnen von SoftPresenter da. Dunkel, verschwindet es, wenn SoftPresenter beendet wird.",
+  "quickhelp.backdrop.playlist": "Alle Bilder zeigen oder nur die dieser Medienliste.",
+  "quickhelp.backdrop.find": "Einen Teil eines Bildnamens tippen, damit nur diese Bilder bleiben.",
+  "quickhelp.backdrop.cancel": "Dieses Fenster schließen und das Grundbild lassen, wie es ist.",
+  "quickhelp.backdrop.computer": "Eine Bilddatei auf diesem Computer wählen. Sie wird das Grundbild, ohne in die Medien zu kommen."
 }
