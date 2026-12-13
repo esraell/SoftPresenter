@@ -4,7 +4,7 @@
 
 > Translated from [CHANGELOG.md](../../../../CHANGELOG.md); not yet reviewed by a native Ukrainian speaker. Every `## ` heading and every `### New`, `### Better` and `### Fixed` stays exactly as CHANGELOG.md writes it. What's new shows a version in Ukrainian when this file has it, and in English otherwise. See docs/translating.md.
 
-## 0.9.0-dev.35 — 10 December 2026 (development build)
+## 0.9.0-dev.35 — 13 December 2026 (development build)
 
 Головне вікно має новий вигляд і власні шрифти, під попереднім переглядом є кнопки керування відео, а до медіатеки можна додавати відеовходи NDI.
 

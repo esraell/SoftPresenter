@@ -4,7 +4,7 @@
 
 > Translated from [CHANGELOG.md](../../../../CHANGELOG.md); not yet reviewed by a native Russian speaker. Every `## ` heading and every `### New`, `### Better` and `### Fixed` stays exactly as CHANGELOG.md writes it. What's new shows a version in Russian when this file has it, and in English otherwise. See docs/translating.md.
 
-## 0.9.0-dev.35 — 10 December 2026 (development build)
+## 0.9.0-dev.35 — 13 December 2026 (development build)
 
 У главного окна новый вид и свои шрифты, под предпросмотром появились кнопки управления видео, а в медиатеку можно добавлять видеовходы NDI.
 

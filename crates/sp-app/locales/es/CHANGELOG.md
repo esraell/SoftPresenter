@@ -4,7 +4,7 @@ Traducido de CHANGELOG.md, versión por versión. Aún no lo ha revisado un habl
 
 > Translated from [CHANGELOG.md](../../../../CHANGELOG.md); not yet reviewed by a native Spanish speaker. Every `## ` heading and every `### New`, `### Better` and `### Fixed` stays exactly as CHANGELOG.md writes it. What's new shows a version in Spanish when this file has it, and in English otherwise. See docs/translating.md.
 
-## 0.9.0-dev.35 — 10 December 2026 (development build)
+## 0.9.0-dev.35 — 13 December 2026 (development build)
 
 La ventana principal estrena aspecto y tipografías propias, el vídeo que está en marcha tiene controles bajo la vista previa y las entradas de vídeo NDI se pueden añadir a la mediateca.
 

@@ -7,7 +7,7 @@ Versions are numbered 0.x until version 1, and until then things may still chang
 
 Nothing yet.
 
-## 0.9.0-dev.35 — 10 December 2026 (development build)
+## 0.9.0-dev.35 — 13 December 2026 (development build)
 
 The main window takes the new look and its own typefaces, the playing video gets controls under the preview, and video inputs from NDI go in the media bin.
 
@@ -16,6 +16,9 @@ The main window takes the new look and its own typefaces, the playing video gets
 - **Video inputs from NDI.** The Add Video Input tile at the end of the media strip opens a window with every NDI source on the network, each with its live picture; a click on one adds it to the media. A click on its tile shows it behind the words like a video, it can go in a media playlist, and its sound plays unless the item is muted. While one is on screen, the preview has a sound meter for each channel, its Sound key, and a Stats box with the picture's size and rate, the pictures received and dropped, and the sound's channels and rate.
 - **A song report for CCLI.** File › Song Report… on a Mac, or Settings › Slides › Song Report on Windows and Linux, saves which songs were shown in a date range, with their CCLI numbers and how many times each was used (once for each playlist item a day), ready for CCLI reporting.
 - **OpenLyrics songs.** Song files in the open OpenLyrics format (.xml) import like other song files, with their sections, order, authors, CCLI number and a second language.
+- **A backdrop instead of black.** One picture can stand where the audience screens would be black: choose it in Settings › Screens, or with Use as Backdrop in a picture's ⋯ menu. Clear All comes back to it, and keyed outputs and stage screens never show it.
+- **NDI over Wi-Fi.** When NDI goes over Wi-Fi, or may because Wi-Fi is on beside a wired network, a notice says it can make NDI video jittery and what keeps it steady.
+- **Put playlists and libraries in order.** Drag a playlist or a library up or down in the left column, as songs in a playlist are dragged; the order is kept, and is the same on the phone page.
 
 ### Better
 
@@ -40,6 +43,9 @@ The main window takes the new look and its own typefaces, the playing video gets
 - **Less memory with built-in graphics on Windows.** On a test PC whose graphics are part of the processor, the app used 360–390 MB with a video playing, where it used about 420.
 - **In the background on Windows.** SoftPresenter asks Windows not to slow it down while another program is in front.
 - **Commands that wait finish sooner.** A command that waits for a job (`--wait`, `update check`, `songs find`, installing a Bible) checks on it 25 ms after the reply, not half a second later.
+- **DeckLink outputs say why.** When a DeckLink output isn't going out, at start or later, a notice says why (Desktop Video missing or too old, no DeckLink device seen, the chosen device missing or in use by another program, or a profile, format or keying it can't do) and what to do, and another says when it goes out again.
+- **Book suggestions in your Bibles' languages.** Typing a book on the Bible page suggests names only in the languages of the Bibles in use and the language the page reads in, not in every language SoftPresenter knows.
+- **Add songs keys.** Import Folder and Free Songbooks at the end of the list of playlists and libraries are now two clear keys under ADD SONGS, each saying what it does.
 - **More Quick Help.** With ? on, the clock in the top bar and the editor's alignment keys say what they do.
 
 ### Fixed
@@ -56,6 +62,10 @@ The main window takes the new look and its own typefaces, the playing video gets
 - **The SLIDE key while the words are hidden.** While a slide's words are hidden (Esc, with Settings › Keys set to Like SoftProjector), the SLIDE key is dark, since the audience sees no words. Show Again lights it again, and a click on it still clears the slide.
 - **Videos starting on PCs with built-in graphics.** The first picture of a video could freeze the screens and the window for up to a second. In 19 test runs on such a PC it didn't happen.
 - **Playing audio from a phone, a script or an assistant.** The window no longer freezes for up to five seconds while the track opens.
+- **A verse past the end of its chapter.** On the Bible page, a verse typed past the end of its chapter (Psalm 20:11, where Psalm 20 has 9 verses) opened a verse of the next psalm when the first Bible numbers the psalms differently; it now opens the chapter's last verse and says how many verses the chapter has.
+- **Playlist titles follow their songs.** A song in a playlist kept the title it had when it was added, so a song renamed or repaired in the library (such as a Russian title garbled by an old import) still showed the old title there; it now shows the song's title.
+- **Apostrophes in pasted lyrics.** Lyrics pasted from a web page, an email or a message could show HTML codes on the slides ("you&#39;re" for "you're"); SoftPresenter now turns them into the characters they stand for when lyrics are pasted, typed into a new song or imported, and repairs songs already saved with them.
+- **Smooth shadows.** A box's, shape's or words' shadow with a large blur showed as hard bands; boxes now get a true blur, and other shapes and words a finer, smooth one.
 
 ## 0.9.0-dev.34 — 9 December 2026 (development build)
 
