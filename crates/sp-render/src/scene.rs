@@ -2173,7 +2173,8 @@ fn shadow_layers(std_dev: f64, alpha: f32, group_alpha: f32, count: usize) -> im
     let tail = (-0.5_f64 * 2.5 * 2.5).exp();
     let mut coverage = 0.0;
     (1..=count).map(move |step| {
-        let weight = 1.0 - (step as f64 - 0.5) / count as f64;
+        // The first, faintest layer reaches furthest out: its level sits at the tail.
+        let weight = (step as f64 - 0.5) / count as f64;
         let radius = std_dev * (-2.0 * (tail + (1.0 - tail) * weight).ln()).sqrt();
         let level = (f64::from(alpha) * 255.0 * step as f64 / count as f64).round();
         let target = level / (255.0 * f64::from(group_alpha));
