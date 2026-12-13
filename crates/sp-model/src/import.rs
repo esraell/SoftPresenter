@@ -5,7 +5,7 @@
 //!
 //! What is understood:
 //! - SoftPresenter's own song text (`[Verse 1]` headers, `--` before a translation): read as it
-//!   is, unchanged, slide for slide.
+//!   is, slide for slide.
 //! - Plain text whose sections start with a line of their own naming them ("Verse 1", "Chorus",
 //!   "Bridge", "Pre-Chorus", "Tag"…, or in Russian and Ukrainian "Куплет 1", "Припев",
 //!   "Приспів"…), with or without a colon, in any case. That takes in songs written the way
@@ -59,9 +59,10 @@ pub enum SongTextMode {
 }
 
 /// Reads a song and reports whether its lyrics were paired. Uses `title` when the file gives
-/// none, and chooses the arrangement implied by its sections.
+/// none, decodes references in the title and lyrics, and chooses the arrangement implied by its sections.
 pub fn import_song_text(title: &str, text: &str, mode: SongTextMode) -> (Presentation, bool) {
     let (mut song, paired) = read_song_text(title, text, mode);
+    song.decode_lyric_references();
     if song.arrangement.is_none() {
         song.follow_parts_as_text(crate::CHORUS_AFTER_EACH_VERSE);
     }

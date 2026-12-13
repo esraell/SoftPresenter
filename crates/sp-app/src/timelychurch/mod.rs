@@ -230,49 +230,7 @@ const LONGEST_NAME: usize = 300;
 /// log.
 fn plain(text: &str) -> String {
     let start: String = text.chars().take(LONGEST_NAME * 20).collect();
-    crate::mcp::plain_line(&unescaped(&start), LONGEST_NAME - 1)
-}
-
-/// The text with its HTML escapes turned back into their letters.
-fn unescaped(text: &str) -> String {
-    if !text.contains('&') {
-        return text.to_owned();
-    }
-    let mut out = String::with_capacity(text.len());
-    let mut rest = text;
-    while let Some(at) = rest.find('&') {
-        out.push_str(&rest[..at]);
-        rest = &rest[at..];
-        let decoded = rest.find(';').filter(|end| *end <= 10).and_then(|end| {
-            let letter = match &rest[1..end] {
-                "amp" => Some('&'),
-                "lt" => Some('<'),
-                "gt" => Some('>'),
-                "quot" => Some('"'),
-                "apos" => Some('\''),
-                "nbsp" => Some(' '),
-                code => code
-                    .strip_prefix("#x")
-                    .or_else(|| code.strip_prefix("#X"))
-                    .and_then(|hex| u32::from_str_radix(hex, 16).ok())
-                    .or_else(|| code.strip_prefix('#').and_then(|dec| dec.parse().ok()))
-                    .and_then(char::from_u32),
-            }?;
-            Some((letter, end))
-        });
-        match decoded {
-            Some((letter, end)) => {
-                out.push(letter);
-                rest = &rest[end + 1..];
-            }
-            None => {
-                out.push('&');
-                rest = &rest[1..];
-            }
-        }
-    }
-    out.push_str(rest);
-    out
+    crate::mcp::plain_line(&sp_model::decode_html_references(&start), LONGEST_NAME - 1)
 }
 
 #[cfg(test)]

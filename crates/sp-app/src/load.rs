@@ -25,6 +25,8 @@ pub struct Loaded {
     /// ([`load_library`]), so the start doesn't ask the system about each file again. `None`
     /// from [`load_songs`], whose song may be saved to another file than the one read.
     pub stamp: Option<crate::outside::Stamp>,
+    /// Startup repaired references in the title or slide text, so the song needs saving.
+    pub repaired_lyrics: bool,
 }
 
 /// A song file of the library that couldn't be read at start. It stays listed ("can't be
@@ -124,16 +126,16 @@ fn library_readers(files: usize) -> usize {
 fn load_library_by(paths: &[PathBuf], readers: usize) -> (Vec<Loaded>, Vec<Unreadable>) {
     let mut songs = Vec::new();
     let mut unreadable = Vec::new();
-    for (path, read) in paths.iter().zip(in_order(paths, readers, |path| read_song(path))) {
-        let read = read.map_err(|why| why.words()).and_then(|(song, stamp)| {
-            if song.slide_count() == 0 {
+    for (path, read) in paths.iter().zip(in_order(paths, readers, |path| read_song(path, true))) {
+        let read = read.map_err(|why| why.words()).and_then(|loaded| {
+            if loaded.song.slide_count() == 0 {
                 Err(t("notices.import.no_slides_reason", "no slides found").to_owned())
             } else {
-                Ok((song, stamp))
+                Ok(loaded)
             }
         });
         match read {
-            Ok((song, stamp)) => songs.push(Loaded { song, path: path.clone(), stamp }),
+            Ok(loaded) => songs.push(loaded),
             Err(reason) => unreadable.push(Unreadable::of(path, reason)),
         }
     }
@@ -884,7 +886,7 @@ fn document_text(_path: &Path) -> Result<String, String> {
 
 /// Reads one of SoftPresenter's own song files.
 pub fn read_song_file(path: &Path) -> Result<Presentation, String> {
-    read_song(path).map(|(song, _)| song).map_err(|why| why.words())
+    read_song(path, false).map(|loaded| loaded.song).map_err(|why| why.words())
 }
 
 /// Why a song file couldn't be read, kept as what it is until it is said: a thread of the
@@ -909,14 +911,16 @@ impl NotRead {
 
 /// [`read_song_file`], with why it couldn't be read not said yet, and the file's stamp from
 /// what the system said of it before it was read (`outside::stamp_of`).
-fn read_song(path: &Path) -> Result<(Presentation, Option<crate::outside::Stamp>), NotRead> {
+fn read_song(path: &Path, repair_lyrics: bool) -> Result<Loaded, NotRead> {
     let meta = std::fs::metadata(path).map_err(|e| NotRead::System(e.to_string()))?;
     if meta.len() > LARGEST_SONG_FILE * 4 {
         return Err(NotRead::TooLarge);
     }
     let text = std::fs::read_to_string(path).map_err(|e| NotRead::System(e.to_string()))?;
-    let song = from_json(&text).map_err(NotRead::Reader)?;
-    Ok((song, crate::outside::stamp_of(&meta)))
+    let (song, repaired_lyrics) =
+        if repair_lyrics { sp_model::from_library_json(&text) } else { from_json(&text).map(|song| (song, false)) }
+            .map_err(NotRead::Reader)?;
+    Ok(Loaded { song, path: path.to_owned(), stamp: crate::outside::stamp_of(&meta), repaired_lyrics })
 }
 
 /// True for a SoftPresenter song file, of either extension.
@@ -1063,7 +1067,7 @@ fn load_one(path: &Path, songs: &mut Vec<Loaded>, problems: &mut Vec<String>) {
             &[("file", &path.display().to_string())],
         ));
     }
-    songs.push(Loaded { song, path: path.to_owned(), stamp: None });
+    songs.push(Loaded { song, path: path.to_owned(), stamp: None, repaired_lyrics: false });
 }
 
 #[cfg(test)]
@@ -1644,6 +1648,24 @@ mod tests {
         let (songs, problems) = load_songs(&[path]);
         assert!(problems.is_empty(), "{problems:?}");
         assert_eq!(songs[0].song.slide(0).unwrap().1.text_for(&Role::primary()), Some("Свет над рекой"));
+    }
+
+    #[test]
+    fn text_imports_decode_lyric_references() {
+        let dir = TempDir::new("lyric-references");
+        let plain = dir.write("Plain.txt", b"[Verse 1]\nyou&#39;re &amp;#39;\n");
+        let chords = dir.write("Chords.cho", b"{title: Tom &amp; Jerry}\n[G]you&#39;re &amp;#39;\n");
+        let xml = dir.write(
+            "Lyrics.xml",
+            br#"<song xmlns="http://openlyrics.info/namespace/2009/song">
+                <lyrics><verse name="v1"><lines>you&amp;#39;re &amp;amp;#39;</lines></verse></lyrics>
+                </song>"#,
+        );
+        for (path, title) in [(plain, "Plain"), (chords, "Tom & Jerry"), (xml, "Lyrics")] {
+            let song = import_file(&path).unwrap();
+            assert_eq!(song.title, title);
+            assert_eq!(song.slide(0).unwrap().1.text_for(&Role::primary()), Some("you're &#39;"));
+        }
     }
 
     #[test]

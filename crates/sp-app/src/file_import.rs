@@ -693,7 +693,7 @@ impl App {
                     file.clone(),
                     crate::writer::Kind::Song,
                     crate::writer::Guard::Unchanged(None),
-                    move || sp_model::to_json(&song).into_bytes(),
+                    move || sp_model::to_library_json(&song).into_bytes(),
                 );
                 save.make_folder = true;
                 let seq = self.writer.write(save);
@@ -701,7 +701,7 @@ impl App {
             } else {
                 self.unsaved.retain(|index| *index != at);
                 self.writer.then(move || match std::fs::read(&file) {
-                    Ok(bytes) if bytes == sp_model::to_json(&song).as_bytes() => std::fs::remove_file(&file)
+                    Ok(bytes) if bytes == sp_model::to_library_json(&song).as_bytes() => std::fs::remove_file(&file)
                         .map_err(|error| format!("Could not undo the import of {}: {error}", song.title)),
                     Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
                     _ => Err(format!("Could not undo the import of {} because its file changed.", song.title)),

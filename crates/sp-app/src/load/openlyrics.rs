@@ -529,6 +529,9 @@ fn present(song: &Song, title: &str, pair: bool) -> (Presentation, usize) {
     }
     // As a text import's: without an order of its own, the chorus is sung after each verse where
     // that changes the written order.
+    // XML escaping has been read by the parser. Decode any HTML references carried in the
+    // resulting title and lyrics, as for lyrics from a plain-text file.
+    made.decode_lyric_references();
     made.follow_parts_as_text(CHORUS_AFTER_EACH_VERSE);
     (made, pairs)
 }

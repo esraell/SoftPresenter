@@ -24,12 +24,24 @@ pub const FORMAT_VERSION: u32 = 5;
 struct File {
     format: String,
     version: u32,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    lyrics_references_checked: bool,
     #[serde(flatten)]
     presentation: Presentation,
 }
 
 /// Writes a presentation as a JSON document, laid out to be read by people too.
 pub fn to_json(presentation: &Presentation) -> String {
+    write_json(presentation, false)
+}
+
+/// Writes a library song, marking any references that should survive the startup repair.
+/// For instance, decoding `&amp;#39;` once deliberately leaves `&#39;` in the words.
+pub fn to_library_json(presentation: &Presentation) -> String {
+    write_json(presentation, presentation.lyrics_have_references())
+}
+
+fn write_json(presentation: &Presentation, lyrics_references_checked: bool) -> String {
     let goes_to_songs = presentation
         .slides()
         .any(|(_, slide)| slide.actions.iter().any(|action| matches!(action, crate::ShowAction::Song { .. })));
@@ -53,7 +65,8 @@ pub fn to_json(presentation: &Presentation) -> String {
     } else {
         1
     };
-    let file = File { format: FORMAT_NAME.to_owned(), version, presentation: presentation.clone() };
+    let file =
+        File { format: FORMAT_NAME.to_owned(), version, lyrics_references_checked, presentation: presentation.clone() };
     // A presentation has no value that JSON cannot hold, so this cannot fail.
     let mut text = serde_json::to_string_pretty(&file).unwrap_or_default();
     text.push('\n');
@@ -62,6 +75,17 @@ pub fn to_json(presentation: &Presentation) -> String {
 
 /// Reads a presentation from a JSON document. The error says why not, for the operator.
 pub fn from_json(text: &str) -> Result<Presentation, Reason> {
+    read_json(text).map(|file| file.presentation)
+}
+
+/// Reads a song at startup and reports whether its title or slide text was repaired.
+pub fn from_library_json(text: &str) -> Result<(Presentation, bool), Reason> {
+    let mut file = read_json(text)?;
+    let repaired = !file.lyrics_references_checked && file.presentation.decode_lyric_references();
+    Ok((file.presentation, repaired))
+}
+
+fn read_json(text: &str) -> Result<File, Reason> {
     let value: serde_json::Value = serde_json::from_str(text).map_err(|e| Reason::NotJson(e.to_string()))?;
     if !matches!(value.get("format").and_then(|f| f.as_str()), Some(FORMAT_NAME | OLD_FORMAT_NAME)) {
         return Err(Reason::NotSongFile);
@@ -73,9 +97,7 @@ pub fn from_json(text: &str) -> Result<Presentation, Reason> {
     if version > u64::from(FORMAT_VERSION) {
         return Err(Reason::NewerSongFile { version, reads: FORMAT_VERSION });
     }
-    serde_json::from_value::<File>(value)
-        .map(|file| file.presentation)
-        .map_err(|e| Reason::SongFileDamaged(e.to_string()))
+    serde_json::from_value(value).map_err(|e| Reason::SongFileDamaged(e.to_string()))
 }
 
 #[cfg(test)]

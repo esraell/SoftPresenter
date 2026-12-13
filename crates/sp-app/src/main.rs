@@ -9139,7 +9139,7 @@ impl App {
             return;
         }
         let mut save = writer::Save::new(file.clone(), writer::Kind::Song, self.stamps.guard(&file), move || {
-            sp_model::to_json(&song).into_bytes()
+            sp_model::to_library_json(&song).into_bytes()
         });
         save.make_folder = make_folder;
         save.keep_old_in = keep_old_in;
@@ -9506,7 +9506,7 @@ impl App {
         let song = song.clone();
         let seq =
             self.writer.write(writer::Save::new(file.clone(), writer::Kind::Song, writer::Guard::Any, move || {
-                sp_model::to_json(&song).into_bytes()
+                sp_model::to_library_json(&song).into_bytes()
             }));
         self.stamps.writing(&file, seq);
         self.sources[index] = Some(file);
@@ -10378,7 +10378,7 @@ impl App {
                         let song = Arc::new(song);
                         let written = song.clone();
                         let save = writer::Save::new(file.clone(), writer::Kind::Song, writer::Guard::Any, move || {
-                            sp_model::to_json(&written).into_bytes()
+                            sp_model::to_library_json(&written).into_bytes()
                         });
                         let in_use = self.song_in_use(index, true)
                             || self.unsaved.contains(&index)
@@ -10704,7 +10704,7 @@ impl App {
         // gives its sections and details, and a song with a verse and a chorus sings the chorus
         // after each verse); with none, one empty slide in a first verse, named in the language
         // set ("Verse 1", «Куплет 1»).
-        let (mut parsed, _) = sp_model::import_song_text(&asked.title, &asked.words, sp_model::SongTextMode::AsWritten);
+        let (mut parsed, _) = sp_model::import_song_text("", &asked.words, sp_model::SongTextMode::AsWritten);
         parsed.name_chorus_after(&home::chorus_after_name());
         let mut copyright = parsed.copyright.clone();
         let theme = match asked.theme {
@@ -10757,7 +10757,7 @@ impl App {
         let theme = theme.map(|theme| theme.id);
         sp_model::Presentation {
             id: Uuid::new_v4(),
-            title: asked.title.clone(),
+            title: sp_model::decode_html_references(&asked.title).into_owned(),
             groups,
             copyright,
             theme,
@@ -17475,11 +17475,21 @@ fn main() -> ExitCode {
     let mut stamps = outside::Stamps::default();
     let named = sources.len();
     let mut have: std::collections::HashSet<PathBuf> = sources.iter().flatten().cloned().collect();
+    let mut repaired_lyrics = Vec::new();
     for loaded in made_here {
         if have.insert(loaded.path.clone()) {
+            if loaded.repaired_lyrics {
+                repaired_lyrics.push((songs.len(), loaded.path.clone()));
+            }
             stamps.note_as(&loaded.path, loaded.stamp);
             songs.push(loaded.song);
             sources.push(Some(loaded.path));
+        } else if loaded.repaired_lyrics
+            && let Some(at) = sources[..named].iter().position(|source| source.as_ref() == Some(&loaded.path))
+        {
+            stamps.note_as(&loaded.path, loaded.stamp);
+            songs[at] = loaded.song;
+            repaired_lyrics.push((at, loaded.path));
         }
     }
     // Two empty presentations after the songs hold Bible passages. They have no file.
@@ -17569,7 +17579,10 @@ fn main() -> ExitCode {
     // How the songs named on the command line (whose song file may not be the file read) and
     // each theme file are now, as they were just read.
     for source in sources[..named].iter().flatten() {
-        stamps.note(&load::song_file_for(source));
+        let file = load::song_file_for(source);
+        if !repaired_lyrics.iter().any(|(_, path)| *path == file) {
+            stamps.note(&file);
+        }
     }
     for theme in &themes {
         if let Some(file) = theme_store::file_of(theme) {
@@ -17816,6 +17829,14 @@ fn main() -> ExitCode {
         end_session_asked: false,
         left: false,
     };
+    if !app.options.list_displays && !repaired_lyrics.is_empty() {
+        let count = repaired_lyrics.len();
+        for (at, _) in repaired_lyrics {
+            app.save_song_file(at, None);
+        }
+        let noun = if count == 1 { "song" } else { "songs" };
+        applog::event("songs", &format!("Repaired HTML references in {count} library {noun}"));
+    }
     // Themes changed while loading (a Bible layout brought into the main theme) are handed to
     // the library's writer at once, with the new note of what is in use, so it happens only
     // once; never by a list of the displays, which may run beside the copy running.
@@ -21468,6 +21489,19 @@ mod tests {
         assert_eq!(show.live_media(), Some(video), "still the same video");
         let drawn = audience(&show).expect("on screen");
         assert_eq!((words_of(&drawn), drawn.words_hidden), ("Two".to_owned(), false), "Next shows its words");
+    }
+
+    #[test]
+    fn new_song_decodes_title_and_words() {
+        let asked = home::NewSong {
+            title: "You&#39;re Here".to_owned(),
+            words: "[Verse 1]\nyou&#39;re my God\n".to_owned(),
+            ..Default::default()
+        };
+        let song = App::make_presentation(&asked, &Theme::builtin(), &[]);
+        assert_eq!(song.title, "You're Here");
+        assert_eq!(song.groups[0].name, "Verse 1");
+        assert_eq!(song.groups[0].slides[0].objects[0].as_text(), Some("you're my God"));
     }
 
     #[test]

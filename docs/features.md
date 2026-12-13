@@ -2401,7 +2401,9 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   into; the slides are rebuilt from them and keep their looks, labels and notes, and a song
   with a verse and a chorus sings the chorus after each verse (see Arrangements). Cancel, or
   Escape, closes it without keeping what was typed, and clears nothing on the screens.
-- **Cmd+N** makes a new song.
+- **Cmd+N** makes a new song. HTML character references such as `&#39;` become ordinary
+  characters in a new song's title and words, in imported text lyrics, and when pasted into
+  a slide's text or Edit Words. Existing library songs are repaired when the app starts.
 
 ![The slide editor: a song's slide in English and Russian with the Russian box selected and the inspector's Text tab open](images/editor.png)
 

@@ -353,6 +353,7 @@ impl crate::App {
         let (_, slide) = presentation.slide(index).ok_or("No such slide.")?;
         let which = find_object(slide, object)?;
         let words = words.replace("\\n", "\n");
+        let words = sp_model::decode_html_references(&words);
         let mut changed = slide.clone();
         if !matches!(changed.objects[which].kind, ObjectKind::Text { .. }) {
             return Err(format!("Object {} has no words.", which + 1));
@@ -503,7 +504,7 @@ impl crate::App {
             std::path::Path::new(file).file_name().map_or_else(|| file.clone(), |n| n.to_string_lossy().into_owned());
         let bytes = std::fs::read(file).map_err(|e| format!("Could not read {shown}: {e}"))?;
         let text = sp_model::decode_text(&bytes);
-        let mut song = presentation.reflowed(&text);
+        let mut song = presentation.reflowed(&sp_model::decode_html_references(&text));
         // Words replaced as text: the chorus is sung after each verse, as Edit Words does.
         song.follow_parts_as_text(&crate::home::chorus_after_name());
         if song.slide_count() == 0 {

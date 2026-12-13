@@ -1097,8 +1097,9 @@ fn create_song(args: &Args, app: &dyn App, tool: &str) -> Result<Answer, String>
     let title = word(args, "title", 200)?;
     let text = song_text(args.get("sections").unwrap_or(&Value::Null))?;
     let made = ask(app, tool, vec!["song".into(), "new".into(), title.clone(), "--words".into(), text])?;
-    // Its id, for the playlist, when the title names only it.
-    match ask(app, tool, vec!["song".into(), "info".into(), title]) {
+    // Use the new song's id when the app replies with it. Older copies find it by title.
+    let key = made.data.get("id").and_then(Value::as_str).map_or(title, str::to_owned);
+    match ask(app, tool, vec!["song".into(), "info".into(), key]) {
         Ok(info) => {
             let id = info.data.get("id").cloned().unwrap_or(Value::Null);
             let slides = info.data.get("slides").cloned().unwrap_or(Value::Null);

@@ -4156,44 +4156,44 @@ impl crate::App {
                     ..crate::home::NewSong::default()
                 };
                 self.with_state(|state| state.new_song_request = Some(request));
-                let same =
-                    self.listed_songs().iter().filter(|(_, have)| have.eq_ignore_ascii_case(title.trim())).count();
                 let new_at = self.show.presentations().len();
                 self.handle_songs();
-                let has_words = self
-                    .show
-                    .presentations()
-                    .get(new_at)
-                    .is_some_and(|song| song.slides().any(|(_, slide)| slide.has_song_words()));
+                let made = self.show.presentations().get(new_at);
+                let title = made.map_or(title.trim(), |song| song.title.as_str());
+                let same = self.listed_songs().iter().any(|(at, have)| *at != new_at && have.eq_ignore_ascii_case(title));
+                let has_words = made.is_some_and(|song| song.slides().any(|(_, slide)| slide.has_song_words()));
                 let mut text = match (has_words, &into) {
                     (true, Some(library)) => crate::i18n::tf(
                         "remote.song.made_in",
                         "Made the song {title} into the library {library}.",
-                        &[("title", title.trim()), ("library", library)],
+                        &[("title", title), ("library", library)],
                     ),
                     (true, None) => {
-                        crate::i18n::tf("remote.song.made", "Made the song {title}.", &[("title", title.trim())])
+                        crate::i18n::tf("remote.song.made", "Made the song {title}.", &[("title", title)])
                     }
                     (false, Some(library)) => crate::i18n::tf(
                         "remote.presentation.made_in",
                         "Made the presentation {title} into the library {library}.",
-                        &[("title", title.trim()), ("library", library)],
+                        &[("title", title), ("library", library)],
                     ),
                     (false, None) => crate::i18n::tf(
                         "remote.presentation.made",
                         "Made the presentation {title}.",
-                        &[("title", title.trim())],
+                        &[("title", title)],
                     ),
                 };
-                if same > 0 {
+                if same {
                     text.push(' ');
                     text.push_str(&crate::i18n::tf(
                         "remote.presentation.already_named",
                         "There was already a presentation called {title}; give its number (sp presentations) to tell them apart.",
-                        &[("title", title.trim())],
+                        &[("title", title)],
                     ));
                 }
-                Ok(Reply::done(text))
+                Ok(match made {
+                    Some(song) => Reply::with(text, serde_json::json!({"id": song.id})),
+                    None => Reply::done(text),
+                })
             }
             Some("delete") => {
                 let yes = args.iter().any(|w| w == "--yes");

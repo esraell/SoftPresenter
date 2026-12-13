@@ -606,7 +606,6 @@ impl Services {
         self.changed = true;
         &mut self.list[at]
     }
-
     /// Where a playlist (by its place among the playlists) has this item already, first: the
     /// same song, or the same passage in the same translations (see [`Item::same_as`]). A
     /// playlist takes it again all the same, as another item at its own place; this is for

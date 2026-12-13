@@ -424,7 +424,7 @@ fn html_text(text: &str) -> String {
             _ => {}
         }
     }
-    out.replace("&amp;", "&").replace("&quot;", "\"").replace("&#39;", "'").replace("&lt;", "<").replace("&gt;", ">")
+    sp_model::decode_html_references(&out).into_owned()
 }
 
 /// The title, identifier, language and rights in a Door43 resource's `manifest.yaml`

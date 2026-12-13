@@ -69,8 +69,8 @@ pub enum ObjectKind {
     /// A block of text. Line breaks in `text` are kept. `style` holds what this object sets
     /// for itself; the rest of its look comes from the theme. `spans` holds the words that
     /// look different from the rest, by character (see [`crate::TextSpan`]); they are kept
-    /// sound, and change with the words only through [`crate::edit_text`] (or
-    /// [`Object::replace_text`] and [`Object::set_text`], which call it).
+    /// sound, and move with the words when edited (see [`crate::edit_text`]) or decoded
+    /// (see [`Presentation::decode_lyric_references`]).
     Text {
         text: String,
         #[serde(default, skip_serializing_if = "TextStyle::is_default")]

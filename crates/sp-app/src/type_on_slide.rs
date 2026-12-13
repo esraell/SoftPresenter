@@ -159,6 +159,17 @@ fn replace(slide: &mut Slide, id: Uuid, caret: &mut Caret, (from, to): (usize, u
     *caret = Caret { moved: caret.moved, ..Caret::at(from + with.chars().count()) };
 }
 
+/// Decodes paste events for a field editing lyrics.
+pub(crate) fn decode_pastes(events: &mut [Event]) {
+    for event in events {
+        if let Event::Paste(text) = event
+            && let std::borrow::Cow::Owned(decoded) = sp_model::decode_html_references(text)
+        {
+            *text = decoded;
+        }
+    }
+}
+
 /// Carries the keys, the text typed, an input method's composing and the clipboard's events of
 /// one drawing of the window out on the words of the text object `id`, in the order they came.
 /// Up, Down, Home and End go by the lines as the renderer lays them out, and the layout is made
@@ -347,6 +358,7 @@ pub fn show(
     theme: &Theme,
     canvas: OnCanvas,
     (started, refocus, pressed): (bool, bool, Option<Pos2>),
+    lyrics: bool,
 ) -> Option<egui::Response> {
     let id = draft.typing?;
     let Some(mut laid) = place(&draft.slide, theme, id) else {
@@ -444,7 +456,10 @@ pub fn show(
 
     // The keys, while the field has the keyboard.
     if holds {
-        let events = ui.input(|input| input.filtered_events(&keys));
+        let mut events = ui.input(|input| input.filtered_events(&keys));
+        if lyrics {
+            decode_pastes(&mut events);
+        }
         let typed = type_events(&mut draft.slide, theme, id, &mut caret, &events);
         if let Some(words) = typed.copy {
             ui.ctx().copy_text(words);

@@ -15,7 +15,7 @@
 //!
 //! Spans are kept sorted and apart, never empty and never next to an equal one, and at most
 //! [`MOST_SPANS`] of them. [`TextSpan::normalize`] makes any list so; everything that reads a
-//! saved file runs it, and every change to the words goes through [`edit_text`].
+//! saved file runs it. Text editing goes through [`edit_text`].
 
 use serde::{Deserialize, Serialize};
 

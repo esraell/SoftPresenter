@@ -1159,6 +1159,75 @@ fn a_song_document_of_pictures_comes_in_as_slides_with_its_pictures() {
 }
 
 #[test]
+fn startup_repairs_styled_lyrics_once() {
+    use sp_model::{ObjectKind, SpanStyle, TextSpan};
+
+    let Some(run) = Run::new("startup_repairs_styled_lyrics_once") else { return };
+    let songs = run.data.join("Songs");
+    std::fs::create_dir_all(&songs).unwrap();
+
+    let mut old = sp_model::parse_song_text(
+        "12 You&#39;re Here",
+        "[Verse 1]\nÉ you&#39;re my God &amp;#39;\n\n[Chorus]\nLight rises\n\n[Verse 2]\nMorning comes",
+    );
+    old.follow_parts_as_text("Chorus after each verse");
+    let slide = &mut old.groups[0].slides[0];
+    slide.notes = Some("Leave &#39; in the notes".to_owned());
+    let ObjectKind::Text { spans, .. } = &mut slide.objects[0].kind else { panic!("lyric box") };
+    let bold = SpanStyle { weight: Some(700), ..Default::default() };
+    let italic = SpanStyle { italic: Some(true), ..Default::default() };
+    *spans = vec![TextSpan::new(2, 12, bold.clone()), TextSpan::new(13, 19, italic.clone())];
+    let old_path = songs.join(format!("{}.sppres", old.id));
+    std::fs::write(&old_path, sp_model::to_json(&old)).unwrap();
+
+    let clean = sp_model::parse_song_text("Clean Song", "[Verse 1]\nThe river flows");
+    let clean_path = songs.join(format!("{}.sppres", clean.id));
+    let clean_json = sp_model::to_json(&clean);
+    std::fs::write(&clean_path, &clean_json).unwrap();
+    let modified = |path: &Path| std::fs::metadata(path).unwrap().modified().unwrap();
+    let backdate = |path: &Path| {
+        let date = std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        std::fs::File::options().write(true).open(path).unwrap().set_modified(date).unwrap();
+        modified(path)
+    };
+    let clean_time = backdate(&clean_path);
+
+    let service = serde_json::json!({
+        "format": "softpresenter-services", "version": 2, "current": 0,
+        "list": [{"name": "Sunday", "items": [
+            {"kind": "song", "key": old.id.to_string(), "title": old.title}
+        ]}]
+    });
+    std::fs::write(run.data.join("services.json"), service.to_string()).unwrap();
+
+    let copy = run.start(&[]);
+    let playlist = copy.ok(&["playlist", "Sunday"]).data;
+    assert_eq!(playlist[0]["title"], "12 You're Here");
+    assert_eq!(playlist[0]["id"], old.id.to_string());
+    let quit = copy.quit();
+    quit.assert_clean(&run);
+    let repaired_line = "[songs] Repaired HTML references in 1 library song";
+    assert_eq!(quit.log.matches(repaired_line).count(), 1);
+    let repaired_json = std::fs::read_to_string(&old_path).unwrap();
+    let mut expected = old;
+    expected.title = "12 You're Here".to_owned();
+    let ObjectKind::Text { text, spans, .. } = &mut expected.groups[0].slides[0].objects[0].kind else {
+        panic!("lyric box")
+    };
+    *text = "É you're my God &#39;".to_owned();
+    *spans = vec![TextSpan::new(2, 8, bold), TextSpan::new(9, 15, italic)];
+    assert_eq!(sp_model::from_json(&repaired_json).unwrap(), expected);
+    assert_eq!(modified(&clean_path), clean_time);
+    assert_eq!(std::fs::read_to_string(&clean_path).unwrap(), clean_json);
+
+    let repaired_time = backdate(&old_path);
+    run.start(&[]).quit().assert_clean(&run);
+    assert_eq!(modified(&old_path), repaired_time, "the repaired song is written only once");
+    assert_eq!(std::fs::read_to_string(&old_path).unwrap(), repaired_json);
+    assert_eq!(modified(&clean_path), clean_time);
+}
+
+#[test]
 fn import_as_written_waits_for_the_screen_and_reimport_finds_both_older_readings() {
     let Some(run) = Run::new("import_as_written_waits_for_the_screen_and_reimport_finds_both_older_readings") else {
         return;

@@ -182,7 +182,7 @@ fn stanzas(section: &Section, below: Option<&TranslationSection>) -> Vec<Vec<(St
             .and_then(|below| below.lines.get(at))
             .and_then(Option::as_deref)
             // A translated line is one line: a line break in it would end the box's line early.
-            .map(|line| line.split_whitespace().collect::<Vec<_>>().join(" "))
+            .map(|line| sp_model::decode_html_references(line).split_whitespace().collect::<Vec<_>>().join(" "))
             .filter(|line| !line.is_empty())
             .map(|line| if line == "--" { "\u{2014}".to_owned() } else { line });
         if let Some(part) = parts.last_mut() {
@@ -244,6 +244,7 @@ fn words_of(line: &str) -> String {
     } else {
         words
     };
+    let words = sp_model::decode_html_references(&words);
     let words = words.split_whitespace().collect::<Vec<_>>().join(" ");
     if words == "--" { "\u{2014}".to_owned() } else { words }
 }

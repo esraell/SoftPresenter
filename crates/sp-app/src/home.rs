@@ -5305,6 +5305,7 @@ fn edit_view(
         // For the tests that press on the words: where the slide's picture is.
         #[cfg(test)]
         ui.data_mut(|data| data.insert_temp(crate::type_on_slide::field_id(), on_canvas));
+        let lyrics = state.edit_kind() == Some(EditKind::Slides);
         if let Some(draft) = state.editing.as_mut()
             && draft.typing.is_some()
         {
@@ -5313,7 +5314,8 @@ fn edit_view(
             // takes it back with the same words selected.
             let refocus =
                 std::mem::take(&mut draft.typing_refocus) | std::mem::take(&mut state.inspector.refocus_typing);
-            let field = crate::type_on_slide::show(ui, draft, theme, on_canvas, (started, refocus, typing_pressed));
+            let field =
+                crate::type_on_slide::show(ui, draft, theme, on_canvas, (started, refocus, typing_pressed), lyrics);
             if let Some(field) = field {
                 field.hint(t("quickhelp.edit.typing", "The box\u{2019}s words, typed here on the slide."));
                 // Command-B, I and U change the words typed in (no menu bar takes them), whenever
@@ -7102,6 +7104,9 @@ fn reflow_editor(ui: &mut egui::Ui, title: &str, state: &mut HomeState) {
     });
     egui::ScrollArea::vertical().id_salt("reflow").auto_shrink([false, false]).show(ui, |ui| {
         Frame::new().inner_margin(egui::Margin::symmetric(20, 8)).show(ui, |ui| {
+            if ui.memory(|memory| memory.has_focus(field_id)) {
+                ui.input_mut(|input| crate::type_on_slide::decode_pastes(&mut input.events));
+            }
             ui.add(
                 egui::TextEdit::multiline(text)
                     .id(field_id)
@@ -20674,6 +20679,38 @@ mod tests {
 
     fn typing_words(state: &HomeState) -> String {
         drafted(state)[0].as_text().unwrap_or_default().to_owned()
+    }
+
+    #[test]
+    fn lyric_fields_decode_paste() {
+        let (show, mut state) = song_open(&[("Verse 1", 1)], 0);
+        let (ctx, mut time) = (egui::Context::default(), 0.0);
+        typing_begun(&ctx, &show, &mut state, &mut time);
+        let paste = || Event::Paste("you&#39;re &amp;#39;".to_owned());
+        quick_frames(&ctx, &show, &mut state, vec![vec![paste()]], &mut time);
+        assert_eq!(typing_words(&state), "Verse 1you're &#39; line 0");
+
+        let ctx = egui::Context::default();
+        let mut state = HomeState { reflow: Some((0, "Words".to_owned())), ..HomeState::default() };
+        frame_events(&ctx, &show, &mut state, vec![], 0.0);
+        let mut time = 0.0;
+        click_at(&ctx, &show, &mut state, pos2(700.0, 420.0), &mut time);
+        assert!(ctx.text_edit_focused());
+        frame_events(&ctx, &show, &mut state, vec![paste()], 0.5);
+        assert!(state.reflow.as_ref().is_some_and(|(_, words)| words.contains("you're &#39;")));
+
+        let mut search = String::new();
+        let ctx = egui::Context::default();
+        let id = egui::Id::unique("search");
+        crate::studio::tests::drawn(&ctx, vec![], |ui| {
+            ui.add(egui::TextEdit::singleline(&mut search).id(id)).request_focus();
+        })
+        .drop_without_applying_deltas();
+        crate::studio::tests::drawn(&ctx, vec![paste()], |ui| {
+            ui.add(egui::TextEdit::singleline(&mut search).id(id));
+        })
+        .drop_without_applying_deltas();
+        assert_eq!(search, "you&#39;re &amp;#39;");
     }
 
     #[test]
