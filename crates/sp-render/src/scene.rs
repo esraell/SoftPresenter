@@ -1,7 +1,7 @@
 use parley::{Alignment, AlignmentOptions, FontWeight, Layout, LineHeight, PositionedLayoutItem, StyleProperty};
 use sp_model::{
-    Align, BoxStyle, ImageFit, Object, ObjectKind, Rgba, SLIDE_HEIGHT, SLIDE_WIDTH, Scaling, Shape, Slide, SlideRect,
-    TextSpan, Theme, VAlign,
+    Align, BoxStyle, ImageFit, Object, ObjectKind, Rgba, SLIDE_HEIGHT, SLIDE_WIDTH, Scaling, Shadow, Shape, Slide,
+    SlideRect, TextSpan, Theme, VAlign,
 };
 use vello::kurbo::{Affine, BezPath, CircleSegment, Ellipse, Join, Rect, RoundedRect, Shape as _, Stroke};
 use vello::peniko::{Color, Fill, Mix};
@@ -917,37 +917,44 @@ fn draw_objects(
             scene.push_layer(Fill::NonZero, Mix::Normal, object.opacity.clamp(0.0, 1.0), to_target, &whole_slide);
         }
         // The object's outline: its shape, or the box a text object sits in.
+        let (x, y, w, h) = (f64::from(rect.x), f64::from(rect.y), f64::from(rect.w), f64::from(rect.h));
+        let bounds = Rect::new(x, y, x + w, y + h);
+        let radius = match &object.kind {
+            ObjectKind::Shape { shape: Shape::Rectangle, .. } => Some(0.0),
+            ObjectKind::Shape { shape: Shape::RoundedRect, corner } => Some(rounded_radius(w, h, *corner)),
+            ObjectKind::Shape { .. } => None,
+            ObjectKind::Screen { corner, .. } => Some(f64::from(corner.max(0.0)).min(w.min(h) / 2.0)),
+            _ => Some(0.0),
+        };
         let outline = match &object.kind {
             ObjectKind::Shape { shape, corner } => shape_path(*shape, *corner, rect),
-            ObjectKind::Screen { corner, .. } if *corner > 0.0 => {
-                let (x, y) = (f64::from(rect.x), f64::from(rect.y));
-                let radius = f64::from(corner.min(rect.w.min(rect.h) / 2.0));
-                RoundedRect::new(x, y, x + f64::from(rect.w), y + f64::from(rect.h), radius).to_path(0.1)
-            }
-            ObjectKind::Text { .. }
-            | ObjectKind::Image { .. }
-            | ObjectKind::Web { .. }
-            | ObjectKind::Ndi { .. }
-            | ObjectKind::Mirror { .. }
-            | ObjectKind::Screen { .. } => {
-                let (x, y) = (f64::from(rect.x), f64::from(rect.y));
-                Rect::new(x, y, x + f64::from(rect.w), y + f64::from(rect.h)).to_path(0.1)
-            }
+            _ => box_path(bounds, radius.unwrap_or_default()),
         };
-        // A soft shadow under the box or shape: several faint, widening layers, offset.
-        if let Some(look) = object.shadow.filter(|look| look.opacity > 0.0) {
-            let fall = f64::from(look.angle).to_radians();
-            let offset = (f64::from(look.offset) * fall.cos(), -f64::from(look.offset) * fall.sin());
-            let layer_alpha = 1.0 - (1.0 - look.opacity.clamp(0.0, 1.0)).powf(1.0 / 6.0);
-            let mut shade = look.color;
-            shade.a = (f32::from(shade.a) * layer_alpha).round() as u8;
-            let shadowed = placed * Affine::translate(offset);
-            let spread = f64::from(look.blur.max(0.0)) / 3.0;
-            for step in 1..=6 {
-                scene.fill(Fill::NonZero, shadowed, color(shade), None, &outline);
-                if spread > 0.0 {
-                    let edge = Stroke::new(f64::from(step) * spread).with_join(Join::Round);
-                    scene.stroke(&edge, shadowed, color(shade), None, &outline);
+        if let Some(look) = object.shadow {
+            let alpha = shadow_alpha(look);
+            if alpha > 0.0 {
+                let shadowed = placed * shadow_offset(look);
+                let std_dev = f64::from(look.blur.max(0.0)) / 2.0;
+                let ink = color(Rgba { a: 255, ..look.color });
+                match (std_dev, radius) {
+                    (0.0, _) => scene.fill(Fill::NonZero, shadowed, ink.multiply_alpha(alpha), None, &outline),
+                    (_, Some(radius)) => {
+                        scene.draw_blurred_rounded_rect(shadowed, bounds, ink.multiply_alpha(alpha), radius, std_dev);
+                    }
+                    _ => {
+                        // Limit repeated path tessellation to one fill and at most 23 strokes.
+                        let count = shadow_layer_count(alpha, 24);
+                        let reach = 2.5 * std_dev;
+                        // Apply opacity to the silhouette and its halo together. The strokes
+                        // inside the outline then leave the filled silhouette at the chosen alpha.
+                        scene.push_layer(Fill::NonZero, Mix::Normal, alpha, shadowed, &bounds.inflate(reach, reach));
+                        for (width, layer_alpha) in shadow_layers(std_dev, alpha, alpha, count).take(count - 1) {
+                            let stroke = Stroke::new(width).with_join(Join::Round);
+                            scene.stroke(&stroke, shadowed, ink.multiply_alpha(layer_alpha), None, &outline);
+                        }
+                        scene.fill(Fill::NonZero, shadowed, ink, None, &outline);
+                        scene.pop_layer();
+                    }
                 }
             }
         }
@@ -959,9 +966,7 @@ fn draw_objects(
         if let Some(fill) = fill {
             match gradient.filter(sp_model::Gradient::on) {
                 Some(gradient) => {
-                    let (x, y) = (f64::from(rect.x), f64::from(rect.y));
-                    let area = Rect::new(x, y, x + f64::from(rect.w), y + f64::from(rect.h));
-                    scene.fill(Fill::NonZero, placed, &gradient_brush(&gradient, fill, area), None, &outline);
+                    scene.fill(Fill::NonZero, placed, &gradient_brush(&gradient, fill, bounds), None, &outline);
                 }
                 None => scene.fill(Fill::NonZero, placed, color(fill), None, &outline),
             }
@@ -1613,6 +1618,15 @@ fn fitted_container(fonts: &mut Fonts, text: &str, spans: &[TextSpan], style: &B
     SlideRect { y: rect.y + (rect.h - height) / 2.0, h: height.max(1.0), ..rect }
 }
 
+fn rounded_radius(w: f64, h: f64, corner: Option<f32>) -> f64 {
+    // Keep the same default radius for shapes saved before corners could be set.
+    w.min(h) * corner.map_or(0.12, |corner| f64::from(corner.clamp(0.0, Shape::CORNER_MOST)))
+}
+
+fn box_path(bounds: Rect, radius: f64) -> BezPath {
+    if radius > 0.0 { RoundedRect::from_rect(bounds, radius).to_path(0.1) } else { bounds.to_path(0.1) }
+}
+
 /// A shape filling a place on the slide, as a path in slide units. `corner` is what a rounded
 /// rectangle sets for its corners, a share of its shorter side (the `corner` of
 /// [`ObjectKind::Shape`]): with none set it has its usual corner, and set to 0 it is drawn as a
@@ -1635,19 +1649,7 @@ fn shape_path(shape: Shape, corner: Option<f32>, rect: SlideRect) -> BezPath {
             path
         }
         (Shape::Ellipse, None) => Ellipse::from_rect(bounds).to_path(0.1),
-        (_, None) => {
-            // The usual corner is written out, so a shape that sets none is drawn to the last
-            // bit as it always was.
-            let share = match corner {
-                None => 0.12,
-                Some(corner) => f64::from(corner.clamp(0.0, Shape::CORNER_MOST)),
-            };
-            if share > 0.0 {
-                RoundedRect::from_rect(bounds, w.min(h) * share).to_path(0.1)
-            } else {
-                bounds.to_path(0.1)
-            }
-        }
+        (_, None) => box_path(bounds, rounded_radius(w, h, corner)),
     }
 }
 
@@ -2150,6 +2152,43 @@ fn color(c: Rgba) -> Color {
     Color::from_rgba8(c.r, c.g, c.b, c.a)
 }
 
+fn shadow_alpha(look: Shadow) -> f32 {
+    f32::from(look.color.a) / 255.0 * look.opacity.clamp(0.0, 1.0)
+}
+
+fn shadow_offset(look: Shadow) -> Affine {
+    let fall = f64::from(look.angle).to_radians();
+    let offset = f64::from(look.offset);
+    // The angle is counted anticlockwise, and the slide's y runs downwards.
+    Affine::translate((offset * fall.cos(), -offset * fall.sin()))
+}
+
+fn shadow_layer_count(alpha: f32, cap: usize) -> usize {
+    ((255.0 * alpha).ceil() as usize).clamp(1, cap)
+}
+
+/// Outermost first. Sample the Gaussian at equal steps of composited alpha, placing each
+/// stroke halfway between the two levels it separates. Cut off at the same 2.5 sigma as Vello.
+fn shadow_layers(std_dev: f64, alpha: f32, group_alpha: f32, count: usize) -> impl Iterator<Item = (f64, f32)> {
+    let tail = (-0.5_f64 * 2.5 * 2.5).exp();
+    let mut coverage = 0.0;
+    (1..=count).map(move |step| {
+        let weight = 1.0 - (step as f64 - 0.5) / count as f64;
+        let radius = std_dev * (-2.0 * (tail + (1.0 - tail) * weight).ln()).sqrt();
+        let level = (f64::from(alpha) * 255.0 * step as f64 / count as f64).round();
+        let target = level / (255.0 * f64::from(group_alpha));
+        // Vello packs the brush into 8 bits. Carry the actual accumulated alpha forward so
+        // quantising one brush does not move all the following levels off target.
+        let brush = if coverage < 1.0 {
+            (255.0 * (target - coverage) / (1.0 - coverage)).round().clamp(0.0, 255.0) / 255.0
+        } else {
+            0.0
+        };
+        coverage += (1.0 - coverage) * brush;
+        (2.0 * radius, brush as f32)
+    })
+}
+
 /// Draws one box: soft shadow, then outline, then fill. Returns whether the text overflowed,
 /// and where the words it drew lie: `None` when it drew none (no words, or none of their
 /// paragraphs shown yet), or when they scroll and so lie nowhere for long.
@@ -2347,12 +2386,22 @@ fn text_box(
         if style.gradient.on() { gradient_brush(&style.gradient, style.fill, block) } else { color(style.fill).into() };
     let outline_color = color(style.outline_color);
     let look = style.shadow_look;
-    let fall = f64::from(look.angle).to_radians();
-    // The angle is counted anticlockwise, and the slide's y runs downwards.
-    let shadow_offset = (f64::from(look.offset) * fall.cos(), -f64::from(look.offset) * fall.sin());
-    // Six faint layers add up to the wanted opacity where they all overlap.
-    let layer_alpha = 1.0 - (1.0 - look.opacity.clamp(0.0, 1.0)).powf(1.0 / 6.0);
-    let spread = f64::from(look.blur.max(0.0)) / 3.0;
+    let alpha = shadow_alpha(look);
+    let std_dev = f64::from(look.blur.max(0.0)) / 2.0;
+    let shadow_ink = color(Rgba { a: 255, ..look.color });
+    let shadow_place = shadow_offset(look);
+    let mut layers = Vec::new();
+    if style.shadow && alpha > 0.0 {
+        // Each pass repeats the glyph outlines. Keep the text cap lower than the shape cap
+        // so that a slide with many words has a bounded cost per glyph run.
+        // Words keep the six passes their shadow has always cost (it is on most slides); only how
+        // wide each is and how dark changes, so the six fade evenly.
+        let count = if std_dev > 0.0 { shadow_layer_count(alpha, 6) } else { 1 };
+        layers.extend(
+            shadow_layers(std_dev, alpha, 1.0, count)
+                .map(|(width, alpha)| (Stroke::new(outline_width * 2.0 + width).with_join(Join::Round), alpha)),
+        );
+    }
 
     // A band of colour behind each line: under its words, or across the box.
     if style.line_fill.on {
@@ -2382,7 +2431,7 @@ fn text_box(
     }
 
     for pass in [Pass::Shadow, Pass::Outline, Pass::Fill] {
-        if (pass == Pass::Shadow && !style.shadow) || (pass == Pass::Outline && outline_width <= 0.0) {
+        if (pass == Pass::Shadow && layers.is_empty()) || (pass == Pass::Outline && outline_width <= 0.0) {
             continue;
         }
         for line in layout.lines() {
@@ -2407,20 +2456,20 @@ fn text_box(
                 let glyphs: Vec<Glyph> = run.positioned_glyphs().map(|g| Glyph { id: g.id, x: g.x, y: g.y }).collect();
                 match pass {
                     Pass::Shadow => {
-                        // The renderer cannot blur glyphs, so a soft shadow is several faint,
-                        // widening strokes, offset down and to the right.
-                        let shadow = origin * Affine::translate(shadow_offset);
-                        for step in 1..=6 {
-                            let stroke =
-                                Stroke::new(outline_width * 2.0 + f64::from(step) * spread).with_join(Join::Round);
-                            scene
+                        let shadow = origin * shadow_place;
+                        for (stroke, alpha) in &layers {
+                            let glyphs_for_shadow = scene
                                 .draw_glyphs(font)
                                 .font_size(size)
                                 .transform(shadow)
                                 .normalized_coords(&coords)
-                                .brush(color(look.color))
-                                .brush_alpha(layer_alpha)
-                                .draw(&stroke, glyphs.iter().copied());
+                                .brush(shadow_ink)
+                                .brush_alpha(*alpha);
+                            if stroke.width > 0.0 {
+                                glyphs_for_shadow.draw(stroke, glyphs.iter().copied());
+                            } else {
+                                glyphs_for_shadow.draw(Fill::NonZero, glyphs.iter().copied());
+                            }
                         }
                     }
                     Pass::Outline => scene
@@ -2478,6 +2527,32 @@ mod tests {
 
     use super::*;
     use sp_model::Role;
+
+    #[test]
+    fn shadow_alpha_steps_use_the_available_layers() {
+        for (cap, grouped, uncapped_alpha, capped_step) in [(24, true, 0.0681, 9), (16, false, 0.0341, 13)] {
+            for (alpha, max_step) in [(uncapped_alpha, 1), (0.8, capped_step)] {
+                let count = shadow_layer_count(alpha, cap);
+                let group_alpha = if grouped { alpha } else { 1.0 };
+                let mut coverage = 0.0;
+                let mut previous = 0;
+                let mut previous_width = 250.0;
+                for (index, (width, brush)) in shadow_layers(50.0, alpha, group_alpha, count).enumerate() {
+                    assert!(width > 0.0 && width < previous_width);
+                    if grouped && index == count - 1 {
+                        coverage = 1.0; // The shape's solid fill is its last layer.
+                    } else {
+                        coverage += (1.0 - coverage) * brush;
+                    }
+                    let level = (255.0 * coverage * group_alpha).round() as i32;
+                    assert!((0..=max_step).contains(&(level - previous)), "{alpha}: {previous} to {level}");
+                    previous = level;
+                    previous_width = width;
+                }
+                assert_eq!(previous, (255.0 * alpha).round() as i32);
+            }
+        }
+    }
 
     /// Two slides over the same video have the same lower part, so a fade between them may
     /// draw it once for both; anything that changes that part gives another answer.

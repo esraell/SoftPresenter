@@ -462,6 +462,184 @@ fn outline_and_shadow_are_drawn() {
     assert_eq!(count_lit(&without), count_lit(&with), "a shadow must not eat into the letters");
 }
 
+const SHADOW_SIZE: (u32, u32) = (1920, 1080);
+const SHADOW_BOX: sp_model::SlideRect = sp_model::SlideRect { x: 760.0, y: 490.0, w: 400.0, h: 100.0 };
+
+fn shadow_look(blur: f32) -> sp_model::Shadow {
+    sp_model::Shadow { color: sp_model::Rgba::BLACK, opacity: 0.8, angle: 0.0, offset: 0.0, blur }
+}
+
+fn shadow_shape(shape: sp_model::Shape, blur: f32) -> Object {
+    let mut object = Object::shape(shape);
+    object.frame = Some(SHADOW_BOX);
+    object.fill = None;
+    object.shadow = Some(shadow_look(blur));
+    object
+}
+
+fn shadow_pixels(object: Object) -> Vec<u8> {
+    use sp_render::{Layers, build_layers};
+    let (w, h) = SHADOW_SIZE;
+    let slide = Slide::new(vec![object]);
+    let layers = Layers { slide: Some(&slide), backdrop: Some(sp_model::Rgba::WHITE), ..Layers::default() };
+    let scene = build_layers(&mut Fonts::bundled_only(), &layers, &Theme::builtin(), w, h).scene;
+    paint_to_pixels(&mut Painter::new(gpu().0).expect("painter"), &scene, w, h)
+}
+
+fn shadow_sample(pixels: &[u8], x: u32, y: u32) -> u8 {
+    pixel(pixels, SHADOW_SIZE.0, x, y)[0]
+}
+
+fn assert_shadow_fade(scan: &[u8], limit: u8) {
+    assert_eq!(scan.last(), Some(&255), "the shadow must fall away to white");
+    assert!(scan[0] < 240, "the scan must start in the shadow");
+    assert!(
+        scan.windows(2).all(|pair| pair[0] <= pair[1] && pair[1] - pair[0] <= limit),
+        "shadow must fade monotonically in steps of at most {limit}: {scan:?}"
+    );
+}
+
+#[test]
+fn rectangular_shadow_blurs_without_bands() {
+    use sp_model::Shape;
+    use sp_render::vello::{
+        Scene,
+        kurbo::{Affine, Join, Rect, Stroke},
+        peniko::{Color, Fill},
+    };
+    let (w, h) = SHADOW_SIZE;
+    let after = shadow_pixels(shadow_shape(Shape::Rectangle, 60.0));
+    let mut before = Scene::new();
+    let identity = Affine::IDENTITY;
+    before.fill(Fill::NonZero, identity, Color::WHITE, None, &Rect::new(0.0, 0.0, f64::from(w), f64::from(h)));
+    let rect = Rect::new(760.0, 490.0, 1160.0, 590.0);
+    let shade = Color::from_rgba8(0, 0, 0, (255.0 * (1.0 - 0.2_f32.powf(1.0 / 6.0))).round() as u8);
+    // The old box shadow used six fills and six strokes, each with the same alpha.
+    for step in 1..=6 {
+        before.fill(Fill::NonZero, identity, shade, None, &rect);
+        before.stroke(&Stroke::new(f64::from(step) * 20.0).with_join(Join::Round), identity, shade, None, &rect);
+    }
+    let before = paint_to_pixels(&mut Painter::new(gpu().0).expect("painter"), &before, w, h);
+    let folder = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/shadow-blur");
+    std::fs::create_dir_all(&folder).expect("shadow picture folder");
+    write_png(&folder.join("before.png"), &before, w, h);
+    write_png(&folder.join("after.png"), &after, w, h);
+
+    let outward = |pixels: &[u8]| (1160..1238).map(|x| shadow_sample(pixels, x, 590)).collect::<Vec<_>>();
+    let before_step = outward(&before).windows(2).map(|pair| pair[0].abs_diff(pair[1])).max().unwrap();
+    let after_scan = outward(&after);
+    let after_step = after_scan.windows(2).map(|pair| pair[0].abs_diff(pair[1])).max().unwrap();
+    eprintln!("box shadow beside the corner: {before_step} levels/pixel before, {after_step} after");
+    assert!(before_step > 2, "the old shadow should show visible bands: {before_step}");
+    assert_shadow_fade(&after_scan, 2);
+    // Vello's Gaussian is steeper halfway along a straight edge than beside a corner.
+    let side = (590..668).map(|y| shadow_sample(&after, 960, y)).collect::<Vec<_>>();
+    assert_shadow_fade(&side, 4);
+    // The 100-unit height leaves the centre just short of full Gaussian coverage.
+    let middle = shadow_sample(&after, 960, 540);
+    assert!(middle.abs_diff(51) <= 5, "centre at 0.8 opacity: {middle}");
+}
+
+#[test]
+fn path_and_glyph_shadow_steps_stay_within_the_layer_caps() {
+    use sp_model::{Align, Rgba, Scaling, Shape, SlideRect};
+    let mut star = shadow_shape(Shape::Star, 60.0);
+    star.frame = Some(SlideRect { y: 340.0, h: 400.0, ..SHADOW_BOX });
+    let pixels = shadow_pixels(star);
+    let outward = (960..1250).map(|x| shadow_sample(&pixels, x, 540)).collect::<Vec<_>>();
+    assert_eq!(outward[0], 51);
+    assert_shadow_fade(&outward, 9);
+
+    let mut words = Object::text(Role::primary(), "I");
+    words.frame = Some(SlideRect { x: 560.0, y: 290.0, w: 800.0, h: 500.0 });
+    let ObjectKind::Text { style, .. } = &mut words.kind else { unreachable!() };
+    style.size = Some(300.0);
+    style.scaling = Some(Scaling::None);
+    style.align = Some(Align::Center);
+    style.fill = Some(Rgba { a: 0, ..Rgba::BLACK });
+    style.outline_width = Some(0.0);
+    style.shadow = Some(true);
+    style.shadow_look = Some(shadow_look(60.0));
+    let pixels = shadow_pixels(words);
+    // Follow the middle of the upright glyph from its leftmost dark rim out to white.
+    let mut rows = (290..790).filter(|&y| (760..1160).any(|x| shadow_sample(&pixels, x, y) <= 53));
+    let first = rows.next().expect("the glyph shadow reaches the chosen opacity");
+    let y = (first + rows.next_back().unwrap()) / 2;
+    let x = (760..1160).find(|&x| shadow_sample(&pixels, x, y) <= 53).expect("dark glyph rim");
+    let outward = (760..=x).rev().map(|x| shadow_sample(&pixels, x, y)).collect::<Vec<_>>();
+    // Words have six passes at most: at 0.8, steps of about 34 levels.
+    assert_shadow_fade(&outward, 35);
+}
+
+#[test]
+fn unblurred_shadow_is_sharp_and_offset_rotates_with_its_box() {
+    use sp_model::Shape;
+    let pixels = shadow_pixels(shadow_shape(Shape::Rectangle, 0.0));
+    assert_eq!(shadow_sample(&pixels, 960, 589), 51);
+    assert_eq!(shadow_sample(&pixels, 960, 590), 255);
+
+    let mut box_object = Object::text(Role::primary(), "");
+    box_object.frame = Some(SHADOW_BOX);
+    box_object.shadow = Some(sp_model::Shadow { offset: 130.0, ..shadow_look(60.0) });
+    box_object.rotation = 90.0;
+    let turned = shadow_pixels(box_object.clone());
+    assert!(shadow_sample(&turned, 960, 670) <= 56, "the shadow offset turns downwards");
+    assert_eq!(shadow_sample(&turned, 1090, 540), 255, "the old offset is clear");
+    box_object.flip_h = true;
+    let flipped = shadow_pixels(box_object);
+    assert!(shadow_sample(&flipped, 960, 410) <= 56, "the shadow offset flips with the box");
+    assert_eq!(shadow_sample(&flipped, 960, 780), 255, "the bottom is clear");
+}
+
+/// Run this same case on each renderer version. The final readback includes the GPU's work.
+#[test]
+#[ignore = "a timing, not a check: run with --ignored --nocapture"]
+fn ten_blurred_text_boxes_cost() {
+    use sp_model::SlideRect;
+    use std::time::Instant;
+
+    let (w, h) = SHADOW_SIZE;
+    let slide = Slide::new(
+        (0..10)
+            .map(|i| {
+                let mut object = Object::text(Role::primary(), "Words on a slide");
+                object.frame = Some(SlideRect {
+                    x: 100.0 + (i % 2) as f32 * 880.0,
+                    y: 70.0 + (i / 2) as f32 * 195.0,
+                    w: 800.0,
+                    h: 140.0,
+                });
+                let ObjectKind::Text { style, .. } = &mut object.kind else { unreachable!() };
+                style.size = Some(52.0);
+                style.shadow = Some(true);
+                style.shadow_look = Some(shadow_look(60.0));
+                object
+            })
+            .collect(),
+    );
+    let (device, queue) = gpu();
+    let mut painter = Painter::new(device).expect("painter");
+    let texture = target_texture(device, w, h);
+    let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+    let mut fonts = Fonts::bundled_only();
+    let theme = Theme::builtin();
+    let mut draw = || {
+        let scene = build_scene(&mut fonts, Some(&slide), &theme, w, h).scene;
+        painter.paint(device, queue, &scene, &view, w, h).expect("paint");
+    };
+    for _ in 0..4 {
+        draw();
+    }
+    read_pixels(device, queue, &texture).expect("warm-up");
+    let frames = 40;
+    let began = Instant::now();
+    for _ in 0..frames {
+        draw();
+    }
+    read_pixels(device, queue, &texture).expect("read back");
+    eprintln!("10 text boxes, blur 60: {:.2} ms/frame", began.elapsed().as_secs_f64() * 1000.0 / f64::from(frames));
+}
+
 #[test]
 fn cleared_is_black() {
     let px = render(None, 640, 360);

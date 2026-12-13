@@ -356,10 +356,8 @@ impl Default for Shadow {
 }
 
 /// The shadow under the built-in theme's words: black, falling straight down (270 degrees) by 4
-/// slide units, spread 18. The design asked for a blur of 18 at 0.6; a blur thins thin letters'
-/// shadow to a third or so of its opacity, but the renderer's six widening layers stay at full
-/// opacity all the way out, so the same look takes 0.3 here (checked by eye on dark, bright and
-/// busy pictures).
+/// slide units, spread 18. The shadow is strongest around the letters' edges, so the default
+/// uses a lower opacity to keep their outline quiet on dark, bright and busy pictures.
 const BUILTIN_SHADOW: Shadow = Shadow { color: Rgba::BLACK, opacity: 0.3, angle: 270.0, offset: 4.0, blur: 18.0 };
 
 /// The typeface slides are set in unless a theme or a slide names another: SoftPresenter Sans,
