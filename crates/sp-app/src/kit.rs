@@ -4,7 +4,7 @@
 //! - **Panel**: the matte surface. It carries no meaning; nothing here draws it.
 //! - **Key**: a raised cap ([`key`], with a [`Key`] for its look). A momentary key goes down
 //!   under the press and springs back; a latching key stays down while it is the one in use
-//!   ([`Key::held`]). The top bar's keys don't move ([`bar_key`]).
+//!   ([`Key::held`]). Top bar keys and worded action keys stay in place ([`bar_key`], [`worded_key`]).
 //! - **Lamp**: a small round light in a dark socket ([`lamp`]). Orange is on screen, green is
 //!   running or an output switched on.
 //! - **Window**: a black recess for anything read or typed ([`window`], [`text_field`]).
@@ -873,10 +873,13 @@ pub fn paint_key(ui: &egui::Ui, rect: Rect, id: egui::Id, look: &Key, down: bool
     // A latching key in use rests at its held depth, and the press takes it on from there: it
     // never rises when the pointer leaves it.
     let offset = (look.held + (look.travel - look.held).max(0.0) * pressed).min(look.depth);
+    paint_key_at(ui.painter(), rect, look, offset, hovered)
+}
+
+fn paint_key_at(painter: &egui::Painter, rect: Rect, look: &Key, offset: f32, hovered: bool) -> Rect {
     let face = rect.translate(vec2(0.0, offset));
     let corner = round(look.corner);
     let faded = |colour: Color32| if look.enabled { colour } else { colour.gamma_multiply(GREYED) };
-    let painter = ui.painter();
     let fill = faded(if hovered && look.enabled { look.hover } else { look.fill });
     let shadow = faded(Color32::from_black_alpha(70));
     let see_through = !look.enabled || painter.opacity() < 1.0;
@@ -1062,6 +1065,51 @@ pub fn word_key(ui: &egui::Ui, rect: Rect, id: egui::Id, words: &str, on: bool, 
 /// side, so it keeps one width whatever it says.
 pub fn word_key_width(ui: &egui::Ui, wordings: &[&str]) -> f32 {
     crate::studio::widest(ui, wordings, &crate::studio::medium(12.5)) + 26.0
+}
+
+/// A full-width action key inset on both sides, with an icon, a name and what the action does.
+/// It grows with the words and takes the chosen colour while pressed.
+pub fn worded_key(
+    ui: &mut egui::Ui,
+    salt: &str,
+    inset: f32,
+    icon: Icon,
+    name: &str,
+    description: &str,
+) -> egui::Response {
+    let mut look = Key::small().corner(crate::studio::RADIUS_CARD);
+    let (pad_x, pad_y, mark_side, gap) = (10.0, 8.0, 30.0, 11.0);
+    let width = ui.available_width();
+    let words_width = (width - 2.0 * (inset + pad_x) - mark_side - gap).max(1.0);
+    let name_galley = ui.painter().layout(name.to_owned(), crate::studio::medium(13.5), TEXT, words_width);
+    let description = ui.painter().layout(description.to_owned(), FontId::proportional(11.5), TEXT_DIM, words_width);
+    let words_height = name_galley.size().y + description.size().y;
+    let height = words_height.max(mark_side) + 2.0 * pad_y + look.depth;
+    let (_, slot) = ui.allocate_space(vec2(width, height));
+    let rect = slot.shrink2(vec2(inset, 0.0));
+    let response = ui.interact(rect, ui.scope_id().with(salt), Sense::click());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, response.enabled(), name));
+    if response.is_pointer_button_down_on() {
+        look = look.coloured(SEL, look.edge);
+    }
+    let face = rect.with_max_y(rect.max.y - look.depth);
+    let painter = ui.painter();
+    paint_key_at(painter, face, &look, 0.0, response.hovered());
+    if response.has_focus() {
+        focus_ring(painter, rect, look.corner);
+    }
+    let mark = Rect::from_center_size(
+        pos2(face.min.x + pad_x + mark_side / 2.0, face.center().y),
+        egui::Vec2::splat(mark_side),
+    );
+    painter.rect_filled(mark, 8.0, Color32::from_black_alpha(77));
+    icons::paint(painter, icon, Rect::from_center_size(mark.center(), egui::Vec2::splat(16.0)), TEXT);
+    let words = pos2(mark.max.x + gap, face.center().y - words_height / 2.0);
+    let description_at = words + vec2(0.0, name_galley.size().y);
+    let painter = painter.with_clip_rect(face);
+    painter.galley(words, name_galley, TEXT);
+    painter.galley(description_at, description, TEXT_DIM);
+    response
 }
 
 /// A small key with a mark on it (play, pause, reset, +), in `rect`; `dim` draws the mark a

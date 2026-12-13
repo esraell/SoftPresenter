@@ -65,6 +65,10 @@ pub enum Icon {
     Check,
     /// An arrow coming down onto a line: bring something in.
     Import,
+    /// An arrow into a folder: import it as libraries.
+    ImportFolder,
+    /// A book with a downward arrow: songbooks to download.
+    SongbookDownload,
     /// A list with a dot before each line: a playlist.
     Playlist,
     /// A table: a heading row and columns.
@@ -118,7 +122,7 @@ pub enum Icon {
 
 /// Every icon, so a test can draw them all.
 #[cfg(test)]
-pub const ALL: [Icon; 77] = [
+pub const ALL: [Icon; 79] = [
     Icon::Search,
     Icon::Theme,
     Icon::Play,
@@ -172,6 +176,8 @@ pub const ALL: [Icon; 77] = [
     Icon::Muted,
     Icon::Check,
     Icon::Import,
+    Icon::ImportFolder,
+    Icon::SongbookDownload,
     Icon::Playlist,
     Icon::Table,
     Icon::Film,
@@ -607,6 +613,17 @@ pub fn paint(painter: &Painter, icon: Icon, rect: Rect, color: Color32) {
             p.line(&[(0.5, 0.12), (0.5, 0.62)]);
             p.line(&[(0.3, 0.44), (0.5, 0.64), (0.7, 0.44)]);
             p.line(&[(0.18, 0.84), (0.82, 0.84)]);
+        }
+        Icon::ImportFolder => {
+            p.closed(&[(0.08, 0.22), (0.38, 0.22), (0.49, 0.35), (0.92, 0.35), (0.92, 0.84), (0.08, 0.84)]);
+            p.line(&[(0.29, 0.59), (0.70, 0.59)]);
+            p.line(&[(0.57, 0.46), (0.70, 0.59), (0.57, 0.72)]);
+        }
+        Icon::SongbookDownload => {
+            p.closed(&[(0.18, 0.21), (0.29, 0.11), (0.84, 0.11), (0.84, 0.89), (0.29, 0.89), (0.18, 0.79)]);
+            p.line(&[(0.18, 0.79), (0.29, 0.69), (0.84, 0.69)]);
+            p.line(&[(0.53, 0.24), (0.53, 0.55)]);
+            p.line(&[(0.38, 0.41), (0.53, 0.56), (0.68, 0.41)]);
         }
         Icon::Playlist => {
             for y in [0.24, 0.5, 0.76] {

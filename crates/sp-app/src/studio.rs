@@ -4058,25 +4058,47 @@ fn chooser(ui: &mut egui::Ui, show: &Show, state: &mut HomeState) {
     if let Some(id) = delete {
         state.delete_library(id);
     }
-    // A whole folder brought across as libraries, as File › Import Folder… does on a Mac: the
-    // one way to it in the window on Windows and Linux.
-    if state.chooser_open
-        && ui
-            .button(t("left.import.folder", "Import Folder…"))
-            .hint(t("left.import.folder.hint", "A folder of song documents; each folder in it becomes a library"))
-            .clicked()
-    {
-        state.chooser_open = false;
-        state.menu_asked = Some(crate::menubar::Action::ImportLibraryFolder);
-    }
-    if state.chooser_open
-        && ui
-            .button(t("freesongbooks.menu", "Free Songbooks…"))
-            .hint(t("freesongbooks.menu.hint", "Free songbooks shared by churches, to download"))
-            .clicked()
-    {
-        state.chooser_open = false;
-        state.free_songbooks.open = true;
+    if state.chooser_open {
+        let inset = 8.0;
+        let spacing = ui.spacing().item_spacing.y;
+        let above = 14.0 - spacing;
+        let (head, _) = ui.allocate_exact_size(vec2(ui.available_width(), above + 14.0 + 22.0), Sense::hover());
+        let rule_y = head.min.y + above;
+        ui.painter().hline(head.x_range(), rule_y, Stroke::new(1.0, LINE));
+        cap(
+            ui,
+            pos2(head.min.x + inset, rule_y + 14.0 + 11.0),
+            Align2::LEFT_CENTER,
+            t("left.add_songs.heading", "Add Songs"),
+            TEXT_DIM,
+        );
+
+        let import = kit::worded_key(
+            ui,
+            "import folder",
+            inset,
+            Icon::ImportFolder,
+            t("left.import.folder", "Import Folder…"),
+            t("left.add_songs.folder_description", "Folders become libraries"),
+        )
+        .hint(t("left.import.folder.hint", "A folder of song documents; each folder in it becomes a library"));
+        ui.add_space(8.0 - spacing);
+        let songbooks = kit::worded_key(
+            ui,
+            "free songbooks",
+            inset,
+            Icon::SongbookDownload,
+            t("freesongbooks.menu", "Free Songbooks…"),
+            t("left.add_songs.songbooks_description", "Shared by churches"),
+        )
+        .hint(t("freesongbooks.menu.hint", "Free songbooks shared by churches, to download"));
+        if import.clicked() {
+            state.chooser_open = false;
+            state.menu_asked = Some(crate::menubar::Action::ImportLibraryFolder);
+        } else if songbooks.clicked() {
+            state.chooser_open = false;
+            state.free_songbooks.open = true;
+        }
     }
     ui.add_space(8.0);
 }
@@ -12257,6 +12279,54 @@ pub mod tests {
                 assert!((-0.001..=2.0 * grid + 0.001).contains(&extra), "{what}: {place:?} is {extra} taller");
             }
         }
+    }
+
+    #[test]
+    fn the_chooser_ends_with_two_inset_add_songs_keys() {
+        let ctx = styled();
+        let show = Show::new(Vec::new());
+        let mut state = HomeState { chooser_open: true, ..HomeState::default() };
+        let mut frame = || {
+            drawn(&ctx, vec![], |ui| {
+                ui.set_max_width(LEFT_WIDTH);
+                chooser(ui, &show, &mut state);
+            })
+        };
+        for _ in 0..3 {
+            frame().drop_without_applying_deltas();
+        }
+        let output = frame();
+        assert!(output.viewport_output[&egui::ViewportId::ROOT].repaint_delay > std::time::Duration::from_secs(1));
+
+        let names = ["Import Folder…", "Free Songbooks…"];
+        let descriptions = ["Folders become libraries", "Shared by churches"];
+        let mut words = Vec::new();
+        let mut faces = Vec::new();
+        let mut edges = Vec::new();
+        let mut library_row = None;
+        for clipped in &output.shapes {
+            match &clipped.shape {
+                egui::Shape::Text(text) => words.push(text.galley.text()),
+                egui::Shape::Rect(rect) if rect.fill == kit::KEY => faces.push(rect.rect),
+                egui::Shape::Rect(rect) if rect.fill == Color32::BLACK => edges.push(rect.rect),
+                egui::Shape::Rect(rect) if rect.fill == CARD => library_row = Some(rect.rect),
+                _ => {}
+            }
+        }
+        assert!(words.ends_with(&["ADD SONGS", names[0], descriptions[0], names[1], descriptions[1]]), "{words:?}");
+        let row = library_row.expect("the chosen All Presentations row");
+        assert_eq!(faces.len(), 2);
+        assert_eq!(edges.len(), 2);
+        for (index, (face, edge)) in faces.iter().zip(&edges).enumerate() {
+            assert_eq!(face.min.x, row.min.x + 8.0);
+            assert_eq!(face.max.x, row.max.x - 8.0);
+            assert_eq!(edge.max.y, face.max.y + 2.0);
+            let name = place_of(&output, names[index]).expect("the key's name");
+            let description = place_of(&output, descriptions[index]).expect("the key's description");
+            assert!(face.contains(name) && face.contains(description) && name.y < description.y);
+        }
+        assert_eq!(faces[1].min.y, edges[0].max.y + 8.0);
+        output.drop_without_applying_deltas();
     }
 
     #[test]

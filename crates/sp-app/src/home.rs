@@ -25413,6 +25413,23 @@ mod tests {
     }
 
     #[test]
+    fn the_chooser_opens_free_songbooks() {
+        let show = three_songs();
+        for playlist_open in [false, true] {
+            let ctx = egui::Context::default();
+            let mut state = HomeState { playlist_open, chooser_open: true, ..HomeState::default() };
+            frame_texts(&ctx, &show, &mut state, vec![], 0.0);
+            let texts = frame_texts(&ctx, &show, &mut state, vec![], 0.1);
+            let at = drawn_at(&texts, "Free Songbooks…").expect("Free Songbooks… in the chooser");
+            let (down, up) = click_events(at);
+            frame_events(&ctx, &show, &mut state, down, 0.2);
+            frame_events(&ctx, &show, &mut state, up, 0.3);
+            assert!(state.free_songbooks.open, "the Free Songbooks window is open");
+            assert!(!state.chooser_open, "the chooser is put away");
+        }
+    }
+
+    #[test]
     fn escape_puts_the_chooser_away_and_cancels_the_reflow_editor() {
         use crate::studio::tests::key;
         let ctx = egui::Context::default();
