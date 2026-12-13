@@ -7253,7 +7253,7 @@ function remotePlaylists() {
   // A built-in playlist shows its label in the app's language ("Culto") while its stored name ("Service") keeps its id the
   // same through a language switch; commands name it by its number (the app refuses the stored name while it shows another)
   const shown = x => (typeof x.label === 'string' && x.label) || x.name;
-  DOC.playlists = (P.playlists || []).map(p => ({ id: nameId('rpl', p.name), name: shown(p), num: p.number, rev: p.rev, front: !!p.front, items: p.front ? frontItems : [] }));
+  DOC.playlists = (P.playlists || []).map(p => ({ id: nameId('rpl', p.name), name: shown(p), num: p.number, rev: p.rev, orderRev: p.order_rev, front: !!p.front, items: p.front ? frontItems : [] }));
   if (!DOC.playlists.length) DOC.playlists = [{ id: nameId('rpl', front.name || ''), name: shown(front) || 'Playlist', front: true, items: frontItems }];
   const libSongs = remoteLibrarySongs();
   DOC.songs = [...songs.values(), ...libSongs];
@@ -7487,7 +7487,10 @@ remoteWrapA('undo', () => refuse('Undo for changes made from here comes with the
 remoteWrapA('redo', () => refuse('Undo for changes made from here comes with the next step. Use Undo at the computer.'));
 // another playlist: the app runs from the one in front, so choosing one here puts it in front there too
 remoteWrapA('src', (orig, [type, id]) => { if (type === 'lib' && id === 'all') { orig([type, id]); if (!REMOTE.library) remoteFetchSongs(); return; }
-  if (type === 'lib') { const l = byId(DOC.libraries, id); if (!l) return; orig([type, id]); if (!REMOTE.libs[l.name]) remoteFetchLibrary(l.name); return; } const p = byId(DOC.playlists, id); if (p && !p.front) remoteSend(['playlist', 'open', Number.isSafeInteger(p.num) ? String(p.num) : p.name]); else orig([type, id]); });
+  if (type === 'lib') { const l = byId(DOC.libraries, id); if (!l) return; orig([type, id]); if (!REMOTE.libs[l.name]) remoteFetchLibrary(l.name); return; }
+  const p = byId(DOC.playlists, id); if (!p || p.front) return orig([type, id]);
+  const args = Number.isSafeInteger(p.num) && okId(p.orderRev) ? [String(p.num), '--rev', p.orderRev] : [p.name];
+  remoteSend(['playlist', 'open', ...args]); });
 remoteWrap('render', orig => {
   if (state.mode !== 'show') { const why = REASON[state.mode] || REASON[state.mode === 'themes' ? 'edit' : 'settings']; state.mode = 'show'; state.sels = []; setTimeout(() => refuse(why), 0); }
   orig(); remoteLoadVisible();

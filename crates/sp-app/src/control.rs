@@ -1021,6 +1021,7 @@ pub fn only_reads(args: &[String]) -> bool {
         "bible" => matches!(word(1).as_str(), "text" | "search"),
         // `playlist [NAME]`, not `playlist add …`.
         "playlist" => alone || !PLAYLIST_CHANGES.contains(&word(1).as_str()),
+        "library" => args.len() == 2 && word(1) == "list",
         // `slide SONG N` (whatever the song is called: `slide_cli::reads_a_slide`) and `slide
         // item N SLIDE …`, not `slide text …`.
         "slide" => word(1) == "item" || crate::slide_cli::reads_a_slide(args),
@@ -1520,6 +1521,7 @@ Presentations (songs among them), libraries and playlists
   playlist new NAME | playlist rename OLD to NEW | playlist delete NAME
   playlist remove ITEM [from PLAYLIST]          (ITEM by number, title or uid)
   playlist move ITEM to N [in PLAYLIST]
+  playlist move NAME|NUMBER PLACE|up|down
   playlist header TEXT [at N] [in PLAYLIST]
   playlist media ITEM [at N] [in PLAYLIST]      a picture or video from the media bin
   playlist media-playlist NAME [at N] [in PLAYLIST]   a media playlist, to play round
@@ -1528,6 +1530,8 @@ Presentations (songs among them), libraries and playlists
                                leaving the Bible page as it is
   playlist fill PLACEHOLDER with SONG | with media ITEM [in PLAYLIST]
   library new NAME | library rename OLD to NEW | library delete NAME (songs stay)
+  playlist list | library list
+  library move NAME|NUMBER PLACE|up|down
   library add SONG… to LIBRARY | library remove SONG… from LIBRARY
   library tidy [--apply] [--keep-numbers] [--titles-from FOLDER]   put songs' titles and words right,
                                as an import does (lists every change; --apply makes them, keeping a
@@ -1882,6 +1886,32 @@ fn on_off(word: Option<&String>) -> Result<bool, String> {
     }
 }
 
+/// A playlist place can be sent with the order revision as last seen. Item aims use their
+/// playlist's own revision instead, in `go`, `next` and `previous`.
+pub(crate) fn playlist_order_words(args: &[String]) -> (&[String], Option<&str>) {
+    if let [first, words @ .., flag, rev] = args
+        && (first.eq_ignore_ascii_case("playlist") || first.eq_ignore_ascii_case("slides"))
+        && !words.is_empty()
+        && flag == "--rev"
+    {
+        (&args[..args.len() - 2], Some(rev))
+    } else {
+        (args, None)
+    }
+}
+
+pub(crate) fn check_playlist_order(given: &str, current: &str) -> Result<(), String> {
+    if given == current {
+        Ok(())
+    } else {
+        Err(crate::i18n::t(
+            "remote.refused.playlist_order_changed",
+            "The playlist order has changed. Look again and try once more.",
+        )
+        .to_owned())
+    }
+}
+
 impl crate::App {
     /// Carries out one command from outside the window, as the window's own controls do, and
     /// says what happened.
@@ -1891,6 +1921,16 @@ impl crate::App {
         self.last_job = None;
         self.audio_reply_due = None;
         let word = args.first().map(|w| w.to_lowercase()).unwrap_or_default();
+        let args = match playlist_order_words(args) {
+            (words, Some(rev)) => {
+                let Some(running) = self.running.as_ref() else { return Reply::failed("The app isn't ready.") };
+                if let Err(problem) = check_playlist_order(rev, &running.home_state.services.order_rev()) {
+                    return Reply::failed(problem);
+                }
+                words
+            }
+            (words, None) => words,
+        };
         let result = match word.as_str() {
             "" | "help" => Ok(Reply::done(HELP.trim_end())),
             // `status --wait …` comes here only to be answered at once: something changed since
@@ -1911,7 +1951,7 @@ impl crate::App {
             }
             "slides" => self.ctl_slides(args),
             "slide" => self.ctl_slide(args),
-            "playlists" => Ok(self.ctl_playlists()),
+            "playlists" => Ok(self.ctl_playlists(args.get(1).is_some_and(|word| word == "--rev"))),
             "libraries" => Ok(self.ctl_libraries()),
             "library" => self.ctl_library(args),
             "playlist" => self.ctl_playlist(args),
@@ -3054,6 +3094,9 @@ impl crate::App {
     }
 
     fn ctl_library(&mut self, args: &[String]) -> Result<Reply, String> {
+        if args.len() == 2 && args[1].eq_ignore_ascii_case("list") {
+            return Ok(self.ctl_libraries());
+        }
         if args.get(1).is_some_and(|word| word.eq_ignore_ascii_case("tidy")) {
             return self.ctl_library_tidy(args.get(2..).unwrap_or_default());
         }
@@ -3114,14 +3157,22 @@ impl crate::App {
         }
     }
 
-    fn ctl_playlists(&self) -> Reply {
+    fn ctl_playlists(&self, with_rev: bool) -> Reply {
         let state = self.running.as_ref().map(|r| &r.home_state);
         let names: Vec<String> =
             state.map(|s| s.services.list.iter().map(|p| p.name.clone()).collect()).unwrap_or_default();
-        Reply::with(numbered(&names), serde_json::json!(names))
+        let data = if with_rev {
+            serde_json::json!({"names": names, "rev": state.map(|s| s.services.order_rev())})
+        } else {
+            serde_json::json!(names)
+        };
+        Reply::with(numbered(&names), data)
     }
 
     fn ctl_playlist(&mut self, args: &[String]) -> Result<Reply, String> {
+        if args.len() == 2 && args[1].eq_ignore_ascii_case("list") {
+            return Ok(self.ctl_playlists(false));
+        }
         if let Some(result) = self.ctl_playlist_change(args) {
             return result;
         }
@@ -3180,9 +3231,7 @@ impl crate::App {
             _ => {
                 let state = &self.running.as_ref().ok_or("The app isn't ready.")?.home_state;
                 let at = match rest(args, 1) {
-                    typed if typed.trim().is_empty() => {
-                        state.services.list.iter().position(|p| p.name == state.services.front().name).unwrap_or(0)
-                    }
+                    typed if typed.trim().is_empty() => state.services.front_at(),
                     typed => find("playlist", &names, &typed)?,
                 };
                 let name = state.services.list.get(at).ok_or("No such playlist.")?.name.clone();

@@ -61,6 +61,7 @@ pub fn put_playlist_name(services: &Services, at: usize, object: &mut Map<String
 /// is in front.
 pub fn playlists_part(services: &Services) -> Value {
     let front = services.front_at();
+    let order_rev = services.order_rev();
     let lists: Vec<Value> = services
         .list
         .iter()
@@ -71,6 +72,7 @@ pub fn playlists_part(services: &Services) -> Value {
             put_playlist_name(services, at, &mut entry);
             entry.insert("items".to_owned(), json!(list.items.len()));
             entry.insert("rev".to_owned(), json!(list.rev()));
+            entry.insert("order_rev".to_owned(), json!(order_rev));
             entry.insert("front".to_owned(), json!(at == front));
             Value::Object(entry)
         })
@@ -434,7 +436,7 @@ impl crate::App {
     fn remote_playlist(&self, live_item: Option<usize>) -> Value {
         let Some(state) = self.running.as_ref().map(|r| &r.home_state) else { return Value::Null };
         let front = state.services.front();
-        let at = state.services.list.iter().position(|p| p.name == front.name).unwrap_or(0);
+        let at = state.services.front_at();
         // Each item's text in the window's language, as everything the app says to a page is.
         let (_, items) = self.playlist_listing(at, true);
         let mut part = Map::new();
@@ -756,6 +758,28 @@ mod tests {
     }
 
     #[test]
+    fn the_phone_lists_the_moved_playlists_and_refuses_the_old_order() {
+        let mut services = Services::default();
+        services.rename_at(0, "Morning");
+        services.add_service();
+        services.rename_at(1, "Evening");
+        services.add_service();
+        services.rename_at(2, "Youth");
+        services.show(1);
+        let before = playlists_part(&services);
+        let old = before[1]["order_rev"].as_str().unwrap();
+        assert!(services.move_playlist(2, 0));
+        let after = playlists_part(&services);
+        assert_eq!(after[0]["name"], "Youth");
+        assert_eq!(after[1]["name"], "Morning");
+        assert_eq!(after[2]["name"], "Evening");
+        assert_eq!(after[2]["front"], true);
+        let new = after[2]["order_rev"].as_str().unwrap();
+        assert!(crate::control::check_playlist_order(old, new).is_err());
+        assert!(crate::control::check_playlist_order(new, new).is_ok());
+    }
+
+    #[test]
     fn the_untouched_first_playlist_is_sent_by_the_apps_name_with_the_windows_label() {
         let services = with_language(Language::English, Services::default);
         // English: the name, built in, and no label (it would say the same).
@@ -784,7 +808,8 @@ mod tests {
             let sent = with_language(Language::Spanish, || first_playlist(&services));
             assert_eq!(
                 sent,
-                json!({"number": 1, "name": "Sunday", "items": 0, "rev": services.list[0].rev(), "front": true})
+                json!({"number": 1, "name": "Sunday", "items": 0, "rev": services.list[0].rev(),
+                    "order_rev": services.order_rev(), "front": true})
             );
         }
         // A song added makes it the church's too, and so does a second playlist.

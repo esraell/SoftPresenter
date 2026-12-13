@@ -116,6 +116,10 @@ impl tools::App for FakeApp {
                 ]),
             ),
             ("go", _) => Reply::done("On screen: River Song, slide 1 of 3 (Verse 1)."),
+            ("playlists", "--rev") => Reply::with(
+                "  1. Sunday\n  2. Friday",
+                json!({"names": ["Sunday", "Friday"], "rev": "0123456789abcdef"}),
+            ),
             ("playlists", _) => Reply::with("  1. Sunday\n  2. Friday", json!(["Sunday", "Friday"])),
             ("playlist", "1") | ("playlist", "Sunday") | ("playlist", "") => Reply::with(
                 format!("{}\n  1. River Song", self.listing_name),
@@ -772,6 +776,24 @@ fn a_seal_is_good_once_for_what_it_was_made_for() {
 }
 
 #[test]
+fn an_assistant_cannot_use_a_playlist_number_from_an_old_order() {
+    let (written, app) = talk(
+        on(),
+        &[modern(
+            1,
+            "tools/call",
+            json!({"name": "add_to_playlist", "arguments": {
+                "playlist": "1", "rev": "fedcba9876543210", "items": [{"header": "Morning"}]
+            }}),
+            json!({}),
+        )],
+    );
+    assert_eq!(written[0]["result"]["isError"], true);
+    assert!(text_of(&written[0]).contains("playlist order has changed"));
+    assert!(!app.sent_any("playlist"));
+}
+
+#[test]
 fn a_playlist_whose_name_gets_in_the_way_is_not_read_as_another() {
     let mut server = Server::new(FakeApp { listing_name: "1", ..FakeApp::new(on()) });
     let mut script = Script::new(&[
@@ -915,7 +937,7 @@ fn a_tools_facts_say_what_they_are_without_its_words() {
     );
     assert_eq!(
         facts(2),
-        json!({"playlists": [{"number": 1, "name": "Sunday", "in_front": true}, {"number": 2, "name": "Friday", "in_front": false}]})
+        json!({"playlists": [{"number": 1, "name": "Sunday", "in_front": true}, {"number": 2, "name": "Friday", "in_front": false}], "rev": "0123456789abcdef"})
     );
     assert_eq!(
         facts(3)["items"][0],

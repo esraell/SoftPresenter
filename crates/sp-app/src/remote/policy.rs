@@ -195,13 +195,13 @@ pub const BUTTONS_OPEN: &[(&str, &[&str])] = &[
     // A slide's objects, of a playlist's item or of a song by its number: a song named could be
     // one of the words that change a slide.
     ("slide", &["item", "#"]),
-    ("playlists", &[""]),
+    ("playlists", &["", "--rev"]),
     ("libraries", &[""]),
     // A library's songs by its number, or shown in the window.
-    ("library", &["open", "#"]),
+    ("library", &["open", "list", "#"]),
     // The playlist in front's items, or a playlist's by its number; an item opened, or a
     // playlist shown in the window.
-    ("playlist", &["", "go", "open", "#"]),
+    ("playlist", &["", "go", "open", "list", "#"]),
     ("media", &["", "show", "next", "previous", "prev", "back"]),
     ("media-playlist", &["", "play", "stop"]),
     ("voxlive", &["", "screens", "show", "look", "refresh"]),
@@ -1048,6 +1048,7 @@ mod tests {
         "go \"River Song\" 2",
         "playlist go 3 2",
         "playlist open 1",
+        "playlist open 1 --rev 0123456789abcdef",
         "group chorus",
         "clear all",
         "clear media",
@@ -1170,6 +1171,8 @@ mod tests {
         "slide delete Amazing 1",
         "playlist item 1 show-with Offering",
         "playlist move 1 to 2",
+        "playlist move 1 2",
+        "library move 1 down",
         "catalog add ru:song~1a2b",
         "catalog use-newer Amazing",
         "audio playlist new Walk-in",

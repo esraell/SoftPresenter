@@ -44,6 +44,20 @@ fn split_at_word<'a>(words: &'a [String], keyword: &str) -> (&'a [String], Optio
     }
 }
 
+/// The destination in a chooser section, from a one-based place or up/down.
+fn chooser_destination(from: usize, count: usize, typed: &str) -> Result<usize, String> {
+    let to = match typed.to_ascii_lowercase().as_str() {
+        "up" => from,
+        "down" => from + 2,
+        _ => typed.parse().map_err(|_| format!("Give a place from 1 to {count}, up or down."))?,
+    };
+    if (1..=count).contains(&to) {
+        Ok(to - 1)
+    } else {
+        Err(format!("There is no place {to}; give a place from 1 to {count}."))
+    }
+}
+
 /// A transition as typed: a kind's name ("dissolve", "fade black", "push") and seconds, or
 /// "none" for the theme's (or the show's) own.
 pub fn parse_transition(words: &[String]) -> Result<Option<Transition>, String> {
@@ -238,7 +252,7 @@ impl crate::App {
                 let names: Vec<String> = state.services.list.iter().map(|p| p.name.clone()).collect();
                 find("playlist", &names, typed)
             }
-            None => Ok(state.services.list.iter().position(|p| p.name == state.services.front().name).unwrap_or(0)),
+            None => Ok(state.services.front_at()),
         }
     }
 
@@ -270,9 +284,13 @@ impl crate::App {
             "move" => {
                 let (head, list) = split_at_word(words, "in");
                 let (item, to) = split_at_word(head, "to");
-                match to.and_then(|to| to.parse::<usize>().ok()) {
-                    Some(to) => self.playlist_move(&item.join(" "), to, list.as_deref()),
-                    None => Err("playlist move ITEM to N [in PLAYLIST]".to_owned()),
+                if let Some(to) = to {
+                    match to.parse::<usize>() {
+                        Ok(to) => self.playlist_move(&item.join(" "), to, list.as_deref()),
+                        Err(_) => Err("playlist move ITEM to N [in PLAYLIST]".to_owned()),
+                    }
+                } else {
+                    self.chooser_move(words, true)
                 }
             }
             // `playlist header|media|media-playlist|placeholder|passage NAME [at N] [in PLAYLIST]`
@@ -520,6 +538,7 @@ impl crate::App {
                 _ => Err("library rename OLD to NEW".to_owned()),
             },
             "delete" => self.library_delete(words),
+            "move" => self.chooser_move(words, false),
             "add" => match split_at_word(words, "to") {
                 (songs, Some(library)) if !songs.is_empty() => self.library_add(songs, &library),
                 _ => Err("library add SONG… to LIBRARY   (put a name with spaces in quotes)".to_owned()),
@@ -537,6 +556,28 @@ impl crate::App {
         let state = &self.running.as_ref().ok_or("The app isn't ready.")?.home_state;
         let names: Vec<String> = state.libraries.iter().map(|l| l.name.clone()).collect();
         find("library", &names, typed)
+    }
+
+    fn chooser_move(&mut self, words: &[String], playlist: bool) -> Result<Reply, String> {
+        let kind = if playlist { "playlist" } else { "library" };
+        let Some((place, name)) = words.split_last().filter(|(_, name)| !name.is_empty()) else {
+            return Err(format!("{kind} move NAME|NUMBER PLACE|up|down"));
+        };
+        let typed = name.join(" ");
+        let from = if playlist { self.playlist_at(Some(&typed))? } else { self.library_index(&typed)? };
+        let state = &mut self.running.as_mut().ok_or("The app isn't ready.")?.home_state;
+        let (name, count) = if playlist {
+            (state.services.list[from].name.clone(), state.services.list.len())
+        } else {
+            (state.libraries[from].name.clone(), state.libraries.len())
+        };
+        let to = chooser_destination(from, count, place)?;
+        if playlist {
+            state.move_playlist(from, to);
+        } else {
+            state.move_library(from, to);
+        }
+        Ok(Reply::done(format!("Moved the {kind} {name} to place {}.", to + 1)))
     }
 
     fn library_new(&mut self, name: &str) -> Result<Reply, String> {

@@ -3748,11 +3748,13 @@ fn chooser_row(
     counted: &dyn Fn(u64) -> String,
     on: bool,
     menu: bool,
+    reorder: bool,
     target: &crate::file_drop::DropTarget,
 ) -> (egui::Response, Option<Rect>, egui::Pos2, f32) {
     let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), CHOOSER_ROW), Sense::hover());
     let button = if menu { Rect::from_min_max(row.min, pos2(row.max.x - ICON_BUTTON, row.max.y)) } else { row };
-    let response = ui.interact(button, ui.scope_id().with("chooser row"), Sense::click());
+    let sense = if reorder { Sense::click_and_drag() } else { Sense::click() };
+    let response = ui.interact(button, ui.scope_id().with("chooser row"), sense);
     let carried = carried_over(&response, target) == Some(true);
     let painter = ui.painter();
     if on {
@@ -3783,6 +3785,61 @@ fn chooser_row(
     (response.status(counted(count as u64)), more, start, right)
 }
 
+#[derive(Default)]
+struct ChooserRows {
+    rows: Vec<Rect>,
+    held: Option<(usize, bool)>,
+}
+
+impl ChooserRows {
+    /// A short movement within the row still opens it, even if egui already picked up the drag.
+    fn row(&mut self, response: &egui::Response, more: Option<Rect>, reorder: bool) -> bool {
+        let index = self.rows.len();
+        self.rows.push(more.map_or(response.rect, |more| response.rect.union(more)));
+        let id = response.id.with("reorder");
+        let ctx = &response.ctx;
+        let held: Option<(f32, bool)> = ctx.data_mut(|data| data.remove_temp(id));
+        if !reorder {
+            return response.clicked();
+        }
+        let held = if response.drag_started() {
+            ctx.input(|input| input.pointer.press_origin().filter(|_| input.pointer.primary_down()))
+                .map(|at| (at.y, false))
+        } else {
+            held
+        };
+        let Some((start, crossed)) = held else { return response.clicked() };
+        let Some(at) = ctx.input(|input| input.pointer.interact_pos()) else { return response.clicked() };
+        let crossed = crossed || (at.y - start).abs() > response.rect.height() / 2.0;
+        if response.dragged() {
+            ctx.data_mut(|data| data.insert_temp(id, (start, crossed)));
+        }
+        let released =
+            response.drag_stopped() && ctx.input(|input| input.pointer.button_released(egui::PointerButton::Primary));
+        if crossed && (response.dragged() || released) {
+            self.held = Some((index, released));
+        }
+        response.clicked() || (released && !crossed && response.contains_pointer())
+    }
+
+    /// Only this section's rows are destinations. Use the item list's insertion line and slot.
+    fn move_to(self, ui: &egui::Ui) -> Option<(usize, usize)> {
+        let (from, released) = self.held?;
+        let at = ui.input(|input| input.pointer.interact_pos())?;
+        let area = self.rows.first()?.union(*self.rows.last()?).intersect(ui.clip_rect());
+        if !area.contains(at) {
+            return None;
+        }
+        let slot = drop_slot(&self.rows, at.y);
+        if !released {
+            paint_rows_moving(ui.painter(), &self.rows, |index| index == from, slot, PANEL);
+            return None;
+        }
+        let to = slot - usize::from(slot > from);
+        (from != to).then_some((from, to))
+    }
+}
+
 /// A heading of the chooser with a + at its right; `second` sets it apart from the rows above
 /// with a line. Returns whether + was clicked.
 fn chooser_head(ui: &mut egui::Ui, text: &str, add_hint: &str, second: bool) -> bool {
@@ -3806,6 +3863,7 @@ fn chooser_head(ui: &mut egui::Ui, text: &str, add_hint: &str, second: bool) -> 
 fn chooser(ui: &mut egui::Ui, show: &Show, state: &mut HomeState) {
     use crate::service::Item;
     ui.spacing_mut().item_spacing = vec2(0.0, 1.0);
+    let reorder = Carried::now(ui.ctx()).is_none() && !state.drop_hover;
     if chooser_head(ui, t("left.playlists", "Playlists"), t("left.playlists.new", "New playlist"), false) {
         state.services.add_service();
         state.playlist_open = true;
@@ -3821,6 +3879,7 @@ fn chooser(ui: &mut egui::Ui, show: &Show, state: &mut HomeState) {
         })
         .collect();
     let mut delete = None;
+    let mut playlist_rows = ChooserRows::default();
     for (index, (name, count)) in playlists.iter().enumerate() {
         let front = index == state.services.current;
         let renaming = state.renaming_service.as_ref().is_some_and(|(at, _)| *at == index);
@@ -3828,11 +3887,23 @@ fn chooser(ui: &mut egui::Ui, show: &Show, state: &mut HomeState) {
         let shown = if renaming { "" } else { name.as_str() };
         let target = crate::file_drop::DropTarget::Playlist { index, after: None };
         let (response, more, start, right) = ui
-            .push_id(("playlist", index), |ui| {
+            .push_id(("playlist", index, name), |ui| {
                 let items = |n| tn("left.items", n, "{n} item", "{n} items", &[]);
-                chooser_row(ui, Icon::Playlist, PLAYLIST_TINT, shown, *count, &items, on, true, &target)
+                chooser_row(
+                    ui,
+                    Icon::Playlist,
+                    PLAYLIST_TINT,
+                    shown,
+                    *count,
+                    &items,
+                    on,
+                    true,
+                    reorder && !renaming,
+                    &target,
+                )
             })
             .inner;
+        let clicked = playlist_rows.row(&response, more, reorder && !renaming);
         crate::file_drop::offer(ui, state, crate::file_drop::Place::onto(response.rect, target.clone()));
         if renaming && let Some((_, typed)) = state.renaming_service.as_mut() {
             // Set as the row sets the name.
@@ -3856,7 +3927,7 @@ fn chooser(ui: &mut egui::Ui, show: &Show, state: &mut HomeState) {
             }
             continue;
         }
-        if response.clicked() {
+        if clicked {
             state.services.show(index);
             state.playlist_open = true;
             state.chooser_open = false;
@@ -3926,6 +3997,8 @@ fn chooser(ui: &mut egui::Ui, show: &Show, state: &mut HomeState) {
     // unless it is the one deleted.
     if let Some(index) = delete {
         state.delete_playlist(index);
+    } else if let Some((from, to)) = playlist_rows.move_to(ui) {
+        state.move_playlist(from, to);
     }
     if chooser_head(ui, t("left.libraries", "Libraries"), t("left.libraries.new", "New library"), true) {
         let made = crate::libraries::Library::new(crate::libraries::new_name(&state.libraries));
@@ -3953,6 +4026,7 @@ fn chooser(ui: &mut egui::Ui, show: &Show, state: &mut HomeState) {
                 &songs_in,
                 on,
                 false,
+                false,
                 &everything,
             )
         })
@@ -3965,6 +4039,7 @@ fn chooser(ui: &mut egui::Ui, show: &Show, state: &mut HomeState) {
         state.filter.clear();
     }
     let mut delete = None;
+    let mut library_rows = ChooserRows::default();
     let libraries: Vec<(sp_model::Uuid, String, usize)> =
         state.libraries.iter().map(|library| (library.id, library.name.clone(), library.songs.len())).collect();
     for (id, name, count) in libraries {
@@ -3981,9 +4056,21 @@ fn chooser(ui: &mut egui::Ui, show: &Show, state: &mut HomeState) {
         let (response, more, start, right) = ui
             .push_id(("library", id), |ui| {
                 let songs_in = |n| tn("left.songs", n, "{n} presentation", "{n} presentations", &[]);
-                chooser_row(ui, Icon::Library, LIBRARY_TINT, shown, count, &songs_in, on, true, &target)
+                chooser_row(
+                    ui,
+                    Icon::Library,
+                    LIBRARY_TINT,
+                    shown,
+                    count,
+                    &songs_in,
+                    on,
+                    true,
+                    reorder && !renaming,
+                    &target,
+                )
             })
             .inner;
+        let clicked = library_rows.row(&response, more, reorder && !renaming);
         crate::file_drop::offer_library_row(ui, state, response.rect, Some(id));
         if renaming && let Some((_, typed)) = state.renaming_library.as_mut() {
             // Set as the row sets the name.
@@ -4012,7 +4099,7 @@ fn chooser(ui: &mut egui::Ui, show: &Show, state: &mut HomeState) {
             }
             continue;
         }
-        if response.clicked() {
+        if clicked {
             state.library_shown = Some(id);
             state.playlist_open = false;
             state.chooser_open = false;
@@ -4057,6 +4144,8 @@ fn chooser(ui: &mut egui::Ui, show: &Show, state: &mut HomeState) {
     // At once: Undo puts it back.
     if let Some(id) = delete {
         state.delete_library(id);
+    } else if let Some((from, to)) = library_rows.move_to(ui) {
+        state.move_library(from, to);
     }
     if state.chooser_open {
         let inset = 8.0;
@@ -12278,6 +12367,101 @@ pub mod tests {
                 let grid = egui::emath::GUI_ROUNDING;
                 assert!((-0.001..=2.0 * grid + 0.001).contains(&extra), "{what}: {place:?} is {extra} taller");
             }
+        }
+    }
+
+    #[test]
+    fn chooser_drags_move_within_sections_and_a_short_drag_opens_the_row() {
+        use crate::service::Item;
+        let ctx = styled();
+        let show = Show::new(vec![Arc::new(sp_model::parse_song_text("River", "Words\n"))]);
+        let mut state = HomeState {
+            playlist_open: true,
+            chooser_open: true,
+            song_keys: vec!["river".into()],
+            ..HomeState::default()
+        };
+        state.services.list[0].name = "Morning".into();
+        state.services.add_service();
+        state.services.rename_at(1, "Evening");
+        state.services.add(Item::song("one", "One"));
+        state.services.chosen = Some(0);
+        state.libraries = ["Hymns", "Youth"].map(|name| crate::libraries::Library::new(name.into())).to_vec();
+        let frame = |state: &mut HomeState, events| drawn(&ctx, events, |ui| chooser(ui, &show, state));
+        let at = |state: &mut HomeState, name| {
+            let output = frame(state, vec![]);
+            let place = place_on_top(&output, name).expect(name);
+            output.drop_without_applying_deltas();
+            place
+        };
+        let drag = |state: &mut HomeState, from, to| {
+            for events in drag_frames(from, to) {
+                frame(state, events).drop_without_applying_deltas();
+            }
+        };
+
+        let evening = at(&mut state, "Evening");
+        let hymns = at(&mut state, "Hymns");
+        state.services.changed = false;
+        drag(&mut state, evening, hymns);
+        assert!(!state.services.changed, "a playlist cannot land in the libraries");
+        assert_eq!((state.services.current, state.services.chosen), (1, Some(0)));
+
+        let morning = at(&mut state, "Morning");
+        drag(&mut state, evening, morning - vec2(0.0, 8.0));
+        assert_eq!(state.services.list[0].name, "Evening");
+        assert_eq!((state.services.current, state.services.chosen), (0, Some(0)));
+        assert!(state.chooser_open && state.playlist_open);
+
+        let youth = at(&mut state, "Youth");
+        let all = at(&mut state, t("left.all_presentations", "All Presentations"));
+        drag(&mut state, youth, all);
+        assert!(!state.libraries_changed, "All Presentations is outside the library rows");
+        drag(&mut state, youth, hymns - vec2(0.0, 8.0));
+        assert!(state.libraries_changed);
+        assert_eq!(state.libraries[0].name, "Youth");
+        assert!(all.y < at(&mut state, "Youth").y, "All Presentations stays first");
+
+        let morning = at(&mut state, "Morning");
+        drag(&mut state, morning, morning + vec2(0.0, 10.0));
+        assert_eq!(state.services.front().name, "Morning");
+        assert!(state.playlist_open && !state.chooser_open);
+
+        state.chooser_open = true;
+        let evening = at(&mut state, "Evening");
+        for (step, events) in drag_frames(pos2(evening.x, 650.0), evening).into_iter().enumerate() {
+            if step == 2 {
+                egui::DragAndDrop::set_payload(&ctx, SongDrag(vec![0]));
+            }
+            frame(&mut state, events).drop_without_applying_deltas();
+        }
+        assert_eq!(state.services.list[0].items, [Item::song("one", "One"), Item::song("river", "River")]);
+        assert_eq!(state.services.front().name, "Morning");
+    }
+
+    #[test]
+    fn chooser_row_menus_keep_their_existing_actions() {
+        for (name, delete, export) in [("Morning", "Delete Playlist", true), ("Hymns", "Delete Library", false)] {
+            let ctx = styled();
+            let show = Show::new(Vec::new());
+            let mut state = HomeState::default();
+            state.services.list[0].name = "Morning".into();
+            state.services.add_service();
+            state.libraries.push(crate::libraries::Library::new("Hymns".into()));
+            let mut frame = |events| drawn(&ctx, events, |ui| chooser(ui, &show, &mut state));
+            let output = frame(vec![]);
+            let at = place_on_top(&output, name).expect(name);
+            output.drop_without_applying_deltas();
+            for events in click_frames(at, PointerButton::Secondary) {
+                frame(events).drop_without_applying_deltas();
+            }
+            let output = frame(vec![]);
+            assert!(place_on_top(&output, "Rename").is_some());
+            assert!(place_on_top(&output, delete).is_some());
+            assert_eq!(place_on_top(&output, "Export\u{2026}").is_some(), export);
+            assert!(place_on_top(&output, "Move Up").is_none());
+            assert!(place_on_top(&output, "Move Down").is_none());
+            output.drop_without_applying_deltas();
         }
     }
 

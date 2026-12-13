@@ -646,9 +646,12 @@ name) are told apart by their order only.
 
 `rev` changes whenever the items do; send it with `--aim` ([below](#the-pages-own-state-open-item-picks-cue)).
 
-**`playlists`** — `[{"number", "name", "items", "rev", "front"}]` (and `built_in`, `label` for the
-untouched first playlist). A playlist's items come on demand: `["playlist", "NAME"]`, or
-`["playlist", "2"]` by its number.
+**`playlists`** — `[{"number", "name", "items", "rev", "order_rev", "front"}]` (and `built_in`, `label` for the
+untouched first playlist). A playlist's items come on demand with `["playlist", "NAME"]`.
+When using a number, send the list's `order_rev` as in `["playlist", "2", "--rev", REV]` or
+`["playlist", "open", "2", "--rev", REV]`. This refuses requests made with an old playlist order.
+With editing allowed, `["playlist", "move", "2", "1", "--rev", REV]` moves the whole playlist and
+`["library", "move", "Hymns", "up"]` moves a library. Places start at 1, and either takes `up` or `down`.
 
 **`library`** — `{"songs": 214, "rev": "…", "libraries": […]}`. The songs come on demand:
 `["songs"]` (all; fetch again when `rev` changes; each `{"number": 2, "title": "Harbour Lights", "id": "829a…", "changed_outside": false}`, where `id` is the song's stable id), `["library", "NAME"]`,

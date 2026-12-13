@@ -428,6 +428,8 @@ pub struct Services {
     /// set ([`Services::follow_language`]). Never true for playlists read from their file.
     #[serde(skip)]
     pub fresh: bool,
+    #[serde(skip)]
+    pub(crate) order_changes: u64,
 }
 
 /// Waits for playlist changes to pause before handing the latest order to the writer.
@@ -482,6 +484,7 @@ impl Default for Services {
             chosen: None,
             changed: false,
             fresh: true,
+            order_changes: 0,
         }
     }
 }
@@ -551,6 +554,30 @@ struct File {
 }
 
 impl Services {
+    /// The revision of playlist places, independent of edits to their items.
+    pub fn order_rev(&self) -> String {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::hash::DefaultHasher::new();
+        self.order_changes.hash(&mut hasher);
+        for list in &self.list {
+            list.name.hash(&mut hasher);
+        }
+        format!("{:016x}", hasher.finish())
+    }
+
+    /// Moves a whole playlist, keeping the playlist in front and its open item.
+    pub fn move_playlist(&mut self, from: usize, to: usize) -> bool {
+        if from == to || from >= self.list.len() || to >= self.list.len() {
+            return false;
+        }
+        self.current = moved_place(self.front_at(), from, to);
+        let list = self.list.remove(from);
+        self.list.insert(to, list);
+        self.order_changes = self.order_changes.wrapping_add(1);
+        self.changed = true;
+        true
+    }
+
     /// While the playlists are as the app made them at a first start ([`Services::fresh`]), the
     /// first playlist is named in the language set: the computer's language is read on a thread
     /// and may answer after the playlist was made, and the setup's first step (or Settings) may
@@ -1407,6 +1434,53 @@ mod tests {
     use std::time::Duration;
 
     #[test]
+    fn moving_a_whole_playlist_keeps_the_front_and_writes_once() {
+        let dir = TestDir::new("playlist-order");
+        let path = dir.0.join("services.json");
+        let mut services = Services::default();
+        services.list[0].name = "Morning".into();
+        services.add_service();
+        services.rename_at(1, "Evening");
+        services.add(song("a"));
+        services.add_service();
+        services.rename_at(2, "Youth");
+        services.show(1);
+        written(to_save_at(path.clone(), &services));
+        let (mut services, unread) = load_from(&path);
+        assert!(unread.is_none());
+        services.chosen = Some(0);
+        let before = services.order_rev();
+        let item_rev = services.front().rev();
+        assert!(services.move_playlist(2, 0));
+        assert_eq!((services.current, services.chosen), (2, Some(0)));
+        assert_eq!(services.front().name, "Evening");
+        assert_eq!(services.front().rev(), item_rev);
+        assert_ne!(services.order_rev(), before);
+
+        let writer = Writer::start(|| {});
+        let mut clock = PlaylistSave::default();
+        let write = |lists: &Services| {
+            writer.write(to_save_at(path.clone(), lists));
+        };
+        let now = Instant::now();
+        let due = now + SAVE_AFTER;
+        assert_eq!(clock.tick(&mut services, now, false, write), Some(due));
+        assert!(!services.move_playlist(0, 0));
+        assert_eq!(clock.tick(&mut services, due, false, write), None);
+        assert_eq!(clock.tick(&mut services, due + SAVE_AFTER, false, write), None);
+        writer.drain();
+        assert!(matches!(&writer.finished()[..], [Done::Written { path: saved, .. }] if *saved == path));
+        let (saved, unread) = load_from(&path);
+        assert!(unread.is_none());
+        assert_eq!(
+            saved.list.iter().map(|list| list.name.as_str()).collect::<Vec<_>>(),
+            ["Youth", "Morning", "Evening"]
+        );
+        assert_eq!(saved.current, 2);
+        assert_eq!(saved.front().items, [song("a")]);
+    }
+
+    #[test]
     fn stale_and_garbled_song_titles_read_from_disk_are_saved_once() {
         let dir = TestDir::new("playlist-song-titles");
         let path = dir.0.join("services.json");
@@ -2052,6 +2126,7 @@ mod tests {
             chosen: Some(1),
             changed: false,
             fresh: false,
+            order_changes: 0,
         };
         let names = |services: &Services| services.list.iter().map(|s| s.name.clone()).collect::<Vec<_>>();
         // Renaming another playlist renames it there; the one in front and its open item stay.

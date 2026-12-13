@@ -202,6 +202,9 @@ found (`where_found`: "in its title and on slide 2", with `title_holds_the_words
 `slides_holding_the_words`), `read_playlist` each item's `number`, `uid`, `kind`, `title` and a
 song's `song_id`, and so on.
 
+When you name a playlist by its number, pass the `rev` from `list_playlists` so an old order is
+refused. This applies to `read_playlist`, `add_to_playlist`, `remove_from_playlist` and `show_playlist_item`.
+
 Songs, items and messages are found by name as `sp` finds them (in part, any case; a name that
 fits several is never guessed), and better by the ids the lists give. Before asking, the server
 finds exactly what will happen (the song's id, the playlist item's own id, the slide on screen

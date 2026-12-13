@@ -661,10 +661,12 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   the **chooser**, which puts the list away and
   shows the playlists first (each with how many items it has), then the
   libraries under a line (All Presentations, then libraries of your own such as Christmas or
-  Youth). Below them, **Add Songs** has two keys, **Import Folder…** and **Free Songbooks…**.
-  The playlist or library that is open has a lighter row, a heavier name and a tick. + beside
-  the playlists or libraries makes a new one. A row's ⋯ (or a right-click, or a double click for
-  Rename) renames, exports or deletes it where it is. The playlist in front stays in front with its open item
+  Youth). Drag a playlist or library up or down among its own rows. All Presentations stays
+  above the libraries. The order is saved and the phone page shows the same order. Below them,
+  **Add Songs** has two keys, **Import Folder…** and **Free Songbooks…**. The playlist or
+  library that is open has a lighter row, a heavier name and a tick. + beside the playlists or
+  libraries makes a new one. A row's ⋯ (or a right-click, or a double click for Rename) renames,
+  exports or deletes it where it is. The playlist in front stays in front with its open item
   (deleting the one in front opens the one before it). Choosing puts the list back, and so
   does Escape, which then clears nothing on the screens. A library lists its songs, each with
   how many slides it has (and, in All Presentations, the library it is in); at the foot are

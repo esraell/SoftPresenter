@@ -887,9 +887,11 @@ it and `slide frame` moves it, while `slide text` and `slide style` say "The sli
 
 | Command | Does |
 |---|---|
+| `playlists`, `playlist list` | Lists the playlists in chooser order |
 | `playlist open NAME` | Puts a playlist in front |
 | `playlist add SONG [to PLAYLIST]` | Adds a song at the end (of the playlist in front if none is named); `VoxLive` adds the VoxLive item, once VoxLive is connected. A song the playlist has already goes in again, as another item (a song sung again later), and the reply says where each is: "Added River Song to Sunday again: it is items 2 and 5 now." (so a script run twice adds it twice; `playlist` lists them, each with its own `uid`) |
 | `playlist new NAME`, `playlist rename OLD to NEW`, `playlist delete NAME` | Makes, renames or deletes a playlist (the last one stays; deleted at once, `sp undo` puts it back). The playlist in front stays in front with its open item; deleting the one in front brings the one before it (or the next) to the front |
+| `playlist move NAME\|NUMBER PLACE\|up\|down` | Moves a playlist in the chooser, counting from 1. The playlist in front and its open item stay open |
 | `playlist remove ITEM [from PLAYLIST]`, `playlist move ITEM to N [in PLAYLIST]` | Takes out or moves an item, by number, title or `uid` (from `playlist --json`, which names it exactly wherever it has moved to); the open item of the playlist in front stays open (unless it is the one taken out) |
 | `playlist header TEXT [at N] [in PLAYLIST]` | A header that groups the items after it |
 | `playlist media ITEM [at N] [in PLAYLIST]` | A picture or video from the media bin (the countdown video) |
@@ -903,10 +905,19 @@ it and `slide frame` moves it, while `slide text` and `slide style` say "The sli
 there is one called that, and a last `at` a place only when a number follows, so either word
 can be part of the name: `playlist media Live at Church.mp4`, `playlist placeholder Sermon in
 Romans`.
+
+| Command | Does |
+|---|---|
+| `libraries`, `library list` | Lists the libraries in chooser order, with their song counts |
 | `library open NAME\|all` | Shows a library's songs, or every song, in the song list |
 | `library new NAME`, `library rename OLD to NEW`, `library delete NAME` | Makes, renames or deletes a library (its songs stay; deleted at once, `sp undo` puts it back) |
+| `library move NAME\|NUMBER PLACE\|up\|down` | Moves a library among the named libraries, counting from 1. All Presentations stays above them |
 | `library add SONG… to LIBRARY`, `library remove SONG… from LIBRARY` | Puts songs in a library or takes them out (quote each name with spaces) |
 | `library tidy [--apply] [--keep-numbers] [--titles-from FOLDER]` | Puts the library's songs right as an import does ([below](#tidying-the-library)): lists every change, and makes them with `--apply`. At the computer only |
+
+Quote a name containing the word `to` when moving a whole playlist. With `--json`, `playlists --rev`
+gives the names and their order's `rev`. Send that value as `--rev REV` at the end of a playlist
+command that uses a number to have it refused if the order has changed.
 
     $ sp playlist new Sunday Evening
     Made the playlist Sunday Evening.

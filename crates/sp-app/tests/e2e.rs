@@ -6802,6 +6802,42 @@ fn a_song_added_twice_is_two_items_run_and_kept_each_in_its_place() {
 /// A playlist's items moved just before a quit come back in their new order at the next start,
 /// and the log says the same of the playlists written at the quit and read at the start.
 #[test]
+fn chooser_moves_through_sp_are_saved_and_stale_places_are_refused() {
+    let Some(run) = Run::new("chooser_moves_through_sp_are_saved_and_stale_places_are_refused") else { return };
+    let copy = run.start(&[]);
+    let first = copy.ok(&["playlists"]).data[0].as_str().expect("the first playlist").to_owned();
+    copy.ok(&["playlist", "new", "Evening"]);
+    copy.ok(&["playlist", "new", "Youth"]);
+    copy.ok(&["playlist", "open", "Evening"]);
+    let before = copy.ok(&["playlists", "--rev"]).data;
+    let rev = before["rev"].as_str().expect("the order revision");
+    assert_eq!(copy.ok(&["playlist", "move", "3", "1", "--rev", rev]).text, "Moved the playlist Youth to place 1.");
+    copy.refused(&["playlist", "open", "2", "--rev", rev], "playlist order has changed");
+    assert_eq!(copy.status()["playlist"]["name"], "Evening");
+    assert_eq!(copy.ok(&["playlist", "list"]).data, serde_json::json!(["Youth", first, "Evening"]));
+    copy.refused(&["playlist", "move", "missing", "2"], "No playlist called");
+    copy.refused(&["playlist", "move", "Youth", "up"], "no place 0");
+    copy.refused(&["playlist", "move", "Evening", "4"], "no place 4");
+
+    copy.ok(&["library", "new", "Hymns"]);
+    copy.ok(&["library", "new", "Readings"]);
+    assert_eq!(copy.ok(&["library", "move", "Hymns", "down"]).text, "Moved the library Hymns to place 2.");
+    assert_eq!(copy.ok(&["library", "move", "2", "up"]).text, "Moved the library Hymns to place 1.");
+    assert_eq!(copy.ok(&["library", "move", "Readings", "1"]).text, "Moved the library Readings to place 1.");
+    copy.refused(&["library", "move", "missing", "2"], "No library called");
+    copy.refused(&["library", "move", "Hymns", "3"], "no place 3");
+    let libraries = copy.ok(&["library", "list"]).data;
+    assert_eq!(libraries[0]["name"], "Readings");
+    assert_eq!(libraries[1]["name"], "Hymns");
+    copy.quit().assert_clean(&run);
+
+    let copy = run.start(&[]);
+    assert_eq!(copy.ok(&["playlists"]).data, serde_json::json!(["Youth", first, "Evening"]));
+    assert_eq!(copy.ok(&["libraries"]).data, libraries);
+    copy.quit().assert_clean(&run);
+}
+
+#[test]
 fn a_playlist_reordered_keeps_its_order_after_a_restart() {
     let Some(run) = Run::new("a_playlist_reordered_keeps_its_order_after_a_restart") else { return };
     let mut files = Vec::new();
@@ -7828,6 +7864,7 @@ fn remote_control_signs_in_takes_a_snapshot_runs_a_command_and_signs_out() {
         write_png(file, colour);
     }
     let copy = run.start(&[]);
+    copy.ok(&["playlist", "new", "Evening"]);
     let mut add = vec!["media".to_owned(), "add".to_owned()];
     add.extend(pictures.iter().map(|file| file.to_string_lossy().into_owned()));
     copy.ok(&add.iter().map(String::as_str).collect::<Vec<_>>());
@@ -7963,6 +8000,15 @@ fn remote_control_signs_in_takes_a_snapshot_runs_a_command_and_signs_out() {
     // An id of something gone is refused, never taken for a number.
     let (gone, _) = ask(&mut socket, 12, &["media", "show", &red]);
     assert_eq!(gone["reply"]["ok"], false, "{gone}");
+
+    let rev = snapshot["parts"]["playlists"][1]["order_rev"].as_str().expect("the order revision");
+    let (moved, _) = ask(&mut socket, 13, &["playlist", "move", "2", "1", "--rev", rev]);
+    assert_eq!(moved["reply"]["ok"], true, "{moved}");
+    let (stale, _) = ask(&mut socket, 14, &["playlist", "open", "1", "--rev", rev]);
+    assert_eq!(stale["reply"]["ok"], false, "{stale}");
+    assert!(stale["reply"]["text"].as_str().unwrap_or_default().contains("playlist order has changed"), "{stale}");
+    assert_eq!(copy.ok(&["playlists"]).data, serde_json::json!(["Evening", "Service"]));
+    assert_eq!(copy.status()["playlist"]["name"], "Service");
 
     // Signing out forgets the device, closes its pages, and clears the cookie.
     let out = page.http("POST", "/api/logout", &[("Origin", &origin), ("Cookie", &with_cookie)], "");

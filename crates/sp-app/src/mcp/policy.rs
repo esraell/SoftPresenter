@@ -90,6 +90,10 @@ pub const LAYERS: &[&str] = &["all", "slide", "media", "props", "messages", "aud
 /// What a command is, by its exact shape; a refusal, in words for the assistant, for any shape
 /// not open to assistants.
 pub fn kind_of(args: &[String]) -> Result<Kind, String> {
+    let (args, rev) = crate::control::playlist_order_words(args);
+    if rev.is_some_and(|rev| rev.len() != 16 || !rev.bytes().all(|b| b.is_ascii_hexdigit())) {
+        return Err(refusal(args));
+    }
     let word = |at: usize| args.get(at).map(|w| w.as_str()).unwrap_or_default();
     // A name, title, reference or words: one word, which is never empty and never a flag.
     let name = |at: usize| args.get(at).is_some_and(|w| !w.trim().is_empty() && !w.trim_start().starts_with("--"));
@@ -98,6 +102,7 @@ pub fn kind_of(args: &[String]) -> Result<Kind, String> {
     let shape = match (word(0), count) {
         // Reading.
         ("status" | "screens" | "songs" | "playlists" | "media" | "messages" | "bibles", 1) => Some(Kind::Reads),
+        ("playlists", 2) if word(1) == "--rev" => Some(Kind::Reads),
         ("songs", _) if word(1) == "report" && crate::song_report::valid_options(&args[2..]) => Some(Kind::Reads),
         ("job", 2) if number(1) => Some(Kind::Reads),
         ("search", 2) if name(1) => Some(Kind::Reads),

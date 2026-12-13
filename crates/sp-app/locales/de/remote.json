@@ -117,6 +117,7 @@
   "remote.refused.no_slide": ["„{title}“ hat {n} Folie; Folie {number} gibt es nicht.", "„{title}“ hat {n} Folien; Folie {number} gibt es nicht."],
   "remote.refused.item_gone": "Dieser Eintrag ist nicht mehr im Ablauf {playlist}; sieh noch einmal nach und versuche es erneut.",
   "remote.refused.playlist_changed": "Der Ablauf {playlist} wurde inzwischen geändert; sieh noch einmal nach und versuche es erneut.",
+  "remote.refused.playlist_order_changed": "Die Reihenfolge der Abläufe hat sich geändert. Sieh noch einmal nach und versuche es erneut.",
   "remote.at_computer.menu": "Punkte in der Menüleiste wählst du am Computer, nicht über die Fernsteuerung.",
   "remote.at_computer.audio": "Audiotracks fügst du am Computer hinzu, nicht über die Fernsteuerung.",
   "remote.at_computer.folder": "Einem Ordner folgen geht nur am Computer, nicht über die Fernsteuerung.",

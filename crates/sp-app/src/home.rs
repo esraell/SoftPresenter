@@ -3248,6 +3248,31 @@ impl HomeState {
         self.items_moved(|place| Some(if place >= at { place + 1 } else { place }));
     }
 
+    /// Changes the chooser's playlist order while keeping the open playlist and its picks.
+    pub fn move_playlist(&mut self, from: usize, to: usize) {
+        self.item_picks.check(&self.services);
+        if self.services.move_playlist(from, to) {
+            if let Some((at, _)) = self.item_picks.of.as_mut() {
+                *at = self.services.current;
+            }
+            if let Some((at, _)) = self.renaming_service.as_mut() {
+                *at = crate::service::moved_place(*at, from, to);
+            }
+            if let Some(ExportRequest::Playlist(at)) = self.export_request.as_mut() {
+                *at = crate::service::moved_place(*at, from, to);
+            }
+        }
+    }
+
+    /// Changes the chooser's library order. The open library is kept by its id.
+    pub fn move_library(&mut self, from: usize, to: usize) {
+        if from != to && from < self.libraries.len() && to < self.libraries.len() {
+            let library = self.libraries.remove(from);
+            self.libraries.insert(to, library);
+            self.libraries_changed = true;
+        }
+    }
+
     /// The items of the playlist in front changed places: some were taken out, moved, or put
     /// back by Undo. `now` says where the item at a place is now (`None` for one taken out), and
     /// everything that names an item by its place follows it, as for an item put in
