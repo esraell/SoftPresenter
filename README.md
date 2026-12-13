@@ -64,7 +64,7 @@ The full list, area by area, is in [docs/features.md](docs/features.md), and wha
 under Settings › About › What's new. In short:
 
 - **Songs and slides.** Groups (Verse, Chorus, Bridge), arrangements, one-key jumps, playlists
-  with headers, and a slide editor with text, shapes, pictures and video. Words can be styled
+  with headers (dragged into order, as are libraries), and a slide editor with text, shapes, pictures and video. Words can be styled
   inside one box (a bold reference, an italic line, one word in a colour), and you type them on
   the slide as the screens will show them. A slide can run a macro or start a timer when it goes
   on screen, and a timer's box shows the parts of the time you choose. SoftPresenter Sans,
@@ -92,7 +92,10 @@ under Settings › About › What's new. In short:
 - **Screens.** Any number of audience screens on displays, in windows, over NDI or out of a
   DeckLink card, each with its own look and theme; stage screens with layouts you design, which
   can show a song in both languages or only one.
-  VoxLive captions can be left off any screen, such as the livestream.
+  VoxLive captions can be left off any screen, such as the livestream. A backdrop picture can
+  stand where the audience screens would be black, so Clear All comes back to it; keyed and
+  stage screens never show it. A DeckLink output that isn't going out says why and what to do,
+  and a notice says when NDI goes over Wi-Fi.
 - **Remote Control.** Run the show from a computer or tablet on the church's network: switched
   on in Settings, the app serves a page over HTTPS behind a password
   ([docs/remote-api.md](docs/remote-api.md)). A program, such as a button panel's, can pair with
