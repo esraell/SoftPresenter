@@ -13,6 +13,9 @@ La ventana principal estrena aspecto y tipografías propias, el vídeo que está
 - **Entradas de vídeo NDI.** La miniatura “Añadir entrada” al final de la tira multimedia abre una ventana con todas las fuentes NDI de la red y su imagen en directo, y basta un clic en una fuente para añadirla a la mediateca. Haz clic en su miniatura para mostrarla detrás de la letra, como un vídeo. También puedes añadirla a una lista multimedia, y suena salvo que la hayas silenciado. Mientras está en pantalla, la vista previa muestra un medidor de sonido por canal, el botón “SONIDO” y un panel “DATOS” con el tamaño y la frecuencia de la imagen, los fotogramas recibidos y descartados y los canales y la frecuencia de muestreo del sonido.
 - **Informe de canciones para CCLI.** “Archivo › Informe de canciones…” en Mac o “Ajustes › Diapositivas › Informe de canciones” en Windows y Linux guarda las canciones que se mostraron entre dos fechas, sus números CCLI y cuántas veces se usó cada una (una por cada elemento de la lista por día), para preparar el informe de CCLI.
 - **Canciones en OpenLyrics.** Los archivos de canciones en el formato abierto OpenLyrics (.xml) se importan como los demás, con sus partes, orden, autores, número CCLI y segundo idioma.
+- **Un telón de fondo en lugar del negro.** Una imagen puede ocupar el lugar donde las pantallas del público estarían en negro: elígela en Ajustes › Pantallas o con “Usar como telón de fondo” en el menú ⋯ de una imagen. “Borrar todo” vuelve a esa imagen, y las salidas con clave y las pantallas del escenario nunca la muestran.
+- **NDI por Wi-Fi.** Cuando NDI va por Wi-Fi, o puede ir porque el Wi-Fi está activado junto a una red por cable, un aviso dice que eso puede hacer que el vídeo NDI vaya a saltos y qué lo mantiene estable.
+- **Ordena las listas y las bibliotecas.** Arrastra una lista o una biblioteca hacia arriba o hacia abajo en la columna izquierda, como se arrastran las canciones de una lista; el orden se guarda y es el mismo en la página del teléfono.
 
 ### Better
 
@@ -37,6 +40,9 @@ La ventana principal estrena aspecto y tipografías propias, el vídeo que está
 - **Menos memoria con gráficos integrados en Windows.** En un PC de pruebas con gráficos integrados en el procesador, la aplicación usó 360–390 MB al reproducir un vídeo, frente a unos 420 MB antes.
 - **En segundo plano en Windows.** SoftPresenter pide a Windows que mantenga su rendimiento cuando otro programa está en primer plano.
 - **Las órdenes que esperan terminan antes.** Cuando una orden espera a que termine una tarea (`--wait`, `update check`, `songs find` o la instalación de una Biblia), comprueba su estado 25 ms después de recibir la respuesta, en vez de esperar medio segundo.
+- **Las salidas DeckLink dicen por qué.** Cuando una salida DeckLink no está emitiendo, al arrancar o más tarde, un aviso dice por qué (falta Desktop Video o es demasiado antiguo, no se detecta ningún dispositivo DeckLink, falta el dispositivo elegido o lo usa otro programa, o un perfil, un formato o una clave que el dispositivo no admite) y qué hacer, y otro aviso dice cuándo vuelve a emitir.
+- **Sugerencias de libros en los idiomas de tus Biblias.** Al escribir un libro en la página de la Biblia, solo se sugieren nombres en los idiomas de las Biblias en uso y en el idioma en que lees la página, no en todos los idiomas que conoce SoftPresenter.
+- **Botones para añadir canciones.** “Importar carpeta” y “Cancioneros gratis”, al final de las listas y las bibliotecas, son ahora dos botones claros bajo “AÑADIR CANCIONES”, y cada uno dice qué hace.
 - **Más ayuda rápida.** Con ? activado, el reloj de la barra superior y los botones de alineación del editor explican qué hacen.
 
 ### Fixed
@@ -53,6 +59,11 @@ La ventana principal estrena aspecto y tipografías propias, el vídeo que está
 - **La tecla DIAPOSITIVA con la letra oculta.** Mientras la letra de una diapositiva está oculta (Esc, con Ajustes › Teclas en «Como SoftProjector»), la tecla DIAPOSITIVA queda apagada, porque el público no ve la letra. «Volver a mostrar» la enciende otra vez, y un clic en ella sigue quitando la diapositiva.
 - **Inicio de vídeos en PC con gráficos integrados.** El primer fotograma de un vídeo podía congelar las pantallas y la ventana hasta un segundo. En 19 pruebas con uno de estos PC no ocurrió.
 - **Reproducir audio desde un teléfono, un script o un asistente.** La ventana ya no se congela hasta cinco segundos mientras se abre la pista.
+- **Un versículo más allá del final de su capítulo.** En la página de la Biblia, un versículo escrito más allá del final de su capítulo (Salmo 20:11, cuando el Salmo 20 tiene 9 versículos) abría un versículo del salmo siguiente si la primera Biblia numera los salmos de otra forma; ahora abre el último versículo del capítulo y dice cuántos versículos tiene.
+- **Los títulos de las listas siguen a sus canciones.** Una canción de una lista conservaba el título que tenía al añadirla, así que una canción renombrada o reparada en la biblioteca (por ejemplo, un título ruso estropeado por una importación antigua) seguía mostrando ahí el título antiguo; ahora muestra el título de la canción.
+- **Apóstrofos en letras pegadas.** La letra pegada desde una página web, un correo o un mensaje podía mostrar códigos HTML en las diapositivas (“you&#39;re” en lugar de “you're”); ahora SoftPresenter los convierte en los caracteres que representan al pegar la letra, escribirla en una canción nueva o importarla, y repara las canciones ya guardadas con ellos.
+- **Sombras suaves.** La sombra de un cuadro o de una forma con mucho desenfoque se veía en franjas marcadas; ahora los cuadros tienen un desenfoque real y las demás formas uno fino y suave, y la sombra de la letra se difumina de forma uniforme.
+- **Bucle activado mientras se reproduce un vídeo.** Un vídeo puesto en bucle mientras se reproducía se quedaba al final en su última imagen, durante segundos si era largo, mientras el tiempo indicaba que había vuelto a empezar, y luego seguía desde la mitad; ahora vuelve a empezar desde el principio, y un vídeo cuyo sonido dura más que su imagen vuelve a empezar con los dos a la vez.
 
 ## 0.9.0-dev.34 — 9 December 2026 (development build)
 
