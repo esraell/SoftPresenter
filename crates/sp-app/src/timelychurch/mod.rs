@@ -214,7 +214,7 @@ pub fn church_part(base: &str, church_id: Option<&Id>) -> String {
 
 /// 16 hex letters of the SHA-256 of a value's JSON: a fingerprint that changes when the value
 /// does, the same on every computer.
-fn fingerprint_of(value: &impl serde::Serialize) -> String {
+pub(crate) fn fingerprint_of(value: &impl serde::Serialize) -> String {
     let json = serde_json::to_string(value).unwrap_or_default();
     Sha256::digest(json.as_bytes())[..8].iter().map(|b| format!("{b:02x}")).collect()
 }

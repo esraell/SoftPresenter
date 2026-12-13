@@ -705,6 +705,7 @@ impl crate::App {
             Publish::Now { slow } => slow,
             Publish::At(at) => return Some(at),
         };
+        self.refresh_playlist_song_titles();
         let parts = self.remote_parts(slow);
         shared.publish(parts);
         self.remote.published = Some(now);

@@ -1886,6 +1886,7 @@ impl crate::App {
     /// Carries out one command from outside the window, as the window's own controls do, and
     /// says what happened.
     pub(crate) fn control(&mut self, el: &ActiveEventLoop, args: &[String]) -> Reply {
+        self.refresh_playlist_song_titles();
         let held_before = self.held_songs.clone();
         self.last_job = None;
         self.audio_reply_due = None;
@@ -2026,6 +2027,7 @@ impl crate::App {
             "reports" => crate::reports::ctl(args),
             other => Err(format!("SoftPresenter doesn't know the command \u{201c}{other}\u{201d}. See: sp help")),
         };
+        self.refresh_playlist_song_titles();
         // A command that changes nothing the window shows doesn't have it drawn again for nothing.
         if redraws_after(args)
             && let Some(running) = self.running.as_ref()

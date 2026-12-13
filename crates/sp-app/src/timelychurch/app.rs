@@ -36,7 +36,7 @@ const APPLY_AGAIN: Duration = Duration::from_secs(20);
 
 /// The fingerprint of a playlist as a person sees it: its name and items.
 fn playlist_fingerprint(service: &Service) -> String {
-    super::fingerprint_of(&(&service.name, &service.items))
+    service.fingerprint()
 }
 
 fn save_baseline(origin: &mut ServiceOrigin, fingerprint: String) {
@@ -249,7 +249,7 @@ impl crate::App {
             });
         }
         // The library keys of the songs made, by what each service asks for.
-        let library_keys: HashMap<(Id, Option<Id>), String> = {
+        let library_keys: HashMap<(Id, Option<Id>), (String, usize)> = {
             let song_keys = self.running.as_ref().map(|r| r.home_state.song_keys.clone()).unwrap_or_default();
             self.timelychurch
                 .settings
@@ -258,7 +258,7 @@ impl crate::App {
                 .filter(|seen| !seen.gone)
                 .filter_map(|seen| {
                     let at = copies.get(&seen.key)?;
-                    Some(((seen.song.clone(), seen.arrangement.clone()), song_keys.get(*at)?.clone()))
+                    Some(((seen.song.clone(), seen.arrangement.clone()), (song_keys.get(*at)?.clone(), *at)))
                 })
                 .collect()
         };
@@ -277,12 +277,18 @@ impl crate::App {
         });
         // The playlists waiting for their song to leave the screen, for the card.
         let mut held = Vec::new();
+        self.refresh_playlist_song_titles();
+        let titles: HashMap<&str, &str> = library_keys
+            .values()
+            .filter_map(|(key, at)| Some((key.as_str(), self.show.presentations().get(*at)?.title.as_str())))
+            .collect();
         let Some(running) = self.running.as_mut() else { return false };
         let services = &mut running.home_state.services;
         for (planned, key) in planned.iter().zip(&keys) {
-            let made = super::to_service(planned, |song, arrangement| {
-                library_keys.get(&(song.clone(), arrangement.cloned())).cloned()
+            let mut made = super::to_service(planned, |song, arrangement| {
+                library_keys.get(&(song.clone(), arrangement.cloned())).map(|(key, _)| key.clone())
             });
+            made.refresh_song_titles(|key| titles.get(key).copied());
             let made_fingerprint = playlist_fingerprint(&made);
             let place = services.list.iter().position(|playlist| {
                 playlist.origin.as_ref().is_some_and(|origin| origin.source == super::SOURCE && origin.key == *key)
@@ -694,10 +700,12 @@ impl crate::App {
             follow.iter().position(|(service, _)| super::service_key(&church, &super::Made::of(service)) == origin.key);
         let Some(place) = place else { return Err(format!("{} is no longer in TimelyChurch.", playlist.name)) };
         let seen = &self.timelychurch.settings.songs;
-        let made = super::to_service(&planned[place], |song, arrangement| {
+        let mut made = super::to_service(&planned[place], |song, arrangement| {
             let seen = seen.iter().find(|s| s.song == *song && s.arrangement.as_ref() == arrangement && !s.gone)?;
             song_keys.get(*copies.get(&seen.key)?).cloned()
         });
+        let finder = crate::studio::SongFinder::new(&self.show, &running.home_state);
+        made.refresh_song_titles(|key| finder.find(key).map(|at| self.show.presentations()[at].title.as_str()));
         let name = playlist.name.clone();
         save_baseline(&mut origin, playlist_fingerprint(&made));
         replace_playlist(

@@ -320,6 +320,47 @@ impl UidBook {
 }
 
 impl Service {
+    /// Refreshes the saved names without changing which items the playlist holds.
+    pub(crate) fn refresh_song_titles<'a>(&mut self, mut title_of: impl FnMut(&str) -> Option<&'a str>) -> usize {
+        let titles: Vec<_> = self
+            .items
+            .iter()
+            .enumerate()
+            .filter_map(|(at, item)| {
+                let Item::Song { key, title, .. } = item else { return None };
+                let updated = match title_of(key) {
+                    Some(current) => (current != title.as_str()).then(|| current.to_owned()),
+                    None => sp_model::repair_garbled(title),
+                };
+                Some((at, updated?))
+            })
+            .collect();
+        let count = titles.len();
+        if count != 0 {
+            // A change copied from the library isn't an edit to a followed playlist.
+            let untouched = self.origin.as_ref().is_some_and(|origin| origin.made == self.fingerprint());
+            self.edit(|items| {
+                for (at, updated) in titles {
+                    if let Item::Song { title, .. } = &mut items[at].0 {
+                        *title = updated;
+                    }
+                }
+            });
+            if untouched {
+                let fingerprint = self.fingerprint();
+                if let Some(origin) = &mut self.origin {
+                    origin.made = fingerprint;
+                }
+            }
+        }
+        count
+    }
+
+    /// The name and items of a playlist as recorded by its planner.
+    pub(crate) fn fingerprint(&self) -> String {
+        crate::timelychurch::fingerprint_of(&(&self.name, &self.items))
+    }
+
     /// The stable id of each item, in order: kept when items are moved, when the playlist is
     /// saved and read again, and after a restart. Written to the services file.
     pub fn uids(&self) -> Vec<Uuid> {
@@ -1365,6 +1406,66 @@ mod tests {
     use crate::whole_file::tests::{TestDir, written};
     use crate::writer::{Done, SAVE_AFTER, Writer};
     use std::time::Duration;
+
+    #[test]
+    fn stale_and_garbled_song_titles_read_from_disk_are_saved_once() {
+        let dir = TestDir::new("playlist-song-titles");
+        let path = dir.0.join("services.json");
+        let garbled = "╨¥╨╡ ╨┐╤Ç╨╛╨╕╠å╨┤╨╕ ╨ÿ╨╕╤ü╤â╤ü ╨╝╨╡╨╜╤Å ╨ó╤ï 1";
+        let repaired = sp_model::repair_garbled(garbled).expect("the garbled title is repairable");
+        let song = sp_model::parse_song_text("Current title", "[Verse 1]\nWords for this test");
+        let key = song.id.to_string();
+        let mut kept = Services::default();
+        kept.add(Item::Song {
+            key: key.clone(),
+            title: "Old title".to_owned(),
+            show_with: Some(ShowWith { version: Uuid::new_v4(), keep: true }),
+        });
+        kept.add(Item::song("missing", garbled));
+        kept.add(Item::song(key, "Current title"));
+        kept.add(Item::Header { name: garbled.to_owned() });
+        let uids = kept.front().uids();
+        let mut expected = kept.front().items.clone();
+        if let Item::Song { title, .. } = &mut expected[0] {
+            *title = "Current title".to_owned();
+        }
+        expected[1] = Item::song("missing", repaired);
+        written(to_save_at(path.clone(), &kept));
+        let (services, unread) = load_from(&path);
+        assert!(unread.is_none());
+        let mut state = crate::home::HomeState { services, ..Default::default() };
+        let show = sp_engine::Show::new(vec![std::sync::Arc::new(song)]);
+        assert_eq!(crate::studio::refresh_playlist_song_titles(&show, &mut state), 2);
+        assert_eq!(state.services.front().items, expected);
+        assert_eq!(state.services.front().uids(), uids);
+
+        let writer = Writer::start(|| {});
+        let mut clock = PlaylistSave::default();
+        let write = |services: &Services| {
+            writer.write(to_save_at(path.clone(), services));
+        };
+        let now = Instant::now();
+        assert_eq!(clock.tick(&mut state.services, now, false, write), Some(now + SAVE_AFTER));
+        assert_eq!(clock.tick(&mut state.services, now + SAVE_AFTER, false, write), None);
+        writer.drain();
+        assert!(matches!(&writer.finished()[..], [Done::Written { path: saved, .. }] if *saved == path));
+        let (saved, unread) = load_from(&path);
+        assert!(unread.is_none());
+        assert_eq!(saved.front().items, expected);
+        assert_eq!(saved.front().uids(), uids);
+    }
+
+    #[test]
+    fn matching_playlist_song_titles_schedule_no_write() {
+        let song = sp_model::parse_song_text("Current title", "[Verse 1]\nWords for this test");
+        let mut state = crate::home::HomeState::default();
+        state.services.add(Item::song(song.id.to_string(), song.title.as_str()));
+        state.services.changed = false;
+        let show = sp_engine::Show::new(vec![std::sync::Arc::new(song)]);
+        assert_eq!(crate::studio::refresh_playlist_song_titles(&show, &mut state), 0);
+        let mut clock = PlaylistSave::default();
+        assert_eq!(clock.tick(&mut state.services, Instant::now(), true, |_| panic!("unexpected write")), None);
+    }
 
     #[test]
     fn a_playlist_reorder_is_saved_without_drawing() {

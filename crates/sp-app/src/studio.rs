@@ -4598,14 +4598,16 @@ pub struct SongFinder<'a> {
 impl<'a> SongFinder<'a> {
     pub fn new(show: &'a Show, state: &'a HomeState) -> SongFinder<'a> {
         let hidden = state.bible.slots.unwrap_or([usize::MAX; 2]);
+        Self::with_keys(show, &state.song_keys, |index| {
+            !hidden.contains(&index) && !state.catalog.holds(index) && !state.removed_songs.contains(&index)
+        })
+    }
+
+    fn with_keys(show: &'a Show, keys: &'a [String], listed: impl FnMut(usize) -> bool) -> Self {
         let songs = show.presentations();
-        let listed: Vec<bool> = (0..songs.len())
-            .map(|index| {
-                !hidden.contains(&index) && !state.catalog.holds(index) && !state.removed_songs.contains(&index)
-            })
-            .collect();
+        let listed: Vec<bool> = (0..songs.len()).map(listed).collect();
         let mut by_key = HashMap::new();
-        for (at, key) in state.song_keys.iter().enumerate() {
+        for (at, key) in keys.iter().enumerate() {
             by_key.entry(key.as_str()).or_insert(at);
         }
         let (mut by_id, mut by_title) = (HashMap::new(), HashMap::<&str, (usize, bool)>::new());
@@ -4629,6 +4631,40 @@ impl<'a> SongFinder<'a> {
             })
             .filter(|index| listed(*index))
     }
+}
+
+/// Updates every playlist together, using the same lookup as opening an item.
+pub(crate) fn refresh_playlist_song_titles(show: &Show, state: &mut HomeState) -> usize {
+    let hidden = state.bible.slots.unwrap_or([usize::MAX; 2]);
+    let keys = state.song_keys.as_slice();
+    let catalog = &state.catalog;
+    let removed = &state.removed_songs;
+    let voxlive = state.voxlive_slot;
+    state.item_picks.check(&state.services);
+    let front = state.services.front_at();
+    let mut finder = None;
+    let mut updated = 0;
+    let mut front_updated = false;
+    for (at, playlist) in state.services.list.iter_mut().enumerate() {
+        let count = playlist.refresh_song_titles(|key| {
+            finder
+                .get_or_insert_with(|| {
+                    SongFinder::with_keys(show, keys, |index| {
+                        !hidden.contains(&index) && !catalog.holds(index) && !removed.contains(&index)
+                    })
+                })
+                .find(key)
+                .filter(|at| Some(*at) != voxlive)
+                .map(|at| show.presentations()[at].title.as_str())
+        });
+        updated += count;
+        front_updated |= at == front && count != 0;
+    }
+    if front_updated {
+        state.item_picks.kept_across(None, &state.services);
+    }
+    state.services.changed |= updated != 0;
+    updated
 }
 
 /// The song a playlist names, among the open songs: found by the name its file gave it, or by

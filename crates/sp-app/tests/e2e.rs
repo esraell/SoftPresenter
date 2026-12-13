@@ -6550,6 +6550,53 @@ fn an_imported_file_of_no_known_kind_is_looked_into_for_a_bible() {
 }
 
 #[test]
+fn playlist_json_follows_a_song_title_at_start_and_after_rename() {
+    let Some(run) = Run::new("playlist_json_follows_a_song_title_at_start_and_after_rename") else { return };
+    let song = run.file("Harbour.txt");
+    std::fs::write(&song, song_text(&[("Verse 1", "Words for this test")])).expect("the song");
+    let copy = run.start(&[]);
+    copy.ok(&["song", "import", &song.to_string_lossy()]);
+    let names = ["Morning", "Evening"];
+    let before = names.map(|name| {
+        copy.ok(&["playlist", "new", name]);
+        copy.ok(&["playlist", "add", "Harbour", "to", name]);
+        copy.ok(&["playlist", name]).data[0].clone()
+    });
+    copy.quit().assert_clean(&run);
+
+    let path = run.data.join("services.json");
+    let mut saved: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    for name in names {
+        let list = saved["list"].as_array_mut().unwrap().iter_mut().find(|list| list["name"] == name).unwrap();
+        list["items"][0]["title"] = serde_json::json!("Stale title");
+    }
+    std::fs::write(&path, serde_json::to_vec(&saved).unwrap()).unwrap();
+
+    let copy = run.start(&[]);
+    let check_titles = |title: &str| {
+        for (name, before) in names.iter().zip(&before) {
+            let reply = copy.ok(&["playlist", name]);
+            let now = &reply.data[0];
+            assert_eq!(now["text"], title);
+            assert_eq!(now["title"], title);
+            for field in ["item", "uid", "id", "number"] {
+                assert_eq!(now[field], before[field], "{field}");
+            }
+        }
+    };
+    check_titles("Harbour");
+    assert!(run.log().contains("playlists read at start: 2 song titles brought up to date"));
+    copy.ok(&["song", "rename", "Harbour", "to", "Harbour Lights"]);
+    check_titles("Harbour Lights");
+    copy.quit().assert_clean(&run);
+    let saved: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    for name in names {
+        let list = saved["list"].as_array().unwrap().iter().find(|list| list["name"] == name).unwrap();
+        assert_eq!(list["items"][0]["title"], "Harbour Lights");
+    }
+}
+
+#[test]
 fn a_playlist_is_made_and_run_from_item_to_item() {
     let Some(run) = Run::new("a_playlist_is_made_and_run_from_item_to_item") else { return };
     let alpha = run.file("Alpha.txt");

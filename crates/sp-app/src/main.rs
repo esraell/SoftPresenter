@@ -3327,6 +3327,8 @@ struct Running {
     stage_preview_asked_at: u64,
     stage_preview_at: Instant,
     home_state: HomeState,
+    /// The library version the playlists last took their song titles from.
+    playlist_song_version: u64,
     next_repaint: Option<Instant>,
     /// The Edit view's picture of the slide being edited, and the words it was drawn from.
     canvas: Option<egui::TextureId>,
@@ -4271,6 +4273,7 @@ impl App {
                 // The themes' names, ids and end marks, as every later change to them lists them.
                 ..HomeState::listing_themes(&self.themes)
             },
+            playlist_song_version: self.show.version(),
             next_repaint: None,
             canvas: None,
             canvas_for: None,
@@ -10485,12 +10488,20 @@ impl App {
             state.media_playlists_changed = true;
         }
         self.save_unsaved();
+        self.refresh_playlist_song_titles();
         // The playlist, as a new playlist.
         let mut playlist_name = None;
-        if let Some(mut playlist) = playlist
+        if let Some(playlist) = playlist
             && let Some(running) = self.running.as_mut()
         {
-            playlist.name.retain(|c| !c.is_control());
+            let mut playlist = service::Service {
+                name: playlist.name.chars().filter(|c| !c.is_control()).collect(),
+                items: playlist.items,
+                uids: Default::default(),
+                origin: None,
+            };
+            let finder = studio::SongFinder::new(&self.show, &running.home_state);
+            playlist.refresh_song_titles(|key| finder.find(key).map(|at| self.show.presentations()[at].title.as_str()));
             let services = &mut running.home_state.services;
             // The same playlist again (opening the pack a second time) isn't added twice.
             let here = services.list.iter().any(|have| have.name == playlist.name && have.items == playlist.items);
@@ -10503,12 +10514,8 @@ impl App {
                     name = format!("{} ({n})", playlist.name);
                     n += 1;
                 }
-                services.list.push(service::Service {
-                    name: name.clone(),
-                    items: playlist.items,
-                    uids: Default::default(),
-                    origin: None,
-                });
+                playlist.name.clone_from(&name);
+                services.list.push(playlist);
                 services.changed = true;
                 playlist_name = Some(name);
             }
@@ -13435,6 +13442,7 @@ impl App {
     /// Draws one frame of the home window and returns what the operator asked for.
     fn draw_home(&mut self) -> Vec<Command> {
         let _stall = stall::inside(stall::Doing::Drawing);
+        self.refresh_playlist_song_titles();
         let settling = self.follow_interface_size();
         // Undo and Redo are drawn greyed when the history has nothing to take back.
         self.note_show_history(false);
@@ -15429,9 +15437,24 @@ impl App {
         self.bin_started = Some((Instant::now(), loaded_files));
     }
 
+    /// Keeps playlist names current after library changes, including changes made while the
+    /// window is hidden.
+    fn refresh_playlist_song_titles(&mut self) {
+        let Some(running) = self.running.as_mut() else { return };
+        let version = self.show.version();
+        if running.playlist_song_version != version {
+            running.playlist_song_version = version;
+            if studio::refresh_playlist_song_titles(&self.show, &mut running.home_state) != 0 {
+                running.home_window.request_redraw();
+                self.remote.stir();
+            }
+        }
+    }
+
     /// Hands over changed Bible choices, preferences and playlists and returns the next time to
     /// check. At shutdown all changes are handed over at once.
     fn hand_over_choices(&mut self, now: Instant, quitting: bool) -> Option<Instant> {
+        self.refresh_playlist_song_titles();
         let running = self.running.as_mut()?;
         let state = &mut running.home_state;
         let bible_choices = state.bible.choices();
@@ -15788,6 +15811,11 @@ impl ApplicationHandler<AppEvent> for App {
         match self.start(el) {
             Ok(Some(mut running)) => {
                 self.opened = true;
+                let updated = studio::refresh_playlist_song_titles(&self.show, &mut running.home_state);
+                if updated != 0 {
+                    let titles = if updated == 1 { "song title" } else { "song titles" };
+                    applog::event("saving", &format!("playlists read at start: {updated} {titles} brought up to date"));
+                }
                 // The media bin as it was left, read only by a start that opened the window: a
                 // list of the displays, or a start that failed, never keeps its file aside
                 // unsaid.

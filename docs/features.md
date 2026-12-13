@@ -203,8 +203,9 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
 - Playlists, libraries, macros, the song that starts with the app and slides' "go to song"
   actions find a library song by the id in its file, so they keep working when the library
   folder moves. A song that can't be found is kept and shown as missing (`sp playlist` and
-  `sp library NAME` mark it "(missing)"). Files from before this named songs by path or title;
-  the first start changes those to ids, keeping a copy of each file it changes in
+  `sp library NAME` mark it "(missing)"). Playlist song titles follow the library, and a missing
+  song keeps its last saved title, repaired if it was garbled. Files from before this named
+  songs by path or title; the first start changes those to ids, keeping a copy of each file it changes in
   "Backup before song ids", and a song file copied in the Finder gets an id of its own.
 - **Arrangements**: a song's groups in the order to sing them (Verse 1, Chorus, Verse 2, Chorus…),
   from the Arrangement icon at the right of its header or the arrangement's name at the start
