@@ -2846,13 +2846,12 @@ mod tests {
 
     /// The log says how a video FFmpeg plays was decoded, once, with the chip's decoder asked
     /// for: here (a lossless grey video, whose codec no chip decodes) on the processor, or, where
-    /// the chip's decoder can't be set up at all, the fall back is said instead.
+    /// the chip's decoder can't be set up at all, the fall back is said instead. Linux asks for
+    /// no chip decoder, so there is no such line to check there.
+    #[cfg(any(target_os = "macos", windows))]
     #[test]
     fn the_log_says_once_how_a_video_was_decoded() {
-        let Some(decoder) = HARDWARE else {
-            crate::skipped("no graphics chip decoder is asked for on this system: the decoding line wasn't checked");
-            return;
-        };
+        let decoder = HARDWARE.expect("a Mac and Windows ask for the chip's decoder");
         let Some((dir, path)) = grey_video("decoding-line", 1) else { return };
         let mut player =
             Player::open_with(&path, false, Arc::default(), Begin::default(), HARDWARE, Duration::ZERO).expect("opens");

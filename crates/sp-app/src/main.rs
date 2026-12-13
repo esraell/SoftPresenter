@@ -20129,13 +20129,19 @@ mod tests {
             state.screens.push(screens::Screen::stage("Confidence monitor".to_owned(), screens::Output::Off));
             state.screen_selected = state.screens.len() - 1;
         });
-        keyboard.waiting.push(egui::Event::Key {
-            key: egui::Key::Num1,
-            physical_key: Some(egui::Key::Num1),
-            pressed: true,
-            repeat: false,
-            modifiers: egui::Modifiers { alt: true, ..egui::Modifiers::COMMAND },
-        });
+        if cfg!(target_os = "macos") {
+            // Command-Option-1 is the item's key on a Mac only: elsewhere Ctrl and Alt together
+            // are AltGr, and the item is chosen from the menu.
+            keyboard.waiting.push(egui::Event::Key {
+                key: egui::Key::Num1,
+                physical_key: Some(egui::Key::Num1),
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers { alt: true, ..egui::Modifiers::COMMAND },
+            });
+        } else {
+            keyboard.state.configure_screens(None);
+        }
         keyboard.draw();
         assert!(keyboard.state.screens_settings_open() && keyboard.state.screen_details_open);
         assert_eq!(keyboard.state.screens[keyboard.state.screen_selected].name, "Confidence monitor");
