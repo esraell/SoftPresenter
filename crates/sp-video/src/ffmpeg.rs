@@ -1047,6 +1047,38 @@ pub(crate) fn tracing() -> bool {
     *ON.get_or_init(|| std::env::var_os("SOFTPRESENTER_TRACE_SYNC").is_some())
 }
 
+/// A write of a trace line that took this long is said in the trace too.
+const SLOW_TRACE_WRITE: Duration = Duration::from_millis(10);
+
+/// Says a line of the sync trace, without waiting for it to be written: a thread of its own
+/// writes the lines to stderr, in the order they were said. The sound output's thread and the
+/// pictures' thread say them, and neither may wait: on a tester's PC a write to stderr (a
+/// file) took 10 to 100 ms once every five seconds, and written from those threads that held
+/// the sound output past its buffer (Windows played a gap, and the sound stayed 20 to 50 ms
+/// behind the pictures each time) or skipped a picture, so the trace showed a slip it had
+/// made. A write that slow is said in a line of its own.
+pub(crate) fn trace(line: String) {
+    static LINES: std::sync::OnceLock<std::sync::mpsc::Sender<String>> = std::sync::OnceLock::new();
+    let lines = LINES.get_or_init(|| {
+        let (said, lines) = std::sync::mpsc::channel::<String>();
+        let writer = std::thread::Builder::new().name("sync trace".to_owned());
+        let _ = writer.spawn(move || {
+            use std::io::Write;
+            for line in lines {
+                let began = Instant::now();
+                let mut out = std::io::stderr().lock();
+                let _ = writeln!(out, "{line}");
+                let took = began.elapsed();
+                if took >= SLOW_TRACE_WRITE {
+                    let _ = writeln!(out, "sync trace: writing the line before took {} ms", took.as_millis());
+                }
+            }
+        });
+        said
+    });
+    let _ = lines.send(line);
+}
+
 impl Iterator for SoundSource {
     type Item = f32;
 
@@ -1071,7 +1103,7 @@ impl Iterator for SoundSource {
                 let per_second = u64::from(RATE) * u64::from(CHANNELS);
                 if tracing() && self.played.is_multiple_of(per_second) {
                     let clock = self.sound.clock.elapsed().unwrap_or(0.0);
-                    eprintln!("sync sound {:.3}s clock {clock:.3}s", self.played as f64 / per_second as f64);
+                    trace(format!("sync sound {:.3}s clock {clock:.3}s", self.played as f64 / per_second as f64));
                 }
                 Some(sample)
             }
@@ -1551,7 +1583,7 @@ impl Direct {
                 }
                 if tracing() && shown.is_multiple_of(fps.round().max(1.0) as u64) {
                     let clock = clock_v.elapsed().unwrap_or(0.0);
-                    eprintln!("sync picture {due:.3}s clock {clock:.3}s");
+                    trace(format!("sync picture {due:.3}s clock {clock:.3}s"));
                 }
                 // When it was due on screen: as long ago as the clock is past its time.
                 let late = clock_v.elapsed().map_or(0.0, |now| (now - due).max(0.0));
@@ -3911,6 +3943,24 @@ mod tests {
                 .collect(),
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A line of the sync trace is said without waiting for stderr: the sound output's thread
+    /// and the pictures' thread say them, and a slow write there made the slip it measured.
+    #[test]
+    fn a_line_of_the_sync_trace_never_waits_for_stderr() {
+        let (holding, held) = std::sync::mpsc::channel();
+        let holder = std::thread::spawn(move || {
+            let _stderr = std::io::stderr().lock();
+            holding.send(()).unwrap();
+            std::thread::sleep(Duration::from_millis(400));
+        });
+        held.recv().unwrap();
+        let said = Instant::now();
+        trace("sync trace: a test's line, said while another thread held stderr".to_owned());
+        let took = said.elapsed();
+        holder.join().unwrap();
+        assert!(took < Duration::from_millis(200), "saying the line waited {took:?} for stderr");
     }
 
     #[test]

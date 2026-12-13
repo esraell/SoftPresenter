@@ -342,7 +342,7 @@ unsafe extern "C-unwind" fn process(
         if speed > 0.0 && ahead.is_finite() { ahead.clamp(0.0, MOST_AHEAD) } else { 0.0 }
     });
     if crate::ffmpeg::tracing() {
-        // Testing aid only (this prints, which the sound's thread should not otherwise do).
+        // Testing aid only (the line is written by another thread: see `ffmpeg::trace`).
         // Once for each second of sound: how far ahead it comes, and the loudest sample of
         // that second as the tap hears it (before the player's volume).
         let loudest = (0..count).map(sample).fold(0.0f32, |loudest, sample| loudest.max(sample.abs()));
@@ -350,9 +350,9 @@ unsafe extern "C-unwind" fn process(
         let before = storage.traced.fetch_add(got as u64, Ordering::Relaxed);
         if before / u64::from(rate) != (before + got as u64) / u64::from(rate) {
             storage.loudest.store(0, Ordering::Relaxed);
-            eprintln!(
+            crate::ffmpeg::trace(format!(
                 "sync tap {got} samples at {rate} Hz, {channels} channels, {ahead:.3}s ahead of the speakers, loudest {loudest:.3}"
-            );
+            ));
         }
     }
     let heard = Instant::now() + Duration::from_secs_f64(ahead) + PLAYER_DELAY;
