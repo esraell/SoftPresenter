@@ -66,6 +66,7 @@ The main window takes the new look and its own typefaces, the playing video gets
 - **Playlist titles follow their songs.** A song in a playlist kept the title it had when it was added, so a song renamed or repaired in the library (such as a Russian title garbled by an old import) still showed the old title there; it now shows the song's title.
 - **Apostrophes in pasted lyrics.** Lyrics pasted from a web page, an email or a message could show HTML codes on the slides ("you&#39;re" for "you're"); SoftPresenter now turns them into the characters they stand for when lyrics are pasted, typed into a new song or imported, and repairs songs already saved with them.
 - **Smooth shadows.** A box's, shape's or words' shadow with a large blur showed as hard bands; boxes now get a true blur, and other shapes and words a finer, smooth one.
+- **Looping turned on while a video plays.** A video set to loop while it was playing held its last picture at its end, for seconds on a long video, while the time said it had started again, and then went on from the middle; it now goes round from its beginning, and a video whose sound is longer than its pictures goes round with both together.
 
 ## 0.9.0-dev.34 — 9 December 2026 (development build)
 
