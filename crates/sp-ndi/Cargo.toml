@@ -17,6 +17,11 @@ sdk-examples = ["dep:grafton-ndi"]
 libloading = "0.8"
 grafton-ndi = { version = "=2.1.0", default-features = false, optional = true }
 
+[target.'cfg(target_os = "macos")'.dependencies]
+# The system's Wi-Fi and Ethernet interface types, using the Core Foundation bindings
+# already linked by sp-video.
+objc2-core-foundation = "0.3"
+
 [[example]]
 name = "find"
 required-features = ["sdk-examples"]

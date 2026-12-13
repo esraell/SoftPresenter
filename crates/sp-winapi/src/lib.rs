@@ -5,6 +5,11 @@
 #[allow(unsafe_code)]
 mod windows;
 
+/// Up Wi-Fi and Ethernet hardware with IPv4 addresses, as (name, Wi-Fi, address).
+/// Ask off the window and screens threads.
+#[cfg(windows)]
+pub use windows::network::network_interfaces;
+
 /// The app is a window program on Windows (no console opens beside it), so a command typed in
 /// a console (`SoftPresenter.exe song list`) has nowhere to print. This joins the console it
 /// was typed in, for whichever of the standard input, output and error is not already a pipe

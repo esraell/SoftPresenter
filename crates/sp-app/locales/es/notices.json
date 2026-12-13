@@ -441,6 +441,8 @@
   "notices.timelychurch.offered": ["{n} canción que cambiaste tiene una versión más reciente en TimelyChurch; se conserva la tuya.", "{n} canciones que cambiaste tienen una versión más reciente en TimelyChurch; se conservan las tuyas."],
   "notices.timelychurch.playlist_offered": "{name} cambió en TimelyChurch; se conserva tu lista, que cambiaste.",
   "notices.timelychurch.removed": "{name} se quitó en TimelyChurch; su lista se queda.",
+  "notices.ndi.only_wifi": "NDI va por Wi-Fi, lo que puede hacer que el vídeo vaya a tirones o pierda fotogramas. Una conexión de red por cable es más estable.",
+  "notices.ndi.wifi_and_wired": "Este ordenador está conectado por Wi-Fi y por cable, así que NDI puede ir por Wi-Fi. Esto puede hacer que el vídeo vaya a tirones o pierda fotogramas. Si los demás ordenadores que usan NDI también están en la red por cable, desactivar el Wi-Fi hace que NDI vaya por el cable.",
   "notices.ndi.stopped": "La fuente NDI {source} dejó de enviar. Sus diapositivas se muestran sin ella hasta que vuelva.",
   "notices.ndi.no_picture": "La fuente NDI {source} no ha enviado ninguna imagen en dos segundos, así que las pantallas han seguido sin ella. Aparecerá en cuanto llegue una imagen.",
   "notices.ask.allow": "Permitir",

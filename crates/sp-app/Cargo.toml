@@ -63,6 +63,10 @@ ring = "0.17"
 # softpresenter-mirror uses, so no crate is new.
 mdns-sd = { version = "=0.22.0", default-features = false }
 
+[target.'cfg(any(target_os = "macos", target_os = "linux"))'.dependencies]
+# Get interface addresses and flags for NDI's network notice, using the nix already in Cargo.lock.
+nix = { version = "0.32", features = ["net"] }
+
 [target.'cfg(target_os = "macos")'.dependencies]
 muda.workspace = true
 # The Keychain, where keys and sign-ins are kept on a Mac (secrets.rs).

@@ -2258,6 +2258,7 @@ dependencies = [
  "cfg-if",
  "cfg_aliases",
  "libc",
+ "memoffset",
 ]
 
 [[package]]
@@ -3884,6 +3885,7 @@ dependencies = [
  "image",
  "mdns-sd",
  "muda",
+ "nix",
  "objc2-core-graphics",
  "png",
  "pollster 1.0.3",
@@ -3974,6 +3976,7 @@ version = "0.9.0"
 dependencies = [
  "grafton-ndi",
  "libloading",
+ "objc2-core-foundation",
 ]
 
 [[package]]

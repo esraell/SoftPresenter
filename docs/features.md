@@ -1148,6 +1148,9 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   live source stops sending, its last picture holds for two seconds and fades, and the operator
   gets a notice. While only the media strip needs the sources found, the window looks for them
   once a second; four times a second while one is received.
+- **NDI over Wi-Fi.** While an NDI output is on or an NDI video input is shown, SoftPresenter
+  checks the computer's network connections once a minute. If Wi-Fi is in use, the notices list
+  says how it can affect NDI video and when a cable can help.
 - **A video input on screen** has the playing video's two rows under the preview, in the room
   that is always kept. The row is its sound meter and the SOUND key: a bar for the left channel
   over one for the right, each with its letter. The colours belong to the scale: green to 90%

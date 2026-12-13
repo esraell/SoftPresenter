@@ -73,6 +73,7 @@ mod messages;
 mod mirror;
 mod ndi_download;
 mod ndi_in;
+mod ndi_network;
 mod no_graphics;
 mod notices;
 mod one_copy;
@@ -875,6 +876,8 @@ impl ShowHistory {
 enum AppEvent {
     Menu(String),
     LivePreview,
+    /// The background check of the interfaces NDI could use has finished.
+    NdiNetwork,
     Control(control::Incoming),
     /// Something Remote Control's server asks of the main thread: a command from a page (carried
     /// out as `sp`'s are), a slide to draw, the state to publish.
@@ -940,6 +943,7 @@ impl AppEvent {
         match self {
             AppEvent::Menu(_) => "Menu",
             AppEvent::LivePreview => "LivePreview",
+            AppEvent::NdiNetwork => "NdiNetwork",
             AppEvent::Control(_) => "Control",
             AppEvent::Remote(_) => "Remote",
             AppEvent::Mirror => "Mirror",
@@ -3662,6 +3666,7 @@ struct App {
     web_traced: Option<Instant>,
     /// The NDI sources slides on screen or being edited show: finding and receiving them.
     ndi: ndi_in::Inputs,
+    ndi_network: ndi_network::Check,
     ndi_media_thumbnails: std::collections::HashMap<Uuid, sp_render::Picture>,
     /// The live pictures of the cards in the window that chooses a video input, by source:
     /// kept only while it is open.
@@ -5851,6 +5856,7 @@ impl App {
         }
         self.keep_input_cards();
         let metering = self.keep_input_live(now);
+        let network_at = self.tick_ndi_network(report.showing_video, now);
         let receiving_at = if self.ndi_media_wait.keeps() || (editing && self.ndi.receiving_any()) {
             Some(now + Duration::from_millis(33))
         } else if metering {
@@ -5860,8 +5866,35 @@ impl App {
         } else {
             None
         };
-        let at = [receiving_at, report.discover_at, self.ndi_media_wait.due(now)].into_iter().flatten().min();
+        let at =
+            [receiving_at, report.discover_at, self.ndi_media_wait.due(now), network_at].into_iter().flatten().min();
         (report.first, fresh, at)
+    }
+
+    fn tick_ndi_network(&mut self, receiving: bool, now: Instant) -> Option<Instant> {
+        let running = self.running.as_mut()?;
+        // ndi_sent also includes the screen supplied by SOFTPRESENTER_NDI. Check that an
+        // output actually started so a missing runtime or a quiet screen is left alone.
+        let sending = running.output.as_ref().is_some_and(|output| {
+            running.ndi_sent.iter().any(|(id, ..)| matches!(output.ndi_status(*id), output::NdiStatus::On(..)))
+        });
+        let (next, notice) = self.ndi_network.tick(sending || receiving, now, || {
+            // Cloning a proxy wakes winit on macOS. Create it when the first check starts
+            // and keep using it for subsequent results.
+            let waker = self.waker.clone().map(std::sync::Mutex::new);
+            Arc::new(move || {
+                if let Some(waker) = &waker
+                    && let Ok(waker) = waker.lock()
+                {
+                    let _ = waker.send_event(AppEvent::NdiNetwork);
+                }
+            })
+        });
+        if let Some(notice) = notice {
+            running.home_state.notices.info(notice);
+            running.home_window.request_redraw();
+        }
+        next
     }
 
     /// Does what Settings › Integrations asked of VoxLive, keeps the connection going, and shows
@@ -16116,6 +16149,7 @@ impl ApplicationHandler<AppEvent> for App {
                 return;
             }
             AppEvent::LivePreview => String::new(),
+            AppEvent::NdiNetwork => return,
             AppEvent::DeckDone => {
                 self.handle_decks();
                 return;
@@ -17746,6 +17780,7 @@ fn main() -> ExitCode {
         web_refused: Vec::new(),
         web_traced: None,
         ndi: ndi_in::Inputs::default(),
+        ndi_network: ndi_network::Check::default(),
         ndi_media_thumbnails: std::collections::HashMap::new(),
         ndi_card_pictures: std::collections::HashMap::new(),
         ndi_media_since: None,

@@ -26,6 +26,11 @@ use std::sync::{Mutex, OnceLock};
 
 use libloading::Library;
 
+#[cfg(target_os = "macos")]
+mod network;
+#[cfg(target_os = "macos")]
+pub use network::mac_network_interfaces;
+
 /// What the operator is told when the runtime can't be found: the app downloads NDI itself,
 /// from NDI's own server, on every system.
 pub const NOT_INSTALLED: &str =

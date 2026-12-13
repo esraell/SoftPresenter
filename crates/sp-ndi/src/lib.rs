@@ -93,6 +93,9 @@ pub use runtime::{
     take_skipped, version,
 };
 
+#[cfg(target_os = "macos")]
+pub use runtime::mac_network_interfaces;
+
 /// NDI's website, linked wherever NDI is chosen (where NDI Tools is downloaded on a Mac or on
 /// Windows).
 pub const DOWNLOAD_URL: &str = "https://ndi.video/";

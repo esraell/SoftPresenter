@@ -441,6 +441,8 @@
   "notices.timelychurch.offered": ["{n} Lied, das du geändert hast, hat in TimelyChurch eine neuere Version; deine Version bleibt.", "{n} Lieder, die du geändert hast, haben in TimelyChurch eine neuere Version; deine Versionen bleiben."],
   "notices.timelychurch.playlist_offered": "{name}: in TimelyChurch geändert; dein geänderter Ablauf bleibt.",
   "notices.timelychurch.removed": "{name}: in TimelyChurch entfernt; der Ablauf bleibt.",
+  "notices.ndi.only_wifi": "NDI läuft über WLAN. Dadurch kann das Video ruckeln oder einzelne Bilder können ausfallen. Eine Verbindung per Netzwerkkabel ist stabiler.",
+  "notices.ndi.wifi_and_wired": "Dieser Computer ist per WLAN und per Kabel mit dem Netzwerk verbunden. NDI kann daher über WLAN laufen, wodurch das Video ruckeln oder einzelne Bilder verlieren kann. Wenn die anderen NDI-Computer ebenfalls am Kabelnetz hängen, schalten Sie WLAN aus, damit NDI über Kabel läuft.",
   "notices.ndi.stopped": "Die NDI-Quelle {source} sendet nicht mehr. Folien damit werden ohne sie gezeigt, bis sie zurück ist.",
   "notices.ndi.no_picture": "Die NDI-Quelle {source} hat innerhalb von zwei Sekunden kein Bild gesendet. Deshalb machen die Bildschirme ohne sie weiter. Sie erscheint, sobald ein Bild ankommt.",
   "notices.ask.allow": "Erlauben",

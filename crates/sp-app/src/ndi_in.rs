@@ -304,6 +304,8 @@ pub struct Inputs {
 /// What a look at the sources found, then at what is wanted, brought.
 #[derive(Default)]
 pub struct Report {
+    /// A source shown in a box or on the Media layer, including while it connects.
+    pub showing_video: bool,
     /// Sources that have just stopped sending.
     pub stopped_now: Vec<String>,
     /// Sources whose first picture has just come.
@@ -655,6 +657,7 @@ impl Inputs {
         let now = Instant::now();
         let boxes = shown;
         let (shown, mut wanted) = in_use(boxes, media);
+        report.showing_video = installed && !shown.is_empty();
         // Discover while needed. During the linger the finder can keep its results, but
         // the window need only wake once to stop it.
         let discovering = choosing || !wanted.is_empty() || !previews.is_empty();

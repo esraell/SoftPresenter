@@ -236,7 +236,7 @@ process, and nextest gives each test a process of its own). One test alone:
   pictures, with its `gpu` part that hands a decoded picture's memory to wgpu through wgpu's
   Metal interface, its `cover` part that puts a screen's window on its display and listens for
   the displays changing, and its `drag` part that reads the system's drag pasteboard as file URLs,
-  for a file dragged out of another program's own folder, `web_mac` for web pages), `sp-ndi`'s `runtime` module, `sp-winapi`'s `windows` module (the few Windows calls the
+  for a file dragged out of another program's own folder, `web_mac` for web pages), `sp-ndi`'s `runtime` module (including macOS SystemConfiguration interface types for the NDI network notice), `sp-winapi`'s `windows` module (the few Windows calls the
   app needs: joining the console a command was typed in, asking a monitor for its work area,
   renaming a file into place written through to the disk, hearing on the operator's window that
   Windows is ending the session or an installer asks the app to close (subclassing it, so the app
@@ -249,6 +249,9 @@ process, and nextest gives each test a process of its own). One test alone:
   letting the copy running come to the front when another start asks and asking Windows the
   user's display languages for the message such a start shows when that copy doesn't answer, for the app's file windows, setting up OLE on the thread that shows one, bringing it back to the front and giving the operator's window the front back when it closes, asking Windows to keep the display on and the computer awake while the screens are on (a power request: `PowerCreateRequest`, `PowerSetRequest` and `PowerClearRequest`),
   asking Windows not to slow the app down while another program is in front (`SetProcessInformation` with `ProcessPowerThrottling`),
+  listing IPv4 network adapters and identifying physical hardware (`GetAdaptersAddresses` and
+  `GetIfEntry2`, using `Win32_NetworkManagement_IpHelper`, `Win32_NetworkManagement_Ndis` and
+  `Win32_Networking_WinSock`) for the NDI network notice,
   reading the timer's resolution for the log (`NtQueryTimerResolution`), holding the timer finer and letting it go again (`timeBeginPeriod` and `timeEndPeriod`), in its `security` part, reading and setting who owns and may open the
   control socket's folder and finding the user the app runs as, and, in its `credentials` part,
   reading, writing and removing the user's entries in Credential Manager, where keys are kept) and
