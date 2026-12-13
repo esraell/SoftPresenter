@@ -19041,6 +19041,25 @@ mod tests {
         assert!(!find_key_is_free(&state, &ctx));
     }
 
+    /// Choose a Backdrop is open over Settings while media may be up: Escape and the show's
+    /// other keys are the window's, so closing it never clears the screens or closes Settings.
+    #[test]
+    fn under_choose_a_backdrop_no_key_reaches_the_show() {
+        let ctx = egui::Context::default();
+        let escape = Key::Named(NamedKey::Escape);
+        let space = Key::Named(NamedKey::Space);
+        let mut state = home::HomeState { preferences_open: true, ..home::HomeState::default() };
+        assert!(!state.settings_dialog_open());
+        state.backdrop_choosing = Some(Default::default());
+        assert!(state.settings_dialog_open(), "so Escape doesn't close Settings under it");
+        assert!(window_over_the_window(&state));
+        assert!(show_key_held_back(&state, &ctx, &us(&escape), true), "Escape closes the window, clearing nothing");
+        assert!(show_key_held_back(&state, &ctx, &us(&space), true));
+        assert!(!enter_key_is_free(&state, &ctx));
+        state.backdrop_choosing = None;
+        assert!(!state.settings_dialog_open() && !window_over_the_window(&state));
+    }
+
     #[test]
     fn show_keys_wait_under_the_list_of_keys_and_while_the_numbers_show() {
         let ctx = egui::Context::default();

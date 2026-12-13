@@ -285,13 +285,10 @@ fn tiles_in(
                 ui.painter().rect_filled(image, 7.0, Color32::BLACK);
                 // One missing or unreadable has no picture to wait for.
                 let readable = !state.media_unavailable.contains_key(&item.id);
-                match readable.then(|| thumb(ThumbOf::Media(*index))).flatten() {
-                    Some((texture, _)) => {
-                        egui::Image::from_texture((texture, picture)).corner_radius(7.0).paint_at(ui, image);
-                    }
-                    // Its small copy is still being read: looked for again with the next frame.
-                    None if readable => ui.ctx().request_repaint(),
-                    None => {}
+                // Its small copy still being read leaves the tile black: the window is woken
+                // when it comes, so nothing here asks to be drawn again.
+                if readable && let Some((texture, _)) = thumb(ThumbOf::Media(*index)) {
+                    egui::Image::from_texture((texture, picture)).corner_radius(7.0).paint_at(ui, image);
                 }
                 let on = in_use == Some(item.id);
                 let hot = response.hovered() || response.has_focus();
@@ -427,6 +424,27 @@ mod tests {
             // The window is the same size with tiles and with none.
             assert!(has(&drawn, "PICTURES ONLY") && state.backdrop_request.is_none());
         });
+    }
+
+    /// Still means still: with the tiles' small copies not there (still being read, or never
+    /// to come), the open window asks for no drawing of its own; the window is woken when a
+    /// copy arrives.
+    #[test]
+    fn the_window_asks_for_no_drawing_while_its_tiles_wait_for_their_pictures() {
+        let (show, mut state) = bin();
+        let ctx = ctx();
+        settled(&ctx, &show, &mut state);
+        for _ in 0..3 {
+            let raw = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(1280.0, 800.0))),
+                ..Default::default()
+            };
+            let output = ctx.run_ui(raw, |ui| window(ui, &show, &mut state, &mut |_| None));
+            let delay = output.viewport_output.get(&egui::ViewportId::ROOT).map(|viewport| viewport.repaint_delay);
+            // (The box's caret may ask for its blink, a good part of a second on.)
+            assert!(delay.is_some_and(|delay| delay >= std::time::Duration::from_millis(200)), "{delay:?}");
+            output.drop_without_applying_deltas();
+        }
     }
 
     #[test]

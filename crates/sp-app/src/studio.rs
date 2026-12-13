@@ -11793,6 +11793,7 @@ pub mod tests {
                     "Media Playlists",
                     "THIS PICTURE",
                     "Scaling",
+                    "Use as Backdrop",
                     "Move Earlier",
                     "Move Later",
                     "Delete\u{2026}",
