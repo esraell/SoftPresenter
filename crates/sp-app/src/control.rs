@@ -4023,7 +4023,7 @@ impl crate::App {
             state.bible_open = true;
             state.editing = None;
             state.bible.lookup = reference.clone();
-            state.bible.look_up(live);
+            state.bible.look_up_from_control(live);
             // Said back as the Bible page names it to the operator, in the language typed; the
             // slides are made from the translations chosen there, as before. The passage's first
             // verse is what goes on screen, among its chapter's slides when they were made.

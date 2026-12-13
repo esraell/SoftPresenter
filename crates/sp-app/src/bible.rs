@@ -5,7 +5,7 @@ use egui::{Align, Align2, Color32, FontId, Frame, Layout, Rect, Sense, Stroke, p
 
 use std::sync::Arc;
 
-use sp_bible::{Bible, Numbering, VerseRef, convert, parse_reference_in};
+use sp_bible::{Bible, LAST, Numbering, Range, VerseRef, convert, parse_reference_in};
 use sp_model::{Group, Object, Presentation, Rgba, Role, Slide, Uuid};
 
 use crate::home::BibleTarget;
@@ -268,6 +268,46 @@ pub fn numbering_of(language: &str, bibles: &[&Bible]) -> Numbering {
     }
 }
 
+/// A typed range checked in its own numbering, before its verses are converted.
+pub enum HeldReference {
+    Valid(Range),
+    Shortened { range: Range, chapter: u16, verses: u16 },
+    MissingChapter { chapters: u16 },
+}
+
+/// Hold each numbered endpoint to the last verse of its chapter. A chapter outside the book
+/// cannot be looked up. Chapter lengths come from the first Bible in use of that numbering,
+/// or from the table when that Bible is absent or lacks the chapter.
+pub fn hold_reference(mut range: Range, numbering: Numbering, bibles: &[&Bible]) -> HeldReference {
+    let bible = bibles.iter().find(|bible| bible.info.numbering == numbering);
+    let book = range.start.book;
+    let chapters = bible
+        .map(|bible| bible.chapter_count(book))
+        .filter(|chapters| *chapters > 0)
+        .unwrap_or_else(|| numbering.chapter_count(book));
+    if range.start.chapter > chapters || range.end.chapter > chapters {
+        return HeldReference::MissingChapter { chapters };
+    }
+    let mut shortened = None;
+    for place in [&mut range.start, &mut range.end] {
+        if place.verse == LAST {
+            continue;
+        }
+        let verses = bible
+            .map(|bible| bible.last_verse(book, place.chapter))
+            .filter(|verses| *verses > 0)
+            .unwrap_or_else(|| numbering.last_verse(book, place.chapter));
+        if verses > 0 && place.verse > verses {
+            place.verse = verses;
+            shortened.get_or_insert((place.chapter, verses));
+        }
+    }
+    match shortened {
+        Some((chapter, verses)) => HeldReference::Shortened { range, chapter, verses },
+        None => HeldReference::Valid(range),
+    }
+}
+
 /// A run of verses read in one numbering (`from`), as another (`to`) numbers it: its real
 /// first and last verses, found in a Bible of `from` among `bibles` when one is in use (else as
 /// given, a chapter's end matched through its first verse), each turned through the
@@ -414,6 +454,17 @@ pub fn build_passage(
         range.start = VerseRef { chapter: chapters, verse: 1, ..range.start };
         range.end = VerseRef { chapter: chapters, verse: sp_bible::LAST, ..range.start };
     }
+    build_range(range, rows, options, template)
+}
+
+/// Builds a range already read in the first translation's numbering.
+pub fn build_range(
+    range: Range,
+    rows: &[RowChoice],
+    options: &BibleOptions,
+    template: Option<Uuid>,
+) -> Result<Presentation, String> {
+    let lead = rows.first().ok_or_else(|| t("bibles.choose_first", "Choose a Bible first.").to_owned())?;
     let places: Vec<VerseRef> = lead.bible.verses(range).into_iter().map(|(place, _)| place).collect();
     let (Some(first), Some(last)) = (places.first().copied(), places.last().copied()) else {
         return Err(tf(
@@ -2232,6 +2283,43 @@ mod tests {
         assert_eq!(slide_name_for_operator("Псалтирь 22:1", &both, "en"), "Psalm 23:1");
         assert_eq!(slide_name_for_operator("Псалтирь 22:1 (SYN)", &both, "en"), "Psalm 23:1 (SYN)");
         assert_eq!(slide_name_for_operator("Псалтирь 22:1", &both, "ru"), "Псалом 22:1");
+    }
+
+    #[test]
+    fn a_typed_verse_is_held_in_its_chapter_before_renumbering() {
+        use sp_bible::Numbering::English;
+        let mut shelf = Shelf::shipped();
+        let syn = shelf.get(shelf.position("syn").unwrap()).unwrap();
+        let kjv = shelf.get(shelf.position("kjv").unwrap()).unwrap();
+        let both = [syn.as_ref(), kjv.as_ref()];
+        for bibles in [both.as_slice(), &both[..1]] {
+            for (typed, expected) in [
+                ("Psalm 20:11", "Псалтирь 19:10"),
+                ("Psalm 20:5-11", "Псалтирь 19:6-10"),
+                ("Psalm 23:1", "Псалтирь 22:1"),
+            ] {
+                let range = parse_reference_in(typed, "en").unwrap();
+                let lookup = match hold_reference(range, English, bibles) {
+                    HeldReference::Valid(held) => {
+                        assert_eq!(held, range);
+                        typed.to_owned()
+                    }
+                    HeldReference::Shortened { range, chapter, verses } => {
+                        assert_eq!((chapter, verses), (20, 9));
+                        sp_bible::label_in("en", range.start, range.end)
+                    }
+                    HeldReference::MissingChapter { .. } => panic!("{typed} has a chapter"),
+                };
+                assert_eq!(renumbered(&lookup, English, bibles), expected);
+            }
+            for typed in ["Psalm 20", "Psalm 20,5ff"] {
+                let range = parse_reference_in(typed, "en").unwrap();
+                assert_eq!(range.end.verse, LAST);
+                assert!(matches!(hold_reference(range, English, bibles), HeldReference::Valid(held) if held == range));
+            }
+            let range = parse_reference_in("Psalm 151", "en").unwrap();
+            assert!(matches!(hold_reference(range, English, bibles), HeldReference::MissingChapter { chapters: 150 }));
+        }
     }
 
     #[test]

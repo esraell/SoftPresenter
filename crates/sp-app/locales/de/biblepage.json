@@ -10,6 +10,8 @@
   "biblepage.books_as.keypad.hint": "Jedes Buch als Taste, dann die Kapitel und Verse",
   "biblepage.books_as.lists.hint": "Bücher, Kapitel und Verse als Listen",
   "biblepage.no_bible": "Wähle eine Bibel für die erste Übersetzung.",
+  "biblepage.lookup.verse_limit": "{book} {chapter} hat {verses} Verse.",
+  "biblepage.lookup.chapter_limit": "{book} hat {chapters} Kapitel.",
   "biblepage.lists.old": "Altes Testament",
   "biblepage.lists.old.short": "AT",
   "biblepage.lists.new": "Neues Testament",

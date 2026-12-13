@@ -10,6 +10,8 @@
   "biblepage.books_as.keypad.hint": "Кожна книга як клавіша, далі розділи й вірші",
   "biblepage.books_as.lists.hint": "Книги, розділи й вірші списками",
   "biblepage.no_bible": "Виберіть Біблію для першого перекладу.",
+  "biblepage.lookup.verse_limit": "Кількість віршів у розділі {chapter} книги «{book}» — {verses}.",
+  "biblepage.lookup.chapter_limit": "Кількість розділів у книзі «{book}» — {chapters}.",
   "biblepage.lists.old": "Старий Завіт",
   "biblepage.lists.old.short": "Ст. Завіт",
   "biblepage.lists.new": "Новий Завіт",

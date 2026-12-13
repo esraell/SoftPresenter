@@ -1870,6 +1870,10 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   Enter, Space and → go on through the chapter after the passage (← back the same way); its
   first verse is the one picked. Made into one slide, or running across two chapters, a passage
   has only its own slides.
+- A verse typed past its chapter's end stops at the last verse in the numbering typed, even
+  when the first translation numbers it differently. This also holds a range's end and applies
+  in the find box. On the Bible page, Return says how many verses the chapter has. A chapter
+  past the book's end opens nothing and says how many chapters the book has.
 - **A psalm reads as one psalm.** The title, the reference field, History, the find box's Bible
   rows, the verses found and the reference on the slides name one psalm `Psalm 23` (`Psalm 23:1-6`;
   in Russian and in Ukrainian `Псалом 22`, in German `Psalm 23`, in Spanish `Salmo 23`), and a run

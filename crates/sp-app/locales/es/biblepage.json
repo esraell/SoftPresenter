@@ -10,6 +10,8 @@
   "biblepage.books_as.keypad.hint": "Cada libro como una tecla, y luego los capítulos y versículos",
   "biblepage.books_as.lists.hint": "Libros, capítulos y versículos en listas",
   "biblepage.no_bible": "Elige una Biblia para la primera traducción.",
+  "biblepage.lookup.verse_limit": "{book} {chapter} tiene {verses} versículos.",
+  "biblepage.lookup.chapter_limit": "{book} tiene {chapters} capítulos.",
   "biblepage.lists.old": "Antiguo Testamento",
   "biblepage.lists.old.short": "Antiguo Test.",
   "biblepage.lists.new": "Nuevo Testamento",

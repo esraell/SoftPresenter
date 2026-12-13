@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex};
 
 use sp_bible::Bible;
 
-use crate::bible::BibleReader;
+use crate::bible::{BibleReader, HeldReference};
 use crate::bible_language::Reading;
 use crate::i18n::{t, tf};
 
@@ -79,7 +79,11 @@ pub fn search_bibles(typed: &str, bibles: &[(String, Arc<Bible>)], reading: &Rea
         // (see `bible::numbering_of`), as the first Bible numbers it.
         let typed_in = crate::bible_language::typed_bible(&reference.languages, session, &languages).1;
         let numbering = typed_in.as_deref().map_or(lead.info.numbering, |in_| crate::bible::numbering_of(in_, &in_use));
-        let range = crate::bible::renumber(reference.range, numbering, lead.info.numbering, &in_use);
+        let range = match crate::bible::hold_reference(reference.range, numbering, &in_use) {
+            HeldReference::Valid(range) | HeldReference::Shortened { range, .. } => range,
+            HeldReference::MissingChapter { .. } => return Vec::new(),
+        };
+        let range = crate::bible::renumber(range, numbering, lead.info.numbering, &in_use);
         let verses = lead.verses(range);
         let (Some((first, words)), Some((last, _))) = (verses.first(), verses.last()) else { return Vec::new() };
         let (reader, language) = reading_typed(&reference.languages, reading, &languages);
@@ -643,6 +647,20 @@ mod tests {
         // Typed in Russian: the Synodal's numbers, the same verse.
         let russian = search_bibles("Пс 22:1", &bibles, &Reading::auto("ru"));
         assert_eq!((russian[0].title.as_str(), russian[0].lookup.as_str()), ("Псалом 22:1", "Псалтирь 22:1"));
+    }
+
+    #[test]
+    fn the_passage_row_holds_a_verse_to_its_chapter() {
+        let bibles = these(&["SYN", "KJV"]);
+        let reading = Reading::auto("en");
+        let rows = search_bibles("Psalm 20:11", &bibles, &reading);
+        let [row] = rows.as_slice() else { panic!("expected one passage, got {rows:?}") };
+        assert!(row.passage);
+        assert_eq!(
+            (row.title.as_str(), row.lookup.as_str(), row.kept.as_str()),
+            ("Psalm 20:9", "Псалтирь 19:10", "Psalms 20:9")
+        );
+        assert!(search_bibles("Psalm 151", &bibles, &reading).is_empty());
     }
 
     #[test]

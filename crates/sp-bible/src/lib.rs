@@ -261,8 +261,8 @@ impl Bible {
 
     /// The number of the last verse in a chapter; 0 if this Bible does not have the chapter.
     pub fn last_verse(&self, book: usize, chapter: u16) -> u16 {
-        let after = VerseRef { book, chapter: chapter + 1, verse: 0 };
-        let end = self.index.partition_point(|(p, _, _)| *p < after);
+        let last = VerseRef { book, chapter, verse: LAST };
+        let end = self.index.partition_point(|(p, _, _)| *p <= last);
         end.checked_sub(1)
             .map(|last| self.index[last].0)
             .filter(|p| p.book == book && p.chapter == chapter)

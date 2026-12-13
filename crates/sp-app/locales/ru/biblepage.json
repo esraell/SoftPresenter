@@ -10,6 +10,8 @@
   "biblepage.books_as.keypad.hint": "Каждая книга — кнопкой, затем главы и стихи",
   "biblepage.books_as.lists.hint": "Книги, главы и стихи списками",
   "biblepage.no_bible": "Выберите Библию для первого перевода.",
+  "biblepage.lookup.verse_limit": "Число стихов в главе {chapter} книги «{book}» — {verses}.",
+  "biblepage.lookup.chapter_limit": "Число глав в книге «{book}» — {chapters}.",
   "biblepage.lists.old": "Ветхий Завет",
   "biblepage.lists.old.short": "Ветхий З.",
   "biblepage.lists.new": "Новый Завет",

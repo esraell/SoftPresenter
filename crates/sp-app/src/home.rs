@@ -1052,6 +1052,13 @@ pub enum SlidesOf {
     Page,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BibleLookup {
+    Named,
+    Typed,
+    Command,
+}
+
 /// The Bible page: what is typed, the translations chosen, and the passage being shown.
 #[derive(Debug)]
 pub struct BiblePage {
@@ -1395,7 +1402,7 @@ impl BiblePage {
         self.typed_at = None;
         self.lookup = saved.lookup.clone();
         let numbering = saved.numbering.as_deref().and_then(sp_bible::Numbering::from_name);
-        self.make(live, false, false, slides == SlidesOf::Page, Keep::As(saved.lookup.clone(), numbering));
+        self.make(live, false, BibleLookup::Named, slides == SlidesOf::Page, Keep::As(saved.lookup.clone(), numbering));
         if !missing.is_empty() && self.message.is_none() {
             let names = missing.join(", ");
             self.message =
@@ -1529,13 +1536,23 @@ impl BiblePage {
     /// in, and the session goes on in that language.
     pub fn look_up(&mut self, live: Option<usize>) {
         self.typed_at = None;
-        self.make(live, false, true, true, Keep::Lead);
+        if self.live_words.take().is_some() {
+            self.found.clear();
+            self.message = None;
+        }
+        self.make(live, false, BibleLookup::Typed, true, Keep::Lead);
+    }
+
+    /// Looks up a command's reference after the command has checked its bounds.
+    pub fn look_up_from_control(&mut self, live: Option<usize>) {
+        self.typed_at = None;
+        self.make(live, false, BibleLookup::Command, true, Keep::Lead);
     }
 
     /// The same while typing: the slides follow what is typed, but the field is left as
     /// typed and a reference not yet finished says nothing.
     pub fn preview(&mut self, live: Option<usize>) {
-        self.make(live, true, true, true, Keep::Lead);
+        self.make(live, true, BibleLookup::Typed, true, Keep::Lead);
     }
 
     pub fn centre_search(&mut self, slide: usize, verse: Option<sp_bible::VerseRef>) {
@@ -1551,7 +1568,7 @@ impl BiblePage {
         self.typed_at = None;
         self.lookup = kept;
         let keep = language.filter(|language| !language.is_empty()).map_or(Keep::Lead, Keep::In);
-        self.make(live, false, false, true, keep);
+        self.make(live, false, BibleLookup::Named, true, keep);
     }
 
     /// Looks up a passage as it was kept (the history's): `kept` named in the numbering given,
@@ -1559,7 +1576,7 @@ impl BiblePage {
     pub fn open_kept(&mut self, kept: String, numbering: Option<sp_bible::Numbering>, live: Option<usize>) {
         self.typed_at = None;
         self.lookup = kept.clone();
-        self.make(live, false, false, true, Keep::As(kept, numbering));
+        self.make(live, false, BibleLookup::Named, true, Keep::As(kept, numbering));
     }
 
     /// Makes the passage shown again (other translations, boxes or options), kept as it was.
@@ -1567,7 +1584,7 @@ impl BiblePage {
         self.typed_at = None;
         self.lookup = self.shown.clone();
         let keep = self.keep.clone();
-        self.make(live, false, false, true, keep);
+        self.make(live, false, BibleLookup::Named, true, keep);
     }
 
     /// The Bibles in use, read, the first translation first.
@@ -1879,7 +1896,7 @@ impl BiblePage {
     /// the translations chosen whatever the language typed; with `around`, as the page makes a
     /// passage (its whole chapter, with a slide a verse: see `bible::page_deck`), else the
     /// passage's own. What the operator reads is named in the language it was typed in
-    /// (`typed`), or the session's, and the field then says it (unless `quiet`, while typing).
+    /// or the session's, and the field then says it (unless `quiet`, while typing).
     ///
     /// Chapter and verse numbers follow the language (the owner's rule, 2026-11-22): what is
     /// typed is read in the numbering of the language typed ("Psalm 23" in English is the
@@ -1887,7 +1904,8 @@ impl BiblePage {
     /// operator reads is numbered as its language numbers. A passage kept (`keep: As`) is read in
     /// the numbering it was kept in. Inside, everything is numbered as the first translation
     /// numbers it. See `bible::numbering_of`.
-    fn make(&mut self, live: Option<usize>, quiet: bool, typed: bool, around: bool, keep: Keep) {
+    fn make(&mut self, live: Option<usize>, quiet: bool, input: BibleLookup, around: bool, keep: Keep) {
+        use crate::bible::HeldReference;
         let Some(slots) = self.slots else { return };
         let rows = match self.row_choices() {
             Ok(rows) => rows,
@@ -1906,25 +1924,67 @@ impl BiblePage {
         let reading = self.reading();
         // Typed: the languages its book's name was typed in, and the one it was typed in (what
         // the session goes on in, whatever the language chosen), whose numbering it is read in.
-        let said = if typed {
-            sp_bible::read_reference(&self.lookup, &in_use[0].info.language)
-                .map(|reference| reference.languages)
-                .unwrap_or_default()
+        let typed = input != BibleLookup::Named;
+        let reference =
+            if typed { sp_bible::read_reference(&self.lookup, &in_use[0].info.language).ok() } else { None };
+        let said = reference.as_ref().map_or(&[][..], |reference| reference.languages.as_slice());
+        let (reader, typed_in) = if typed {
+            crate::bible_language::reading_typed(said, &reading, &languages)
         } else {
-            Vec::new()
+            (crate::bible_language::reading_untyped(&reading, &languages), None)
         };
-        let typed_in = crate::bible_language::typed_bible(&said, &reading.session, &languages).1.filter(|_| typed);
-        let lookup = match (&typed_in, &keep) {
-            (Some(language), _) => {
-                crate::bible::renumbered(&self.lookup, crate::bible::numbering_of(language, &in_use), &in_use)
+        let from =
+            typed_in.as_deref().map_or(first_numbering, |language| crate::bible::numbering_of(language, &in_use));
+        let mut message = None;
+        let held = if input == BibleLookup::Typed
+            && let Some(reference) = reference
+        {
+            let book = sp_bible::book_name(reference.range.start.book, &languages[reader]);
+            let count = |n| crate::i18n::count(u64::from(n));
+            match crate::bible::hold_reference(reference.range, from, &in_use) {
+                HeldReference::Valid(_) => None,
+                HeldReference::Shortened { range, chapter, verses } => {
+                    if !quiet {
+                        message = Some(tf(
+                            "biblepage.lookup.verse_limit",
+                            "{book} {chapter} has {verses} verses.",
+                            &[("book", book), ("chapter", &count(chapter)), ("verses", &count(verses))],
+                        ));
+                    }
+                    Some(range)
+                }
+                HeldReference::MissingChapter { chapters } => {
+                    if !quiet {
+                        self.pending = None;
+                        self.message = Some(tf(
+                            "biblepage.lookup.chapter_limit",
+                            "{book} has {chapters} chapters.",
+                            &[("book", book), ("chapters", &count(chapters))],
+                        ));
+                    }
+                    return;
+                }
             }
-            (None, Keep::As(name, numbering)) => {
-                crate::bible::renumbered(name, numbering.unwrap_or(first_numbering), &in_use)
-            }
-            _ => self.lookup.clone(),
+        } else {
+            None
+        };
+        let asked = if let Some(range) = held {
+            // Build the converted range directly so a missing verse in the lead Bible
+            // cannot fall back to the numbers typed.
+            let range = crate::bible::renumber(range, from, first_numbering, &in_use);
+            crate::bible::build_range(range, &rows, &self.options, self.template)
+        } else {
+            let lookup = match (&typed_in, &keep) {
+                (Some(_), _) => crate::bible::renumbered(&self.lookup, from, &in_use),
+                (None, Keep::As(name, numbering)) => {
+                    crate::bible::renumbered(name, numbering.unwrap_or(first_numbering), &in_use)
+                }
+                _ => self.lookup.clone(),
+            };
+            crate::bible::build_passage(&lookup, &rows, &self.options, self.template)
         };
         let keep = typed_in.clone().map_or(keep, Keep::In);
-        match crate::bible::build_passage(&lookup, &rows, &self.options, self.template) {
+        match asked {
             Ok(asked) => {
                 let passage_name = asked.title.clone();
                 let (passage, slides) = if around {
@@ -1957,21 +2017,15 @@ impl BiblePage {
                 self.search_centre = None;
                 self.shown = passage_name.clone();
                 self.made_with = self.choices();
-                self.message = None;
+                self.message = message;
                 // The Bible the operator reads it in: the one in use of the language typed, or of
                 // the session's when nothing was typed; the first Bible when that language has
                 // none. Typing in a language makes it the session's. A language chosen with the
                 // Аа button holds, while a Bible in use is in it; the session still goes on in
                 // the language typed. The name is numbered as its language numbers.
-                let reader = if typed {
-                    let (reader, goes_on) = crate::bible_language::reading_typed(&said, &reading, &languages);
-                    if goes_on.is_some() {
-                        self.language = goes_on;
-                    }
-                    reader
-                } else {
-                    crate::bible_language::reading_untyped(&reading, &languages)
-                };
+                if typed_in.is_some() {
+                    self.language = typed_in;
+                }
                 self.reading =
                     crate::bible::name_for_operator(&passage_name, &in_use, &languages[reader.min(rows.len() - 1)]);
                 // The lists open on the passage, wherever it came from.
@@ -2016,7 +2070,7 @@ impl BiblePage {
             };
             self.typed_at = None;
             self.lookup = bible.label(longer.start, longer.end);
-            self.make(live, false, false, true, keep);
+            self.make(live, false, BibleLookup::Named, true, keep);
         }
     }
 
@@ -12901,6 +12955,39 @@ mod tests {
             "a passage from the find box opened in the Page view (the view's setting), its slides made; the verses \
              found are still listed over it"
         );
+    }
+
+    #[test]
+    fn the_lookup_opens_the_last_verse_and_reports_the_chapters_length() {
+        for (lead, expected) in [("syn", "Псалтирь 19:10"), ("kjv", "Psalms 20:9")] {
+            let mut page = bible_page();
+            if lead == "kjv" {
+                page.rows.swap(0, 1);
+            }
+            page.read_in = Some("en".to_owned());
+            page.lookup = "Psalm 20:11".to_owned();
+            page.preview(None);
+            assert_eq!(page.shown, expected);
+            assert_eq!(page.lookup, "Psalm 20:11");
+            assert_eq!(page.message, None);
+
+            page.live_words = Some("a previous search".to_owned());
+            page.look_up(None);
+            assert!(page.live_words.is_none());
+            assert_eq!(page.shown, expected);
+            assert_eq!(page.reading, "Psalm 20:9");
+            assert_eq!(page.message.as_deref(), Some("Psalms 20 has 9 verses."));
+            let (_, deck) = page.pending.take().expect("the passage was made");
+            let slides = page.passage_slides();
+            assert_eq!(slides.len(), 1);
+            assert_eq!(deck.slide(slides.start).unwrap().0.name, expected);
+
+            page.lookup = "Psalm 151".to_owned();
+            page.look_up(None);
+            assert_eq!(page.shown, expected);
+            assert!(page.pending.is_none());
+            assert_eq!(page.message.as_deref(), Some("Psalms has 150 chapters."));
+        }
     }
 
     #[test]

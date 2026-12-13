@@ -42,6 +42,16 @@ impl Numbering {
             _ => None,
         }
     }
+
+    /// How many chapters the versification table has for a book.
+    pub fn chapter_count(self, book: usize) -> u16 {
+        lengths(self).keys().filter(|(at, _)| *at == book).map(|(_, chapter)| *chapter).max().unwrap_or(0)
+    }
+
+    /// The last verse of a chapter in the versification table, or 0 when absent.
+    pub fn last_verse(self, book: usize, chapter: u16) -> u16 {
+        lengths(self).get(&(book, chapter)).copied().unwrap_or(0)
+    }
 }
 
 /// One tradition's verses and the original-numbering verse each one is.
