@@ -221,6 +221,12 @@ impl Notices {
         self.push(Kind::Trouble, text.into(), None, Vec::new());
     }
 
+    /// A DeckLink transition already tracked per screen. Each transition gets its own entry
+    /// even when another screen, or an earlier outage, had the same words.
+    pub fn decklink_transition(&mut self, kind: Kind, text: String) {
+        self.push_entry(kind, text, None, Vec::new(), false);
+    }
+
     /// Trouble that lasts, said again each time it is tried (a screen's window that can't be
     /// opened is tried every frame): one entry, raised once; seen, it stays seen while it is in
     /// the list, so closing the list quiets the button.
@@ -514,6 +520,17 @@ impl Notices {
     /// entry and one line in the log); seen, they come back as new, at the head. Past [`KEPT`],
     /// the oldest go (never a question).
     fn push(&mut self, kind: Kind, text: String, about: Option<Waiting>, actions: Vec<Action>) {
+        self.push_entry(kind, text, about, actions, true);
+    }
+
+    fn push_entry(
+        &mut self,
+        kind: Kind,
+        text: String,
+        about: Option<Waiting>,
+        actions: Vec<Action>,
+        deduplicate: bool,
+    ) {
         let text = crate::applog::plain_paths(text.trim()).into_owned();
         if text.is_empty() {
             return;
@@ -521,7 +538,8 @@ impl Notices {
         let time = chrono::Utc::now().timestamp();
         self.said += 1;
         self.last_said = Some(text.clone());
-        if kind != Kind::Question
+        if deduplicate
+            && kind != Kind::Question
             && about.is_none()
             && let Some(at) =
                 self.list.iter().position(|notice| notice.about.is_none() && notice.kind == kind && notice.text == text)

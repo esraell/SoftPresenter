@@ -8500,6 +8500,7 @@ pub fn screens_ui(ui: &mut egui::Ui, state: &mut HomeState, output_on: bool) -> 
             // The same words as the status of a screen that is off, so they aren't said twice.
             Output::Off => t("screens.status.off", "Off").to_owned(),
         };
+        let status_below = !shown && matches!(&screen.output, Output::DeckLink(_));
         let repeats = status.trim() == target.trim();
         ui.painter().text(
             frame_rect.center() - vec2(0.0, 10.0),
@@ -8509,7 +8510,7 @@ pub fn screens_ui(ui: &mut egui::Ui, state: &mut HomeState, output_on: bool) -> 
             if shown { TEXT } else { TEXT_DIM },
         );
         // What the screen is doing, under where it goes, unless that says it already ("Off").
-        if !repeats {
+        if !repeats && !status_below {
             ui.painter().text(
                 frame_rect.center() + vec2(0.0, 14.0),
                 Align2::CENTER_CENTER,
@@ -8517,6 +8518,9 @@ pub fn screens_ui(ui: &mut egui::Ui, state: &mut HomeState, output_on: bool) -> 
                 FontId::proportional(12.0),
                 if shown { ON } else { TEXT_DIM },
             );
+        }
+        if status_below && !repeats {
+            ui.add(egui::Label::new(egui::RichText::new(&status).size(12.0).color(TEXT_DIM)).wrap());
         }
         ui.add_space(16.0);
 

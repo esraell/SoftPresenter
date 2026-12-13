@@ -27,6 +27,7 @@ mod close_button;
 mod control;
 mod convert;
 mod deck;
+mod decklink_notices;
 mod dialogs;
 mod displays;
 mod editor;
@@ -3252,10 +3253,10 @@ struct Running {
     dark_sent: Vec<Uuid>,
     /// The DeckLink devices, found on a thread of their own (none on a quiet run's own data,
     /// see `sync_screens`); the outputs the output thread was last told to play out of, by
-    /// screen; and the screens whose output was playing when last looked at.
+    /// screen; and the last settled state of each output for its notices.
     decklink: Option<sp_decklink::Discovery>,
     decklink_sent: Vec<(Uuid, screens::DeckLinkOut)>,
-    decklink_playing: Vec<Uuid>,
+    decklink_notice_states: HashMap<Uuid, decklink_notices::Status>,
     /// The names the screens were last told to show while being identified.
     identify_sent: Option<Vec<(Uuid, String, sp_model::Rgba)>>,
     /// The screen looks last sent to the output.
@@ -4188,7 +4189,7 @@ impl App {
                 }
             })),
             decklink_sent: Vec::new(),
-            decklink_playing: Vec::new(),
+            decklink_notice_states: HashMap::new(),
             identify_sent: None,
             looks_sent: Vec::new(),
             stage_sent: None,
@@ -12660,9 +12661,9 @@ impl App {
         if self.keep_awake.set(screens_on, Instant::now()).is_some() {
             running.home_state.notices.trouble(keep_awake::notice_words());
         }
-        // Without the driver, or while it is still looked for, a DeckLink screen plays nowhere.
+        // Saved outputs try to open even while discovery is looking for the driver.
         let driver = &running.home_state.decklink.driver;
-        if !matches!(driver, sp_decklink::Driver::Ready(_)) {
+        if matches!(driver, sp_decklink::Driver::Unsupported) {
             for place in &mut placed {
                 if matches!(place, Placed::DeckLink(_)) {
                     *place = Placed::Nothing(screens::decklink_driver_words(driver));
@@ -12941,7 +12942,7 @@ impl App {
             looks_sent,
             themes_sent,
             decklink_sent,
-            decklink_playing,
+            decklink_notice_states,
             ..
         } = running;
         let Some(output) = output.as_ref() else { return };
@@ -13092,6 +13093,8 @@ impl App {
 
         // What each screen is doing, for Settings › Screens.
         let mut starting = false;
+        let notices_before = home_state.notices.mark();
+        decklink_notice_states.retain(|id, _| decklink_sent.iter().any(|(screen, _)| screen == id));
         let status_before = std::mem::take(&mut home_state.screen_status);
         home_state.screen_status = list
             .iter()
@@ -13112,54 +13115,59 @@ impl App {
                         (i18n::t("screens.status.ndi_starting_now", "Starting NDI\u{2026}").to_owned(), false)
                     }
                 },
-                Placed::DeckLink(_) => match output.decklink_status(screen.id) {
-                    output::DeckLinkStatus::Playing(what) => (screens::decklink_playing_words(&what), true),
-                    // The driver's own words for why it waits, as it says them.
-                    output::DeckLinkStatus::Waiting(why) => (why, false),
-                    output::DeckLinkStatus::Off | output::DeckLinkStatus::Starting => {
-                        starting = true;
-                        (screens::describe(place, &displays), false)
+                Placed::DeckLink(_) => {
+                    use sp_decklink::State;
+                    let state = output.decklink_status(screen.id).unwrap_or(State::Starting);
+                    let previous = decklink_notice_states.get(&screen.id).copied();
+                    let (now, notice) = decklink_notices::transition(previous, &state);
+                    if now != previous {
+                        if let Some(now) = now {
+                            decklink_notice_states.insert(screen.id, now);
+                        } else {
+                            decklink_notice_states.remove(&screen.id);
+                        }
                     }
-                },
+                    match state {
+                        State::Playing(what) => {
+                            if notice == Some(decklink_notices::Notice::Again) {
+                                home_state.notices.decklink_transition(
+                                    notices::Kind::Info,
+                                    decklink_notices::again_words(&screen.name),
+                                );
+                            }
+                            (screens::decklink_playing_words(&what), true)
+                        }
+                        State::Waiting(why) => {
+                            let was_playing = now.is_some_and(decklink_notices::Status::was_playing);
+                            let words = decklink_notices::failure_words(&screen.name, &why, was_playing);
+                            if notice == Some(decklink_notices::Notice::Trouble) {
+                                home_state.notices.decklink_transition(notices::Kind::Trouble, words.clone());
+                            }
+                            (words, false)
+                        }
+                        State::Starting => {
+                            starting = true;
+                            (screens::describe(place, &displays), false)
+                        }
+                    }
+                }
                 Placed::Fullscreen(_) | Placed::Window => (screens::describe(place, &displays), true),
                 Placed::Nothing(_) => (screens::describe(place, &displays), false),
             })
             .collect();
-        // A DeckLink output that was playing and has stopped (its device taken away, say) is
-        // told to the operator, once, beside its line in Settings › Screens.
-        let playing: Vec<Uuid> = list
-            .iter()
-            .zip(&placed)
-            .zip(&home_state.screen_status)
-            .filter(|((_, place), (_, shown))| matches!(place, Placed::DeckLink(_)) && *shown)
-            .map(|((screen, _), _)| screen.id)
-            .collect();
-        for ((screen, place), (doing, _)) in list.iter().zip(&placed).zip(&home_state.screen_status) {
-            if matches!(place, Placed::DeckLink(_))
-                && decklink_playing.contains(&screen.id)
-                && !playing.contains(&screen.id)
-            {
-                home_state.notices.trouble(i18n::tf(
-                    "notices.decklink.trying_again",
-                    "{screen}: {doing} Trying again.",
-                    &[("screen", &screen.name), ("doing", doing)],
-                ));
-            }
-        }
-        *decklink_playing = playing;
         // A screen switched off on NDI or a DeckLink output sends black: it isn't going out.
-        // (Said after the DeckLink outputs playing are noted, so switching one off is never
-        // taken for an output that stopped.)
         for (screen, (doing, shown)) in list.iter().zip(home_state.screen_status.iter_mut()) {
             if screen.sends_while_off() && *shown {
                 *doing = i18n::t("screens.status.off_black", "Off \u{b7} sending black").to_owned();
                 *shown = false;
             }
         }
-        if home_state.screens_settings_open() && home_state.screen_status != status_before {
+        if home_state.notices.mark() != notices_before
+            || (home_state.screens_settings_open() && home_state.screen_status != status_before)
+        {
             running.home_window.request_redraw();
         }
-        // Starting NDI takes a moment on the output thread; look again shortly.
+        // Starting NDI or DeckLink takes a moment on another thread; look again shortly.
         if starting || ndi_moved {
             repaints::wake_after(
                 &mut running.next_repaint,

@@ -13,7 +13,6 @@ mod decklink;
 mod gpu_memory;
 mod held;
 mod next_picture;
-pub use decklink::DeckLinkStatus;
 use held::{For, Happened, Held, Part, Totals};
 use next_picture::{Next, NextPicture};
 use sp_render::{

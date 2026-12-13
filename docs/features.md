@@ -2862,8 +2862,7 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   so in amber instead ("Desktop Video Setup has 1080p29.97. A switcher usually needs every input
   in its own format.") and offers **Use 1080p29.97** beside the format, which switches to it. The devices, with each one's own default
   format, are found on a thread of their own when the app starts (the driver can be slow), and
-  found again when one is plugged in or taken away, or `sp decklink` is run. Without the driver there are no DeckLink choices and nothing else changes; a driver
-  older than 16.0 is said to be too old. The screen is drawn at 1920 x 1080 with the NDI
+  found again when one is plugged in or taken away, or `sp decklink` is run. Adding a DeckLink output requires Desktop Video 16.0 or later. The screen is drawn at 1920 x 1080 with the NDI
   pictures and read back from the GPU once, and handed to the output's own thread, so the card
   never holds up the screens. That thread plays it on the card's own clock, a few frames
   ahead, as 8-bit BGRA (or 8-bit YUV 4:2:2 where a format can't take BGRA), scaled down for
@@ -2871,9 +2870,11 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   never freezes or drops to black because the computer was busy. A new slide fades in as it
   does on the other screens, as it does over NDI, and a video behind it keeps moving through
   the fade. A device that stops, is taken away or has its profile
-  changed in Desktop Video Setup is opened again every two seconds until it plays; the operator
-  is told when one stops, the screen editor in Settings › Screens and `sp screens` say what each is doing, and the
-  log has a line each minute for each output: frames played, late and dropped, and the new
+  changed in Desktop Video Setup is opened again every two seconds until it plays. For each
+  configured DeckLink output, a notice and Settings › Screens say why it cannot play and what
+  to do, including when its first attempt fails. A notice also says when it goes out again.
+  `sp screens` says what each screen is doing, and the log has a line each minute for each
+  playing output: frames played, late and dropped, and the new
   pictures it was given. A quiet run (a
   test) never opens a card. Windows has no DeckLink outputs yet.
 - **Keying with a DeckLink card.** Where the card can key (a DeckLink Duo 2 can once Desktop

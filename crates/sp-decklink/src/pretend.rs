@@ -7,9 +7,9 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use crate::convert::Layout;
-use crate::play::{Opened, Wanted, choose};
+use crate::play::{Opened, Wanted, Why, choose, find_device};
 use crate::player::{Card, Finished, Halt};
-use crate::{Device, Mode};
+use crate::{Device, Driver, Found, Mode};
 
 /// True when the testing switch asks for pretend devices.
 pub fn active() -> bool {
@@ -115,12 +115,9 @@ pub struct PretendOpener;
 impl crate::play::Opener for PretendOpener {
     type Card = SimCard;
 
-    fn open(&mut self, wanted: &Wanted) -> Result<Opened<SimCard>, String> {
-        let devices = devices();
-        let device = devices
-            .iter()
-            .find(|device| device.is(wanted.id, &wanted.device))
-            .ok_or_else(|| format!("{} isn't connected.", wanted.device))?;
+    fn open(&mut self, wanted: &Wanted) -> Result<Opened<SimCard>, Why> {
+        let found = Found { driver: Driver::Ready("pretend".to_owned()), devices: devices() };
+        let device = find_device(&found, wanted)?;
         let (mode, format) = choose(device, wanted)?;
         let layout = Layout { width: mode.width, height: mode.height, format, row_bytes: format.row_bytes(mode.width) };
         let card = SimCard::new();

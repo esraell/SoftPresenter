@@ -236,7 +236,7 @@ impl Drop for Discovery {
 pub fn in_words(result: i32) -> String {
     // The COM results the driver gives, as both systems' headers define them.
     match result as u32 {
-        0x8000_0009 => "it is in use by another program".to_owned(),
+        crate::ACCESS_DENIED => "it is in use by another program".to_owned(),
         0x8000_0002 => "the card is out of memory".to_owned(),
         0x8000_0003 => "the card refused the settings".to_owned(),
         0x8000_0004 => "the driver doesn't offer it (Desktop Video may be too old)".to_owned(),

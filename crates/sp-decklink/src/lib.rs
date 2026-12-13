@@ -38,8 +38,12 @@ use std::path::PathBuf;
 
 pub use convert::PixelFormat;
 pub use discover::Discovery;
-pub use play::{DeckLinkOutput, Log, State, Try, Wanted, Watch};
+pub use play::{DeckLinkOutput, Log, State, Try, Wanted, Watch, Why};
 pub use player::Counts;
+
+// The COM result the driver gives when a device is already in use.
+#[cfg(any(target_os = "macos", target_os = "linux", test))]
+const ACCESS_DENIED: u32 = 0x8000_0009;
 
 /// What the operator is told when the driver can't be found.
 pub const NOT_INSTALLED: &str = "Desktop Video (Blackmagic's DeckLink driver) isn't installed on this computer.";

@@ -31,8 +31,46 @@ pub enum State {
     /// Playing out: the mode and the keyer, in words ("1080i59.94", "1080i50, fill and key").
     Playing(String),
     /// Not playing, and trying again every couple of seconds: the device isn't connected, is
-    /// in use, or stopped. Why, in plain words.
-    Waiting(String),
+    /// in use, or stopped.
+    Waiting(Why),
+}
+
+/// Why a configured output could not start or keep playing.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Why {
+    NotInstalled,
+    TooOld(String),
+    Unsupported,
+    NoDevices { device: String },
+    NotSeen { device: String, others: Vec<String> },
+    InUse { device: String, said: String },
+    Profile(String),
+    NoFormat { device: String, mode: String },
+    CantKey { device: String, mode: Option<String>, keying: Keying },
+    Stopped(String),
+    Driver(String),
+}
+
+impl std::fmt::Display for Why {
+    /// The English diagnostic for the log and decklink-check.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NotInstalled => f.write_str(crate::NOT_INSTALLED),
+            Self::TooOld(version) => f.write_str(&crate::Driver::TooOld(version.clone()).in_words()),
+            Self::Unsupported => f.write_str(&crate::Driver::Unsupported.in_words()),
+            Self::NoDevices { device } => {
+                write!(f, "{device} isn't connected. This computer doesn't see any DeckLink device.")
+            }
+            Self::NotSeen { device, .. } => write!(f, "{device} isn't connected."),
+            Self::Profile(device) => write!(f, "{device} can't play out in its card's present profile."),
+            Self::NoFormat { device, mode } => write!(f, "{device} has no mode {mode}."),
+            Self::CantKey { device, mode: Some(mode), .. } => write!(f, "{device} can't key in {mode}."),
+            Self::CantKey { device, mode: None, keying } => {
+                write!(f, "{device} can't do {} keying in its card's present profile.", keying.name())
+            }
+            Self::InUse { said, .. } | Self::Stopped(said) | Self::Driver(said) => f.write_str(said),
+        }
+    }
 }
 
 /// One time the output's thread opened its device, or tried to: the device, when it began, how
@@ -61,9 +99,10 @@ struct Shared {
 
 impl Shared {
     fn state(&self) -> State {
-        self.state
-            .lock()
-            .map_or_else(|_| State::Waiting("The DeckLink output stopped.".to_owned()), |state| state.clone())
+        self.state.lock().map_or_else(
+            |_| State::Waiting(Why::Stopped("The DeckLink output stopped.".to_owned())),
+            |state| state.clone(),
+        )
     }
 
     fn set_state(&self, now: State) {
@@ -141,14 +180,14 @@ pub struct DeckLinkOutput {
 impl DeckLinkOutput {
     /// Starts an output on its own thread. Never waits for the driver: how opening went is
     /// in `state`. `log` is told what happens (on the output's thread), in plain words.
-    pub fn start(wanted: Wanted, log: Log) -> Result<DeckLinkOutput, String> {
+    pub fn start(wanted: Wanted, log: Log) -> Result<DeckLinkOutput, Why> {
         if crate::pretend::active() {
             return spawn(wanted, crate::pretend::PretendOpener, log);
         }
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         return spawn(wanted, RealOpener, log);
         #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-        Err(crate::Driver::Unsupported.in_words())
+        Err(Why::Unsupported)
     }
 
     /// Hands over the picture to play from now on: tightly packed RGBA rows, which other
@@ -210,7 +249,7 @@ impl Drop for DeckLinkOutput {
 /// Opens a device for an output: the real driver, or a stand-in.
 pub(crate) trait Opener: Send + 'static {
     type Card: Card;
-    fn open(&mut self, wanted: &Wanted) -> Result<Opened<Self::Card>, String>;
+    fn open(&mut self, wanted: &Wanted) -> Result<Opened<Self::Card>, Why>;
 }
 
 /// A device opened, playing in a mode, its frames laid out so.
@@ -222,7 +261,7 @@ pub(crate) struct Opened<C> {
     pub keyed: Keying,
 }
 
-fn spawn<O: Opener>(wanted: Wanted, opener: O, log: Log) -> Result<DeckLinkOutput, String> {
+fn spawn<O: Opener>(wanted: Wanted, opener: O, log: Log) -> Result<DeckLinkOutput, Why> {
     let (tx, rx) = channel();
     let shared = Arc::new(Shared {
         state: Mutex::new(State::Starting),
@@ -235,7 +274,7 @@ fn spawn<O: Opener>(wanted: Wanted, opener: O, log: Log) -> Result<DeckLinkOutpu
     let thread = std::thread::Builder::new()
         .name("decklink".to_owned())
         .spawn(move || run(opener, wanted, &rx, &theirs, &log))
-        .map_err(|e| format!("Could not start the DeckLink output: {e}"))?;
+        .map_err(|e| Why::Driver(format!("Could not start the DeckLink output: {e}")))?;
     Ok(DeckLinkOutput { tx: Some(tx), shared, thread: Some(thread) })
 }
 
@@ -248,8 +287,8 @@ enum Ended {
     Closed,
     /// It is to play somewhere else or another way.
     Changed,
-    /// The device stopped or went wrong: why, in plain words.
-    Trouble(String),
+    /// The device stopped or went wrong.
+    Trouble(Why),
 }
 
 fn run<O: Opener>(mut opener: O, mut wanted: Wanted, rx: &Receiver<Told>, shared: &Shared, log: &Log) {
@@ -269,10 +308,7 @@ fn run<O: Opener>(mut opener: O, mut wanted: Wanted, rx: &Receiver<Told>, shared
         }
         let trouble = match opening {
             Ok(mut opened) => {
-                let what = playing_in_words(&opened);
-                log(&format!("{} plays out at {what}, in {}", opened.device, opened.layout.format.in_words()), false);
                 said = None;
-                shared.set_state(State::Playing(what));
                 match play(&mut opened, &mut wanted, rx, &mut picture, shared, log) {
                     Ended::Closed => return,
                     Ended::Changed => continue,
@@ -281,10 +317,11 @@ fn run<O: Opener>(mut opener: O, mut wanted: Wanted, rx: &Receiver<Told>, shared
             }
             Err(why) => why,
         };
-        shared.set_state(State::Waiting(trouble.clone()));
-        if said.as_deref() != Some(trouble.as_str()) {
-            log(&format!("{trouble} Trying again every {} seconds.", TRY_AGAIN.as_secs()), true);
-            said = Some(trouble);
+        let words = trouble.to_string();
+        shared.set_state(State::Waiting(trouble));
+        if said.as_deref() != Some(words.as_str()) {
+            log(&format!("{words} Trying again every {} seconds.", TRY_AGAIN.as_secs()), true);
+            said = Some(words);
         }
         // Meanwhile the newest picture is kept, to play at once when the device is back.
         let until = Instant::now() + TRY_AGAIN;
@@ -329,6 +366,7 @@ fn play<C: Card>(
     shared: &Shared,
     log: &Log,
 ) -> Ended {
+    let what = playing_in_words(opened);
     let Opened { card, device, mode, layout, keyed } = opened;
     let (layout, keyed) = (*layout, *keyed != Keying::Off);
     let convert =
@@ -337,8 +375,13 @@ fn play<C: Card>(
     if let Some(picture) = picture.as_ref() {
         player.set_picture(convert(picture));
     }
-    if let Err(e) = player.top_up(card) {
-        return Ended::Trouble(format!("{device} would not start playing: {e}."));
+    let started = player.top_up(card);
+    if started.is_ok() {
+        shared.set_state(State::Playing(what.clone()));
+    }
+    log(&format!("{device} plays out at {what}, in {}", layout.format.in_words()), false);
+    if let Err(e) = started {
+        return Ended::Trouble(Why::Stopped(format!("{device} would not start playing: {e}.")));
     }
     let frame = player.frame_time();
     let wait = frame.min(Duration::from_millis(20));
@@ -370,12 +413,12 @@ fn play<C: Card>(
         };
         said = counted;
         if halt.profile {
-            return Ended::Trouble(format!(
+            return Ended::Trouble(Why::Stopped(format!(
                 "{device} stopped: the card's profile changed (in Blackmagic's Desktop Video Setup)."
-            ));
+            )));
         }
         if halt.stopped {
-            return Ended::Trouble(format!("{device} stopped playing."));
+            return Ended::Trouble(Why::Stopped(format!("{device} stopped playing.")));
         }
         // What the screens' thread has handed over meanwhile: only the newest picture counts.
         let mut newest = None;
@@ -398,17 +441,17 @@ fn play<C: Card>(
         // The card is kept fed first, with the picture it has, before the new picture is
         // turned into a frame (which takes a few milliseconds).
         if let Err(e) = player.top_up(card) {
-            return Ended::Trouble(format!("{device} refused a frame: {e}."));
+            return Ended::Trouble(Why::Stopped(format!("{device} refused a frame: {e}.")));
         }
         if let Some(newer) = newest {
             player.set_picture(convert(&newer));
             *picture = Some(newer);
             if let Err(e) = player.top_up(card) {
-                return Ended::Trouble(format!("{device} refused a frame: {e}."));
+                return Ended::Trouble(Why::Stopped(format!("{device} refused a frame: {e}.")));
             }
         }
         if given_back.elapsed() > stalled_after(frame) {
-            return Ended::Trouble(format!("{device} stopped taking frames."));
+            return Ended::Trouble(Why::Stopped(format!("{device} stopped taking frames.")));
         }
         if minute.elapsed() >= Duration::from_secs(60) {
             log(&minute_words(device, &mode.name, in_minute, given), in_minute.late > 0 || in_minute.dropped > 0);
@@ -432,6 +475,30 @@ fn minute_words(device: &str, mode: &str, counts: Counts, given: u64) -> String 
     )
 }
 
+/// Finds the chosen device, distinguishing a missing output from a missing driver or card.
+pub(crate) fn find_device<'a>(found: &'a crate::Found, wanted: &Wanted) -> Result<&'a crate::Device, Why> {
+    use crate::Driver;
+    match &found.driver {
+        Driver::Ready(_) => found.find(wanted.id, &wanted.device).ok_or_else(|| missing(wanted, &found.devices)),
+        Driver::NotInstalled => Err(Why::NotInstalled),
+        Driver::TooOld(version) => Err(Why::TooOld(version.clone())),
+        Driver::Unsupported => Err(Why::Unsupported),
+        Driver::Failed(_) | Driver::Looking => Err(Why::Driver(found.driver.in_words())),
+    }
+}
+
+fn missing(wanted: &Wanted, devices: &[crate::Device]) -> Why {
+    let device = wanted.device.clone();
+    let others: Vec<_> =
+        devices.iter().filter(|other| !other.is(wanted.id, &wanted.device)).map(|other| other.name.clone()).collect();
+    if others.is_empty() { Why::NoDevices { device } } else { Why::NotSeen { device, others } }
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux", test))]
+fn driver_error(device: &str, code: i32, said: String) -> Why {
+    if code as u32 == crate::ACCESS_DENIED { Why::InUse { device: device.to_owned(), said } } else { Why::Driver(said) }
+}
+
 /// The real driver.
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 struct RealOpener;
@@ -440,24 +507,22 @@ struct RealOpener;
 impl Opener for RealOpener {
     type Card = RealCard;
 
-    fn open(&mut self, wanted: &Wanted) -> Result<Opened<RealCard>, String> {
+    fn open(&mut self, wanted: &Wanted) -> Result<Opened<RealCard>, Why> {
         let found = crate::list_now();
-        if !matches!(found.driver, crate::Driver::Ready(_)) {
-            return Err(found.driver.in_words());
-        }
-        let device =
-            found.find(wanted.id, &wanted.device).ok_or_else(|| format!("{} isn't connected.", wanted.device))?;
+        let device = find_device(&found, wanted)?;
         let (mode, format) = choose(device, wanted)?;
         let name = device.name.clone();
+        let driver_error =
+            |code, action: &str| driver_error(&name, code, format!("{action}: {}.", crate::ffi::in_words(code)));
         let mut out = crate::ffi::Out::open(device.id, &device.name).map_err(|error| match error {
-            None => format!("{name} isn't connected."),
-            Some(code) => format!("{name} could not be opened: {}.", crate::ffi::in_words(code)),
+            // The chosen device went away since the listing. The next try lists the rest again.
+            None => missing(wanted, &found.devices),
+            Some(code) => driver_error(code, &format!("{name} could not be opened")),
         })?;
-        out.enable(mode.code)
-            .map_err(|code| format!("{name} could not play {}: {}.", mode.name, crate::ffi::in_words(code)))?;
+        out.enable(mode.code).map_err(|code| driver_error(code, &format!("{name} could not play {}", mode.name)))?;
         if wanted.keying != Keying::Off {
             out.keyer(true, wanted.keying == Keying::External)
-                .map_err(|code| format!("{name}'s keyer could not be turned on: {}.", crate::ffi::in_words(code)))?;
+                .map_err(|code| driver_error(code, &format!("{name}'s keyer could not be turned on")))?;
         }
         let row_bytes = out.row_bytes(format.code(), mode.width).unwrap_or_else(|| format.row_bytes(mode.width));
         let layout = Layout { width: mode.width, height: mode.height, format, row_bytes };
@@ -466,23 +531,25 @@ impl Opener for RealOpener {
 }
 
 /// The mode and pixel format a device is to play in, as wanted: BGRA where the mode takes it
-/// (and always to key, which needs the alpha), else YUV. The error, in plain words, is why it
+/// (and always to key, which needs the alpha), else YUV. The error is why it
 /// can't play so.
-pub(crate) fn choose(device: &crate::Device, wanted: &Wanted) -> Result<(Mode, PixelFormat), String> {
+pub(crate) fn choose(device: &crate::Device, wanted: &Wanted) -> Result<(Mode, PixelFormat), Why> {
     if !device.usable() {
-        return Err(format!("{} can't play out in its card's present profile.", device.name));
+        return Err(Why::Profile(device.name.clone()));
     }
-    let mode = device.mode(&wanted.mode).ok_or_else(|| format!("{} has no mode {}.", device.name, wanted.mode))?;
+    let mode = device
+        .mode(&wanted.mode)
+        .ok_or_else(|| Why::NoFormat { device: device.name.clone(), mode: wanted.mode.clone() })?;
     let can_key = match wanted.keying {
         Keying::Off => true,
         Keying::External => device.external_keying,
         Keying::Internal => device.internal_keying,
     };
     if !can_key {
-        return Err(format!("{} can't do {} keying in its card's present profile.", device.name, wanted.keying.name()));
+        return Err(Why::CantKey { device: device.name.clone(), mode: None, keying: wanted.keying });
     }
     if wanted.keying != Keying::Off && !mode.keying {
-        return Err(format!("{} can't key in {}.", device.name, mode.name));
+        return Err(Why::CantKey { device: device.name.clone(), mode: Some(mode.name.clone()), keying: wanted.keying });
     }
     let format = if wanted.keying != Keying::Off || mode.bgra { PixelFormat::Bgra } else { PixelFormat::Yuv };
     Ok((mode.clone(), format))
@@ -545,19 +612,27 @@ mod tests {
     #[derive(Clone, Default)]
     struct Stand {
         absent: Arc<Mutex<bool>>,
+        open_error: Option<i32>,
         opened: Arc<Mutex<Vec<(String, String)>>>,
         cards: Arc<Mutex<Vec<crate::pretend::SimControl>>>,
     }
 
     impl Opener for Stand {
         type Card = SimCard;
-        fn open(&mut self, wanted: &Wanted) -> Result<Opened<SimCard>, String> {
-            if *self.absent.lock().unwrap() {
-                return Err(format!("{} isn't connected.", wanted.device));
-            }
-            let devices = crate::pretend::devices();
-            let device = devices.iter().find(|device| device.name == wanted.device).ok_or("no such device")?;
+        fn open(&mut self, wanted: &Wanted) -> Result<Opened<SimCard>, Why> {
+            let found = crate::Found {
+                driver: crate::Driver::Ready("pretend".to_owned()),
+                devices: if *self.absent.lock().unwrap() { Vec::new() } else { crate::pretend::devices() },
+            };
+            let device = find_device(&found, wanted)?;
             let (mode, format) = choose(device, wanted)?;
+            if let Some(code) = self.open_error {
+                return Err(driver_error(
+                    &device.name,
+                    code,
+                    format!("{} could not be opened: it is in use by another program.", device.name),
+                ));
+            }
             let layout =
                 Layout { width: mode.width, height: mode.height, format, row_bytes: format.row_bytes(mode.width) };
             let card = SimCard::new();
@@ -657,9 +732,9 @@ mod tests {
         });
         let output = spawn(wanted("Pretend DeckLink (2)", "1080i50"), stand.clone(), log).unwrap();
         assert!(soon(|| matches!(output.state(), State::Waiting(_))));
-        assert!(matches!(output.state(), State::Waiting(why) if why.contains("isn't connected")));
+        assert_eq!(output.state(), State::Waiting(Why::NoDevices { device: "Pretend DeckLink (2)".to_owned() }));
         let (line, problem) = said.recv_timeout(Duration::from_secs(5)).unwrap();
-        assert!(problem && line.contains("Trying again"), "{line}");
+        assert!(problem && line.contains("isn't connected") && line.contains("Trying again"), "{line}");
         // A picture handed over meanwhile is played as soon as the device is there.
         output.show_shared(1, 1, Arc::new(vec![0, 255, 0, 255]), Alpha::Opaque);
         *stand.absent.lock().unwrap() = false;
@@ -674,6 +749,9 @@ mod tests {
         let output = spawn(wanted("Pretend DeckLink (1)", "1080p50"), stand.clone(), quiet()).unwrap();
         assert!(soon(|| matches!(output.state(), State::Playing(_))));
         stand.cards.lock().unwrap()[0].stall();
+        assert!(soon(
+            || output.state() == State::Waiting(Why::Stopped("Pretend DeckLink (1) stopped taking frames.".to_owned()))
+        ));
         assert!(soon(|| stand.opened.lock().unwrap().len() >= 2), "opened again after the stall");
         assert!(soon(|| matches!(output.state(), State::Playing(_))));
     }
@@ -705,17 +783,76 @@ mod tests {
         let devices = crate::pretend::devices();
         let plain = &devices[0];
         let keyer = devices.iter().find(|device| device.external_keying).unwrap();
-        assert!(choose(plain, &wanted(&plain.name, "1080i47")).unwrap_err().contains("has no mode 1080i47"));
+        let wrong_format = choose(plain, &wanted(&plain.name, "1080i47")).unwrap_err();
+        assert_eq!(wrong_format, Why::NoFormat { device: plain.name.clone(), mode: "1080i47".to_owned() });
+        assert!(wrong_format.to_string().contains("has no mode 1080i47"));
         let mut keyed = wanted(&plain.name, "1080i59.94");
         keyed.keying = Keying::External;
-        assert!(choose(plain, &keyed).unwrap_err().contains("can't do external keying"));
+        let wrong_keyer = choose(plain, &keyed).unwrap_err();
+        assert_eq!(wrong_keyer, Why::CantKey { device: plain.name.clone(), mode: None, keying: Keying::External });
+        assert!(wrong_keyer.to_string().contains("can't do external keying"));
         keyed.device = keyer.name.clone();
         assert_eq!(choose(keyer, &keyed).unwrap().1, PixelFormat::Bgra);
+        let cannot_key_this_mode = crate::Device { modes: plain.modes.clone(), ..keyer.clone() };
+        assert_eq!(
+            choose(&cannot_key_this_mode, &keyed).unwrap_err(),
+            Why::CantKey { device: keyer.name.clone(), mode: Some(keyed.mode.clone()), keying: Keying::External },
+        );
+        let inactive = crate::Device { can_play: false, ..plain.clone() };
+        assert_eq!(
+            choose(&inactive, &wanted(&plain.name, "1080i59.94")).unwrap_err(),
+            Why::Profile(plain.name.clone())
+        );
         let yuv_only = crate::Device {
             modes: plain.modes.iter().map(|mode| Mode { bgra: false, ..mode.clone() }).collect(),
             ..plain.clone()
         };
         assert_eq!(choose(&yuv_only, &wanted(&plain.name, "1080i59.94")).unwrap().1, PixelFormat::Yuv);
+    }
+
+    #[test]
+    fn a_missing_chosen_device_names_the_others() {
+        let mut stand = Stand::default();
+        let target = wanted("Missing DeckLink", "1080i50");
+        assert_eq!(
+            stand.open(&target).err(),
+            Some(Why::NotSeen {
+                device: target.device,
+                others: [
+                    "Pretend DeckLink (1)",
+                    "Pretend DeckLink (2)",
+                    "Pretend DeckLink (3)",
+                    "Pretend DeckLink (4)",
+                    "Pretend DeckLink Keyer"
+                ]
+                .map(str::to_owned)
+                .to_vec(),
+            })
+        );
+    }
+
+    #[test]
+    fn access_denied_means_the_card_is_in_use() {
+        let mut stand = Stand { open_error: Some(crate::ACCESS_DENIED as i32), ..Stand::default() };
+        let target = wanted("Pretend DeckLink (1)", "1080i50");
+        let said = "Pretend DeckLink (1) could not be opened: it is in use by another program.".to_owned();
+        assert_eq!(stand.open(&target).err(), Some(Why::InUse { device: target.device, said }));
+    }
+
+    #[test]
+    fn an_unavailable_driver_gives_its_reason() {
+        let target = wanted("Pretend DeckLink (1)", "1080i50");
+        for (driver, why) in [
+            (crate::Driver::NotInstalled, Why::NotInstalled),
+            (crate::Driver::TooOld("15.3.1".to_owned()), Why::TooOld("15.3.1".to_owned())),
+            (
+                crate::Driver::Failed("Could not list devices.".to_owned()),
+                Why::Driver("Could not list devices.".to_owned()),
+            ),
+            (crate::Driver::Unsupported, Why::Unsupported),
+        ] {
+            assert_eq!(find_device(&crate::Found { driver, devices: Vec::new() }, &target), Err(why));
+        }
     }
 
     #[test]

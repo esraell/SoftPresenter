@@ -7,7 +7,7 @@
 
 use std::sync::{Arc, Mutex};
 
-use sp_decklink::{Alpha, DeckLinkOutput, Wanted};
+use sp_decklink::{Alpha, DeckLinkOutput, State, Wanted, Why};
 use sp_model::Uuid;
 
 use super::{Output, OutputHandle, Waker};
@@ -16,40 +16,23 @@ use super::{Output, OutputHandle, Waker};
 #[derive(Clone)]
 pub(super) enum Entry {
     Started(sp_decklink::Watch),
-    Refused(String),
+    Refused(Why),
 }
 
 pub(super) type Statuses = Arc<Mutex<Vec<(Uuid, Entry)>>>;
 
-/// What a screen's DeckLink output is doing, for the operator.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum DeckLinkStatus {
-    /// Not asked for.
-    Off,
-    /// Opening the device.
-    Starting,
-    /// Playing out: the mode and the keyer, in words.
-    Playing(String),
-    /// Not playing, and trying again: why, in plain words.
-    Waiting(String),
-}
-
 impl OutputHandle {
     /// What a screen's DeckLink output is doing now. Never waits.
-    pub fn decklink_status(&self, screen: Uuid) -> DeckLinkStatus {
+    pub fn decklink_status(&self, screen: Uuid) -> Option<State> {
         let entry = self
             .decklink_status
             .lock()
             .ok()
             .and_then(|all| all.iter().find(|(id, _)| *id == screen).map(|(_, entry)| entry.clone()));
         match entry {
-            None => DeckLinkStatus::Off,
-            Some(Entry::Refused(why)) => DeckLinkStatus::Waiting(why),
-            Some(Entry::Started(watch)) => match watch.state() {
-                sp_decklink::State::Starting => DeckLinkStatus::Starting,
-                sp_decklink::State::Playing(what) => DeckLinkStatus::Playing(what),
-                sp_decklink::State::Waiting(why) => DeckLinkStatus::Waiting(why),
-            },
+            None => None,
+            Some(Entry::Refused(why)) => Some(State::Waiting(why)),
+            Some(Entry::Started(watch)) => Some(watch.state()),
         }
     }
 }
