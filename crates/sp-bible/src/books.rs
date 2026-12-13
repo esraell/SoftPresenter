@@ -753,10 +753,10 @@ fn starts_in(book: &Book, language: &str, typed: &str) -> bool {
 }
 
 /// Books whose names start with what was typed, best first, each with its name in the
-/// language it matched in: an exact name or short form, then names in `language`, then names
-/// in the other languages (Spanish only when it is `language`), each in Bible order. For the suggestions under Scripture Lookup:
-/// "jo" gives John, Joshua, Job, Joel, Jonah; "Ів" gives Від Івана.
-pub fn suggest_books(typed: &str, language: &str, limit: usize) -> Vec<(usize, &'static str)> {
+/// language it matched in: exact names and short forms first, then names starting with the
+/// text. Each pass tries `preferred` first, then the languages in `allowed` in order, skipping
+/// duplicates and languages without book names. Within each language the books are in Bible order.
+pub fn suggest_books(typed: &str, preferred: &str, allowed: &[&str], limit: usize) -> Vec<(usize, &'static str)> {
     let typed = plain(typed);
     if typed.is_empty() {
         return Vec::new();
@@ -770,8 +770,12 @@ pub fn suggest_books(typed: &str, language: &str, limit: usize) -> Vec<(usize, &
             _ => (book.english, book.english_short),
         }
     };
-    let mut order: Vec<&str> = vec![language];
-    order.extend(LANGUAGES.into_iter().filter(|other| *other != language));
+    let mut order = Vec::new();
+    for language in std::iter::once(preferred).chain(allowed.iter().copied()) {
+        if LANGUAGES.contains(&language) && !order.contains(&language) {
+            order.push(language);
+        }
+    }
     let mut found: Vec<(usize, &'static str)> = Vec::new();
     let mut add = |book: usize, name: &'static str| {
         if !found.iter().any(|(have, _)| *have == book) {
@@ -780,11 +784,11 @@ pub fn suggest_books(typed: &str, language: &str, limit: usize) -> Vec<(usize, &
     };
     // A short form read only in the language preferred ("He" in Spanish is Hebreos).
     for (only_in, short, code) in PREFERRED_ONLY {
-        if only_in == language
+        if only_in == preferred
             && short == typed
             && let Some(at) = book_by_code(code)
         {
-            add(at, names(&BOOKS[at], language).0);
+            add(at, names(&BOOKS[at], preferred).0);
         }
     }
     // Exact names and short forms first ("jn" is John before anything starting with "jn").
@@ -796,8 +800,7 @@ pub fn suggest_books(typed: &str, language: &str, limit: usize) -> Vec<(usize, &
             }
         }
     }
-    // Spanish names' starts only with Spanish preferred, as `find_book_typed` reads them.
-    for other in order.iter().copied().filter(|other| *other != "es" || language == "es") {
+    for other in order {
         for (at, book) in BOOKS.iter().enumerate() {
             if starts_in(book, other, &typed) {
                 add(at, names(book, other).0);
@@ -1043,8 +1046,9 @@ mod tests {
 
     #[test]
     fn suggestions_rank_exact_forms_then_the_bibles_language_and_name_the_book_as_matched() {
+        let allowed = ["en", "ru", "uk", "de"];
         let names = |typed: &str, language: &str| -> Vec<&str> {
-            suggest_books(typed, language, 6).into_iter().map(|(_, name)| name).collect()
+            suggest_books(typed, language, &allowed, 6).into_iter().map(|(_, name)| name).collect()
         };
         assert_eq!(names("jo", "en"), ["Joshua", "Job", "Joel", "Jonah", "John"]);
         assert_eq!(names("jn", "en")[0], "John", "a short form comes first");
@@ -1052,11 +1056,32 @@ mod tests {
         assert_eq!(names("1 ко", "uk"), ["1 до коринтян"]);
         assert_eq!(names("Ин", "ru")[0], "От Иоанна");
         // A Russian Bible reads "1 Цар" as 1 Samuel; a Ukrainian one as 1 Kings.
-        let first = |typed: &str, language: &str| BOOKS[suggest_books(typed, language, 1)[0].0].code;
+        let first = |typed: &str, language: &str| BOOKS[suggest_books(typed, language, &allowed, 1)[0].0].code;
         assert_eq!(first("1 Цар", "ru"), "1SA");
         assert_eq!(first("1 Цар", "uk"), "1KI");
-        assert!(suggest_books("", "en", 6).is_empty());
-        assert!(suggest_books("zzz", "en", 6).is_empty());
+        assert!(suggest_books("", "en", &allowed, 6).is_empty());
+        assert!(suggest_books("zzz", "en", &allowed, 6).is_empty());
+    }
+
+    #[test]
+    fn suggestions_use_only_the_preferred_and_allowed_languages() {
+        let russian = ["en", "ru"];
+        let german = ["en", "de"];
+        assert!(suggest_books("K", "en", &russian, 8).is_empty());
+        assert!(suggest_books("К", "en", &russian, 8).iter().any(|&(_, name)| name == "Колоссянам"));
+        let names: Vec<_> = suggest_books("K", "en", &german, 8).into_iter().map(|(_, name)| name).collect();
+        assert!(names.contains(&"Kolosser"));
+        assert!(names.contains(&"Klagelieder"));
+
+        for (typed, name) in
+            [("1 Kö", "1. Könige"), ("2 Kö", "2. Könige"), ("Kolosser", "Kolosser"), ("klag", "Klagelieder")]
+        {
+            assert!(suggest_books(typed, "en", &russian, 8).is_empty(), "{typed}");
+            assert_eq!(suggest_books(typed, "en", &german, 1)[0].1, name);
+        }
+        assert!(suggest_books("Jo", "", &["fr"], 8).is_empty());
+        assert_eq!(suggest_books("Колос", "en", &["uk", "ru", "uk"], 8)[0].1, "До колосян");
+        assert_eq!(suggest_books("Колос", "ru", &["uk", "ru", "uk"], 8)[0].1, "Колоссянам");
     }
 
     use super::*;
@@ -1179,7 +1204,7 @@ mod tests {
         assert_eq!(code("Ho", ""), Some("HOS"));
         assert_eq!(code("Ho", "de"), Some("SOL"), "Hoheslied");
         assert_eq!(code("Offen", "en"), Some("REV"), "a German start nothing else has");
-        assert_eq!(suggest_books("Joh", "de", 1)[0].1, "Johannes", "named in the language preferred");
+        assert_eq!(suggest_books("Joh", "de", &["en"], 1)[0].1, "Johannes", "named in the language preferred");
     }
 
     #[test]
@@ -1256,13 +1281,13 @@ mod tests {
         assert_eq!(code("Ju", "en"), Some("JDG"));
         assert_eq!(code("Ju", "es"), Some("JDG"), "Jueces");
         assert_eq!(code("Juan", "en"), Some("JOH"));
-        assert_eq!(suggest_books("Jua", "es", 1)[0].1, "Juan", "named in the language preferred");
-        assert_eq!(suggest_books("He", "es", 1)[0].1, "Hebreos");
+        assert_eq!(suggest_books("Jua", "es", &[], 1)[0].1, "Juan", "named in the language preferred");
+        assert_eq!(suggest_books("He", "es", &[], 1)[0].1, "Hebreos");
         // "Cantar de los Cantares" and its starts find Song of Songs while keeping "Cantares" shown.
         for start in ["Cantar", "Cantar de", "Cantar de los", "Cantar de los Cant"] {
             assert_eq!(code(start, "es"), Some("SOL"), "{start}");
         }
-        assert_eq!(suggest_books("Cantar de", "es", 1)[0].1, "Cantares", "the shown name stays Cantares");
+        assert_eq!(suggest_books("Cantar de", "es", &[], 1)[0].1, "Cantares", "the shown name stays Cantares");
         assert_eq!(book_name(book_by_standard_code("SNG").unwrap(), "es"), "Cantares");
         assert_eq!(book_by_written_name("Cantar de los Cantares"), book_by_standard_code("SNG"));
     }
@@ -1343,14 +1368,16 @@ mod tests {
     #[test]
     fn spanish_names_starts_are_books_only_with_spanish_preferred() {
         let code = |typed: &str, language: &str| find_book_in(typed, language).map(|book| BOOKS[book].code);
+        let allowed = ["en", "ru", "uk", "de"];
         for language in ["", "en", "ru", "uk", "de"] {
             assert_eq!(code("Can", language), None, "{language:?}");
-            assert!(suggest_books("Can", language, 3).is_empty(), "{language:?}");
+            assert!(suggest_books("Can", language, &allowed, 3).is_empty(), "{language:?}");
             assert_eq!(code("Cantar de los", language), None, "{language:?}");
-            assert!(suggest_books("Cantar de los", language, 3).is_empty(), "{language:?}");
+            assert!(suggest_books("Cantar de los", language, &allowed, 3).is_empty(), "{language:?}");
         }
         assert_eq!(code("Can", "es"), Some("SOL"));
-        assert_eq!(suggest_books("Can", "es", 1)[0].1, "Cantares");
+        assert_eq!(suggest_books("Can", "es", &allowed, 1)[0].1, "Cantares");
+        assert_eq!(suggest_books("Can", "en", &["es"], 1)[0].1, "Cantares");
         // Spanish names and short forms are read whatever is preferred.
         assert_eq!(code("Cantares", "en"), Some("SOL"));
         assert_eq!(code("Cantar de los Cantares", "en"), Some("SOL"));

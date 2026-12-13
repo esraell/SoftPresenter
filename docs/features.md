@@ -1862,6 +1862,8 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   language last typed, else SoftPresenter's own when it is set to German, Spanish, Russian or
   Ukrainian, else the computer's. The Spanish and German names haven't been checked by native
   speakers yet.
+- As you type a book name, the reference field suggests names in the page's reading language
+  and in the languages of the Bibles in use.
 - **The passage is what was asked for**, however it was looked up (the reference field, the
   find box, a verse key or row, History): John 3:16 is John 3:16. The title names it (a whole
   chapter by its number alone, `John 3`), + Add keeps exactly it, and only its verses are lit on

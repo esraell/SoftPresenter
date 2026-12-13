@@ -1798,9 +1798,18 @@ impl BiblePage {
     /// Bibles in use is in it, else the first Bible's. Books are named in it in the keypad and
     /// the lists.
     pub fn names_language(&self) -> String {
+        self.reading_languages().0
+    }
+
+    /// The language the page reads in and the languages of the Bibles in use, in row order.
+    fn reading_languages(&self) -> (String, Vec<String>) {
         let (_, languages) = self.in_use();
         let reading = self.reading();
-        languages.get(crate::bible_language::reading_untyped(&reading, &languages)).cloned().unwrap_or(reading.session)
+        let preferred = languages
+            .get(crate::bible_language::reading_untyped(&reading, &languages))
+            .cloned()
+            .unwrap_or(reading.session);
+        (preferred, languages)
     }
 
     /// The language Auto would read in now, for the Аа menu's first choice.
@@ -10660,11 +10669,12 @@ pub(crate) fn add_passage(state: &mut HomeState, playlist: Option<usize>, saved:
     crate::studio::add_items(state, at, vec![item]);
 }
 
-/// The reference field: a reference in English, Russian, Ukrainian or German (whole names or short
-/// forms), or words to find. The chapter follows what is typed a moment after typing stops;
+/// The reference field: a reference in English, Russian, Ukrainian, German or Spanish (whole
+/// names or short forms), or words to find. The chapter follows a moment after typing stops;
 /// Return picks the passage's first verse and gives the keyboard back, for Enter. While a
-/// book's name is typed, the books it could be are offered under it. An F row set to Show
-/// Selected or Add to Playlist, pressed while it has the keyboard (`HomeState::typed_key`), is
+/// book's name is typed, suggestions use the page's reading language and the Bibles in use.
+/// An F row set to Show Selected or Add to Playlist, pressed while the field has the keyboard
+/// (`HomeState::typed_key`), is
 /// Return, and then the app's Enter puts the verse on screen, or Bible's Add keeps the passage in
 /// the playlist in front; the reference stays in the field. With nothing looked up, Add's
 /// refusal says why.
@@ -10687,6 +10697,8 @@ fn bible_field(ui: &mut egui::Ui, show: &Show, state: &mut HomeState, rect: Rect
         .and_then(|at| state.bible.shelf.get(at).ok())
         .map(|bible| bible.info.language.clone())
         .unwrap_or_default();
+    let (preferred, languages) = state.bible.reading_languages();
+    let allowed: Vec<&str> = languages.iter().map(String::as_str).collect();
     let field = egui::TextEdit::singleline(&mut state.bible.lookup)
         .hint_text(t("bible.field.example", "John 3:16 \u{b7} \u{41f}\u{441} 22 \u{b7} or words"))
         .font(crate::studio::semibold(13.0))
@@ -10701,7 +10713,7 @@ fn bible_field(ui: &mut egui::Ui, show: &Show, state: &mut HomeState, rect: Rect
         .word_boundary(|_| false)
         .align(egui::RectAlign::BOTTOM_START)
         .max_height(240.0)
-        .show(&mut place, field, |query| book_suggestions(query.text, &language));
+        .show(&mut place, field, |query| book_suggestions(query.text, &preferred, &allowed));
     let lookup = completion.text_edit.response.response.clone().hint(tf(
         "bible.field.hint",
         "Type a reference, such as John 3:16, or words to find. Return picks its first verse, Enter puts it on screen; with nothing on screen the arrows pick another ({key} comes here)",
@@ -11308,10 +11320,11 @@ fn cursor_to_end(ctx: &egui::Context, id: egui::Id, text: &str) {
 /// translation's, which book names are read in first).
 fn lookup_words<'a>(typed: &'a str, language: &str) -> Option<&'a str> {
     let trimmed = typed.trim();
-    // A book's name, whole or begun, in any of the languages read, or a short form of one.
-    let book = !sp_bible::suggest_books(trimmed, language, 1).is_empty()
-        || sp_bible::read_reference(&format!("{trimmed} 1"), language).is_ok();
-    (trimmed.chars().count() >= 3 && !has_chapter(trimmed) && !trimmed.contains(':') && !book).then_some(trimmed)
+    (trimmed.chars().count() >= 3
+        && !has_chapter(trimmed)
+        && !trimmed.contains(':')
+        && sp_bible::find_book_in(trimmed, language).is_none())
+    .then_some(trimmed)
 }
 
 /// The Bible view's search as it is typed: the verses holding the words typed in the reference
@@ -11352,13 +11365,13 @@ fn bible_live_search(ctx: &egui::Context, state: &mut HomeState) {
 
 /// The books offered under Scripture Lookup for what is typed: only while a book's name is
 /// being typed (no chapter yet), and not when the one book offered is already what is typed.
-fn book_suggestions(typed: &str, language: &str) -> Vec<egui::Suggestion> {
+fn book_suggestions(typed: &str, preferred: &str, allowed: &[&str]) -> Vec<egui::Suggestion> {
     let trimmed = typed.trim();
     let name_onwards = trimmed.trim_start_matches(|c: char| c.is_ascii_digit() || c.is_whitespace());
     if name_onwards.is_empty() || has_chapter(trimmed) || trimmed.contains(':') {
         return Vec::new();
     }
-    let books = sp_bible::suggest_books(trimmed, language, 8);
+    let books = sp_bible::suggest_books(trimmed, preferred, allowed, 8);
     if let [(_, name)] = books.as_slice()
         && name.to_lowercase() == trimmed.to_lowercase()
     {
@@ -13852,9 +13865,23 @@ mod tests {
         assert!(!has_chapter("1 John"));
         assert!(has_chapter("1 John 3"));
         assert!(has_chapter("jn 3:16"));
-        assert!(book_suggestions("1 ко", "uk").iter().any(|s| s.insert == "1 до коринтян "));
-        assert!(book_suggestions("John 3", "en").is_empty());
-        assert!(book_suggestions("Job", "en").is_empty(), "nothing offered for a name already typed in full");
+        assert!(book_suggestions("1 ко", "uk", &["ru", "en"]).iter().any(|s| s.insert == "1 до коринтян "));
+        assert!(book_suggestions("John 3", "en", &["ru", "en"]).is_empty());
+        assert!(
+            book_suggestions("Job", "en", &["ru", "en"]).is_empty(),
+            "nothing offered for a name already typed in full"
+        );
+    }
+
+    #[test]
+    fn bible_page_suggests_books_in_the_languages_in_use() {
+        let page = BiblePage { read_in: Some("en".to_owned()), ..BiblePage::default() };
+        let (preferred, languages) = page.reading_languages();
+        assert_eq!(preferred, "en");
+        assert_eq!(languages, ["ru", "en"]);
+        let allowed: Vec<&str> = languages.iter().map(String::as_str).collect();
+        assert!(book_suggestions("K", &preferred, &allowed).is_empty());
+        assert!(book_suggestions("К", &preferred, &allowed).iter().any(|s| s.insert == "Колоссянам "));
     }
 
     #[test]
