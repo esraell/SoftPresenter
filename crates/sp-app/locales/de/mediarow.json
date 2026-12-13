@@ -60,5 +60,8 @@
   "mediarow.view.pictures.hint": "Jede Folie sieht aus wie auf dem Bildschirm",
   "mediarow.view.table": "Tabelle",
   "mediarow.view.table.hint": "Eine Zeile pro Folie: zuerst das Bild, dann der Text",
-  "mediarow.view.words.hint": "Dieselben Kacheln zeigen nur den Folientext, damit du ihn schneller lesen kannst"
+  "mediarow.view.words.hint": "Dieselben Kacheln zeigen nur den Folientext, damit du ihn schneller lesen kannst",
+  "mediarow.backdrop.use": "Als Grundbild verwenden",
+  "mediarow.backdrop.stop": "Nicht mehr als Grundbild verwenden",
+  "mediarow.backdrop.tag": "Grundbild"
 }

@@ -60,5 +60,8 @@
   "mediarow.view.pictures.hint": "Cada diapositiva tal como se ve en pantalla",
   "mediarow.view.table": "Tabla",
   "mediarow.view.table.hint": "Una fila por diapositiva: primero la imagen y luego el texto",
-  "mediarow.view.words.hint": "Las mismas miniaturas, solo con el texto de cada diapositiva para leerlo más rápido"
+  "mediarow.view.words.hint": "Las mismas miniaturas, solo con el texto de cada diapositiva para leerlo más rápido",
+  "mediarow.backdrop.use": "Usar como telón de fondo",
+  "mediarow.backdrop.stop": "Dejar de usar como telón de fondo",
+  "mediarow.backdrop.tag": "Telón de fondo"
 }

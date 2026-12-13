@@ -60,5 +60,8 @@
   "mediarow.view.pictures.hint": "Кожен слайд має такий самий вигляд, як на екрані",
   "mediarow.view.table": "Таблиця",
   "mediarow.view.table.hint": "Один слайд на рядок: спершу зображення, потім слова",
-  "mediarow.view.words.hint": "На тих самих плитках лише слова слайдів, щоб їх було швидше читати"
+  "mediarow.view.words.hint": "На тих самих плитках лише слова слайдів, щоб їх було швидше читати",
+  "mediarow.backdrop.use": "Зробити заставкою",
+  "mediarow.backdrop.stop": "Більше не заставка",
+  "mediarow.backdrop.tag": "Заставка"
 }

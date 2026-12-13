@@ -530,5 +530,11 @@
   "notices.status.words_hidden": "(Text verborgen)",
   "notices.songs.unreadable_why": "{title} kann nicht gelesen werden: {reason}",
   "notices.songs.not_written_over": "{title} wurde nicht gespeichert: Seine Datei kann nicht gelesen werden und bleibt, wie sie ist.",
-  "notices.songs.unreadable": ["{n} Präsentation kann nicht gelesen werden und bleibt in der Bibliothek, markiert als nicht lesbar: {list}", "{n} Präsentationen können nicht gelesen werden und bleiben in der Bibliothek, markiert als nicht lesbar: {list}"]
+  "notices.songs.unreadable": ["{n} Präsentation kann nicht gelesen werden und bleibt in der Bibliothek, markiert als nicht lesbar: {list}", "{n} Präsentationen können nicht gelesen werden und bleiben in der Bibliothek, markiert als nicht lesbar: {list}"],
+  "notices.backdrop.not_picture": "{name} ist kein Bild und kann deshalb nicht das Grundbild sein. Das Grundbild ist ein Bild: PNG, JPEG, HEIC, TIFF und Ähnliches.",
+  "notices.backdrop.not_copied": "Für das Grundbild konnte keine Kopie von {name} abgelegt werden: {error}",
+  "notices.backdrop.set": "{name} ist das Grundbild: Die Bildschirme zeigen es, wo sie schwarz waren.",
+  "notices.backdrop.removed": "Kein Grundbild: Die Bildschirme sind schwarz, wenn nichts gezeigt wird.",
+  "notices.backdrop.no_folder": "SoftPresenter hat keinen Ordner, um das Bild des Grundbilds abzulegen.",
+  "notices.undo.kind.backdrop": "Grundbild"
 }

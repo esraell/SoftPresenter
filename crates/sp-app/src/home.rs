@@ -622,6 +622,15 @@ pub struct HomeState {
     pub clock: crate::clock::SystemClock,
     /// A change to the media bin asked for.
     pub media_request: Option<MediaRequest>,
+    /// The Backdrop: the one picture that stands where the audience screens would be black, if
+    /// one is set (`backdrop.rs`). Its Size and Always Stays Up are changed here; the picture
+    /// itself through `backdrop_request`, as it is copied.
+    pub backdrop: Option<crate::backdrop::Backdrop>,
+    /// True when the backdrop's own copy is gone or can't be read: the screens are black, and
+    /// its card says so.
+    pub backdrop_missing: bool,
+    /// A change of the backdrop's picture asked for.
+    pub backdrop_request: Option<crate::backdrop::Request>,
     /// Songs taken out of the library this run, by their place in the show.
     pub removed_songs: Vec<usize>,
     /// The copies made this run with Duplicate, each with its original, by their places in the
@@ -2451,6 +2460,9 @@ impl Default for HomeState {
             removed_songs: Vec::new(),
             copies: Vec::new(),
             media_request: None,
+            backdrop: None,
+            backdrop_missing: false,
+            backdrop_request: None,
             library_search: None,
             song_finder: SongFinder::default(),
             find_results: FindResults::default(),
@@ -3491,6 +3503,7 @@ impl HomeState {
             language: crate::i18n::choice().code().to_owned(),
             interface_size: self.interface_size.code(),
             recent_fonts: self.recent_fonts.clone(),
+            backdrop: self.backdrop.clone(),
             ..crate::service::Prefs::default()
         }
     }
@@ -3553,6 +3566,10 @@ impl HomeState {
         crate::i18n::set_choice(crate::i18n::Choice::from_code(&prefs.language));
         self.interface_size = crate::interface_size::InterfaceSize::from_code(&prefs.interface_size);
         self.recent_fonts = prefs.recent_fonts.clone();
+        // With Always Stays Up off it went when the app quit; a copy that never got to quit
+        // (a crash, the power) forgets it here.
+        self.backdrop = crate::backdrop::at_next_start(prefs.backdrop.clone());
+        self.backdrop_missing = false;
     }
 
     /// What puts a slide on screen with the pointer (Settings › Keys' Show a slide with): the

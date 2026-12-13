@@ -73,5 +73,6 @@
   "right.tab.audio": "Audio",
   "right.tab.numbered": "{tab}, con números",
   "right.video.play": "Reproducir",
-  "right.video.pause": "Pausa"
+  "right.video.pause": "Pausa",
+  "right.preview.backdrop": "Telón de fondo"
 }

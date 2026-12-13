@@ -6814,6 +6814,15 @@ fn preview_block(
             let playing = item.map_or_else(|| playing.clone(), |item| crate::media::label(&item.name, show.media()));
             what_and_whose(t("right.preview.announcements", "Announcements"), &playing)
         }
+        // Nothing on screen, and a Backdrop stands where the audience screens would be black
+        // (never the stage's, and not one whose picture is missing): it is named.
+        _ if !anything_shows
+            && !state.preview_stage
+            && !state.backdrop_missing
+            && let Some(backdrop) = &state.backdrop =>
+        {
+            what_and_whose(t("right.preview.backdrop", "Backdrop"), &backdrop.bare_name())
+        }
         _ => {
             let words_now = if anything_shows {
                 t("right.preview.no_slide", "No slide on screen")
@@ -7996,6 +8005,22 @@ fn corner_chip(painter: &egui::Painter, picture: Rect, words: String, left: bool
 /// it where a video says its length (a video with a time of its own says both there:
 /// [`video_chip`]). While the playlist plays (`playing`), every picture that
 /// is on says the time it gets, the playlist's too.
+/// The tag of the picture that is the Backdrop, on its tile's picture at the bottom left (the
+/// place across from a video's length): BACKDROP in black small capitals on a white plate.
+/// `raised` stands it over a media playlist's OFF tag, which has that corner. Under the
+/// pointer it says what a backdrop is.
+fn backdrop_tag(ui: &egui::Ui, picture: Rect, item: sp_model::Uuid, raised: bool) {
+    let words = t("mediarow.backdrop.tag", "Backdrop").to_uppercase();
+    let galley = spaced(ui, &words, fixed_bold(9.0), Color32::BLACK, 0.55);
+    let size = galley.size() + vec2(10.0, 4.0);
+    let up = if raised { size.y + 4.0 } else { 0.0 };
+    let plate = Rect::from_min_size(pos2(picture.min.x + 6.0, picture.max.y - 6.0 - size.y - up), size);
+    ui.painter().rect_filled(plate, 4.0, TEXT);
+    ui.painter().galley(plate.min + vec2(5.0, 2.0), galley, Color32::BLACK);
+    ui.interact(plate, ui.scope_id().with(("backdrop tag", item)), Sense::hover())
+        .hint(t("quickhelp.backdrop.tag", "The screens show this picture where they would be black."));
+}
+
 fn playlist_marks(
     painter: &egui::Painter,
     picture: Rect,
@@ -8338,6 +8363,11 @@ pub fn media_strip(
                             // and says so, and a picture with a time of its own says it.
                             if let Some(playlist) = &shown {
                                 playlist_marks(ui.painter(), image, playlist, item, playing, countdown.is_some());
+                            }
+                            // The picture that is the Backdrop says so.
+                            if state.backdrop.as_ref().is_some_and(|backdrop| backdrop.is_item(item.id)) {
+                                let off = shown.as_ref().is_some_and(|playlist| playlist.is_off(&item.path));
+                                backdrop_tag(ui, image, item.id, off);
                             }
                             if let Some((seconds, due)) = countdown {
                                 let words = crate::audio::clock(Duration::from_secs(seconds));
@@ -11189,6 +11219,53 @@ pub mod tests {
             output.drop_without_applying_deltas();
         }
         (drawn, commands)
+    }
+
+    /// The Backdrop is no layer. With only it up the readout names it where it said Nothing on
+    /// screen, and every other word of the column, in its ink, is as with black screens: the
+    /// lamp's CLEAR, the dark MEDIA key, the grey Clear All. Media goes over it, and Clear All
+    /// comes back to it. The stage's preview, and a backdrop whose picture is missing, say
+    /// nothing of it.
+    #[test]
+    fn with_only_the_backdrop_up_the_readout_names_it_and_the_lamps_and_keys_are_as_for_black() {
+        let mut show = Show::new(vec![Arc::new(sp_model::parse_song_text("Song", "One\n\nTwo\n"))]);
+        show.add_media(sp_model::MediaItem::new("Graphite.png".into(), "/media/Graphite.png".into()));
+        let mut state = HomeState::default();
+        let has = |drawn: &[(String, Color32)], words: &str| drawn.iter().any(|(said, _)| said == words);
+        let named = ["NOTHING ON SCREEN", "BACKDROP", " \u{b7} CANDLE LIGHT"];
+        let rest = |drawn: &[(String, Color32)]| -> Vec<(String, Color32)> {
+            drawn.iter().filter(|(said, _)| !named.contains(&said.as_str())).cloned().collect()
+        };
+        let black = right_column_words(&show, &mut state);
+        assert!(has(&black, "NOTHING ON SCREEN") && has(&black, "CLEAR") && !has(&black, "BACKDROP"), "{black:?}");
+        state.backdrop = Some(crate::backdrop::Backdrop {
+            id: sp_model::Uuid::new_v4(),
+            file: "copy.jpg".to_owned(),
+            name: "Candle light.jpg".to_owned(),
+            item: None,
+            fit: sp_model::ImageFit::Fill,
+            keep: true,
+        });
+        let backdrop = right_column_words(&show, &mut state);
+        assert!(has(&backdrop, "BACKDROP") && has(&backdrop, " \u{b7} CANDLE LIGHT"), "{backdrop:?}");
+        assert!(!has(&backdrop, "NOTHING ON SCREEN") && !has(&backdrop, "ON SCREEN"), "{backdrop:?}");
+        assert_eq!(rest(&backdrop), rest(&black), "everything else is as with black screens");
+        assert!(!show.anything_live(), "and nothing is on screen for the keys, macros and sp status");
+        // A picture from the bin goes over it: the readout is the picture's, the lamp is lit.
+        show.apply(Command::ShowMedia(0));
+        let media = right_column_words(&show, &mut state);
+        assert!(has(&media, "PICTURE") && has(&media, "ON SCREEN") && !has(&media, "BACKDROP"), "{media:?}");
+        // Clear All comes back to it.
+        show.apply(Command::ClearAll);
+        assert_eq!(right_column_words(&show, &mut state), backdrop);
+        // The stage never has it, and a backdrop whose picture is missing leaves the screens black.
+        state.preview_stage = true;
+        let stage = right_column_words(&show, &mut state);
+        assert!(has(&stage, "NOTHING ON SCREEN") && !has(&stage, "BACKDROP"), "{stage:?}");
+        state.preview_stage = false;
+        state.backdrop_missing = true;
+        let missing = right_column_words(&show, &mut state);
+        assert!(has(&missing, "NOTHING ON SCREEN") && !has(&missing, "BACKDROP"), "{missing:?}");
     }
 
     #[test]

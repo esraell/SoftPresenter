@@ -26,6 +26,7 @@ fn kind_shown(kind: &'static str) -> &'static str {
         "version" => t("notices.undo.kind.version", "version"),
         "media playlist" => t("notices.undo.kind.media_playlist", "media playlist"),
         "media" => t("notices.undo.kind.media", "media"),
+        "backdrop" => t("notices.undo.kind.backdrop", "backdrop"),
         _ => kind,
     }
 }
@@ -113,6 +114,13 @@ pub enum Removed {
         was: Box<sp_model::Slide>,
         now: Box<sp_model::Slide>,
     },
+    /// A change too: the Backdrop given another picture, or taken away, with the one before
+    /// and the one after (none: black). Each one's own copy of its picture is kept until the
+    /// app quits (`backdrop.rs`), so either can come back.
+    Backdrop {
+        was: Option<Box<crate::backdrop::Backdrop>>,
+        now: Option<Box<crate::backdrop::Backdrop>>,
+    },
 }
 
 /// Puts `thing` back at `at` in `list` (at its end if the list has since grown shorter).
@@ -140,6 +148,9 @@ impl Removed {
             Removed::Message { message, .. } => ("message", &message.name),
             Removed::Prop { prop, .. } => ("prop", &prop.name),
             Removed::PropDesign { name, .. } => ("prop", name),
+            Removed::Backdrop { was, now } => {
+                ("backdrop", now.as_ref().or(was.as_ref()).map_or("", |backdrop| backdrop.name.as_str()))
+            }
             Removed::Macro { made, .. } => ("macro", &made.name),
             Removed::StageLayout { layout, .. } => ("stage layout", &layout.name),
             Removed::Template { template, .. } => ("template", &template.name),
@@ -191,6 +202,13 @@ impl Removed {
                 format!("Put back what the prop {name} showed before its picture was chosen.")
             } else {
                 format!("Gave the prop {name} the picture chosen again.")
+            };
+        }
+        if let Removed::Backdrop { was, now } = self {
+            let to = if back { was } else { now };
+            return match to {
+                Some(backdrop) => format!("{} is the backdrop again.", backdrop.bare_name()),
+                None => "No backdrop again: the screens are black when nothing is showing.".to_owned(),
             };
         }
         if self.is_samples() {
@@ -394,6 +412,23 @@ impl Removed {
                     }
                 }
                 state.media_playlists_changed = true;
+                true
+            }
+            Removed::Backdrop { was, now } => {
+                let (from, to) = if back { (now, was) } else { (was, now) };
+                // Changed since by another road, or its copy is gone: left as it is.
+                let copy_there = to.as_ref().is_none_or(|b| b.path().is_some_and(|path| path.is_file()));
+                if state.backdrop.as_ref().map(|b| b.id) != from.as_ref().map(|b| b.id) || !copy_there {
+                    return false;
+                }
+                // Size and Always Stays Up are as they are now: they belong to no one picture.
+                let (fit, keep) = state.backdrop.as_ref().map_or((None, None), |b| (Some(b.fit), Some(b.keep)));
+                state.backdrop = to.as_ref().map(|b| crate::backdrop::Backdrop {
+                    fit: fit.unwrap_or(b.fit),
+                    keep: keep.unwrap_or(b.keep),
+                    ..(**b).clone()
+                });
+                state.backdrop_missing = false;
                 true
             }
             // The app keeps the themes, and puts these back itself (see `redo_in_theme`).

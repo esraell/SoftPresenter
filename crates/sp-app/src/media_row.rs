@@ -854,6 +854,29 @@ pub(crate) fn item_menu(
         }
     });
     scaling.hint(t("mediarow.scaling.hint", "How it fills the screen"));
+    // A picture can be the Backdrop: what the screens show where they would be black. The one
+    // in use is ticked, and its row takes it away. Never a video or a video input.
+    if crate::backdrop::item_is_picture(item) {
+        let in_use = state.backdrop.as_ref().is_some_and(|backdrop| backdrop.is_item(item.id));
+        let (words, hint) = if in_use {
+            (
+                t("mediarow.backdrop.stop", "Stop Using as Backdrop"),
+                t(
+                    "quickhelp.backdrop.clear",
+                    "Take the backdrop away. The screens are black again when nothing is showing.",
+                ),
+            )
+        } else {
+            (
+                t("mediarow.backdrop.use", "Use as Backdrop"),
+                t("quickhelp.backdrop.set", "Use this picture as the backdrop."),
+            )
+        };
+        if kit::menu_row(ui, Some(in_use), None, words).hint(hint).clicked() {
+            state.backdrop_request =
+                Some(if in_use { crate::backdrop::Request::Remove } else { crate::backdrop::Request::Item(item.id) });
+        }
+    }
     if video {
         let now = video_end(item);
         let (end, _) = kit::menu_sub(ui, true, t("mediarow.at_the_end", "At the End"), |ui| {
@@ -997,6 +1020,109 @@ fn in_playlist_rows(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// One frame of an item's menu, with these events: the words it drew, each with its place.
+    fn menu_frame(
+        ctx: &egui::Context,
+        show: &Show,
+        state: &mut HomeState,
+        index: usize,
+        events: Vec<egui::Event>,
+        time: &mut f64,
+    ) -> Vec<(String, egui::Pos2)> {
+        fn words(shape: &egui::Shape, into: &mut Vec<(String, egui::Pos2)>) {
+            match shape {
+                egui::Shape::Text(text) => into.push((text.galley.text().to_owned(), text.pos)),
+                egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| words(shape, into)),
+                _ => {}
+            }
+        }
+        *time += 0.1;
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(600.0, 1200.0))),
+            time: Some(*time),
+            events,
+            ..egui::RawInput::default()
+        };
+        let item = show.media()[index].clone();
+        let output = ctx.run_ui(input, |ui| {
+            item_menu(ui, show, state, index, &item);
+        });
+        let mut drawn = Vec::new();
+        output.shapes.iter().for_each(|clipped| words(&clipped.shape, &mut drawn));
+        output.drop_without_applying_deltas();
+        drawn
+    }
+
+    /// A click on the menu's row that reads `words`.
+    fn click_row(ctx: &egui::Context, show: &Show, state: &mut HomeState, index: usize, words: &str, time: &mut f64) {
+        let drawn = menu_frame(ctx, show, state, index, Vec::new(), time);
+        let found = drawn.iter().find(|(said, _)| said == words);
+        let at = found.unwrap_or_else(|| panic!("{words:?} is not in the menu: {drawn:?}")).1 + vec2(6.0, 6.0);
+        let press = |pressed| egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        for events in [vec![egui::Event::PointerMoved(at)], vec![press(true)], vec![press(false)]] {
+            menu_frame(ctx, show, state, index, events, time);
+        }
+    }
+
+    /// A picture's menu has Use as Backdrop after Scaling; on the picture in use it reads Stop
+    /// Using as Backdrop and takes it away. A video's menu, and a video input's, has neither.
+    #[test]
+    fn a_pictures_menu_sets_and_stops_the_backdrop_and_a_videos_has_neither() {
+        use crate::backdrop::{Backdrop, Request};
+        let mut show = Show::new(Vec::new());
+        show.add_media(sp_model::MediaItem::new("Candle.jpg".into(), "/media/Candle.jpg".into()));
+        show.add_media(sp_model::MediaItem::new("Loop.mp4".into(), "/media/Loop.mp4".into()));
+        let settings = sp_model::NdiMedia { source: Some("PC (Camera)".to_owned()), muted: false };
+        show.add_media(sp_model::MediaItem::ndi(sp_model::Uuid::new_v4(), "Camera".to_owned(), settings));
+        show.add_media(sp_model::MediaItem::new("Lily.png".into(), "/media/Lily.png".into()));
+        let ctx = egui::Context::default();
+        crate::studio::apply_style(&ctx);
+        let (mut state, mut time) = (HomeState::default(), 0.0);
+        let (set, stop) = ("Use as Backdrop", "Stop Using as Backdrop");
+        // A picture: the entry stands after Scaling, before the moves.
+        let drawn = menu_frame(&ctx, &show, &mut state, 0, Vec::new(), &mut time);
+        let y = |words: &str| drawn.iter().find(|(said, _)| said == words).unwrap_or_else(|| panic!("{words}")).1.y;
+        assert!(y("Scaling") < y(set) && y(set) < y("Move Earlier"), "{drawn:?}");
+        assert!(!drawn.iter().any(|(said, _)| said == stop), "{drawn:?}");
+        // A video and a video input: neither entry.
+        for index in [1, 2] {
+            let drawn = menu_frame(&ctx, &show, &mut state, index, Vec::new(), &mut time);
+            assert!(drawn.iter().any(|(said, _)| said == "Scaling"), "{drawn:?}");
+            assert!(!drawn.iter().any(|(said, _)| said == set || said == stop), "{index}: {drawn:?}");
+        }
+        // Chosen, it asks for this picture.
+        let candle = show.media()[0].id;
+        click_row(&ctx, &show, &mut state, 0, set, &mut time);
+        assert_eq!(state.backdrop_request.take(), Some(Request::Item(candle)));
+        // In use: its menu reads Stop Using as Backdrop, in the same place; another picture's
+        // still offers to use it.
+        state.backdrop = Some(Backdrop {
+            id: sp_model::Uuid::new_v4(),
+            file: "copy.jpg".to_owned(),
+            name: "Candle.jpg".to_owned(),
+            item: Some(candle),
+            fit: sp_model::ImageFit::Fill,
+            keep: true,
+        });
+        let in_use = menu_frame(&ctx, &show, &mut state, 0, Vec::new(), &mut time);
+        let at =
+            |drawn: &[(String, egui::Pos2)], words: &str| drawn.iter().find(|(said, _)| said == words).map(|d| d.1);
+        assert_eq!(at(&in_use, stop).map(|at| at.y), Some(y(set)), "{in_use:?}");
+        assert_eq!(at(&in_use, set), None, "{in_use:?}");
+        let other = menu_frame(&ctx, &show, &mut state, 3, Vec::new(), &mut time);
+        assert!(at(&other, set).is_some() && at(&other, stop).is_none(), "{other:?}");
+        // Chosen, it takes the backdrop away; on the other picture, it asks for that one.
+        click_row(&ctx, &show, &mut state, 0, stop, &mut time);
+        assert_eq!(state.backdrop_request.take(), Some(Request::Remove));
+        click_row(&ctx, &show, &mut state, 3, set, &mut time);
+        assert_eq!(state.backdrop_request.take(), Some(Request::Item(show.media()[3].id)));
+    }
 
     #[test]
     fn a_media_choice_is_ticked_only_when_it_is_the_one_in_use() {

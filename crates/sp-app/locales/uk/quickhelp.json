@@ -222,5 +222,8 @@
   "quickhelp.tools.timer.period": "Виберіть, на який час налаштовано таймер: до полудня чи після.",
   "quickhelp.topbar.clock": "Поточний час на цьому компʼютері.",
   "quickhelp.transition.pick": "Змінювати слайди так.",
-  "quickhelp.transition.sheet": "Усі види зміни слайдів, із тривалістю й напрямом."
+  "quickhelp.transition.sheet": "Усі види зміни слайдів, із тривалістю й напрямом.",
+  "quickhelp.backdrop.clear": "Прибрати заставку. Екрани знову чорні, коли нічого не показується.",
+  "quickhelp.backdrop.set": "Зробити це зображення заставкою.",
+  "quickhelp.backdrop.tag": "Екрани показують це зображення там, де були б чорними."
 }

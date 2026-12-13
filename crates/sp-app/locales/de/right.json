@@ -73,5 +73,6 @@
   "right.tab.audio": "Audio",
   "right.tab.numbered": "{tab}, nummeriert",
   "right.video.play": "Abspielen",
-  "right.video.pause": "Pause"
+  "right.video.pause": "Pause",
+  "right.preview.backdrop": "Grundbild"
 }

@@ -8,6 +8,7 @@ mod add_bar;
 mod announcements;
 mod applog;
 mod audio;
+mod backdrop;
 mod backgrounds;
 mod bible;
 mod bible_language;
@@ -3579,6 +3580,11 @@ struct App {
     /// The media items' pictures, by item: a small copy of each for the window, and the
     /// full-size pictures of the item on screen and a few others for the screens.
     bin_pictures: bin_pictures::BinPictures,
+    /// The Backdrop's picture, read on a thread of its own (`backdrop.rs`).
+    backdrop_reader: backdrop::Reader,
+    /// The backdrop the screens' thread was last told to draw, with its Size: none while none
+    /// is set, or while its picture is being read or is missing.
+    backdrop_sent: Option<(Uuid, sp_model::ImageFit)>,
     /// When the bin's small copies started being read at the start, and how many there are,
     /// until they all have been (for the log).
     bin_started: Option<(Instant, usize)>,
@@ -7348,6 +7354,7 @@ impl App {
         let Some(running) = self.running.as_mut() else {
             return;
         };
+        let backdrop = running.home_state.backdrop.as_ref().map(|backdrop| (backdrop.id, backdrop.drawn_fit()));
         // The preview is small: it takes the small copy.
         let media = self
             .show
@@ -7399,6 +7406,8 @@ impl App {
         let copyright = running.overlay_sent.as_ref().and_then(|sent| sent.copyright.as_deref());
         live_props.extend(output::copyright_shown(copyright, true, self.show.words_hidden()));
         let over = props::overlay(&live_props, message.as_ref());
+        // The Backdrop stands where the audience's picture would be black (never the stage's).
+        let backdrop = backdrop.as_ref().and_then(|(id, fit)| Some((&self.backdrop_reader.read(*id)?.small, *fit)));
         let audience = Layers {
             media_fit,
             media: media.as_ref(),
@@ -7406,6 +7415,7 @@ impl App {
             overlay: over.as_ref().filter(|_| self.show.output_enabled()),
             time: 0.0,
             backdrop: None,
+            backdrop_picture: backdrop,
             mask: [0.0; 4],
             ndi_media: self.ndi_media_on_screens.as_deref().filter(|_| self.show.output_enabled()),
             announcement: announcement.as_ref().map(|shown| (&*shown.slide, &*shown.theme)),
@@ -7432,6 +7442,7 @@ impl App {
                 overlay: None,
                 time: 0.0,
                 backdrop: None,
+                backdrop_picture: None,
                 mask: [0.0; 4],
                 ndi_media: None,
                 announcement: None,
@@ -12548,6 +12559,7 @@ impl App {
     /// and says what each screen is doing. Cheap when nothing has changed, so it runs every
     /// frame and notices a display being plugged in or out.
     fn sync_screens(&mut self, el: &ActiveEventLoop) {
+        self.sync_backdrop();
         let quiet = self.quiet();
         let quitting = self.quitting.is_some();
         let audience_on = self.show.output_enabled();
@@ -15502,7 +15514,12 @@ impl App {
         }
         let prefs_at = self.prefs_settle_until.filter(|&at| !quitting && now < at);
         if prefs_at.is_none() {
-            let prefs = state.prefs();
+            let mut prefs = state.prefs();
+            // With Always Stays Up off the backdrop goes with the quit: the screens keep it
+            // until they close, and the settings kept for the next start say nothing of it.
+            if quitting {
+                prefs.backdrop = backdrop::at_next_start(prefs.backdrop.take());
+            }
             if self.prefs_saved.as_ref() != Some(&prefs) {
                 save_setting(&mut self.paced, &self.writer, &mut state.notices, service::prefs_to_save(&prefs));
                 self.prefs_saved = Some(prefs);
@@ -15871,6 +15888,9 @@ impl ApplicationHandler<AppEvent> for App {
                 let (prefs, unread) = service::load_prefs();
                 self.unread.extend(unread);
                 running.home_state.apply_prefs(&prefs);
+                // The copies of pictures that are the backdrop no longer (changed, removed, or
+                // not kept past the last quit) are deleted.
+                backdrop::sweep(running.home_state.backdrop.as_ref());
                 // The setup opens once on every Mac that hasn't seen it yet, a fresh install or
                 // one set up before there was a setup. Testing aid: SOFTPRESENTER_SETUP=1 shows
                 // it in a quiet run too, and SOFTPRESENTER_SETUP=<step> (languages, songs,
@@ -16734,6 +16754,7 @@ impl ApplicationHandler<AppEvent> for App {
                 self.handle_copyright();
                 self.handle_reflow();
                 self.handle_media_request();
+                self.handle_backdrop_request();
                 self.handle_picture_request();
                 self.handle_bible_file_request();
                 self.handle_song_request();
@@ -16825,6 +16846,10 @@ impl ApplicationHandler<AppEvent> for App {
     /// settings change made since (an `sp` command answered on the way out) is still handed over
     /// and written, every time.
     fn exiting(&mut self, _el: &ActiveEventLoop) {
+        // The copies of pictures no longer the backdrop go now; a backdrop not kept past the
+        // quit goes with them.
+        let kept = self.running.as_ref().and_then(|r| backdrop::at_next_start(r.home_state.backdrop.clone()));
+        backdrop::sweep(kept.as_ref());
         if self.left {
             self.hand_over_choices(Instant::now(), true);
             self.hand_over_lists(true);
@@ -17664,6 +17689,15 @@ fn main() -> ExitCode {
     start_steps::mark("show made");
     let song_history =
         if options.list_displays { song_report::History::default() } else { song_report::History::at_start() };
+    // The backdrop's picture, read, wakes it the same way.
+    let backdrop_reader = {
+        let proxy = std::sync::Mutex::new(event_loop.create_proxy());
+        backdrop::Reader::new(move || {
+            if let Ok(proxy) = proxy.lock() {
+                let _ = proxy.send_event(AppEvent::MediaRead);
+            }
+        })
+    };
     // A picture read on a reader's thread wakes the window's thread to take it in.
     let bin_pictures = {
         let proxy = std::sync::Mutex::new(event_loop.create_proxy());
@@ -17750,6 +17784,8 @@ fn main() -> ExitCode {
         decks_named: HashMap::new(),
         deck_drops: file_drop::DeckDrops::default(),
         bin_pictures,
+        backdrop_reader,
+        backdrop_sent: None,
         bin_started: None,
         added_by_hand: std::collections::HashSet::new(),
         unsaved: Vec::new(),

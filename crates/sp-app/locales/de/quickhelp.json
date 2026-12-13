@@ -222,5 +222,8 @@
   "quickhelp.tools.timer.period": "Wähle für die Zielzeit AM oder PM.",
   "quickhelp.topbar.clock": "Die Uhrzeit auf diesem Computer.",
   "quickhelp.transition.pick": "Folien auf diese Weise wechseln.",
-  "quickhelp.transition.sheet": "Alle Arten von Folienwechseln, mit Dauer und Richtung."
+  "quickhelp.transition.sheet": "Alle Arten von Folienwechseln, mit Dauer und Richtung.",
+  "quickhelp.backdrop.clear": "Das Grundbild wegnehmen. Die Bildschirme sind wieder schwarz, wenn nichts gezeigt wird.",
+  "quickhelp.backdrop.set": "Dieses Bild als Grundbild verwenden.",
+  "quickhelp.backdrop.tag": "Die Bildschirme zeigen dieses Bild, wo sie schwarz wären."
 }

@@ -2699,6 +2699,32 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
 - Any number of audience screens, each sent to a display, a window, the network over NDI, or
   a Blackmagic Design DeckLink card's output (SDI or HDMI), all showing the same picture, set up in the
   screen editor in Settings › Screens (**Option-Command-1**).
+- **The backdrop.** One picture that stands where the audience screens would be black: a photo
+  at a funeral, the church's own picture before a service. It is under every layer (the
+  screen's colour, then the backdrop, then media, the slide, props and messages), so a video
+  from the media bin covers it and Clear, Clear All, Escape and a video that ends on Clear come
+  back to it. A theme's own background picture covers it while a slide is up, and so does a
+  theme's background colour unless that colour is plain black (a theme with no colour of its
+  own, or black, lets the words stand on the backdrop). It is not a layer and behaves as black
+  does: the ON SCREEN lamp stays dark with the word CLEAR, the MEDIA key stays dark, Clear All
+  stays grey, and macros, `sp status` and the remote page still find nothing on screen; the
+  readout under the preview reads BACKDROP · its name where it said Nothing on screen (the
+  preview shows it when it looks at the audience, never the stage). It shows on audience
+  screens that show the media layer and are neither see-through nor a key: never on a keyed
+  DeckLink screen, a see-through NDI screen, a screen whose Look leaves media out, a stage
+  screen, or the operator's display. A screen switched off, or showing a test pattern, shows
+  none. Pictures only: in the media bin a picture's ⋯ (or right-click) menu has **Use as
+  Backdrop** after Scaling, and on the picture in use **Stop Using as Backdrop**, ticked; the
+  tile in use carries a white BACKDROP tag at the bottom left of its picture. Undo takes a
+  change of the backdrop back. `sp backdrop`, `sp backdrop set` and `sp backdrop clear` do the
+  same from the command line ([cli.md](cli.md#media-and-video)). SoftPresenter keeps its own
+  copy of the picture, in the `Backdrop` folder of its data folder under a name of its own, so
+  deleting the bin's item or moving the original leaves the backdrop up; copies no longer in
+  use are deleted when SoftPresenter next starts or quits. It is there at every start until it
+  is removed; with Always Stays Up switched off (`sp backdrop set --no-keep`) it goes when
+  SoftPresenter quits. If its copy is gone at a start the screens are black, the log says so
+  once, and `sp status` says its picture is missing. Reading the picture and drawing it ask
+  for no redraws of their own: with nothing changing, nothing is drawn.
 - **A screen switched off keeps where it goes.** Its card's On key in Settings › Screens, Off
   under Output in the screen editor in Settings › Screens, the X on a screen that fills a display, closing a
   screen's window and `sp screen set SCREEN output=off` all do the same: the screen stops going

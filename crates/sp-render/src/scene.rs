@@ -46,6 +46,11 @@ pub struct Layers<'a> {
     pub time: f32,
     /// The colour where nothing is drawn, instead of black.
     pub backdrop: Option<Rgba>,
+    /// The picture that stands where the screen would be that colour (the operator's Backdrop),
+    /// and how it fills the slide: over the colour, under the theme's colour, the media and
+    /// everything else. A theme's own picture covers it, and so does a theme's background
+    /// colour, unless that is the plain black a screen is anyway.
+    pub backdrop_picture: Option<(&'a Picture, ImageFit)>,
     /// How much of each edge of the slide to cover with the backdrop, in slide units: left, top,
     /// right, bottom. For screens whose edges are cut off or hidden.
     pub mask: [f32; 4],
@@ -67,6 +72,7 @@ pub fn build_scene(fonts: &mut Fonts, slide: Option<&Slide>, theme: &Theme, targ
             overlay: None,
             time: 0.0,
             backdrop: None,
+            backdrop_picture: None,
             mask: [0.0; 4],
             announcement: None,
         },
@@ -118,6 +124,8 @@ pub fn build_under(layers: &Layers, theme: &Theme, target_w: u32, target_h: u32)
 pub struct UnderOf {
     size: (u32, u32),
     backdrop: Option<Rgba>,
+    /// The Backdrop's picture, by the name of its pixels, and how it is fitted.
+    backdrop_picture: Option<(u64, ImageFit)>,
     /// The theme's colour, where it is drawn under the media.
     colour: Option<Rgba>,
     ndi: Option<String>,
@@ -138,7 +146,8 @@ pub fn under_of(layers: &Layers, theme: &Theme, target_w: u32, target_h: u32) ->
     UnderOf {
         size: (target_w, target_h),
         backdrop: layers.backdrop,
-        colour: theme.background.filter(|_| themed),
+        backdrop_picture: layers.backdrop_picture.map(|(picture, fit)| (picture.image.data.id(), fit)),
+        colour: theme.background.filter(|_| themed && theme_colour_drawn(layers, theme)),
         ndi,
         media,
         theme_picture,
@@ -210,12 +219,49 @@ pub fn build_layers_for_editor(
     Built { scene, overflow }
 }
 
-/// The backdrop, the theme's colour under the media, and the media (or the theme's picture).
+/// The backdrop (the screen's colour, then the Backdrop's picture), the theme's colour under
+/// the media, and the media (or the theme's picture).
 fn paint_under(scene: &mut Scene, layers: &Layers, theme: &Theme, target_w: u32, target_h: u32) {
     let whole = Rect::new(0.0, 0.0, f64::from(target_w), f64::from(target_h));
     let backdrop = layers.backdrop.map_or(Color::BLACK, color);
     scene.fill(Fill::NonZero, Affine::IDENTITY, backdrop, None, &whole);
-    paint_theme_and_media(scene, layers, theme, true, target_w, target_h);
+    if let Some((picture, fit)) = layers.backdrop_picture {
+        let (x, y, w, _) = fit_rect(target_w, target_h);
+        let to_target = Affine::translate((x, y)) * Affine::scale(w / f64::from(SLIDE_WIDTH));
+        draw_fitted(scene, to_target, picture, fit);
+    }
+    paint_theme_and_media(scene, layers, theme, theme_colour_drawn(layers, theme), target_w, target_h);
+}
+
+/// Whether a screen draws the theme's background colour under a themed slide: always, but
+/// for the plain black a screen is anyway while the Backdrop's picture stands there, which
+/// that black would only hide (the words go over the picture, as they go over media).
+fn theme_colour_drawn(layers: &Layers, theme: &Theme) -> bool {
+    layers.backdrop_picture.is_none() || !plain_black(theme.background)
+}
+
+/// A picture over the whole slide, as `fit` says, cut to the slide's edges.
+fn draw_fitted(scene: &mut Scene, to_target: Affine, picture: &Picture, fit: ImageFit) {
+    let (slide_w, slide_h) = (f64::from(SLIDE_WIDTH), f64::from(SLIDE_HEIGHT));
+    let (pic_w, pic_h) = (f64::from(picture.width()), f64::from(picture.height()));
+    let (scale_x, scale_y) = match fit {
+        ImageFit::Fill => {
+            let cover = (slide_w / pic_w).max(slide_h / pic_h);
+            (cover, cover)
+        }
+        ImageFit::Fit => {
+            let inside = (slide_w / pic_w).min(slide_h / pic_h);
+            (inside, inside)
+        }
+        ImageFit::Stretch => (slide_w / pic_w, slide_h / pic_h),
+    };
+    let offset = ((slide_w - pic_w * scale_x) / 2.0, (slide_h - pic_h * scale_y) / 2.0);
+    scene.push_clip_layer(Fill::NonZero, to_target, &Rect::new(0.0, 0.0, slide_w, slide_h));
+    scene.draw_image(
+        &picture.image,
+        to_target * Affine::translate(offset) * Affine::scale_non_uniform(scale_x, scale_y),
+    );
+    scene.pop_layer();
 }
 
 /// The theme's colour under the media (when `colour` says to draw it), and the media (or the
@@ -252,28 +298,9 @@ fn paint_theme_and_media(
         _ => None,
     };
     if let Some(picture) = layers.media.or(theme_picture.as_ref()) {
-        let (slide_w, slide_h) = (f64::from(SLIDE_WIDTH), f64::from(SLIDE_HEIGHT));
-        let (pic_w, pic_h) = (f64::from(picture.width()), f64::from(picture.height()));
         // The theme's picture always covers the slide; media as it is set to.
         let fit = if layers.media.is_some() { layers.media_fit } else { ImageFit::Fill };
-        let (scale_x, scale_y) = match fit {
-            ImageFit::Fill => {
-                let cover = (slide_w / pic_w).max(slide_h / pic_h);
-                (cover, cover)
-            }
-            ImageFit::Fit => {
-                let inside = (slide_w / pic_w).min(slide_h / pic_h);
-                (inside, inside)
-            }
-            ImageFit::Stretch => (slide_w / pic_w, slide_h / pic_h),
-        };
-        let offset = ((slide_w - pic_w * scale_x) / 2.0, (slide_h - pic_h * scale_y) / 2.0);
-        scene.push_clip_layer(Fill::NonZero, to_target, &Rect::new(0.0, 0.0, slide_w, slide_h));
-        scene.draw_image(
-            &picture.image,
-            to_target * Affine::translate(offset) * Affine::scale_non_uniform(scale_x, scale_y),
-        );
-        scene.pop_layer();
+        draw_fitted(scene, to_target, picture, fit);
     }
 }
 
@@ -2604,6 +2631,39 @@ mod tests {
         }
     }
 
+    /// The Backdrop's picture is part of the lower part; a theme's plain black is not drawn
+    /// over it (the words go over the picture), and any other theme colour still is.
+    #[test]
+    fn the_backdrops_picture_is_in_the_lower_part_and_shows_through_a_plain_black_theme() {
+        let photo = Picture::from_rgba(2, 2, vec![255; 16]).expect("picture");
+        let other = Picture::from_rgba(2, 2, vec![255; 16]).expect("picture");
+        let words = slide("We lift our voices", None);
+        let black = Theme { background: Some(Rgba { r: 0, g: 0, b: 0, a: 255 }), ..Theme::builtin() };
+        let blue = Theme { background: Some(Rgba { r: 0, g: 0, b: 90, a: 255 }), ..Theme::builtin() };
+        let plain = Layers { slide: Some(&words), ..Layers::default() };
+        let with = |picture, fit| Layers { backdrop_picture: Some((picture, fit)), ..plain };
+        let of = |layers: &Layers, theme: &Theme| under_of(layers, theme, 1920, 1080);
+        assert_ne!(of(&plain, &black), of(&with(&photo, ImageFit::Fill), &black), "the picture");
+        assert_ne!(of(&with(&photo, ImageFit::Fill), &black), of(&with(&other, ImageFit::Fill), &black));
+        assert_ne!(of(&with(&photo, ImageFit::Fill), &black), of(&with(&photo, ImageFit::Fit), &black), "its fit");
+        // Without it a theme's colour is drawn as ever, plain black too.
+        assert!(theme_colour_drawn(&plain, &black) && theme_colour_drawn(&plain, &blue));
+        // With it, plain black (or no colour) leaves the picture showing; a colour covers it.
+        assert!(!theme_colour_drawn(&with(&photo, ImageFit::Fill), &black));
+        assert!(theme_colour_drawn(&with(&photo, ImageFit::Fill), &blue));
+        assert_eq!(of(&with(&photo, ImageFit::Fill), &black).colour, None);
+        assert_eq!(of(&with(&photo, ImageFit::Fill), &blue).colour, blue.background);
+        // The drawing itself: the picture adds to the lower part, with a slide up or not.
+        let bare = build_under(&Layers::default(), &black, 1920, 1080);
+        let shown = build_under(
+            &Layers { backdrop_picture: Some((&photo, ImageFit::Fill)), ..Layers::default() },
+            &black,
+            1920,
+            1080,
+        );
+        assert!(shown.encoding().n_paths > bare.encoding().n_paths, "the picture is drawn");
+    }
+
     #[test]
     fn the_editors_backdrop_shows_only_through_no_background_or_plain_black() {
         // No background colour, or the plain black a screen is anyway: the backdrop shows.
@@ -2625,6 +2685,7 @@ mod tests {
             overlay: None,
             time: 0.0,
             backdrop: None,
+            backdrop_picture: None,
             mask: [0.0; 4],
             ndi_media: None,
             announcement: None,

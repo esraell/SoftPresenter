@@ -9877,3 +9877,171 @@ fn song_report_counts_live_playlist_items_and_reprises_only() {
     );
     copy.quit().assert_clean(&run);
 }
+
+/// The Backdrop: one picture that stands where the audience screens would be black. Set with
+/// `sp backdrop set` from the media bin or from a file, it is named by `status` while nothing
+/// is on screen, media goes over it and Clear All comes back to it (the first screen's picture
+/// is taken then), it keeps a copy of its own, a change of picture is undone, and it is there
+/// at the next start with Always Stays Up on and gone with it off. With its copy gone at a
+/// start the screens are black, said once.
+#[test]
+fn the_backdrop_stands_where_the_screens_would_be_black_and_is_kept_or_forgotten_as_set() {
+    let name = "the_backdrop_stands_where_the_screens_would_be_black_and_is_kept_or_forgotten_as_set";
+    let Some(run) = Run::new(name) else { return };
+    let (red, blue, green, notes) =
+        (run.file("Red.png"), run.file("Blue.png"), run.file("Green.png"), run.file("Notes.txt"));
+    write_png(&red, [220, 20, 20]);
+    write_png(&blue, [30, 90, 200]);
+    write_png(&green, [20, 200, 40]);
+    std::fs::write(&notes, "not a picture").expect("the notes");
+    // The copies the app keeps for the backdrop, by their names.
+    let copies = || -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(run.data.join("Backdrop"))
+            .map(|entries| entries.flatten().map(|entry| entry.file_name().to_string_lossy().into_owned()).collect())
+            .unwrap_or_default();
+        names.sort();
+        names
+    };
+    let prefs = || -> Value {
+        serde_json::from_str(&std::fs::read_to_string(run.data.join("preferences.json")).expect("the settings"))
+            .expect("the settings read")
+    };
+
+    let copy = run.start(&[]);
+    copy.ok(&["media", "add", &red.to_string_lossy(), &blue.to_string_lossy()]);
+    let none = copy.ok(&["backdrop"]);
+    assert!(none.data["backdrop"].is_null() && none.text.starts_with("No backdrop"), "{}", none.text);
+    assert!(copy.status()["backdrop"].is_null());
+    // Set from the media bin, by its name: nothing is on screen still, and it is named.
+    let set = copy.ok(&["backdrop", "set", "red"]);
+    assert!(set.text.starts_with("Red is the backdrop"), "{}", set.text);
+    let status = copy.ok(&["status"]);
+    assert!(status.text.starts_with("Nothing is on screen."), "{}", status.text);
+    assert!(status.text.lines().any(|line| line == "Backdrop: Red"), "{}", status.text);
+    assert_eq!(status.data["backdrop"]["name"], "Red");
+    assert_eq!(status.data["backdrop"]["missing"], false);
+    assert!(status.data["live"].is_null() && status.data["media"].is_null(), "{}", status.data);
+    // It keeps a copy of its own, under a name of its own.
+    let first = copies();
+    assert_eq!(first.len(), 1, "{first:?}");
+    assert!(first[0].ends_with(".png") && !first[0].starts_with("Red"), "{first:?}");
+    // Media goes over it, and Clear All comes back to it.
+    copy.ok(&["media", "show", "blue"]);
+    let over = copy.status();
+    assert_eq!((&over["media"], &over["backdrop"]["name"]), (&Value::from("Blue.png"), &Value::from("Red")));
+    copy.ok(&["clear", "all"]);
+    let cleared = copy.status();
+    assert!(cleared["media"].is_null() && cleared["backdrop"]["name"] == "Red", "{cleared}");
+    // Its size and whether it stays, by themselves.
+    copy.ok(&["backdrop", "set", "--fit", "--no-keep"]);
+    let now = copy.ok(&["backdrop"]).data["backdrop"].clone();
+    assert_eq!(
+        (&now["name"], &now["size"], &now["keep"]),
+        (&Value::from("Red"), &Value::from("fit"), &Value::from(false))
+    );
+    // A file from this computer: it is the backdrop without going into the bin, and the size and
+    // whether it stays are kept.
+    copy.ok(&["backdrop", "set", &green.to_string_lossy()]);
+    let now = copy.ok(&["backdrop"]).data["backdrop"].clone();
+    assert_eq!(
+        (&now["name"], &now["size"], &now["keep"]),
+        (&Value::from("Green"), &Value::from("fit"), &Value::from(false))
+    );
+    assert!(!copy.ok(&["media"]).text.contains("Green"), "the file didn't go into the bin");
+    assert_eq!(copies().len(), 2, "the copy before is kept, for Undo, until the app quits");
+    // Undo takes the change back, and Redo makes it again.
+    copy.ok(&["undo"]);
+    assert_eq!(copy.status()["backdrop"]["name"], "Red");
+    copy.ok(&["redo"]);
+    assert_eq!(copy.status()["backdrop"]["name"], "Green");
+    copy.ok(&["undo"]);
+    assert_eq!(copy.status()["backdrop"]["name"], "Red");
+    // Pictures only, and only what is there.
+    copy.refused(&["backdrop", "set", &notes.to_string_lossy()], "not a picture");
+    copy.refused(&["backdrop", "set", "no such picture"], "");
+    copy.refused(&["backdrop", "frob"], "backdrop has no frob");
+    assert_eq!(copy.status()["backdrop"]["name"], "Red", "a refusal leaves the backdrop as it was");
+    copy.ok(&["backdrop", "set", "--keep", "--fill"]);
+    copy.quit().assert_clean(&run);
+    // Kept: the settings name it, and only its own copy is left.
+    let kept = prefs();
+    assert_eq!((&kept["backdrop"]["name"], &kept["backdrop"]["keep"]), (&Value::from("Red.png"), &Value::from(true)));
+    assert_eq!(copies(), first, "the copies of pictures no longer the backdrop went at the quit");
+
+    // The next start has it. Testing aid: SOFTPRESENTER_CAPTURE_OUTPUT saves the first screen's
+    // picture once, this long after the screens first drew: here after the blue picture was
+    // shown and Clear All took it off, with only the backdrop up.
+    let on_screen = run.file("on-screen.png");
+    let copy = run.start(&[
+        ("SOFTPRESENTER_CAPTURE_OUTPUT", &on_screen.to_string_lossy()),
+        ("SOFTPRESENTER_CAPTURE_OUTPUT_AFTER", "4"),
+    ]);
+    assert_eq!(copy.status()["backdrop"]["name"], "Red", "it is there again{}", run.context());
+    copy.ok(&["media", "show", "blue"]);
+    assert_eq!(copy.status()["media"], "Blue.png");
+    copy.ok(&["clear", "all"]);
+    // On a computer too slow to get this far in time, the picture was taken with the blue one up.
+    let taken_too_soon = on_screen.exists();
+    let status = copy.ok(&["status"]);
+    assert!(status.text.starts_with("Nothing is on screen."), "{}", status.text);
+    assert_eq!(status.data["backdrop"]["missing"], false, "{}", status.data);
+    let asked = Instant::now();
+    while !on_screen.exists() && asked.elapsed() < Duration::from_secs(30) {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    if on_screen.exists() && !taken_too_soon {
+        // Read once written in full.
+        std::thread::sleep(Duration::from_millis(300));
+        let shown = image::open(&on_screen).expect("the picture of the screen").to_rgb8();
+        let [r, g, b] = shown.get_pixel(shown.width() / 2, shown.height() / 2).0;
+        assert!(
+            r > 150 && g < 90 && b < 90,
+            "after Clear All the screen's middle was {r},{g},{b}, not the red backdrop's{}",
+            run.context()
+        );
+    } else {
+        say_skipped(
+            &format!("{name}: what the screens show after Clear All"),
+            "this computer was too slow for the screen's picture to be taken at the right moment",
+        );
+    }
+    // With Always Stays Up off it goes with the quit: the settings say nothing of it, and its
+    // copy is deleted.
+    copy.ok(&["backdrop", "set", "--no-keep"]);
+    copy.quit().assert_clean(&run);
+    assert!(prefs().get("backdrop").is_none(), "{}", prefs());
+    assert_eq!(copies(), Vec::<String>::new());
+
+    // The start after has none. Set again, and kept.
+    let copy = run.start(&[]);
+    assert!(copy.status()["backdrop"].is_null());
+    copy.ok(&["backdrop", "set", "red"]);
+    assert_eq!(copy.ok(&["backdrop"]).data["backdrop"]["keep"], true, "a new backdrop always stays up");
+    copy.quit().assert_clean(&run);
+    let kept = copies();
+    assert_eq!(kept.len(), 1, "{kept:?}");
+
+    // Its copy gone at a start: the screens are black, status and the log say so (the log once),
+    // and nothing else is wrong.
+    std::fs::remove_file(run.data.join("Backdrop").join(&kept[0])).expect("the copy deleted");
+    let copy = run.start(&[]);
+    let missing = copy.wait_for("the missing picture to be noticed", Duration::from_secs(20), |status| {
+        status["backdrop"]["missing"] == true
+    });
+    assert_eq!(missing["backdrop"]["name"], "Red");
+    let status = copy.ok(&["status"]);
+    assert!(status.text.starts_with("Nothing is on screen."), "{}", status.text);
+    assert!(
+        status.text.contains("Backdrop: Red (its picture is missing, so the screens are black)"),
+        "{}",
+        status.text
+    );
+    copy.ok(&["media", "show", "blue"]);
+    copy.ok(&["clear", "all"]);
+    let this_start = run.log().rsplit("[start] SoftPresenter").next().unwrap_or_default().to_owned();
+    assert_eq!(this_start.matches("The backdrop's picture is missing").count(), 1, "{this_start}");
+    copy.ok(&["backdrop", "clear"]);
+    assert!(copy.status()["backdrop"].is_null());
+    copy.quit().assert_clean(&run);
+    assert!(prefs().get("backdrop").is_none());
+}

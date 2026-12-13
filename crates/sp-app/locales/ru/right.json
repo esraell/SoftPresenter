@@ -75,5 +75,6 @@
   "right.tab.audio": "Аудио",
   "right.tab.numbered": "{tab}, по номерам",
   "right.video.play": "Воспроизвести",
-  "right.video.pause": "Пауза"
+  "right.video.pause": "Пауза",
+  "right.preview.backdrop": "Заставка"
 }

@@ -1001,7 +1001,7 @@ pub fn only_reads(args: &[String]) -> bool {
         "" | "help" | "status" | "slides" | "playlists" | "libraries" | "themes" | "screens" | "timers"
         | "messages" | "props" | "macros" | "groups" | "displays" | "decklink" | "bibles" | "search" | "job"
         | "songbooks" => true,
-        "media" | "settings" | "menu" => alone,
+        "media" | "settings" | "menu" | "backdrop" => alone,
         "media-playlist" => alone || word(1) == "items",
         "version" => alone || (args.len() == 2 && word(1) == "list"),
         "audio" => alone || (args.len() == 2 && word(1) == "playlists"),
@@ -1172,6 +1172,9 @@ fn with_full_paths(args: Vec<String>) -> Vec<String> {
     let names_files = song_import
         || (first("song") && second(&["new", "text"]))
         || (first("media") && second(&["add"]))
+        // `backdrop set FILE`: a word that is a file here is made whole; a media item's name
+        // (no file of that name in the terminal's folder) stays as typed.
+        || (first("backdrop") && second(&["set"]))
         || (first("audio") && second(&["add"]))
         || (first("prop") && second(&["new"]))
         || (first("media-playlist") && second(&["follow"]));
@@ -1270,6 +1273,7 @@ const COMMANDS: &[&str] = &[
     "library",
     "playlist",
     "media",
+    "backdrop",
     "media-playlist",
     "voxlive",
     "canva",
@@ -1421,6 +1425,8 @@ Running the show
 Layers and controls
   media show ITEM | media add FILE… | media samples | media delete ITEM --yes
   media move ITEM earlier|later | media move ITEM to N
+  backdrop                     the picture the screens show where they would be black
+  backdrop set PICTURE-OR-MEDIA-NAME [--fit|--fill] [--keep|--no-keep] | backdrop clear
   media-playlist play NAME | media-playlist stop
   message show NAME | message hide
   prop show NAME | prop hide NAME
@@ -1956,6 +1962,7 @@ impl crate::App {
             "library" => self.ctl_library(args),
             "playlist" => self.ctl_playlist(args),
             "media" => self.ctl_media(args),
+            "backdrop" => self.ctl_backdrop(args),
             "media-playlist" => self.ctl_media_playlist(args),
             "voxlive" => self.ctl_voxlive(args),
             "canva" => self.ctl_canva(args),
@@ -2339,6 +2346,12 @@ impl crate::App {
             media_line.push_str(&format!(" ({} left)", crate::audio::clock(Duration::from_secs(seconds))));
         }
         lines.push(media_line);
+        // The Backdrop is no layer: with only it up, nothing is on screen, and it is named here.
+        let backdrop = self.backdrop_status();
+        if let Some((name, missing)) = &backdrop {
+            let missing = if *missing { " (its picture is missing, so the screens are black)" } else { "" };
+            lines.push(format!("Backdrop: {name}{missing}"));
+        }
         if let Some(message) = &message {
             lines.push(format!("Message: {message}"));
         }
@@ -2445,6 +2458,7 @@ impl crate::App {
             }),
             "next_slide": next,
             "media": media,
+            "backdrop": backdrop.as_ref().map(|(name, missing)| serde_json::json!({"name": name, "missing": missing})),
             "media_ndi_source": ndi_source,
             "video": video,
             "message": message,
@@ -4835,6 +4849,7 @@ mod tests {
             ("library", true),
             ("playlist", true),
             ("media", true),
+            ("backdrop", true),
             ("media-playlist", true),
             ("voxlive", true),
             ("canva", true),

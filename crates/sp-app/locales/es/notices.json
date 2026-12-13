@@ -530,5 +530,11 @@
   "notices.status.words_hidden": "(letra oculta)",
   "notices.songs.unreadable_why": "{title} no se puede leer: {reason}",
   "notices.songs.not_written_over": "{title} no se ha guardado: su archivo no se puede leer y se conserva como está.",
-  "notices.songs.unreadable": ["{n} presentación no se puede leer y sigue en la biblioteca, marcada como que no se puede leer: {list}", "{n} presentaciones no se pueden leer y siguen en la biblioteca, marcadas como que no se pueden leer: {list}"]
+  "notices.songs.unreadable": ["{n} presentación no se puede leer y sigue en la biblioteca, marcada como que no se puede leer: {list}", "{n} presentaciones no se pueden leer y siguen en la biblioteca, marcadas como que no se pueden leer: {list}"],
+  "notices.backdrop.not_picture": "{name} no es una imagen, así que no puede ser el telón de fondo. El telón de fondo es una imagen: PNG, JPEG, HEIC, TIFF y similares.",
+  "notices.backdrop.not_copied": "No se pudo guardar una copia de {name} para el telón de fondo: {error}",
+  "notices.backdrop.set": "{name} es el telón de fondo: las pantallas lo muestran donde estaban en negro.",
+  "notices.backdrop.removed": "Sin telón de fondo: las pantallas están en negro cuando no se muestra nada.",
+  "notices.backdrop.no_folder": "SoftPresenter no tiene una carpeta donde guardar la imagen del telón de fondo.",
+  "notices.undo.kind.backdrop": "telón de fondo"
 }

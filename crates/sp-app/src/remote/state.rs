@@ -317,6 +317,7 @@ impl crate::App {
             overlay: None,
             time: 0.0,
             backdrop: None,
+            backdrop_picture: None,
             mask: [0.0; 4],
             ndi_media: None,
             announcement: None,

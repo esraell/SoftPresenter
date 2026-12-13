@@ -1196,6 +1196,11 @@ pub struct Prefs {
     /// has none. One since uninstalled stays in the list, though the menu leaves it out.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub recent_fonts: Vec<String>,
+    /// The Backdrop: the one picture that stands where the audience screens would be black
+    /// (`backdrop.rs`), with its Size and Always Stays Up. None is set in a file from before it,
+    /// and in one whose backdrop was removed, which then says nothing of it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backdrop: Option<crate::backdrop::Backdrop>,
 }
 
 /// When a song's copyright line is shown.
@@ -1270,6 +1275,7 @@ impl Default for Prefs {
             language: String::new(),
             interface_size: String::new(),
             recent_fonts: Vec::new(),
+            backdrop: None,
         }
     }
 }

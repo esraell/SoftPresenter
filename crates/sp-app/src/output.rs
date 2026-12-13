@@ -413,6 +413,21 @@ impl Overlay {
     }
 }
 
+/// The Backdrop as the screens draw it: its picture, read already (the screens' thread never
+/// reads a file), and how it fills the screen. Not part of a [`Frame`]: nothing that is put on
+/// screen or cleared touches it, and it is no layer (see `backdrop.rs`).
+#[derive(Clone)]
+pub struct Backdrop {
+    pub picture: Picture,
+    pub fit: sp_model::ImageFit,
+}
+
+impl Backdrop {
+    fn same_as(&self, other: &Backdrop) -> bool {
+        self.fit == other.fit && self.picture.same_as(&other.picture)
+    }
+}
+
 pub enum OutputMsg {
     Show(Frame),
     /// A window to draw a screen in. The thread takes ownership of its surface. The screen's
@@ -470,6 +485,10 @@ pub enum OutputMsg {
     Overlay(Overlay),
     /// How each audience screen that has a look of its own shows the show.
     Looks(Vec<(Uuid, crate::screens::Look)>),
+    /// The Backdrop: the one picture that stands where the audience screens would be black
+    /// (`crate::screens::shows_backdrop` says on which), or `None` for black. It changes at
+    /// once, as a screen's look does.
+    Backdrop(Option<Backdrop>),
     /// The audience screens drawn with a theme of their own, and the theme.
     Themes(Vec<(Uuid, Arc<Theme>)>),
     /// Which screens are stage screens and the layout each is drawn with, and whether stage
@@ -2607,6 +2626,8 @@ struct Output {
     dark: Vec<Uuid>,
     /// The audience screens with a look of their own.
     looks: Vec<(Uuid, crate::screens::Look)>,
+    /// The Backdrop, if one is set (see `OutputMsg::Backdrop`).
+    backdrop: Option<Backdrop>,
     themes: Vec<(Uuid, Arc<Theme>)>,
     /// Themes without their background colour and picture, for see-through screens, each with
     /// the theme it was made from (see `plain_theme`).
@@ -3209,6 +3230,7 @@ impl Output {
             stage: Vec::new(),
             stage_on: true,
             looks: Vec::new(),
+            backdrop: None,
             themes: Vec::new(),
             plain_themes: Vec::new(),
             voxlive_free: Default::default(),
@@ -3637,6 +3659,21 @@ fn serve(output: &mut Output, rx: &Receiver<OutputMsg>) {
                     output.overlay = overlay;
                 }
                 OutputMsg::Looks(looks) => output.looks = looks,
+                OutputMsg::Backdrop(backdrop) => {
+                    let same = match (&output.backdrop, &backdrop) {
+                        (Some(was), Some(now)) => was.same_as(now),
+                        (None, None) => true,
+                        _ => false,
+                    };
+                    // What each screen last sent is forgotten, so the change goes out at once.
+                    if !same {
+                        output.backdrop = backdrop;
+                        for target in &mut output.targets {
+                            target.shown = None;
+                        }
+                        output.ndi_shown.clear();
+                    }
+                }
                 OutputMsg::Themes(themes) => {
                     // A screen's own theme given another look for the end of a song's mark
                     // while a marked slide is up: the mark dissolves there too, as on the
@@ -3804,6 +3841,8 @@ struct ScreenLayers {
     dark: bool,
     stage: bool,
     test_pattern: bool,
+    /// The Backdrop, on a screen that shows it (`Output::screen_layers`).
+    backdrop: Option<Backdrop>,
 }
 
 impl ScreenLayers {
@@ -3813,7 +3852,15 @@ impl ScreenLayers {
         })
     }
 
-    fn layers<'a>(&self, frame: &'a Frame, content: &'a Content, time: f32) -> Layers<'a> {
+    /// The Backdrop's picture, where this screen draws it: under everything, wherever the
+    /// screen would show its own colour; never while the screens are switched off (black is
+    /// black then) or a test pattern is up.
+    fn backdrop_picture(&self, frame: &Frame) -> Option<(&Picture, sp_model::ImageFit)> {
+        let shown = frame.enabled && !self.see_through && !self.dark && !self.stage && !self.test_pattern;
+        self.backdrop.as_ref().filter(|_| shown).map(|backdrop| (&backdrop.picture, backdrop.fit))
+    }
+
+    fn layers<'a>(&'a self, frame: &'a Frame, content: &'a Content, time: f32) -> Layers<'a> {
         let (media, slide, overlay, _, announcement) = content;
         let backdrop = if self.see_through {
             Some(CLEAR)
@@ -3827,6 +3874,7 @@ impl ScreenLayers {
             overlay: overlay.as_deref(),
             time,
             backdrop,
+            backdrop_picture: self.backdrop_picture(frame),
             mask: self.look.mask,
             ndi_media: self.ndi_media(frame),
             announcement: announcement.as_ref().map(|shown| (&*shown.slide, &*shown.theme)),
@@ -4236,6 +4284,14 @@ impl Output {
             fresh.announcement = self.announcement.take();
         }
         fresh.looks = std::mem::take(&mut self.looks);
+        // The Backdrop stays under what stays; taken off with everything else, the screens are
+        // black, in case its picture was what they stopped on (it is back at the next start,
+        // or when it is chosen again).
+        let backdrop = self.backdrop.take();
+        if take_off && backdrop.is_some() {
+            crate::applog::event("output", "The backdrop was taken off the screens with everything else");
+        }
+        fresh.backdrop = backdrop.filter(|_| !take_off);
         fresh.themes = std::mem::take(&mut self.themes);
         fresh.stage = std::mem::take(&mut self.stage);
         fresh.stage_on = self.stage_on;
@@ -4505,7 +4561,10 @@ impl Output {
     /// How a screen lays out its layers: its look, and what leaves the NDI media out.
     fn screen_layers(&self, id: Uuid) -> ScreenLayers {
         let stage = self.is_stage(id);
+        let kind = if stage { crate::screens::Kind::Stage } else { crate::screens::Kind::Audience };
+        let shows = crate::screens::shows_backdrop(kind, &self.look_of(id)).is_ok();
         ScreenLayers {
+            backdrop: self.backdrop.clone().filter(|_| shows),
             look: if stage { crate::screens::Look::default() } else { self.look_of(id) },
             see_through: self.see_through(id).is_some(),
             dark: self.dark.contains(&id),
@@ -5925,11 +5984,11 @@ impl Output {
         let Some(path) = crate::testing_aids::capture_var("SOFTPRESENTER_CAPTURE_OUTPUT") else { return };
         let after = crate::testing_aids::capture_var("SOFTPRESENTER_CAPTURE_OUTPUT_AFTER").and_then(|s| s.parse().ok());
         let started = *STARTED.get_or_init(Instant::now);
-        // Taken once something is on screen.
+        // Taken once something is on screen (a Backdrop, standing where they are black, counts).
         let showing =
             frame.slide.is_some() || frame.media.is_some() || frame.ndi_media.is_some() || self.announcement.is_some();
         if started.elapsed().as_secs_f32() < after.unwrap_or(3.0)
-            || !showing
+            || !(showing || self.backdrop.is_some())
             || CAPTURE_DONE.swap(true, std::sync::atomic::Ordering::Relaxed)
         {
             return;
@@ -7371,6 +7430,37 @@ mod tests {
         }
         frame.enabled = false;
         assert_eq!(audience.layers(&frame, &content, 0.0).ndi_media, None);
+    }
+
+    /// The Backdrop is under the layers of an ordinary audience screen, whatever is or isn't
+    /// on it, and of no other: not a stage screen, a see-through one, one switched off, one
+    /// under a test pattern, nor any while the audience screens are off.
+    #[test]
+    fn output_layers_only_include_the_backdrop_where_a_screen_would_be_black() {
+        let show = sp_engine::Show::new(Vec::new());
+        let mut frame = frame_of(&show, sp_model::Transition::default());
+        let content = (None, None, None, frame.theme.clone(), None);
+        let photo = Picture::from_rgba(2, 2, vec![200; 16]).expect("a picture");
+        let backdrop = Some(Backdrop { picture: photo.clone(), fit: sp_model::ImageFit::Fit });
+        let with = |screen: ScreenLayers| ScreenLayers { backdrop: backdrop.clone(), ..screen };
+        let audience = with(ScreenLayers::default());
+        let drawn = audience.layers(&frame, &content, 0.0).backdrop_picture.expect("the backdrop");
+        assert!(drawn.0.same_as(&photo) && drawn.1 == sp_model::ImageFit::Fit);
+        // Media on the screen: the backdrop is still under it (Clear comes back to it).
+        let media = (Some(photo.clone()), None, None, frame.theme.clone(), None);
+        let layers = audience.layers(&frame, &media, 0.0);
+        assert!(layers.media.is_some() && layers.backdrop_picture.is_some());
+        assert!(ScreenLayers::default().layers(&frame, &content, 0.0).backdrop_picture.is_none(), "none set");
+        for screen in [
+            ScreenLayers { dark: true, ..ScreenLayers::default() },
+            ScreenLayers { stage: true, ..ScreenLayers::default() },
+            ScreenLayers { test_pattern: true, ..ScreenLayers::default() },
+            ScreenLayers { see_through: true, ..ScreenLayers::default() },
+        ] {
+            assert!(with(screen).layers(&frame, &content, 0.0).backdrop_picture.is_none());
+        }
+        frame.enabled = false;
+        assert!(audience.layers(&frame, &content, 0.0).backdrop_picture.is_none(), "the screens are off");
     }
 
     fn no_values() -> crate::links::Values<'static> {
