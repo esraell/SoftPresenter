@@ -1711,11 +1711,20 @@ fn look_page(ui: &mut egui::Ui, view: &mut View) {
     let width = ui.available_width().min(480.0);
     let (place, _) = ui.allocate_exact_size(vec2(width, width * 9.0 / 16.0), Sense::hover());
     ui.painter().rect_filled(place, 6.0, Color32::from_rgb(20, 22, 26));
-    match &look.texture {
-        Some(texture) => {
+    match (&look.texture, look.preview_problem.as_deref()) {
+        (Some(texture), _) => {
             egui::Image::new((texture.id(), place.size())).corner_radius(6.0).paint_at(ui, place);
         }
-        None => {
+        (None, Some(problem)) => {
+            let text = ui.painter().layout(
+                problem.to_owned(),
+                FontId::proportional(12.0),
+                TEXT_FAINT,
+                (place.width() - 20.0).max(1.0),
+            );
+            ui.painter().galley(place.center() - text.size() * 0.5, text, TEXT_FAINT);
+        }
+        (None, None) => {
             ui.painter().text(
                 place.center(),
                 Align2::CENTER_CENTER,

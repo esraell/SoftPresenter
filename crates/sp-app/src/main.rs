@@ -1048,6 +1048,19 @@ impl WebBox {
     }
 }
 
+/// A loaded-ahead page's picture for the editor and thumbnails.
+fn web_thumbnail(page: &sp_video::WebPage) -> Option<sp_render::Picture> {
+    #[cfg(windows)]
+    {
+        page.frames().next_with(|picture| picture.rows().and_then(output::copied)).flatten()
+    }
+    #[cfg(not(windows))]
+    {
+        let frame = page.frames().next()?;
+        sp_render::Picture::from_rgba(frame.width, frame.height, frame.rgba)
+    }
+}
+
 /// The free page that stands in for one that costs to open: a VoxLive screen's test pattern for
 /// its live display.
 fn web_stand_in(url: &str) -> Option<String> {
@@ -5456,6 +5469,11 @@ impl App {
                 }
                 Err(problem) => {
                     applog::problem("web", &problem);
+                    #[cfg(windows)]
+                    if let Some(running) = self.running.as_mut() {
+                        running.home_state.notices.trouble(problem);
+                        running.home_window.request_redraw();
+                    }
                     self.web_refused.push(key);
                 }
             }
@@ -5550,8 +5568,7 @@ impl App {
                 web.asked = Some(now);
             }
             if !web.live
-                && let Some(frame) = web.page.frames().next()
-                && let Some(picture) = sp_render::Picture::from_rgba(frame.width, frame.height, frame.rgba)
+                && let Some(picture) = web_thumbnail(&web.page)
             {
                 sp_render::show_picture(&web.key, picture);
                 web.pictures += 1;
@@ -6009,6 +6026,9 @@ impl App {
                                 }),
                                 Err(problem) => {
                                     applog::problem("voxlive", &problem);
+                                    if let Some(look) = running.home_state.voxlive.look.as_mut() {
+                                        look.preview_problem = Some(problem);
+                                    }
                                     None
                                 }
                             };
@@ -6100,6 +6120,28 @@ impl App {
             }
             let next = if settling { Duration::from_millis(100) } else { Duration::from_secs(1) };
             at = [at, Some(now + next)].into_iter().flatten().min();
+        }
+        #[cfg(windows)]
+        if let (Some(preview), Some(running)) = (self.voxlive_preview.as_ref(), self.running.as_mut()) {
+            match preview.page.loading() {
+                sp_video::web::Loading::Loading => {
+                    // Creation and recovery complete asynchronously on the event loop.
+                    preview.page.capture();
+                    let next = Instant::now() + Duration::from_millis(100);
+                    at = Some(at.map_or(next, |at| at.min(next)));
+                }
+                sp_video::web::Loading::Failed => {
+                    if let Some(look) = running.home_state.voxlive.look.as_mut()
+                        && look.preview_problem.is_none()
+                    {
+                        look.preview_problem = Some(
+                            crate::i18n::t("integrations.look.preview_failed", "The preview couldn't load.").to_owned(),
+                        );
+                        running.home_window.request_redraw();
+                    }
+                }
+                sp_video::web::Loading::Loaded => {}
+            }
         }
         // The VoxLive item follows the screens VoxLive lists. It is made again only when they
         // have changed, or something else has taken its place, not each time the app wakes.
@@ -15781,6 +15823,12 @@ impl App {
         // Every video player is let go now, so its FFmpeg has ended by the time the app goes
         // (`quit` waits for them, briefly).
         self.slide_videos.clear();
+        #[cfg(windows)]
+        {
+            self.web_pages.clear();
+            self.voxlive_preview = None;
+            sp_video::web::shutdown_windows();
+        }
         self.quitting = Some(Instant::now());
         // The last anonymous report, if reports are on, goes from its own thread while the
         // rest of the leaving is done.
@@ -17524,6 +17572,11 @@ fn main() -> ExitCode {
     applog::start();
     #[cfg(target_os = "macos")]
     sp_video::web::log_rule_failures_with(|message| applog::problem("web", message));
+    #[cfg(windows)]
+    if !options.list_displays {
+        let quiet = options.capture_home.is_some() || std::env::var_os("SOFTPRESENTER_QUIET").is_some();
+        sp_video::web::prepare_windows(bible_store::data_dir(), quiet, |message| applog::event("web", message));
+    }
     // The system's player (on a Mac) gets as long to read a video's file as the screens wait
     // for a video's first picture; then FFmpeg is asked instead (see `sp_video::set_open_limit`).
     sp_video::set_open_limit(video_wait::limit());

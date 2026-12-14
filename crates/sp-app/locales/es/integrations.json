@@ -97,6 +97,7 @@
   "integrations.voxlive.change_look.hint": "Cambia aquí el aspecto de esta pantalla; se guarda en VoxLive",
   "integrations.voxlive.screens.about": "La vista en directo de una pantalla solo se abre en tus pantallas reales, donde muestra los subtítulos (y puede iniciar la traducción a ese idioma); las vistas previas usan su patrón de prueba, que es gratuito.",
   "integrations.look.loading": "Cargando la vista previa…",
+  "integrations.look.preview_failed": "No se pudo cargar la vista previa.",
   "integrations.look.preview": "Vista previa, con texto de ejemplo. Nada cambia en tus pantallas hasta que guardes.",
   "integrations.look.saving": "Guardando…",
   "integrations.look.save": "Guardar en VoxLive",

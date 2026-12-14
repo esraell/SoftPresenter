@@ -94,6 +94,7 @@
   "integrations.voxlive.change_look.hint": "Изменить вид этого экрана здесь; он сохраняется в VoxLive",
   "integrations.voxlive.screens.about": "Живой показ экрана открывается только на ваших настоящих экранах, где он показывает субтитры (и может запустить перевод на этот язык); в предпросмотре — его бесплатная тестовая картинка.",
   "integrations.look.loading": "Загрузка предпросмотра…",
+  "integrations.look.preview_failed": "Не удалось загрузить предпросмотр.",
   "integrations.look.preview": "Предпросмотр с примерным текстом. На ваших экранах ничего не изменится, пока вы не сохраните.",
   "integrations.look.saving": "Сохранение…",
   "integrations.look.save": "Сохранить в VoxLive",

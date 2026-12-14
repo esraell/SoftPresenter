@@ -161,6 +161,7 @@ pub struct LookEdit {
     pub version: String,
     /// The preview's newest picture, and whether it is still to be shown.
     pub preview: Option<sp_video::Frame>,
+    pub preview_problem: Option<String>,
     pub fresh: bool,
     pub texture: Option<egui::TextureHandle>,
     pub saving: bool,
@@ -182,6 +183,7 @@ impl LookEdit {
             style,
             version: screen.version.clone(),
             preview: None,
+            preview_problem: None,
             fresh: false,
             texture: None,
             saving: false,

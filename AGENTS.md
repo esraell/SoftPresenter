@@ -234,11 +234,14 @@ process, and nextest gives each test a process of its own). One test alone:
 
 ## Rules
 
-- **`unsafe` code** is allowed only in `sp-video`'s two macOS modules (`mac` for videos and
+- **`unsafe` code** is allowed only in `sp-video`'s macOS modules (`mac` for videos and
   pictures, with its `gpu` part that hands a decoded picture's memory to wgpu through wgpu's
   Metal interface, its `cover` part that puts a screen's window on its display and listens for
   the displays changing, and its `drag` part that reads the system's drag pasteboard as file URLs,
-  for a file dragged out of another program's own folder, `web_mac` for web pages), `sp-ndi`'s `runtime` module (including macOS SystemConfiguration interface types for the NDI network notice), `sp-winapi`'s `windows` module (the few Windows calls the
+  for a file dragged out of another program's own folder, `web_mac` for web pages), `sp-video`'s
+  `web_windows` module (WebView2, Windows Composition and D3D11 frame capture), `sp-ndi`'s
+  `runtime` module (including macOS SystemConfiguration interface types for the NDI network
+  notice), `sp-winapi`'s `windows` module (the few Windows calls the
   app needs: joining the console a command was typed in, asking a monitor for its work area,
   renaming a file into place written through to the disk, hearing on the operator's window that
   Windows is ending the session or an installer asks the app to close (subclassing it, so the app

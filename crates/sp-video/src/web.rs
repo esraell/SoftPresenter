@@ -1,5 +1,5 @@
 //! Web pages, drawn off-screen and copied into frames for the screens, as a video's are: a box
-//! on a slide that shows a live web page, and (later) a VoxLive caption screen.
+//! on a slide that shows a live web page or a VoxLive caption screen.
 //!
 //! A [`WebPage`] is made and driven on the main thread, like a video [`crate::Player`]; its
 //! pictures are taken from a [`crate::Frames`], which can go to the thread drawing the screens.
@@ -14,13 +14,18 @@
 //! navigating to local addresses and loading local resources by their URL.
 //!
 //! On macOS the system's web view (WebKit) draws the page in a window far off every screen.
-//! Other systems have no web pages yet: [`WebPage::open`] says so.
+//! On Windows, WebView2 draws into a detached composition visual.
 
 use std::net::Ipv6Addr;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use crate::Frame;
+use crate::{Frame, Lent, PixelOrder};
+
+#[cfg(target_os = "macos")]
+use crate::web_mac as backend;
+#[cfg(windows)]
+use crate::web_windows as backend;
 
 /// The newest picture of a page, shared with the thread drawing the screens.
 #[derive(Clone, Default)]
@@ -28,9 +33,11 @@ pub struct WebFrames(Arc<Mutex<Newest>>);
 
 #[derive(Default)]
 struct Newest {
-    frame: Option<Frame>,
+    frame: Option<Arc<WebPicture>>,
+    #[cfg(windows)]
+    latest: Option<Arc<WebPicture>>,
     /// The last picture kept, by its size and a fingerprint of its pixels, and when it came.
-    #[cfg(any(target_os = "macos", test))]
+    #[cfg(any(target_os = "macos", windows, test))]
     last: Option<(u32, u32, u64)>,
     changed_at: Option<Instant>,
 }
@@ -41,12 +48,27 @@ impl WebFrames {
     /// every screen thirty times a second.
     #[cfg(any(target_os = "macos", test))]
     pub(crate) fn put(&self, frame: Frame) {
-        let seen = (frame.width, frame.height, fingerprint(&frame.rgba));
+        self.put_rows(frame.width, frame.height, frame.rgba, PixelOrder::Rgba);
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn put_bgra(&self, width: u32, height: u32, bytes: Vec<u8>) {
+        self.put_rows(width, height, bytes, PixelOrder::Bgra);
+    }
+
+    #[cfg(any(target_os = "macos", windows, test))]
+    fn put_rows(&self, width: u32, height: u32, bytes: Vec<u8>, order: PixelOrder) {
+        let seen = (width, height, fingerprint(&bytes));
         if let Ok(mut newest) = self.0.lock()
             && newest.last != Some(seen)
         {
             newest.last = Some(seen);
-            newest.frame = Some(frame);
+            let picture = Arc::new(WebPicture { width, height, bytes, order });
+            #[cfg(windows)]
+            {
+                newest.latest = Some(picture.clone());
+            }
+            newest.frame = Some(picture);
             newest.changed_at = Some(Instant::now());
         }
     }
@@ -63,16 +85,44 @@ impl WebFrames {
 
     /// The newest picture, if one has come since the last was taken.
     pub fn next(&self) -> Option<Frame> {
+        let WebPicture { width, height, mut bytes, order } = Arc::unwrap_or_clone(self.take()?);
+        if order == PixelOrder::Bgra {
+            for pixel in bytes.as_chunks_mut::<4>().0 {
+                pixel.swap(0, 2);
+            }
+        }
+        Some(Frame { width, height, rgba: bytes })
+    }
+
+    pub(crate) fn next_with<R>(&self, show: impl FnOnce(&Lent<'_>) -> R) -> Option<R> {
+        let picture = self.take()?;
+        Some(show(&Lent {
+            width: picture.width,
+            height: picture.height,
+            bytes_per_row: picture.width as usize * 4,
+            bytes: &picture.bytes,
+            order: picture.order,
+            opaque: false,
+        }))
+    }
+
+    fn take(&self) -> Option<Arc<WebPicture>> {
         self.0.lock().ok().and_then(|mut newest| newest.frame.take())
     }
 
-    /// The page's next picture is kept though it is the same as the last (see
-    /// [`crate::Frames::lend_again`]): a page gives pictures all the time, and only the ones
-    /// that differ are kept.
+    /// Lend the current picture again after the screens lose their textures.
     pub fn lend_again(&self) {
-        #[cfg(any(target_os = "macos", test))]
+        #[cfg(any(target_os = "macos", windows, test))]
         if let Ok(mut newest) = self.0.lock() {
-            newest.last = None;
+            #[cfg(windows)]
+            {
+                // A static visual may never give us another capture.
+                newest.frame = newest.latest.clone();
+            }
+            #[cfg(not(windows))]
+            {
+                newest.last = None;
+            }
         }
     }
 
@@ -82,9 +132,17 @@ impl WebFrames {
     }
 }
 
+#[derive(Clone)]
+struct WebPicture {
+    width: u32,
+    height: u32,
+    bytes: Vec<u8>,
+    order: PixelOrder,
+}
+
 /// A fingerprint of a picture's pixels (FNV-1a over eight bytes at a time): fast, and two
 /// different pictures all but never share one.
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "macos", windows, test))]
 fn fingerprint(bytes: &[u8]) -> u64 {
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
     let (words, rest) = bytes.as_chunks::<8>();
@@ -266,7 +324,7 @@ fn browser_ipv4(host: &str) -> Option<u32> {
 }
 
 /// Local privileges start with the address the app opened and can be dropped on navigation.
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "macos", windows, test))]
 #[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
 pub(crate) enum Opening {
     #[default]
@@ -275,7 +333,7 @@ pub(crate) enum Opening {
     LoopbackHttp,
 }
 
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "macos", windows, test))]
 impl Opening {
     pub(crate) fn for_address(address: &str) -> Self {
         if !allowed(address) {
@@ -296,7 +354,7 @@ impl Opening {
 
 /// Whether a page or frame may navigate to the scheme and host the web view read.
 /// Local HTTPS navigation requires local privileges. Plain HTTP requires loopback privileges.
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "macos", windows, test))]
 pub(crate) fn may_go(scheme: &str, host: &str, main: bool, opening: Opening) -> bool {
     match scheme.to_ascii_lowercase().as_str() {
         "https" => !host.is_empty() && (opening != Opening::Outside || !is_local_host(host)),
@@ -305,6 +363,23 @@ pub(crate) fn may_go(scheme: &str, host: &str, main: bool, opening: Opening) -> 
         "data" | "blob" => !main,
         _ => false,
     }
+}
+
+/// Navigation and resource events on Windows provide the browser's absolute URL.
+#[cfg(any(windows, test))]
+pub(crate) fn navigation_allowed(address: &str, main: bool, opening: Opening) -> bool {
+    url::Url::parse(address).is_ok_and(|url| may_go(url.scheme(), url.host_str().unwrap_or_default(), main, opening))
+}
+
+/// WebResourceRequested covers document and subresource requests. An outside opening
+/// keeps the restriction after redirects. Host classification only examines the URL.
+#[cfg(any(windows, test))]
+pub(crate) fn resource_allowed(address: &str, opening: Opening) -> bool {
+    !opening.needs_rules()
+        || url::Url::parse(address).is_ok_and(|url| {
+            !matches!(url.scheme(), "http" | "https" | "ws" | "wss")
+                || url.host_str().is_some_and(|host| !is_local_host(host))
+        })
 }
 
 /// WebKit checks the browser's absolute URL, where the host is normally canonicalised.
@@ -434,8 +509,8 @@ pub(crate) fn loopback(authority: &str) -> bool {
 
 /// A web page drawn off-screen at a size, in pixels.
 pub struct WebPage {
-    #[cfg(target_os = "macos")]
-    page: crate::web_mac::Page,
+    #[cfg(any(target_os = "macos", windows))]
+    page: backend::Page,
     frames: WebFrames,
     address: String,
     size: (u32, u32),
@@ -455,16 +530,16 @@ impl WebPage {
             });
         }
         let frames = WebFrames::default();
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", windows))]
         {
             let (width, height) = (width.clamp(64, 3840), height.clamp(64, 2160));
-            let page = crate::web_mac::Page::open(address, width, height, frames.clone())?;
+            let page = backend::Page::open(address, width, height, frames.clone())?;
             Ok(WebPage { page, frames, address: address.to_owned(), size: (width, height) })
         }
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(not(any(target_os = "macos", windows)))]
         {
             let _ = (frames, width, height);
-            Err("Web pages on slides need macOS for now.".to_owned())
+            Err("Web pages on slides are available on macOS and Windows.".to_owned())
         }
     }
 
@@ -492,7 +567,7 @@ impl WebPage {
     /// Asks for a new picture of the page, unless one is on its way or the page hasn't loaded
     /// yet (so a half-drawn page is never shown).
     pub fn capture(&self) {
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", windows))]
         self.page.capture();
     }
 
@@ -500,9 +575,9 @@ impl WebPage {
     /// animation, slow timers) and costs next to nothing, but stays loaded, and runs again at
     /// once when shown. Pictures of a resting page are slow to come. A page opens shown.
     pub fn set_shown(&self, shown: bool) {
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", windows))]
         self.page.set_shown(shown);
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(not(any(target_os = "macos", windows)))]
         let _ = shown;
     }
 
@@ -524,9 +599,9 @@ impl WebPage {
 
     /// How far the page has got.
     pub fn loading(&self) -> Loading {
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", windows))]
         return self.page.loading();
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(not(any(target_os = "macos", windows)))]
         Loading::Failed
     }
 
@@ -534,9 +609,9 @@ impl WebPage {
     /// such as `JSON.stringify(…)`). `reply` is called on the main thread, with `None` when
     /// there was no text.
     pub fn ask(&self, script: &str, reply: impl FnOnce(Option<String>) + 'static) {
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", windows))]
         self.page.ask(script, reply);
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(not(any(target_os = "macos", windows)))]
         {
             let _ = script;
             reply(None);
@@ -547,9 +622,9 @@ impl WebPage {
 /// Lets the main thread's run loop work for a while (loading pages, taking their pictures).
 /// For checks outside the app; the app's own event loop does this for it.
 pub fn pump(seconds: f64) {
-    #[cfg(target_os = "macos")]
-    crate::web_mac::pump(seconds);
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(any(target_os = "macos", windows))]
+    backend::pump(seconds);
+    #[cfg(not(any(target_os = "macos", windows)))]
     let _ = seconds;
 }
 
@@ -557,6 +632,18 @@ pub fn pump(seconds: f64) {
 #[cfg(target_os = "macos")]
 pub fn log_rule_failures_with(logger: fn(&str)) {
     let _ = crate::web_mac::RULE_FAILURE_LOGGER.set(logger);
+}
+
+/// Checks WebView2 at application startup. The browser itself starts with the first page.
+#[cfg(windows)]
+pub fn prepare_windows(data: Option<std::path::PathBuf>, quiet: bool, logger: fn(&str)) {
+    backend::prepare(data, quiet, logger);
+}
+
+/// Closes the WebView2 environment after all of the application's pages were dropped.
+#[cfg(windows)]
+pub fn shutdown_windows() {
+    backend::shutdown();
 }
 
 #[cfg(test)]
@@ -692,6 +779,68 @@ mod tests {
         assert!(on_this_computer("HTTP://localhost/test"));
         assert!(!on_this_computer("https://127.0.0.1/"));
         assert!(!on_this_computer("http://127.0.0.1.evil.com/"));
+    }
+
+    #[test]
+    fn windows_guard_checks_main_and_frame_navigation() {
+        for (address, main, frame) in [
+            ("https://example.org/", true, true),
+            ("https://example.org@0177.1:443/", false, false),
+            ("https://[::ffff:127.1.2.3]/", false, false),
+            ("http://localhost:8000/", false, false),
+            ("about:blank", true, true),
+            ("data:text/html,hello", false, true),
+            ("blob:https://example.org/123", false, true),
+            ("file:///C:/Windows", false, false),
+            ("mailto:someone@example.org", false, false),
+        ] {
+            assert_eq!(navigation_allowed(address, true, Opening::Outside), main, "{address}");
+            assert_eq!(navigation_allowed(address, false, Opening::Outside), frame, "{address}");
+        }
+        assert!(navigation_allowed("https://captions.local/", true, Opening::Local));
+        assert!(!navigation_allowed("http://localhost:8000/", false, Opening::Local));
+        assert!(navigation_allowed("http://[::1]:8000/", true, Opening::LoopbackHttp));
+        assert!(!navigation_allowed("http://example.org/", false, Opening::LoopbackHttp));
+    }
+
+    #[test]
+    fn windows_request_filter_keeps_outside_pages_off_local_addresses() {
+        for address in [
+            "https://example.org@localhost:8000/frame",
+            "http://%6cocalhost/script",
+            "http://0x7f.1/audio",
+            "https://[0:0:0:0:0:ffff:192.168.1.1]/image",
+            "https://CAPTIONS.local./font",
+            "wss://session.localhost/socket",
+            "ws://169.254.0.1/socket",
+        ] {
+            assert!(!resource_allowed(address, Opening::Outside), "{address}");
+            assert!(resource_allowed(address, Opening::Local), "{address}");
+            assert!(resource_allowed(address, Opening::LoopbackHttp), "{address}");
+        }
+        for address in [
+            "https://localhost.example.org/127.0.0.1",
+            "https://localhost@example.org/frame",
+            "wss://example.org/socket",
+            "data:image/png;base64,",
+            "blob:https://example.org/123",
+        ] {
+            assert!(resource_allowed(address, Opening::Outside), "{address}");
+        }
+    }
+
+    #[test]
+    fn web_bgra_rows_keep_their_order_and_alpha_until_rgba_is_requested() {
+        let frames = WebFrames::default();
+        frames.put_rows(1, 1, vec![20, 40, 60, 80], PixelOrder::Bgra);
+        assert_eq!(
+            frames.next_with(|rows| (rows.order, rows.opaque, rows.bytes.to_vec())),
+            Some((PixelOrder::Bgra, false, vec![20, 40, 60, 80])),
+        );
+        frames.lend_again();
+        #[cfg(not(windows))]
+        frames.put_rows(1, 1, vec![20, 40, 60, 80], PixelOrder::Bgra);
+        assert_eq!(frames.next().map(|frame| frame.rgba), Some(vec![60, 40, 20, 80]));
     }
 
     fn check_local_hosts(local: &[&str], outside: &[&str]) {

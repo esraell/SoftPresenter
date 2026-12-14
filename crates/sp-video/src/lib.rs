@@ -11,12 +11,11 @@
 //! Web pages are drawn the same way: a [`WebPage`] made on the main thread, its pictures taken
 //! from a [`Frames`] (see the `web` module).
 //!
-//! Whatever plays sound here hands it to the [`sound`] module's mix as well, for the screens
-//! that send sound beside their pictures (NDI).
+//! Videos hand their sound to the [`sound`] module's mix as well, for screens that send
+//! sound beside their pictures (NDI). A web page plays its sound through the system's speakers.
 //!
-//! This is the one crate in SoftPresenter that may use `unsafe` code, for calls into the
-//! system's frameworks, and only in its two macOS modules (`mac` for videos and pictures, with its
-//! `gpu` and `cover` parts, `web_mac` for web pages); each such call says why it is sound.
+//! Calls into the system's media frameworks use `unsafe` in `mac`, `web_mac`, and
+//! `web_windows`. Each such call says why it is sound.
 
 #[cfg(target_os = "macos")]
 #[allow(unsafe_code)]
@@ -25,6 +24,10 @@ mod mac;
 #[cfg(target_os = "macos")]
 #[allow(unsafe_code)]
 mod web_mac;
+
+#[cfg(windows)]
+#[allow(unsafe_code)]
+mod web_windows;
 
 pub mod web;
 pub use web::WebPage;
@@ -286,9 +289,7 @@ impl Frames {
                 Source::Opening => None,
                 Source::Ffmpeg(frames) => frames.next_with(show),
             },
-            Frames::Web(frames) => {
-                frames.next().map(|frame| show(Lending::Rows(&Lent::rgba(frame.width, frame.height, &frame.rgba))))
-            }
+            Frames::Web(frames) => frames.next_with(|lent| show(Lending::Rows(lent))),
         }
     }
 }
@@ -1325,7 +1326,7 @@ impl std::fmt::Debug for Frame {
 }
 
 /// Turns premultiplied RGBA into straight RGBA, in place.
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "macos", windows, test))]
 fn unpremultiply(rgba: &mut [u8]) {
     for pixel in rgba.as_chunks_mut::<4>().0 {
         let alpha = u32::from(pixel[3]);

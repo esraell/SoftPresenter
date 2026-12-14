@@ -6,10 +6,10 @@
 # It cross-builds the program for 64-bit Windows (the mingw-w64 toolchain, Homebrew's
 # x86_64-w64-mingw32-gcc, and the Rust target x86_64-pc-windows-gnu), takes the project's own
 # LGPL FFmpeg for Windows as its release publishes it (scripts/ffmpeg-windows-published.sh), and
-# gathers them with the sample backgrounds, the licences and a READ ME into a folder that unzips
-# anywhere and runs from where it is. Nothing is installed on the computer building it. The
-# program is built with this computer's home folder shortened to "~", and the script stops if
-# any file of the package still has it.
+# gathers them with the WebView2 loader, the sample backgrounds, the licences and a READ ME
+# into a folder that unzips anywhere and runs from where it is. The program is built with
+# this computer's home folder shortened to "~", and the script stops if any file of the
+# package still has it.
 #
 # The FFmpeg must be exactly that build: the app copies the FFmpeg beside it only when the two
 # programs have the SHA-256s it was built with (crates/sp-app/src/ffmpeg_fetch.rs), and otherwise
@@ -41,6 +41,32 @@ else
     ffmpeg=target/ffmpeg-windows-published
 fi
 
+# Take only Microsoft's x64 loader and its licence from the pinned WebView2 SDK. The
+# browser runtime is serviced by Windows and is not part of this package.
+webview2_sdk=1.0.3800.47
+webview2_sha=86545b66cdb0603bc26b626fb9ad610cb6e71f28d468f5ea66df23b03dda96d5
+mkdir -p "$root"
+webview2_tmp=$(mktemp -d "$root/.webview2.XXXXXX")
+trap 'rm -rf "$webview2_tmp"' EXIT
+sdk="$webview2_tmp/sdk.nupkg"
+curl --fail --silent --show-error --location --retry 3 \
+    "https://api.nuget.org/v3-flatcontainer/microsoft.web.webview2/$webview2_sdk/microsoft.web.webview2.$webview2_sdk.nupkg" \
+    --output "$sdk"
+loader_entry=$(unzip -Z1 "$sdk" | awk '
+    tolower($0) == "build/native/x64/webview2loader.dll" ||
+    tolower($0) == "runtimes/win-x64/native/webview2loader.dll" { print; exit }
+')
+if [ -z "$loader_entry" ]; then
+    echo "error: the WebView2 SDK did not contain an x64 loader" >&2
+    exit 1
+fi
+unzip -p "$sdk" "$loader_entry" >"$webview2_tmp/WebView2Loader.dll"
+if [ "$(shasum -a 256 "$webview2_tmp/WebView2Loader.dll" | cut -d' ' -f1)" != "$webview2_sha" ]; then
+    echo "error: WebView2Loader.dll did not match the expected SHA-256" >&2
+    exit 1
+fi
+unzip -Cp "$sdk" LICENSE.txt >"$webview2_tmp/WebView2-LICENSE.txt"
+
 # The program is built in a folder of its own outside the home folder. The import libraries the
 # linker makes for Windows' DLLs are named after the folder they are made in, and those names stay
 # in the program ("_head__Users_<name>_…"), where --remap-path-prefix doesn't reach them. The
@@ -59,7 +85,7 @@ rm -rf "$folder" "$root/SoftPresenter-Windows.zip"
 mkdir -p "$folder/Backgrounds" "$folder/Licences"
 # The program's own name for itself isn't relied on; it is called what people will see.
 cp "$build/$target/release/softpresenter.exe" "$folder/SoftPresenter.exe"
-cp "$ffmpeg/bin/ffmpeg.exe" "$ffmpeg/bin/ffprobe.exe" "$folder/"
+cp "$ffmpeg/bin/ffmpeg.exe" "$ffmpeg/bin/ffprobe.exe" "$webview2_tmp/WebView2Loader.dll" "$folder/"
 cp assets/backgrounds/*.jpg assets/backgrounds/*.mp4 "$folder/Backgrounds/"
 
 # The licences: the app's own, the notices, and those of what ships beside it.
@@ -74,6 +100,7 @@ cp crates/sp-app/fonts/Inter-LICENSE.txt "$folder/Licences/Inter-OFL.txt"
 cp crates/sp-app/fonts/JetBrainsMono-OFL.txt "$folder/Licences/JetBrainsMono-OFL.txt"
 cp crates/sp-app/fonts/JetBrainsMono-AUTHORS.txt "$folder/Licences/JetBrainsMono-AUTHORS.txt"
 cp assets/backgrounds/README.md "$folder/Licences/Backgrounds-CC0.md"
+cp docs/licences/webview2.md "$webview2_tmp/WebView2-LICENSE.txt" "$folder/Licences/"
 
 cat >"$folder/READ ME.txt" <<TEXT
 SoftPresenter $version for Windows
@@ -85,7 +112,7 @@ To start
 --------
 1. Unzip the whole SoftPresenter-Windows folder anywhere you like (the Desktop is fine).
    Keep the files in it together: SoftPresenter.exe, ffmpeg.exe and ffprobe.exe (they play
-   videos) and the Backgrounds folder.
+   videos), WebView2Loader.dll (web pages and captions), and the Backgrounds folder.
 2. Open the folder and double-click SoftPresenter.exe.
 
 "Windows protected your PC"
@@ -126,7 +153,7 @@ Licences
 SoftPresenter is free software under the GNU General Public License. The Licences folder has
 that licence and the notices for the parts that come with it: FFmpeg (LGPL, with a note of
 its exact source), the SoftPresenter Sans, Inter and JetBrains Mono typefaces (Open Font
-Licence) and the sample backgrounds (CC0).
+Licence), the WebView2 loader (Microsoft), and the sample backgrounds (CC0).
 TEXT
 # Windows' Notepad shows line ends properly with either, but older tools want CR LF.
 sed 's/$/\r/' "$folder/READ ME.txt" >"$folder/READ ME.crlf"
@@ -135,7 +162,7 @@ mv "$folder/READ ME.crlf" "$folder/READ ME.txt"
 # A package that has this computer's home folder written into it must not leave: as a path, or
 # with its slashes made underscores, as names made from a path are.
 home_named=$(printf %s "$HOME" | tr / _)
-for file in SoftPresenter.exe ffmpeg.exe ffprobe.exe; do
+for file in SoftPresenter.exe ffmpeg.exe ffprobe.exe WebView2Loader.dll; do
     count=$(strings "$folder/$file" | grep -c -e "$HOME" -e "$home_named" || true)
     echo "home folder in $file: $count"
     if [ "$count" != 0 ]; then

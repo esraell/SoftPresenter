@@ -94,6 +94,7 @@
   "integrations.voxlive.change_look.hint": "Das Aussehen dieses Bildschirms hier ändern; es wird in VoxLive gespeichert",
   "integrations.voxlive.screens.about": "Die Live-Anzeige eines Bildschirms wird nur auf deinen echten Bildschirmen geöffnet, wo sie die Untertitel zeigt (und die Übersetzung in diese Sprache starten kann); Vorschauen nutzen sein kostenloses Testbild.",
   "integrations.look.loading": "Vorschau wird geladen…",
+  "integrations.look.preview_failed": "Die Vorschau konnte nicht geladen werden.",
   "integrations.look.preview": "Vorschau mit Beispieltext. Auf deinen Bildschirmen ändert sich nichts, bis du speicherst.",
   "integrations.look.saving": "Wird gespeichert…",
   "integrations.look.save": "In VoxLive speichern",

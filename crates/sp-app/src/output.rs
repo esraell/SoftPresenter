@@ -2262,7 +2262,7 @@ impl Target {
 
 /// A copy of the picture a video lends, to draw: its pixels as they are, in whichever order
 /// their bytes come (the GPU reads either), so copying is all the work there is.
-fn copied(lent: &sp_video::Lent<'_>) -> Option<Picture> {
+pub(crate) fn copied(lent: &sp_video::Lent<'_>) -> Option<Picture> {
     Picture::from_rows(lent.width, lent.height, lent.bytes, lent.bytes_per_row, pixel_order(lent.order), lent.opaque)
 }
 

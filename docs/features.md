@@ -2270,9 +2270,8 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   The rules depend on WebKit normalising IP spellings and do not cover preconnect, WebRTC or
   public names that DNS points to a local address. Songs with
   a web page are saved as version 3 of the song file; older SoftPresenters say to update.
-  Pages are drawn by macOS's own web view on the Mac (moving
-  content such as a scrolling ticker can look uneven; a smoother engine is planned), and not
-  yet on other systems.
+  Pages are drawn by WebKit on the Mac and WebView2 on Windows. Moving content such as a
+  scrolling ticker can look uneven on the Mac. Windows needs WebView2 Runtime 131 or newer.
 - **NDI sources** on slides (NDI Source in the Add toolbar, in slides,
   props and stage layouts): a box, over the whole slide and under the words when added, and
   see-through until it has a picture, as a web page box is, that shows a live NDI source from the network. It is set up as a web page box is: adding one picks it and gives the inspector's
@@ -3844,9 +3843,10 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   opened anew each time they go back on, so they start again with none of the earlier captions.
   Put on, the screens keep what they showed until its page has drawn, for at most the 10 seconds
   a video's first picture is waited for, so the transition goes to the captions themselves rather
-  than to an empty slide they then jump into. A web page's window (a box's page, the free test
-  pattern, a look's preview) is kept far off every display; one the system has moved onto a
-  display is put back at once, and the log says so. A slide of your own with a web page box showing a VoxLive screen's live
+  than to an empty slide they then jump into. VoxLive's captions, test pattern and look preview
+  run on macOS and Windows. On macOS the page's window is kept far off every display, and the
+  log says if the app had to move it back. Windows draws directly into an off-screen visual.
+  A slide of your own with a web page box showing a VoxLive screen's live
   display, or one whose theme layout has such a box, counts as VoxLive's captions too.
 
 ## Remote Control
