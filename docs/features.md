@@ -1174,8 +1174,10 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
     thread of the device's own. Of a device's formats the largest picture up to 1920 × 1080 is taken (a
     larger one only if it has nothing else), then a smooth one (50 a second or more, else 24 or
     more), and of those an uncompressed one (YUY2, UYVY, NV12) before JPEG, which Windows then
-    decodes. Uncompressed pixels are made colours in SoftPresenter, and only
-    for pictures that are wanted: a tile alone has one made four times a second.
+    decodes. Windows delivers NV12 for the GPU to turn into colours. A Mac hands BGRA buffers
+    to Metal without a CPU copy where possible and uses NV12 if Metal can't import them.
+    If the device can only deliver RGB, the app copies those pixels. A tile alone takes one
+    picture four times a second.
   - **Why a tile is dark**, on its badge, with a sentence in its hover: Not connected (taken
     out, or not plugged in yet), No signal (open, with nothing coming), In use elsewhere (another
     program holds it), Not allowed (the hover says where to allow the camera: System Settings,

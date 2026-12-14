@@ -15,6 +15,7 @@ use std::time::{Duration, Instant};
 
 use sp_model::{ObjectKind, ndi_short_name};
 
+use crate::capture_frames;
 use crate::i18n::{t, tf, tn};
 
 /// How long a source is given, from when it is first wanted, to show it is there before it is
@@ -37,7 +38,10 @@ struct Thumbnail {
     newest: Mutex<Option<sp_render::Picture>>,
 }
 
-type ThumbnailJob = (Arc<Thumbnail>, sp_render::Picture);
+enum ThumbnailJob {
+    Ndi(Arc<Thumbnail>, sp_render::Picture),
+    Capture { source: Arc<str>, thumbnail: Arc<Thumbnail>, frame: Arc<capture_frames::Frame>, active: Arc<Mutex<bool>> },
+}
 
 /// A picture's size, and how many a second (as a fraction) its sender says it sends.
 type Shape = ((u32, u32), Option<(u32, u32)>);
@@ -59,7 +63,7 @@ struct Signal {
 
 /// How long a capture device's pictures took on their way in, since last asked: from the
 /// moment its driver says each was taken to this program having it, and from there to the
-/// picture being ready for the screens (its pixels made colours).
+/// picture being ready for the screens (the planes copied or IOSurface retained).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Delay {
     pub pictures: u32,
@@ -473,12 +477,16 @@ struct Connection {
     incoming: Incoming,
     active: Arc<Mutex<bool>>,
     audio: Option<AudioSlot>,
+    capture_source: Option<Arc<str>>,
 }
 
 impl Drop for Connection {
     fn drop(&mut self) {
         if let Ok(mut active) = self.active.lock() {
             *active = false;
+        }
+        if let Some(source) = &self.capture_source {
+            capture_frames::forget(source);
         }
     }
 }
@@ -808,10 +816,27 @@ fn thumbnail_worker() -> SyncSender<ThumbnailJob> {
     // A busy worker can skip samples. The receiver always returns immediately.
     let (send, receive) = sync_channel::<ThumbnailJob>(4);
     let _ = std::thread::Builder::new().name("ndi-thumbnails".to_owned()).spawn(move || {
-        for (thumbnail, picture) in receive {
-            let picture = picture.shrunk(320);
-            if let Ok(mut newest) = thumbnail.newest.lock() {
-                *newest = Some(picture);
+        for job in receive {
+            match job {
+                ThumbnailJob::Ndi(thumbnail, picture) => {
+                    let picture = picture.shrunk(320);
+                    if let Ok(mut newest) = thumbnail.newest.lock() {
+                        *newest = Some(picture);
+                    }
+                }
+                ThumbnailJob::Capture { source, thumbnail, frame, active } => {
+                    let Some(picture) = frame.thumbnail() else { continue };
+                    if let Ok(active) = active.lock()
+                        && *active
+                    {
+                        sp_render::show_input_thumbnail(&source, picture.clone());
+                        if thumbnail.wanted.load(Ordering::Relaxed)
+                            && let Ok(mut newest) = thumbnail.newest.lock()
+                        {
+                            *newest = Some(picture);
+                        }
+                    }
+                }
             }
         }
     });
@@ -821,9 +846,8 @@ fn thumbnail_worker() -> SyncSender<ThumbnailJob> {
 /// What a receiver writes as its source comes in: its thumbnails and what its stream says.
 type Kept = (Arc<Thumbnail>, Arc<Mutex<Signal>>);
 
-/// Starts receiving a capture device: each picture wanted is made colours on the receiver's
-/// thread and handed to the screens with the moment it was taken; for a tile or a card alone,
-/// the pictures between two thumbnails pass unconverted.
+/// Keeps wanted capture frames in the format the screens upload, with a separate sample
+/// for the media tiles and editor.
 fn connect_capture(
     source: &str,
     input: sp_model::CaptureInput<'_>,
@@ -834,12 +858,13 @@ fn connect_capture(
     let enabled = Arc::clone(&active);
     let thumbnail = Arc::clone(thumbnail);
     let seen = Arc::clone(signal);
-    let name = source.to_owned();
+    let name: Arc<str> = Arc::from(source);
+    let source_name = Arc::clone(&name);
     let mut sampled: Option<Instant> = None;
     let on_video = move |video: &sp_capture::Picture<'_>| {
         let due = sampled.is_none_or(|at| video.arrived.duration_since(at) >= THUMBNAIL_EVERY);
         let only = thumbnail.only.load(Ordering::Relaxed);
-        let made = if only && !due { None } else { capture_picture(video) };
+        let made = if only && !due { None } else { capture_frames::Frame::new(video).map(Arc::new) };
         let ready = video.arrived.elapsed();
         // Only tried: the window reading it never holds a picture up.
         if let Ok(mut signal) = seen.try_lock() {
@@ -849,29 +874,33 @@ fn connect_capture(
                 signal.delay.add(video.age, ready);
             }
         }
-        let Some(picture) = made else { return };
+        let Some(frame) = made else { return };
         // A callback already in flight from a replaced receiver cannot publish over its successor.
-        if let Ok(enabled) = enabled.lock()
-            && *enabled
+        if let Ok(allowed) = enabled.lock()
+            && *allowed
         {
-            if due {
-                sampled = Some(video.arrived);
-                if thumbnail.wanted.load(Ordering::Relaxed) {
-                    let _ = worker.try_send((Arc::clone(&thumbnail), picture.clone()));
-                }
+            if !only {
+                capture_frames::publish(Arc::clone(&name), Arc::clone(&frame));
             }
             let taken = video.arrived.checked_sub(video.age.unwrap_or_default()).unwrap_or(video.arrived);
-            // A picture only a tile or a card shows carries no moment: nothing is timed for
-            // it, and the screens' thread isn't woken for it.
-            sp_render::show_taken(&name, picture, (!only).then_some(taken));
+            // Only frames for the screens wake their thread or carry a timestamp for its log.
+            sp_render::note_input_picture(&name, (!only).then_some(taken));
+            if due {
+                sampled = Some(video.arrived);
+                let _ = worker.try_send(ThumbnailJob::Capture {
+                    source: Arc::clone(&name),
+                    thumbnail: Arc::clone(&thumbnail),
+                    frame,
+                    active: Arc::clone(&enabled),
+                });
+            }
         }
     };
-    connection(Way::for_source(source, false), active, |_| sp_capture::Incoming::start(input.id, input.name, on_video))
-}
-
-/// A capture device's picture as the screens draw it.
-fn capture_picture(video: &sp_capture::Picture<'_>) -> Option<sp_render::Picture> {
-    sp_render::Picture::from_rgba(video.width, video.height, video.rgba()?)
+    let mut connected = connection(Way::for_source(source, false), active, |_| {
+        sp_capture::Incoming::start(input.id, input.name, on_video)
+    });
+    connected.capture_source = Some(source_name);
+    connected
 }
 
 fn connect(source: &str, way: Way, kept: &Kept, worker: SyncSender<ThumbnailJob>) -> Connection {
@@ -913,7 +942,7 @@ fn connect(source: &str, way: Way, kept: &Kept, worker: SyncSender<ThumbnailJob>
             if due {
                 sampled = Some(now);
                 if thumbnail.wanted.load(Ordering::Relaxed) {
-                    let _ = worker.try_send((Arc::clone(&thumbnail), picture.clone()));
+                    let _ = worker.try_send(ThumbnailJob::Ndi(Arc::clone(&thumbnail), picture.clone()));
                 }
             }
             sp_render::show_ndi(&name, picture);
@@ -949,7 +978,7 @@ fn connection<I: Into<Incoming>>(
 ) -> Connection {
     let audio: Option<AudioSlot> = way.sound.then(|| Arc::new(Mutex::new(None)));
     let incoming = start(audio.as_ref()).into();
-    Connection { incoming, active, audio }
+    Connection { incoming, active, audio, capture_source: None }
 }
 
 impl Inputs {
@@ -1211,7 +1240,12 @@ impl Inputs {
     /// quality, and its light picture, kept meanwhile, would show frozen until then; so the
     /// screens keep what they showed (`MediaWait`) until the full picture comes.
     pub fn ready_for_screens(&self, source: &str) -> bool {
-        self.receiving.iter().any(|have| have.source == source && have.full_picture) && sp_render::ndi_ready(source)
+        self.receiving.iter().any(|have| have.source == source && have.full_picture)
+            && if is_capture(source) {
+                capture_frames::newest(source).is_some_and(|frame| frame.arrived.elapsed() < sp_render::NDI_HOLD)
+            } else {
+                sp_render::ndi_ready(source)
+            }
     }
 
     pub fn thumbnail(&self, source: &str) -> Option<sp_render::Picture> {

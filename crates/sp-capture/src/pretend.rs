@@ -70,6 +70,7 @@ impl System for Pretend {
             name: device.name.clone(),
             folder: self.folder.clone(),
             base: base(),
+            chroma: vec![128; WIDTH * HEIGHT / 2],
             sent: 0,
             next: Instant::now(),
             stop: Arc::new(AtomicBool::new(false)),
@@ -79,11 +80,10 @@ impl System for Pretend {
 
 /// The still part of the pattern: bars of grey, lighter to the right.
 fn base() -> Vec<u8> {
-    let mut rows = vec![0u8; WIDTH * 2 * HEIGHT];
-    for row in rows.as_chunks_mut::<{ WIDTH * 2 }>().0 {
-        for (x, pair) in row.as_chunks_mut::<2>().0.iter_mut().enumerate() {
-            pair[0] = 16 + (x * 8 / WIDTH * 24) as u8;
-            pair[1] = 128;
+    let mut rows = vec![0u8; WIDTH * HEIGHT];
+    for row in rows.as_chunks_mut::<WIDTH>().0 {
+        for (x, luma) in row.iter_mut().enumerate() {
+            *luma = 16 + (x * 8 / WIDTH * 24) as u8;
         }
     }
     rows
@@ -94,6 +94,7 @@ struct Pattern {
     name: String,
     folder: Option<PathBuf>,
     base: Vec<u8>,
+    chroma: Vec<u8>,
     sent: usize,
     next: Instant,
     stop: Arc<AtomicBool>,
@@ -118,21 +119,22 @@ impl Source for Pattern {
         let taken = Instant::now();
         let mut rows = self.base.clone();
         let bar = self.sent * 8 % (WIDTH - 16);
-        for row in rows.as_chunks_mut::<{ WIDTH * 2 }>().0 {
-            for pair in row[bar * 2..(bar + 16) * 2].as_chunks_mut::<2>().0 {
-                pair[0] = 235;
-            }
+        for row in rows.as_chunks_mut::<WIDTH>().0 {
+            row[bar..bar + 16].fill(235);
         }
         self.sent += 1;
         let arrived = Instant::now();
         on(&Picture {
             width: WIDTH as u32,
             height: HEIGHT as u32,
-            pixels: Pixels::Packed { rows: &rows, pitch: WIDTH * 2, chroma_first: false },
+            pixels: Pixels::TwoPlanes { luma: &rows, luma_pitch: WIDTH, chroma: &self.chroma, chroma_pitch: WIDTH },
             matrix: Matrix::Bt709,
+            full_range: false,
+            fallback: None,
             rate: Some((30, 1)),
             arrived,
             age: Some(arrived - taken),
+            // The stand-in models a YUY2 device repacked by the system before delivery.
             format: "YUY2",
         });
         Read::Picture
@@ -267,6 +269,8 @@ mod scripted {
                         height: 2,
                         pixels: Pixels::Packed { rows: &rows, pitch: 8, chroma_first: false },
                         matrix: Matrix::Bt601,
+                        full_range: false,
+                        fallback: None,
                         rate: Some((30, 1)),
                         arrived: std::time::Instant::now(),
                         age: None,

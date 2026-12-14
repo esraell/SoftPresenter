@@ -29,6 +29,8 @@ use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 pub use convert::{Matrix, Pixels, to_rgba};
+#[cfg(target_os = "macos")]
+pub use mac::Surface;
 
 /// How a device is connected to this computer, as far as the system says.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -124,6 +126,9 @@ pub struct Picture<'a> {
     pub height: u32,
     pub pixels: Pixels<'a>,
     pub matrix: Matrix,
+    pub full_range: bool,
+    /// Why a device on macOS is using an alternative to the IOSurface path.
+    pub fallback: Option<&'static str>,
     /// Pictures a second, as the device says, as a fraction.
     pub rate: Option<(u32, u32)>,
     /// When this program was handed the picture.
@@ -138,7 +143,7 @@ pub struct Picture<'a> {
 impl Picture<'_> {
     /// The picture as rows of red, green, blue and a full fourth byte.
     pub fn rgba(&self) -> Option<Vec<u8>> {
-        to_rgba(self.pixels, self.width, self.height, self.matrix)
+        convert::rgba(self.pixels, self.width, self.height, self.matrix, self.full_range)
     }
 }
 

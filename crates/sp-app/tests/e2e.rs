@@ -3253,6 +3253,7 @@ fn a_capture_device_shows_is_timed_goes_missing_and_comes_back() {
     copy.ok(&["media", "show", "Pretend Capture"]);
     assert_eq!(copy.status()["media_ndi_source"], "Pretend Capture", "its device's name, not how it is kept");
     let from = wait_for_log(&run, 0, "receiving Pretend Capture", Duration::from_secs(15));
+    wait_for_log(&run, 0, "Pretend Capture” on the screens as NV12 (BT.709, limited range)", Duration::from_secs(15));
     // The delay, from a picture being taken to the screen's window having it: said every ten
     // seconds while it shows, with the way in (to the program, and made ready) beside it.
     let at = wait_for_log(&run, from, "taken to on the screens", Duration::from_secs(40));

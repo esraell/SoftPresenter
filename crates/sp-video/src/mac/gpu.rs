@@ -81,6 +81,11 @@ impl GpuImport {
         Some(GpuImport { cache })
     }
 
+    /// Imports a retained BGRA capture buffer through the same cache as decoded video.
+    pub fn capture_texture(&self, device: &wgpu::Device, buffer: CFRetained<CVPixelBuffer>) -> Option<wgpu::Texture> {
+        self.texture(device, &buffer.into())
+    }
+
     /// A texture over a decoded picture's memory. `None` for a picture that isn't one plane of
     /// 32-bit BGRA pixels, or isn't in an IOSurface (the texture cache refuses it), or is empty or wider than the screens need
     /// ([`MAX_VIDEO_WIDTH`]), or that Core Video or Metal won't make a texture of.

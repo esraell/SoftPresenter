@@ -1,7 +1,6 @@
 //! Windows: capture devices through Media Foundation's source reader, which every camera and
-//! capture card with a Windows driver answers to. A device's own uncompressed pixels are taken
-//! as they are and turned into colours here, only for the pictures that are wanted; a device
-//! with nothing but JPEG pictures or a video stream has them decoded by Windows.
+//! capture card with a Windows driver answers to. The reader delivers NV12 for the screens
+//! to turn into colours, decoding or repacking the native format as needed.
 
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
@@ -13,12 +12,13 @@ use windows::Win32::Media::MediaFoundation::{
     MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE_VIDCAP_GUID, MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE_VIDCAP_SYMBOLIC_LINK,
     MF_E_HW_MFT_FAILED_START_STREAMING, MF_E_INVALIDMEDIATYPE, MF_E_SHUTDOWN, MF_E_VIDEO_RECORDING_DEVICE_INVALIDATED,
     MF_E_VIDEO_RECORDING_DEVICE_PREEMPTED, MF_LOW_LATENCY, MF_MT_DEFAULT_STRIDE, MF_MT_FRAME_RATE, MF_MT_FRAME_SIZE,
-    MF_MT_MAJOR_TYPE, MF_MT_SUBTYPE, MF_MT_YUV_MATRIX, MF_SOURCE_READER_DISCONNECT_MEDIASOURCE_ON_SHUTDOWN,
-    MF_SOURCE_READER_ENABLE_ADVANCED_VIDEO_PROCESSING, MF_SOURCE_READER_FIRST_VIDEO_STREAM,
-    MF_SOURCE_READERF_ENDOFSTREAM, MF_SOURCE_READERF_ERROR, MF_SOURCE_READERF_NATIVEMEDIATYPECHANGED, MF_VERSION,
-    MFCreateAttributes, MFCreateMediaType, MFCreateSourceReaderFromMediaSource, MFEnumDeviceSources, MFGetSystemTime,
-    MFMediaType_Video, MFSampleExtension_DeviceTimestamp, MFStartup, MFVideoFormat_NV12, MFVideoFormat_RGB32,
-    MFVideoFormat_UYVY, MFVideoFormat_YUY2,
+    MF_MT_MAJOR_TYPE, MF_MT_SUBTYPE, MF_MT_VIDEO_NOMINAL_RANGE, MF_MT_YUV_MATRIX, MF_SOURCE_READER_CURRENT_TYPE_INDEX,
+    MF_SOURCE_READER_DISCONNECT_MEDIASOURCE_ON_SHUTDOWN, MF_SOURCE_READER_ENABLE_ADVANCED_VIDEO_PROCESSING,
+    MF_SOURCE_READER_FIRST_VIDEO_STREAM, MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED, MF_SOURCE_READERF_ENDOFSTREAM,
+    MF_SOURCE_READERF_ERROR, MF_SOURCE_READERF_NATIVEMEDIATYPECHANGED, MF_VERSION, MFCreateAttributes,
+    MFCreateMediaType, MFCreateSourceReaderFromMediaSource, MFEnumDeviceSources, MFGetSystemTime, MFMediaType_Video,
+    MFNominalRange_0_255, MFSampleExtension_DeviceTimestamp, MFStartup, MFVideoFormat_NV12, MFVideoFormat_RGB32,
+    MFVideoTransferMatrix_BT601, MFVideoTransferMatrix_BT709,
 };
 use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoTaskMemFree};
 use windows::core::{GUID, HRESULT, PWSTR};
@@ -175,27 +175,35 @@ struct Shape {
     /// Bytes from one row to the next, as the type says; `None` when it doesn't.
     stride: Option<i32>,
     matrix: Matrix,
+    full_range: bool,
     /// The device's own name for what it sends.
     format: &'static str,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy)]
 enum Kind {
-    Yuy2,
-    Uyvy,
     Nv12,
     Rgb32,
 }
 
 fn kind(subtype: GUID) -> Option<Kind> {
-    [
-        (MFVideoFormat_YUY2, Kind::Yuy2),
-        (MFVideoFormat_UYVY, Kind::Uyvy),
-        (MFVideoFormat_NV12, Kind::Nv12),
-        (MFVideoFormat_RGB32, Kind::Rgb32),
-    ]
-    .into_iter()
-    .find_map(|(guid, kind)| (guid == subtype).then_some(kind))
+    match subtype {
+        MFVideoFormat_NV12 => Some(Kind::Nv12),
+        MFVideoFormat_RGB32 => Some(Kind::Rgb32),
+        _ => None,
+    }
+}
+
+fn matrix(code: Option<u32>, height: u32) -> Matrix {
+    match code.map(|code| code as i32) {
+        Some(code) if code == MFVideoTransferMatrix_BT709.0 => Matrix::Bt709,
+        Some(code) if code == MFVideoTransferMatrix_BT601.0 => Matrix::Bt601,
+        _ => Matrix::for_height(height),
+    }
+}
+
+fn full_range(code: Option<u32>) -> bool {
+    code == Some(MFNominalRange_0_255.0 as u32)
 }
 
 /// A subtype's four letters, for the log: `YUY2`, `MJPG`; `RGB` for the numbered ones.
@@ -230,7 +238,7 @@ struct Open {
     reader: IMFSourceReader,
     source: IMFMediaSource,
     shape: Shape,
-    native: &'static str,
+    offered: IMFMediaType,
 }
 
 /// The source, for the thread that lets a waiting read go.
@@ -305,7 +313,7 @@ unsafe fn reader(source: &IMFMediaSource) -> windows::core::Result<Open> {
         MFCreateAttributes(&mut settings, 3)?;
         let settings = settings.ok_or_else(|| windows::core::Error::from(E_ACCESSDENIED))?;
         // Decoders and converters, where one is needed at all, hold no pictures back; the
-        // converter is there for a device with neither of the formats read as they are.
+        // converter repacks formats such as YUY2 as NV12.
         settings.SetUINT32(&MF_LOW_LATENCY, 1)?;
         settings.SetUINT32(&MF_SOURCE_READER_ENABLE_ADVANCED_VIDEO_PROCESSING, 1)?;
         // The source is shut down here, when the device is closed, not by the reader.
@@ -318,9 +326,14 @@ unsafe fn reader(source: &IMFMediaSource) -> windows::core::Result<Open> {
             let Some(subtype) = subtype(&offered) else { continue };
             let Some((width, height)) = pair(&offered, &MF_MT_FRAME_SIZE) else { continue };
             let rate = pair(&offered, &MF_MT_FRAME_RATE).filter(|rate| rate.1 > 0).unwrap_or((30, 1));
-            let read_as_is = kind(subtype).is_some_and(|kind| kind != Kind::Rgb32);
-            native.push((Format { width, height, rate, uncompressed: read_as_is }, offered, subtype));
+            let uncompressed = matches!(
+                &subtype.data1.to_le_bytes(),
+                b"NV12" | b"YUY2" | b"UYVY" | b"I420" | b"IYUV" | b"YV12" | b"YVYU" | b"NV21" | b"P010" | b"P016"
+            ) || subtype == MFVideoFormat_RGB32;
+            native.push((Format { width, height, rate, uncompressed }, offered, subtype));
         }
+        // For otherwise equal modes, choose the one the reader can hand over as-is.
+        native.sort_by_key(|(_, _, subtype)| *subtype == MFVideoFormat_NV12);
         let formats: Vec<Format> = native.iter().map(|(format, ..)| *format).collect();
         let chosen = crate::choose(&formats).ok_or_else(|| {
             windows::core::Error::new(
@@ -330,26 +343,28 @@ unsafe fn reader(source: &IMFMediaSource) -> windows::core::Result<Open> {
         })?;
         let (format, offered, offered_as) = &native[chosen];
         at("choosing the format", reader.SetCurrentMediaType(VIDEO, None, offered))?;
-        if !format.uncompressed {
-            // JPEG pictures, a video stream or pixels not read here: Windows decodes or
-            // converts them, to two planes if it can, else to four bytes a pixel.
-            let mut set = Err(windows::core::Error::from(E_ACCESSDENIED));
-            for wanted in [MFVideoFormat_NV12, MFVideoFormat_YUY2, MFVideoFormat_RGB32] {
-                let asked = MFCreateMediaType()?;
-                offered.CopyAllItems(&asked)?;
-                asked.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
-                asked.SetGUID(&MF_MT_SUBTYPE, &wanted)?;
-                let _ = asked.DeleteItem(&MF_MT_DEFAULT_STRIDE);
-                set = reader.SetCurrentMediaType(VIDEO, None, &asked);
-                if set.is_ok() {
-                    break;
+        if *offered_as != MFVideoFormat_NV12 {
+            let asked = MFCreateMediaType()?;
+            asked.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
+            asked.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_NV12)?;
+            asked.SetUINT64(&MF_MT_FRAME_SIZE, (u64::from(format.width) << 32) | u64::from(format.height))?;
+            if let Some(rate) = pair(offered, &MF_MT_FRAME_RATE) {
+                asked.SetUINT64(&MF_MT_FRAME_RATE, (u64::from(rate.0) << 32) | u64::from(rate.1))?;
+            }
+            // Preserve explicit matrix and range when repacking YUV samples.
+            for key in [MF_MT_YUV_MATRIX, MF_MT_VIDEO_NOMINAL_RANGE] {
+                if let Ok(value) = offered.GetUINT32(&key) {
+                    asked.SetUINT32(&key, value)?;
                 }
             }
-            at("asking Windows to decode", set)?;
+            let set = reader.SetCurrentMediaType(VIDEO, None, &asked);
+            // A native RGB32 stream still has a usable picture if the reader refuses NV12.
+            if *offered_as != MFVideoFormat_RGB32 {
+                at("asking Windows for NV12", set)?;
+            }
         }
-        let native = four_letters(*offered_as);
-        let shape = at("reading the format", shape(&reader, native))?;
-        Ok(Open { reader, source: source.clone(), shape, native })
+        let shape = at("reading the format", shape(&reader, offered))?;
+        Ok(Open { reader, source: source.clone(), shape, offered: offered.clone() })
     }
 }
 
@@ -357,7 +372,7 @@ unsafe fn reader(source: &IMFMediaSource) -> windows::core::Result<Open> {
 ///
 /// # Safety
 /// Called with Media Foundation started and COM set up on this thread.
-unsafe fn shape(reader: &IMFSourceReader, native: &'static str) -> windows::core::Result<Shape> {
+unsafe fn shape(reader: &IMFSourceReader, offered: &IMFMediaType) -> windows::core::Result<Shape> {
     let invalid = || windows::core::Error::from(MF_E_VIDEO_RECORDING_DEVICE_INVALIDATED);
     // SAFETY: reads the reader's current type and attributes of it into locals.
     unsafe {
@@ -366,13 +381,14 @@ unsafe fn shape(reader: &IMFSourceReader, native: &'static str) -> windows::core
         let (width, height) = pair(&now, &MF_MT_FRAME_SIZE).ok_or_else(invalid)?;
         let rate = pair(&now, &MF_MT_FRAME_RATE).filter(|rate| rate.1 > 0);
         let stride = now.GetUINT32(&MF_MT_DEFAULT_STRIDE).ok().map(|stride| stride as i32);
-        // 1 is BT.709's matrix and 2 BT.601's (MFVideoTransferMatrix).
-        let matrix = match now.GetUINT32(&MF_MT_YUV_MATRIX) {
-            Ok(1) => Matrix::Bt709,
-            Ok(2) => Matrix::Bt601,
-            _ => Matrix::for_height(height),
-        };
-        Ok(Shape { width, height, rate, kind, stride, matrix, format: native })
+        let native = reader.GetNativeMediaType(VIDEO, MF_SOURCE_READER_CURRENT_TYPE_INDEX.0 as u32).ok();
+        let native = native.as_ref().unwrap_or(offered);
+        let attribute =
+            |key: &GUID| now.GetUINT32(key).ok().filter(|&value| value != 0).or_else(|| native.GetUINT32(key).ok());
+        let matrix = matrix(attribute(&MF_MT_YUV_MATRIX), height);
+        let full_range = full_range(attribute(&MF_MT_VIDEO_NOMINAL_RANGE));
+        let format = subtype(native).or_else(|| subtype(&now)).map_or("other", four_letters);
+        Ok(Shape { width, height, rate, kind, stride, matrix, full_range, format })
     }
 }
 
@@ -400,9 +416,11 @@ impl Source for Open {
         if flags & (MF_SOURCE_READERF_ERROR.0 | MF_SOURCE_READERF_ENDOFSTREAM.0) as u32 != 0 {
             return Read::Gone;
         }
-        if flags & MF_SOURCE_READERF_NATIVEMEDIATYPECHANGED.0 as u32 != 0 {
+        if flags & (MF_SOURCE_READERF_NATIVEMEDIATYPECHANGED.0 | MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED.0) as u32
+            != 0
+        {
             // SAFETY: on this device's thread, as `shape` asks.
-            match unsafe { shape(&self.reader, self.native) } {
+            match unsafe { shape(&self.reader, &self.offered) } {
                 Ok(shape) => self.shape = shape,
                 Err(error) => return problem(&error),
             }
@@ -415,25 +433,24 @@ impl Source for Open {
         unsafe {
             let Ok(buffer) = sample.ConvertToContiguousBuffer() else { return Read::Nothing };
             let (mut start, mut length) = (std::ptr::null_mut(), 0u32);
-            if buffer.Lock(&mut start, None, Some(&mut length)).is_err() || start.is_null() {
+            if buffer.Lock(&mut start, None, Some(&mut length)).is_err() {
+                return Read::Nothing;
+            }
+            if start.is_null() {
+                let _ = buffer.Unlock();
                 return Read::Nothing;
             }
             let bytes = std::slice::from_raw_parts(start, length as usize);
             let (w, h) = (shape.width as usize, shape.height as usize);
             let pitch = |least: usize| shape.stride.map_or(least, |stride| stride.unsigned_abs() as usize).max(least);
             let pixels = match shape.kind {
-                Kind::Yuy2 | Kind::Uyvy => Some(Pixels::Packed {
-                    rows: bytes,
-                    pitch: pitch(w.div_ceil(2) * 4),
-                    chroma_first: shape.kind == Kind::Uyvy,
-                }),
                 Kind::Nv12 => {
-                    let pitch = pitch(w);
-                    bytes.split_at_checked(pitch * h).map(|(luma, chroma)| Pixels::TwoPlanes {
-                        luma,
-                        luma_pitch: pitch,
-                        chroma,
-                        chroma_pitch: pitch,
+                    let row = w.div_ceil(2) * 2;
+                    // A 2D buffer's linear lock may remove its native padding.
+                    let tight = h.checked_add(h.div_ceil(2)).and_then(|rows| rows.checked_mul(row));
+                    let pitch = if tight == Some(bytes.len()) { row } else { pitch(row) };
+                    pitch.checked_mul(h).and_then(|at| bytes.split_at_checked(at)).map(|(luma, chroma)| {
+                        Pixels::TwoPlanes { luma, luma_pitch: pitch, chroma, chroma_pitch: pitch }
                     })
                 }
                 // Windows' own four-byte pixels come last row first unless the type says its
@@ -450,6 +467,8 @@ impl Source for Open {
                     height: shape.height,
                     pixels,
                     matrix: shape.matrix,
+                    full_range: shape.full_range,
+                    fallback: matches!(shape.kind, Kind::Rgb32).then_some("Media Foundation refused NV12"),
                     rate: shape.rate,
                     arrived,
                     age,
@@ -472,5 +491,23 @@ impl Drop for Open {
         // SAFETY: the source was made by this object; shut down, it lets the device go, so
         // another program (or this one, again) can open it.
         let _ = unsafe { self.source.Shutdown() };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows::Win32::Media::MediaFoundation::{MFNominalRange_16_235, MFNominalRange_Unknown};
+
+    #[test]
+    fn media_foundation_matrix_and_range_follow_the_type() {
+        assert_eq!(matrix(Some(MFVideoTransferMatrix_BT601.0 as u32), 1080), Matrix::Bt601);
+        assert_eq!(matrix(Some(MFVideoTransferMatrix_BT709.0 as u32), 480), Matrix::Bt709);
+        assert_eq!(matrix(None, 719), Matrix::Bt601);
+        assert_eq!(matrix(Some(0), 720), Matrix::Bt709);
+        assert!(full_range(Some(MFNominalRange_0_255.0 as u32)));
+        assert!(!full_range(Some(MFNominalRange_16_235.0 as u32)));
+        assert!(!full_range(Some(MFNominalRange_Unknown.0 as u32)));
+        assert!(!full_range(None));
     }
 }

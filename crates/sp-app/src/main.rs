@@ -18,6 +18,7 @@ mod bin_pictures;
 mod bundle;
 mod cant_open;
 mod canva;
+mod capture_frames;
 mod catalog;
 mod catalog_cli;
 mod catalog_songs;

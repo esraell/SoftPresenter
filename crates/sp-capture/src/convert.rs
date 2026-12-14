@@ -1,6 +1,4 @@
-//! Turning a capture device's own pixels into the four bytes a pixel the screens draw (red,
-//! green, blue, and a fourth byte that is always full), in one pass and only when a picture is
-//! wanted: a tile's receiver lets most pictures pass unconverted.
+//! Capture pixel layouts and CPU pixels for diagnostics and RGB fallback.
 
 /// How a device's luma and chroma become colours.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -18,12 +16,13 @@ impl Matrix {
         if height >= 720 { Matrix::Bt709 } else { Matrix::Bt601 }
     }
 
-    /// Red from Cr, green from Cb and from Cr, blue from Cb, each in 256ths, for video-range
-    /// samples.
-    fn parts(self) -> [i32; 4] {
-        match self {
-            Matrix::Bt601 => [409, 100, 208, 516],
-            Matrix::Bt709 => [459, 55, 136, 541],
+    /// Red from Cr, green from Cb and from Cr, blue from Cb, each in 256ths.
+    fn parts(self, full_range: bool) -> [i32; 4] {
+        match (self, full_range) {
+            (Matrix::Bt601, false) => [409, 100, 208, 516],
+            (Matrix::Bt709, false) => [459, 55, 136, 541],
+            (Matrix::Bt601, true) => [359, 88, 183, 454],
+            (Matrix::Bt709, true) => [403, 48, 120, 475],
         }
     }
 }
@@ -38,6 +37,9 @@ pub enum Pixels<'a> {
     TwoPlanes { luma: &'a [u8], luma_pitch: usize, chroma: &'a [u8], chroma_pitch: usize },
     /// Blue, green, red and a byte to ignore; with `bottom_up` the last row comes first.
     Bgrx { rows: &'a [u8], pitch: usize, bottom_up: bool },
+    /// An IOSurface-backed BGRA picture, kept alive through the GPU's last use.
+    #[cfg(target_os = "macos")]
+    Surface(&'a crate::Surface),
 }
 
 /// The largest side a picture may have: anything larger is a device talking nonsense.
@@ -51,16 +53,16 @@ fn tint(cb: u8, cr: u8, [rv, gu, gv, bu]: [i32; 4]) -> [i32; 3] {
 }
 
 #[inline(always)]
-fn colour(luma: u8, [red, green, blue]: [i32; 3]) -> [u8; 4] {
-    let y = 298 * (i32::from(luma) - 16) + 128;
+fn colour(luma: u8, [red, green, blue]: [i32; 3], full_range: bool) -> [u8; 4] {
+    let y = if full_range { 256 * i32::from(luma) } else { 298 * (i32::from(luma) - 16) } + 128;
     let part = |value: i32| (value >> 8).clamp(0, 255) as u8;
     [part(y + red), part(y + green), part(y + blue), 255]
 }
 
 /// Two pixels side by side that share a tint.
 #[inline(always)]
-fn two(first: u8, second: u8, tint: [i32; 3]) -> [u8; 8] {
-    let ([r0, g0, b0, a0], [r1, g1, b1, a1]) = (colour(first, tint), colour(second, tint));
+fn two(first: u8, second: u8, tint: [i32; 3], full_range: bool) -> [u8; 8] {
+    let ([r0, g0, b0, a0], [r1, g1, b1, a1]) = (colour(first, tint, full_range), colour(second, tint, full_range));
     [r0, g0, b0, a0, r1, g1, b1, a1]
 }
 
@@ -96,11 +98,23 @@ fn fill(out: &mut [u8], width: usize, height: usize, step: usize, row: impl Fn(u
 /// The picture as rows of red, green, blue and a full fourth byte; `None` when the device's
 /// bytes are too few for the size it says, or the size is nonsense.
 pub fn to_rgba(pixels: Pixels<'_>, width: u32, height: u32, matrix: Matrix) -> Option<Vec<u8>> {
+    rgba(pixels, width, height, matrix, false)
+}
+
+pub(crate) fn rgba(pixels: Pixels<'_>, width: u32, height: u32, matrix: Matrix, full_range: bool) -> Option<Vec<u8>> {
+    #[cfg(target_os = "macos")]
+    if let Pixels::Surface(surface) = pixels {
+        return surface
+            .with_rows(|rows, pitch| {
+                rgba(Pixels::Bgrx { rows, pitch, bottom_up: false }, width, height, matrix, full_range)
+            })
+            .flatten();
+    }
     if width == 0 || height == 0 || width > MAX_SIDE || height > MAX_SIDE {
         return None;
     }
     let (w, h) = (width as usize, height as usize);
-    let parts = matrix.parts();
+    let parts = matrix.parts(full_range);
     let mut out = vec![0u8; w * h * 4];
     match pixels {
         Pixels::Packed { rows, pitch, chroma_first } => {
@@ -118,11 +132,11 @@ pub fn to_rgba(pixels: Pixels<'_>, width: u32, height: u32, matrix: Matrix) -> O
                 let (whole, last) = into.as_chunks_mut::<8>();
                 for (pair, out) in from.as_chunks::<4>().0.iter().zip(whole) {
                     let (y0, cb, y1, cr) = read(pair);
-                    *out = two(y0, y1, tint(cb, cr, parts));
+                    *out = two(y0, y1, tint(cb, cr, parts), full_range);
                 }
                 if let (Some(pair), 4) = (from.as_chunks::<4>().0.last(), last.len()) {
                     let (y0, cb, _, cr) = read(pair);
-                    last.copy_from_slice(&colour(y0, tint(cb, cr, parts)));
+                    last.copy_from_slice(&colour(y0, tint(cb, cr, parts), full_range));
                 }
             });
         }
@@ -142,10 +156,10 @@ pub fn to_rgba(pixels: Pixels<'_>, width: u32, height: u32, matrix: Matrix) -> O
                 let (pairs_of_luma, odd) = lumas.as_chunks::<2>();
                 let chromas = chromas.as_chunks::<2>().0;
                 for ((luma, chroma), out) in pairs_of_luma.iter().zip(chromas).zip(whole) {
-                    *out = two(luma[0], luma[1], tint(chroma[0], chroma[1], parts));
+                    *out = two(luma[0], luma[1], tint(chroma[0], chroma[1], parts), full_range);
                 }
                 if let (Some(luma), Some(chroma), 4) = (odd.first(), chromas.last(), last.len()) {
-                    last.copy_from_slice(&colour(*luma, tint(chroma[0], chroma[1], parts)));
+                    last.copy_from_slice(&colour(*luma, tint(chroma[0], chroma[1], parts), full_range));
                 }
             });
         }
@@ -161,6 +175,8 @@ pub fn to_rgba(pixels: Pixels<'_>, width: u32, height: u32, matrix: Matrix) -> O
                 }
             });
         }
+        #[cfg(target_os = "macos")]
+        Pixels::Surface(_) => unreachable!("handled before allocating"),
     }
     Some(out)
 }

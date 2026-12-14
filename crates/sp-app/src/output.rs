@@ -1,12 +1,15 @@
 //! The output thread. It owns the output's surface and its own painter, draws only when told
 //! what to show, and never waits on the home window.
 
+use std::collections::HashMap;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, TryRecvError, channel};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use sp_model::{Slide, Theme, Uuid};
+
+use crate::capture_frames::{self, FramePixels};
 use sp_ndi::NdiOutput;
 
 mod decklink;
@@ -2334,7 +2337,7 @@ fn planes_into_texture(
 }
 
 /// The colours a video's planes stand for, as the GPU's pass takes them.
-fn yuv_colours(colours: sp_video::Colours) -> sp_render::YuvColours {
+pub(crate) fn yuv_colours(colours: sp_video::Colours) -> sp_render::YuvColours {
     let matrix = match colours.matrix {
         sp_video::Matrix::Bt601 => sp_render::YuvMatrix::Bt601,
         sp_video::Matrix::Bt709 => sp_render::YuvMatrix::Bt709,
@@ -2363,6 +2366,38 @@ fn decoded_into_texture(
         *video_texture = painter.moving_picture(device, width, height, order);
     }
     video_texture.as_ref().filter(|kept| painter.show_texture(device, queue, kept, texture)).map(MovingPicture::picture)
+}
+
+/// The capture texture used by this painter, with the last frame it tried to upload.
+#[derive(Default)]
+struct CaptureDrawn {
+    arrived: Option<Instant>,
+    moving: Option<MovingPicture>,
+    picture: Option<Picture>,
+    road: Option<CaptureRoad>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CaptureRoad {
+    Nv12(sp_video::Colours),
+    Rows,
+    #[cfg(target_os = "macos")]
+    Metal,
+}
+
+impl CaptureRoad {
+    fn words(self) -> String {
+        match self {
+            Self::Nv12(colours) => {
+                let matrix = if colours.matrix == sp_video::Matrix::Bt709 { "BT.709" } else { "BT.601" };
+                let range = if colours.full_range { "full" } else { "limited" };
+                format!("NV12 ({matrix}, {range} range)")
+            }
+            Self::Rows => "copied RGB pixels".to_owned(),
+            #[cfg(target_os = "macos")]
+            Self::Metal => "IOSurface BGRA through Metal".to_owned(),
+        }
+    }
 }
 
 /// A copy of a playing video's newest picture, if a new one has come, with the time taken to
@@ -2683,6 +2718,7 @@ struct Output {
     /// into: one for each video, so the picture a fade starts from keeps the old video's.
     video_picture: Option<Picture>,
     video_texture: Option<MovingPicture>,
+    capture_pictures: HashMap<String, CaptureDrawn>,
     /// Makes GPU textures of the memory the system's player decodes into, so those pictures
     /// aren't copied: made when the first video plays; `Some(None)` where that can't be done.
     #[cfg(target_os = "macos")]
@@ -3278,6 +3314,7 @@ impl Output {
             overlay: Overlay { clock_12: true, ..Overlay::default() },
             video_picture: None,
             video_texture: None,
+            capture_pictures: HashMap::new(),
             #[cfg(target_os = "macos")]
             video_import: None,
             announcement: None,
@@ -3840,6 +3877,7 @@ fn serve(output: &mut Output, rx: &Receiver<OutputMsg>) {
                 output.round.new_picture();
                 new_picture = true;
             }
+            output.take_capture_pictures();
             output.draw(new_picture);
         }
         // A last slide drawn without the end of a song's mark (or one of its two), in whichever
@@ -3886,8 +3924,8 @@ struct InputDelay {
     sum: Duration,
     least: Option<Duration>,
     most: Duration,
-    /// Of that, the time until the screens' thread found each picture (its pixels made
-    /// colours, and the wait for the thread's next look).
+    /// Of that, the time until the screens' thread found each picture (preparation on the
+    /// receiver and the wait for the thread's next look).
     found_sum: Duration,
     said: Option<Instant>,
 }
@@ -4829,7 +4867,14 @@ impl Output {
         // A stage screen's screen pictures show those screens' own pictures of this moment.
         let pictures = self.screen_pictures(id, frame);
         let fonts = &mut self.fonts;
-        sp_render::with_screen_pictures(pictures, || build(fonts, &layers, theme))
+        let capture = self
+            .capture_pictures
+            .iter()
+            .filter_map(|(source, drawn)| Some((source.clone(), drawn.picture.clone()?)))
+            .collect();
+        sp_render::with_capture_pictures(capture, || {
+            sp_render::with_screen_pictures(pictures, || build(fonts, &layers, theme))
+        })
     }
 
     /// Whether the slide on a screen can be drawn once into a texture and laid over the video
@@ -6288,12 +6333,14 @@ impl Output {
             new = true;
         }
         self.video_changed = new;
-        // Receivers publish to the renderer directly. Only a source named in this frame
-        // can have changed it, including the steps of a fade when the sender goes quiet.
+        // Only a source named in this frame can have changed it, including the steps of a
+        // fade when the sender goes quiet. NDI publishes its pictures to the renderer.
+        // Capture publishes its timing there and lends its pixels here, like a playing video.
         if self.ndi_pictures.poll(&self.frame) {
             self.video_pictures += 1;
             new = true;
         }
+        self.take_capture_pictures();
         if new {
             let now = Instant::now();
             self.video_moves += 1;
@@ -6306,6 +6353,77 @@ impl Output {
             }
         }
         new
+    }
+
+    fn take_capture_pictures(&mut self) {
+        let frame = &self.frame;
+        self.capture_pictures
+            .retain(|source, _| frame.ndi_media.as_ref() == Some(source) || frame.ndi.contains(source));
+        for source in frame.ndi.iter().chain(frame.ndi_media.iter()).filter(|source| crate::ndi_in::is_capture(source))
+        {
+            let Some(frame) = capture_frames::newest(source) else { continue };
+            let drawn = self.capture_pictures.entry(source.clone()).or_default();
+            if drawn.arrived == Some(frame.arrived) {
+                continue;
+            }
+            drawn.arrived = Some(frame.arrived);
+            let (picture, road) = match &frame.pixels {
+                FramePixels::Nv12(nv12) => {
+                    let planes = nv12.planes();
+                    let mut making = Duration::ZERO;
+                    let picture = into_texture(
+                        sp_video::Lending::Planes(&planes),
+                        &mut self.painter,
+                        &self.device,
+                        &self.queue,
+                        &mut drawn.moving,
+                        &mut making,
+                    );
+                    (picture, CaptureRoad::Nv12(planes.colours))
+                }
+                FramePixels::Rows(picture) => {
+                    drawn.moving = None;
+                    (Some(picture.clone()), CaptureRoad::Rows)
+                }
+                #[cfg(target_os = "macos")]
+                FramePixels::Surface(surface) => {
+                    let import = self.video_import.get_or_insert_with(|| sp_video::GpuImport::new(&self.device));
+                    let (picture, why) = match import {
+                        Some(import) => match import.capture_texture(&self.device, surface.buffer()) {
+                            Some(texture) => (
+                                decoded_into_texture(
+                                    texture,
+                                    &mut self.painter,
+                                    &self.device,
+                                    &self.queue,
+                                    &mut drawn.moving,
+                                ),
+                                "the painter couldn't use the imported texture",
+                            ),
+                            None => (None, "Core Video couldn't import the IOSurface"),
+                        },
+                        None => (None, "the screens have no Metal texture cache"),
+                    };
+                    if picture.is_none() && surface.request_fallback() {
+                        crate::applog::event(
+                            "capture",
+                            &format!("“{}”: {why}; requesting a capture fallback", sp_model::ndi_short_name(source)),
+                        );
+                    }
+                    (picture, CaptureRoad::Metal)
+                }
+            };
+            if let Some(picture) = picture {
+                drawn.picture = Some(picture);
+                if drawn.road.replace(road) != Some(road) {
+                    let why = frame.fallback.map_or(String::new(), |why| format!(" ({why})"));
+                    crate::applog::event(
+                        "capture",
+                        &format!("“{}” on the screens as {}{why}", sp_model::ndi_short_name(source), road.words()),
+                    );
+                }
+            }
+        }
     }
 
     /// True when something on the screens changes by itself each second: the time on a stage

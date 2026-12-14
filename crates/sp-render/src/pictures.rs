@@ -544,6 +544,11 @@ pub fn show_ndi(source: &str, picture: Picture) {
 /// screen ([`ndi_taken`]).
 pub fn show_taken(source: &str, picture: Picture, taken: Option<Instant>) {
     show_picture(&ndi_key(source), picture);
+    note_input_picture(source, taken);
+}
+
+/// Updates visibility and timing for a capture frame that the screens receive separately.
+pub fn note_input_picture(source: &str, taken: Option<Instant>) {
     let now = Instant::now();
     if let Ok(mut all) = NDI.lock() {
         let all = all.get_or_insert_with(HashMap::new);
@@ -678,6 +683,30 @@ pub fn forget_ndi(source: &str) {
     }
 }
 
+/// The small CPU picture used by the editor for a capture input. The receiver separately
+/// marks each live frame's arrival, so a sampled thumbnail never changes its timing.
+pub fn show_input_thumbnail(source: &str, picture: Picture) {
+    show_picture(&ndi_key(source), picture);
+    next_ndi_revision();
+}
+
+thread_local! {
+    static CAPTURE_PICTURES: std::cell::RefCell<Vec<(String, Picture)>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Uses the screens' textures while building their scene. The operator's own painter can
+/// only draw the CPU thumbnail, since the texture is registered with the screens' painter.
+pub fn with_capture_pictures<R>(pictures: Vec<(String, Picture)>, build: impl FnOnce() -> R) -> R {
+    struct Restore(Vec<(String, Picture)>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            CAPTURE_PICTURES.replace(std::mem::take(&mut self.0));
+        }
+    }
+    let _restore = Restore(CAPTURE_PICTURES.replace(pictures));
+    build()
+}
+
 /// What one NDI box needs to be drawn.
 pub(crate) struct NdiShown {
     pub picture: Option<Picture>,
@@ -690,7 +719,9 @@ pub(crate) struct NdiShown {
 pub(crate) fn ndi_shown(source: &str) -> NdiShown {
     let now = Instant::now();
     let timing = NDI.lock().ok().and_then(|all| all.as_ref().and_then(|all| all.get(source).copied()));
-    let picture = shown(&ndi_key(source));
+    let picture = CAPTURE_PICTURES
+        .with_borrow(|pictures| pictures.iter().find(|(name, _)| name == source).map(|(_, picture)| picture.clone()))
+        .or_else(|| shown(&ndi_key(source)));
     match timing {
         None => NdiShown { visible: if picture.is_some() { 1.0 } else { 0.0 }, picture, stopped: false },
         Some(timing) => {
