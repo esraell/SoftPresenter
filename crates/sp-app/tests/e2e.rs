@@ -9090,6 +9090,14 @@ fn the_stage_preview_plays_the_video_a_stage_screen_shows() {
 /// is the audience's picture still, the one there was and the next one shown. (The stage
 /// screen's picture was drawn into the textures the phone pages read, so they showed the stage
 /// for as long as the operator looked at it.)
+///
+/// Nothing here is waited for by the clock alone. A computer that draws with its processor
+/// (GitHub's Windows machines) takes seconds to set its screens' windows up, and draws the
+/// picture shown only after that: a page that began to watch a few seconds after the picture
+/// was shown was sent the black the screens had before it, as right as the red a moment later.
+/// So the page watches first and is sent the red, then the stage screen comes, and the stage
+/// screen's own picture must have been drawn for the operator's preview several times before
+/// the page's pictures are looked at.
 #[test]
 fn the_phone_pages_live_preview_stays_the_audiences_while_the_operator_looks_at_the_stage() {
     let name = "the_phone_pages_live_preview_stays_the_audiences_while_the_operator_looks_at_the_stage";
@@ -9105,32 +9113,17 @@ fn the_phone_pages_live_preview_stays_the_audiences_while_the_operator_looks_at_
 
 fn phone_preview_attempt(run: &Run) -> Result<(), String> {
     const PASSWORD: &str = "a password for this test";
+    /// How long this computer may take over one thing waited for, drawing with its processor.
+    const WITHIN: Duration = Duration::from_secs(90);
     let copy = run.start(&[("SOFTPRESENTER_TRACE_PREVIEW", "1"), ("SOFTPRESENTER_PREVIEW", "stage")]);
-    // A stage screen with its usual layout (words and the time on black, no picture of the
-    // audience screen), and a red picture on the audience screens.
-    copy.ok(&["screen", "add", "stage", "Band"]);
+    // A red picture on the audience screens. There is no stage screen yet, so the operator's
+    // preview, set to the stage, has only the audience's picture to show.
     let (red, blue) = (run.root.join("Phone Red.png"), run.root.join("Phone Blue.png"));
     write_png(&red, [255, 0, 0]);
     write_png(&blue, [0, 0, 255]);
     copy.ok(&["media", "add", &red.to_string_lossy()]);
     copy.ok(&["media", "add", &blue.to_string_lossy()]);
     copy.ok(&["media", "show", "Phone Red"]);
-    // The operator's preview looks at the stage screen (said whether or not the window is in
-    // view), and that screen has been drawn for it a few times more (it shows the time).
-    let looks_at_stage = || {
-        let said = std::fs::read_to_string(&copy.err).unwrap_or_default();
-        said.lines().filter_map(|line| line.strip_prefix("preview asks the screens for ")).next_back()
-            == Some("a stage screen")
-    };
-    let began = Instant::now();
-    while !looks_at_stage() {
-        if began.elapsed() > Duration::from_secs(30) {
-            copy.quit().assert_clean(run);
-            return Err("the operator's preview never looked at the stage screen".to_owned());
-        }
-        std::thread::sleep(Duration::from_millis(100));
-    }
-    std::thread::sleep(Duration::from_millis(2500));
     // A page signs in and watches the live preview.
     assert!(run.sp_with_input(&["remote", "password"], Some(PASSWORD)).ok);
     let port = std::net::TcpListener::bind("127.0.0.1:0").expect("a free port").local_addr().expect("port").port();
@@ -9173,28 +9166,77 @@ fn phone_preview_attempt(run: &Run) -> Result<(), String> {
         let pixels = u64::from((h * 3 / 4 - h / 4) * (w * 3 / 4 - w / 4)).max(1);
         sum.map(|sum| (sum / pixels) as u8)
     };
-    // The picture there is now: the audience's red one, not the stage screen's black.
-    let first = page.receive_preview(&mut socket, Duration::from_secs(20)).map(|jpeg| colour(&jpeg));
+    let is_red = |[r, g, b]: &[u8; 3]| *r > 150 && *g < 90 && *b < 90;
+    let is_blue = |[r, g, b]: &[u8; 3]| *r < 90 && *g < 90 && *b > 150;
+    // The audience's red picture reaches the page, once this computer has drawn it (the black
+    // the screens had before it, and the fade from that, may come first).
+    let began = Instant::now();
+    let mut before: Vec<[u8; 3]> = Vec::new();
+    while !before.last().is_some_and(is_red) {
+        if began.elapsed() > WITHIN {
+            copy.quit().assert_clean(run);
+            return Err(format!("the page was sent {before:?} in {WITHIN:?}, never the audience's red picture"));
+        }
+        before.extend(page.receive_preview(&mut socket, Duration::from_secs(2)).map(|jpeg| colour(&jpeg)));
+    }
+    // Now a stage screen with its usual layout (words and the time on black, no picture of the
+    // audience screen). The operator's preview looks at it (said whether or not the window is
+    // in view), and that screen's picture has been drawn for the preview several times since
+    // (it shows the time; the window says so each second it is woken for one).
+    copy.ok(&["screen", "add", "stage", "Band"]);
+    let looks_at_stage = || {
+        let said = std::fs::read_to_string(&copy.err).unwrap_or_default();
+        said.lines().filter_map(|line| line.strip_prefix("preview asks the screens for ")).next_back()
+            == Some("a stage screen")
+    };
+    let stage_pictures = || preview_said(&copy).iter().rev().find(|said| said.3).map_or(0, |said| said.2);
+    let began = Instant::now();
+    while !(looks_at_stage() && stage_pictures() >= 3) {
+        if began.elapsed() > WITHIN {
+            let (looks, drawn) = (looks_at_stage(), stage_pictures());
+            copy.quit().assert_clean(run);
+            return Err(format!(
+                "the operator's preview did not come to show the stage screen in {WITHIN:?} (it looks at the \
+                 stage: {looks}; pictures of the stage screen its window was woken for: {drawn})"
+            ));
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    // All that time the page was sent the audience's red picture and nothing else: never one of
+    // the stage screen's, black with its words.
+    let mut meanwhile: Vec<[u8; 3]> = Vec::new();
+    while let Some(jpeg) = page.receive_preview(&mut socket, Duration::from_millis(1500)) {
+        meanwhile.push(colour(&jpeg));
+        if meanwhile.len() >= 200 {
+            break;
+        }
+    }
     assert!(
-        matches!(first, Some([r, g, b]) if r > 150 && g < 90 && b < 90),
-        "the phone page was sent {first:?} while the operator's preview looked at the stage, not the audience's \
-         red picture{}",
+        meanwhile.iter().all(is_red),
+        "the phone page was sent {meanwhile:?} while the operator's preview looked at the stage, not only the \
+         audience's red picture{}",
+        run.context()
+    );
+    // A page that begins to watch now is sent the picture there is: the audience's red one,
+    // not the stage screen's black.
+    page.send(&mut socket, serde_json::json!({"type": "preview", "on": false}));
+    page.send(&mut socket, serde_json::json!({"type": "preview", "on": true}));
+    let now = page.receive_preview(&mut socket, WITHIN).map(|jpeg| colour(&jpeg));
+    assert!(
+        now.as_ref().is_some_and(is_red),
+        "a phone page that began to watch was sent {now:?} while the operator's preview looked at the stage, not \
+         the audience's red picture{}",
         run.context()
     );
     // The next one on the audience screens comes too: the pictures end on blue.
     copy.ok(&["media", "show", "Phone Blue"]);
     let began = Instant::now();
     let mut sent: Vec<[u8; 3]> = Vec::new();
-    while began.elapsed() < Duration::from_secs(20)
-        && !matches!(sent.last(), Some([r, g, b]) if *r < 90 && *g < 90 && *b > 150)
-    {
-        match page.receive_preview(&mut socket, Duration::from_secs(5)) {
-            Some(jpeg) => sent.push(colour(&jpeg)),
-            None => break,
-        }
+    while began.elapsed() < WITHIN && !sent.last().is_some_and(is_blue) {
+        sent.extend(page.receive_preview(&mut socket, Duration::from_secs(2)).map(|jpeg| colour(&jpeg)));
     }
     assert!(
-        matches!(sent.last(), Some([r, g, b]) if *r < 90 && *g < 90 && *b > 150),
+        sent.last().is_some_and(is_blue),
         "the phone page was sent {sent:?} after the audience screens went to a blue picture{}",
         run.context()
     );
